@@ -456,7 +456,8 @@ class MemoryStore:
 
         refined = False
         with self._write() as c:
-            dup = c.execute(
+            # Explicit corrections must supersede the target even when their text exists elsewhere.
+            dup = None if replaces else c.execute(
                 f"SELECT * FROM memories m WHERE scope=? AND content_hash=? AND {active}",
                 [scope, h, *active_params],
             ).fetchone()
@@ -483,7 +484,8 @@ class MemoryStore:
                 ).fetchall()
                 replaced += [r["id"] for r in rows]
             if replaces:
-                row = c.execute("SELECT id FROM memories WHERE id=? AND superseded_by IS NULL", [replaces]).fetchone()
+                row = c.execute(f"SELECT id FROM memories m WHERE id=? AND scope=? AND {active}",
+                                [replaces, scope, *active_params]).fetchone()
                 if row is None:
                     raise KeyError(f"no active memory {replaces!r}")
                 replaced.append(row["id"])
@@ -570,7 +572,7 @@ class MemoryStore:
             pinned=changes.get("pinned", old.pinned),
             source=changes.get("source", old.source),
             meta={**old.meta, **changes.get("meta", {})},
-            replaces=None if old.key else memory_id,
+            replaces=memory_id,
             scrub_secrets=scrub_secrets,
             embedding_owner=embedding_owner,
         )

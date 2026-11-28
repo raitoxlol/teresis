@@ -944,6 +944,9 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             denied = self._tool_scope_error(tool_name, args)
             if denied:
                 return json.dumps({"error": denied})
+            # Server's unscoped conflict query otherwise searches every profile in the DB.
+            if tool_name == "memory_conflicts" and not args.get("scope"):
+                args["scope"] = self._scope
             text, data = self._server.call_tool(tool_name, args)
             if tool_name == "memory_stats" and isinstance(data, dict) and isinstance(data.get("scopes"), dict):
                 data = {**data, "scopes": {k: v for k, v in data["scopes"].items() if self._scope_allowed(k)}}
