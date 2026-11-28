@@ -139,9 +139,10 @@ def _payload(store: MemoryStore, scopes: Iterable[str] | None = None) -> bytes:
         if wanted and rec["scope"] not in wanted:
             continue
         lines.append(json.dumps(rec, sort_keys=True))
-    if not wanted:  # hard deletes travel as bare ids, so peers drop their stale copies too
-        lines += [json.dumps({"tombstone": t["id"], "deleted_at": t["deleted_at"]}, sort_keys=True)
-                  for t in store.tombstones()]
+    # Hard deletes travel as bare ids (plus scope, never text), so peers drop their stale copies
+    # too. A scoped bundle carries only the tombstones of the scopes it covers.
+    lines += [json.dumps(t, sort_keys=True) for t in tombstone_records(store)
+              if not wanted or t.get("scope") in wanted]
     return ("\n".join(lines) + ("\n" if lines else "")).encode()
 
 
@@ -166,7 +167,13 @@ def read_bundle(path: Path, passphrase_value: str) -> list[dict[str, Any]]:
 # --------------------------------------------------------------------------- merge
 def tombstone_records(store: MemoryStore) -> list[dict[str, Any]]:
     """The store's hard-delete tombstones as merge records."""
-    return [{"tombstone": t["id"], "deleted_at": t["deleted_at"]} for t in store.tombstones()]
+    out = []
+    for t in store.tombstones():
+        rec = {"tombstone": t["id"], "deleted_at": t["deleted_at"]}
+        if t.get("scope"):
+            rec["scope"] = t["scope"]
+        out.append(rec)
+    return out
 
 
 def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: bool = False) -> dict[str, int]:
@@ -174,13 +181,41 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
 
     A memory hard-forgotten here (its id is in ``tombstones``) is never brought back by a peer
     that still has it. A tombstone record from a peer (``{"tombstone": id}``) hard-deletes that
-    id here too, so a forget on one machine reaches the others."""
-    counts = {"inserted": 0, "updated": 0, "skipped": 0, "superseded": 0, "forgotten": 0}
+    id here too, so a forget on one machine reaches the others -- but only when the local row was
+    not written after the peer deleted it, and only in the scope the tombstone names. The delete
+    and its tombstone are one transaction."""
+    counts = {"inserted": 0, "updated": 0, "skipped": 0, "superseded": 0, "forgotten": 0,
+              "kept_newer": 0}
     records = list(records)
-    peer_gone = [str(r["tombstone"]) for r in records if isinstance(r, dict) and r.get("tombstone")]
+    peer_tombs: dict[str, tuple[float, str | None]] = {}
+    for r in records:
+        if isinstance(r, dict) and r.get("tombstone"):
+            try:
+                when = float(r.get("deleted_at") or 0)
+            except (TypeError, ValueError):
+                when = 0.0
+            scope = str(r["scope"]).strip("/") if r.get("scope") else None
+            prev = peer_tombs.get(str(r["tombstone"]))
+            peer_tombs[str(r["tombstone"])] = (max(when, prev[0]) if prev else when, scope)
     records = [r for r in records if isinstance(r, dict) and not r.get("tombstone")]
     with store._write() as c:
-        gone = store._tombstoned(c, [str(r.get("id") or "") for r in records]) | set(peer_gone)
+        known = store._tombstoned(c, list(peer_tombs))
+        apply: dict[str, tuple[float, str | None]] = {}
+        to_delete: list[str] = []
+        for mid, (when, scope) in peer_tombs.items():
+            if mid in known:
+                continue
+            row = c.execute("SELECT scope, updated_at FROM memories WHERE id=?", [mid]).fetchone()
+            if row is not None:
+                if scope and row["scope"] != scope:
+                    counts["skipped"] += 1
+                    continue
+                if float(row["updated_at"] or 0) > when:  # written here after the peer's delete
+                    counts["kept_newer"] += 1
+                    continue
+                to_delete.append(mid)
+            apply[mid] = (when, scope or (row["scope"] if row is not None else None))
+        gone = store._tombstoned(c, [str(r.get("id") or "") for r in records]) | set(apply)
         for rec in records:
             if rec.get("id") in gone:
                 counts["skipped"] += 1
@@ -256,15 +291,15 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             )
             store._link_entities(c, rec["id"], rec["content"], float(rec["updated_at"]))
             counts["inserted"] += 1
-        known = store._tombstoned(c, peer_gone)
+        counts["forgotten"] = len(to_delete)
         if not dry_run:
-            store._add_tombstones(c, [i for i in peer_gone if i not in known])
-    for mid in dict.fromkeys(peer_gone):
-        if store.get(mid) is None:
-            continue
-        counts["forgotten"] += 1
-        if not dry_run:
-            store.forget(mid, hard=True)
+            for mid, (when, scope) in apply.items():
+                if mid not in to_delete:
+                    store._add_tombstones(c, [mid], at=when, scopes={mid: scope})
+            for mid in to_delete:
+                store._hard_delete(c, [mid], at=apply[mid][0])
+    if to_delete and not dry_run:
+        store._scrub_indexes()
     return counts
 
 
