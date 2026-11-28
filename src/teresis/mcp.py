@@ -22,6 +22,8 @@ INSTRUCTIONS = """teresis is persistent long-term memory shared across sessions 
   sees its parents. Never store secrets or credentials.
 - When asked why you know or said something, call memory_why with the memory id and cite it."""
 
+_EXPECTED = {"type": "string", "description": "The `revision` you last read (from recall or history). "
+             "If the memory changed since, the call is refused and nothing changes."}
 _SCOPE = {"type": "string", "description": "Scope path, e.g. 'global', 'user', 'project/acme'. Default 'global'."}
 
 TOOLS: list[dict[str, Any]] = [
@@ -89,6 +91,8 @@ TOOLS: list[dict[str, Any]] = [
                 "importance": {"type": "number"},
                 "pinned": {"type": "boolean"},
                 "tags": {"type": "array", "items": {"type": "string"}},
+                "expected_revision": _EXPECTED,
+                "agent": {"type": "string", "description": "Name of the agent making the change."},
             },
             "required": ["id"],
         },
@@ -100,7 +104,8 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {"id": {"type": "string"}, "scope": _SCOPE, "key": {"type": "string"},
-                           "hard": {"type": "boolean", "default": True}},
+                           "hard": {"type": "boolean", "default": True},
+                           "expected_revision": _EXPECTED},
         },
     },
     {
@@ -243,6 +248,10 @@ def _day_of(ts: float) -> str:
     return day_of(ts)
 
 
+def _opt_str(value: Any) -> str | None:
+    return None if value is None or value == "" else str(value)
+
+
 MAX_AGENT_CHARS = 64
 
 
@@ -339,10 +348,12 @@ class Server:
             if a.get("content"):  # the new version is written by this agent, whoever wrote the old one
                 changes["meta"] = {"origin": "assistant-tool", "trust": "assistant"}
                 changes["meta"]["agent"] = self._agent(a)  # None clears an older version's agent
-            r = s.update(a["id"], a.get("content"), **changes)
+            r = s.update(a["id"], a.get("content"), expected_revision=_opt_str(a.get("expected_revision")),
+                         **changes)
             return f"{r.status}: {r.id}", r.to_dict()
         if name == "memory_forget":
-            n = s.forget(a.get("id"), scope=a.get("scope"), key=a.get("key"), hard=bool(a.get("hard", True)))
+            n = s.forget(a.get("id"), scope=a.get("scope"), key=a.get("key"), hard=bool(a.get("hard", True)),
+                         expected_revision=_opt_str(a.get("expected_revision")))
             return f"forgot {n} memor{'y' if n == 1 else 'ies'}", {"forgotten": n}
         if name == "memory_history":
             mems = s.history(a.get("id"), scope=a.get("scope"), key=a.get("key"))

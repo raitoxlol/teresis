@@ -224,6 +224,33 @@ class Memory:
         return d
 
 
+class RevisionConflict(ValueError):
+    """A write named an ``expected_revision`` that is no longer the memory's current one."""
+
+    def __init__(self, memory_id: str, current: str | None, expected: str, superseded_by: str | None = None):
+        self.memory_id, self.current, self.expected = memory_id, current, expected
+        if current is None:
+            msg = f"memory {memory_id} no longer exists; nothing changed"
+        else:
+            msg = (f"memory {memory_id} changed since you read it: current revision is {current}, "
+                   f"you sent {expected}; nothing changed")
+            if superseded_by:
+                msg += f" (it was replaced by {superseded_by})"
+        super().__init__(msg + ". Recall it again before retrying.")
+
+
+def _check_revision(c: sqlite3.Connection, memory_id: str, expected: str | None) -> None:
+    """Inside a write transaction: refuse when the row's revision is not ``expected``."""
+    if expected is None:
+        return
+    row = c.execute("SELECT * FROM memories WHERE id=?", [memory_id]).fetchone()
+    if row is None:
+        raise RevisionConflict(memory_id, None, str(expected))
+    cur = Memory.from_row(row)
+    if cur.revision != str(expected):
+        raise RevisionConflict(memory_id, cur.revision, str(expected), cur.superseded_by)
+
+
 @dataclass
 class RememberResult:
     id: str
@@ -455,6 +482,7 @@ class MemoryStore:
         embedding_owner: str | None = None,
         _expires_at: float | None = None,
         _expires_specified: bool = False,
+        _expected_revision: str | None = None,
     ) -> RememberResult:
         """Store a memory. Dedupes exact/near repeats and supersedes stale values.
 
@@ -484,6 +512,8 @@ class MemoryStore:
 
         refined = False
         with self._write() as c:
+            if replaces:
+                _check_revision(c, replaces, _expected_revision)
             # Explicit corrections must supersede the target even when their text exists elsewhere.
             dup = None if replaces else c.execute(
                 f"SELECT * FROM memories m WHERE scope=? AND content_hash=? AND {active}",
@@ -574,9 +604,15 @@ class MemoryStore:
         return None
 
     def update(self, memory_id: str, content: str | None = None, *, scrub_secrets: bool = True,
-               embedding_owner: str | None = None, **changes: Any) -> RememberResult:
-        """Revise a memory. Content changes create a new version (history preserved)."""
+               embedding_owner: str | None = None, expected_revision: str | None = None,
+               **changes: Any) -> RememberResult:
+        """Revise a memory. Content changes create a new version (history preserved).
+
+        ``expected_revision`` (from recall or history) makes the write conditional: when the memory
+        changed since it was read, ``RevisionConflict`` is raised and nothing is written."""
         old = self.get(memory_id)
+        if expected_revision is not None and old is not None and old.revision != str(expected_revision):
+            raise RevisionConflict(memory_id, old.revision, str(expected_revision), old.superseded_by)
         if old is None or old.superseded_by or old.deleted_at:
             raise KeyError(f"no active memory {memory_id!r}")
         if content is None or content.strip() == old.content:
@@ -593,6 +629,7 @@ class MemoryStore:
                 params.append(json.dumps({**old.meta, **changes["meta"]}))
             if sets:
                 with self._write() as c:
+                    _check_revision(c, memory_id, expected_revision)
                     c.execute(
                         f"UPDATE memories SET {', '.join(sets)}, updated_at=? WHERE id=?",
                         [*params, self.clock(), memory_id],
@@ -613,6 +650,7 @@ class MemoryStore:
             _expires_specified=True,
             scrub_secrets=scrub_secrets,
             embedding_owner=embedding_owner,
+            _expected_revision=None if expected_revision is None else str(expected_revision),
         )
         return res
 
@@ -625,7 +663,7 @@ class MemoryStore:
         return bool(n)
 
     def forget(self, memory_id: str | None = None, *, scope: str | None = None, key: str | None = None,
-               hard: bool = False) -> int:
+               hard: bool = False, expected_revision: str | None = None) -> int:
         """Soft-delete (default) or hard-delete by id, or by scope+key. Returns rows affected.
 
         A hard delete is a real delete: the row, every older version it replaced, its vectors, its
@@ -638,12 +676,18 @@ class MemoryStore:
             where, params = "scope=? AND key=?", [scope.strip("/"), key]
         else:
             raise ValueError("forget needs an id, or scope and key")
+        if expected_revision is not None and not memory_id:
+            raise ValueError("expected_revision needs an id")
         if not hard:
             with self._write() as c:
+                if memory_id:
+                    _check_revision(c, memory_id, expected_revision)
                 return c.execute(
                     f"UPDATE memories SET deleted_at=? WHERE {where} AND deleted_at IS NULL", [self.clock(), *params]
                 ).rowcount
         with self._write() as c:
+            if memory_id:
+                _check_revision(c, memory_id, expected_revision)
             ids = [r[0] for r in c.execute(f"SELECT id FROM memories WHERE {where}", params)]
             seen = set(ids)
             frontier = list(ids)
