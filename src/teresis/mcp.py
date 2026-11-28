@@ -99,13 +99,18 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "memory_forget",
-        "description": "Delete a memory by id, or a keyed slot by scope+key. This is a real delete: the "
+        "description": "Delete a memory by id, a keyed slot by scope+key, or by description (query). This is a real delete: the "
         "text, its older versions and its search entries are removed. Pass hard=false only for a recoverable soft-delete.",
         "inputSchema": {
             "type": "object",
             "properties": {"id": {"type": "string"}, "scope": _SCOPE, "key": {"type": "string"},
                            "hard": {"type": "boolean", "default": True},
-                           "expected_revision": _EXPECTED},
+                           "expected_revision": _EXPECTED,
+                           "query": {"type": "string", "description": "Describe what to forget instead of an id. "
+                                     "Without confirm nothing is deleted; the matching candidates are listed."},
+                           "confirm": {"type": "boolean", "default": False,
+                                       "description": "With query: delete the single clear match. Refused when "
+                                       "several memories match about equally."}},
         },
     },
     {
@@ -297,6 +302,57 @@ class Server:
         """Explicit ``agent`` argument, else the MCP client's own name from initialize."""
         return clean_agent(args.get("agent")) or self.client_name
 
+    def _guarded_read(self, args: dict) -> tuple[str | list[str], bool]:
+        """Read scopes for a search, filtered by ``scope_guard`` (then searched without inheritance)."""
+        scope, inherit = self._read_scope(args), args.get("inherit", True)
+        if self.scope_guard:
+            from .store import scope_chain
+            scopes = [scope] if isinstance(scope, str) else scope
+            scope = list(dict.fromkeys(x for s in scopes for x in (scope_chain(s) if inherit else [s])
+                                       if self.scope_guard(x)))
+            inherit = False
+        return scope, inherit
+
+    def _forget_by_query(self, a: dict) -> tuple[str, dict]:
+        """Forget by description, safely.
+
+        Without ``confirm`` nothing is deleted: the reply lists the candidates (ids and text) so the
+        caller can forget one by id. With ``confirm=true`` exactly one memory is deleted, and only
+        when it is the single strong match (it holds at least half of the query's terms and no
+        other candidate does); otherwise nothing is deleted and the candidates are listed.
+        """
+        from . import text as _text
+
+        query = str(a.get("query") or "").strip()
+        scope, inherit = self._guarded_read(a)
+        hits = self.store.recall(query, scope=scope, inherit=inherit, k=10, touch=False,
+                                 exclude_kinds=("episode",), expand_entities=False)
+        q_terms = _text.term_set(query)
+        cands, strong = [], []
+        for m in hits:
+            terms = _text.term_set(m.content)
+            cover = len(q_terms & terms) / len(q_terms) if q_terms else 0.0
+            if cover <= 0:
+                continue  # fuzzy-only hits never count as a description match
+            cands.append({"id": m.id, "content": _clip(m.content), "scope": m.scope,
+                          "revision": m.revision, "match": round(cover, 2)})
+            if cover >= 0.5:
+                strong.append(m)
+        listing = "\n".join(f"[{c['id']}] ({c['scope']}) {c['content']}" for c in cands)
+        if not a.get("confirm"):
+            text = (f"nothing deleted: {len(cands)} candidate(s). Forget one by id, or repeat with "
+                    f"confirm=true to delete a single clear match.\n{listing}" if cands else
+                    "nothing deleted: no memory matches that description.")
+            return text, {"forgotten": 0, "candidates": cands}
+        if len(strong) != 1:
+            why = "no memory clearly matches" if not strong else f"{len(strong)} memories match about equally"
+            text = f"nothing deleted: {why}. Forget one by id.\n{listing}".rstrip()
+            return text, {"forgotten": 0, "candidates": cands}
+        target = strong[0]
+        n = self.store.forget(target.id, hard=bool(a.get("hard", True)), expected_revision=target.revision)
+        return (f"forgot {n} memor{'y' if n == 1 else 'ies'}: [{target.id}] {_clip(target.content)}",
+                {"forgotten": n, "id": target.id, "candidates": cands})
+
     def _scope(self, args: dict) -> str:
         return args.get("scope") or self.write_scope
 
@@ -324,12 +380,7 @@ class Server:
             msg = f"{r.status}: {r.id}" + (f" (replaced {', '.join(r.replaced)})" if r.replaced else "")
             return msg, r.to_dict()
         if name == "memory_recall":
-            scope, inherit = self._read_scope(a), a.get("inherit", True)
-            if self.scope_guard:
-                from .store import scope_chain
-                scopes = [scope] if isinstance(scope, str) else scope
-                scope = list(dict.fromkeys(x for s in scopes for x in (scope_chain(s) if inherit else [s]) if self.scope_guard(x)))
-                inherit = False
+            scope, inherit = self._guarded_read(a)
             mems = s.recall(
                 a.get("query", ""), scope=scope, inherit=inherit, kinds=a.get("kinds"),
                 tags=a.get("tags"), k=int(a.get("k", 8)), budget_tokens=a.get("budget_tokens"),
@@ -352,6 +403,8 @@ class Server:
                          **changes)
             return f"{r.status}: {r.id}", r.to_dict()
         if name == "memory_forget":
+            if not a.get("id") and not (a.get("scope") and a.get("key")) and a.get("query"):
+                return self._forget_by_query(a)
             n = s.forget(a.get("id"), scope=a.get("scope"), key=a.get("key"), hard=bool(a.get("hard", True)),
                          expected_revision=_opt_str(a.get("expected_revision")))
             return f"forgot {n} memor{'y' if n == 1 else 'ies'}", {"forgotten": n}
