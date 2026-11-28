@@ -387,6 +387,7 @@ class Server:
                 a.get("query", ""), scope=scope, inherit=inherit, kinds=a.get("kinds"),
                 tags=a.get("tags"), k=int(a.get("k", 8)), budget_tokens=a.get("budget_tokens"),
             )
+            mems = s.abstain_weak(a.get("query", ""), mems)
             return _fmt(mems), {"memories": _clip_dicts(mems)}
         if name == "memory_context":
             scope = self._read_scope(a)

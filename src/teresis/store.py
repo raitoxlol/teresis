@@ -1050,6 +1050,42 @@ class MemoryStore:
         scored.sort(key=lambda m: m.score or 0, reverse=True)
         return scored
 
+    def abstain_weak(self, query: str, mems: list[Memory], *, min_terms: float = 0.34,
+                     min_weight: float = 0.15) -> list[Memory]:
+        """Drop lexical hits that only share filler with the question.
+
+        A hit is dropped when it holds under ``min_terms`` of the query's meaningful terms AND those
+        terms carry under ``min_weight`` of the query's IDF weight (they are common in the store).
+        "When does my passport expire, near which date?" then returns nothing instead of every row
+        that says "near". Used only without an embedder: a vector match is evidence of its own."""
+        if not mems or self.embedder is not None:
+            return mems
+        q_terms: dict[str, str] = {}
+        for tok in T.tokens(query or ""):
+            q_terms.setdefault(T._stem(tok), tok)
+        if len(q_terms) < 3:
+            return mems
+        active, aparams = self._active_sql("m")
+        total = self._q(f"SELECT count(*) FROM memories m WHERE {active}", aparams)[0][0] or 1
+        idf: dict[str, float] = {}
+        for stem, tok in q_terms.items():
+            try:
+                df = self._q(f"SELECT count(*) FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
+                             f"WHERE memories_fts MATCH ? AND {active}", ['"' + tok.replace('"', '') + '"', *aparams])[0][0]
+            except sqlite3.OperationalError:
+                df = 0
+            idf[stem] = math.log((total + 1) / (df + 0.5))
+        whole = sum(max(v, 0.0) for v in idf.values()) or 1.0
+        out = []
+        for m in mems:
+            shared = set(q_terms) & T.term_set(m.content + " " + " ".join(m.tags) + " " + (m.key or ""))
+            cover = len(shared) / len(q_terms)
+            weight = sum(max(idf[t], 0.0) for t in shared) / whole
+            if cover < min_terms and weight < min_weight:
+                continue
+            out.append(m)
+        return out
+
     def lexical_matches(self, query: str, *, limit: int = 50) -> list[Memory]:
         """Rows the word index matches for ``query`` in any scope and any state (superseded,
         forgotten, expired, candidate), best first. Read-only; explains what recall left out."""
