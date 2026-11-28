@@ -20,5 +20,9 @@ class KeyedExpiryTests(unittest.TestCase):
             final = store.get(replaced.id)
             assert final is not None
             self.assertEqual(final.expires_at, now[0] + 3 * 86400)
+            cleared = store.update(replaced.id, content='new color violet', expires_at=None)
+            cleared_row = store.get(cleared.id)
+            assert cleared_row is not None
+            self.assertIsNone(cleared_row.expires_at)
         finally:
             store.close()
