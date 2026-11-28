@@ -223,6 +223,18 @@ def build_parser() -> argparse.ArgumentParser:
     spl.add_argument("--key-env", default="TERESIS_SYNC_KEY")
     spl.add_argument("--dry-run", action="store_true")
 
+    va = sub.add_parser("vault", help="Obsidian vault: one Markdown note per memory")
+    va_sub = va.add_subparsers(dest="vault_cmd", required=True)
+    ve = va_sub.add_parser("export", parents=[common], help="write one note per active memory into DIR")
+    ve.add_argument("dir")
+    ve.add_argument("-s", "--scope", help="only this scope (and its sub-scopes)")
+    vi = va_sub.add_parser("import", parents=[common],
+                           help="apply vault edits to the database (never writes to the vault)")
+    vi.add_argument("dir")
+    vi.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
+    vi.add_argument("--accept-deletes", action="store_true",
+                    help="soft-delete memories whose exported note was removed from the vault")
+
     lk = sub.add_parser("link", help="attach an entity to a memory", parents=[common])
     lk.add_argument("id")
     lk.add_argument("entity")
@@ -491,6 +503,32 @@ def main(argv: list[str] | None = None) -> int:
                 _sync.pull(args.src, inp)
                 recs = _sync.read_bundle(inp, pw)
                 print(json.dumps(_sync.merge(store, recs, dry_run=args.dry_run)))
+        elif args.cmd == "vault":
+            from . import vault as _vault
+
+            if args.vault_cmd == "export":
+                rep_ = _vault.export(store, args.dir, scope=args.scope)
+                if args.json:
+                    print(json.dumps(rep_, indent=2))
+                else:
+                    print(f"vault export → {rep_['vault']}: wrote {len(rep_['written'])}, "
+                          f"unchanged {rep_['unchanged']}, skipped {len(rep_['skipped'])}")
+                    for sk in rep_["skipped"]:
+                        print(f"  skipped {sk['path']}: {sk['reason']}")
+            else:
+                res = _vault.import_(store, args.dir, dry_run=args.dry_run, accept_deletes=args.accept_deletes)
+                if args.json:
+                    print(json.dumps(res, indent=2))
+                else:
+                    mode = "dry-run" if args.dry_run else ("applied" if res["applied"] else "not applied")
+                    print(f"vault import ({mode}): {len(res['creates'])} new, {len(res['updates'])} edited, "
+                          f"{len(res['deletes'])} removed from the vault"
+                          + ("" if args.accept_deletes else " (kept; pass --accept-deletes)")
+                          + f", {len(res['conflicts'])} conflicts, {res['unchanged']} unchanged")
+                    for c in res["conflicts"]:
+                        print(f"  conflict {c['path']} ({c['id']}): {c['reason']}")
+                if res["conflicts"]:
+                    return 2
         elif args.cmd == "link":
             print(store.link(args.id, args.entity, kind=args.kind, weight=args.weight))
         elif args.cmd == "unlink":
