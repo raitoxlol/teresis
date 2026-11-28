@@ -711,7 +711,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             return json.dumps({"result": "Nothing was injected from memory in this or the previous "
                                          "turn. Pass an id from memory_recall."})
         notes = {**self._prev_reasons, **self._last_reasons}
-        text, data = why_reply(self._store, [("This turn", this_ids), ("Previous turn", prev_ids)], notes=notes)
+        text, data = why_reply(self._store, [("This turn", this_ids), ("Previous turn", prev_ids)], notes=notes,
+                               allowed=self._scope_allowed)
         return json.dumps({"result": text, **data}, default=str)
 
     def _scope_allowed(self, scope: Any) -> bool:

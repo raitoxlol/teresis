@@ -205,7 +205,7 @@ def _clip_receipt(r: dict) -> dict:
 
 
 def why_reply(store: MemoryStore, groups: list[tuple[str, list[str]]],
-              notes: dict[str, str] | None = None) -> tuple[str, dict]:
+              notes: dict[str, str] | None = None, allowed=None) -> tuple[str, dict]:
     """memory_why text and data for ``(label, ids)`` groups, bounded like other tool replies.
 
     Each text field is clipped to MAX_TOOL_ITEM_CHARS. Receipts and missing ids stop at
@@ -222,7 +222,7 @@ def why_reply(store: MemoryStore, groups: list[tuple[str, list[str]]],
     for label, ids in groups:
         if not ids:
             continue
-        _, data = _receipt.explain(store, ids)
+        _, data = _receipt.explain(store, ids, allowed)
         shown: list[dict] = []
         gone: list[str] = []
         for item in [_clip_receipt(r) for r in data["receipts"]] + [_clip(i) for i in data["missing"]]:
@@ -391,7 +391,8 @@ class Server:
             text = (f"nothing deleted: [{target.id}] is not the revision you previewed ({expected}); it was "
                     f"changed or replaced since. Preview again.\n{listing}").rstrip()
             return text, {"forgotten": 0, "candidates": cands}
-        n = self.store.forget(target.id, hard=bool(a.get("hard", True)), expected_revision=target.revision)
+        n = self.store.forget(target.id, hard=bool(a.get("hard", True)), expected_revision=target.revision,
+                              allowed=self._scope_ok)
         return (f"forgot {n} memor{'y' if n == 1 else 'ies'}: [{target.id}] {_clip(target.content)}",
                 {"forgotten": n, "id": target.id, "candidates": cands})
 
@@ -455,16 +456,16 @@ class Server:
             if not a.get("id") and not (a.get("scope") and a.get("key")) and a.get("query"):
                 return self._forget_by_query(a)
             n = s.forget(a.get("id"), scope=a.get("scope"), key=a.get("key"), hard=bool(a.get("hard", True)),
-                         expected_revision=_opt_str(a.get("expected_revision")))
+                         expected_revision=_opt_str(a.get("expected_revision")), allowed=self._scope_ok)
             return f"forgot {n} memor{'y' if n == 1 else 'ies'}", {"forgotten": n}
         if name == "memory_history":
-            mems = s.history(a.get("id"), scope=a.get("scope"), key=a.get("key"))
+            mems = s.history(a.get("id"), scope=a.get("scope"), key=a.get("key"), allowed=self._scope_ok)
             return _fmt(mems), {"versions": _clip_dicts(mems)}
         if name == "memory_why":
             ids = [str(i) for i in (a.get("ids") or [])] + ([str(a["id"])] if a.get("id") else [])
             if not ids:
                 raise ValueError("memory_why needs an id")
-            return why_reply(s, [("", ids)])
+            return why_reply(s, [("", ids)], allowed=self._scope_ok)
         if name == "memory_feedback":
             r = s.feedback(a["id"], bool(a["helpful"]))
             return f"importance now {r['importance']}" + (" (flagged for review)" if r["flagged"] else ""), r

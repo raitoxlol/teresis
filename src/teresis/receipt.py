@@ -23,10 +23,11 @@ _SAID = {
 }
 
 
-def receipt(store, memory_id: str) -> dict[str, Any] | None:
-    """One receipt for ``memory_id``, or None when the id does not exist."""
+def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
+    """One receipt for ``memory_id``, or None when the id does not exist (or, with ``allowed``,
+    a scope predicate, when the caller may not read it). Replaced versions it may not read are left out."""
     m = store.get(memory_id)
-    if m is None:
+    if m is None or (allowed is not None and not allowed(m.scope)):
         return None
     meta = m.meta or {}
     origin = P.effective_origin(meta, m.source, m.kind)
@@ -40,8 +41,9 @@ def receipt(store, memory_id: str) -> dict[str, Any] | None:
         status = "candidate"
     else:
         status = "current"
-    chain = store.history(memory_id)
-    earlier = [v for v in chain[: chain.index(m)] if v.id != m.id][-3:]
+    chain = store.history(memory_id, allowed=allowed)
+    pos = next((i for i, v in enumerate(chain) if v.id == m.id), 0)
+    earlier = [v for v in chain[:pos] if v.id != m.id][-3:]
     replaced = [{"id": v.id, "content": v.content, "created": day_of(v.created_at),
                  "until": day_of(v.superseded_at) if v.superseded_at else None} for v in earlier]
     return {
@@ -110,7 +112,7 @@ def render(receipts: list[dict[str, Any]], missing: list[str], notes: dict[str, 
     return "\n\n".join(blocks)
 
 
-def explain(store, ids: list[str]) -> tuple[str, dict[str, Any]]:
+def explain(store, ids: list[str], allowed=None) -> tuple[str, dict[str, Any]]:
     """Receipts for ``ids`` (de-duplicated, order kept) plus the rendered text."""
     seen: dict[str, None] = {}
     for i in ids:
@@ -118,6 +120,6 @@ def explain(store, ids: list[str]) -> tuple[str, dict[str, Any]]:
             seen[str(i)] = None
     receipts, missing = [], []
     for i in seen:
-        r = receipt(store, i)
+        r = receipt(store, i, allowed)
         (receipts if r else missing).append(r if r else i)
     return render(receipts, missing), {"receipts": receipts, "missing": missing}

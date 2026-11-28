@@ -15,7 +15,7 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Sequence
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from . import embed as _embed
 from . import entities as _entities
@@ -180,6 +180,12 @@ _STATES_TIME = re.compile(
     r"\b\d{1,2}[:.]\d{2}\b|\b\d{1,2}\s?(?:am|pm)\b|\b(?:mon|tues|wednes|thurs|fri|satur|sun)days?\b"
     r"|\b(?:noon|midnight|morning|evening|tonight|tomorrow)\b|\b\d{4}-\d{2}-\d{2}\b"
     r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}\b", re.I)
+
+
+# Meta fields that describe one write (who, where, from what file). A new version written by
+# someone else (its meta names a new ``origin``) does not inherit them from the version it replaces.
+_WRITE_PROVENANCE = frozenset({"origin", "trust", "agent", "author", "platform", "profile", "source_file",
+                               "session_id", "promoted_by", "message_id", "turn_id"})
 
 
 def revision_of(memory_id: str, scope: str, kind: str, key: str | None, content: str, tags: Any,
@@ -737,7 +743,9 @@ class MemoryStore:
             importance=changes.get("importance", old.importance),
             pinned=changes.get("pinned", old.pinned),
             source=changes.get("source", old.source),
-            meta={**old.meta, **changes.get("meta", {})},
+            meta={**(old.meta if "origin" not in changes.get("meta", {}) else
+                     {k: v for k, v in old.meta.items() if k not in _WRITE_PROVENANCE}),
+                  **changes.get("meta", {})},
             replaces=memory_id,
             _expires_at=changes.get("expires_at", old.expires_at),
             _expires_specified=True,
@@ -756,12 +764,16 @@ class MemoryStore:
         return bool(n)
 
     def forget(self, memory_id: str | None = None, *, scope: str | None = None, key: str | None = None,
-               hard: bool = False, expected_revision: str | None = None) -> int:
+               hard: bool = False, expected_revision: str | None = None,
+               allowed: Callable[[str], bool] | None = None) -> int:
         """Soft-delete (default) or hard-delete by id, or by scope+key. Returns rows affected.
 
         A hard delete is a real delete: the row, every older version it replaced, its vectors, its
         search-index entries and any entity that only it mentioned are removed, and the freed pages
         are zeroed and the WAL emptied (best effort when another connection holds a read lock).
+
+        ``allowed`` (a scope predicate) limits a hard delete to versions the caller may touch: a
+        replaced version in another scope is neither deleted nor followed.
         """
         if memory_id:
             where, params = "id=?", [memory_id]
@@ -782,12 +794,13 @@ class MemoryStore:
             if memory_id:
                 _check_revision(c, memory_id, expected_revision)
             ids = [r[0] for r in c.execute(f"SELECT id FROM memories WHERE {where}", params)]
-            n = self._hard_delete(c, ids)
+            n = self._hard_delete(c, ids, allowed=allowed)
         if n:
             self._scrub_indexes()
         return n
 
-    def _hard_delete(self, c: sqlite3.Connection, ids: Iterable[str], *, at: float | None = None) -> int:
+    def _hard_delete(self, c: sqlite3.Connection, ids: Iterable[str], *, at: float | None = None,
+                     allowed: Callable[[str], bool] | None = None) -> int:
         """Inside a write transaction: delete ``ids`` and every older version they replaced, and
         leave a tombstone for each, so the delete and its tombstone commit (or fail) together."""
         seen = set(i for i in ids if i)
@@ -795,7 +808,8 @@ class MemoryStore:
         while frontier:  # older versions this row replaced, transitively
             marks = ",".join("?" * len(frontier))
             frontier = [r[0] for r in c.execute(
-                f"SELECT id FROM memories WHERE superseded_by IN ({marks})", frontier) if r[0] not in seen]
+                f"SELECT id, scope FROM memories WHERE superseded_by IN ({marks})", frontier)
+                if r[0] not in seen and (allowed is None or allowed(r[1]))]
             seen.update(frontier)
         doomed = sorted(seen)
         self._add_tombstones(c, doomed, at=at)
@@ -880,18 +894,25 @@ class MemoryStore:
         rows = self._q("SELECT * FROM memories WHERE id=?", [memory_id])
         return Memory.from_row(rows[0]) if rows else None
 
-    def history(self, memory_id: str | None = None, *, scope: str | None = None, key: str | None = None) -> list[Memory]:
-        """All versions of a fact, oldest first."""
+    def history(self, memory_id: str | None = None, *, scope: str | None = None, key: str | None = None,
+                allowed: Callable[[str], bool] | None = None) -> list[Memory]:
+        """All versions of a fact, oldest first.
+
+        ``allowed`` (a scope predicate) stops the walk at a version the caller may not read, so a
+        chain that crosses into another profile's scope is never followed."""
+        ok = (lambda m: m is not None) if allowed is None else (lambda m: m is not None and allowed(m.scope))
         if scope and key:
             rows = self._q("SELECT * FROM memories WHERE scope=? AND key=? ORDER BY created_at", [scope.strip("/"), key])
-            return [Memory.from_row(r) for r in rows]
+            return [m for m in map(Memory.from_row, rows) if ok(m)]
         if not memory_id:
             raise ValueError("history needs an id, or scope and key")
         chain: list[Memory] = []
         seen: set[str] = set()
         cur = self.get(memory_id)
+        if not ok(cur):
+            return []
         # walk back to the root
-        while cur is not None and cur.id not in seen:
+        while ok(cur) and cur.id not in seen:
             seen.add(cur.id)
             chain.insert(0, cur)
             prev = self._q("SELECT * FROM memories WHERE superseded_by=? ORDER BY created_at DESC LIMIT 1", [cur.id])
@@ -900,7 +921,7 @@ class MemoryStore:
         cur = chain[-1] if chain else None
         while cur is not None and cur.superseded_by and cur.superseded_by not in seen:
             nxt = self.get(cur.superseded_by)
-            if nxt is None:
+            if not ok(nxt):
                 break
             seen.add(nxt.id)
             chain.append(nxt)
