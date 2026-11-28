@@ -406,8 +406,11 @@ class ReasonCodeTests(ProviderMixin, unittest.TestCase):
         dups = [(d.id, d.reason, d.via) for d in packet.dropped if d.stage == "linked"]
         first, second = packet.ids
         self.assertEqual(dups, [(second, E.DUPLICATE, first), (first, E.DUPLICATE, second)])
-        # A row below the floor as a direct hit can still come in as the linked peer.
-        packet = self.build(p, "Priya billing service leave owner", options=E.PacketOptions(linked=True))
+        # A row below the floor as a direct hit can still come in as the linked peer: `a` shares only
+        # the entity word "Priya" with the question, `b` also has the distinctive "leave". (Ranking
+        # weighs every word in the caller's scope above zero, so the question carries no words both
+        # rows share besides the entity.)
+        packet = self.build(p, "Priya leave owner", options=E.PacketOptions(linked=True))
         self.assertEqual([it.role for it in packet.items], ["direct", "linked"])
         self.assertEqual(self.reasons(packet)[packet.ids[1]], E.BELOW_FLOOR)
         # Episodes: one repeats an admitted fact; of the other three matching turns two fit and one

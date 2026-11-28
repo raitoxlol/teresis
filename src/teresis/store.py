@@ -172,6 +172,8 @@ _MOVED_FROM = re.compile(
     r"(?:to|for|with)\b", re.I)
 
 
+_FTS_WORD = re.compile(r"[^\W_]+", re.UNICODE)
+
 # A question that asks for a time or date, and text that states one.
 _ASKS_TIME = re.compile(r"(?:^|[.?!]\s*)(?:when|what time|what day|which day|how early|how late)\b", re.I)
 _STATES_TIME = re.compile(
@@ -1038,14 +1040,20 @@ class MemoryStore:
         rows_by_id: dict[str, sqlite3.Row] = {}
 
         if w.fts > 0 and (fq := T.fts_query(query)):
+            # FTS5's bm25() takes its statistics from every row in the index, so rows in scopes the
+            # caller cannot see would shift this caller's ranking. FTS finds the candidates; they
+            # are scored with BM25 statistics from the rows the caller can see (``base_where``).
             rows = self._q(
-                f"SELECT m.*, -bm25(memories_fts, 1.0, 0.6, 1.5) AS _s FROM memories_fts f "
-                f"JOIN memories m ON m.rowid=f.rowid WHERE memories_fts MATCH ? AND {base_where} "
-                f"ORDER BY _s DESC LIMIT ?",
-                [fq, *base_params, n],
+                f"SELECT m.* FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
+                f"WHERE memories_fts MATCH ? AND {base_where} "
+                f"ORDER BY bm25(memories_fts, 1.0, 0.6, 1.5), m.id LIMIT ?",
+                [fq, *base_params, n * 4],
             )
-            channels["fts"] = {r["id"]: max(0.0, r["_s"]) for r in rows}
-            rows_by_id.update((r["id"], r) for r in rows)
+            if rows:
+                local = self._visible_bm25(fq, rows, base_where, base_params)
+                rows = sorted(rows, key=lambda r: (-local[r["id"]], r["id"]))[:n]
+                channels["fts"] = {r["id"]: local[r["id"]] for r in rows}
+                rows_by_id.update((r["id"], r) for r in rows)
 
         if w.trigram > 0 and (tq := T.trigram_query(query)):
             rows = self._q(
@@ -1116,6 +1124,56 @@ class MemoryStore:
             scored.append(mem)
         scored.sort(key=lambda m: m.score or 0, reverse=True)
         return scored
+
+    def _visible_bm25(self, fq: str, rows: list[sqlite3.Row], base_where: str,
+                      base_params: list[Any]) -> dict[str, float]:
+        """BM25 (k1=1.2, b=0.75; content 1.0, tags 0.6, key 1.5) of ``rows`` for the OR-query
+        ``fq``, with document counts and lengths taken only from rows matching ``base_where``."""
+        k1, b = 1.2, 0.75
+        terms = [t[1:-1].replace('""', '"') for t in fq.split(" OR ") if len(t) >= 2]
+        stat = self._q(f"SELECT count(*), avg(length(m.content)) FROM memories m WHERE {base_where}",
+                       base_params)[0]
+        total, avgdl = int(stat[0] or 0), float(stat[1] or 1.0) or 1.0
+        idf: dict[str, float] = {}
+        for t in terms:
+            try:
+                df = self._q(f"SELECT count(*) FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
+                             f"WHERE memories_fts MATCH ? AND {base_where}",
+                             ['"' + t.replace('"', '""') + '"', *base_params])[0][0]
+            except sqlite3.OperationalError:
+                df = 0
+            # A flat, always-positive IDF: a word every visible row shares still counts for a little,
+            # so a small scope (a few rows that all say "billing service") ranks sensibly.
+            idf[t] = math.log(1 + (total + 1) / (df + 0.5))
+
+        normed: dict[str, str] = {}  # each distinct word is stemmed once per call
+
+        def norm(tok: str) -> str:  # close to the porter stems FTS matched on ("services" ~ "service")
+            if (out := normed.get(tok)) is None:
+                out = T._stem(tok)
+                out = normed[tok] = out[:-1] if len(out) > 3 and out.endswith("e") else out
+            return out
+
+        qn = {t: norm(t) for t in terms}
+
+        def same(tok: str, q: str) -> bool:
+            return tok == q or norm(tok) == qn[q]
+
+        out: dict[str, float] = {}
+        for r in rows:
+            # Split like FTS5's unicode61 tokenizer: "billing.region" and "us-east-2" are several words.
+            fields = [(_FTS_WORD.findall((r["content"] or "").casefold()), 1.0, len(r["content"] or "") / avgdl),
+                      (_FTS_WORD.findall((r["tags"] or "").casefold()), 0.6, None),
+                      (_FTS_WORD.findall((r["key"] or "").casefold()), 1.5, None)]
+            score = 0.0
+            for t in terms:
+                for toks, weight, rel_len in fields:
+                    tf = sum(1 for x in toks if same(x, t))
+                    if tf:
+                        lnorm = (1 - b + b * rel_len) if rel_len is not None else 1.0
+                        score += idf[t] * weight * tf * (k1 + 1) / (tf + k1 * lnorm)
+            out[r["id"]] = score if score > 0 else 1e-6  # FTS matched it (e.g. by stem): keep it last
+        return out
 
     def abstain_weak(self, query: str, mems: list[Memory], *, min_terms: float = 0.34,
                      min_weight: float = 0.15) -> list[Memory]:
