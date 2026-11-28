@@ -12,7 +12,16 @@
 
 ### Changed
 - A hard forget leaves a bare-id tombstone, so `sync merge`, `sync import` and `teresis import` never bring the memory back, and bundles carry the forget to peers (who hard-delete that id too).
-- `teresis export` leaves out soft-deleted memories unless `--include-deleted` is passed.
+- `teresis export` leaves out soft-deleted memories unless `--include-deleted` is passed, and says on stderr how many it left out.
+- Vault export writes through a random `O_EXCL|O_NOFOLLOW` temporary file and never replaces a file it did not write (another note, an unreadable or binary file, a `teresis: ignore` note, a symlink). Filenames and frontmatter are redacted like the body. Export removes the untouched note of a forgotten memory and lists edited ones under `kept_edited`.
+- Vault import: two notes claiming one memory with an edit is a conflict (nothing applied, exit 2); a note of a forgotten memory is reported under `blocked_forgotten` and never brings it back; a `key` or `scope` edit in frontmatter applies as a new version in that slot/scope; `--scope` limits the import, and a note moved outside it is a conflict. A note that cannot be read (or sits in an unreadable folder) is never treated as deleted.
+- Sync tombstones carry their scope: a scoped bundle carries only its own scopes' tombstones, and a peer tombstone never deletes a row written here after it. The delete and its tombstone are one transaction.
+- `memory_forget` with `query` and `confirm=true` needs at least two matching words and honours the preview's `expected_revision`.
+- A memory's `revision` also covers importance and provenance (origin, trust, agent). Vault notes exported with the older revision still import.
+- `memory_update` with unchanged text keeps the original author and origin.
+- MCP by-id calls (`memory_update`, `memory_forget`, `memory_history`, `memory_why`, `memory_feedback`) cannot reach another `hermes/<profile>` namespace, including prefix siblings such as `hermes/ops-staging` next to `hermes/ops`.
+- The Hermes provider records `hermes/<profile>` as the agent of its writes. Subagent, cron and flush contexts no longer write recall bookkeeping.
+- Unkeyed corrections: "moved from 9:30 to 10:15" links; a "moved X from A" about another subject no longer marks an unrelated statement as corrected; `memory_context` leaves out a statement whose correction it already holds. "When" questions rank memories that state a time or date slightly higher.
 
 ## v0.1.1 (public preview)
 
