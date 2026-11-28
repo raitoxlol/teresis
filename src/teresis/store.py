@@ -485,7 +485,8 @@ class MemoryStore:
                 ).fetchall()
                 replaced += [r["id"] for r in rows]
                 # A correction to a timed slot must not silently extend retention.
-                if not replaces and ttl_days is None and _expires_at is None:
+                if (ttl_days is None and _expires_at is None
+                        and not any(r["id"] == replaces for r in rows)):
                     expiries = [r["expires_at"] for r in rows if r["expires_at"] is not None]
                     if expiries:
                         _expires_at = min(expiries)

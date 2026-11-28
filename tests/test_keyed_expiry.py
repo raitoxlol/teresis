@@ -26,3 +26,16 @@ class KeyedExpiryTests(unittest.TestCase):
             self.assertIsNone(cleared_row.expires_at)
         finally:
             store.close()
+
+    def test_keyed_save_with_unrelated_replacement_keeps_slot_expiry(self):
+        store = MemoryStore(':memory:', clock=lambda: 1000000.0)
+        try:
+            timed = store.remember('blue lantern', key='lantern', ttl_days=1)
+            other = store.remember('another item', key='other')
+            replacement = store.remember('red lantern', key='lantern', replaces=other.id)
+            old = store.get(timed.id)
+            new = store.get(replacement.id)
+            assert old is not None and new is not None
+            self.assertEqual(new.expires_at, old.expires_at)
+        finally:
+            store.close()
