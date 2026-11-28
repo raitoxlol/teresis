@@ -1043,11 +1043,13 @@ class MemoryStore:
             # FTS5's bm25() takes its statistics from every row in the index, so rows in scopes the
             # caller cannot see would shift this caller's ranking. FTS finds the candidates; they
             # are scored with BM25 statistics from the rows the caller can see (``base_where``).
+            # The pool is wide (1,000 visible matches) so which rows get re-scored only depends on
+            # the FTS5 order, and so on other scopes, when a scope has more matches than that.
             rows = self._q(
                 f"SELECT m.* FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
                 f"WHERE memories_fts MATCH ? AND {base_where} "
                 f"ORDER BY bm25(memories_fts, 1.0, 0.6, 1.5), m.id LIMIT ?",
-                [fq, *base_params, n * 4],
+                [fq, *base_params, max(n * 4, 1000)],
             )
             if rows:
                 local = self._visible_bm25(fq, rows, base_where, base_params)
