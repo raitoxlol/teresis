@@ -701,10 +701,52 @@ class MemoryStore:
             for i in range(0, len(doomed), 500):
                 chunk = doomed[i:i + 500]
                 n += c.execute(f"DELETE FROM memories WHERE id IN ({','.join('?' * len(chunk))})", chunk).rowcount
+            self._add_tombstones(c, doomed)
             c.execute("DELETE FROM entities WHERE NOT EXISTS (SELECT 1 FROM memory_entities me WHERE me.entity_key=entities.key)")
         if n:
             self._scrub_indexes()
         return n
+
+    # ------------------------------------------------------------------ tombstones
+    # A hard delete leaves only the bare id (no text) in ``tombstones``, so a sync merge or an
+    # import from a stale copy cannot bring the memory back. The table is created on first use
+    # inside the writing transaction, so the schema version (and older readers) are unaffected.
+    _TOMBSTONES_DDL = "CREATE TABLE IF NOT EXISTS tombstones (id TEXT PRIMARY KEY, deleted_at REAL NOT NULL)"
+
+    def _add_tombstones(self, c: sqlite3.Connection, ids: Iterable[str]) -> None:
+        ids = [i for i in ids if i]
+        if not ids:
+            return
+        c.execute(self._TOMBSTONES_DDL)
+        now = self.clock()
+        c.executemany("INSERT OR IGNORE INTO tombstones(id, deleted_at) VALUES (?, ?)", [(i, now) for i in ids])
+
+    @staticmethod
+    def _tombstoned(c: sqlite3.Connection, ids: Iterable[str]) -> set[str]:
+        ids = [i for i in ids if i]
+        if not ids or not c.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tombstones'").fetchone():
+            return set()
+        out: set[str] = set()
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            out.update(r[0] for r in c.execute(
+                f"SELECT id FROM tombstones WHERE id IN ({','.join('?' * len(chunk))})", chunk))
+        return out
+
+    def tombstones(self) -> list[dict[str, Any]]:
+        """Ids removed by a hard delete (``{"id", "deleted_at"}``), oldest first. No text is kept."""
+        with self._lock:
+            self._ensure_fresh()
+            c = self._conn
+            if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tombstones'").fetchone():
+                return []
+            return [dict(r) for r in c.execute("SELECT id, deleted_at FROM tombstones ORDER BY deleted_at, id")]
+
+    def is_tombstoned(self, memory_id: str) -> bool:
+        with self._lock:
+            self._ensure_fresh()
+            return bool(self._tombstoned(self._conn, [memory_id]))
 
     def _scrub_indexes(self) -> None:
         """Rewrite the FTS segments and empty the WAL so deleted text does not linger on disk."""
@@ -1306,6 +1348,10 @@ class MemoryStore:
         """Hard-delete expired and long-soft-deleted memories; optimize the indexes."""
         now = self.clock()
         with self._write() as c:
+            doomed = [r[0] for r in c.execute(
+                "SELECT id FROM memories WHERE (expires_at IS NOT NULL AND expires_at <= ?)"
+                " OR (deleted_at IS NOT NULL AND deleted_at <= ?)", [now, now - purge_deleted_days * DAY])]
+            self._add_tombstones(c, doomed)
             expired = c.execute("DELETE FROM memories WHERE expires_at IS NOT NULL AND expires_at <= ?", [now]).rowcount
             purged = c.execute(
                 "DELETE FROM memories WHERE deleted_at IS NOT NULL AND deleted_at <= ?",
@@ -1366,8 +1412,12 @@ class MemoryStore:
     def import_(self, records: Iterable[dict[str, Any]]) -> int:
         """Restore an export verbatim (ids, history and timestamps preserved)."""
         n = 0
+        records = list(records)
         with self._write() as c:
+            gone = self._tombstoned(c, [str(d.get("id") or "") for d in records])
             for d in records:
+                if d.get("id") in gone:
+                    continue  # hard-forgotten here: a stale backup must not bring it back
                 d = {**d, "content": _secrets.redact_secrets(str(d["content"]))[0]}  # never restore a raw credential
                 tags = d.get("tags") or []
                 c.execute(

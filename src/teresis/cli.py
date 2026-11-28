@@ -146,7 +146,9 @@ def build_parser() -> argparse.ArgumentParser:
     m = sub.add_parser("maintain", help="purge expired/deleted, optimize indexes", parents=[common])
     m.add_argument("--vacuum", action="store_true")
     sub.add_parser("embed", help="backfill vectors with the configured embedder", parents=[common])
-    sub.add_parser("export", help="dump all memories as JSONL to stdout", parents=[common])
+    ex = sub.add_parser("export", help="dump memories (with history) as JSONL to stdout", parents=[common])
+    ex.add_argument("--include-deleted", action="store_true",
+                    help="also include soft-deleted memories (hard-deleted ones are gone for good)")
     sub.add_parser("import", help="load JSONL from stdin", parents=[common])
 
     s = sub.add_parser("serve", help="run the MCP server on stdio", parents=[common])
@@ -449,6 +451,8 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"{row['id']}  [{row['reason']}] {row['content'][:160]}")
         elif args.cmd == "export":
             for rec in store.export():
+                if rec.get("deleted_at") and not args.include_deleted:
+                    continue
                 sys.stdout.write(json.dumps(rec) + "\n")
         elif args.cmd == "import":
             print(f"imported {store.import_(json.loads(line) for line in sys.stdin if line.strip())}")
@@ -471,7 +475,7 @@ def main(argv: list[str] | None = None) -> int:
             elif args.sync_cmd == "merge":
                 other = MemoryStore(args.src, embedder=None)
                 try:
-                    recs = list(other.export())
+                    recs = list(other.export()) + _sync.tombstone_records(other)
                 finally:
                     other.close()
                 print(json.dumps(_sync.merge(store, recs, dry_run=args.dry_run)))

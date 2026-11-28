@@ -139,13 +139,16 @@ def _payload(store: MemoryStore, scopes: Iterable[str] | None = None) -> bytes:
         if wanted and rec["scope"] not in wanted:
             continue
         lines.append(json.dumps(rec, sort_keys=True))
+    if not wanted:  # hard deletes travel as bare ids, so peers drop their stale copies too
+        lines += [json.dumps({"tombstone": t["id"], "deleted_at": t["deleted_at"]}, sort_keys=True)
+                  for t in store.tombstones()]
     return ("\n".join(lines) + ("\n" if lines else "")).encode()
 
 
 def export_bundle(store: MemoryStore, out: Path, passphrase_value: str, scopes: Iterable[str] | None = None) -> dict[str, Any]:
     payload = _payload(store, scopes)
     bundle = encrypt(payload, passphrase_value)
-    bundle["memories"] = payload.count(b"\n")
+    bundle["memories"] = sum(1 for line in payload.splitlines() if line and "tombstone" not in json.loads(line))
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(out.suffix + ".tmp")
     tmp.write_text(json.dumps(bundle, indent=1) + "\n")
@@ -161,11 +164,27 @@ def read_bundle(path: Path, passphrase_value: str) -> list[dict[str, Any]]:
 
 
 # --------------------------------------------------------------------------- merge
+def tombstone_records(store: MemoryStore) -> list[dict[str, Any]]:
+    """The store's hard-delete tombstones as merge records."""
+    return [{"tombstone": t["id"], "deleted_at": t["deleted_at"]} for t in store.tombstones()]
+
+
 def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: bool = False) -> dict[str, int]:
-    """Deterministic, idempotent merge. Newer ``updated_at`` wins; keyed slots supersede."""
-    counts = {"inserted": 0, "updated": 0, "skipped": 0, "superseded": 0}
+    """Deterministic, idempotent merge. Newer ``updated_at`` wins; keyed slots supersede.
+
+    A memory hard-forgotten here (its id is in ``tombstones``) is never brought back by a peer
+    that still has it. A tombstone record from a peer (``{"tombstone": id}``) hard-deletes that
+    id here too, so a forget on one machine reaches the others."""
+    counts = {"inserted": 0, "updated": 0, "skipped": 0, "superseded": 0, "forgotten": 0}
+    records = list(records)
+    peer_gone = [str(r["tombstone"]) for r in records if isinstance(r, dict) and r.get("tombstone")]
+    records = [r for r in records if isinstance(r, dict) and not r.get("tombstone")]
     with store._write() as c:
+        gone = store._tombstoned(c, [str(r.get("id") or "") for r in records]) | set(peer_gone)
         for rec in records:
+            if rec.get("id") in gone:
+                counts["skipped"] += 1
+                continue
             rec = {k: rec.get(k) for k in _FIELDS if k in rec}
             if not rec.get("id") or not rec.get("content"):
                 counts["skipped"] += 1
@@ -237,6 +256,15 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             )
             store._link_entities(c, rec["id"], rec["content"], float(rec["updated_at"]))
             counts["inserted"] += 1
+        known = store._tombstoned(c, peer_gone)
+        if not dry_run:
+            store._add_tombstones(c, [i for i in peer_gone if i not in known])
+    for mid in dict.fromkeys(peer_gone):
+        if store.get(mid) is None:
+            continue
+        counts["forgotten"] += 1
+        if not dry_run:
+            store.forget(mid, hard=True)
     return counts
 
 
