@@ -282,7 +282,10 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
                     continue
                 note = plain  # a plain note imported earlier: give it frontmatter in place
         if note is not None:
-            if note.ignored or (note.mem_id and note.edited):
+            # A vault edit not yet in the database is never overwritten; one already imported
+            # (its text is this version's text) is rewritten in place with the new id.
+            pending = note.mem_id and note.edited and checksum(note.body) not in (checksum(m.content), checksum(body))
+            if note.ignored or pending:
                 report["skipped"].append({"id": m.id, "path": note.rel.as_posix(),
                                           "reason": "edited in the vault; run vault import first"})
                 manifest["notes"][m.id] = manifest["notes"].get(m.id) or {"path": note.rel.as_posix()}
