@@ -497,6 +497,7 @@ class MemoryStore:
         _expires_at: float | None = None,
         _expires_specified: bool = False,
         _expected_revision: str | None = None,
+        _any_scope: bool = False,
     ) -> RememberResult:
         """Store a memory. Dedupes exact/near repeats and supersedes stale values.
 
@@ -562,8 +563,8 @@ class MemoryStore:
                         _expires_at = min(expiries)
                         _expires_specified = True
             if replaces:
-                row = c.execute(f"SELECT id, expires_at FROM memories m WHERE id=? AND scope=? AND {active}",
-                                [replaces, scope, *active_params]).fetchone()
+                row = c.execute(f"SELECT id, expires_at FROM memories m WHERE id=? AND (scope=? OR ?) AND {active}",
+                                [replaces, scope, int(bool(_any_scope)), *active_params]).fetchone()
                 if row is None:
                     raise KeyError(f"no active memory {replaces!r}")
                 if ttl_days is None and not _expires_specified and row["expires_at"] is not None:

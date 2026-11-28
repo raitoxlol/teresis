@@ -232,6 +232,8 @@ def build_parser() -> argparse.ArgumentParser:
                            help="apply vault edits to the database (never writes to the vault)")
     vi.add_argument("dir")
     vi.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
+    vi.add_argument("-s", "--scope", help="only notes for this scope (and its sub-scopes); a note moved "
+                    "outside it is a conflict")
     vi.add_argument("--accept-deletes", action="store_true",
                     help="soft-delete memories whose exported note was removed from the vault")
 
@@ -514,9 +516,14 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"vault export → {rep_['vault']}: wrote {len(rep_['written'])}, "
                           f"unchanged {rep_['unchanged']}, skipped {len(rep_['skipped'])}")
                     for sk in rep_["skipped"]:
-                        print(f"  skipped {sk['path']}: {sk['reason']}")
+                        print(f"  skipped {sk.get('path') or sk.get('id')}: {sk['reason']}")
+                    for rm in rep_["removed"]:
+                        print(f"  removed {rm} (its memory was forgotten)")
+                    for ke in rep_["kept_edited"]:
+                        print(f"  kept {ke['path']}: {ke['reason']}")
             else:
-                res = _vault.import_(store, args.dir, dry_run=args.dry_run, accept_deletes=args.accept_deletes)
+                res = _vault.import_(store, args.dir, dry_run=args.dry_run, accept_deletes=args.accept_deletes,
+                                     scope=args.scope)
                 if args.json:
                     print(json.dumps(res, indent=2))
                 else:
@@ -527,6 +534,8 @@ def main(argv: list[str] | None = None) -> int:
                           + f", {len(res['conflicts'])} conflicts, {res['unchanged']} unchanged")
                     for c in res["conflicts"]:
                         print(f"  conflict {c['path']} ({c['id']}): {c['reason']}")
+                    for b in res["blocked_forgotten"]:
+                        print(f"  blocked {b['path']} ({b['id']}): {b['reason']}")
                 if res["conflicts"]:
                     return 2
         elif args.cmd == "link":
