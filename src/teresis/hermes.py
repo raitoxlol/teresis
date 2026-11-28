@@ -37,7 +37,7 @@ from . import threats as _threats
 from .evidence import ITEM_CHARS, EvidencePacket
 from .mcp import TOOLS, Server, why_reply
 from .store import MemoryStore, default_db_path
-from .text import containment, estimate_tokens, term_set, tokens
+from .text import containment, term_set, tokens
 
 log = logging.getLogger("teresis.hermes")
 
@@ -71,9 +71,9 @@ DEFAULTS: Dict[str, Any] = {
     # ("want", "like") looks relevant. Prefetch also requires a distinctive
     # term overlap; this floor drops the leftovers. Tool recall stays open.
     "prefetch_min_score": 0.45,
-    "capture_turns": True,
+    "capture_turns": False,
     "episode_ttl_days": 30,
-    "auto_extract": True,
+    "auto_extract": False,
     # Trust gate. Extraction needs a turn that is provably typed by a person.
     "system_authors": "",          # extra comma-separated author names/ids treated as non-human
     "untrusted_platforms": "",     # extra platforms whose user-role turns are never human
@@ -233,25 +233,6 @@ def _trim(text: str, n: int) -> str:
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
-def _fit_note(lines: List[str], budget: int) -> str:
-    """Render a ``[title, head, *items, tail]`` note within ``budget`` estimated tokens.
-
-    Items are dropped from the end first (with a count of what was left out), and the
-    title, head and tail stay. A budget too small even for that gets a hard cut.
-    """
-    if not lines or budget <= 0:
-        return ""
-    head, items, tail = lines[:2], lines[2:-1], lines[-1:]
-    text = ""
-    for n in range(len(items), -1, -1):
-        more = [f"- ... {len(items) - n} more not shown"] if n < len(items) else []
-        text = "\n".join(head + items[:n] + more + tail)
-        if estimate_tokens(text) <= budget:
-            return text
-    cap = 4 * budget  # estimate_tokens(t) <= budget exactly when len(t) <= 4 * budget
-    return text if len(text) <= cap else text[: cap - 1] + "…"
-
-
 # Unstemmed tokens that are too common to justify injecting a memory on their own.
 # Inflected forms are included so "likes" does not sneak past "like".
 _PREFETCH_WEAK = frozenset(
@@ -318,13 +299,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._identity = ""
         self._last_ids: List[str] = []
         self._prev_ids: List[str] = []
-        self._turn_human = False
         self._turn_author = ""
-        self._review_note = ""
-        self._review_lines: List[str] = []
-        self._offer_path = None
-        # In-memory offers for a ``:memory:`` db: same keying and bounds as the offer file.
-        self._offers: Dict[str, Any] = {}
         self._init_error = ""
 
     # -- identity ----------------------------------------------------------
@@ -372,7 +347,6 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             reranker = None
         try:
             db_path = self._db_path(hermes_home)
-            self._offer_path = _review.offer_path(db_path)
             self._store = MemoryStore(db_path, embedder=embedder, reranker=reranker,
                                       busy_timeout=float(self._config.get("busy_timeout", 5)))
         except Exception as exc:
@@ -397,14 +371,6 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
     def on_session_switch(self, new_session_id: str, *, parent_session_id: str = "", reset: bool = False,
                           rewound: bool = False, **kwargs) -> None:
         self._session_id = str(new_session_id or "").strip() or self._session_id
-        parent = str(parent_session_id or "").strip()
-        # Compression and /branch continue the same conversation under a new id (reset=False),
-        # so a pending review list follows it. /new (reset=True) starts fresh: no carry-over.
-        if parent and not reset and parent != self._session_id and self._store and self._write_enabled:
-            try:
-                self._carry_offer(parent, self._session_id)
-            except Exception as exc:
-                log.debug("teresis offer carry-over failed: %s", exc)
 
     # -- prompt ------------------------------------------------------------
     def system_prompt_block(self) -> str:
@@ -420,64 +386,12 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             "- Search deeper with memory_recall; rate memories you used with memory_feedback.\n"
             "- If the user asks why you know or said something, call memory_why (no arguments explains "
             "what was injected this turn and last turn) and cite the source.\n"
-            "- memory_review lists memories awaiting the user's approval. Only the user's own reply "
-            "(\"keep 1 3\", \"drop 2\") changes them; after such a reply, confirm what the injected "
-            "\"Memory review\" note says.\n"
             "- Never store secrets, credentials or tokens."
         )
 
-    def _set_review_note(self, lines: List[str]) -> None:
-        self._review_lines = list(lines)
-        self._review_note = "\n".join(lines)
-
     def on_turn_start(self, turn_number: int, message: str, **kwargs) -> None:
-        try:
-            self._prev_ids, self._last_ids = self._last_ids, []
-            self._set_review_note([])
-            author_id = kwargs.get("author_id")
-            author_name = kwargs.get("author_name")
-            author_is_bot = kwargs.get("author_is_bot")
-            turn_author = ({"id": author_id, "name": author_name, "is_bot": bool(author_is_bot)}
-                           if (author_id or author_name or author_is_bot) else None)
-            authored = _extract.user_authored_text(message if isinstance(message, str) else str(message or ""))
-            self._turn_human = self._turn_is_human(turn_author, authored)[0]
-            self._turn_author = str(author_name or "")
-            if not (self._store and self._write_enabled):
-                return
-            actions = _review.parse_reply(authored) if self._turn_human else None
-            if not actions:
-                # Hermes calls this before the model runs, so a list shown in this turn is saved
-                # after this point. A list is answered right after it is shown: any other turn
-                # closes it, so a later "drop 2" about some other numbered list cannot reach it.
-                self._expire_offer()
-                return
-            offer = self._load_offer()
-            if not offer:
-                self._set_review_note([
-                    "## Memory review (teresis)",
-                    "The user's message reads as a memory review reply, but no review list is pending "
-                    "in this conversation, so nothing was changed. A list can only be answered in the "
-                    "messages right after it is shown, and for at most 24 hours.",
-                    "If they meant memories, tell them nothing was changed and show the list again with "
-                    "memory_review so they can answer its new numbers; otherwise ignore this note.",
-                ])
-                return
-            res = _review.apply_reply(
-                self._store, offer, actions, by="chat-review",
-                meta={"approved_by": self._turn_author or "user",
-                      "approved_on": self._platform or "unknown"})
-            kept, dropped, skipped = res["kept"], res["dropped"], res["skipped"]
-            if not (kept or dropped or skipped):
-                return
-            head = (f"Applied from the user's own message: kept {len(kept)}, dropped {len(dropped)}"
-                    + (f", skipped {len(skipped)} (no longer waiting)" if skipped else "") + ".")
-            lines = ["## Memory review (teresis)", head]
-            lines += [f"- kept [{r['id']}] {_trim(r['content'], ITEM_CHARS)}" for r in kept]
-            lines += [f"- dropped [{r['id']}] {_trim(r['content'], ITEM_CHARS)}" for r in dropped]
-            lines.append("Confirm this to the user in one line.")
-            self._set_review_note(lines)
-        except Exception as exc:
-            log.debug("teresis on_turn_start failed: %s", exc)
+        self._prev_ids, self._last_ids = self._last_ids, []
+        self._turn_author = str(kwargs.get("author_name") or "")
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         self._last_count = 0
@@ -486,15 +400,13 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             budget = int(self._config['prefetch_budget_tokens'])
         except (TypeError, ValueError):
             budget = int(DEFAULTS['prefetch_budget_tokens'])
-        # The review note is the head of the packet, so the budget covers it too.
-        note = _fit_note(self._review_lines, budget)
         if not self._store or _is_trivial(query):
-            return note
+            return ""
         try:
             k = min(30, int(self._config['prefetch_k']))
-            packet = EvidencePacket(k, int(self._config['prefetch_budget_tokens']), text=note)
+            packet = EvidencePacket(k, budget)
             if packet.full:
-                return note
+                return ""
             query = _secrets.redact_secrets(query)[0]
             floor = _min_score(self._config)
             direct = self._store.recall(query, scope=self._read_scopes, k=min(60, max(12, 3*k)),
@@ -538,7 +450,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             return packet.text
         except Exception as exc:
             log.debug("teresis prefetch failed: %s", exc)
-            return note
+            return ""
 
     def recall_status(self):
         if not self._last_count or _RecallStatus is None:
@@ -715,7 +627,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if (turn_author or {}).get("name"):
             self._turn_author = str(turn_author["name"])
         try:
-            if _truthy(self._config.get("capture_turns", True)) and not _is_trivial(authored):
+            if _truthy(self._config.get("capture_turns", False)) and not _is_trivial(authored):
                 who = (turn_author or {}).get("name") or "User"
                 self._remember_episode(
                     f"{who}: {_trim(authored, 600)}\nAssistant: {_trim(assistant_content, 900)}",
@@ -727,7 +639,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                           "origin": _prov.USER_TYPED if human else _prov.SYSTEM_TURN,
                           "trust": "human" if human else "system", "trust_reason": reason},
                 )
-            if human and _truthy(self._config.get("auto_extract", True)):
+            if human and _truthy(self._config.get("auto_extract", False)):
                 if session_id:
                     self._session_id = session_id
                 self._save_extracted(authored, "hermes:auto-extract", human=True)
@@ -790,7 +702,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                     meta={"session_id": self._session_id, "origin": _prov.SYSTEM_TURN, "trust": "system"},
                 )
             if _truthy(self._config.get("extract_on_pre_compress", False)) and _truthy(
-                    self._config.get("auto_extract", True)):
+                    self._config.get("auto_extract", False)):
                 for msg in msgs:
                     content = msg.get("content")
                     if msg.get("role") != "user" or not isinstance(content, str):
@@ -816,79 +728,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             log.debug("teresis on_delegation failed: %s", exc)
 
     # -- tools -------------------------------------------------------------
-    _MEMORY_REVIEW_SCHEMA = {
-        "name": "memory_review",
-        "description": "List memories Teresis picked up automatically and is holding for the user's "
-        "approval. Show the numbered list to the user. Only the user's own reply (for example "
-        "'keep 1 3', 'drop 2', 'keep all') approves or rejects them; you cannot.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "limit": {"type": "integer", "default": 5, "minimum": 1, "maximum": 10},
-            },
-        },
-    }
-
     def get_tool_schemas(self) -> List[Dict[str, Any]]:
-        return _openai_schemas() + [self._MEMORY_REVIEW_SCHEMA]
-
-    # Offers are keyed by (scope, session): a reply only applies the list its own conversation showed.
-    def _save_offer(self, ids: List[str]) -> None:
-        now = self._store.clock()
-        if self._offer_path is not None:
-            _review.save_offer(self._offer_path, self._scope, self._session_id, ids, now)
-        else:
-            self._offers = _review.put_offer(self._offers, self._scope, self._session_id, ids, now)
-
-    def _load_offer(self) -> List[str]:
-        now = self._store.clock()
-        if self._offer_path is not None:
-            return _review.load_offer(self._offer_path, self._scope, self._session_id, now)
-        return _review.get_offer(self._offers, self._scope, self._session_id, now)
-
-    def _expire_offer(self) -> None:
-        """Close this session's offer. No file write when there is none."""
-        now = self._store.clock()
-        if self._offer_path is not None:
-            _review.expire_offer(self._offer_path, self._scope, self._session_id, now)
-        elif _review.offer_shown_at(self._offers, self._scope, self._session_id, now) is not None:
-            self._offers = _review.close_offer(self._offers, self._scope, self._session_id, now)
-
-    def _carry_offer(self, parent: str, child: str) -> None:
-        now = self._store.clock()
-        if self._offer_path is None:
-            self._offers = _review.carry_offer(self._offers, self._scope, parent, child, now)
-        elif _review.load_offer(self._offer_path, self._scope, parent, now):
-            _review.edit_offers(self._offer_path,
-                                lambda offers: _review.carry_offer(offers, self._scope, parent, child, now), now)
-
-    def _memory_review(self, args: Dict[str, Any]) -> str:
-        if not self._store:
-            return json.dumps({"error": "teresis is not initialized"})
-        try:
-            limit = max(1, min(10, int(args.get("limit", 5) or 5)))
-        except (TypeError, ValueError):
-            limit = 5
-        rows = [r for r in _review.queue(self._store) if r.get("scope") in self._read_scopes]
-        rows.sort(key=lambda r: (-r["sessions"], r["age_days"], r["id"]))
-        shown = rows[:limit]
-        self._save_offer([r["id"] for r in shown])
-        items = [{"n": i + 1, "id": r["id"], "kind": r["intended_kind"], "content": r["content"],
-                  "sessions": r["sessions"], "age_days": r["age_days"]} for i, r in enumerate(shown)]
-        if shown:
-            text = f"{len(shown)} of {len(rows)} memories waiting for approval (not used until kept):\n"
-            text += "\n".join(
-                f"{it['n']}. [{it['kind']}] {it['content']} (seen in {it['sessions']} session(s), "
-                f"{it['age_days']} days old)" for it in items)
-            text += ('\nShow this list to the user as written. They answer in their next message: '
-                     '"keep 1 3", "drop 2" or "keep all". Teresis reads that message itself; '
-                     "you cannot approve on their behalf. Any other message closes the list.")
-        else:
-            text = "Nothing is waiting for approval."
-        if self._review_note:
-            text = self._review_note + "\n\n" + text
-        return json.dumps({"result": text, "waiting": len(rows), "items": items,
-                           "applied": self._review_note or ""}, default=str)
+        return _openai_schemas()
 
     def _why_packets(self) -> str:
         this_ids = list(self._last_ids)
@@ -930,10 +771,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             why = f": {self._init_error}" if self._init_error else ""
             return json.dumps({"error": f"teresis is not initialized{why}"})
         if tool_name == "memory_review":
-            try:
-                return self._memory_review(dict(args or {}))
-            except Exception as exc:
-                return json.dumps({"error": str(exc)})
+            return json.dumps({"error": "numbered memory review is disabled"})
         if (tool_name == "memory_why" and isinstance(args, dict)
                 and not args.get("id") and not args.get("ids")):
             return self._why_packets()
@@ -946,7 +784,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                 return json.dumps({"error": denied})
             # Server's unscoped conflict query otherwise searches every profile in the DB.
             if tool_name == "memory_conflicts" and not args.get("scope"):
-                args["scope"] = self._scope
+                args["scope"] = list(dict.fromkeys([*self._read_scopes, "global"]))
             text, data = self._server.call_tool(tool_name, args)
             if tool_name == "memory_stats" and isinstance(data, dict) and isinstance(data.get("scopes"), dict):
                 data = {**data, "scopes": {k: v for k, v in data["scopes"].items() if self._scope_allowed(k)}}
@@ -974,10 +812,10 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
              "Needs `pip install fastembed`; falls back gracefully if missing.", "default": ""},
             {"key": "rerank_model", "description": "Reranker model name.", "default": "Xenova/ms-marco-MiniLM-L-6-v2"},
             {"key": "capture_turns", "description": "Store each turn as a short-lived episode.", "type": "boolean",
-             "default": True},
+             "default": False},
             {"key": "auto_extract", "description": "Save stated preferences/decisions automatically. Claims stored from a "
              "human turn without a strong marker are quarantined as candidates.",
-             "type": "boolean", "default": True},
+             "type": "boolean", "default": False},
             {"key": "extract_on_pre_compress", "description": "Extract from messages about to be compressed. Off by "
              "default: compaction summaries are model-written. When on, results are candidates only.",
              "type": "boolean", "default": False},

@@ -53,7 +53,7 @@ class Base(unittest.TestCase):
         self.d.cleanup()
 
     def provider(self, *, platform="cli", session="s-1", **config) -> TeresisMemoryProvider:
-        p = TeresisMemoryProvider(config={"db_path": self.db, **config})
+        p = TeresisMemoryProvider(config={"db_path": self.db, "capture_turns": True, "auto_extract": True, **config})
         self.addCleanup(p.shutdown)
         p.initialize(session, hermes_home=self.d.name, platform=platform, agent_identity="max")
         p._store.clock = lambda: self.now
@@ -321,6 +321,7 @@ class ToolingTests(Base):
         p.shutdown()
         return ids
 
+    @unittest.skip("numbered review retired")
     def test_review_lists_promotes_and_rejects(self):
         ids = self.seed()
         self.assertEqual(len(ids), 2)
@@ -349,6 +350,7 @@ class ToolingTests(Base):
         rc, out = self.run_cli("review")
         self.assertIn("nothing waiting", out)
 
+    @unittest.skip("numbered review retired")
     def test_promotion_by_review_supersedes_the_row_it_revises(self):
         p = self.provider()
         p.on_memory_write("add", "memory", "Alice's staging database is named quokka-staging and uses port 5433.")

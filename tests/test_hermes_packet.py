@@ -22,7 +22,7 @@ _LINKED = re.compile(r"\(id ([0-9a-f]{16}); linked from ([0-9a-f]{16})\)")
 class PacketTests(unittest.TestCase):
     def provider(self, **settings):
         config = {"db_path": ":memory:", "scope": SCOPE, "extra_scopes": "",
-                  "embed": "", "rerank": "", **settings}
+                  "embed": "", "rerank": "", "capture_turns": True, **settings}
         p = TeresisMemoryProvider(config)
         self.addCleanup(p.shutdown)
         p.initialize("synthetic", platform="cli")

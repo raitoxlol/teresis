@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 PACKAGE = Path(__file__).resolve().parents[1] / 'src' / 'teresis'
@@ -26,7 +27,38 @@ def exercise(phase):
         assert 'error' not in out, out
         return out
     try:
-        if phase == 'save':
+        if phase == 'defaults':
+            import importlib
+            review = importlib.import_module(provider.__class__.__module__.rsplit(".", 1)[0] + ".review")
+            assert not provider._config['capture_turns'] and not provider._config['auto_extract']
+            assert 'memory_review' not in {x['name'] for x in manager.get_all_tool_schemas()}
+            assert 'memory_review' not in provider.system_prompt_block()
+            candidate = provider._store.remember('The old candidate uses copper.', scope=provider._scope,
+                kind='candidate', meta={'candidate_kind': 'fact', 'seen': []})
+            offer_path = review.offer_path(str(db))
+            review.save_offer(offer_path, provider._scope, 'minimal-test', [candidate.id], time.time())
+            before = Path(offer_path).read_bytes()
+            for reply in ('keep 1', 'drop 1', 'keep all'):
+                manager.on_turn_start(1, reply)
+                assert 'Memory review' not in manager.prefetch_all(reply, session_id='minimal-test')
+            assert provider._store.get(candidate.id).kind == 'candidate'
+            assert provider._store.get(candidate.id).deleted_at is None
+            assert Path(offer_path).read_bytes() == before
+            assert 'error' in json.loads(provider.handle_tool_call('memory_review', {}))
+            manager.sync_all('For future reference, I prefer violet lanterns.', 'Understood.')
+            assert manager.flush_pending(timeout=10)
+            rows = list(provider._store.export())
+            assert len(rows) == 1 and rows[0]['id'] == candidate.id, rows
+        elif phase == 'scopes':
+            for scope in ('hermes/a', 'user', 'global', 'hermes/b', 'project/hidden'):
+                for color in ('ultramarine', 'amber'):
+                    provider._store.remember(f'The {scope} lantern color is {color}.', scope=scope)
+            pairs = call('memory_conflicts', {})['conflicts']
+            scopes = {p['newer']['scope'] for p in pairs}
+            assert scopes == {'hermes/a', 'user', 'global'}, scopes
+            assert {p['newer']['scope'] for p in call('memory_conflicts', {'scope': 'project/hidden'})['conflicts']} == {'project/hidden'}
+            assert 'error' in json.loads(manager.handle_tool_call('memory_conflicts', {'scope': 'hermes/b'}))
+        elif phase == 'save':
             first = call('memory_remember', {'content': 'The lantern color is ultramarine.', 'key': 'lantern'})
             duplicate = call('memory_remember', {'content': 'The lantern color is amber.', 'key': 'other'})
             assert call('memory_conflicts', {})['conflicts']
@@ -62,6 +94,21 @@ def exercise(phase):
 
 @unittest.skipUnless(os.environ.get('HERMES_NATIVE_SOURCE'), 'requires Hermes source')
 class MinimalNativeTests(unittest.TestCase):
+    def test_default_and_scope_behavior(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            for phase in ('defaults', 'scopes'):
+                home = root / phase
+                db = home / 'memory.db'
+                shutil.copytree(PACKAGE, home / 'plugins' / 'teresis', ignore=shutil.ignore_patterns('__pycache__'))
+                (home / 'config.yaml').write_text(
+                    f"memory:\n  provider: teresis\nplugins:\n  teresis:\n    db_path: '{db}'\n    scope: 'hermes/a'\n    extra_scopes: 'user'\n")
+                env = {**os.environ, 'HERMES_HOME': str(home), 'TEST_DB': str(db),
+                       'PYTHONPATH': os.environ['HERMES_NATIVE_SOURCE']}
+                result = subprocess.run([sys.executable, __file__, phase], cwd=home, env=env,
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, f'{phase}: {result.stdout}\n{result.stderr}')
+
     def test_disposable_processes(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
@@ -70,7 +117,7 @@ class MinimalNativeTests(unittest.TestCase):
             for home, scope in ((a, 'hermes/a'), (b, 'hermes/b')):
                 shutil.copytree(PACKAGE, home / 'plugins' / 'teresis', ignore=shutil.ignore_patterns('__pycache__'))
                 (home / 'config.yaml').write_text(
-                    f"memory:\n  provider: teresis\nplugins:\n  teresis:\n    db_path: '{db}'\n    scope: '{scope}'\n    extra_scopes: ''\n    capture_turns: false\n    auto_extract: false\n")
+                    f"memory:\n  provider: teresis\nplugins:\n  teresis:\n    db_path: '{db}'\n    scope: '{scope}'\n    extra_scopes: '{'user' if scope == 'hermes/a' else ''}'\n")
             for phase, home in [('save', a), ('correct', a), ('isolation', b), ('forget', a), ('verify', a)]:
                 env = {**os.environ, 'HERMES_HOME': str(home), 'TEST_DB': str(db), 'IDS': str(a / 'ids.json'),
                        'PYTHONPATH': os.environ['HERMES_NATIVE_SOURCE']}

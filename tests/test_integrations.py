@@ -267,7 +267,7 @@ class HermesProviderTests(unittest.TestCase):
         self.d.cleanup()
 
     def provider(self, **init):
-        p = TeresisMemoryProvider(config={"db_path": self.db})
+        p = TeresisMemoryProvider(config={"db_path": self.db, "capture_turns": True, "auto_extract": True})
         self.assertTrue(p.is_available())
         self.addCleanup(p.shutdown)
         p.initialize("sess-1", hermes_home=self.d.name, platform="cli", agent_identity="max", **init)

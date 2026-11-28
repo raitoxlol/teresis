@@ -404,7 +404,7 @@ What the provider does on each Hermes hook:
 | Hook | Behavior |
 | --- | --- |
 | `prefetch` | Hybrid recall over `hermes/<profile>` + `user` + `global`, injected before each turn. Trivial prompts ("ok", "thanks", slash commands) skip recall. |
-| `sync_turn` | Saves the turn as an `episode` (30-day TTL, low importance, kept out of fact recall). If the turn is provably human-authored (see [Auto-capture trust](#auto-capture-trust)) it also extracts stated preferences, rules and decisions. |
+| `sync_turn` | Off by default. Opt-in `capture_turns` saves episodes; opt-in `auto_extract` extracts stated preferences, rules and decisions from qualifying human turns. |
 | `on_memory_write` | Mirrors Hermes' built-in `memory` tool. `add` → remember, `replace` → new version of the matching memory, `remove` → forget. |
 | `on_pre_compress` | Checkpoints a metadata-only episode. It does not extract anything by default, because the messages include model-written compaction summaries and system prompts. |
 | `on_delegation` | Records the subagent task and its result as an episode. |
@@ -420,13 +420,13 @@ Config goes under `plugins.teresis` in `config.yaml`:
 | `embed` / `embed_model` / `embed_url` | `""` | Embedder settings are per-profile, e.g. `ollama` / `all-minilm`. |
 | `embed_auth` / `embed_timeout` | `profile` / `120` | OpenAI-compatible auth uses an optional Hermes-scoped `TERESIS_EMBED_KEY`; `none` sends no bearer. Timeout is seconds. |
 | `rerank` / `rerank_model` | `""` | Optional local ONNX cross-encoder (`fastembed` / `Xenova/ms-marco-MiniLM-L-6-v2`). |
-| `capture_turns` | `true` | Save turns as episodes |
+| `capture_turns` | `false` | Save turns as episodes |
 | `episode_ttl_days` | `30` | `0` keeps them forever |
-| `auto_extract` | `true` | Rule-based; precision over recall. See [Auto-capture trust](#auto-capture-trust). |
+| `auto_extract` | `false` | Rule-based; precision over recall. See [Auto-capture trust](#auto-capture-trust). |
 | `extract_on_pre_compress` | `false` | Compaction summaries are model-written, so extraction there is off. If you turn it on, rows land in the candidate quarantine only. |
 | `candidate_ttl_days` | `14` | Unpromoted candidates expire after this many days |
 | `system_authors` / `untrusted_platforms` / `interactive_platforms` | `""` | Comma-separated additions to the built-in trust lists |
-| `prefetch_k` / `prefetch_budget_tokens` | `6` / `700` | Hard caps on the injected block: at most `prefetch_k` memories and `prefetch_budget_tokens` estimated tokens (`ceil(chars/4)`) for the whole rendered text, headers, citations, past conversation and the "Memory review" note included. `0` for either disables prefetch. See [Prefetch](#prefetch-what-gets-injected). |
+| `prefetch_k` / `prefetch_budget_tokens` | `6` / `700` | Hard caps on the injected block: at most `prefetch_k` memories and `prefetch_budget_tokens` estimated tokens (`ceil(chars/4)`) for the whole rendered text, headers, citations and past conversation included. `0` for either disables prefetch. See [Prefetch](#prefetch-what-gets-injected). |
 | `prefetch_linked` | `false` | Also admit at most one fact tied to an admitted fact by a single unambiguous entity in the same scope. See [Prefetch](#prefetch-what-gets-injected). |
 | `prefetch_min_score` | `0.45` | Score floor for automatic prefetch only. Tool `memory_recall` is not filtered. |
 
@@ -561,6 +561,8 @@ Re-scores the top first-stage candidates with a local ONNX cross-encoder (no clo
 
 ### Auto-capture trust
 
+Automatic extraction is off by default; the following behavior applies only when explicitly enabled.
+
 A phrase denylist always loses to new wrapper text, so auto-capture is an allowlist with provenance and a quarantine:
 
 1. **Trust gate.** Teresis extracts only from a turn that is provably typed by a person. It uses the `turn_author` (`{id, name, is_bot}`) and `platform` that Hermes already passes. A turn is not human if `is_bot` is true, the author name or id is a system author (`Kanban dispatcher`, `cron`, `webhook`, `system`, `gateway`, `scheduler`, …), or the platform is `kanban`, `cron`, `webhook`, `system` or `batch`. Hermes sends no `turn_author` for an ordinary chat turn, so a missing author counts as human only on an interactive platform (`cli`, `telegram`, `discord`, `slack`, `imessage`, `photon`, …). A missing author on any other platform means no extraction. Text that looks like a task body, notice, cron wake-up, compaction summary or `<memory-context>` block is also refused, whoever sent it. Episodes are still captured and carry `meta.trust`.
@@ -581,7 +583,7 @@ teresis doctor                      # counts by origin/kind, candidate queue, un
 
 Hermes passes `turn_author` and `platform`, not an explicit origin for the turn. A proposal for a `turn_origin` argument is in [`docs/upstream-issue-turn-origin.md`](docs/upstream-issue-turn-origin.md). It is a draft and has not been filed.
 
-#### Receipts and review in chat
+#### Receipts
 
 `memory_why` returns a receipt for a memory: who said it, when, on which platform and profile, what
 it replaced, and whether it is current, superseded, forgotten or still a candidate. Called with no
@@ -589,18 +591,9 @@ arguments inside Hermes it explains what was injected this turn and last turn; t
 available on the command line as `teresis why <id>`. As a tool reply it is clipped like recall: 1200
 characters per memory text and 20000 for the reply.
 
-`memory_review` lists the candidates Teresis is holding for approval, numbered for the user. Only a
-reply typed by the user — `keep 1 3`, `drop 2`, `keep all` — approves or rejects them; the model
-cannot promote a candidate itself. A reply applies only to the list shown in the same conversation
-(Hermes session): two chats on one database and scope each keep their own numbering, and a reply in a
-chat with no list changes nothing. A conversation that Hermes compresses or branches under a new
-session id keeps its list; `/new` does not. A list can be answered only right after it is shown:
-consecutive replies (`keep 1`, then `drop 2`) all apply, but the first message that is not a reply
-closes the list, so a later `drop 2` about some other numbered list changes nothing. A list also
-expires 24 hours after it is shown, and a new `memory_review` replaces it. A reply to a closed list
-changes nothing, and the injected note tells the model to show the list again. Pending lists are
-stored next to the database in `<db>.review.json` (written under `<db>.review.json.lock` and replaced
-atomically, so several Hermes processes can share it), and only the newest 200 are kept.
+Numbered in-chat review is disabled: the tool is not exposed, and messages such as
+`keep 1` or `drop 2` never apply old offers. Existing candidate rows and offer files are
+left intact. The separate CLI review commands above remain available to operators.
 
 ### Cleanup
 

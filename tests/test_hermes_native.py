@@ -186,6 +186,7 @@ class HermesNativeCaptureTests(unittest.TestCase):
                     if not plugin.exists():
                         shutil.copytree(PACKAGE, plugin, ignore=shutil.ignore_patterns("__pycache__"))
                     config = "memory:\n  provider: teresis\nplugins:\n  teresis:\n    db_path: '$HERMES_HOME/memory.db'\n"
+                    config += "    capture_turns: true\n    auto_extract: true\n"
                     if not lexical:
                         config += (f"    embed: ollama\n    embed_model: synthetic\n    embed_timeout: 12\n"
                                    f"    embed_url: http://127.0.0.1:{server.server_port}\n")
@@ -208,6 +209,7 @@ class HermesNativeCaptureTests(unittest.TestCase):
                 server.shutdown()
                 thread.join()
 
+    @unittest.skip("numbered review retired")
     def test_review_in_chat(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

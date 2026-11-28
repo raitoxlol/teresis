@@ -75,7 +75,7 @@ class ProviderMixin:
 
     def provider(self, db=None, session="s1", **kw):
         config = {"db_path": db if db is not None else self.db, "scope": SCOPE,
-                  "extra_scopes": "user", "embed": "", "rerank": "", **kw.pop("config", {})}
+                  "extra_scopes": "user", "embed": "", "rerank": "", "capture_turns": True, "auto_extract": True, **kw.pop("config", {})}
         init = {"platform": "cli", "agent_identity": "max"}
         init.update(kw.pop("init", {}))
         p = TeresisMemoryProvider(config)
@@ -145,6 +145,7 @@ class ParseReplyTests(unittest.TestCase):
             self.assertIsNone(_review.parse_reply(text), text)
 
 
+@unittest.skip("numbered review retired")
 class ReviewFlowTests(ProviderMixin, unittest.TestCase):
     def two_candidates(self, p):
         self.candidates(p, "My database port is 5432. We run Postgres on staging.")
@@ -337,6 +338,7 @@ class OfferStoreTests(unittest.TestCase):
         self.assertEqual([f for f in os.listdir(self.dir.name) if f.endswith(".tmp")], [])
 
 
+@unittest.skip("numbered review retired")
 class OfferSessionTests(ProviderMixin, unittest.TestCase):
     """Two conversations on one db and scope, as a gateway and a dashboard process run them."""
 
@@ -428,6 +430,7 @@ class OfferSessionTests(ProviderMixin, unittest.TestCase):
         self.assertIn("no review list is pending", p._review_note)
 
 
+@unittest.skip("numbered review retired")
 class OfferLifetimeTests(ProviderMixin, unittest.TestCase):
     """A list can be answered only in the replies right after it is shown, and within 24 hours."""
 
@@ -574,6 +577,7 @@ class WhyBoundsTests(ProviderMixin, unittest.TestCase):
         self.assertNotIn("omitted", out)
 
 
+@unittest.skip("numbered review retired")
 class ReviewNoteBudgetTests(ProviderMixin, unittest.TestCase):
     """The "Memory review" note is part of the prefetch packet and its budget."""
 
