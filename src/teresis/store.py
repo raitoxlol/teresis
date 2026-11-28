@@ -168,8 +168,16 @@ _REJECTS = re.compile(r"\b(?:not|instead of|rather than|no longer(?: uses?| on| 
 
 # "We moved the deploy from Fly to Hetzner": a move verb, then the old value after "from".
 _MOVED_FROM = re.compile(
-    r"\b(?:moved|migrated|switched|changed|swapped|replaced|went)\b[^.;]{0,60}?\bfrom\s+((?:[\w.+#-]+\s?){1,2}?)\s*"
+    r"\b(?:moved|migrated|switched|changed|swapped|replaced|went)\b[^.;]{0,60}?\bfrom\s+((?:[\w.:+#-]+\s?){1,2}?)\s*"
     r"(?:to|for|with)\b", re.I)
+
+
+# A question that asks for a time or date, and text that states one.
+_ASKS_TIME = re.compile(r"(?:^|[.?!]\s*)(?:when|what time|what day|which day|how early|how late)\b", re.I)
+_STATES_TIME = re.compile(
+    r"\b\d{1,2}[:.]\d{2}\b|\b\d{1,2}\s?(?:am|pm)\b|\b(?:mon|tues|wednes|thurs|fri|satur|sun)days?\b"
+    r"|\b(?:noon|midnight|morning|evening|tonight|tomorrow)\b|\b\d{4}-\d{2}-\d{2}\b"
+    r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}\b", re.I)
 
 
 def revision_of(memory_id: str, scope: str, kind: str, key: str | None, content: str, tags: Any,
@@ -304,6 +312,7 @@ class Weights:
     half_life_days: float = 30.0
     recency: float = 0.15  # max share of the score that recency can remove
     temporal: float = 0.25  # boost for memories inside a date/time window named in the query
+    answer_type: float = 0.08  # boost for memories stating a time/date when the query asks "when"
     importance: float = 0.2  # importance scales score within [1 - w/2, 1 + w/2]
     access: float = 0.02
     pinned_boost: float = 1.05
@@ -625,10 +634,14 @@ class MemoryStore:
         if not _CORRECTION_MARK.search(content):
             return []
         rejected = {T._stem(t) for m in _REJECTS.finditer(content) for t in T.tokens(m.group(1))}
-        rejected |= {T._stem(t) for m in _MOVED_FROM.finditer(content) for t in T.tokens(m.group(1))}
+        moves = list(_MOVED_FROM.finditer(content))
+        rejected |= {T._stem(t) for m in moves for t in T.tokens(m.group(1))}
         if not rejected:
             return []
         new_terms = T.term_set(content)
+        # "We moved the billing service from Fly to X": the subject is what precedes "from".
+        verbs = {T._stem(t) for m in moves for t in T.tokens(m.group(0).split()[0])}
+        subjects = [T.term_set(content[:m.start(1)]) - verbs - rejected for m in moves]
         rows = c.execute(
             f"SELECT m.* FROM memories m WHERE m.scope=? AND m.id<>? AND m.kind NOT IN ('episode', 'candidate') "
             f"AND {active} ORDER BY m.created_at DESC LIMIT 500", [scope, new_id, *active_params]).fetchall()
@@ -640,6 +653,9 @@ class MemoryStore:
                 continue
             if T._stem("not") in terms or _REJECTS.search(row["content"]):
                 continue  # the old row already says "not X": it agrees with the correction
+            if subjects and not _REJECTS.search(content) and all(
+                    (subj - terms) and (terms - new_terms - rejected) for subj in subjects):
+                continue  # both name something the other does not ("billing" vs "analytics"): another subject
             meta = json.loads(row["meta"] or "{}")
             meta["conflicts_with"] = list(dict.fromkeys([*(meta.get("conflicts_with") or []), new_id]))
             meta["corrected_by"] = new_id
@@ -1073,6 +1089,7 @@ class MemoryStore:
             for mid, s in scores.items():
                 parts.setdefault(mid, {})[ch] = s / top
 
+        asks_time = w.answer_type > 0 and bool(_ASKS_TIME.search(query or ""))
         scored: list[Memory] = []
         for mid, p in parts.items():
             mem = Memory.from_row(rows_by_id[mid])
@@ -1088,6 +1105,7 @@ class MemoryStore:
                 * ((1 - w.importance / 2) + w.importance * mem.importance)
                 * (1 + w.access * math.log1p(mem.access_count))
                 * (w.pinned_boost if mem.pinned else 1.0)
+                * (1 + w.answer_type if asks_time and _STATES_TIME.search(mem.content) else 1.0)
             )
             mem.score = round(score, 6)
             if explain:
@@ -1247,6 +1265,8 @@ class MemoryStore:
             used = sum(T.estimate_tokens(m.content) + 8 for m in chosen.values())
             for m in mems:
                 cost = T.estimate_tokens(m.content) + 8
+                if (m.meta or {}).get("corrected_by") in chosen:
+                    continue  # its correction is already in the block: the old statement would contradict it
                 if m.id not in chosen and used + cost <= budget_tokens:
                     chosen[m.id] = m
                     used += cost

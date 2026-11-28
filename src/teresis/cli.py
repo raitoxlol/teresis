@@ -464,10 +464,16 @@ def main(argv: list[str] | None = None) -> int:
                     for row in flagged:
                         print(f"{row['id']}  [{row['reason']}] {row['content'][:160]}")
         elif args.cmd == "export":
+            excluded = 0
             for rec in store.export():
                 if rec.get("deleted_at") and not args.include_deleted:
+                    excluded += 1
                     continue
                 sys.stdout.write(json.dumps(rec) + "\n")
+            if excluded:
+                print(f"note: {excluded} soft-deleted memor{'y' if excluded == 1 else 'ies'} not exported "
+                      "(they cannot be restored from this file); pass --include-deleted to keep them",
+                      file=sys.stderr)
         elif args.cmd == "import":
             print(f"imported {store.import_(json.loads(line) for line in sys.stdin if line.strip())}")
         elif args.cmd == "ui":
