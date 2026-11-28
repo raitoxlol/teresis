@@ -30,15 +30,14 @@ SECTION_LINKED = "Related facts (shared entity)"
 SECTION_EPISODE = "Related past conversation"
 
 # Roles, in packet order.
-ROLE_NOTE, ROLE_DIRECT, ROLE_LINKED, ROLE_EPISODE = "note", "direct", "linked", "episode"
-ROLE_ORDER = (ROLE_NOTE, ROLE_DIRECT, ROLE_LINKED, ROLE_EPISODE)
+ROLE_DIRECT, ROLE_LINKED, ROLE_EPISODE = "direct", "linked", "episode"
+ROLE_ORDER = (ROLE_DIRECT, ROLE_LINKED, ROLE_EPISODE)
 
 # Why an item is in the packet.
-REVIEW_NOTE = "review_note"
 DIRECT_HIT = "direct_hit"
 LINKED_PEER = "linked_peer"
 EPISODE = "episode"
-INCLUDED = frozenset({REVIEW_NOTE, DIRECT_HIT, LINKED_PEER, EPISODE})
+INCLUDED = frozenset({DIRECT_HIT, LINKED_PEER, EPISODE})
 
 # Why a candidate was left out. The trust gate's own reasons (provenance.injectable) are kept
 # with '-' turned into '_': candidate, threat, system_turn, checkpoint, injected, unreviewed_auto.
@@ -64,7 +63,6 @@ TRIVIAL = "trivial_query"
 NO_MATCH = "no_match"
 
 REASONS = {
-    REVIEW_NOTE: "the memory review note for this turn",
     DIRECT_HIT: "matched the question",
     LINKED_PEER: "shares one unambiguous entity with an injected fact",
     EPISODE: "past conversation that matched the question",
@@ -127,35 +125,12 @@ def _fragment(has_text: bool, prev_section: str, section: str, line: str) -> str
 
 
 def render(items: Iterable["PacketItem"]) -> str:
-    """The prompt text for ``items``. A review note, if any, is the first item and is used as is."""
+    """The prompt text for ``items``."""
     text, section = "", ""
     for it in items:
-        if it.role == ROLE_NOTE:
-            text += it.text
-            continue
         text += _fragment(bool(text), section, it.section, it.text)
         section = it.section
     return text
-
-
-def fit_note(lines: Sequence[str], budget: int) -> str:
-    """Render a ``[title, head, *items, tail]`` note within ``budget`` estimated tokens.
-
-    Items are dropped from the end first (with a count of what was left out), and the
-    title, head and tail stay. A budget too small even for that gets a hard cut.
-    """
-    lines = list(lines)
-    if not lines or budget <= 0:
-        return ""
-    head, items, tail = lines[:2], lines[2:-1], lines[-1:]
-    text = ""
-    for n in range(len(items), -1, -1):
-        more = [f"- ... {len(items) - n} more not shown"] if n < len(items) else []
-        text = "\n".join(head + items[:n] + more + tail)
-        if estimate_tokens(text) <= budget:
-            return text
-    cap = 4 * budget  # estimate_tokens(t) <= budget exactly when len(t) <= 4 * budget
-    return text if len(text) <= cap else text[: cap - 1] + "…"
 
 
 # -- the relevance gate (prefetch only; tool recall does not use it) -------------------------
@@ -227,15 +202,15 @@ def is_trivial(text: Optional[str]) -> bool:
 
 @dataclass(frozen=True)
 class PacketItem:
-    """One included block. ``id`` is None only for the review note."""
-    id: Optional[str]
+    """One included memory."""
+    id: str
     kind: str
     key: Optional[str]
     scope: Optional[str]
-    role: str            # note | direct | linked | episode
+    role: str            # direct | linked | episode
     reason: str          # one of INCLUDED
-    section: str         # the "## ..." header it renders under ('' for the note)
-    text: str            # the rendered line (the whole note for the note)
+    section: str         # the "## ..." header it renders under
+    text: str            # the rendered line
     tokens: int          # estimated tokens this item added, header and separators included
     via: Optional[str] = None
     score: Optional[float] = None
@@ -306,12 +281,6 @@ class Packet:
                 "dropped": [asdict(d) for d in self.dropped]}
 
     # -- building (build_packet only) --
-    def _lead(self, note: str) -> None:
-        if note:
-            self.items.append(PacketItem(None, "note", None, None, ROLE_NOTE, REVIEW_NOTE, "", note,
-                                         estimate_tokens(note)))
-            self.text = note
-
     def _add(self, m: Memory, section: str, role: str, reason: str, via: str | None = None) -> str:
         """Append ``m`` if it fits; '' on success, else the reason it was left out."""
         if self.full:
@@ -343,13 +312,12 @@ def _drop(m: Memory, stage: str, reason: str, *, via: str | None = None, preview
 
 
 def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget: int,
-                 options: PacketOptions | None = None, lead: Sequence[str] = (),
-                 inherit: bool = True, trivial: Callable[[str], bool] = is_trivial) -> Packet:
+                 options: PacketOptions | None = None, inherit: bool = True, trivial: Callable[[str], bool] = is_trivial) -> Packet:
     """What prefetch injects for ``query``: at most ``limit`` memories in at most ``budget``
-    estimated tokens of rendered text, review note (``lead`` lines) included.
+    estimated tokens of rendered text.
 
-    ``scopes[0]`` is the agent scope: past conversation comes only from it. Order: the review
-    note, direct facts, at most one linked fact (``options.linked``), then at most two episodes.
+    ``scopes[0]`` is the agent scope: past conversation comes only from it. Order: direct facts,
+    at most one linked fact (``options.linked``), then at most two episodes.
     Every row passes the trust gate; recall supplies only active rows in readable scopes.
     With ``inherit=False`` only the listed scopes are read, not their parents: the caller passes
     the exact chain it is allowed to read (Hermes does, so a profile never reads ``hermes``).
@@ -358,7 +326,6 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     scopes = tuple(scopes)
     p = Packet(query="", scopes=scopes, limit=min(MAX_ITEMS, int(limit)), budget=int(budget),
                inherit=bool(inherit))
-    p._lead(fit_note(lead, p.budget))
     if trivial(query):
         p.empty_reason = TRIVIAL
         return p
@@ -484,9 +451,6 @@ def explain_text(p: Packet) -> str:
     lines.append("")
     lines.append("included:" if p.items else "included: nothing")
     for n, it in enumerate(p.items, 1):
-        if it.role == ROLE_NOTE:
-            lines.append(f"  {n}. {it.reason:<12} {it.tokens} tok")
-            continue
         bits = [f"{it.kind} · {it.scope}", f"{it.tokens} tok"]
         if it.score is not None:
             bits.append(f"score {it.score:.3f}")

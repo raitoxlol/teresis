@@ -327,7 +327,6 @@ class ToolingTests(Base):
         p.shutdown()
         return ids
 
-    @unittest.skip("numbered review retired")
     def test_review_lists_promotes_and_rejects(self):
         ids = self.seed()
         self.assertEqual(len(ids), 2)
@@ -356,7 +355,6 @@ class ToolingTests(Base):
         rc, out = self.run_cli("review")
         self.assertIn("nothing waiting", out)
 
-    @unittest.skip("numbered review retired")
     def test_promotion_by_review_supersedes_the_row_it_revises(self):
         p = self.provider()
         p.on_memory_write("add", "memory", "Alice's staging database is named quokka-staging and uses port 5433.")

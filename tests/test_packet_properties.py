@@ -155,7 +155,6 @@ class PacketPropertyTests(unittest.TestCase):
         # 3. ordering
         order = [E.ROLE_ORDER.index(it.role) for it in packet.items]
         self.assertEqual(order, sorted(order))
-        self.assertNotIn(E.ROLE_NOTE, [it.role for it in packet.items])
         roles = [it.role for it in packet.items]
         self.assertLessEqual(roles.count(E.ROLE_LINKED), 1)
         self.assertLessEqual(roles.count(E.ROLE_EPISODE), E.MAX_EPISODES)
@@ -176,7 +175,7 @@ class PacketPropertyTests(unittest.TestCase):
         self.assertEqual(len(set(packet.ids)), len(packet.ids))
 
         # 6. reason codes
-        role_reason = {E.ROLE_NOTE: E.REVIEW_NOTE, E.ROLE_DIRECT: E.DIRECT_HIT, E.ROLE_LINKED: E.LINKED_PEER,
+        role_reason = {E.ROLE_DIRECT: E.DIRECT_HIT, E.ROLE_LINKED: E.LINKED_PEER,
                        E.ROLE_EPISODE: E.EPISODE}
         for it in packet.items:
             self.assertEqual(it.reason, role_reason[it.role])

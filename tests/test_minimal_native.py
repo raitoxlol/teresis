@@ -28,15 +28,16 @@ def exercise(phase):
         return out
     try:
         if phase == 'defaults':
-            import importlib
-            review = importlib.import_module(provider.__class__.__module__.rsplit(".", 1)[0] + ".review")
             assert not provider._config['capture_turns'] and not provider._config['auto_extract']
             assert 'memory_review' not in {x['name'] for x in manager.get_all_tool_schemas()}
             assert 'memory_review' not in provider.system_prompt_block()
             candidate = provider._store.remember('The old candidate uses copper.', scope=provider._scope,
                 kind='candidate', meta={'candidate_kind': 'fact', 'seen': []})
-            offer_path = review.offer_path(str(db))
-            review.save_offer(offer_path, provider._scope, 'minimal-test', [candidate.id], time.time())
+            # A legacy offer file in the sidecar format older versions wrote.
+            offer_path = Path(str(db) + '.review.json')
+            key = json.dumps([provider._scope, 'minimal-test'])
+            offer_path.write_text(json.dumps({'offers': {key: {
+                'scope': provider._scope, 'session': 'minimal-test', 'at': time.time(), 'ids': [candidate.id]}}}))
             before = Path(offer_path).read_bytes()
             for reply in ('keep 1', 'drop 1', 'keep all'):
                 manager.on_turn_start(1, reply)
