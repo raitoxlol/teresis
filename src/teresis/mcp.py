@@ -187,6 +187,8 @@ def _clip_dicts(mems) -> list[dict]:
         if m.agent:
             d["agent"] = m.agent
         d["revision"] = m.revision
+        if (m.meta or {}).get("conflicts_with"):
+            d["conflicts_with"] = list(m.meta["conflicts_with"])
         used += len(d["content"]) + 200
         if used > MAX_TOOL_OUTPUT_CHARS:
             break

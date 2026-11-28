@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import re
 import sqlite3
 from urllib.parse import quote
 import threading
@@ -156,6 +157,13 @@ def scope_chain(scope: str) -> list[str]:
     if "global" not in chain:
         chain.append("global")
     return chain
+
+
+# An explicit correction: a correction word plus the thing it rejects ("..., not Vim").
+_CORRECTION_MARK = re.compile(
+    r"\b(?:actually|correction|corrected|update[ds]?|now|no longer|instead|switched|changed|moved)\b", re.I)
+_REJECTS = re.compile(r"\b(?:not|instead of|rather than|no longer(?: uses?| on| in)?)\s+((?:[\w.+#-]+\s?){1,2})",
+                      re.I)
 
 
 def revision_of(memory_id: str, scope: str, kind: str, key: str | None, content: str, tags: Any,
@@ -577,8 +585,47 @@ class MemoryStore:
             elif embedding_owner:
                 c.execute("INSERT INTO pending_embeddings VALUES (?,?)", [new_id, embedding_owner])
             self._link_entities(c, new_id, content, now)
+            if not key and not replaced:
+                self._link_correction(c, new_id, content, scope, active, active_params)
         status = "created" if not replaced else ("refined" if refined else "superseded")
         return RememberResult(new_id, status, replaced, redacted)
+
+    def _link_correction(self, c, new_id, content, scope, active, active_params) -> list[str]:
+        """Link an unkeyed correction to the statement it corrects (invalidate, never delete).
+
+        "Actually my editor is Helix, not Vim" names what it rejects. An earlier active memory in
+        the same scope that states the rejected term and shares another term with the correction
+        gets ``meta.conflicts_with`` + ``meta.corrected_by`` (the new id), and the correction gets
+        ``meta.conflicts_with`` (the old ids). Recall ranks a corrected statement below its
+        correction; nothing is superseded or removed, so a wrong guess costs only rank."""
+        if not _CORRECTION_MARK.search(content):
+            return []
+        rejected = {T._stem(t) for m in _REJECTS.finditer(content) for t in T.tokens(m.group(1))}
+        if not rejected:
+            return []
+        new_terms = T.term_set(content)
+        rows = c.execute(
+            f"SELECT m.* FROM memories m WHERE m.scope=? AND m.id<>? AND m.kind NOT IN ('episode', 'candidate') "
+            f"AND {active} ORDER BY m.created_at DESC LIMIT 500", [scope, new_id, *active_params]).fetchall()
+        linked = []
+        for row in rows:
+            terms = T.term_set(row["content"])
+            if not (terms & rejected) or not ((terms & new_terms) - rejected):
+                continue
+            if T._stem("not") in terms or _REJECTS.search(row["content"]):
+                continue  # the old row already says "not X": it agrees with the correction
+            meta = json.loads(row["meta"] or "{}")
+            meta["conflicts_with"] = list(dict.fromkeys([*(meta.get("conflicts_with") or []), new_id]))
+            meta["corrected_by"] = new_id
+            c.execute("UPDATE memories SET meta=? WHERE id=?", [json.dumps(meta), row["id"]])
+            linked.append(row["id"])
+            if len(linked) >= 3:
+                break
+        if linked:
+            mine = json.loads(c.execute("SELECT meta FROM memories WHERE id=?", [new_id]).fetchone()[0] or "{}")
+            mine["conflicts_with"] = linked
+            c.execute("UPDATE memories SET meta=? WHERE id=?", [json.dumps(mine), new_id])
+        return linked
 
     def _near_duplicate(self, c, content, scope, kind, active, active_params):
         q = T.fts_query(content)
@@ -885,12 +932,27 @@ class MemoryStore:
         if expand_entities and w.entity_hop > 0 and scored:
             scored = self._expand_entities(scored, base_where, base_params, k, now, explain)
 
+        scored = self._demote_corrected(scored)
         if w.mmr > 0:
             scored = self._mmr(scored, w.mmr)
         out = self._pack(scored, k, budget_tokens)
         if touch and as_of is None:
             self._touch([m.id for m in out])
         return out
+
+    @staticmethod
+    def _demote_corrected(scored: list[Memory]) -> list[Memory]:
+        """A statement whose correction is also a hit ranks just below that correction."""
+        by_id = {m.id: m for m in scored}
+        moved = False
+        for m in scored:
+            fix = by_id.get((m.meta or {}).get("corrected_by") or "")
+            if fix is not None and (m.score or 0) >= (fix.score or 0):
+                m.score = round((fix.score or 0) * 0.9, 6)
+                moved = True
+        if moved:
+            scored.sort(key=lambda m: m.score or 0, reverse=True)
+        return scored
 
     def _rank_once(
         self,
