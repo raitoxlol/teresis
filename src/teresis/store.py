@@ -481,9 +481,14 @@ class MemoryStore:
             replaced: list[str] = []
             if key:
                 rows = c.execute(
-                    f"SELECT id FROM memories m WHERE scope=? AND key=? AND {active}", [scope, key, *active_params]
+                    f"SELECT id, expires_at FROM memories m WHERE scope=? AND key=? AND {active}", [scope, key, *active_params]
                 ).fetchall()
                 replaced += [r["id"] for r in rows]
+                # A correction to a timed slot must not silently extend retention.
+                if ttl_days is None and _expires_at is None:
+                    expiries = [r["expires_at"] for r in rows if r["expires_at"] is not None]
+                    if expiries:
+                        _expires_at = min(expiries)
             if replaces:
                 row = c.execute(f"SELECT id FROM memories m WHERE id=? AND scope=? AND {active}",
                                 [replaces, scope, *active_params]).fetchone()

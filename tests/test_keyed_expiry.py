@@ -1,0 +1,24 @@
+import unittest
+from teresis.store import MemoryStore
+
+
+class KeyedExpiryTests(unittest.TestCase):
+    def test_keyed_correction_keeps_expiry_and_explicit_ttl_can_override(self):
+        now = [1000000.0]
+        store = MemoryStore(':memory:', clock=lambda: now[0])
+        try:
+            first = store.remember('old color blue', key='color', ttl_days=1)
+            old = store.get(first.id)
+            assert old is not None
+            expiry = old.expires_at
+            now[0] += 100
+            corrected = store.remember('new color red', key='color')
+            revised = store.get(corrected.id)
+            assert revised is not None
+            self.assertEqual(revised.expires_at, expiry)
+            replaced = store.remember('new color green', key='color', ttl_days=3)
+            final = store.get(replaced.id)
+            assert final is not None
+            self.assertEqual(final.expires_at, now[0] + 3 * 86400)
+        finally:
+            store.close()
