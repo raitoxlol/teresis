@@ -428,6 +428,7 @@ class MemoryStore:
         scrub_secrets: bool = True,
         embedding_owner: str | None = None,
         _expires_at: float | None = None,
+        _expires_specified: bool = False,
     ) -> RememberResult:
         """Store a memory. Dedupes exact/near repeats and supersedes stale values.
 
@@ -485,16 +486,18 @@ class MemoryStore:
                 ).fetchall()
                 replaced += [r["id"] for r in rows]
                 # A correction to a timed slot must not silently extend retention.
-                if (ttl_days is None and _expires_at is None
-                        and not any(r["id"] == replaces for r in rows)):
+                if ttl_days is None and not _expires_specified:
                     expiries = [r["expires_at"] for r in rows if r["expires_at"] is not None]
                     if expiries:
                         _expires_at = min(expiries)
+                        _expires_specified = True
             if replaces:
-                row = c.execute(f"SELECT id FROM memories m WHERE id=? AND scope=? AND {active}",
+                row = c.execute(f"SELECT id, expires_at FROM memories m WHERE id=? AND scope=? AND {active}",
                                 [replaces, scope, *active_params]).fetchone()
                 if row is None:
                     raise KeyError(f"no active memory {replaces!r}")
+                if ttl_days is None and not _expires_specified and row["expires_at"] is not None:
+                    _expires_at, _expires_specified = row["expires_at"], True
                 replaced.append(row["id"])
             replaced = list(dict.fromkeys(replaced))
 
@@ -504,7 +507,7 @@ class MemoryStore:
                 [
                     new_id, scope, kind, key, content, tag_str, json.dumps(meta or {}), source,
                     importance, int(pinned), h, now, now,
-                    _expires_at if _expires_at is not None else (now + ttl_days * DAY if ttl_days else None),
+                    _expires_at if _expires_specified else (now + ttl_days * DAY if ttl_days else None),
                 ],
             )
             for rid in replaced:
@@ -581,6 +584,7 @@ class MemoryStore:
             meta={**old.meta, **changes.get("meta", {})},
             replaces=memory_id,
             _expires_at=changes.get("expires_at", old.expires_at),
+            _expires_specified=True,
             scrub_secrets=scrub_secrets,
             embedding_owner=embedding_owner,
         )

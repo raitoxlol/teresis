@@ -39,3 +39,14 @@ class KeyedExpiryTests(unittest.TestCase):
             self.assertEqual(new.expires_at, old.expires_at)
         finally:
             store.close()
+
+    def test_keyed_save_replacing_same_id_keeps_expiry(self):
+        store = MemoryStore(':memory:', clock=lambda: 1000000.0)
+        try:
+            old_id = store.remember('blue lantern', key='lantern', ttl_days=1).id
+            new_id = store.remember('red lantern', key='lantern', replaces=old_id).id
+            old, new = store.get(old_id), store.get(new_id)
+            assert old is not None and new is not None
+            self.assertEqual(new.expires_at, old.expires_at)
+        finally:
+            store.close()
