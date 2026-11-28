@@ -947,7 +947,8 @@ def import_memories(
     with MemoryStore(target_db, embedder=None, reranker=None) as store:
         for entry in mem_entries:
             res = store.remember(entry, scope=target_scope, kind="fact", importance=0.7,
-                                 source="hermes:import:MEMORY.md", meta={"origin": "import", "trust": "import"})
+                                 source="hermes:import:MEMORY.md", meta={"origin": "import", "trust": "import",
+                                                                         "source_file": str(mem_dir / "MEMORY.md")})
             if res.status == "created":
                 stats["created"] += 1
             else:
@@ -956,7 +957,8 @@ def import_memories(
                 stats["redacted"] += 1
         for entry in user_entries:
             res = store.remember(entry, scope=user_scope, kind="preference", importance=0.7,
-                                 source="hermes:import:USER.md", meta={"origin": "import", "trust": "import"})
+                                 source="hermes:import:USER.md", meta={"origin": "import", "trust": "import",
+                                                                       "source_file": str(mem_dir / "USER.md")})
             if res.status == "created":
                 stats["created"] += 1
             else:

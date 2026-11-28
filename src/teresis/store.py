@@ -158,6 +158,17 @@ def scope_chain(scope: str) -> list[str]:
     return chain
 
 
+def revision_of(memory_id: str, scope: str, kind: str, key: str | None, content: str, tags: Any,
+                pinned: Any, superseded_by: str | None, deleted_at: float | None) -> str:
+    """Stable checksum revision of one memory row (see ``Memory.revision``)."""
+    import hashlib
+
+    tag_list = tags.split() if isinstance(tags, str) else list(tags or ())
+    raw = json.dumps([memory_id, scope, kind, key or "", content, sorted(tag_list), bool(pinned),
+                      superseded_by or "", bool(deleted_at)], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
 @dataclass
 class Memory:
     id: str
@@ -190,6 +201,21 @@ class Memory:
         d["meta"] = json.loads(d.get("meta") or "{}")
         d["pinned"] = bool(d.get("pinned"))
         return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
+
+    @property
+    def agent(self) -> str | None:
+        """The agent that wrote this version (``meta.agent``), when it was recorded."""
+        value = (self.meta or {}).get("agent") if isinstance(self.meta, dict) else None
+        return str(value) if value else None
+
+    @property
+    def revision(self) -> str:
+        """Checksum of what a writer can change (text, slot, tags, pin, lifecycle).
+
+        Recall bookkeeping (access counts, feedback) does not change it, so two agents that read
+        the same version see the same revision, and any real change gives a new one."""
+        return revision_of(self.id, self.scope, self.kind, self.key, self.content, self.tags,
+                           self.pinned, self.superseded_by, self.deleted_at)
 
     def to_dict(self, compact: bool = False) -> dict[str, Any]:
         d = asdict(self)

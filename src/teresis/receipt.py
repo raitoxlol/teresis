@@ -57,6 +57,8 @@ def receipt(store, memory_id: str) -> dict[str, Any] | None:
         "platform": meta.get("platform") or None,
         "profile": meta.get("profile") or None,
         "author": meta.get("author") or None,
+        "agent": m.agent,
+        "source_file": meta.get("source_file") or None,
         "session_id": meta.get("session_id") or None,
         "created": day_of(m.created_at),
         "status": status,
@@ -80,6 +82,10 @@ def _lines(r: dict[str, Any], injected: str = "") -> list[str]:
         said += f" on {r['platform']}"
     if r.get("author"):
         said += f" by {r['author']}"
+    if r.get("agent"):
+        said += f" (agent {r['agent']})"
+    if r.get("source_file"):
+        said += f" from {r['source_file']}"
     if r.get("profile"):
         said += f", profile {r['profile']}"
     lines.append(f"- source: {said}, {r['created']}")

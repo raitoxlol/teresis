@@ -42,6 +42,8 @@ TOOLS: list[dict[str, Any]] = [
                 "pinned": {"type": "boolean", "description": "Always include in memory_context."},
                 "ttl_days": {"type": "number", "description": "Expire after N days (for temporary facts)."},
                 "source": {"type": "string", "description": "Who/what produced this memory."},
+                "agent": {"type": "string", "description": "Name of the agent saving this (e.g. 'codex'). "
+                          "Defaults to the MCP client's name."},
             },
             "required": ["content"],
         },
@@ -165,10 +167,16 @@ def _clip(text: str, n: int = MAX_TOOL_ITEM_CHARS) -> str:
 
 def _clip_dicts(mems) -> list[dict]:
     """Compact dicts for the structured half of a reply, bounded like the text half."""
+    from . import provenance as _prov
+
     out, used = [], 0
     for m in mems:
         d = m.to_dict(compact=True)
         d["content"] = _clip(d.get("content", ""))
+        d["origin"] = _prov.effective_origin(m.meta, m.source, m.kind)
+        if m.agent:
+            d["agent"] = m.agent
+        d["revision"] = m.revision
         used += len(d["content"]) + 200
         if used > MAX_TOOL_OUTPUT_CHARS:
             break
@@ -229,6 +237,21 @@ def why_reply(store: MemoryStore, groups: list[tuple[str, list[str]]],
     return text, data
 
 
+def _day_of(ts: float) -> str:
+    from .review import day_of
+
+    return day_of(ts)
+
+
+MAX_AGENT_CHARS = 64
+
+
+def clean_agent(value: Any) -> str | None:
+    """An agent name fit to store: one short line of printable text, or None."""
+    text = " ".join(str(value or "").split())[:MAX_AGENT_CHARS]
+    return text or None
+
+
 def _fmt(mems) -> str:
     if not mems:
         return "No memories found."
@@ -241,6 +264,9 @@ def _fmt(mems) -> str:
             bits.append(f"key={m.key}")
         if m.superseded_by:
             bits.append(f"superseded_by={m.superseded_by}")
+        if m.created_at:
+            day = _day_of(m.created_at)
+            bits.append(f"{_clip(m.agent, 64)} · {day}" if m.agent else day)
         content = _temporal.with_saved_note(m.content, m.created_at, display_content=_clip(m.content))
         lines.append(f"[{m.id}] ({', '.join(bits)}) {content}")
     text = "\n".join(lines)
@@ -256,6 +282,11 @@ class Server:
         self.read_scopes = [default_scope] if isinstance(default_scope, str) else list(default_scope)
         self.write_scope = self.read_scopes[0]
         self.scope_guard = scope_guard
+        self.client_name: str | None = None  # from initialize.clientInfo.name
+
+    def _agent(self, args: dict) -> str | None:
+        """Explicit ``agent`` argument, else the MCP client's own name from initialize."""
+        return clean_agent(args.get("agent")) or self.client_name
 
     def _scope(self, args: dict) -> str:
         return args.get("scope") or self.write_scope
@@ -273,11 +304,13 @@ class Server:
             if hit:
                 raise ValueError(_threats.rejection_message(hit))
         if name == "memory_remember":
+            meta = {"origin": "assistant-tool", "trust": "assistant"}
+            if agent := self._agent(a):
+                meta["agent"] = agent
             r = s.remember(
                 a["content"], scope=self._scope(a), kind=a.get("kind", "fact"), key=a.get("key"),
                 tags=a.get("tags") or (), importance=a.get("importance", 0.5), pinned=bool(a.get("pinned")),
-                ttl_days=a.get("ttl_days"), source=a.get("source"),
-                meta={"origin": "assistant-tool", "trust": "assistant"},
+                ttl_days=a.get("ttl_days"), source=a.get("source"), meta=meta,
             )
             msg = f"{r.status}: {r.id}" + (f" (replaced {', '.join(r.replaced)})" if r.replaced else "")
             return msg, r.to_dict()
@@ -303,6 +336,9 @@ class Server:
             return block or "No memories in this scope yet.", {"context": block}
         if name == "memory_update":
             changes = {k: a[k] for k in ("importance", "pinned", "tags") if k in a}
+            if a.get("content"):  # the new version is written by this agent, whoever wrote the old one
+                changes["meta"] = {"origin": "assistant-tool", "trust": "assistant"}
+                changes["meta"]["agent"] = self._agent(a)  # None clears an older version's agent
             r = s.update(a["id"], a.get("content"), **changes)
             return f"{r.status}: {r.id}", r.to_dict()
         if name == "memory_forget":
@@ -337,6 +373,9 @@ class Server:
             return None
         try:
             if method == "initialize":
+                info = params.get("clientInfo")
+                if isinstance(info, dict):
+                    self.client_name = clean_agent(info.get("name"))
                 want = params.get("protocolVersion")
                 result = {
                     "protocolVersion": want if want in SUPPORTED else SUPPORTED[0],
