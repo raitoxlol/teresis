@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Provenance per memory.** MCP writes record the agent (`agent` argument, else the client's `initialize` name). Recall data carries `origin`, `agent`, `created_at` and `revision`; recall lines show `agent · date`; `memory_why` names the agent and, for Hermes imports, the source file.
+- **Optimistic concurrency.** Every memory has a checksum `revision`. `memory_update` and `memory_forget` take `expected_revision` and refuse a stale write, naming the current revision.
+- **Safe forget by description.** `memory_forget` with `query` lists candidates and deletes nothing; with `confirm=true` it deletes only a single clear match.
+- **Unkeyed corrections.** "Actually X, not Y" and "moved from Y to Z" link to the statement they correct (`conflicts_with`); recall ranks the correction first. Nothing is deleted.
+- **Obsidian vault round trip.** `teresis vault export DIR` writes one note per active memory; `teresis vault import DIR` applies vault edits (`--dry-run`, `--accept-deletes`). Conflicts change nothing and exit 2. Notes with `teresis: ignore` are never touched; nothing is written outside DIR; secrets are redacted.
+- MCP recall abstains when a hit shares only common filler words with the question (lexical-only stores).
+
+### Changed
+- A hard forget leaves a bare-id tombstone, so `sync merge`, `sync import` and `teresis import` never bring the memory back, and bundles carry the forget to peers (who hard-delete that id too).
+- `teresis export` leaves out soft-deleted memories unless `--include-deleted` is passed.
+
 ## v0.1.1 (public preview)
 
 A public preview, not GA. v0.1.0 had no protection against saving system text as memory. This release does.

@@ -164,8 +164,10 @@ def _inside(root: Path, path: Path) -> bool:
         return False
 
 
-def scan(root: Path) -> list[Note]:
-    """Every Markdown note under ``root``, skipping hidden folders and anything symlinked."""
+def scan(root: Path, unreadable: list[str] | None = None) -> list[Note]:
+    """Every Markdown note under ``root``, skipping hidden folders and anything symlinked.
+
+    Notes that cannot be read as UTF-8 are skipped and their paths added to ``unreadable``."""
     notes: list[Note] = []
     if not root.is_dir():
         return notes
@@ -181,6 +183,8 @@ def scan(root: Path) -> list[Note]:
             try:
                 text = path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
+                if unreadable is not None:
+                    unreadable.append(path.relative_to(root).as_posix())
                 continue
             notes.append(Note(path, path.relative_to(root), text))
     return notes
@@ -326,7 +330,10 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
         if meta.get("vault_root") == str(root) and meta.get("vault_path"):
             claimed[str(meta["vault_path"])] = r["id"]
     seen_ids: set[str] = set()
-    for n in scan(root):
+    unreadable: list[str] = []
+    notes = scan(root, unreadable)
+    out["skipped"] += [{"path": rel, "reason": "not readable as UTF-8 text"} for rel in unreadable]
+    for n in notes:
         rel = n.rel.as_posix()
         if n.ignored:
             out["ignored"].append(rel)
@@ -380,6 +387,9 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
         m = store.get(mid)
         if m is None or m.superseded_by or m.deleted_at:
             continue
+        rel = str((info or {}).get("path") or "")
+        if rel and (os.path.lexists(root / rel)):
+            continue  # a file is still at the exported path (unreadable or symlinked): not a delete
         out["deletes"].append({"id": mid, "path": (info or {}).get("path"), "content": m.content})
     out["accept_deletes"] = accept_deletes
     return out
