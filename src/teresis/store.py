@@ -161,9 +161,15 @@ def scope_chain(scope: str) -> list[str]:
 
 # An explicit correction: a correction word plus the thing it rejects ("..., not Vim").
 _CORRECTION_MARK = re.compile(
-    r"\b(?:actually|correction|corrected|update[ds]?|now|no longer|instead|switched|changed|moved)\b", re.I)
+    r"\b(?:actually|correction|corrected|update[ds]?|now|no longer|instead|switched|changed|moved|migrated)\b",
+    re.I)
 _REJECTS = re.compile(r"\b(?:not|instead of|rather than|no longer(?: uses?| on| in)?)\s+((?:[\w.+#-]+\s?){1,2})",
                       re.I)
+
+# "We moved the deploy from Fly to Hetzner": a move verb, then the old value after "from".
+_MOVED_FROM = re.compile(
+    r"\b(?:moved|migrated|switched|changed|swapped|replaced|went)\b[^.;]{0,60}?\bfrom\s+((?:[\w.+#-]+\s?){1,2}?)\s*"
+    r"(?:to|for|with)\b", re.I)
 
 
 def revision_of(memory_id: str, scope: str, kind: str, key: str | None, content: str, tags: Any,
@@ -601,6 +607,7 @@ class MemoryStore:
         if not _CORRECTION_MARK.search(content):
             return []
         rejected = {T._stem(t) for m in _REJECTS.finditer(content) for t in T.tokens(m.group(1))}
+        rejected |= {T._stem(t) for m in _MOVED_FROM.finditer(content) for t in T.tokens(m.group(1))}
         if not rejected:
             return []
         new_terms = T.term_set(content)
@@ -610,6 +617,7 @@ class MemoryStore:
         linked = []
         for row in rows:
             terms = T.term_set(row["content"])
+            terms |= {T._stem(p) for t in terms for p in re.split(r"[.\-_/]", t) if p}  # "Fly.io" names "fly"
             if not (terms & rejected) or not ((terms & new_terms) - rejected):
                 continue
             if T._stem("not") in terms or _REJECTS.search(row["content"]):
