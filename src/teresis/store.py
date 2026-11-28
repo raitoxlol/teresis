@@ -173,13 +173,21 @@ _MOVED_FROM = re.compile(
 
 
 def revision_of(memory_id: str, scope: str, kind: str, key: str | None, content: str, tags: Any,
-                pinned: Any, superseded_by: str | None, deleted_at: float | None) -> str:
-    """Stable checksum revision of one memory row (see ``Memory.revision``)."""
+                pinned: Any, superseded_by: str | None, deleted_at: float | None, *,
+                importance: float | None = None, provenance: Sequence[Any] | None = None) -> str:
+    """Stable checksum revision of one memory row (see ``Memory.revision``).
+
+    Without ``importance`` and ``provenance`` this is the older revision (kept so a revision
+    saved before they were covered, e.g. in an exported vault note, can still be recognised)."""
     import hashlib
 
     tag_list = tags.split() if isinstance(tags, str) else list(tags or ())
-    raw = json.dumps([memory_id, scope, kind, key or "", content, sorted(tag_list), bool(pinned),
-                      superseded_by or "", bool(deleted_at)], ensure_ascii=False, separators=(",", ":"))
+    parts: list[Any] = [memory_id, scope, kind, key or "", content, sorted(tag_list), bool(pinned),
+                        superseded_by or "", bool(deleted_at)]
+    if importance is not None or provenance is not None:
+        parts += [round(float(importance if importance is not None else 0.5), 4),
+                  [str(p or "") for p in (provenance or ())]]
+    raw = json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
@@ -224,10 +232,19 @@ class Memory:
 
     @property
     def revision(self) -> str:
-        """Checksum of what a writer can change (text, slot, tags, pin, lifecycle).
+        """Checksum of what a writer can change (text, slot, tags, pin, importance, provenance,
+        lifecycle).
 
-        Recall bookkeeping (access counts, feedback) does not change it, so two agents that read
-        the same version see the same revision, and any real change gives a new one."""
+        Recall bookkeeping (access counts, last access) does not change it, so two agents that
+        read the same version see the same revision, and any real change gives a new one."""
+        meta = self.meta if isinstance(self.meta, dict) else {}
+        return revision_of(self.id, self.scope, self.kind, self.key, self.content, self.tags,
+                           self.pinned, self.superseded_by, self.deleted_at, importance=self.importance,
+                           provenance=(meta.get("origin"), meta.get("trust"), meta.get("agent")))
+
+    @property
+    def legacy_revision(self) -> str:
+        """The revision as computed before importance and provenance were covered."""
         return revision_of(self.id, self.scope, self.kind, self.key, self.content, self.tags,
                            self.pinned, self.superseded_by, self.deleted_at)
 

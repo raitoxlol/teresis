@@ -320,8 +320,10 @@ class Server:
 
         Without ``confirm`` nothing is deleted: the reply lists the candidates (ids and text) so the
         caller can forget one by id. With ``confirm=true`` exactly one memory is deleted, and only
-        when it is the single strong match (it holds at least half of the query's terms and no
-        other candidate does); otherwise nothing is deleted and the candidates are listed.
+        when it is the single strong match (it holds at least half of the query's terms, at least
+        two of them, and no other candidate does); otherwise nothing is deleted and the candidates
+        are listed. A query of one meaningful word, or of common words only, never deletes. With
+        ``expected_revision`` (from the preview) the match must still be that exact revision.
         """
         from . import text as _text
 
@@ -338,7 +340,7 @@ class Server:
                 continue  # fuzzy-only hits never count as a description match
             cands.append({"id": m.id, "content": _clip(m.content), "scope": m.scope,
                           "revision": m.revision, "match": round(cover, 2)})
-            if cover >= 0.5:
+            if cover >= 0.5 and len(q_terms & terms) >= 2:
                 strong.append(m)
         listing = "\n".join(f"[{c['id']}] ({c['scope']}) {c['content']}" for c in cands)
         if not a.get("confirm"):
@@ -351,6 +353,11 @@ class Server:
             text = f"nothing deleted: {why}. Forget one by id.\n{listing}".rstrip()
             return text, {"forgotten": 0, "candidates": cands}
         target = strong[0]
+        expected = _opt_str(a.get("expected_revision"))
+        if expected is not None and target.revision != expected:
+            text = (f"nothing deleted: [{target.id}] is not the revision you previewed ({expected}); it was "
+                    f"changed or replaced since. Preview again.\n{listing}").rstrip()
+            return text, {"forgotten": 0, "candidates": cands}
         n = self.store.forget(target.id, hard=bool(a.get("hard", True)), expected_revision=target.revision)
         return (f"forgot {n} memor{'y' if n == 1 else 'ies'}: [{target.id}] {_clip(target.content)}",
                 {"forgotten": n, "id": target.id, "candidates": cands})
@@ -399,7 +406,9 @@ class Server:
             return block or "No memories in this scope yet.", {"context": block}
         if name == "memory_update":
             changes = {k: a[k] for k in ("importance", "pinned", "tags") if k in a}
-            if a.get("content"):  # the new version is written by this agent, whoever wrote the old one
+            cur = s.get(a["id"]) if a.get("content") else None
+            same_text = cur is not None and str(a["content"]).strip() == cur.content
+            if a.get("content") and not same_text:  # the new version is written by this agent
                 changes["meta"] = {"origin": "assistant-tool", "trust": "assistant"}
                 changes["meta"]["agent"] = self._agent(a)  # None clears an older version's agent
             r = s.update(a["id"], a.get("content"), expected_revision=_opt_str(a.get("expected_revision")),

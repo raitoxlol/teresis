@@ -528,7 +528,8 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
                 out["unchanged"] += 1
                 continue
             entry = {"id": mid, "path": rel, "content": body}
-            if m is None or m.superseded_by or m.deleted_at or m.revision != n.fm.get("revision"):
+            if (m is None or m.superseded_by or m.deleted_at
+                    or n.fm.get("revision") not in (m.revision, m.legacy_revision)):
                 entry["reason"] = ("no memory with this id in this database" if m is None else
                                    "memory changed in the database since export")
                 out["conflicts"].append(entry)
