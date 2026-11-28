@@ -406,8 +406,8 @@ What the provider does on each Hermes hook:
 | `prefetch` | Hybrid recall over `hermes/<profile>` + `user` + `global`, injected before each turn. Trivial prompts ("ok", "thanks", slash commands) skip recall. |
 | `sync_turn` | Off by default. Opt-in `capture_turns` saves episodes; opt-in `auto_extract` extracts stated preferences, rules and decisions from qualifying human turns. |
 | `on_memory_write` | Mirrors Hermes' built-in `memory` tool. `add` → remember, `replace` → new version of the matching memory, `remove` → forget. |
-| `on_pre_compress` | Checkpoints a metadata-only episode. It does not extract anything by default, because the messages include model-written compaction summaries and system prompts. |
-| `on_delegation` | Records the subagent task and its result as an episode. |
+| `on_pre_compress` | Off by default. `pre_compress_checkpoint` opts into a metadata-only episode; extraction is separately opt-in. |
+| `on_delegation` | Off by default; `capture_delegations` opts into recording task and result as an episode. |
 | subagent / cron / flush | Read-only. Write tools return an error, and the hooks do not save anything. |
 
 Config goes under `plugins.teresis` in `config.yaml`:
@@ -421,6 +421,8 @@ Config goes under `plugins.teresis` in `config.yaml`:
 | `embed_auth` / `embed_timeout` | `profile` / `120` | OpenAI-compatible auth uses an optional Hermes-scoped `TERESIS_EMBED_KEY`; `none` sends no bearer. Timeout is seconds. |
 | `rerank` / `rerank_model` | `""` | Optional local ONNX cross-encoder (`fastembed` / `Xenova/ms-marco-MiniLM-L-6-v2`). |
 | `capture_turns` | `false` | Save turns as episodes |
+| `capture_delegations` | `false` | Save delegation tasks and results as episodes |
+| `pre_compress_checkpoint` | `false` | Save metadata-only compaction checkpoints |
 | `episode_ttl_days` | `30` | `0` keeps them forever |
 | `auto_extract` | `false` | Rule-based; precision over recall. See [Auto-capture trust](#auto-capture-trust). |
 | `extract_on_pre_compress` | `false` | Compaction summaries are model-written, so extraction there is off. If you turn it on, rows land in the candidate quarantine only. |

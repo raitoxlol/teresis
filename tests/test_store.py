@@ -59,6 +59,22 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(scope_chain("project/a/agent"), ["project/a/agent", "project/a", "project", "global"])
         self.assertEqual(scope_chain("global"), ["global"])
 
+    def test_update_preserves_absolute_expiry(self):
+        original = self.s.remember('Temporary lantern is blue', scope='p', ttl_days=1)
+        expiry = self.s.get(original.id).expires_at
+        self.clock.t += 100
+        revised = self.s.update(original.id, 'Temporary lantern is red')
+        self.assertEqual(self.s.get(revised.id).expires_at, expiry)
+        self.clock.t = expiry + 1
+        self.assertEqual(self.s.recall('lantern', scope='p'), [])
+
+    def test_update_can_explicitly_change_or_clear_expiry(self):
+        a = self.s.remember('Temporary harbor is blue', ttl_days=1)
+        b = self.s.update(a.id, 'Temporary harbor is red', expires_at=self.clock.t + 50)
+        self.assertEqual(self.s.get(b.id).expires_at, self.clock.t + 50)
+        c = self.s.update(b.id, 'Temporary harbor is green', expires_at=None)
+        self.assertIsNone(self.s.get(c.id).expires_at)
+
     def test_remember_and_recall(self):
         r = self.s.remember("The API gateway retries failed requests three times", scope="project/x")
         self.assertEqual(r.status, "created")

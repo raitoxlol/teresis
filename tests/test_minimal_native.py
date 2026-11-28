@@ -47,8 +47,32 @@ def exercise(phase):
             assert 'error' in json.loads(provider.handle_tool_call('memory_review', {}))
             manager.sync_all('For future reference, I prefer violet lanterns.', 'Understood.')
             assert manager.flush_pending(timeout=10)
+            provider.on_pre_compress([{'role': 'user', 'content': 'private compaction text'}])
+            provider.on_delegation('private delegation task', 'private delegation result')
             rows = list(provider._store.export())
             assert len(rows) == 1 and rows[0]['id'] == candidate.id, rows
+        elif phase == 'parent':
+            parent = provider._store.remember('Secret parent sapphire lantern.', scope='hermes', pinned=True)
+            own = provider._store.remember('Own sapphire lantern.', scope='hermes/a')
+            for name, args in [('memory_recall', {'query': 'sapphire'}),
+                               ('memory_recall', {'scope': 'hermes/a', 'query': 'sapphire'}),
+                               ('memory_context', {'query': 'sapphire'}),
+                               ('memory_context', {'scope': 'hermes/a', 'query': 'sapphire'})]:
+                out = call(name, args)
+                assert 'Secret parent' not in json.dumps(out), (name, out)
+            assert 'Secret parent' not in manager.prefetch_all('sapphire lantern', session_id='minimal-test')
+            for name in ('memory_history', 'memory_update', 'memory_forget', 'memory_why', 'memory_feedback'):
+                assert 'error' in json.loads(manager.handle_tool_call(name, {'id': parent.id, 'content': 'bad'}))
+            timed = call('memory_remember', {'content': 'Temporary cobalt umbrella.', 'ttl_days': 1})
+            expires = provider._store.get(timed['id']).expires_at
+            updated = call('memory_update', {'id': timed['id'], 'content': 'Temporary copper umbrella.'})
+            assert provider._store.get(updated['id']).expires_at == expires
+            provider._store.clock = lambda: expires + 1
+            assert not call('memory_recall', {'query': 'copper umbrella'})['memories']
+        elif phase == 'parent_allowed':
+            provider._store.remember('Shared parent sapphire beacon.', scope='hermes', pinned=True)
+            assert 'Shared parent' in json.dumps(call('memory_recall', {'query': 'sapphire beacon'}))
+            assert 'Shared parent' in call('memory_context', {'query': 'sapphire beacon'})['context']
         elif phase == 'scopes':
             for scope in ('hermes/a', 'user', 'global', 'hermes/b', 'project/hidden'):
                 for color in ('ultramarine', 'amber'):
@@ -97,12 +121,12 @@ class MinimalNativeTests(unittest.TestCase):
     def test_default_and_scope_behavior(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
-            for phase in ('defaults', 'scopes'):
+            for phase in ('defaults', 'scopes', 'parent', 'parent_allowed'):
                 home = root / phase
                 db = home / 'memory.db'
                 shutil.copytree(PACKAGE, home / 'plugins' / 'teresis', ignore=shutil.ignore_patterns('__pycache__'))
                 (home / 'config.yaml').write_text(
-                    f"memory:\n  provider: teresis\nplugins:\n  teresis:\n    db_path: '{db}'\n    scope: 'hermes/a'\n    extra_scopes: 'user'\n")
+                    f"memory:\n  provider: teresis\nplugins:\n  teresis:\n    db_path: '{db}'\n    scope: 'hermes/a'\n    extra_scopes: '{'' if phase == 'parent' else 'hermes' if phase == 'parent_allowed' else 'user'}'\n")
                 env = {**os.environ, 'HERMES_HOME': str(home), 'TEST_DB': str(db),
                        'PYTHONPATH': os.environ['HERMES_NATIVE_SOURCE']}
                 result = subprocess.run([sys.executable, __file__, phase], cwd=home, env=env,

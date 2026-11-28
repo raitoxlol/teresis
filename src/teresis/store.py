@@ -427,6 +427,7 @@ class MemoryStore:
         replaces: str | None = None,
         scrub_secrets: bool = True,
         embedding_owner: str | None = None,
+        _expires_at: float | None = None,
     ) -> RememberResult:
         """Store a memory. Dedupes exact/near repeats and supersedes stale values.
 
@@ -497,7 +498,7 @@ class MemoryStore:
                 [
                     new_id, scope, kind, key, content, tag_str, json.dumps(meta or {}), source,
                     importance, int(pinned), h, now, now,
-                    now + ttl_days * DAY if ttl_days else None,
+                    _expires_at if _expires_at is not None else (now + ttl_days * DAY if ttl_days else None),
                 ],
             )
             for rid in replaced:
@@ -573,6 +574,7 @@ class MemoryStore:
             source=changes.get("source", old.source),
             meta={**old.meta, **changes.get("meta", {})},
             replaces=memory_id,
+            _expires_at=changes.get("expires_at", old.expires_at),
             scrub_secrets=scrub_secrets,
             embedding_owner=embedding_owner,
         )
@@ -950,11 +952,11 @@ class MemoryStore:
                 except sqlite3.Error:
                     pass
 
-    def context(self, scope: str | Sequence[str] = "global", *, query: str = "", budget_tokens: int = 1200,
+    def context(self, scope: str | Sequence[str] = "global", *, query: str = "", budget_tokens: int = 1200, inherit: bool = True,
                 exclude_kinds: Sequence[str] = ("episode", "candidate")) -> str:
         """A ready-to-inject prompt block: pinned + relevant + important memories within a token budget."""
         active, aparams = self._active_sql("m")
-        scope_sql, sparams = self._scope_filter(scope, True)
+        scope_sql, sparams = self._scope_filter(scope, inherit)
         pinned = self._q(
             f"SELECT * FROM memories m WHERE m.pinned=1 AND {active} AND {scope_sql} ORDER BY importance DESC",
             [*aparams, *sparams],
@@ -970,8 +972,8 @@ class MemoryStore:
                     used += cost
 
         if query:  # task-relevant first, then important/recent background
-            fill(self.recall(query, scope=scope, k=50, exclude_kinds=exclude_kinds))
-        fill(self.recall("", scope=scope, k=200, exclude_kinds=exclude_kinds))
+            fill(self.recall(query, scope=scope, inherit=inherit, k=50, exclude_kinds=exclude_kinds))
+        fill(self.recall("", scope=scope, inherit=inherit, k=200, exclude_kinds=exclude_kinds))
         if not chosen:
             return ""
         label_scope = scope if isinstance(scope, str) else ",".join(scope)

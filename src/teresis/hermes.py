@@ -81,7 +81,8 @@ DEFAULTS: Dict[str, Any] = {
     # Compaction summaries are model-written. Never extract from them unless explicitly opted in,
     # and even then only into the candidate quarantine.
     "extract_on_pre_compress": False,
-    "pre_compress_checkpoint": True,   # metadata-only episode, never a preference/decision/procedure row
+    "pre_compress_checkpoint": False,
+    "capture_delegations": False,
     "candidate_ttl_days": 14,
     "embed_timeout": 120,
     "busy_timeout": 5,         # seconds a write waits on another writer before it fails (CLI default: 30)
@@ -353,7 +354,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             self._init_error = f"{type(exc).__name__}: {exc}"
             raise
         self._init_error = ""
-        self._server = Server(self._store, default_scope=self._read_scopes)
+        self._server = Server(self._store, default_scope=self._read_scopes, scope_guard=self._scope_allowed)
         if embedder and self._write_enabled:
             self._capture_indexer = _CaptureIndexer(self._store, embedder, hermes_home)
 
@@ -409,7 +410,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                 return ""
             query = _secrets.redact_secrets(query)[0]
             floor = _min_score(self._config)
-            direct = self._store.recall(query, scope=self._read_scopes, k=min(60, max(12, 3*k)),
+            direct = self._store.recall(query, scope=self._authorized_read_scopes(), inherit=False, k=min(60, max(12, 3*k)),
                                         exclude_kinds=['episode', _prov.CANDIDATE_KIND], touch=False, expand_entities=False)
             anchors = []
             for m in direct:
@@ -472,7 +473,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if len(mine) < 3:
             return None
         try:
-            cands = self._store.recall(content, scope=self._read_scopes, k=5,
+            cands = self._store.recall(content, scope=self._authorized_read_scopes(), inherit=False, k=5,
                                        exclude_kinds=["episode", _prov.CANDIDATE_KIND],
                                        lexical_only=lexical_only)
         except Exception:
@@ -684,15 +685,15 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         """Compaction hook. Never writes preference/decision/procedure/fact rows by default.
 
         The message list holds model-written compaction summaries, system prompts, assistant and
-        tool messages, and notices, none of which are user-authored. A metadata-only episode is
-        checkpointed. With ``extract_on_pre_compress: true`` user-role text goes through the
+        tool messages, and notices, none of which are user-authored. An optional metadata-only episode is
+        checkpointed when enabled. With ``extract_on_pre_compress: true`` user-role text goes through the
         candidate quarantine only (unverified, never promoted by marker or corroboration).
         """
         if not (self._store and self._write_enabled):
             return ""
         msgs = [m for m in (messages or []) if isinstance(m, dict)]
         try:
-            if _truthy(self._config.get("pre_compress_checkpoint", True)) and msgs:
+            if _truthy(self._config.get("pre_compress_checkpoint", False)) and msgs:
                 users = sum(1 for m in msgs if m.get("role") == "user")
                 self._remember_episode(
                     f"Context compaction checkpoint: {len(msgs)} messages ({users} user-role) in session "
@@ -715,7 +716,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         return ""
 
     def on_delegation(self, task: str, result: str, *, child_session_id: str = "", **kwargs) -> None:
-        if not (self._store and self._write_enabled and task):
+        if not (self._store and self._write_enabled and task and _truthy(self._config.get("capture_delegations", False))):
             return
         try:
             task, result = _secrets.redact_secrets(task)[0], _secrets.redact_secrets(result)[0]
@@ -750,6 +751,11 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if not s.startswith("hermes/") and s != "hermes":
             return True
         return any(s == a or s.startswith(a + "/") for a in self._read_scopes)
+
+    def _authorized_read_scopes(self) -> List[str]:
+        from .store import scope_chain
+        return list(dict.fromkeys(s for scope in self._read_scopes for s in scope_chain(scope)
+                                  if self._scope_allowed(s)))
 
     def _tool_scope_error(self, tool_name: str, args: Dict[str, Any]) -> Optional[str]:
         refused = (f"scope belongs to another Hermes profile; this profile can use `{self._scope}`, "
@@ -813,6 +819,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             {"key": "rerank_model", "description": "Reranker model name.", "default": "Xenova/ms-marco-MiniLM-L-6-v2"},
             {"key": "capture_turns", "description": "Store each turn as a short-lived episode.", "type": "boolean",
              "default": False},
+            {"key": "pre_compress_checkpoint", "description": "Store metadata-only compaction checkpoints.", "type": "boolean", "default": False},
+            {"key": "capture_delegations", "description": "Store delegation task and result episodes.", "type": "boolean", "default": False},
             {"key": "auto_extract", "description": "Save stated preferences/decisions automatically. Claims stored from a "
              "human turn without a strong marker are quarantined as candidates.",
              "type": "boolean", "default": False},

@@ -163,11 +163,17 @@ class PreCompressTests(Base):
     def test_pre_compress_creates_no_durable_rows_by_default(self):
         p = self.provider()
         self.assertEqual(p.on_pre_compress(self.MESSAGES), "")
-        rows = [m for m in p._store.export() if m["kind"] != "episode"]
-        self.assertEqual(rows, [])
+        self.assertEqual(list(p._store.export()), [])
+
+    def test_opt_in_checkpoint_and_delegation(self):
+        p = self.provider(pre_compress_checkpoint=True, capture_delegations=True)
+        p.on_pre_compress(self.MESSAGES)
+        p.on_delegation('audit dependencies', 'two outdated packages', child_session_id='child')
         (cp,) = [m for m in p._store.export() if m["source"] == "hermes:pre-compress"]
         self.assertEqual(cp["kind"], "episode")
         self.assertNotIn("pnpm", cp["content"])
+        (delegation,) = [m for m in p._store.export() if m["source"] == "hermes:delegation"]
+        self.assertIn('two outdated packages', delegation['content'])
 
     def test_opt_in_pre_compress_only_quarantines(self):
         p = self.provider(extract_on_pre_compress=True)

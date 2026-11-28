@@ -248,11 +248,12 @@ def _fmt(mems) -> str:
 
 
 class Server:
-    def __init__(self, store: MemoryStore, default_scope: str | list[str] = "global"):
+    def __init__(self, store: MemoryStore, default_scope: str | list[str] = "global", scope_guard=None):
         """``default_scope`` may be a list: writes go to the first scope, reads search all of them."""
         self.store = store
         self.read_scopes = [default_scope] if isinstance(default_scope, str) else list(default_scope)
         self.write_scope = self.read_scopes[0]
+        self.scope_guard = scope_guard
 
     def _scope(self, args: dict) -> str:
         return args.get("scope") or self.write_scope
@@ -279,13 +280,24 @@ class Server:
             msg = f"{r.status}: {r.id}" + (f" (replaced {', '.join(r.replaced)})" if r.replaced else "")
             return msg, r.to_dict()
         if name == "memory_recall":
+            scope, inherit = self._read_scope(a), a.get("inherit", True)
+            if self.scope_guard:
+                from .store import scope_chain
+                scopes = [scope] if isinstance(scope, str) else scope
+                scope = list(dict.fromkeys(x for s in scopes for x in (scope_chain(s) if inherit else [s]) if self.scope_guard(x)))
+                inherit = False
             mems = s.recall(
-                a.get("query", ""), scope=self._read_scope(a), inherit=a.get("inherit", True), kinds=a.get("kinds"),
+                a.get("query", ""), scope=scope, inherit=inherit, kinds=a.get("kinds"),
                 tags=a.get("tags"), k=int(a.get("k", 8)), budget_tokens=a.get("budget_tokens"),
             )
             return _fmt(mems), {"memories": _clip_dicts(mems)}
         if name == "memory_context":
-            block = s.context(self._read_scope(a), query=a.get("query", ""), budget_tokens=int(a.get("budget_tokens", 1200)))
+            scope = self._read_scope(a)
+            if self.scope_guard:
+                from .store import scope_chain
+                scopes = [scope] if isinstance(scope, str) else scope
+                scope = list(dict.fromkeys(x for s in scopes for x in scope_chain(s) if self.scope_guard(x)))
+            block = s.context(scope, query=a.get("query", ""), budget_tokens=int(a.get("budget_tokens", 1200)), inherit=not bool(self.scope_guard))
             return block or "No memories in this scope yet.", {"context": block}
         if name == "memory_update":
             changes = {k: a[k] for k in ("importance", "pinned", "tags") if k in a}
