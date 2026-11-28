@@ -357,7 +357,13 @@ class Server:
         scope, inherit = self._guarded_read(a)
         hits = self.store.recall(query, scope=scope, inherit=inherit, k=10, touch=False,
                                  exclude_kinds=("episode",), expand_entities=False)
+        from .evidence import PREFETCH_WEAK
+
         q_terms = _text.term_set(query)
+        # Distinctive query terms: not everyday words, at least 4 letters. A strong match must hold
+        # more than half of them (and at least two), so overlap on generic words ("weekly notes")
+        # while the specific ones ("passport renewal") are missing never deletes anything.
+        distinct = {t for t in q_terms if len(t) >= 4 and t not in PREFETCH_WEAK}
         cands, strong = [], []
         for m in hits:
             terms = _text.term_set(m.content)
@@ -366,7 +372,8 @@ class Server:
                 continue  # fuzzy-only hits never count as a description match
             cands.append({"id": m.id, "content": _clip(m.content), "scope": m.scope,
                           "revision": m.revision, "match": round(cover, 2)})
-            if cover >= 0.5 and len(q_terms & terms) >= 2:
+            held = len(distinct & terms)
+            if cover >= 0.5 and len(q_terms & terms) >= 2 and held >= 2 and held * 2 > len(distinct):
                 strong.append(m)
         listing = "\n".join(f"[{c['id']}] ({c['scope']}) {c['content']}" for c in cands)
         if not a.get("confirm"):

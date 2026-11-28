@@ -195,7 +195,9 @@ def revision_of(memory_id: str, scope: str, kind: str, key: str | None, content:
     parts: list[Any] = [memory_id, scope, kind, key or "", content, sorted(tag_list), bool(pinned),
                         superseded_by or "", bool(deleted_at)]
     if importance is not None or provenance is not None:
-        parts += [round(float(importance if importance is not None else 0.5), 4),
+        imp = float(importance if importance is not None else 0.5)
+        # Values that round to 4 places hash exactly as before; any finer change still counts.
+        parts += [round(imp, 4) if round(imp, 4) == imp else imp.hex(),
                   [str(p or "") for p in (provenance or ())]]
     raw = json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
