@@ -343,6 +343,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             raise
         self._init_error = ""
         self._server = Server(self._store, default_scope=self._read_scopes, scope_guard=self._scope_allowed)
+        self._server.touch = self._write_enabled  # subagent/cron/flush recall writes no bookkeeping
         if embedder and self._write_enabled:
             self._capture_indexer = _CaptureIndexer(self._store, embedder, hermes_home)
 
@@ -753,6 +754,9 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             denied = self._tool_scope_error(tool_name, args)
             if denied:
                 return json.dumps({"error": denied})
+            if tool_name in ("memory_remember", "memory_update"):
+                # The provider, not the model, says who wrote it: this Hermes profile.
+                args["agent"] = f"hermes/{self._identity}"
             # Server's unscoped conflict query otherwise searches every profile in the DB.
             if tool_name == "memory_conflicts" and not args.get("scope"):
                 args["scope"] = list(dict.fromkeys([*self._read_scopes, "global"]))

@@ -299,6 +299,32 @@ class Server:
         self.write_scope = self.read_scopes[0]
         self.scope_guard = scope_guard
         self.client_name: str | None = None  # from initialize.clientInfo.name
+        self.touch = True  # recall bookkeeping (access counts); off for read-only callers
+
+    def _scope_ok(self, scope: str) -> bool:
+        """May a by-id call touch a memory in ``scope``? ``scope_guard`` decides when given. Otherwise
+        ``hermes/<profile>`` namespaces are private (as in the Hermes provider): a server reaches one
+        only when it is one of its own scopes or under one -- never a sibling such as
+        ``hermes/ops-staging`` next to ``hermes/ops``. Shared scopes (user, global, project/...)
+        stay reachable, and a server scoped to ``global`` reaches everything."""
+        if self.scope_guard:
+            return bool(self.scope_guard(scope))
+        scope = (scope or "global").strip("/ ") or "global"
+        own = [(r or "global").strip("/ ") or "global" for r in self.read_scopes]
+        if "global" in own or not (scope == "hermes" or scope.startswith("hermes/")):
+            return True
+        return any(scope == r or scope.startswith(r + "/") for r in own)
+
+    def _check_ids(self, name: str, a: dict) -> None:
+        mids = [a["id"]] if a.get("id") else []
+        if name == "memory_why" and isinstance(a.get("ids"), (list, tuple)):
+            mids += list(a["ids"])
+        for mid in mids:
+            row = self.store.get(str(mid))
+            if row is not None and not self._scope_ok(row.scope):
+                raise PermissionError(f"memory {mid} is outside this server's scopes; nothing was read or changed")
+        if a.get("scope") and a.get("key") and not self._scope_ok(str(a["scope"])):
+            raise PermissionError(f"scope {a['scope']} is outside this server's scopes; nothing was read or changed")
 
     def _agent(self, args: dict) -> str | None:
         """Explicit ``agent`` argument, else the MCP client's own name from initialize."""
@@ -373,6 +399,8 @@ class Server:
             raise ValueError(f"memory too long ({len(str(a['content']))} chars, max {MAX_MEMORY_CHARS}): "
                              "save a short summary, or split it into separate facts")
         s = self.store
+        if name in ("memory_update", "memory_forget", "memory_history", "memory_why", "memory_feedback"):
+            self._check_ids(name, a)
         if name in ("memory_remember", "memory_update") and a.get("content"):
             hit = _threats.first_threat(str(a["content"]))
             if hit:
@@ -393,6 +421,7 @@ class Server:
             mems = s.recall(
                 a.get("query", ""), scope=scope, inherit=inherit, kinds=a.get("kinds"),
                 tags=a.get("tags"), k=int(a.get("k", 8)), budget_tokens=a.get("budget_tokens"),
+                touch=self.touch,
             )
             mems = s.abstain_weak(a.get("query", ""), mems)
             return _fmt(mems), {"memories": _clip_dicts(mems)}
@@ -402,7 +431,8 @@ class Server:
                 from .store import scope_chain
                 scopes = [scope] if isinstance(scope, str) else scope
                 scope = list(dict.fromkeys(x for s in scopes for x in scope_chain(s) if self.scope_guard(x)))
-            block = s.context(scope, query=a.get("query", ""), budget_tokens=int(a.get("budget_tokens", 1200)), inherit=not bool(self.scope_guard))
+            block = s.context(scope, query=a.get("query", ""), budget_tokens=int(a.get("budget_tokens", 1200)), inherit=not bool(self.scope_guard),
+                              touch=self.touch)
             return block or "No memories in this scope yet.", {"context": block}
         if name == "memory_update":
             changes = {k: a[k] for k in ("importance", "pinned", "tags") if k in a}

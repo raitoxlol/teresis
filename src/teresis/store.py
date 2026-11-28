@@ -1251,7 +1251,7 @@ class MemoryStore:
                     pass
 
     def context(self, scope: str | Sequence[str] = "global", *, query: str = "", budget_tokens: int = 1200, inherit: bool = True,
-                exclude_kinds: Sequence[str] = ("episode", "candidate")) -> str:
+                exclude_kinds: Sequence[str] = ("episode", "candidate"), touch: bool = True) -> str:
         """A ready-to-inject prompt block: pinned + relevant + important memories within a token budget."""
         active, aparams = self._active_sql("m")
         scope_sql, sparams = self._scope_filter(scope, inherit)
@@ -1272,8 +1272,8 @@ class MemoryStore:
                     used += cost
 
         if query:  # task-relevant first, then important/recent background
-            fill(self.recall(query, scope=scope, inherit=inherit, k=50, exclude_kinds=exclude_kinds))
-        fill(self.recall("", scope=scope, inherit=inherit, k=200, exclude_kinds=exclude_kinds))
+            fill(self.recall(query, scope=scope, inherit=inherit, k=50, exclude_kinds=exclude_kinds, touch=touch))
+        fill(self.recall("", scope=scope, inherit=inherit, k=200, exclude_kinds=exclude_kinds, touch=touch))
         if not chosen:
             return ""
         label_scope = scope if isinstance(scope, str) else ",".join(scope)
