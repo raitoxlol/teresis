@@ -1280,7 +1280,12 @@ class MemoryStore:
                 if not cuts and (old["row_updated_at"] is not None or version is not None):
                     vals = [v for v in (old["row_updated_at"], version) if v is not None]
                     version = max(vals)
-            row_ver = max(cuts.values()) if cuts else version
+            has_ver = (
+                version is not None
+                or (old is not None and old["row_updated_at"] is not None)
+                or (mid in in_cutoffs and bool(cuts))
+            )
+            row_ver = (max(cuts.values()) if cuts else version) if has_ver else None
             records.append((
                 mid, when, scope, row_ver, claim,
                 json.dumps(sorted(revs)) if revs else None,
