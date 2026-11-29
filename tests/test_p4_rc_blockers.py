@@ -135,6 +135,45 @@ class MixedTombstoneTests(_Base):
         self.assertEqual(b._tombstone_state(b._conn, ["x"])["x"][0], T0 + 180)
 
 
+class TombstonePrecedenceTests(_Base):
+    def test_local_vault_claim_beats_a_peer_claim_for_a_locally_deleted_row(self):
+        notes = self.dir / "vault"
+        notes.mkdir()
+        (notes / "gate.md").write_text("The depot gate opens with the blue token.\n", encoding="utf-8")
+        src, _ = self.store("src.db")
+        (mid,) = [c["id"] for c in _vault.import_(src, notes)["creates"]]
+        row = next(iter(src.export()))
+        peer = {"tombstone": mid, "deleted_at": T0 + 10, "row_updated_at": row["updated_at"],
+                "claim_hash": "ab" * 16}
+        expected = MemoryStore.vault_claim_hash(row["meta"]["vault_root"], row["content"])
+        for apply in (_sync.merge, MemoryStore.import_):
+            with self.subTest(apply=apply.__name__):
+                s, _ = self.store(f"{apply.__name__}.db", T0 + 100)
+                s.import_([row])
+                apply(s, [peer])
+                self.assertIsNone(s.get(mid))
+                self.assertEqual([t["claim_hash"] for t in s.tombstones()], [expected])
+                self.assertEqual(_vault.import_(s, notes)["creates"], [])
+
+    def test_versioned_tombstone_never_lowers_a_legacy_cutoff(self):
+        legacy = (T0 + 180, None)
+        versioned = (T0 + 110, T0 + 100)
+        for name, order in (("legacy-first", (legacy, versioned)), ("versioned-first", (versioned, legacy))):
+            with self.subTest(order=name):
+                s, _ = self.store(f"{name}.db", T0 + 500)
+                for at, seen in order:
+                    with s._write() as c:
+                        s._add_tombstones(c, ["x"], at=at, versions={"x": seen})
+                self.assertEqual(s._tombstone_state(s._conn, ["x"])["x"][0], T0 + 180)
+        s, _ = self.store("both-legacy.db", T0 + 500)
+        for at in (T0 + 180, T0 + 110):
+            with s._write() as c:
+                s._add_tombstones(c, ["x"], at=at)
+        (t,) = s.tombstones()
+        self.assertIsNone(t.get("row_updated_at"))
+        self.assertEqual(s._tombstone_state(s._conn, ["x"])["x"][0], T0 + 180)
+
+
 class ScrubSchedulingTests(_Base):
     def test_scrub_runs_after_commit_inside_and_outside_a_transaction(self):
         s, _ = self.store("s.db")

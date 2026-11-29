@@ -918,7 +918,8 @@ class MemoryStore:
                         claims: dict[str, str | None] | None = None) -> None:
         """Record tombstones for ``ids``. Call before deleting the rows, so their scope is known.
 
-        ``claims`` are vault claim hashes carried by a peer or backup tombstone."""
+        ``claims`` are vault claim hashes carried by a peer or backup tombstone; a local vault row's
+        own claim hash takes precedence over them."""
         ids = [i for i in ids if i]
         if not ids:
             return
@@ -941,16 +942,17 @@ class MemoryStore:
                     except ValueError:
                         root = None
                     if root:
-                        claims.setdefault(r[0], self.vault_claim_hash(root, r[4]))
+                        claims[r[0]] = self.vault_claim_hash(root, r[4])
         now = self.clock() if at is None else at
         c.executemany(
             "INSERT INTO tombstones(id, deleted_at, scope, row_updated_at, claim_hash) VALUES (?, ?, ?, ?, ?)"
             " ON CONFLICT(id) DO UPDATE SET deleted_at=max(deleted_at, excluded.deleted_at),"
             " claim_hash=coalesce(claim_hash, excluded.claim_hash),"
             " scope=coalesce(scope, excluded.scope),"
-            " row_updated_at=CASE WHEN row_updated_at IS NULL THEN excluded.row_updated_at"
-            " WHEN excluded.row_updated_at IS NULL THEN row_updated_at"
-            " ELSE max(row_updated_at, excluded.row_updated_at) END",
+            # A side with no row version has its deleted_at as cutoff: merging never lowers either one.
+            " row_updated_at=CASE WHEN row_updated_at IS NULL AND excluded.row_updated_at IS NULL THEN NULL"
+            " ELSE max(coalesce(row_updated_at, deleted_at),"
+            " coalesce(excluded.row_updated_at, excluded.deleted_at)) END",
             [(i, now, scopes.get(i), versions.get(i), claims.get(i)) for i in ids])
 
     @staticmethod

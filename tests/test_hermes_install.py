@@ -217,6 +217,17 @@ class HermesActivationTests(unittest.TestCase):
                 self.assertEqual(self.db.read_bytes(), before)
         self._assert_untouched()
 
+    def test_unversioned_db_with_views_only_rejected(self):
+        for view in ("memories", "bookmarks"):
+            with self.subTest(view=view):
+                self._sqlite(f"CREATE VIEW {view} AS SELECT 1")
+                before = self.db.read_bytes()
+                for dry in (False, True):
+                    with self.assertRaisesRegex(ValueError, "no memories table"):
+                        activate("work", self.db, dry_run=dry)
+                self.assertEqual(self.db.read_bytes(), before)
+        self._assert_untouched()
+
     def test_empty_sqlite_file_and_real_store_are_accepted(self):
         from teresis.store import MemoryStore
         self.db.touch()
