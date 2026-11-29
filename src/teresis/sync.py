@@ -176,9 +176,9 @@ def _payload(store: MemoryStore, scopes: Iterable[str] | None = None) -> bytes:
                     if t.get("revisions"):
                         t[_EXTENDS_CUTOFF] = True
                 else:
-                    t.pop("row_updated_at", None)
                     t.pop(_EXTENDS_CUTOFF, None)
                     if not t.get("revisions"):
+                        t.pop("row_updated_at", None)
                         continue
         lines.append(json.dumps(t, sort_keys=True))
     return ("\n".join(lines) + ("\n" if lines else "")).encode()
@@ -237,13 +237,13 @@ def tombstone_records(store: MemoryStore) -> list[dict[str, Any]]:
             rec["row_updated_at"] = max(cuts.values())
             if len(cuts) > 1 or len(_tomb_scopes(t.get("scope"))) > 1:
                 rec["scope_cutoffs"] = cuts
-        elif "scope_cutoffs" not in t and t.get("row_updated_at") is not None:
+        elif t.get("row_updated_at") is not None:
             rec["row_updated_at"] = t["row_updated_at"]
         if t.get("claim_hash"):  # opaque hash, no text or path: keeps a forgotten vault note forgotten
             rec["claim_hash"] = t["claim_hash"]
         if t.get("revisions"):  # bare hashes of the deleted versions: they never come back
             rec["revisions"] = t["revisions"]
-            if "row_updated_at" in rec:  # ours name versions *besides* the cutoff, not instead of it
+            if cuts:  # ours name versions *besides* the cutoff, not instead of it
                 rec[_EXTENDS_CUTOFF] = True
         out.append(rec)
     return out
@@ -348,6 +348,10 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 return True
         return False
 
+    def legacy_bound(mid: str) -> float | None:
+        vals = [leg_cut for _, _, leg_cut, _, _ in peer_rules.get(mid, ())]
+        return max(vals) if vals else None
+
     newest_by_scope: dict[tuple[str, str], float] = {}
     outlived_scopes: dict[str, set[str]] = {}
     for r in records:
@@ -436,24 +440,28 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
         if not dry_run:
             for mid, (when, scope) in keep_revs.items():
                 store._add_tombstones(c, [mid], at=when, scopes={mid: scope},
-                                      claims=peer_claims, revisions={mid: names(mid)},
-                                      scope_cutoffs={mid: {}}, include_local=False)
+                                      versions={mid: legacy_bound(mid)}, claims=peer_claims,
+                                      revisions={mid: names(mid)}, scope_cutoffs={mid: {}},
+                                      include_local=False)
             for mid in merge_known:
                 # Never re-add a cutoff for a scope that was just cleared by a newer record in this batch.
                 p_cuts = {k: v for k, v in peer_scope_cutoffs.get(mid, {}).items()
                           if k not in cleared_scopes.get(mid, ()) and not (cleared_scopes.get(mid) and k == "")}
                 store._add_tombstones(c, [mid], at=peer_tombs[mid][0], scopes={mid: peer_tombs[mid][1]},
-                                      claims=peer_claims, revisions={mid: names(mid)},
-                                      scope_cutoffs={mid: p_cuts}, include_local=False)
+                                      versions={mid: legacy_bound(mid)}, claims=peer_claims,
+                                      revisions={mid: names(mid)}, scope_cutoffs={mid: p_cuts},
+                                      include_local=False)
             for mid, (when, scope) in apply.items():
                 if mid not in doomed:
                     store._add_tombstones(c, [mid], at=when, scopes={mid: scope},
-                                          claims=peer_claims, revisions={mid: names(mid)},
+                                          versions={mid: legacy_bound(mid)}, claims=peer_claims,
+                                          revisions={mid: names(mid)},
                                           scope_cutoffs={mid: peer_scope_cutoffs.get(mid, {})},
                                           include_local=False)
             for mid in to_delete:
                 store._hard_delete(c, [mid], at=apply[mid][0], scope=apply[mid][1],
-                                   cascade=False, claims=peer_claims, revisions={mid: names(mid)},
+                                   cascade=False, versions={mid: legacy_bound(mid)},
+                                   claims=peer_claims, revisions={mid: names(mid)},
                                    scope_cutoffs={mid: peer_scope_cutoffs.get(mid, {})})
         retired: set[str] = set()  # replaced or deleted by this batch (a dry run still holds them as active)
 

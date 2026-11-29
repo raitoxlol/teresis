@@ -1235,7 +1235,10 @@ class MemoryStore:
                 when = max(old["deleted_at"], when)
                 claim = old["claim_hash"] or claim
                 revs = revs | _revision_set(old["revisions"])
-            row_ver = max(cuts.values()) if cuts else None
+                if not cuts and (old["row_updated_at"] is not None or version is not None):
+                    vals = [v for v in (old["row_updated_at"], version) if v is not None]
+                    version = max(vals)
+            row_ver = max(cuts.values()) if cuts else version
             records.append((
                 mid, when, scope, row_ver, claim,
                 json.dumps(sorted(revs)) if revs else None,
@@ -1269,7 +1272,7 @@ class MemoryStore:
             c.execute("ALTER TABLE tombstones ADD COLUMN scope_cutoffs TEXT")
         if "row_updated_at" not in have:
             c.execute("ALTER TABLE tombstones ADD COLUMN row_updated_at REAL")
-        new_ver = max(cuts.values()) if cuts else None
+        new_ver = max(cuts.values()) if cuts else row[2]
         c.execute(
             "UPDATE tombstones SET scope_cutoffs=?, row_updated_at=? WHERE id=?",
             [json.dumps(cuts, sort_keys=True), new_ver, mid],
@@ -2321,13 +2324,14 @@ class MemoryStore:
                     if not (covered_by_cut or covered_by_rev):
                         if revs:  # keep incoming forgotten revisions without hashing the surviving row
                             self._add_tombstones(c, [mid], at=when, scopes={mid: scope or row["scope"]},
-                                                 claims=claims, revisions={mid: revs}, scope_cutoffs={mid: {}},
-                                                 include_local=False)
+                                                 versions={mid: seen}, claims=claims, revisions={mid: revs},
+                                                 scope_cutoffs={mid: {}}, include_local=False)
                         continue  # edited after what the backup deleted, or unmatched revision-only tombstone
                     prune.append(mid)
                     prune_cuts[mid] = cuts
                 self._add_tombstones(c, [mid], at=when, scopes={mid: scope or (row["scope"] if row else None)},
-                                     claims=claims, revisions={mid: revs}, scope_cutoffs={mid: cuts})
+                                     versions={mid: seen}, claims=claims, revisions={mid: revs},
+                                     scope_cutoffs={mid: cuts})
             if prune:
                 self._hard_delete(c, prune, cascade=False, claims=claims, scope_cutoffs=prune_cuts)
                 self._pending_scrub = True
