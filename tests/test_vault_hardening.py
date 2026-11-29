@@ -411,5 +411,116 @@ class RemoveNoteAnchoring(Base):
         self.assertEqual(sorted(p.name for p in self.sub.iterdir()), ["n.md"])
 
 
+class ObsidianProperties(Base):
+    PROPS = "aliases:\n  - foo\n  - bar\ncssclasses:\n  - wide\nowner: ops\n"
+
+    def _exported(self):
+        self.s.remember("Deploys happen on Tuesdays", scope="work")
+        V.export(self.s, self.vault)
+        return self.only_note()
+
+    def _add_props(self, note, props=None):
+        text = note.read_text()
+        note.write_text(text.replace("\nchecksum:", "\n" + (props or self.PROPS) + "checksum:", 1)
+                        if False else text.replace("\n---\n", "\n" + (props or self.PROPS) + "---\n", 1))
+
+    def test_reexport_preserves_user_properties_when_db_body_updates(self):
+        note = self._exported()
+        self._add_props(note)
+        mid = V.parse(note.read_text())[0]["teresis_id"]
+        self.s.update(mid, "Deploys happen on Wednesdays")
+        V.export(self.s, self.vault)
+        text = note.read_text()
+        for line in ("aliases:", "  - foo", "  - bar", "cssclasses:", "  - wide", "owner: ops"):
+            self.assertIn(line + "\n", text)
+        self.assertIn("Wednesdays", text)
+        self.assertEqual(V.user_frontmatter(text), self.PROPS.rstrip().split("\n"))
+        before = text
+        V.export(self.s, self.vault)
+        self.assertEqual(note.read_text(), before)
+
+    def test_block_list_tags_are_kept_as_the_users(self):
+        self.s.remember("Rotate logs weekly", scope="work", tags=["ops"])
+        V.export(self.s, self.vault)
+        note = self.only_note()
+        text = note.read_text().replace('tags: ["ops"]', "tags:\n  - ops\n  - infra")
+        note.write_text(text)
+        mid = V.parse(text)[0]["teresis_id"]
+        self.s.update(mid, "Rotate logs daily")
+        V.export(self.s, self.vault)
+        out = note.read_text()
+        self.assertIn("tags:\n  - ops\n  - infra\n", out)
+        self.assertEqual(out.count("tags:"), 1)
+        self.assertIn("daily", out)
+
+    def test_plain_managed_note_has_no_user_frontmatter(self):
+        self.assertEqual(V.user_frontmatter(self._exported().read_text()), [])
+
+    def test_hard_forget_keeps_note_with_user_properties(self):
+        note = self._exported()
+        self._add_props(note)
+        mid = V.parse(note.read_text())[0]["teresis_id"]
+        self.s.forget(mid, hard=True)
+        rep = V.export(self.s, self.vault)
+        self.assertEqual(rep["removed"], [])
+        self.assertEqual([k["id"] for k in rep["kept_edited"]], [mid])
+        self.assertIn("aliases:", note.read_text())
+
+
+class ForgottenImportStaysForgotten(Base):
+    BODY = "Deploy freezes on Fridays"
+
+    def _imported(self):
+        self.vault.mkdir()
+        note = self.vault / "ops.md"
+        note.write_text(f"---\naliases:\n  - ops\n---\n{self.BODY}\n")
+        res = V.import_(self.s, self.vault)
+        self.assertEqual(len(res["creates"]), 1)
+        V.export(self.s, self.vault)
+        self.assertEqual(note.read_text(), f"---\naliases:\n  - ops\n---\n{self.BODY}\n")
+        return note, res["creates"][0]["id"]
+
+    def test_hard_forget_is_not_undone_by_reimport(self):
+        note, mid = self._imported()
+        self.assertEqual(self.s.forget(mid, hard=True), 1)
+        res = V.import_(self.s, self.vault)
+        self.assertEqual(res["creates"], [])
+        self.assertEqual([b["path"] for b in res["blocked_forgotten"]], ["ops.md"])
+        self.assertIsNone(self.s.find(self.BODY, scope="global"))
+
+    def test_renamed_note_is_still_blocked(self):
+        note, mid = self._imported()
+        self.s.forget(mid, hard=True)
+        note.rename(self.vault / "renamed.md")
+        res = V.import_(self.s, self.vault)
+        self.assertEqual(res["creates"], [])
+        self.assertEqual([b["path"] for b in res["blocked_forgotten"]], ["renamed.md"])
+
+    def test_rewritten_note_imports_as_new(self):
+        note, mid = self._imported()
+        self.s.forget(mid, hard=True)
+        note.write_text("---\naliases:\n  - ops\n---\nDeploys are fine on Fridays now\n")
+        res = V.import_(self.s, self.vault)
+        self.assertEqual(len(res["creates"]), 1)
+        self.assertEqual(res["blocked_forgotten"], [])
+
+    def test_other_vault_is_not_blocked(self):
+        note, mid = self._imported()
+        self.s.forget(mid, hard=True)
+        other = self.tmp / "other"
+        other.mkdir()
+        (other / "x.md").write_text(self.BODY + "\n")
+        self.assertEqual(len(V.import_(self.s, other)["creates"]), 1)
+
+    def test_tombstone_holds_no_text_or_path(self):
+        note, mid = self._imported()
+        self.s.forget(mid, hard=True)
+        self.s.close()
+        raw = b"".join(p.read_bytes() for p in self.tmp.glob("m.db*"))
+        for needle in (b"freezes", b"Fridays", b"ops.md", b"vault_path"):
+            self.assertNotIn(needle, raw)
+        self.s = MemoryStore(self.db, embedder=None, reranker=None)
+
+
 if __name__ == "__main__":
     unittest.main()

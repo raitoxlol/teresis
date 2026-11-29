@@ -65,18 +65,51 @@ def _unquote(val: str) -> str:
     return val
 
 
-def parse(text: str) -> tuple[dict[str, str], str, bool]:
-    """``(frontmatter, body, has_frontmatter)`` for a note's text."""
+def _split(text: str) -> tuple[str, str, bool]:
+    """``(raw frontmatter lines, body, has_frontmatter)`` for a note's text."""
     text = text.replace("\r\n", "\n")
     if not text.startswith("---\n"):
-        return {}, text, False
+        return "", text, False
     end = text.find("\n---\n", 4)
     if end < 0:
         if text.rstrip().endswith("\n---") and text.find("\n---", 4) == len(text.rstrip()) - 4:
             end = len(text.rstrip()) - 4
         else:
-            return {}, text, False
-    head, body = text[4:end], text[end + 5:]
+            return "", text, False
+    return text[4:end], text[end + 5:], True
+
+
+_MANAGED_KEYS = frozenset({"teresis_id", "scope", "kind", "key", "origin", "agent", "tags", "created",
+                           "updated", "revision", "checksum"})
+_TOP_KEY = re.compile(r"^([^\s#\-][^:]*?):(?:\s|$)(.*)$")
+
+
+def user_frontmatter(text: str) -> list[str]:
+    """The user-owned frontmatter lines of a managed note: every top-level property Teresis does not
+    write (``aliases``, ``cssclasses``, custom fields), with their indented list/map lines, kept verbatim.
+    ``tags`` is Teresis's only when it is the inline ``[..]`` form it renders; a block-list ``tags`` is the user's."""
+    head, _, has = _split(text)
+    if not has:
+        return []
+    out: list[str] = []
+    mine = False
+    for line in head.split("\n"):
+        m = _TOP_KEY.match(line)
+        if m:
+            key = m.group(1).strip().strip("\"'")
+            mine = key not in _MANAGED_KEYS or (key == "tags" and not m.group(2).lstrip().startswith("["))
+        if mine:
+            out.append(line)
+    while out and not out[-1].strip():
+        out.pop()
+    return out
+
+
+def parse(text: str) -> tuple[dict[str, str], str, bool]:
+    """``(frontmatter, body, has_frontmatter)`` for a note's text."""
+    head, body, has = _split(text)
+    if not has:
+        return {}, body, False
     fm: dict[str, str] = {}
     for line in head.splitlines():
         m = _FM_LINE.match(line)
@@ -93,17 +126,18 @@ def _q(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def render(m: Memory, body: str, created: float) -> str:
+def render(m: Memory, body: str, created: float, user_fm: list[str] | None = None) -> str:
     lines = ["---", f"teresis_id: {m.id}", f"scope: {_q(m.scope)}", f"kind: {_q(m.kind)}"]
     if m.key:
         lines.append(f"key: {_q(m.key)}")
     lines.append(f"origin: {_prov.effective_origin(m.meta, m.source, m.kind)}")
     if m.agent:
         lines.append(f"agent: {_q(m.agent)}")
-    if m.tags:
+    user_tags = any(_TOP_KEY.match(x) and x.startswith("tags:") for x in user_fm or ())
+    if m.tags and not user_tags:
         lines.append("tags: [" + ", ".join(_q(t) for t in m.tags) + "]")
     lines += [f"created: {_iso(created)}", f"updated: {_iso(m.created_at)}",
-              f"revision: {m.revision}", f"checksum: {checksum(body)}", "---", body.strip(), ""]
+              f"revision: {m.revision}", f"checksum: {checksum(body)}", *(user_fm or ()), "---", body.strip(), ""]
     return "\n".join(lines)
 
 
@@ -629,7 +663,6 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
         if changed:
             report["redacted"] += 1
         body = shown.content
-        text = render(shown, body, _first_created(store, m))
         note = by_id.get(m.id)
         carried_from = None
         if note is None and m.id in carried:
@@ -672,6 +705,7 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
             if rel.as_posix() in used or _exists(path) or _under(rel.as_posix(), bad_dirs):
                 report["skipped"].append({"id": m.id, "path": rel.as_posix(), "reason": "path holds another file"})
                 continue
+        text = render(shown, body, _first_created(store, m), user_frontmatter(note.text) if note is not None else None)
         used.add(path.relative_to(root).as_posix())
         try:
             wrote = _write_if_changed(root, path, text, note.text if note is not None else None)
@@ -693,7 +727,7 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
         if not _forgotten(store, n.mem_id):
             continue
         rel = n.rel.as_posix()
-        if n.edited or _fm_edit_entry(n, manifest["notes"].get(n.mem_id), store.get(n.mem_id)) \
+        if n.edited or user_frontmatter(n.text) or _fm_edit_entry(n, manifest["notes"].get(n.mem_id), store.get(n.mem_id)) \
                 or _fm_edit(n, store.get(n.mem_id)):
             report["kept_edited"].append({"id": n.mem_id, "path": rel,
                                           "reason": "memory was forgotten but the note was edited in the vault"})
@@ -816,6 +850,11 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
             continue
         nscope = (n.fm.get("scope") or "").strip("/") or scope_of(n.rel)
         if not _in_scope(nscope, scope):
+            continue
+        gone = store.vault_claim_tombstones(str(root), {body, _red(body) or ""})
+        if gone:
+            out["blocked_forgotten"].append({"id": gone[0], "path": rel,
+                                             "reason": "this text was forgotten from this vault; the note is not imported"})
             continue
         prior = claimed.get(rel)
         if prior is not None:

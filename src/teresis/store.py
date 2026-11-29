@@ -876,26 +876,54 @@ class MemoryStore:
             return
         c.execute(self._TOMBSTONES_DDL)
         cols = self._tombstone_cols(c)
-        for col, ddl in (("scope", "TEXT"), ("row_updated_at", "REAL")):
+        for col, ddl in (("scope", "TEXT"), ("row_updated_at", "REAL"), ("claim_hash", "TEXT")):
             if col not in cols:
                 c.execute(f"ALTER TABLE tombstones ADD COLUMN {col} {ddl}")
         scopes, versions = dict(scopes or {}), dict(versions or {})
+        claims: dict[str, str] = {}
         for i in range(0, len(ids), 500):
-            chunk = [x for x in ids[i:i + 500] if x not in scopes or x not in versions]
-            if chunk:
-                for r in c.execute(
-                        f"SELECT id, scope, updated_at FROM memories WHERE id IN ({','.join('?' * len(chunk))})", chunk):
-                    scopes.setdefault(r[0], r[1])
-                    versions.setdefault(r[0], r[2])
+            chunk = ids[i:i + 500]
+            for r in c.execute(
+                    f"SELECT id, scope, updated_at, meta, content FROM memories WHERE id IN ({','.join('?' * len(chunk))})", chunk):
+                scopes.setdefault(r[0], r[1])
+                versions.setdefault(r[0], r[2])
+                if '"vault_root"' in (r[3] or ""):
+                    try:
+                        root = (json.loads(r[3]) or {}).get("vault_root")
+                    except ValueError:
+                        root = None
+                    if root:
+                        claims[r[0]] = self.vault_claim_hash(root, r[4])
         now = self.clock() if at is None else at
         c.executemany(
-            "INSERT INTO tombstones(id, deleted_at, scope, row_updated_at) VALUES (?, ?, ?, ?)"
+            "INSERT INTO tombstones(id, deleted_at, scope, row_updated_at, claim_hash) VALUES (?, ?, ?, ?, ?)"
             " ON CONFLICT(id) DO UPDATE SET deleted_at=max(deleted_at, excluded.deleted_at),"
+            " claim_hash=coalesce(claim_hash, excluded.claim_hash),"
             " scope=coalesce(scope, excluded.scope),"
             " row_updated_at=CASE WHEN row_updated_at IS NULL THEN excluded.row_updated_at"
             " WHEN excluded.row_updated_at IS NULL THEN row_updated_at"
             " ELSE max(row_updated_at, excluded.row_updated_at) END",
-            [(i, now, scopes.get(i), versions.get(i)) for i in ids])
+            [(i, now, scopes.get(i), versions.get(i), claims.get(i)) for i in ids])
+
+    @staticmethod
+    def vault_claim_hash(vault_root: str, content: str) -> str:
+        """Opaque one-way id of "this text, imported from this vault": no text or path is recoverable."""
+        import hashlib
+        norm = hashlib.sha256((content or "").replace("\r\n", "\n").strip().encode("utf-8")).hexdigest()[:16]
+        return hashlib.sha256(f"{vault_root}\0{norm}".encode()).hexdigest()[:32]
+
+    def vault_claim_tombstones(self, vault_root: str, contents: Iterable[str]) -> list[str]:
+        """Ids of hard-deleted vault imports whose text (from this vault) equals one of ``contents``."""
+        hashes = sorted({self.vault_claim_hash(vault_root, t) for t in contents})
+        with self._lock:
+            self._ensure_fresh()
+            c = self._conn
+            if not hashes or not c.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tombstones'").fetchone() \
+                    or "claim_hash" not in self._tombstone_cols(c):
+                return []
+            return [r[0] for r in c.execute(
+                f"SELECT id FROM tombstones WHERE claim_hash IN ({','.join('?' * len(hashes))}) ORDER BY id", hashes)]
 
     @staticmethod
     def _tombstoned(c: sqlite3.Connection, ids: Iterable[str]) -> set[str]:
