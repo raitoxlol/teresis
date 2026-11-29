@@ -129,6 +129,58 @@ def claim_hash_of(value: Any) -> str | None:
     return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) else None
 
 
+def _tomb_scopes(raw: Any) -> list[str]:
+    """The scopes a tombstone names: one scope string, a list, or a JSON-encoded list."""
+    if isinstance(raw, str) and raw.lstrip().startswith("["):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            pass
+    items = raw if isinstance(raw, (list, tuple)) else [raw]
+    return [s for s in (str(v).strip().strip("/") for v in items if v) if s]
+
+
+def _scope_field(scopes: list[str]) -> str:
+    """Tombstone ``scope`` value: a plain string for one scope (older readers), else a JSON list."""
+    return scopes[0] if len(scopes) == 1 else json.dumps(scopes)
+
+
+def _merged_scope(*raws: Any) -> str | None:
+    """The tombstone ``scope`` value covering every scope any of ``raws`` names (None: none named)."""
+    scopes = sorted({s for raw in raws for s in _tomb_scopes(raw)})
+    return _scope_field(scopes) if scopes else None
+
+
+def _revision_set(raw: Any) -> frozenset[str]:
+    """Revision hashes from one string, a list, or the JSON list stored in ``tombstones.revisions``."""
+    if isinstance(raw, str) and raw.lstrip().startswith("["):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return frozenset()
+    items = [raw] if isinstance(raw, str) else raw if isinstance(raw, (list, tuple, set, frozenset)) else []
+    return frozenset(v for v in items if isinstance(v, str) and v)
+
+
+def _record_revision(rec: dict[str, Any]) -> str | None:
+    """``Memory.revision`` of an exported record, or None when it is too malformed to have one."""
+    try:
+        tags, meta = rec.get("tags") or [], rec.get("meta") or {}
+        if isinstance(meta, str):
+            meta = json.loads(meta)
+        importance = rec.get("importance")
+        return Memory(
+            id=str(rec.get("id") or ""), scope=str(rec.get("scope") or "global").strip("/") or "global",
+            kind=rec.get("kind") or "fact", content=str(rec.get("content") or ""), key=rec.get("key"),
+            tags=tags.split() if isinstance(tags, str) else list(tags), meta=meta,
+            importance=0.5 if importance is None else float(importance), pinned=bool(rec.get("pinned")),
+            expires_at=rec.get("expires_at"), superseded_by=rec.get("superseded_by"),
+            deleted_at=rec.get("deleted_at"),
+        ).revision
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
 def _read_user_version(conn: sqlite3.Connection) -> int:
     return int(conn.execute("PRAGMA user_version").fetchone()[0])
 
@@ -910,24 +962,37 @@ class MemoryStore:
         if old is None or old.superseded_by or old.deleted_at:
             raise KeyError(f"no active memory {memory_id!r}")
         if content is None or content.strip() == old.content:
-            sets, params = [], []
-            for k in ("importance", "pinned", "kind", "source", "expires_at"):
-                if k in changes:
-                    sets.append(f"{k}=?")
-                    params.append(int(changes[k]) if k == "pinned" else changes[k])
-            if "tags" in changes:
-                sets.append("tags=?")
-                params.append(" ".join(changes["tags"]))
-            if "meta" in changes:
-                sets.append("meta=?")
-                params.append(json.dumps({**old.meta, **changes["meta"]}))
-            if sets:
+            if any(k in changes for k in ("importance", "pinned", "kind", "source", "expires_at", "tags", "meta")):
                 with self._write() as c:
                     _check_revision(c, memory_id, expected_revision)
-                    c.execute(
-                        f"UPDATE memories SET {', '.join(sets)}, updated_at=? WHERE id=?",
-                        [*params, max(self.clock(), old.updated_at + 0.001), memory_id],
-                    )
+                    row = c.execute("SELECT * FROM memories WHERE id=?", [memory_id]).fetchone()
+                    cur = Memory.from_row(row) if row is not None else old
+                    # Only real changes are written: a no-op must not advance ``updated_at`` past a
+                    # peer's tombstone cutoff.
+                    sets, params = [], []
+                    for k in ("importance", "pinned", "kind", "source", "expires_at"):
+                        if k not in changes:
+                            continue
+                        value = int(changes[k]) if k == "pinned" else changes[k]
+                        if value != (int(cur.pinned) if k == "pinned" else getattr(cur, k)):
+                            sets.append(f"{k}=?")
+                            params.append(value)
+                    if "tags" in changes:
+                        tag_str = " ".join(changes["tags"])
+                        if tag_str.split() != cur.tags:
+                            sets.append("tags=?")
+                            params.append(tag_str)
+                    if "meta" in changes:
+                        meta = {**cur.meta, **changes["meta"]}
+                        # Compared as JSON, so that 1, 1.0 and true count as different values.
+                        if json.dumps(meta, sort_keys=True) != json.dumps(cur.meta, sort_keys=True):
+                            sets.append("meta=?")
+                            params.append(json.dumps(meta))
+                    if sets:
+                        c.execute(
+                            f"UPDATE memories SET {', '.join(sets)}, updated_at=? WHERE id=?",
+                            [*params, max(self.clock(), cur.updated_at + 0.001), memory_id],
+                        )
             return RememberResult(memory_id, "updated")
         res = self.remember(
             content,
@@ -1000,7 +1065,8 @@ class MemoryStore:
                      allowed: Callable[[str], bool] | None = None, cutoff: float | None = None,
                      scope: str | None = None, cascade: bool = True,
                      versions: dict[str, float | None] | None = None,
-                     claims: dict[str, str | None] | None = None) -> int:
+                     claims: dict[str, str | None] | None = None,
+                     revisions: dict[str, Iterable[str]] | None = None) -> int:
         """Inside a write transaction: delete ``ids`` and every older version they replaced, and
         leave a tombstone for each, so the delete and its tombstone commit (or fail) together.
 
@@ -1018,7 +1084,9 @@ class MemoryStore:
                 and (cutoff is None or float(r[2] or 0) <= cutoff)]
             seen.update(frontier)
         doomed = sorted(seen)
-        self._add_tombstones(c, doomed, at=at, versions=versions, claims=claims)
+        scopes = {i: scope for i in doomed} if scope and not cascade else None
+        self._add_tombstones(c, doomed, at=at, scopes=scopes, versions=versions, claims=claims,
+                             revisions=revisions)
         n = 0
         for i in range(0, len(doomed), 500):
             chunk = doomed[i:i + 500]
@@ -1046,45 +1114,71 @@ class MemoryStore:
     def _add_tombstones(self, c: sqlite3.Connection, ids: Iterable[str], *, at: float | None = None,
                         scopes: dict[str, str | None] | None = None,
                         versions: dict[str, float | None] | None = None,
-                        claims: dict[str, str | None] | None = None) -> None:
+                        claims: dict[str, str | None] | None = None,
+                        revisions: dict[str, Iterable[str]] | None = None) -> None:
         """Record tombstones for ``ids``. Call before deleting the rows, so their scope is known.
 
         ``claims`` are vault claim hashes carried by a peer or backup tombstone; a local vault row's
-        own claim hash takes precedence over them."""
-        ids = [i for i in ids if i]
+        own claim hash takes precedence over them. ``revisions`` are the deleted versions a peer or
+        backup tombstone names (bare hashes); a local row's own revision is always added.
+
+        A second tombstone for an id only widens the first: scopes and revisions are unioned, the
+        later ``deleted_at`` and cutoff win. A stored tombstone without a scope covers every scope."""
+        ids = list(dict.fromkeys(i for i in ids if i))
         if not ids:
             return
         c.execute(self._TOMBSTONES_DDL)
         cols = self._tombstone_cols(c)
-        for col, ddl in (("scope", "TEXT"), ("row_updated_at", "REAL"), ("claim_hash", "TEXT")):
+        for col, ddl in (("scope", "TEXT"), ("row_updated_at", "REAL"), ("claim_hash", "TEXT"),
+                         ("revisions", "TEXT")):
             if col not in cols:
                 c.execute(f"ALTER TABLE tombstones ADD COLUMN {col} {ddl}")
         scopes, versions = dict(scopes or {}), dict(versions or {})
         claims = {k: v for k, v in (claims or {}).items() if v}
+        named = {k: set(_revision_set(list(v or ()))) for k, v in (revisions or {}).items()}
+        stored: dict[str, sqlite3.Row] = {}
         for i in range(0, len(ids), 500):
             chunk = ids[i:i + 500]
-            for r in c.execute(
-                    f"SELECT id, scope, updated_at, meta, content FROM memories WHERE id IN ({','.join('?' * len(chunk))})", chunk):
-                scopes.setdefault(r[0], r[1])
-                versions.setdefault(r[0], r[2])
-                if '"vault_root"' in (r[3] or ""):
+            marks = ",".join("?" * len(chunk))
+            stored.update((r["id"], r) for r in c.execute(
+                "SELECT id, deleted_at, scope, row_updated_at, claim_hash, revisions FROM tombstones"
+                f" WHERE id IN ({marks})", chunk))
+            for r in c.execute(f"SELECT * FROM memories WHERE id IN ({marks})", chunk):
+                mid = r["id"]
+                scopes[mid] = _merged_scope(scopes.get(mid), r["scope"])
+                versions.setdefault(mid, r["updated_at"])
+                try:
+                    named.setdefault(mid, set()).add(Memory.from_row(r).revision)
+                except (TypeError, ValueError, AttributeError):
+                    pass  # a malformed row has no revision; the delete itself must still happen
+                if '"vault_root"' in (r["meta"] or ""):
                     try:
-                        root = (json.loads(r[3]) or {}).get("vault_root")
+                        root = (json.loads(r["meta"]) or {}).get("vault_root")
                     except ValueError:
                         root = None
                     if root:
-                        claims[r[0]] = self.vault_claim_hash(root, r[4])
+                        claims[mid] = self.vault_claim_hash(root, r["content"])
+                        if mid in stored:  # the row being deleted knows its claim best
+                            stored[mid] = {**dict(stored[mid]), "claim_hash": None}
         now = self.clock() if at is None else at
+        records = []
+        for mid in ids:
+            when, scope, version = now, _merged_scope(scopes.get(mid)), versions.get(mid)
+            claim, revs = claims.get(mid), named.get(mid, set())
+            old = stored.get(mid)
+            if old is not None:
+                scope = None if old["scope"] is None else _merged_scope(old["scope"], scope)
+                # A side with no row version has its deleted_at as cutoff: merging never lowers either one.
+                if old["row_updated_at"] is not None or version is not None:
+                    version = max(old["row_updated_at"] if old["row_updated_at"] is not None else old["deleted_at"],
+                                  version if version is not None else when)
+                when = max(old["deleted_at"], when)
+                claim = old["claim_hash"] or claim
+                revs = revs | _revision_set(old["revisions"])
+            records.append((mid, when, scope, version, claim, json.dumps(sorted(revs)) if revs else None))
         c.executemany(
-            "INSERT INTO tombstones(id, deleted_at, scope, row_updated_at, claim_hash) VALUES (?, ?, ?, ?, ?)"
-            " ON CONFLICT(id) DO UPDATE SET deleted_at=max(deleted_at, excluded.deleted_at),"
-            " claim_hash=coalesce(claim_hash, excluded.claim_hash),"
-            " scope=coalesce(scope, excluded.scope),"
-            # A side with no row version has its deleted_at as cutoff: merging never lowers either one.
-            " row_updated_at=CASE WHEN row_updated_at IS NULL AND excluded.row_updated_at IS NULL THEN NULL"
-            " ELSE max(coalesce(row_updated_at, deleted_at),"
-            " coalesce(excluded.row_updated_at, excluded.deleted_at)) END",
-            [(i, now, scopes.get(i), versions.get(i), claims.get(i)) for i in ids])
+            "INSERT OR REPLACE INTO tombstones(id, deleted_at, scope, row_updated_at, claim_hash, revisions)"
+            " VALUES (?, ?, ?, ?, ?, ?)", records)
 
     @staticmethod
     def vault_claim_hash(vault_root: str, content: str) -> str:
@@ -1120,21 +1214,22 @@ class MemoryStore:
         return out
 
     @staticmethod
-    def _tombstone_state(c: sqlite3.Connection, ids: Iterable[str]) -> dict[str, tuple[float, str | None]]:
-        """Stored tombstones as ``id -> (cutoff, scope)``; cutoff is ``row_updated_at`` else ``deleted_at``."""
+    def _tombstone_state(c: sqlite3.Connection,
+                         ids: Iterable[str]) -> dict[str, tuple[float, str | None, frozenset[str]]]:
+        """Stored tombstones as ``id -> (cutoff, scope, revisions)``; cutoff is ``row_updated_at``
+        else ``deleted_at``. ``scope`` may name several scopes (see ``_tomb_scopes``)."""
         ids = [i for i in ids if i]
         if not ids or not c.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tombstones'").fetchone():
             return {}
-        has_row = "row_updated_at" in MemoryStore._tombstone_cols(c)
-        has_scope = "scope" in MemoryStore._tombstone_cols(c)
-        out: dict[str, tuple[float, str | None]] = {}
+        have = MemoryStore._tombstone_cols(c)
+        cols = ", ".join(k if k in have else "NULL" for k in ("row_updated_at", "scope", "revisions"))
+        out: dict[str, tuple[float, str | None, frozenset[str]]] = {}
         for i in range(0, len(ids), 500):
             chunk = ids[i:i + 500]
-            q = (f"SELECT id, deleted_at, {'row_updated_at' if has_row else 'NULL'},"
-                 f" {'scope' if has_scope else 'NULL'} FROM tombstones WHERE id IN ({','.join('?' * len(chunk))})")
+            q = f"SELECT id, deleted_at, {cols} FROM tombstones WHERE id IN ({','.join('?' * len(chunk))})"
             for r in c.execute(q, chunk):
-                out[r[0]] = (float(r[2] if r[2] is not None else r[1] or 0), r[3])
+                out[r[0]] = (float(r[2] if r[2] is not None else r[1] or 0), r[3], _revision_set(r[4]))
         return out
 
     def tombstones(self) -> list[dict[str, Any]]:
@@ -1145,8 +1240,13 @@ class MemoryStore:
             if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tombstones'").fetchone():
                 return []
             have = self._tombstone_cols(c)
-            cols = ", ".join(k for k in ("id", "deleted_at", "scope", "row_updated_at", "claim_hash") if k in have)
-            return [dict(r) for r in c.execute(f"SELECT {cols} FROM tombstones ORDER BY deleted_at, id")]
+            cols = ", ".join(k for k in ("id", "deleted_at", "scope", "row_updated_at", "claim_hash", "revisions")
+                             if k in have)
+            out = [dict(r) for r in c.execute(f"SELECT {cols} FROM tombstones ORDER BY deleted_at, id")]
+        for t in out:
+            if t.get("revisions") is not None:
+                t["revisions"] = sorted(_revision_set(t["revisions"]))
+        return out
 
     def is_tombstoned(self, memory_id: str) -> bool:
         with self._lock:
@@ -2085,16 +2185,19 @@ class MemoryStore:
                     seen = float(t["row_updated_at"]) if t.get("row_updated_at") is not None else None
                 except (TypeError, ValueError):
                     continue
-                scope = str(t["scope"]).strip("/") if t.get("scope") else None
-                row = c.execute("SELECT scope, updated_at FROM memories WHERE id=?", [mid]).fetchone()
+                scope = _merged_scope(t.get("scope"))
+                revs = _revision_set(t.get("revisions")) | _revision_set(t.get("revision"))
+                row = c.execute("SELECT * FROM memories WHERE id=?", [mid]).fetchone()
                 cut = seen if seen is not None else when
                 if row is not None:
-                    if (scope and row["scope"] != scope) or float(row["updated_at"] or 0) > cut:
-                        continue  # another scope, or edited after what the backup deleted
+                    if scope and row["scope"] not in _tomb_scopes(scope):
+                        continue  # another scope
+                    if float(row["updated_at"] or 0) > cut and Memory.from_row(row).revision not in revs:
+                        continue  # edited after what the backup deleted
                     prune.append(mid)
                 self._add_tombstones(c, [mid], at=when, scopes={mid: scope or (row["scope"] if row else None)},
                                      versions={mid: max(cut, float(row["updated_at"] or 0)) if row is not None else cut},
-                                     claims=claims)
+                                     claims=claims, revisions={mid: revs})
             if prune:
                 self._hard_delete(c, prune, cascade=False, claims=claims)
                 self._pending_scrub = True
@@ -2102,14 +2205,18 @@ class MemoryStore:
             for d in records:
                 st = state.get(d.get("id"))
                 if st is not None:
+                    t_cut, t_scope, t_revs = st
+                    redacted = {**d, "content": _secrets.redact_secrets(str(d.get("content") or ""))[0]}
+                    if t_revs and (_record_revision(d) in t_revs or _record_revision(redacted) in t_revs):
+                        continue  # exactly a deleted version, whatever its timestamp says
                     try:
                         upd = float(d.get("updated_at") or d.get("created_at") or 0)
                     except (TypeError, ValueError):
                         upd = 0.0
                     rscope = str(d.get("scope") or "global").strip("/") or "global"
-                    if upd <= st[0] and (st[1] is None or st[1] == rscope):
-                        continue  # hard-forgotten here: a stale backup must not bring it back
-                    if upd > st[0] and (st[1] is None or st[1] == rscope):
+                    if t_scope is None or rscope in _tomb_scopes(t_scope):
+                        if upd <= t_cut:
+                            continue  # hard-forgotten here: a stale backup must not bring it back
                         c.execute("DELETE FROM tombstones WHERE id=?", [d.get("id")])
                 d = {**d, "content": _secrets.redact_secrets(str(d["content"]))[0]}  # never restore a raw credential
                 tags = d.get("tags") or []

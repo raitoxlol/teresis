@@ -161,7 +161,9 @@ class P4CoreTests(unittest.TestCase):
         old = {**rec, "updated_at": T0 + 3}
         s.import_([old])
         self.assertIsNone(s.get(a))
-        s.import_([{**old, "updated_at": T0 + 6}])
+        s.import_([{**old, "updated_at": T0 + 6}])  # exactly the deleted version: never back
+        self.assertIsNone(s.get(a))
+        s.import_([{**old, "pinned": True, "updated_at": T0 + 6}])  # a later edit the delete never saw
         self.assertIsNotNone(s.get(a))
         self.assertFalse(s.is_tombstoned(a))
 

@@ -4,13 +4,16 @@ Teresis is a local, zero-dependency SQLite memory store for AI agents (Hermes Ag
 
 ## 1. Clean-room install
 
-Requires Python 3.10+ (standard library only). From a checkout of this branch:
+Requires Python 3.10+ (standard library only at run time; `pip` fetches the build backend). From a checkout of this branch:
 
 ```sh
 python3 -m venv .venv-teresis
-.venv-teresis/bin/pip install -e .
+source .venv-teresis/bin/activate
+pip install -e .
 teresis --version
 ```
+
+The commands below assume this virtual environment is active. In a new shell, run `source .venv-teresis/bin/activate` from the checkout first.
 
 Optional local semantic search (if Ollama is running locally):
 
@@ -20,14 +23,14 @@ export TERESIS_EMBED=ollama
 export TERESIS_EMBED_MODEL=all-minilm
 ```
 
-## 2. Clean-room Hermes onboarding (isolated profile)
+## 2. Clean-room Hermes onboarding (isolated home)
 
-Never test against a live Hermes profile first. Use a disposable `HERMES_HOME` or an explicit dedicated profile with its own SQLite path:
+Never test against a live Hermes profile first. Both options below work inside a disposable `HERMES_HOME`. `mktemp` makes a new directory each time, so a re-run never reuses or overwrites an earlier test config. Run one of the two.
+
+Option A: write the config of a disposable Hermes home yourself.
 
 ```sh
-# Option A: completely isolated disposable Hermes home
-export HERMES_HOME="/tmp/teresis-hermes-test"
-mkdir -p "$HERMES_HOME"
+export HERMES_HOME="$(mktemp -d -t teresis-hermes-XXXXXX)"
 teresis hermes install --home "$HERMES_HOME"
 cat > "$HERMES_HOME/config.yaml" <<'EOF'
 memory:
@@ -40,44 +43,58 @@ plugins:
     capture_turns: false
     auto_extract: false
 EOF
-
-# Option B: activate on one existing named Hermes profile (validates DB before writing config)
-teresis hermes install --activate --profile <your-test-profile> --db /path/to/test.db --dry-run
-teresis hermes install --activate --profile <your-test-profile> --db /path/to/test.db
 ```
+
+The quoted heredoc writes `$HERMES_HOME` literally; the Teresis provider expands it.
+
+Option B: activate on a named profile (needs the `hermes` CLI on `PATH`). The database is validated before any config is written. The profile is created inside a disposable home, with no shell alias. Some Hermes installs prepare dependencies (a download) the first time they see a new home.
+
+```sh
+export HERMES_HOME="$(mktemp -d -t teresis-hermes-XXXXXX)"
+hermes profile create teresis-test --no-alias
+teresis hermes install --activate --profile teresis-test --db "$HERMES_HOME/test.db" --dry-run
+teresis hermes install --activate --profile teresis-test --db "$HERMES_HOME/test.db"
+```
+
+Keep `HERMES_HOME` set for any later `hermes` command against this test profile, and `unset HERMES_HOME` when you are done. Without it, `hermes profile create` writes to your real Hermes home and can copy API keys and logins from your current profile into the new one.
 
 Defaults are explicit-tool-first (`capture_turns: false`, `auto_extract: false`, numbered in-chat review disabled) so Teresis does not silently capture turns unless you opt in.
 
 ## 3. Five-minute walkthrough (save, recall, correct, forget)
 
-Using a disposable database (`TEST_DB=/tmp/teresis-walkthrough.db`):
+Everything here lives in a new disposable directory. Run the blocks in order, in the same shell; the ids are captured into variables.
 
 ```sh
-export TEST_DB=/tmp/teresis-walkthrough.db
+export TEST_DIR="$(mktemp -d -t teresis-walkthrough-XXXXXX)"
+export TEST_DB="$TEST_DIR/walkthrough.db"
 
 # Save
 teresis --db "$TEST_DB" remember "Staging database runs on pg-staging-01" --scope project/demo --key staging.db
 
 # Recall (returns id and revision)
 teresis --db "$TEST_DB" recall "staging database" --scope project/demo --json
+ID="$(teresis --db "$TEST_DB" recall "staging database" --scope project/demo --json |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["id"])')"
 
 # Correct (creates a new version, keeps history, stamps human provenance)
-teresis --db "$TEST_DB" update <ID> "Staging database runs on pg-staging-02"
+NEW_ID="$(teresis --db "$TEST_DB" update "$ID" "Staging database runs on pg-staging-02" --json |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')"
 
 # Inspect version history and provenance receipt
-teresis --db "$TEST_DB" history <NEW_ID>
-teresis --db "$TEST_DB" why <NEW_ID>
+teresis --db "$TEST_DB" history "$NEW_ID"
+teresis --db "$TEST_DB" why "$NEW_ID"
 
 # Hard forget (deletes row, predecessor chain, FTS/trigram entries, orphan entities, and scrubs WAL)
-teresis --db "$TEST_DB" forget <NEW_ID> --hard
-teresis --db "$TEST_DB" recall "pg-staging" --scope project/demo   # empty
+teresis --db "$TEST_DB" forget "$NEW_ID" --hard
+teresis --db "$TEST_DB" recall "pg-staging" --scope project/demo   # no memories
 ```
 
-Optional Obsidian round trip and health check:
+Optional Obsidian round trip and health check (same shell):
 
 ```sh
-teresis --db "$TEST_DB" vault export /tmp/teresis-vault
-teresis --db "$TEST_DB" vault import /tmp/teresis-vault --dry-run
+teresis --db "$TEST_DB" remember "Staging deploys happen on Tuesdays" --scope project/demo
+teresis --db "$TEST_DB" vault export "$TEST_DIR/vault"
+teresis --db "$TEST_DB" vault import "$TEST_DIR/vault" --dry-run
 teresis --db "$TEST_DB" doctor
 ```
 
@@ -92,7 +109,8 @@ teresis --db "$TEST_DB" doctor
 
 - **Shared SQLite isolation is application-level, not an OS security boundary.** Private `hermes/<profile>` scopes are enforced in MCP and the Hermes provider (and desktop `teresis serve --scope global` blocks them unless `--all-profiles` is passed), but any process with filesystem read/write access to the SQLite file can read it directly. Use separate DB files and OS permissions for strict tenant isolation.
 - **Physical erasure on hard forget is best-effort while readers hold snapshots.** SQLite deletes commit immediately and FTS/trigram indexes are optimized, but `PRAGMA wal_checkpoint(TRUNCATE)` cannot truncate the WAL while another connection holds a read transaction (it logs a warning and retries on the next commit and on `close()`). Hard forget cannot erase OS backups, snapshots, or copies outside Teresis.
-- **Multi-machine sync without vector clocks.** Causal tombstone cutoffs (`row_updated_at`) handle clock skew and duplicate saves, and sync preserves supersession/soft-delete continuity on peer metadata updates. However, if two machines with skewed clocks both substantively edit the same memory before one deletes it, they can still disagree.
-- **Pre-RC data compatibility.** Tombstones created before this RC have no `claim_hash` (for blocking re-import of untagged Obsidian notes), and pre-RC entity links count as inferred until re-linked or rebuilt with `teresis entities --rebuild`.
-- **Vault non-hardlink filesystems.** Vault replacement uses `dir_fd`-anchored move-aside + atomic `os.link` (no-replace) + `fsync`. On filesystems that forbid hard links, replacements refuse cleanly and restore the original file, while a mid-race changed file may remain under a hidden `.teresis-bak`/`.teresis-del` name rather than being lost.
+- **Multi-machine sync without vector clocks.** Causal tombstone cutoffs (`row_updated_at`) and deleted-version hashes handle clock skew and duplicate saves, and sync preserves supersession/soft-delete continuity on peer metadata updates. However, if two machines with skewed clocks both substantively edit the same memory before one deletes it, they can still disagree.
+- **Mixed versions.** An older Teresis build that receives a tombstone naming deleted versions removes only those exact versions, not other stale copies. Upgrade every synced machine.
+- **Pre-RC data compatibility.** Tombstones created before this RC have no `claim_hash` (for blocking re-import of untagged Obsidian notes) and no deleted-version hashes, and pre-RC entity links count as inferred until re-linked or rebuilt with `teresis entities --rebuild`.
+- **Vault non-hardlink filesystems.** Vault replacement uses `dir_fd`-anchored move-aside + atomic `os.link` (no-replace) + `fsync`. On filesystems that forbid hard links, replacing a note refuses and Teresis never renames over the note's name: the previous copy (of the note, and of the vault manifest) stays under a hidden `.teresis-bak` name that the report names, and you rename it back yourself. Do not run `vault import --accept-deletes` while a note is in that state. A mid-race changed file may likewise remain under a hidden `.teresis-bak`/`.teresis-del` name rather than being lost.
 - **Not yet proven end-to-end:** live multi-turn LLM evaluation against a real Hermes gateway daemon, Hermes plugin catalog admission (`NousResearch/hermes-agent #159692`), and upstream Hermes `turn_origin` metadata.

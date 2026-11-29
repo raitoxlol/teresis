@@ -502,19 +502,22 @@ def _write_if_changed(root: Path, path: Path, text: str, expected_text: str | No
             if moved_id == old_id and moved == old_data:
                 try:
                     os.link(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
-                except FileExistsError:
-                    _unlink_quiet(bak, dfd)
-                    raise Refused(f"refusing to replace a file that appeared at {path}") from None
-                except OSError as exc:  # no atomic no-replace install here: put the original back
-                    kept = ""
-                    try:
-                        if _exists_at(name, dfd):  # never rename over anything new
-                            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), name)
-                        os.rename(bak, name, src_dir_fd=dfd, dst_dir_fd=dfd)
-                    except OSError:
-                        kept = f"; the original note is kept at {path.parent / bak}"
+                except FileExistsError:  # a save recreated the note: it wins, and the old copy stays too
                     _fsync_dir(dfd, path.parent)
-                    raise Refused(f"cannot safely replace {path} without hard links: {exc}{kept}") from None
+                    raise Refused(f"refusing to replace a file that appeared at {path}; "
+                                  f"previous copy kept at {path.parent / bak}") from None
+                except OSError as exc:
+                    # No atomic no-replace install here. Restore only with another no-replace link: a
+                    # rename could land on top of a save made since the original was moved aside.
+                    try:
+                        os.link(bak, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
+                    except OSError:
+                        _fsync_dir(dfd, path.parent)
+                        raise Refused(f"cannot safely replace {path} without hard links; "
+                                      f"original kept at {path.parent / bak} ({exc})") from None
+                    _unlink_quiet(bak, dfd)
+                    _fsync_dir(dfd, path.parent)
+                    raise Refused(f"cannot safely replace {path} without hard links: {exc}") from None
                 _unlink_quiet(bak, dfd)
             else:
                 try:  # a save landed just before the move: put it back, never overwrite anything new
@@ -542,16 +545,6 @@ def _unlink_quiet(name: str, dir_fd: int) -> None:
         os.unlink(name, dir_fd=dir_fd)
     except OSError:
         pass
-
-
-def _exists_at(name: str, dir_fd: int) -> bool:
-    try:
-        os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-        return True
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
 
 
 def _remove_note(root: Path, note: Note) -> bool:

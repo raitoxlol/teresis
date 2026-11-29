@@ -47,7 +47,11 @@
 - Vault export keeps `#` comment lines in note frontmatter, and keeps a forgotten memory's note that has them. It fsyncs written files and their folders, and a failed sync fails the export.
 - Vault import rechecks the destination slot, vacant or occupied, inside the import transaction. A `key` or `scope` edit no longer inherits the previous writer's provenance.
 - On Linux, vault export does not install or remove a note whose folder was moved out of the vault during the write.
-- Where hard links are not supported, vault export refuses to replace a note and puts the original back. Before, it could delete the original. If it cannot be put back, it stays beside the note as a `.teresis-bak` file, named in the report.
+- Where a note cannot be replaced safely (no hard-link support, or a save recreates the note mid-write), vault export refuses and never renames over the note. The previous copy is restored with a no-replace link when that works, and otherwise stays beside the note as a `.teresis-bak` file, named in the report. The vault manifest is treated the same way.
+- `sync merge` skips a record whose scope differs from the local row with the same id, so content never crosses scopes.
+- Supersession and soft delete sync even past a later metadata edit (such as a pin) on the receiving machine. Existing ids are updated before new rows are inserted.
+- An update that changes nothing writes nothing and leaves `updated_at` alone.
+- Tombstones keep the revision hashes of the deleted versions (no text) and forward them through relays and JSONL export. `sync merge` and `sync import` never restore one of those versions, whatever its timestamp. Tombstones for one id merge their scopes.
 - New text from `teresis update` and from a `teresis ui` edit is recorded as written by a person, not by the previous agent. Memories created in `teresis ui` are too. Metadata-only and same-text updates keep the original provenance.
 - `teresis ui`: an update without `importance` no longer fails with HTTP 500, and `pinned` and `tags` in an update are applied. A wrongly typed `content`, `importance` or `tags` returns HTTP 400.
 - `teresis http` returns HTTP 403, not 500, on a permission error.
