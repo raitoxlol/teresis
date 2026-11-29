@@ -1155,7 +1155,8 @@ class MemoryStore:
                         versions: dict[str, float | None] | None = None,
                         claims: dict[str, str | None] | None = None,
                         revisions: dict[str, Iterable[str]] | None = None,
-                        scope_cutoffs: dict[str, dict[str, float]] | None = None) -> None:
+                        scope_cutoffs: dict[str, dict[str, float]] | None = None,
+                        include_local: bool = True) -> None:
         """Record tombstones for ``ids``. Call before deleting the rows, so their scope is known.
 
         ``claims`` are vault claim hashes carried by a peer or backup tombstone; a local vault row's
@@ -1186,6 +1187,8 @@ class MemoryStore:
             stored.update((r["id"], r) for r in c.execute(
                 "SELECT id, deleted_at, scope, row_updated_at, claim_hash, revisions, scope_cutoffs"
                 f" FROM tombstones WHERE id IN ({marks})", chunk))
+            if not include_local:
+                continue
             for r in c.execute(f"SELECT * FROM memories WHERE id IN ({marks})", chunk):
                 mid = r["id"]
                 scopes[mid] = _merged_scope(scopes.get(mid), r["scope"])
@@ -1294,16 +1297,18 @@ class MemoryStore:
 
     @staticmethod
     def _tombstoned(c: sqlite3.Connection, ids: Iterable[str]) -> set[str]:
-        ids = [i for i in ids if i]
-        if not ids or not c.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tombstones'").fetchone():
+        rules = MemoryStore._tombstone_rules(c, ids)
+        if not rules:
             return set()
-        out: set[str] = set()
-        for i in range(0, len(ids), 500):
-            chunk = ids[i:i + 500]
-            out.update(r[0] for r in c.execute(
-                f"SELECT id FROM tombstones WHERE id IN ({','.join('?' * len(chunk))})", chunk))
-        return out
+        # A revision-only replay guard (no active cutoffs) kept alongside a surviving live row
+        # blocks old forgotten revisions without marking the live memory itself as tombstoned.
+        live: set[str] = set()
+        rids = list(rules)
+        for i in range(0, len(rids), 500):
+            chunk = rids[i:i + 500]
+            live.update(r[0] for r in c.execute(
+                f"SELECT id FROM memories WHERE id IN ({','.join('?' * len(chunk))})", chunk))
+        return {mid for mid, (cuts, _, _) in rules.items() if cuts or mid not in live}
 
     @staticmethod
     def _tombstone_rules(c: sqlite3.Connection,
@@ -2314,6 +2319,10 @@ class MemoryStore:
                         or (rupd <= (seen if seen is not None else when) and not revs.isdisjoint(mem.legacy_revisions))
                     )
                     if not (covered_by_cut or covered_by_rev):
+                        if revs:  # keep incoming forgotten revisions without hashing the surviving row
+                            self._add_tombstones(c, [mid], at=when, scopes={mid: scope or row["scope"]},
+                                                 claims=claims, revisions={mid: revs}, scope_cutoffs={mid: {}},
+                                                 include_local=False)
                         continue  # edited after what the backup deleted, or unmatched revision-only tombstone
                     prune.append(mid)
                     prune_cuts[mid] = cuts

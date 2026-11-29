@@ -30,9 +30,10 @@ Never test against a live Hermes profile first. Both options below work inside a
 Option A: write the config of a disposable Hermes home yourself.
 
 ```sh
-export HERMES_HOME="$(mktemp -d -t teresis-hermes-XXXXXX)"
-teresis hermes install --home "$HERMES_HOME"
-cat > "$HERMES_HOME/config.yaml" <<'EOF'
+unset HERMES_HOME
+HERMES_HOME="$(mktemp -d -t teresis-hermes-XXXXXX)" && export HERMES_HOME
+[ -n "${HERMES_HOME:-}" ] && teresis hermes install --home "$HERMES_HOME"
+[ -n "${HERMES_HOME:-}" ] && cat > "$HERMES_HOME/config.yaml" <<'EOF'
 memory:
   provider: teresis
 plugins:
@@ -50,10 +51,12 @@ The quoted heredoc writes `$HERMES_HOME` literally; the Teresis provider expands
 Option B: activate on a named profile (needs the `hermes` CLI on `PATH`). The database is validated before any config is written. The profile is created inside a disposable home, with no shell alias. Some Hermes installs prepare dependencies (a download) the first time they see a new home.
 
 ```sh
-export HERMES_HOME="$(mktemp -d -t teresis-hermes-XXXXXX)"
-hermes profile create teresis-test --no-alias
-teresis hermes install --activate --profile teresis-test --db "$HERMES_HOME/test.db" --dry-run
-teresis hermes install --activate --profile teresis-test --db "$HERMES_HOME/test.db"
+unset HERMES_HOME
+HERMES_HOME="$(mktemp -d -t teresis-hermes-XXXXXX)" && export HERMES_HOME
+[ -n "${HERMES_HOME:-}" ] &&
+  hermes profile create teresis-test --no-alias &&
+  teresis hermes install --activate --profile teresis-test --db "$HERMES_HOME/test.db" --dry-run &&
+  teresis hermes install --activate --profile teresis-test --db "$HERMES_HOME/test.db"
 ```
 
 Keep `HERMES_HOME` set for any later `hermes` command against this test profile, and `unset HERMES_HOME` when you are done. Without it, `hermes profile create` writes to your real Hermes home and can copy API keys and logins from your current profile into the new one.

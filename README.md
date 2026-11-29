@@ -20,7 +20,8 @@ hermes --profile default memory status
 Look for `Provider:  teresis` and `Status:    available`. Start a new session. To check memory
 across sessions, ask Hermes to use `memory_remember` to save a test fact, then use `memory_recall`
 in a fresh session to find it. No embedding model or API key is required by Teresis. See
-[Hermes Agent](#hermes-agent) for named profiles and storage options.
+[Hermes Agent](#hermes-agent) for named profiles and storage options, or
+[docs/tester-guide.md](docs/tester-guide.md) for an isolated 5-minute walkthrough and known limits.
 
 ## Why it is built this way
 

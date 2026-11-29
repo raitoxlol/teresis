@@ -158,5 +158,76 @@ class MultiScopePerScopeCutoffs(unittest.TestCase):
                 peer_a.close()
 
 
+class RelayOrderingRegressions(unittest.TestCase):
+    def test_two_forgets_of_distinct_revisions_propagate(self):
+        now = [100.0]
+        clock = lambda: now[0]
+        with MemoryStore(":memory:", clock=clock, embedder=None, reranker=None) as origin, \
+                MemoryStore(":memory:", clock=clock, embedder=None, reranker=None) as editor, \
+                MemoryStore(":memory:", clock=clock, embedder=None, reranker=None) as relay:
+            mid = origin.remember("Synthetic schedule", scope="project/a").id
+            editor.import_(origin.export())
+            origin.forget(mid, hard=True)
+            sync.merge(relay, sync.tombstone_records(origin))
+            now[0] = 110.0
+            editor.update(mid, pinned=True)
+            sync.merge(relay, editor.export())
+            self.assertTrue(relay.get(mid).pinned)
+            now[0] = 120.0
+            editor.forget(mid, hard=True)
+            sync.merge(relay, sync.tombstone_records(editor))
+            self.assertIsNone(relay.get(mid))
+
+    def test_proof_arriving_after_newer_row_still_blocks_a_later_replay(self):
+        for route in ("sync", "jsonl"):
+            with self.subTest(route=route):
+                now = [100.0]
+                clock = lambda: now[0]
+                with MemoryStore(":memory:", clock=clock, embedder=None, reranker=None) as origin, \
+                        MemoryStore(":memory:", clock=clock, embedder=None, reranker=None) as relay:
+                    mid = origin.remember("Synthetic schedule", scope="project/a").id
+                    stale, = origin.export()
+                    stale_rev = origin.get(mid).revision
+                    relay.import_([stale])
+                    now[0] = 110.0
+                    origin.forget(mid, hard=True)
+                    relay.update(mid, pinned=True)
+                    live_rev = relay.get(mid).revision
+                    if route == "sync":
+                        sync.merge(relay, sync.tombstone_records(origin))
+                    else:
+                        relay.import_(sync.tombstone_records(origin))
+                    self.assertTrue(relay.get(mid).pinned)
+                    # Surviving pinned revision must NOT have been hashed into the tombstone!
+                    t = relay.tombstones()[0]
+                    self.assertIn(stale_rev, t["revisions"])
+                    self.assertNotIn(live_rev, t["revisions"])
+                    sync.merge(relay, [{**stale, "updated_at": 120.0}])
+                    self.assertTrue(relay.get(mid).pinned)
+                    # Forwarding relay's tombstone to a peer with live_rev must NOT delete live_rev!
+                    with MemoryStore(":memory:", clock=clock, embedder=None, reranker=None) as peer:
+                        peer.import_(relay.export())
+                        sync.merge(peer, sync.tombstone_records(relay))
+                        self.assertIsNotNone(peer.get(mid))
+
+    def test_a_revision_only_slice_does_not_acquire_b_cutoff(self):
+        import json
+        with MemoryStore(":memory:", clock=lambda: 100.0, embedder=None, reranker=None) as origin, \
+                MemoryStore(":memory:", clock=lambda: 100.0, embedder=None, reranker=None) as relay, \
+                MemoryStore(":memory:", clock=lambda: 100.0, embedder=None, reranker=None) as peer:
+            mid = origin.remember("Synthetic schedule", scope="project/a").id
+            named = origin.get(mid).revision
+            origin.update(mid, pinned=True)
+            peer.import_(origin.export())
+            sync.merge(relay, [{"tombstone": mid, "scope": "project/a",
+                                "revisions": [named], "deleted_at": 105.0,
+                                "row_updated_at": 100.0}])
+            sync.merge(relay, [{"tombstone": mid, "scope": "project/b", "deleted_at": 121.0,
+                                "row_updated_at": 120.0}])
+            forwarded = [json.loads(line) for line in sync._payload(relay, ["project/a"]).splitlines()]
+            sync.merge(peer, forwarded)
+            self.assertIsNotNone(peer.get(mid))
+
+
 if __name__ == "__main__":
     unittest.main()
