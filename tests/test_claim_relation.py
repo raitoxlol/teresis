@@ -22,6 +22,8 @@ class ClaimRelationTest(unittest.TestCase):
             ("No meetings before ten in the morning", "Meetings before ten in the morning"),
             ("Always run the linter before pushing", "Run the linter before pushing"),
             ("Never deploy on fridays to production", "Always deploy on fridays to production"),
+            ("We are avoiding using tabs in the Atlas Go codebase", "We are using tabs in the Atlas Go codebase"),
+            ("We stopped deploying on fridays to production", "We deploy on fridays to production"),
         ]
         for a, b in pairs:
             with self.subTest(a=a):
@@ -63,6 +65,11 @@ class StoreNegationTest(unittest.TestCase):
             f = s.remember("Does not prefer concise replies", scope="user")
             self.assertEqual(f.status, "created")
             self.assertNotEqual(f.id, e.id)
+
+            g = s.remember("We are using tabs in the Atlas Go codebase", scope="project/demo")
+            h = s.remember("We are avoiding using tabs in the Atlas Go codebase", scope="project/demo")
+            self.assertEqual(h.status, "created")
+            self.assertIsNone(s.get(g.id).superseded_by)
 
     def test_same_polarity_duplicates_and_refinements_still_work(self):
         with MemoryStore(":memory:", embedder=None, reranker=None) as s:

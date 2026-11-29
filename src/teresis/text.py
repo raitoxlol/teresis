@@ -231,8 +231,10 @@ def sub_queries(query: str) -> list[str]:
 
 
 # Words that flip a statement. Read from the raw words: term_set drops "not", "no" and
-# contractions as stopwords and stems "always", so it cannot see them.
+# contractions as stopwords and stems "always", so it cannot see them. Inflected forms of
+# "stop" / "avoid" ("stopping", "stopped", "avoiding", "avoided") map back to their base verb.
 _POLARITY = frozenset({"never", "always", "not", "no", "stop", "avoid", "without"})
+_POLARITY_VERBS = frozenset({"stop", "avoid"})
 
 
 def polarity(text: str) -> frozenset[str]:
@@ -243,4 +245,8 @@ def polarity(text: str) -> frozenset[str]:
             out.add("not")
         elif tok in _POLARITY:
             out.add(tok)
+        elif (stem := _stem(tok)) in _POLARITY_VERBS:
+            out.add(stem)
+        elif (pstem := porter_stem(tok)) in _POLARITY_VERBS:
+            out.add(pstem)
     return frozenset(out)
