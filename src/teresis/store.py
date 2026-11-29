@@ -731,7 +731,7 @@ class MemoryStore:
                     _check_revision(c, memory_id, expected_revision)
                     c.execute(
                         f"UPDATE memories SET {', '.join(sets)}, updated_at=? WHERE id=?",
-                        [*params, self.clock(), memory_id],
+                        [*params, max(self.clock(), old.updated_at + 0.001), memory_id],
                     )
             return RememberResult(memory_id, "updated")
         res = self.remember(
@@ -800,16 +800,22 @@ class MemoryStore:
         return n
 
     def _hard_delete(self, c: sqlite3.Connection, ids: Iterable[str], *, at: float | None = None,
-                     allowed: Callable[[str], bool] | None = None) -> int:
+                     allowed: Callable[[str], bool] | None = None, cutoff: float | None = None,
+                     scope: str | None = None) -> int:
         """Inside a write transaction: delete ``ids`` and every older version they replaced, and
-        leave a tombstone for each, so the delete and its tombstone commit (or fail) together."""
+        leave a tombstone for each, so the delete and its tombstone commit (or fail) together.
+
+        ``cutoff`` and ``scope`` (a peer's tombstone) spare older versions written after the cutoff
+        or living in another scope; they are neither deleted nor followed."""
         seen = set(i for i in ids if i)
         frontier = list(seen)
         while frontier:  # older versions this row replaced, transitively
             marks = ",".join("?" * len(frontier))
             frontier = [r[0] for r in c.execute(
-                f"SELECT id, scope FROM memories WHERE superseded_by IN ({marks})", frontier)
-                if r[0] not in seen and (allowed is None or allowed(r[1]))]
+                f"SELECT id, scope, updated_at FROM memories WHERE superseded_by IN ({marks})", frontier)
+                if r[0] not in seen and (allowed is None or allowed(r[1]))
+                and (scope is None or r[1] == scope)
+                and (cutoff is None or float(r[2] or 0) <= cutoff)]
             seen.update(frontier)
         doomed = sorted(seen)
         self._add_tombstones(c, doomed, at=at)
@@ -825,6 +831,9 @@ class MemoryStore:
     # import from a stale copy cannot bring the memory back. The table is created on first use
     # inside the writing transaction, so the schema version (and older readers) are unaffected.
     # ``scope`` (added later, nullable) lets a scoped sync bundle carry only its own tombstones.
+    # ``row_updated_at`` (also nullable) is the ``updated_at`` of the row version that was deleted:
+    # a causal marker that, unlike the deleting machine's wall clock, tells a peer which edits the
+    # delete had seen. A later edit always has a larger ``updated_at`` (see ``update``).
     _TOMBSTONES_DDL = "CREATE TABLE IF NOT EXISTS tombstones (id TEXT PRIMARY KEY, deleted_at REAL NOT NULL, scope TEXT)"
 
     @staticmethod
@@ -832,23 +841,28 @@ class MemoryStore:
         return {r[1] for r in c.execute("PRAGMA table_info(tombstones)")}
 
     def _add_tombstones(self, c: sqlite3.Connection, ids: Iterable[str], *, at: float | None = None,
-                        scopes: dict[str, str | None] | None = None) -> None:
+                        scopes: dict[str, str | None] | None = None,
+                        versions: dict[str, float | None] | None = None) -> None:
         """Record tombstones for ``ids``. Call before deleting the rows, so their scope is known."""
         ids = [i for i in ids if i]
         if not ids:
             return
         c.execute(self._TOMBSTONES_DDL)
-        if "scope" not in self._tombstone_cols(c):
-            c.execute("ALTER TABLE tombstones ADD COLUMN scope TEXT")
-        scopes = dict(scopes or {})
+        cols = self._tombstone_cols(c)
+        for col, ddl in (("scope", "TEXT"), ("row_updated_at", "REAL")):
+            if col not in cols:
+                c.execute(f"ALTER TABLE tombstones ADD COLUMN {col} {ddl}")
+        scopes, versions = dict(scopes or {}), dict(versions or {})
         for i in range(0, len(ids), 500):
-            chunk = [x for x in ids[i:i + 500] if x not in scopes]
+            chunk = [x for x in ids[i:i + 500] if x not in scopes or x not in versions]
             if chunk:
-                scopes.update({r[0]: r[1] for r in c.execute(
-                    f"SELECT id, scope FROM memories WHERE id IN ({','.join('?' * len(chunk))})", chunk)})
+                for r in c.execute(
+                        f"SELECT id, scope, updated_at FROM memories WHERE id IN ({','.join('?' * len(chunk))})", chunk):
+                    scopes.setdefault(r[0], r[1])
+                    versions.setdefault(r[0], r[2])
         now = self.clock() if at is None else at
-        c.executemany("INSERT OR IGNORE INTO tombstones(id, deleted_at, scope) VALUES (?, ?, ?)",
-                      [(i, now, scopes.get(i)) for i in ids])
+        c.executemany("INSERT OR IGNORE INTO tombstones(id, deleted_at, scope, row_updated_at) VALUES (?, ?, ?, ?)",
+                      [(i, now, scopes.get(i), versions.get(i)) for i in ids])
 
     @staticmethod
     def _tombstoned(c: sqlite3.Connection, ids: Iterable[str]) -> set[str]:
@@ -870,7 +884,8 @@ class MemoryStore:
             c = self._conn
             if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tombstones'").fetchone():
                 return []
-            cols = "id, deleted_at, scope" if "scope" in self._tombstone_cols(c) else "id, deleted_at"
+            have = self._tombstone_cols(c)
+            cols = ", ".join(k for k in ("id", "deleted_at", "scope", "row_updated_at") if k in have)
             return [dict(r) for r in c.execute(f"SELECT {cols} FROM tombstones ORDER BY deleted_at, id")]
 
     def is_tombstoned(self, memory_id: str) -> bool:

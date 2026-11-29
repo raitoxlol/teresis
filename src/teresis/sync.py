@@ -172,6 +172,8 @@ def tombstone_records(store: MemoryStore) -> list[dict[str, Any]]:
         rec = {"tombstone": t["id"], "deleted_at": t["deleted_at"]}
         if t.get("scope"):
             rec["scope"] = t["scope"]
+        if t.get("row_updated_at") is not None:
+            rec["row_updated_at"] = t["row_updated_at"]
         out.append(rec)
     return out
 
@@ -188,16 +190,45 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
               "kept_newer": 0}
     records = list(records)
     peer_tombs: dict[str, tuple[float, str | None]] = {}
+    peer_rows: dict[str, float | None] = {}
     for r in records:
         if isinstance(r, dict) and r.get("tombstone"):
             try:
                 when = float(r.get("deleted_at") or 0)
             except (TypeError, ValueError):
                 when = 0.0
+            try:
+                seen_at = float(r["row_updated_at"]) if r.get("row_updated_at") is not None else None
+            except (TypeError, ValueError):
+                seen_at = None
+            mid = str(r["tombstone"])
             scope = str(r["scope"]).strip("/") if r.get("scope") else None
-            prev = peer_tombs.get(str(r["tombstone"]))
-            peer_tombs[str(r["tombstone"])] = (max(when, prev[0]) if prev else when, scope)
+            prev = peer_tombs.get(mid)
+            peer_tombs[mid] = (max(when, prev[0]) if prev else when, scope)
+            if seen_at is not None:
+                peer_rows[mid] = max(seen_at, peer_rows.get(mid) or 0.0)
     records = [r for r in records if isinstance(r, dict) and not r.get("tombstone")]
+
+    def _updated(rec: dict[str, Any]) -> float:
+        try:
+            return float(rec.get("updated_at") or rec.get("created_at") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def cutoff(mid: str) -> float:
+        # The newest version the deleting peer saw (its row's updated_at); its wall clock only
+        # for older tombstones that carry no version, so a fast or slow clock cannot decide it.
+        seen_at = peer_rows.get(mid)
+        return seen_at if seen_at is not None else peer_tombs[mid][0]
+
+    newest: dict[str, float] = {}
+    for r in records:
+        if r.get("id") in peer_tombs:
+            newest[r["id"]] = max(_updated(r), newest.get(r["id"], 0.0))
+    # A record in this batch written after what the tombstone deleted outlives the tombstone.
+    for mid in [m for m in peer_tombs if newest.get(m, 0.0) > cutoff(m)]:
+        counts["kept_newer"] += 1
+        del peer_tombs[mid]
     with store._write() as c:
         known = store._tombstoned(c, list(peer_tombs))
         apply: dict[str, tuple[float, str | None]] = {}
@@ -210,7 +241,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 if scope and row["scope"] != scope:
                     counts["skipped"] += 1
                     continue
-                if float(row["updated_at"] or 0) > when:  # written here after the peer's delete
+                if float(row["updated_at"] or 0) > cutoff(mid):  # edited here after what the peer deleted
                     counts["kept_newer"] += 1
                     continue
                 to_delete.append(mid)
@@ -295,9 +326,10 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
         if not dry_run:
             for mid, (when, scope) in apply.items():
                 if mid not in to_delete:
-                    store._add_tombstones(c, [mid], at=when, scopes={mid: scope})
+                    store._add_tombstones(c, [mid], at=when, scopes={mid: scope},
+                                          versions={mid: peer_rows.get(mid)} if mid in peer_rows else None)
             for mid in to_delete:
-                store._hard_delete(c, [mid], at=apply[mid][0])
+                store._hard_delete(c, [mid], at=apply[mid][0], cutoff=cutoff(mid), scope=apply[mid][1])
     if to_delete and not dry_run:
         store._scrub_indexes()
     return counts
