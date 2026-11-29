@@ -46,7 +46,7 @@ from .hermes_setup import (  # noqa: F401
     install,
     parse_hermes_memory_file,
 )
-from .text import containment, term_set
+from .text import term_set
 
 log = logging.getLogger("teresis.hermes")
 
@@ -427,8 +427,6 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             return None
         return _RecallStatus(provider_label="teresis", count=self._last_count)
 
-    _POLARITY = {"never", "always", "not", "no", "dont", "don't", "stop", "avoid", "without"}
-
     def _near_dup(self, content: str, *, lexical_only: bool = False):
         """Compare against existing non-episode memories about the same subject.
 
@@ -438,8 +436,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         ("never" vs "always") is always a new fact.
         """
         strip = lambda t: t.replace("-", "").removeprefix("User: ")
-        mine = term_set(strip(content))
-        if len(mine) < 3:
+        mine = strip(content)
+        if len(term_set(mine)) < 3:
             return None
         try:
             cands = self._store.recall(content, scope=self._authorized_read_scopes(), inherit=False, k=5,
@@ -448,19 +446,9 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         except Exception:
             return None
         for m in cands:
-            theirs = term_set(strip(m.content))
-            words = lambda ts: {t for t in ts if not any(ch.isdigit() for ch in t)}
-            if containment(words(mine), words(theirs)) < 0.8:
-                continue
-            diff = mine ^ theirs
-            if any(t in self._POLARITY for t in diff):
-                continue
-            num_mine = {t for t in mine if any(ch.isdigit() for ch in t)}
-            num_theirs = {t for t in theirs if any(ch.isdigit() for ch in t)}
-            if num_mine == num_theirs:
-                return ("dup", m)
-            if num_mine and num_theirs:
-                return ("supersede", m)
+            relation = _review.claim_relation(mine, strip(m.content), min_overlap=0.8)
+            if relation:
+                return ("dup" if relation == "same" else "supersede", m)
         return None
 
     def _write_or_skip(self, content: str, *, automatic: bool = False, **kw) -> bool:
