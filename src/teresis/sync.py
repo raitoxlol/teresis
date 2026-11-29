@@ -132,6 +132,22 @@ def passphrase(env: str = DEFAULT_KEY_ENV, *, confirm: bool = False) -> str:
 
 
 # --------------------------------------------------------------------------- bundle
+def _tomb_scopes(raw: Any) -> list[str]:
+    """The scopes a tombstone names: one scope string, a list, or a JSON-encoded list."""
+    if isinstance(raw, str) and raw.lstrip().startswith("["):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            pass
+    items = raw if isinstance(raw, (list, tuple)) else [raw]
+    return [s for s in (str(v).strip().strip("/") for v in items if v) if s]
+
+
+def _scope_field(scopes: list[str]) -> str:
+    """Tombstone ``scope`` value: a plain string for one scope (older readers), else a JSON list."""
+    return scopes[0] if len(scopes) == 1 else json.dumps(scopes)
+
+
 def _payload(store: MemoryStore, scopes: Iterable[str] | None = None) -> bytes:
     wanted = {s.strip("/") for s in scopes} if scopes else None
     lines = []
@@ -141,8 +157,13 @@ def _payload(store: MemoryStore, scopes: Iterable[str] | None = None) -> bytes:
         lines.append(json.dumps(rec, sort_keys=True))
     # Hard deletes travel as bare ids (plus scope, never text), so peers drop their stale copies
     # too. A scoped bundle carries only the tombstones of the scopes it covers.
-    lines += [json.dumps(t, sort_keys=True) for t in tombstone_records(store)
-              if not wanted or t.get("scope") in wanted]
+    for t in tombstone_records(store):
+        if wanted:
+            matched = [s for s in _tomb_scopes(t.get("scope")) if s in wanted]
+            if not matched:
+                continue
+            t = {**t, "scope": _scope_field(matched)}
+        lines.append(json.dumps(t, sort_keys=True))
     return ("\n".join(lines) + ("\n" if lines else "")).encode()
 
 
@@ -253,7 +274,10 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             except (TypeError, ValueError):
                 seen_at = None
             mid = str(r["tombstone"])
-            scope = str(r["scope"]).strip("/") if r.get("scope") else None
+            raw = r.get("scope")
+            if isinstance(raw, (list, tuple)):
+                raw = _scope_field(_tomb_scopes(raw)) if raw else None
+            scope = str(raw).strip("/") if raw else None
             prev = peer_tombs.get(mid)
             peer_tombs[mid] = (max(when, prev[0]) if prev else when, scope or (prev[1] if prev else None))
             # Each tombstone has its own cutoff; the newest wins, as when they arrive one by one.
@@ -323,7 +347,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 continue
             row = c.execute("SELECT * FROM memories WHERE id=?", [mid]).fetchone()
             if row is not None:
-                if scope and row["scope"] != scope:
+                if scope and row["scope"] not in _tomb_scopes(scope):
                     counts["skipped"] += 1
                     continue
                 if not deletes(mid, row):  # edited here after what the peer deleted
@@ -343,7 +367,8 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 t_cut = max(t_cut, cutoff(mid))
                 t_scope = t_scope or peer_tombs[mid][1]
             rscope = str(rec.get("scope") or "global").strip("/") or "global"
-            if _updated(rec) > t_cut and (t_scope is None or t_scope == rscope) and not named(mid, rec):
+            if _updated(rec) > t_cut and (t_scope is None or rscope in _tomb_scopes(t_scope)) \
+                    and not named(mid, rec):
                 overridden.add(mid)
         gone = (known - overridden) | set(apply)
         if overridden and not dry_run:
@@ -413,6 +438,12 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                     else:
                         counts["skipped"] += 1
                     continue
+                # A newer row that never saw this one's replacement or delete must not undo it, and
+                # an id never changes scope (a move is a new version under a new id).
+                rec["scope"] = local["scope"]
+                sup_by = rec.get("superseded_by") or local["superseded_by"]
+                sup_at = rec.get("superseded_at") or local["superseded_at"]
+                del_at = rec.get("deleted_at") or local["deleted_at"]
                 if not dry_run:
                     c.execute(
                         "UPDATE memories SET scope=?, kind=?, key=?, content=?, tags=?, meta=?, source=?,"
@@ -422,8 +453,8 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                         [rec["scope"], rec["kind"], rec.get("key"), rec["content"], rec["tags"], rec["meta"],
                          rec.get("source"), rec.get("importance", 0.5), int(bool(rec.get("pinned"))),
                          rec["created_at"], rec["updated_at"], rec.get("accessed_at"),
-                         rec.get("access_count", 0), rec.get("expires_at"), rec.get("superseded_by"),
-                         rec.get("superseded_at"), rec.get("deleted_at"), rec["content_hash"], rec["id"]],
+                         rec.get("access_count", 0), rec.get("expires_at"), sup_by,
+                         sup_at, del_at, rec["content_hash"], rec["id"]],
                     )
                     store._link_entities(c, rec["id"], rec["content"], float(rec["updated_at"]))
                 counts["updated"] += 1
