@@ -318,6 +318,75 @@ class RelayOrderingRegressions(unittest.TestCase):
             self.assertIsNotNone(receiver.get(mid))
             self.assertTrue(receiver.get(mid).pinned)
 
+    def test_source_only_bump_deleted_by_hash_does_not_raise_broad_cutoff(self):
+        for route in ("sync", "jsonl"):
+            with self.subTest(route=route):
+                now = [100.0]
+                clock = lambda: now[0]
+                with MemoryStore(":memory:", clock=clock, embedder=None, reranker=None) as origin, \
+                        MemoryStore(":memory:", clock=clock, embedder=None, reranker=None) as relay, \
+                        MemoryStore(":memory:", clock=clock, embedder=None, reranker=None) as receiver:
+                    mid = origin.remember("Synthetic schedule", scope="project/a").id
+                    stale, = origin.export()
+                    relay.import_([stale])
+                    receiver.import_([stale])
+                    origin.forget(mid, hard=True)
+                    proof, = sync.tombstone_records(origin)
+                    now[0] = 110.0
+                    receiver.update(mid, pinned=True)
+                    now[0] = 130.0
+                    relay.update(mid, source="relay:retag")  # advances updated_at, keeps same revision hash
+                    if route == "sync":
+                        sync.merge(relay, [proof])
+                    else:
+                        relay.import_([proof])
+                    self.assertIsNone(relay.get(mid))
+                    forwarded = sync.tombstone_records(relay)
+                    self.assertEqual(forwarded[0].get("row_updated_at"), proof["row_updated_at"])
+                    sync.merge(receiver, forwarded)
+                    self.assertIsNotNone(receiver.get(mid))
+                    self.assertTrue(receiver.get(mid).pinned)
+
+    def test_multi_scope_export_keeps_scope_cutoffs_when_one_scope_is_revision_only(self):
+        import json
+        with MemoryStore(":memory:", clock=lambda: 100.0, embedder=None, reranker=None) as origin, \
+                MemoryStore(":memory:", clock=lambda: 100.0, embedder=None, reranker=None) as relay, \
+                MemoryStore(":memory:", clock=lambda: 100.0, embedder=None, reranker=None) as peer:
+            mid = origin.remember("Synthetic schedule", scope="project/a").id
+            named = origin.get(mid).revision
+            origin.update(mid, pinned=True)
+            peer.import_(origin.export())
+            sync.merge(relay, [{"tombstone": mid, "scope": "project/a", "revisions": [named],
+                                "deleted_at": 105.0, "row_updated_at": 100.0}])
+            sync.merge(relay, [{"tombstone": mid, "scope": "project/b", "deleted_at": 121.0,
+                                "row_updated_at": 120.0}])
+            forwarded = [json.loads(line) for line in sync._payload(relay, ["project/a", "project/b"]).splitlines()]
+            self.assertEqual(forwarded[0].get("scope_cutoffs"), {"project/b": 120.0})
+            sync.merge(peer, forwarded)
+            self.assertIsNotNone(peer.get(mid))
+
+    def test_legacy_revision_proof_blocks_incoming_rows_in_all_orders(self):
+        for route in ("sync_first", "sync_same_batch", "jsonl_first", "jsonl_same_batch"):
+            with self.subTest(route=route):
+                with MemoryStore(":memory:", clock=lambda: 100.0, embedder=None, reranker=None) as origin, \
+                        MemoryStore(":memory:", clock=lambda: 100.0, embedder=None, reranker=None) as receiver:
+                    mid = origin.remember("Synthetic schedule", scope="project/a").id
+                    row, = origin.export()
+                    legacy_rev = origin.get(mid).legacy_revision
+                    proof = {"tombstone": mid, "scope": "project/a", "deleted_at": 105.0,
+                             "row_updated_at": 100.0, "revisions": [legacy_rev]}
+                    if route == "sync_first":
+                        sync.merge(receiver, [proof])
+                        sync.merge(receiver, [row])
+                    elif route == "sync_same_batch":
+                        sync.merge(receiver, [proof, row])
+                    elif route == "jsonl_first":
+                        receiver.import_([proof])
+                        receiver.import_([row])
+                    else:
+                        receiver.import_([proof, row])
+                    self.assertIsNone(receiver.get(mid))
+
 
 if __name__ == "__main__":
     unittest.main()

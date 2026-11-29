@@ -33,6 +33,7 @@ from .store import (
     _merged_scope,
     _parse_rev_bounds,
     _parse_scope_cutoffs,
+    _record_matches_revisions,
     _record_revision,
     _revision_set,
     _scope_field,
@@ -172,7 +173,7 @@ def _payload(store: MemoryStore, scopes: Iterable[str] | None = None) -> bytes:
                 t.pop("scope_cutoffs", None)
                 if sliced:
                     t["row_updated_at"] = max(sliced.values())
-                    if len(set(sliced.values())) > 1:
+                    if len(set(sliced.values())) > 1 or len(sliced) < len(matched):
                         t["scope_cutoffs"] = sliced
                     if t.get("revisions"):
                         t[_EXTENDS_CUTOFF] = True
@@ -339,9 +340,14 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
         return frozenset().union(*(revs or () for _, _, _, revs, _, _ in peer_rules.get(mid, ())))
 
     def named(mid: str, rec: dict[str, Any]) -> bool:
-        """Does a tombstone name exactly this incoming version?"""
-        wanted = names(mid)
-        return bool(wanted) and _record_revision(rec) in wanted
+        """Does a peer tombstone cover this incoming version by current or bounded legacy hash?"""
+        rscope = _rec_scope(rec)
+        for rscopes, _, leg_cut, revs, rbounds, _ in peer_rules.get(mid, ()):
+            if rscopes is not None and rscope not in rscopes:
+                continue
+            if revs and _record_matches_revisions(rec, revs, rbounds, leg_cut):
+                return True
+        return False
 
     def deletes(mid: str, row: Any) -> bool:
         """Does any one of the id's tombstones cover this local row?"""
@@ -425,7 +431,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             mid = rec.get("id")
             if mid not in stored:
                 continue
-            t_cuts, t_scope, t_revs = stored[mid]
+            t_cuts, t_scope, t_revs, t_rbounds, t_fallback = stored[mid]
             rscope = _rec_scope(rec)
             combined_cuts = dict(t_cuts)
             if mid in peer_scope_cutoffs:
@@ -434,20 +440,21 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             t_cut = _cutoff_for_scope(combined_cuts, rscope)
             if t_cut is not None and _updated(rec) > t_cut \
                     and (t_scope is None or rscope in _tomb_scopes(t_scope)) \
-                    and not named(mid, rec) and not (t_revs and _record_revision(rec) in t_revs):
+                    and not named(mid, rec) \
+                    and not _record_matches_revisions(rec, t_revs, t_rbounds, t_fallback):
                 cleared_scopes.setdefault(mid, set()).add(rscope)
         if cleared_scopes and not dry_run:
             for mid, scs in cleared_scopes.items():
                 for sc in scs:
                     store._clear_tombstone_scope_cutoff(c, mid, sc)
         # Update in-memory effective cutoffs for prepare() and merge_known.
-        eff_stored: dict[str, tuple[dict[str, float], str | None, frozenset[str]]] = {}
-        for mid, (t_cuts, t_scope, t_revs) in stored.items():
+        eff_stored: dict[str, tuple[dict[str, float], str | None, frozenset[str], dict[str, float], float]] = {}
+        for mid, (t_cuts, t_scope, t_revs, t_rbounds, t_fallback) in stored.items():
             cuts = dict(t_cuts)
             for sc in cleared_scopes.get(mid, ()):
                 cuts.pop(sc, None)
                 cuts.pop("", None)
-            eff_stored[mid] = (cuts, t_scope, t_revs)
+            eff_stored[mid] = (cuts, t_scope, t_revs, t_rbounds, t_fallback)
         doomed = set(to_delete)
         merge_known = [m for m in peer_tombs if m in known and m not in doomed and m not in keep_revs]
         counts["forgotten"] = len(to_delete)
@@ -549,13 +556,15 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
 
         def prepare(raw: dict[str, Any]) -> dict[str, Any] | None:
             mid = raw.get("id")
-            revision = _record_revision(raw)
-            if revision in names(mid) or (mid in eff_stored and revision in eff_stored[mid][2]):
+            if named(mid, raw):
                 return None
             rscope = _rec_scope(raw)
             upd = _updated(raw)
             if mid in eff_stored:
-                t_cuts, t_scope, _ = eff_stored[mid]
+                t_cuts, t_scope, t_revs, t_rbounds, t_fallback = eff_stored[mid]
+                if (t_scope is None or rscope in _tomb_scopes(t_scope)) \
+                        and _record_matches_revisions(raw, t_revs, t_rbounds, t_fallback):
+                    return None
                 t_cut = _cutoff_for_scope(t_cuts, rscope)
                 if t_cut is not None and upd <= t_cut and (t_scope is None or rscope in _tomb_scopes(t_scope)):
                     return None

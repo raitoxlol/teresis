@@ -225,8 +225,8 @@ def _parse_rev_bounds(raw: Any, revs: Iterable[str] = (), fallback_bound: float 
     return out
 
 
-def _record_revision(rec: dict[str, Any]) -> str | None:
-    """``Memory.revision`` of an exported record, or None when it is too malformed to have one."""
+def _record_memory(rec: dict[str, Any]) -> Memory | None:
+    """Build a ``Memory`` view of an exported record, or None when it is too malformed."""
     try:
         tags, meta = rec.get("tags") or [], rec.get("meta") or {}
         if isinstance(meta, str):
@@ -239,9 +239,32 @@ def _record_revision(rec: dict[str, Any]) -> str | None:
             importance=0.5 if importance is None else float(importance), pinned=bool(rec.get("pinned")),
             expires_at=rec.get("expires_at"), superseded_by=rec.get("superseded_by"),
             deleted_at=rec.get("deleted_at"),
-        ).revision
+        )
     except (TypeError, ValueError, AttributeError):
         return None
+
+
+def _record_revision(rec: dict[str, Any]) -> str | None:
+    """``Memory.revision`` of an exported record, or None when it is too malformed to have one."""
+    mem = _record_memory(rec)
+    return mem.revision if mem is not None else None
+
+
+def _record_matches_revisions(rec: dict[str, Any], revs: frozenset[str],
+                              rbounds: dict[str, float], fallback_bound: float) -> bool:
+    """True when ``rec`` matches a current revision hash unconditionally, or a legacy hash within its bound."""
+    if not revs:
+        return False
+    mem = _record_memory(rec)
+    if mem is None:
+        return False
+    if mem.revision in revs:
+        return True
+    try:
+        upd = float(rec.get("updated_at") or rec.get("created_at") or 0)
+    except (TypeError, ValueError):
+        upd = 0.0
+    return any(h in revs and upd <= rbounds.get(h, fallback_bound) for h in mem.legacy_revisions)
 
 
 def _read_user_version(conn: sqlite3.Connection) -> int:
@@ -1247,11 +1270,6 @@ class MemoryStore:
             claim, revs = claims.get(mid), named.get(mid, set())
             if mid in in_cutoffs:
                 cuts = dict(in_cutoffs[mid])
-                if mid in local_rows and cuts:
-                    lscope, lupd = local_rows[mid]
-                    if lscope in cuts or "" in cuts:
-                        key = lscope if lscope in cuts else ""
-                        cuts[key] = max(cuts[key], lupd)
             else:
                 base_cut = float(version if version is not None else when)
                 cuts = _parse_scope_cutoffs(None, scope, base_cut)
@@ -1359,27 +1377,29 @@ class MemoryStore:
             chunk = rids[i:i + 500]
             live.update(r[0] for r in c.execute(
                 f"SELECT id FROM memories WHERE id IN ({','.join('?' * len(chunk))})", chunk))
-        return {mid for mid, (cuts, _, _) in rules.items() if cuts or mid not in live}
+        return {mid for mid, (cuts, _, _, _, _) in rules.items() if cuts or mid not in live}
 
     @staticmethod
     def _tombstone_rules(c: sqlite3.Connection,
-                         ids: Iterable[str]) -> dict[str, tuple[dict[str, float], str | None, frozenset[str]]]:
-        """Stored tombstones as ``id -> (per_scope_cutoffs, scope, revisions)``."""
+                         ids: Iterable[str]) -> dict[str, tuple[dict[str, float], str | None, frozenset[str], dict[str, float], float]]:
+        """Stored tombstones as ``id -> (per_scope_cutoffs, scope, revisions, rev_bounds, fallback)``."""
         ids = [i for i in ids if i]
         if not ids or not c.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tombstones'").fetchone():
             return {}
         have = MemoryStore._tombstone_cols(c)
         cols = ", ".join(k if k in have else "NULL"
-                         for k in ("row_updated_at", "scope", "revisions", "scope_cutoffs"))
-        out: dict[str, tuple[dict[str, float], str | None, frozenset[str]]] = {}
+                         for k in ("row_updated_at", "scope", "revisions", "scope_cutoffs", "rev_bounds"))
+        out: dict[str, tuple[dict[str, float], str | None, frozenset[str], dict[str, float], float]] = {}
         for i in range(0, len(ids), 500):
             chunk = ids[i:i + 500]
             q = f"SELECT id, deleted_at, {cols} FROM tombstones WHERE id IN ({','.join('?' * len(chunk))})"
             for r in c.execute(q, chunk):
                 fallback = float(r[2] if r[2] is not None else r[1] or 0)
                 cuts = _parse_scope_cutoffs(r[5], r[3], fallback)
-                out[r[0]] = (cuts, r[3], _revision_set(r[4]))
+                revs = _revision_set(r[4])
+                rbounds = _parse_rev_bounds(r[6], revs, fallback)
+                out[r[0]] = (cuts, r[3], revs, rbounds, fallback)
         return out
 
     @staticmethod
@@ -1388,7 +1408,7 @@ class MemoryStore:
         """Stored tombstones as ``id -> (cutoff, scope, revisions)``; cutoff is ``row_updated_at``
         else ``deleted_at``."""
         out: dict[str, tuple[float, str | None, frozenset[str]]] = {}
-        for mid, (cuts, scope, revs) in MemoryStore._tombstone_rules(c, ids).items():
+        for mid, (cuts, scope, revs, _, _) in MemoryStore._tombstone_rules(c, ids).items():
             out[mid] = (max(cuts.values()) if cuts else 0.0, scope, revs)
         return out
 
@@ -2394,10 +2414,11 @@ class MemoryStore:
             for d in records:
                 st = state.get(d.get("id"))
                 if st is not None:
-                    t_cuts, t_scope, t_revs = st
+                    t_cuts, t_scope, t_revs, t_rbounds, t_fallback = st
                     redacted = {**d, "content": _secrets.redact_secrets(str(d.get("content") or ""))[0]}
-                    if t_revs and (_record_revision(d) in t_revs or _record_revision(redacted) in t_revs):
-                        continue  # exactly a deleted version, whatever its timestamp says
+                    if _record_matches_revisions(d, t_revs, t_rbounds, t_fallback) \
+                            or _record_matches_revisions(redacted, t_revs, t_rbounds, t_fallback):
+                        continue  # matches a deleted current or bounded legacy revision
                     try:
                         upd = float(d.get("updated_at") or d.get("created_at") or 0)
                     except (TypeError, ValueError):
@@ -2410,7 +2431,7 @@ class MemoryStore:
                         self._clear_tombstone_scope_cutoff(c, str(d.get("id")), rscope)
                         # Refresh cached state for any later duplicate record in this same batch.
                         t_cuts = {k: v for k, v in t_cuts.items() if k not in (rscope, "")}
-                        state[str(d.get("id"))] = (t_cuts, t_scope, t_revs)
+                        state[str(d.get("id"))] = (t_cuts, t_scope, t_revs, t_rbounds, t_fallback)
                 d = {**d, "content": _secrets.redact_secrets(str(d["content"]))[0]}  # never restore a raw credential
                 local = c.execute(
                     "SELECT scope, superseded_by, superseded_at, deleted_at FROM memories WHERE id=?",
