@@ -34,6 +34,7 @@ class ClaimRelationTest(unittest.TestCase):
     def test_same_polarity_spelled_differently_is_the_same_claim(self):
         self.assertTrue(same_claim("I don't use tabs for Go code", "I do not use tabs for Go code"))
         self.assertEqual(polarity("We dont deploy, it isn't allowed"), frozenset({"not"}))
+        self.assertEqual(polarity("Editor uses 4-space tab stops"), frozenset())
 
     def test_paraphrase_numbers_and_prefix(self):
         self.assertTrue(same_claim("User: The staging database is atlas_stage", "The staging database is atlas_stage"))
@@ -131,6 +132,14 @@ class ProviderDedupTest(unittest.TestCase):
         self.assertEqual(self.active(), ["Atlas dev server listens on port 4321"])
         self.p.on_memory_write("add", "memory", "Atlas dev server listens on port 5000")
         self.assertEqual(self.active(), ["Atlas dev server listens on port 5000"])
+
+    def test_avoiding_does_not_dedup_against_affirmative_in_provider(self):
+        self.p.on_memory_write("add", "memory", "We are using tabs in the Atlas Go codebase")
+        self.p.on_memory_write("add", "memory", "We are avoiding using tabs in the Atlas Go codebase")
+        self.assertEqual(self.active(), [
+            "We are avoiding using tabs in the Atlas Go codebase",
+            "We are using tabs in the Atlas Go codebase",
+        ])
 
 
 if __name__ == "__main__":
