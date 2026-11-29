@@ -260,6 +260,64 @@ class RelayOrderingRegressions(unittest.TestCase):
             self.assertIsNotNone(receiver.get(mid))
             self.assertIsNotNone(jsonl.get(mid))
 
+    def test_legacy_bound_does_not_widen_when_unioned_same_or_cross_scope(self):
+        import json
+        for variant in ("same_scope", "cross_scope"):
+            with self.subTest(variant=variant):
+                now = [100.0]
+                clock = lambda: now[0]
+                with MemoryStore(":memory:", clock=clock, embedder=None, reranker=None) as origin, \
+                        MemoryStore(":memory:", clock=clock, embedder=None, reranker=None) as relay, \
+                        MemoryStore(":memory:", clock=clock, embedder=None, reranker=None) as receiver, \
+                        MemoryStore(":memory:", clock=clock, embedder=None, reranker=None) as jsonl:
+                    mid = origin.remember("Synthetic schedule", scope="project/a").id
+                    before = origin.get(mid)
+                    now[0] = 110.0
+                    origin.update(mid, expires_at=500.0)
+                    proof = {
+                        "tombstone": mid, "scope": "project/a", "row_updated_at": before.updated_at,
+                        "deleted_at": 200.0, "revisions": [before.legacy_revision],
+                    }
+                    for peer in (receiver, jsonl):
+                        peer.import_(origin.export())
+                    sync.merge(relay, [proof])
+                    if variant == "same_scope":
+                        sync.merge(relay, [{**proof, "revisions": ["unrelated"], "row_updated_at": 150.0}])
+                        forwarded = sync.tombstone_records(relay)
+                    else:
+                        sync.merge(relay, [{"tombstone": mid, "scope": "project/b",
+                                            "row_updated_at": 150.0, "deleted_at": 200.0}])
+                        forwarded = [json.loads(line) for line in sync._payload(relay, ["project/a"]).splitlines()]
+                    sync.merge(receiver, forwarded)
+                    jsonl.import_(forwarded)
+                    self.assertIsNotNone(receiver.get(mid))
+                    self.assertIsNotNone(jsonl.get(mid))
+
+    def test_named_stale_row_in_same_batch_does_not_inflate_broad_cutoff(self):
+        now = [100.0]
+        clock = lambda: now[0]
+        with MemoryStore(":memory:", clock=clock, embedder=None, reranker=None) as origin, \
+                MemoryStore(":memory:", clock=clock, embedder=None, reranker=None) as direct, \
+                MemoryStore(":memory:", clock=clock, embedder=None, reranker=None) as relay, \
+                MemoryStore(":memory:", clock=clock, embedder=None, reranker=None) as receiver:
+            mid = origin.remember("Synthetic schedule", scope="project/a").id
+            stale, = origin.export()
+            direct.import_([stale])
+            receiver.import_([stale])
+            origin.forget(mid, hard=True)
+            proof, = sync.tombstone_records(origin)
+            now[0] = 110.0
+            direct.update(mid, pinned=True)
+            receiver.update(mid, pinned=True)
+            sync.merge(direct, [proof])
+            self.assertTrue(direct.get(mid).pinned)
+            sync.merge(relay, [proof, {**stale, "updated_at": 130.0}])
+            forwarded = sync.tombstone_records(relay)
+            self.assertEqual(forwarded[0].get("row_updated_at"), proof["row_updated_at"])
+            sync.merge(receiver, forwarded)
+            self.assertIsNotNone(receiver.get(mid))
+            self.assertTrue(receiver.get(mid).pinned)
+
 
 if __name__ == "__main__":
     unittest.main()
