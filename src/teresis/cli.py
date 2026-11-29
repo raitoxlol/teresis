@@ -370,6 +370,9 @@ def main(argv: list[str] | None = None) -> int:
                 changes["importance"] = args.importance
             if args.pin is not None:
                 changes["pinned"] = args.pin
+            cur = store.get(args.id) if args.content is not None else None
+            if cur is not None and args.content.strip() != cur.content:  # new text is written by the person
+                changes["meta"] = {"origin": "user-explicit-tool", "trust": "human"}
             r = store.update(args.id, args.content, **changes)
             print(json.dumps(r.to_dict()) if args.json else f"{r.status} {r.id}")
         elif args.cmd == "forget":

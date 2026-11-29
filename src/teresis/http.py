@@ -80,6 +80,8 @@ def make_handler(server: Server, token: str | None):
                 self._send(200, {"result": text, **(data if isinstance(data, dict) else {"data": data})})
             except (KeyError, ValueError, TypeError) as exc:
                 self._send(400, {"error": str(exc)})
+            except PermissionError as exc:
+                self._send(403, {"error": str(exc)})
             except Exception as exc:  # pragma: no cover
                 self._send(500, {"error": str(exc)})
 

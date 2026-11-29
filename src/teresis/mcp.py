@@ -8,10 +8,21 @@ from typing import Any, Callable, TextIO
 
 from . import __version__
 from . import temporal as _temporal
+from . import text as _text
 from . import threats as _threats
+from .evidence import PREFETCH_WEAK
 from .store import MemoryStore, RevisionConflict
 
 SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
+
+# Stems of words too generic to identify one memory in forget-by-query. Query terms are compared after
+# stemming, so "places" or "remotely" cannot slip past a list that holds the base forms.
+_WEAK_STEMS = frozenset(_text._stem(w) for w in PREFETCH_WEAK) | frozenset(_text._stem(w) for w in (
+    "place", "places", "remote", "remotely", "archive", "item", "thing", "stuff", "note", "notes",
+    "entry", "entries", "value", "values", "setting", "settings", "detail", "details", "info",
+    "information", "weekly", "daily", "monthly", "nightly", "general", "common", "standard", "default",
+    "normal", "usual", "regular", "current", "recent", "previous", "earlier", "later", "other",
+    "another", "extra", "local", "global"))
 
 INSTRUCTIONS = """teresis is persistent long-term memory shared across sessions and agents.
 - At the start of a task call memory_context (or memory_recall with the task) for the relevant scope.
@@ -380,17 +391,14 @@ class Server:
         are listed. A query of one meaningful word, or of common words only, never deletes. With
         ``expected_revision`` (from the preview) the match must still be that exact revision.
         """
-        from . import text as _text
-
         query = str(a.get("query") or "").strip()
         scope, inherit = self._guarded_read(a)
-        from .evidence import PREFETCH_WEAK
-
         q_terms = _text.term_set(query)
-        # Distinctive query terms: not everyday words, at least 4 letters. A strong match must hold
-        # more than half of them (and at least two), so overlap on generic words ("weekly notes")
-        # while the specific ones ("passport renewal") are missing never deletes anything.
-        distinct = {t for t in q_terms if len(t) >= 4 and t not in PREFETCH_WEAK}
+        # Distinctive query terms: not everyday words (in any inflection), at least 4 letters. A strong
+        # match must hold more than half of them (and at least two), so overlap on generic words
+        # ("weekly notes", "places remotely") while the specific ones are missing never deletes anything.
+        distinct = {t for t in q_terms
+                    if len(t) >= 4 and t not in PREFETCH_WEAK and _text._stem(t) not in _WEAK_STEMS}
 
         def analyse() -> tuple[list[dict], list]:
             cands, strong = [], []

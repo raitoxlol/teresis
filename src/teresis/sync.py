@@ -26,7 +26,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable
 
-from .store import MemoryStore, claim_hash_of
+from .store import Memory, MemoryStore, claim_hash_of
 
 FORMAT = "teresis-sync/1"
 DEFAULT_KEY_ENV = "TERESIS_SYNC_KEY"
@@ -196,20 +196,52 @@ def tombstone_records(store: MemoryStore) -> list[dict[str, Any]]:
     return out
 
 
+def _tombstone_revisions(rec: dict[str, Any]) -> frozenset[str] | None:
+    """The versions a peer tombstone says it deleted (``revision`` / ``revisions``), if it names any."""
+    found: list[Any] = []
+    for field in ("revision", "revisions"):
+        value = rec.get(field)
+        found += [value] if isinstance(value, str) else list(value) if isinstance(value, (list, tuple)) else []
+    return frozenset(v for v in found if isinstance(v, str) and v) or None
+
+
+def _record_revision(rec: dict[str, Any]) -> str | None:
+    """``Memory.revision`` of an incoming record, or None when it is too malformed to have one."""
+    try:
+        tags, meta = rec.get("tags") or [], rec.get("meta") or {}
+        if isinstance(meta, str):
+            meta = json.loads(meta)
+        importance = rec.get("importance")
+        return Memory(
+            id=str(rec.get("id") or ""), scope=str(rec.get("scope") or "global").strip("/") or "global",
+            kind=rec.get("kind") or "fact", content=str(rec.get("content") or ""), key=rec.get("key"),
+            tags=tags.split() if isinstance(tags, str) else list(tags), meta=meta,
+            importance=0.5 if importance is None else float(importance), pinned=bool(rec.get("pinned")),
+            expires_at=rec.get("expires_at"), superseded_by=rec.get("superseded_by"),
+            deleted_at=rec.get("deleted_at"),
+        ).revision
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
 def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: bool = False) -> dict[str, int]:
     """Deterministic, idempotent merge. Newer ``updated_at`` wins; keyed slots supersede.
 
     A memory hard-forgotten here (its id is in ``tombstones``) is never brought back by a peer
     that still has it. A tombstone record from a peer (``{"tombstone": id}``) hard-deletes that
     id here too, so a forget on one machine reaches the others -- but only when the local row was
-    not written after the peer deleted it, and only in the scope the tombstone names. The delete
-    and its tombstone are one transaction."""
+    not written after the peer deleted it, and only in the scope the tombstone names. A tombstone
+    that names the versions it deleted (``revision`` / ``revisions``) removes a local row only when
+    that row is one of them; an older revision format counts only up to the tombstone's cutoff.
+    Deletes run before any insert, so a doomed keyed row never blocks its replacement. Everything,
+    deletes and tombstones included, is one transaction."""
     counts = {"inserted": 0, "updated": 0, "skipped": 0, "superseded": 0, "forgotten": 0,
               "kept_newer": 0}
     records = list(records)
     peer_tombs: dict[str, tuple[float, str | None]] = {}
     peer_cutoffs: dict[str, float] = {}
     peer_claims: dict[str, str] = {}
+    peer_rules: dict[str, list[tuple[float, frozenset[str] | None]]] = {}  # one (cutoff, versions) per tombstone
     for r in records:
         if isinstance(r, dict) and r.get("tombstone"):
             try:
@@ -227,6 +259,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             # Each tombstone has its own cutoff; the newest wins, as when they arrive one by one.
             rec_cut = seen_at if seen_at is not None else when
             peer_cutoffs[mid] = max(rec_cut, peer_cutoffs.get(mid, rec_cut))
+            peer_rules.setdefault(mid, []).append((rec_cut, _tombstone_revisions(r)))
             if claim := claim_hash_of(r.get("claim_hash")):
                 peer_claims.setdefault(mid, claim)
     records = [r for r in records if isinstance(r, dict) and not r.get("tombstone")]
@@ -243,14 +276,42 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
         # decide a versioned one.
         return peer_cutoffs[mid]
 
+    def named(mid: str, rec: dict[str, Any]) -> bool:
+        """Does a tombstone name exactly this incoming version?"""
+        wanted = frozenset().union(*(revs or () for _, revs in peer_rules.get(mid, ())))
+        return bool(wanted) and _record_revision(rec) in wanted
+
+    def deletes(mid: str, row: Any) -> bool:
+        """Does any one of the id's tombstones cover this local row? Without named versions: not
+        written after its cutoff. With them: the row is one of those versions."""
+        updated = float(row["updated_at"] or 0)
+        mem = None
+        for cut, revs in peer_rules[mid]:
+            if revs is None:
+                if updated <= cut:
+                    return True
+                continue
+            mem = mem or Memory.from_row(row)
+            # An older format does not see every field, so it never outranks a later write.
+            if mem.revision in revs or (updated <= cut and not revs.isdisjoint(mem.legacy_revisions)):
+                return True
+        return False
+
     newest: dict[str, float] = {}
+    outlived: set[str] = set()
     for r in records:
-        if r.get("id") in peer_tombs:
-            newest[r["id"]] = max(_updated(r), newest.get(r["id"], 0.0))
+        mid = r.get("id")
+        if mid in peer_tombs:
+            newest[mid] = max(_updated(r), newest.get(mid, 0.0))
+            if _updated(r) > cutoff(mid) and not named(mid, r):
+                outlived.add(mid)
     # A record in this batch written after what the tombstone deleted outlives the tombstone.
-    for mid in [m for m in peer_tombs if newest.get(m, 0.0) > cutoff(m)]:
+    for mid in [m for m in peer_tombs if m in outlived]:
         counts["kept_newer"] += 1
         del peer_tombs[mid]
+    # What is left of the batch's versions is covered: the stored tombstone must block them later too.
+    for mid in peer_tombs:
+        peer_cutoffs[mid] = max(peer_cutoffs[mid], newest.get(mid, peer_cutoffs[mid]))
     with store._write() as c:
         stored = store._tombstone_state(c, set(peer_tombs) | {str(r.get("id") or "") for r in records})
         known = set(stored)
@@ -260,12 +321,12 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
         for mid, (when, scope) in peer_tombs.items():
             if mid in known:
                 continue
-            row = c.execute("SELECT scope, updated_at FROM memories WHERE id=?", [mid]).fetchone()
+            row = c.execute("SELECT * FROM memories WHERE id=?", [mid]).fetchone()
             if row is not None:
                 if scope and row["scope"] != scope:
                     counts["skipped"] += 1
                     continue
-                if float(row["updated_at"] or 0) > cutoff(mid):  # edited here after what the peer deleted
+                if not deletes(mid, row):  # edited here after what the peer deleted
                     counts["kept_newer"] += 1
                     continue
                 to_delete.append(mid)
@@ -282,13 +343,29 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 t_cut = max(t_cut, cutoff(mid))
                 t_scope = t_scope or peer_tombs[mid][1]
             rscope = str(rec.get("scope") or "global").strip("/") or "global"
-            if _updated(rec) > t_cut and (t_scope is None or t_scope == rscope):
+            if _updated(rec) > t_cut and (t_scope is None or t_scope == rscope) and not named(mid, rec):
                 overridden.add(mid)
         gone = (known - overridden) | set(apply)
         if overridden and not dry_run:
             marks = ",".join("?" * len(overridden))
             c.execute(f"DELETE FROM tombstones WHERE id IN ({marks})", sorted(overridden))
         merge_known = [m for m in peer_tombs if m in known and m not in overridden]
+        doomed = set(to_delete)
+        counts["forgotten"] = len(to_delete)
+        # Deletes first, in this same transaction: a doomed row must not block an incoming record,
+        # such as the replacement for its keyed slot.
+        if not dry_run:
+            for mid in merge_known:
+                store._add_tombstones(c, [mid], at=peer_tombs[mid][0], scopes={mid: peer_tombs[mid][1]},
+                                      versions={mid: cutoff(mid)}, claims=peer_claims)
+            for mid, (when, scope) in apply.items():
+                if mid not in doomed:
+                    store._add_tombstones(c, [mid], at=when, scopes={mid: scope},
+                                          versions={mid: cutoff(mid)}, claims=peer_claims)
+            for mid in to_delete:
+                store._hard_delete(c, [mid], at=apply[mid][0], cutoff=cutoff(mid), scope=apply[mid][1],
+                                   cascade=False, versions={mid: local_versions[mid]} if mid in local_versions else None,
+                                   claims=peer_claims)
         for rec in records:
             if rec.get("id") in gone:
                 counts["skipped"] += 1
@@ -354,11 +431,11 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
 
             # Keyed slot arriving under a different id: keep the newer value, keep both histories.
             if rec.get("key") and not rec.get("deleted_at") and not rec.get("superseded_by"):
-                clash = c.execute(
+                clash = next((row for row in c.execute(
                     "SELECT id, updated_at FROM memories WHERE scope=? AND key=? AND superseded_by IS NULL"
                     " AND deleted_at IS NULL AND id<>?",
                     [rec["scope"], rec["key"], rec["id"]],
-                ).fetchone()
+                ).fetchall() if row["id"] not in doomed), None)  # a dry run still holds the doomed rows
                 if clash is not None and float(clash["updated_at"] or 0) >= float(rec["updated_at"] or 0):
                     counts["skipped"] += 1
                     continue
@@ -385,19 +462,6 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             )
             store._link_entities(c, rec["id"], rec["content"], float(rec["updated_at"]))
             counts["inserted"] += 1
-        counts["forgotten"] = len(to_delete)
-        if not dry_run:
-            for mid in merge_known:
-                store._add_tombstones(c, [mid], at=peer_tombs[mid][0], scopes={mid: peer_tombs[mid][1]},
-                                      versions={mid: cutoff(mid)}, claims=peer_claims)
-            for mid, (when, scope) in apply.items():
-                if mid not in to_delete:
-                    store._add_tombstones(c, [mid], at=when, scopes={mid: scope},
-                                          versions={mid: cutoff(mid)}, claims=peer_claims)
-            for mid in to_delete:
-                store._hard_delete(c, [mid], at=apply[mid][0], cutoff=cutoff(mid), scope=apply[mid][1],
-                                   cascade=False, versions={mid: local_versions[mid]} if mid in local_versions else None,
-                                   claims=peer_claims)
     if to_delete and not dry_run:
         store._scrub_indexes()
     return counts
