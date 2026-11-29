@@ -263,8 +263,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                     counts["kept_newer"] += 1
                     continue
                 to_delete.append(mid)
-                if mid in peer_rows:
-                    local_versions[mid] = max(peer_rows[mid], float(row["updated_at"] or 0))
+                local_versions[mid] = max(cutoff(mid), float(row["updated_at"] or 0))
             apply[mid] = (when, scope or (row["scope"] if row is not None else None))
         # A stored tombstone only blocks versions it saw: a newer record (same scope) outlives it.
         overridden: set[str] = set()
@@ -311,16 +310,20 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                     # Lifecycle transitions (soft delete, supersession) travel even when the row
                     # itself was not rewritten, unless a genuinely newer local edit followed them.
                     lt = float(local["updated_at"] or 0)
-                    sets, vals = [], []
+                    sets, vals, accepted = [], [], lt
                     if rec.get("superseded_by") and local["superseded_by"] is None \
                             and float(rec.get("superseded_at") or rec["updated_at"] or 0) >= lt:
                         sets += ["superseded_by=?", "superseded_at=?"]
                         vals += [rec["superseded_by"], rec.get("superseded_at")]
+                        accepted = max(accepted, float(rec.get("superseded_at") or rec["updated_at"] or 0))
                     if rec.get("deleted_at") and local["deleted_at"] is None \
                             and float(rec["deleted_at"]) >= lt:
                         sets.append("deleted_at=?")
                         vals.append(rec["deleted_at"])
+                        accepted = max(accepted, float(rec["deleted_at"]))
                     if sets:
+                        sets.append("updated_at=?")
+                        vals.append(accepted)
                         if not dry_run:
                             c.execute(f"UPDATE memories SET {', '.join(sets)} WHERE id=?", [*vals, rec["id"]])
                         counts["updated"] += 1
@@ -344,7 +347,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 continue
 
             # Keyed slot arriving under a different id: keep the newer value, keep both histories.
-            if rec.get("key") and not rec.get("deleted_at"):
+            if rec.get("key") and not rec.get("deleted_at") and not rec.get("superseded_by"):
                 clash = c.execute(
                     "SELECT id, updated_at FROM memories WHERE scope=? AND key=? AND superseded_by IS NULL"
                     " AND deleted_at IS NULL AND id<>?",
@@ -380,11 +383,11 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
         if not dry_run:
             for mid in merge_known:
                 store._add_tombstones(c, [mid], at=peer_tombs[mid][0], scopes={mid: peer_tombs[mid][1]},
-                                      versions={mid: peer_rows.get(mid)})
+                                      versions={mid: cutoff(mid)})
             for mid, (when, scope) in apply.items():
                 if mid not in to_delete:
                     store._add_tombstones(c, [mid], at=when, scopes={mid: scope},
-                                          versions={mid: peer_rows.get(mid)} if mid in peer_rows else None)
+                                          versions={mid: cutoff(mid)})
             for mid in to_delete:
                 store._hard_delete(c, [mid], at=apply[mid][0], cutoff=cutoff(mid), scope=apply[mid][1],
                                    cascade=False, versions={mid: local_versions[mid]} if mid in local_versions else None)

@@ -221,6 +221,40 @@ class CausalSyncTests(unittest.TestCase):
         _sync.merge(s, [dict(base, deleted_at=T0 + 10)])
         self.assertIsNotNone(s.get(mid).deleted_at)
 
+    def test_same_ms_keyed_update_current_first_no_cycle(self):
+        s, _ = self.store("s.db", T0 + 500)
+        old = {"id": "aaaa000000000001", "scope": "global", "kind": "fact", "key": "k",
+               "content": "Gate code is 1", "created_at": T0, "updated_at": T0 + 0.001,
+               "superseded_by": "aaaa000000000002", "superseded_at": T0 + 0.001}
+        cur = {"id": "aaaa000000000002", "scope": "global", "kind": "fact", "key": "k",
+               "content": "Gate code is 2", "created_at": T0, "updated_at": T0 + 0.001}
+        _sync.merge(s, [cur])
+        _sync.merge(s, [old])
+        self.assertIsNone(s.get(cur["id"]).superseded_by)
+        self.assertIsNone(s.get(cur["id"]).deleted_at)
+
+    def test_legacy_tombstone_cutoff_blocks_mid_version(self):
+        s, _ = self.store("s.db", T0 + 500)
+        mid = "c0ffee00c0ffee21"
+        base = {"id": mid, "scope": "global", "kind": "fact", "content": "Dock code is 77",
+                "created_at": T0, "updated_at": T0 + 10}
+        _sync.merge(s, [base])
+        _sync.merge(s, [{"tombstone": mid, "deleted_at": T0 + 20}])
+        self.assertIsNone(s.get(mid))
+        _sync.merge(s, [dict(base, content="Dock code is 78", updated_at=T0 + 15)])
+        self.assertIsNone(s.get(mid))
+
+    def test_accepted_legacy_soft_delete_not_reversed_by_older_edit(self):
+        s, _ = self.store("s.db", T0 + 500)
+        mid = "c0ffee00c0ffee22"
+        base = {"id": mid, "scope": "global", "kind": "fact", "content": "Parcels leave at 4pm",
+                "created_at": T0, "updated_at": T0 + 15}
+        _sync.merge(s, [base])
+        _sync.merge(s, [dict(base, updated_at=T0 + 15, deleted_at=T0 + 20)])
+        self.assertIsNotNone(s.get(mid).deleted_at)
+        _sync.merge(s, [dict(base, content="Parcels leave at 5pm", updated_at=T0 + 17)])
+        self.assertIsNotNone(s.get(mid).deleted_at)
+
     def test_export_bundle_uses_exclusive_temp_and_refuses_symlink(self):
         import os
         s, _ = self.store("e.db", T0)
