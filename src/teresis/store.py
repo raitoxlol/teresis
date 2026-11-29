@@ -2219,6 +2219,28 @@ class MemoryStore:
                             continue  # hard-forgotten here: a stale backup must not bring it back
                         c.execute("DELETE FROM tombstones WHERE id=?", [d.get("id")])
                 d = {**d, "content": _secrets.redact_secrets(str(d["content"]))[0]}  # never restore a raw credential
+                local = c.execute(
+                    "SELECT scope, superseded_by, superseded_at, deleted_at FROM memories WHERE id=?",
+                    [d["id"]],
+                ).fetchone()
+                if local is not None:
+                    if local["scope"] == d["scope"]:
+                        new_sup = d.get("superseded_by") if not local["superseded_by"] else None
+                        if new_sup == d["id"]:
+                            new_sup = None
+                        if new_sup:
+                            tgt = c.execute("SELECT superseded_by FROM memories WHERE id=?", [new_sup]).fetchone()
+                            if tgt is not None and tgt["superseded_by"] == d["id"]:
+                                new_sup = None
+                        new_del = d.get("deleted_at") if not local["deleted_at"] else None
+                        if new_sup or new_del is not None:
+                            c.execute(
+                                "UPDATE memories SET superseded_by=COALESCE(superseded_by, ?),"
+                                " superseded_at=COALESCE(superseded_at, ?), deleted_at=COALESCE(deleted_at, ?)"
+                                " WHERE id=?",
+                                [new_sup, d.get("superseded_at") if new_sup else None, new_del, d["id"]],
+                            )
+                    continue
                 tags = d.get("tags") or []
                 c.execute(
                     "INSERT OR IGNORE INTO memories (id, scope, kind, key, content, tags, meta, source, importance,"

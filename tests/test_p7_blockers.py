@@ -313,5 +313,27 @@ class VaultReplaceRaces(unittest.TestCase):
                 self.assertIn(str(self.root / bak), reason)
 
 
+class JsonlReverseLifecycle(unittest.TestCase):
+    def test_reverse_jsonl_import_supersedes_without_dual_active(self):
+        with tempfile.TemporaryDirectory() as td:
+            clk = [1_800_000_000.0]
+            a = MemoryStore(f"{td}/a.db", embedder=None, reranker=None, clock=lambda: clk[0])
+            b = MemoryStore(f"{td}/b.db", embedder=None, reranker=None, clock=lambda: clk[0])
+            try:
+                old = a.remember("Casey lives in Paris", scope="user", key="casey.city").id
+                b.import_(a.export())
+                clk[0] += 10
+                new = a.update(old, "Casey lives in Lisbon").id
+                clk[0] += 10
+                b.update(old, pinned=True)
+                b.import_(a.export())
+                self.assertEqual(b.get(old).superseded_by, new)
+                self.assertEqual([m.content for m in b.recall("Casey lives", scope="user", touch=False)],
+                                 ["Casey lives in Lisbon"])
+            finally:
+                a.close()
+                b.close()
+
+
 if __name__ == "__main__":
     unittest.main()
