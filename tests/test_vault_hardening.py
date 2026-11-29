@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -12,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from teresis import vault as V
-from teresis.store import MemoryStore, RevisionConflict
+from teresis.store import Memory, MemoryStore, RevisionConflict
 
 
 class Base(unittest.TestCase):
@@ -520,6 +522,295 @@ class ForgottenImportStaysForgotten(Base):
         for needle in (b"freezes", b"Fridays", b"ops.md", b"vault_path"):
             self.assertNotIn(needle, raw)
         self.s = MemoryStore(self.db, embedder=None, reranker=None)
+
+
+class UserComments(Base):
+    COMMENTS = ["# before the first property", "  # under a Teresis property", "# before aliases"]
+
+    def _commented(self, *, props: bool) -> tuple[Path, str]:
+        mid = self.s.remember("Deploys happen on Tuesdays", scope="work").id
+        V.export(self.s, self.vault)
+        note = self.only_note()
+        first, second, third = self.COMMENTS
+        text = note.read_text().replace("---\n", f"---\n{first}\n", 1)
+        text = text.replace("\nkind:", f"\n{second}\nkind:", 1)
+        tail = f"{third}\n" + ("aliases:\n  - foo\n" if props else "")
+        note.write_text(text.replace("\n---\n", f"\n{tail}---\n", 1))
+        return note, mid
+
+    def test_comments_survive_reexport(self):
+        note, mid = self._commented(props=True)
+        self.s.update(mid, "Deploys happen on Wednesdays")
+        V.export(self.s, self.vault)
+        text = note.read_text()
+        self.assertIn("Wednesdays", text)
+        self.assertEqual(V.user_frontmatter(text), [*self.COMMENTS, "aliases:", "  - foo"])
+        self.assertEqual(text.count("teresis_id:"), 1)
+        self.assertEqual(text.count("\nkind:"), 1)
+        V.export(self.s, self.vault)
+        self.assertEqual(note.read_text(), text)
+
+    def test_note_with_only_comments_is_kept_on_forget(self):
+        note, mid = self._commented(props=False)
+        self.s.forget(mid, hard=True)
+        rep = V.export(self.s, self.vault)
+        self.assertEqual(rep["removed"], [])
+        self.assertEqual([k["id"] for k in rep["kept_edited"]], [mid])
+        self.assertIn(self.COMMENTS[0], note.read_text())
+
+
+class ImportAttribution(Base):
+    OLD = {"author": "alice", "profile": "work", "session_id": "s-1", "platform": "cli", "agent": "codex",
+           "message_id": "m-1", "turn_id": "t-1", "promoted_by": "bob", "custom": "kept"}
+
+    def _import_edit(self, old: str, new: str) -> Memory:
+        self.s.remember("Standup is at nine", scope="work", key="standup", source="mcp", meta=dict(self.OLD))
+        V.export(self.s, self.vault)
+        note = self.only_note()
+        text = note.read_text()
+        self.assertIn(old, text)
+        note.write_text(text.replace(old, new, 1))
+        res = V.import_(self.s, self.vault)
+        self.assertTrue(res["applied"], res)
+        return self.s.get(res["updates"][0]["new_id"])
+
+    def _check(self, m: Memory) -> None:
+        self.assertEqual((m.source, m.meta["origin"]), ("vault:import", "import"))
+        self.assertIsNone(m.agent)
+        for field in ("author", "profile", "session_id", "platform", "agent", "message_id", "turn_id",
+                      "promoted_by"):
+            self.assertIsNone(m.meta.get(field), field)
+        self.assertEqual(m.meta["custom"], "kept")
+
+    def test_key_edit_does_not_inherit_the_old_writer(self):
+        m = self._import_edit('key: "standup"', 'key: "standup.time"')
+        self.assertEqual(m.key, "standup.time")
+        self._check(m)
+
+    def test_scope_edit_does_not_inherit_the_old_writer(self):
+        m = self._import_edit('scope: "work"', 'scope: "home"')
+        self.assertEqual(m.scope, "home")
+        self._check(m)
+
+
+class LegacyRevisions(Base):
+    def _edited_with_revision(self, revision) -> None:
+        mid = self.s.remember("Backups run nightly", scope="work").id
+        V.export(self.s, self.vault)
+        note = self.only_note()
+        m = self.s.get(mid)
+        value = revision(m) if callable(revision) else revision
+        note.write_text(note.read_text().replace(f"revision: {m.revision}", f"revision: {value}")
+                        .replace("Backups run nightly", "Backups run hourly"))
+
+    def test_single_legacy_revision_is_accepted(self):
+        self._edited_with_revision(lambda m: m.legacy_revision)
+        p = V.plan(self.s, self.vault)
+        self.assertEqual((len(p["updates"]), p["conflicts"]), (1, []))
+
+    def test_every_legacy_revisions_alias_is_accepted(self):
+        for alias in ("round1alias", "round3alias"):
+            with self.subTest(alias=alias), mock.patch.object(
+                    Memory, "legacy_revisions", property(lambda m: ("round1alias", "round3alias")), create=True):
+                self._edited_with_revision(alias)
+                p = V.plan(self.s, self.vault)
+                self.assertEqual((len(p["updates"]), p["conflicts"]), (1, []))
+            for n in self.notes():
+                n.unlink()
+            for row in list(self.s.export()):
+                self.s.forget(row["id"], hard=True)
+
+    def test_unknown_revision_is_a_conflict(self):
+        self._edited_with_revision("0000000000000000")
+        p = V.plan(self.s, self.vault)
+        self.assertEqual((p["updates"], len(p["conflicts"])), ([], 1))
+
+
+class Durability(Base):
+    @staticmethod
+    def _ident(path: Path) -> tuple[int, int]:
+        st = os.stat(path)
+        return st.st_dev, st.st_ino
+
+    def _spy(self, synced: list):
+        real = os.fsync
+
+        def spy(fd):
+            st = os.fstat(fd)
+            synced.append((st.st_dev, st.st_ino))
+            return real(fd)
+
+        return mock.patch.object(V.os, "fsync", spy)
+
+    def test_note_manifest_and_folders_are_fsynced_before_return(self):
+        self.s.remember("Deploys happen on Tuesdays", scope="project/web")
+        synced: list = []
+        with self._spy(synced):
+            V.export(self.s, self.vault)
+        for path in (self.only_note(), self.vault / V.MANIFEST, self.vault / "project" / "web",
+                     self.vault / "project", self.vault):
+            self.assertIn(self._ident(path), synced, path)
+
+    def test_rewritten_note_and_its_folder_are_fsynced(self):
+        mid = self.s.remember("Deploys happen on Tuesdays", scope="work").id
+        V.export(self.s, self.vault)
+        self.s.update(mid, "Deploys happen on Wednesdays")
+        synced: list = []
+        with self._spy(synced):
+            V.export(self.s, self.vault)
+        for path in (self.only_note(), self.vault / "work", self.vault):
+            self.assertIn(self._ident(path), synced, path)
+
+    def test_root_is_fsynced_when_nothing_changed(self):
+        self.s.remember("Deploys happen on Tuesdays", scope="work")
+        V.export(self.s, self.vault)
+        synced: list = []
+        with self._spy(synced):
+            V.export(self.s, self.vault)
+        self.assertIn(self._ident(self.vault), synced)
+
+    def _failing(self, code: int, *, folders: bool):
+        real = os.fsync
+
+        def failing(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode) is folders:
+                raise OSError(code, os.strerror(code))
+            return real(fd)
+
+        return mock.patch.object(V.os, "fsync", failing)
+
+    def test_file_sync_failure_fails_the_export_and_installs_nothing(self):
+        self.s.remember("Deploys happen on Tuesdays", scope="work")
+        with self._failing(errno.EIO, folders=False), self.assertRaises(V.SyncFailed):
+            V.export(self.s, self.vault)
+        self.assertEqual([p for p in self.vault.rglob("*") if p.is_file()], [])
+
+    def test_folder_sync_failure_fails_the_export(self):
+        self.s.remember("Deploys happen on Tuesdays", scope="work")
+        with self._failing(errno.EIO, folders=True), self.assertRaises(V.SyncFailed):
+            V.export(self.s, self.vault)
+
+    def test_unsupported_folder_sync_is_ignored(self):
+        self.s.remember("Deploys happen on Tuesdays", scope="work")
+        with self._failing(errno.EINVAL, folders=True):
+            rep = V.export(self.s, self.vault)
+        self.assertEqual((len(rep["written"]), rep["skipped"]), (1, []))
+
+
+class SlotRaces(Base):
+    def _two_vaults(self) -> tuple[Path, Path, str, str]:
+        a = self.s.remember("Alpha ships from Berlin", scope="work", key="a").id
+        b = self.s.remember("Bravo ships from Lisbon", scope="work", key="b").id
+        one, two = self.tmp / "one", self.tmp / "two"
+        for vault, key in ((one, "a"), (two, "b")):
+            V.export(self.s, vault)
+            note = next(p for p in vault.rglob("*.md") if f'key: "{key}"' in p.read_text())
+            note.write_text(note.read_text().replace(f'key: "{key}"', 'key: "target"'))
+        return one, two, a, b
+
+    def _rows(self) -> list:
+        return sorted((r["id"], r.get("key"), r.get("superseded_by")) for r in self.s.export())
+
+    def _race(self, occupant: str | None) -> None:
+        one, two, a, b = self._two_vaults()
+        first, second = V.plan(self.s, one), V.plan(self.s, two)
+        for p in (first, second):
+            self.assertEqual([(u["slot_scope"], u["slot_key"], u["slot_occupant"]) for u in p["updates"]],
+                             [("work", "target", occupant and self.s.find(occupant, scope="work").id)])
+        with mock.patch.object(V, "plan", return_value=first):
+            self.assertTrue(V.import_(self.s, one)["applied"])
+        winner = first["updates"][0]["new_id"]
+        before = self._rows()
+        with mock.patch.object(V, "plan", return_value=second):
+            res = V.import_(self.s, two)
+        self.assertFalse(res["applied"])
+        self.assertEqual([c["id"] for c in res["conflicts"]], [b])
+        self.assertIn("slot changed", res["conflicts"][0]["reason"])
+        self.assertNotIn("new_id", res["updates"][0])
+        self.assertEqual(self._rows(), before)
+        self.assertIsNone(self.s.get(winner).superseded_by)
+        self.assertIsNone(self.s.get(b).superseded_by)
+
+    def test_two_plans_for_a_vacant_slot_cannot_both_apply(self):
+        self._race(None)
+
+    def test_two_plans_for_an_occupied_slot_cannot_both_apply(self):
+        self.s.remember("Charlie ships from Porto", scope="work", key="target")
+        self._race("Charlie ships from Porto")
+
+    def test_slot_vacated_by_the_same_import_is_not_a_conflict(self):
+        self.s.remember("Alpha ships from Berlin", scope="work", key="one")
+        self.s.remember("Bravo ships from Lisbon", scope="work", key="three")
+        V.export(self.s, self.vault)
+        for note in self.notes():
+            text = note.read_text()
+            note.write_text(text.replace('key: "one"', 'key: "two"') if "Alpha" in text
+                            else text.replace('key: "three"', 'key: "one"'))
+        res = V.import_(self.s, self.vault)
+        self.assertTrue(res["applied"], res)
+        self.assertEqual({self.s.get(u["new_id"]).key for u in res["updates"]}, {"one", "two"})
+
+
+@unittest.skipUnless(os.path.isdir("/proc/self/fd"), "needs /proc/self/fd")
+class MovedOutsideVault(Base):
+    def setUp(self) -> None:
+        super().setUp()
+        self.mid = self.s.remember("Deploys happen on Tuesdays", scope="work").id
+        self.outside = self.tmp / "outside"
+        self.outside.mkdir()
+
+    def _move_on_create(self):
+        real = os.open
+        fired: list = []
+
+        def racing(path, flags, *a, **kw):
+            if not fired and flags & os.O_CREAT and str(path).endswith(".teresis-tmp"):
+                fired.append(path)
+                os.rename(self.vault / "work", self.outside / "work")
+            return real(path, flags, *a, **kw)
+
+        return mock.patch.object(os, "open", racing), fired
+
+    def _outside(self) -> dict[str, bytes]:
+        return {p.name: p.read_bytes() for p in self.outside.rglob("*") if p.is_file()}
+
+    def test_new_note_is_refused_before_install(self):
+        (self.vault / "work").mkdir(parents=True)
+        patch, fired = self._move_on_create()
+        with patch:
+            rep = V.export(self.s, self.vault)
+        self.assertTrue(fired)
+        self.assertEqual(rep["written"], [])
+        self.assertIn("moved out of the vault", rep["skipped"][0]["reason"])
+        self.assertEqual(self._outside(), {})
+
+    def test_existing_note_is_not_replaced(self):
+        V.export(self.s, self.vault)
+        old = self.only_note().read_bytes()
+        name = self.only_note().name
+        self.s.update(self.mid, "Deploys happen on Wednesdays")
+        patch, fired = self._move_on_create()
+        with patch:
+            rep = V.export(self.s, self.vault)
+        self.assertTrue(fired)
+        self.assertEqual(rep["written"], [])
+        self.assertEqual(self._outside(), {name: old})
+
+    def test_note_is_not_removed(self):
+        V.export(self.s, self.vault)
+        root = self.vault.resolve()
+        (note,) = V.scan(root)
+        old = note.path.read_bytes()
+        real = V._read_regular
+
+        def racing(name, dir_fd):
+            out = real(name, dir_fd)
+            os.rename(self.vault / "work", self.outside / "work")
+            return out
+
+        with mock.patch.object(V, "_read_regular", racing):
+            self.assertFalse(V._remove_note(root, note))
+        self.assertEqual(self._outside(), {note.rel.name: old})
 
 
 if __name__ == "__main__":

@@ -19,6 +19,8 @@ Safety rules, all enforced here:
 * A note missing from the vault is a delete only with ``--accept-deletes`` (a soft delete,
   recoverable), and only for memories the last export wrote (``.teresis-vault.json``).
 * Export redacts credential-shaped text, and an export with no changes rewrites nothing.
+* Written files and the folders they were installed in are fsynced before export returns; a sync
+  failure ends the export with an error.
 
 Core module, zero dependencies.
 """
@@ -26,6 +28,7 @@ Core module, zero dependencies.
 from __future__ import annotations
 
 import datetime as _dt
+import errno
 import hashlib
 import json
 import os
@@ -37,7 +40,7 @@ from typing import Any
 from . import provenance as _prov
 from . import secrets as _secrets
 from . import threats as _threats
-from .store import Memory, MemoryStore, RevisionConflict
+from .store import _WRITE_PROVENANCE, Memory, MemoryStore, RevisionConflict
 
 MANIFEST = ".teresis-vault.json"
 SKIP_KINDS = ("episode", _prov.CANDIDATE_KIND)
@@ -86,7 +89,8 @@ _TOP_KEY = re.compile(r"^([^\s#\-][^:]*?):(?:\s|$)(.*)$")
 
 def user_frontmatter(text: str) -> list[str]:
     """The user-owned frontmatter lines of a managed note: every top-level property Teresis does not
-    write (``aliases``, ``cssclasses``, custom fields), with their indented list/map lines, kept verbatim.
+    write (``aliases``, ``cssclasses``, custom fields), with their indented list/map lines, and every
+    ``#`` comment line (Teresis writes none), kept verbatim.
     ``tags`` is Teresis's only when it is the inline ``[..]`` form it renders; a block-list ``tags`` is the user's."""
     head, _, has = _split(text)
     if not has:
@@ -94,6 +98,9 @@ def user_frontmatter(text: str) -> list[str]:
     out: list[str] = []
     mine = False
     for line in head.split("\n"):
+        if line.lstrip().startswith("#"):
+            out.append(line)
+            continue
         m = _TOP_KEY.match(line)
         if m:
             key = m.group(1).strip().strip("\"'")
@@ -330,8 +337,36 @@ class Refused(ValueError):
     """A vault write that would be unsafe (outside DIR, through a symlink, over a foreign file)."""
 
 
+class SyncFailed(OSError, RuntimeError):
+    """A written file or its folder could not be flushed to disk: the write may not survive a crash.
+    A ``RuntimeError`` too, so the CLI reports it as an error instead of a traceback."""
+
+
 _DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 _FILE_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+# What fsync on a folder raises where the platform or filesystem has no such operation.
+_NO_DIR_FSYNC = frozenset(getattr(errno, name) for name in ("EINVAL", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EROFS")
+                          if hasattr(errno, name))
+
+
+def _fsync_dir(dfd: int, path: Path) -> None:
+    try:
+        os.fsync(dfd)
+    except OSError as exc:
+        if exc.errno not in _NO_DIR_FSYNC:
+            raise SyncFailed(exc.errno, f"could not sync folder {path}: {exc.strerror}") from None
+
+
+def _fd_inside_root(root: Path, dfd: int) -> bool:
+    """False when the folder behind ``dfd`` is no longer under ``root`` (moved away after it was opened).
+    Without ``/proc/self/fd`` this cannot be told, and the answer is True."""
+    if not os.path.isdir("/proc/self/fd"):
+        return True
+    try:
+        Path(os.path.realpath(f"/proc/self/fd/{dfd}")).relative_to(root)
+        return True
+    except ValueError:
+        return False
 
 
 def _open_dir(root: Path, parts: tuple[str, ...] | list[str], *, create: bool) -> int:
@@ -351,10 +386,14 @@ def _open_dir(root: Path, parts: tuple[str, ...] | list[str], *, create: bool) -
                     os.mkdir(part, dir_fd=cur)
                 except FileExistsError:
                     pass
+                _fsync_dir(cur, Path(root, *parts))
                 nxt = os.open(part, _DIR_FLAGS, dir_fd=cur)
             os.close(cur)
             cur = nxt
         return cur
+    except SyncFailed:
+        os.close(cur)
+        raise
     except OSError as exc:
         os.close(cur)
         if isinstance(exc, FileNotFoundError):
@@ -392,6 +431,8 @@ def _write_if_changed(root: Path, path: Path, text: str, expected_text: str | No
     name = rel.name
     try:
         dfd = _open_dir(root, rel.parent.parts, create=expected_text is None)
+    except SyncFailed:
+        raise
     except OSError as exc:
         raise Refused(f"cannot open the folder for {path}: {exc}") from None
     tmp = ""
@@ -431,6 +472,13 @@ def _write_if_changed(root: Path, path: Path, text: str, expected_text: str | No
             raise Refused(f"could not create a temporary file next to {path}")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
+            try:
+                fh.flush()
+                os.fsync(fh.fileno())
+            except OSError as exc:
+                raise SyncFailed(exc.errno, f"could not sync {path}: {exc.strerror}") from None
+        if not _fd_inside_root(root, dfd):
+            raise Refused(f"the folder was moved out of the vault while writing: {path}")
         if old_id is None:
             try:
                 os.link(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
@@ -458,13 +506,17 @@ def _write_if_changed(root: Path, path: Path, text: str, expected_text: str | No
                     raise Refused(f"refusing to replace a file that appeared at {path}") from None
                 finally:
                     _unlink_quiet(bak, dfd)
-                return True
-            try:  # a save landed just before the move: put it back, never overwrite anything new
-                os.link(bak, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
-                _unlink_quiet(bak, dfd)
-            except OSError:
-                pass
-            raise Refused(f"refusing to replace a file that changed while writing: {path}")
+            else:
+                try:  # a save landed just before the move: put it back, never overwrite anything new
+                    os.link(bak, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
+                    _unlink_quiet(bak, dfd)
+                    _fsync_dir(dfd, path.parent)
+                except OSError:
+                    pass
+                raise Refused(f"refusing to replace a file that changed while writing: {path}")
+        _unlink_quiet(tmp, dfd)
+        tmp = ""
+        _fsync_dir(dfd, path.parent)
         return True
     finally:
         if tmp:
@@ -509,6 +561,8 @@ def _remove_note(root: Path, note: Note) -> bool:
         if data.decode("utf-8") != note.text:
             return False
         aside = f".{name}.{os.urandom(6).hex()}.teresis-del"
+        if not _fd_inside_root(root, dfd):
+            raise Refused(f"the folder was moved out of the vault: {note.path}")
         os.rename(name, aside, src_dir_fd=dfd, dst_dir_fd=dfd)
         try:
             moved, moved_id = _read_regular(aside, dfd)
@@ -709,6 +763,8 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
         used.add(path.relative_to(root).as_posix())
         try:
             wrote = _write_if_changed(root, path, text, note.text if note is not None else None)
+        except SyncFailed:
+            raise
         except (Refused, OSError) as exc:
             report["skipped"].append({"id": m.id, "path": path.relative_to(root).as_posix(), "reason": str(exc)})
             continue
@@ -745,8 +801,15 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
     try:
         _write_if_changed(root, root / MANIFEST, json.dumps(manifest, indent=1, sort_keys=True) + "\n",
                           manifest_text)
+    except SyncFailed:
+        raise
     except (Refused, OSError) as exc:
         report["skipped"].append({"path": MANIFEST, "reason": str(exc)})
+    rfd = os.open(root, _DIR_FLAGS)
+    try:
+        _fsync_dir(rfd, root)
+    finally:
+        os.close(rfd)
     return report
 
 
@@ -820,7 +883,8 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
                 continue
             entry = {"id": mid, "path": rel, "content": body}
             if (m is None or m.superseded_by or m.deleted_at
-                    or n.fm.get("revision") not in (m.revision, m.legacy_revision)):
+                    or n.fm.get("revision") not in
+                    (m.revision, *getattr(m, "legacy_revisions", (m.legacy_revision,)))):
                 entry["reason"] = ("no memory with this id in this database" if m is None else
                                    "memory changed in the database since export")
                 out["conflicts"].append(entry)
@@ -841,6 +905,11 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
                 entry["key"] = fm_key
             if scope_edit:
                 entry["scope"] = fm_scope
+            target_key = entry.get("key", m.key)
+            if (key_edit or scope_edit) and target_key:
+                target_scope = entry.get("scope", m.scope)
+                entry.update(slot_scope=target_scope, slot_key=target_key,
+                             slot_occupant=_slot_occupant(store, target_scope, target_key))
             out["updates"].append(entry)
             continue
         problem = _note_problem(body)
@@ -902,6 +971,25 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
     return out
 
 
+class SlotConflict(RevisionConflict):
+    """The (scope, key) slot a planned move lands in changed hands after the plan was made."""
+
+    def __init__(self, entry: dict[str, Any], current: str | None):
+        self.memory_id, self.current, self.expected = entry["id"], current, entry["slot_occupant"]
+        self.superseded_by = None
+        ValueError.__init__(self, f"key {entry['slot_key']!r} in scope {entry['slot_scope']!r} was held by "
+                                  f"{self.expected or 'nothing'} when planned and is now held by "
+                                  f"{current or 'nothing'}; nothing changed. Run vault import again.")
+
+
+def _slot_occupant(store: MemoryStore, scope: str, key: str) -> str | None:
+    """The active memory id in a (scope, key) slot, None when vacant (several: all ids, comma-joined)."""
+    active, params = store._active_sql("m")
+    rows = store._q(f"SELECT id FROM memories m WHERE scope=? AND key=? AND {active} ORDER BY id",
+                    [scope, key, *params])
+    return ",".join(r["id"] for r in rows) or None
+
+
 def body_matches(stored: str, body: str) -> bool:
     return checksum(body) == checksum(stored) or checksum(_red(body) or "") == checksum(stored)
 
@@ -945,6 +1033,14 @@ def import_(store: MemoryStore, vault: str | os.PathLike, *, dry_run: bool = Fal
     cur_entry: dict[str, Any] = {}
     try:
         with store.transaction():
+            # Checked under the write lock and before this import writes anything, so a slot that
+            # this same plan vacates is not mistaken for another writer's change.
+            for u in p["updates"]:
+                if "slot_key" in u:
+                    cur_entry = u
+                    holder = _slot_occupant(store, u["slot_scope"], u["slot_key"])
+                    if holder not in (u["slot_occupant"], u["id"]):
+                        raise SlotConflict(u, holder)
             for c in p["creates"]:
                 cur_entry = c
                 r = store.remember(c["content"], scope=c["scope"], kind=c["kind"], source="vault:import",
@@ -959,10 +1055,13 @@ def import_(store: MemoryStore, vault: str | os.PathLike, *, dry_run: bool = Fal
                     # A frontmatter slot or scope edit: a new version in that slot/scope that replaces this
                     # memory (and, for a key, the slot's current value), history kept.
                     old = store.get(u["id"])
+                    if old is None:
+                        raise RevisionConflict(u["id"], None, u["revision"])
+                    kept = {k: v for k, v in old.meta.items() if k not in _WRITE_PROVENANCE}
                     r = store.remember(u["content"], scope=u.get("scope", old.scope), kind=old.kind,
                                        key=u["key"] if "key" in u else old.key, tags=old.tags,
                                        importance=old.importance, pinned=old.pinned, source="vault:import",
-                                       meta={**old.meta, **meta}, replaces=u["id"], _expires_at=old.expires_at,
+                                       meta={**kept, **meta}, replaces=u["id"], _expires_at=old.expires_at,
                                        _expires_specified=True, _expected_revision=u["revision"], _any_scope=True)
                 else:
                     r = store.update(u["id"], u["content"], expected_revision=u["revision"], source="vault:import",
@@ -979,8 +1078,9 @@ def import_(store: MemoryStore, vault: str | os.PathLike, *, dry_run: bool = Fal
             u.pop("new_id", None)
         for d in p["deletes"]:
             d.pop("forgotten", None)
+        what = "slot" if isinstance(exc, SlotConflict) else "memory"
         p["conflicts"].append({"id": exc.memory_id or cur_entry.get("id"), "path": cur_entry.get("path") or "",
-                               "reason": f"memory changed in the database during import: {exc}"})
+                               "reason": f"{what} changed in the database during import: {exc}"})
         return p
     p["applied"] = True
     return p
