@@ -641,7 +641,9 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             elif action == "replace" and content:
                 old = self._store.find(prev, scope=scope) if prev else None
                 if old:
-                    self._store.update(old.id, content)
+                    self._store.update(old.id, content, source="hermes:memory-tool",
+                                       meta={"origin": _prov.ASSISTANT_TOOL, "trust": _prov.trust_of(_prov.ASSISTANT_TOOL),
+                                             **self._origin_meta()})
                 else:
                     self._store.remember(content, scope=scope, kind=kind, importance=0.7, source="hermes:memory-tool",
                                          meta={**self._origin_meta(), "origin": _prov.ASSISTANT_TOOL,

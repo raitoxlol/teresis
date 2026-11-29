@@ -470,6 +470,10 @@ def main(argv: list[str] | None = None) -> int:
                     excluded += 1
                     continue
                 sys.stdout.write(json.dumps(rec) + "\n")
+            from . import sync as _sync
+
+            for t in _sync.tombstone_records(store):
+                sys.stdout.write(json.dumps(t) + "\n")
             if excluded:
                 print(f"note: {excluded} soft-deleted memor{'y' if excluded == 1 else 'ies'} not exported "
                       "(they cannot be restored from this file); pass --include-deleted to keep them",

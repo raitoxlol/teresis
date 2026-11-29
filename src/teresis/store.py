@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS memories (
 CREATE INDEX IF NOT EXISTS ix_mem_scope_active ON memories(scope) WHERE superseded_by IS NULL AND deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS ix_mem_key ON memories(scope, key) WHERE key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_mem_hash ON memories(scope, content_hash);
+CREATE INDEX IF NOT EXISTS ix_mem_superseded ON memories(superseded_by, created_at) WHERE superseded_by IS NOT NULL;
 
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     content, tags, key, content='memories', content_rowid='rowid',
@@ -364,6 +365,7 @@ class MemoryStore:
         self._lock = threading.RLock()
         self._tx_depth = 0
         self._pending_scrub = False
+        self._wal_scrub_pending = False
         self._busy = max(0.0, float(busy_timeout))
         self.read_only = False
         self._ident: tuple[int, int] | None = None
@@ -418,6 +420,12 @@ class MemoryStore:
                     c.execute("COMMIT")
             else:
                 try:
+                    if not c.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='ix_mem_superseded'").fetchone():
+                        c.execute("CREATE INDEX IF NOT EXISTS ix_mem_superseded ON memories(superseded_by, created_at)"
+                                  " WHERE superseded_by IS NOT NULL")
+                except sqlite3.OperationalError:
+                    pass  # read-only or busy: the index is an optimisation only
+                try:
                     c.execute("SELECT 1 FROM memories LIMIT 1").fetchall()  # also proves the file is readable here
                 except sqlite3.OperationalError:
                     raise
@@ -464,6 +472,8 @@ class MemoryStore:
 
     def close(self) -> None:
         with self._lock:
+            if self._wal_scrub_pending and not self.read_only:
+                self._checkpoint_truncate()
             self._conn.close()
 
     def __enter__(self) -> "MemoryStore":
@@ -501,6 +511,8 @@ class MemoryStore:
                 if not nested and self._pending_scrub:
                     self._pending_scrub = False
                     self._scrub_indexes()
+                elif not nested and self._wal_scrub_pending:
+                    self._checkpoint_truncate()
 
     transaction = _write
 
@@ -596,11 +608,15 @@ class MemoryStore:
                 elif near is not None:
                     dup = near[0]
             if dup is not None and (not key or dup["key"] == key):
-                c.execute(
-                    "UPDATE memories SET access_count=access_count+1, updated_at=?, importance=max(importance, ?),"
-                    " pinned=max(pinned, ?) WHERE id=?",
-                    [now, importance, int(pinned), dup["id"]],
-                )
+                if importance > float(dup["importance"] or 0) or int(pinned) > int(dup["pinned"] or 0):
+                    c.execute(
+                        "UPDATE memories SET access_count=access_count+1, updated_at=?, importance=max(importance, ?),"
+                        " pinned=max(pinned, ?) WHERE id=?",
+                        [now, importance, int(pinned), dup["id"]],
+                    )
+                else:  # pure reinforcement must not advance updated_at past a peer's tombstone cutoff
+                    c.execute("UPDATE memories SET access_count=access_count+1, accessed_at=? WHERE id=?",
+                              [now, dup["id"]])
                 self._link_entities(c, dup["id"], content, now)
                 return RememberResult(dup["id"], "duplicate", redacted=redacted)
 
@@ -979,9 +995,22 @@ class MemoryStore:
                 c.execute("INSERT INTO memories_fts(memories_fts) VALUES ('optimize')")
                 c.execute("INSERT INTO memories_tri(memories_tri) VALUES ('optimize')")
             with self._lock:
-                self._conn.execute("PRAGMA wal_checkpoint(" + "TRUNC" + "ATE)")
+                self._checkpoint_truncate()
         except sqlite3.Error as exc:  # best effort: the delete itself already committed
             log.warning("could not scrub indexes after hard delete: %s", exc)
+
+    def _checkpoint_truncate(self) -> None:
+        """Empty the WAL; if a reader blocks it, remember to retry on the next commit and on close."""
+        try:
+            row = self._conn.execute("PRAGMA wal_checkpoint(" + "TRUNC" + "ATE)").fetchone()
+            busy = int(row[0]) if row else 0
+        except sqlite3.Error as exc:
+            log.warning("could not truncate WAL after hard delete: %s; will retry", exc)
+            self._wal_scrub_pending = True
+            return
+        if busy:
+            log.warning("could not truncate WAL after hard delete (reader active); will retry")
+        self._wal_scrub_pending = bool(busy)
 
     # ------------------------------------------------------------------ read
     def get(self, memory_id: str) -> Memory | None:
@@ -1527,17 +1556,32 @@ class MemoryStore:
             f"ORDER BY updated_at DESC LIMIT 2000",
             [*aparams, *sparams],
         )
-        mems = [(Memory.from_row(r), T.term_set(r["content"])) for r in rows]
-        out = []
-        for i, (a, ta) in enumerate(mems):
-            for b, tb in mems[i + 1:]:
-                if a.scope != b.scope or (a.key and a.key == b.key):
-                    continue
-                j = T.jaccard(ta, tb)
-                if low <= j < high and len(ta & tb) >= 2:
-                    out.append({"similarity": round(j, 3), "newer": a.to_dict(compact=True), "older": b.to_dict(compact=True)})
-        out.sort(key=lambda d: d["similarity"], reverse=True)
-        return out[:limit]
+        terms = [T.term_set(r["content"]) for r in rows]
+        by_scope: dict[str, list[int]] = {}
+        for i, r in enumerate(rows):
+            by_scope.setdefault(r["scope"], []).append(i)
+        hits: list[tuple[float, int, int]] = []
+        for idxs in by_scope.values():
+            inv: dict[str, list[int]] = {}
+            for i in idxs:
+                for t in terms[i]:
+                    inv.setdefault(t, []).append(i)
+            for i in idxs:
+                shared: dict[int, int] = {}
+                for t in terms[i]:
+                    for k in inv[t]:
+                        if k > i:
+                            shared[k] = shared.get(k, 0) + 1
+                ki = rows[i]["key"]
+                for k, n in shared.items():
+                    if n < 2 or (ki and ki == rows[k]["key"]):
+                        continue
+                    j = n / (len(terms[i]) + len(terms[k]) - n)  # == T.jaccard: n shared terms
+                    if low <= j < high:
+                        hits.append((round(j, 3), i, k))
+        hits.sort(key=lambda h: (-h[0], h[1], h[2]))
+        return [{"similarity": sim, "newer": Memory.from_row(rows[i]).to_dict(compact=True),
+                 "older": Memory.from_row(rows[k]).to_dict(compact=True)} for sim, i, k in hits[:limit]]
 
     # ------------------------------------------------------------------ admin
     # --------------------------------------------------------------- entities
@@ -1656,10 +1700,19 @@ class MemoryStore:
         w = self.w
         head = scored[: max(k * 2, 12)]
         anchors: dict[str, float] = {}
+        cands: list[tuple[dict[str, Any], float]] = []
         for m in head:
-            for e in self.entities_for(m.id):
-                if e["explicit"] or e["mentions"] >= w.entity_min_mentions:
-                    anchors[e["key"]] = max(anchors.get(e["key"], 0.0), m.score or 0.0)
+            cands += [(e, m.score or 0.0) for e in self.entities_for(m.id)]
+        weak = sorted({e["key"] for e, _ in cands if not e["explicit"]})
+        readable: dict[str, int] = {}
+        if weak:  # mentions are counted over readable rows only, never database-wide
+            readable = {r[0]: r[1] for r in self._q(
+                f"SELECT me.entity_key, count(*) FROM memory_entities me JOIN memories m ON m.id=me.memory_id"
+                f" WHERE me.entity_key IN ({','.join('?' * len(weak))}) AND {base_where} GROUP BY me.entity_key",
+                [*weak, *base_params])}
+        for e, sc in cands:
+            if e["explicit"] or readable.get(e["key"], 0) >= w.entity_min_mentions:
+                anchors[e["key"]] = max(anchors.get(e["key"], 0.0), sc)
         if not anchors:
             return scored
         keys = list(anchors)
@@ -1748,8 +1801,12 @@ class MemoryStore:
                 "DELETE FROM memories WHERE deleted_at IS NOT NULL AND deleted_at <= ?",
                 [now - purge_deleted_days * DAY],
             ).rowcount
+            c.execute("DELETE FROM entities WHERE NOT EXISTS"
+                      " (SELECT 1 FROM memory_entities me WHERE me.entity_key=entities.key)")
             c.execute("INSERT INTO memories_fts(memories_fts) VALUES ('optimize')")
             c.execute("INSERT INTO memories_tri(memories_tri) VALUES ('optimize')")
+            if expired or purged:
+                self._pending_scrub = True
         if vacuum:
             with self._lock:
                 self._conn.execute("VACUUM")
@@ -1804,11 +1861,40 @@ class MemoryStore:
         """Restore an export verbatim (ids, history and timestamps preserved)."""
         n = 0
         records = list(records)
+        tombs = [r for r in records if isinstance(r, dict) and r.get("tombstone")]
+        records = [r for r in records if isinstance(r, dict) and not r.get("tombstone")]
         with self._write() as c:
-            gone = self._tombstoned(c, [str(d.get("id") or "") for d in records])
+            prune: list[str] = []
+            for t in tombs:
+                mid = str(t["tombstone"])
+                try:
+                    when = float(t.get("deleted_at") or 0)
+                    seen = float(t["row_updated_at"]) if t.get("row_updated_at") is not None else None
+                except (TypeError, ValueError):
+                    continue
+                scope = str(t["scope"]).strip("/") if t.get("scope") else None
+                row = c.execute("SELECT scope, updated_at FROM memories WHERE id=?", [mid]).fetchone()
+                cut = seen if seen is not None else when
+                if row is not None:
+                    if (scope and row["scope"] != scope) or float(row["updated_at"] or 0) > cut:
+                        continue  # another scope, or edited after what the backup deleted
+                    prune.append(mid)
+                self._add_tombstones(c, [mid], at=when, scopes={mid: scope or (row["scope"] if row else None)},
+                                     versions={mid: seen if seen is not None else (row["updated_at"] if row else None)})
+            if prune:
+                self._hard_delete(c, prune, cascade=False)
+                self._pending_scrub = True
+            state = self._tombstone_state(c, [str(d.get("id") or "") for d in records])
             for d in records:
-                if d.get("id") in gone:
-                    continue  # hard-forgotten here: a stale backup must not bring it back
+                st = state.get(d.get("id"))
+                if st is not None:
+                    try:
+                        upd = float(d.get("updated_at") or d.get("created_at") or 0)
+                    except (TypeError, ValueError):
+                        upd = 0.0
+                    rscope = str(d.get("scope") or "global").strip("/") or "global"
+                    if upd <= st[0] and (st[1] is None or st[1] == rscope):
+                        continue  # hard-forgotten here: a stale backup must not bring it back
                 d = {**d, "content": _secrets.redact_secrets(str(d["content"]))[0]}  # never restore a raw credential
                 tags = d.get("tags") or []
                 c.execute(
