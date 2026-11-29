@@ -228,3 +228,19 @@ def sub_queries(query: str) -> list[str]:
     if 2 <= len(quoted) <= 3:
         return quoted
     return []
+
+
+# Words that flip a statement. Read from the raw words: term_set drops "not", "no" and
+# contractions as stopwords and stems "always", so it cannot see them.
+_POLARITY = frozenset({"never", "always", "not", "no", "stop", "avoid", "without"})
+
+
+def polarity(text: str) -> frozenset[str]:
+    """The polarity words in ``text``; every "n't" contraction counts as "not"."""
+    out = set()
+    for tok in tokens(text, keep_stopwords=True):
+        if tok.endswith("n't") or tok == "dont":
+            out.add("not")
+        elif tok in _POLARITY:
+            out.add(tok)
+    return frozenset(out)

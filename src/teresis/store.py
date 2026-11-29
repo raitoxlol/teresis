@@ -994,7 +994,7 @@ class MemoryStore:
             terms |= {T._stem(p) for t in terms for p in re.split(r"[.\-_/]", t) if p}  # "Fly.io" names "fly"
             if not (terms & rejected) or not ((terms & new_terms) - rejected):
                 continue
-            if T._stem("not") in terms or _REJECTS.search(row["content"]):
+            if "not" in T.polarity(row["content"]) or _REJECTS.search(row["content"]):
                 continue  # the old row already says "not X": it agrees with the correction
             if subjects and not _REJECTS.search(content) and all(
                     (subj - terms) and (terms - new_terms - rejected) for subj in subjects):
@@ -1023,7 +1023,10 @@ class MemoryStore:
             [q, scope, kind, *active_params],
         ).fetchall()
         new_terms = T.term_set(content)
+        new_pol = T.polarity(content)
         for row in rows:
+            if T.polarity(row["content"]) != new_pol:
+                continue
             old_terms = T.term_set(row["content"])
             if T.jaccard(new_terms, old_terms) >= self.w.dup_jaccard:
                 return row, "dup"
