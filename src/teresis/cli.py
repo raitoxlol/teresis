@@ -268,7 +268,7 @@ def main(argv: list[str] | None = None) -> int:
         import os
         from pathlib import Path
 
-        from .hermes import import_memories, install
+        from .hermes_setup import import_memories, install
 
         home = args.home or os.environ.get("HERMES_HOME") or str(Path.home() / ".hermes")
         if args.hermes_cmd == "install":

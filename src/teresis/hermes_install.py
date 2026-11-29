@@ -10,7 +10,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-from .hermes import PLUGIN_KEY, _PLUGIN_INIT, _profile_db_path, install
+from .hermes_setup import PLUGIN_KEY, _PLUGIN_INIT, _profile_db_path, install
 from .store import default_db_path
 
 _BUILTIN = {"", "default", "builtin", "built-in", "none"}
