@@ -1795,8 +1795,13 @@ class MemoryStore:
         terms = [t[1:-1].replace('""', '"') for t in fq.split(" OR ") if len(t) >= 2]
         total, avgdl, df = self._visible_stats(base_where, base_params, terms)
         query: list[tuple[str, list[str], float]] = []  # (first stem, further stems, idf)
+        seen_stems: set[tuple[str, ...]] = set()
         for t in terms:
             if stems := [T.porter_stem(word) for word in _fts_words(t)]:
+                signature = tuple(stems)
+                if signature in seen_stems:
+                    continue
+                seen_stems.add(signature)
                 query.append((stems[0], stems[1:], _idf(total, df[t])))
         out: dict[str, float] = {}
         self._term_cache.new_scan()

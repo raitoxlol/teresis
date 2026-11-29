@@ -56,6 +56,18 @@ class PorterStems(_Case):
             self.add(f"Unrelated filler number {n}")
         self.assertGreater(self.bm25("us-east-2")[mid], 0.1)
 
+    def test_inflected_query_terms_do_not_multiply_scores(self):
+        self.add("Billing bill billed invoices")
+        self.add("Service owner Priya")
+        self.assertEqual(self.bm25("billing service owner"),
+                         self.bm25("billing billed bill service owner"))
+
+    def test_multiword_terms_remain_distinct_from_single_stems(self):
+        self.add("The cluster runs in us-east-2 today")
+        scores = self.bm25("us-east-2")
+        combined = self.bm25("us-east-2 east")
+        self.assertGreater(next(iter(combined.values())), next(iter(scores.values())))
+
     def test_stemmer_agrees_with_fts5(self):
         words = """a is as ties flies sses caresses ponies caress cats feed agreed eed plastered bled motoring
             sing conflated troubled sized hopping tanned falling hissing fizzed failing filing happy sky
