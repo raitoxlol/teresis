@@ -2,10 +2,8 @@ import {useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardE
 import {FAQ, STEPS} from './content';
 import {
   DEMO_STEPS,
-  E2E,
   HERMES_HOOKS,
   INSTALL,
-  LIVE,
   type BenchRow,
   type Metric,
   LOCOMO_METRICS,
@@ -285,7 +283,6 @@ function Hero() {
               <a className="btn btn--primary" href="#install">Install Teresis</a>
               <a className="btn btn--secondary" href="#benchmarks">See the benchmarks</a>
             </div>
-            <p className="hero-proof">Live Hermes test: <strong>{LIVE.teresis.right}/{LIVE.teresis.asked}</strong> with Teresis, <strong>{LIVE.stock.right}/{LIVE.stock.asked}</strong> with stock memory.</p>
           </div>
           <div className="hero-visual">
             <YouTerminal told={told} returning={returning} onTell={tell} onForget={forget} />
@@ -625,38 +622,6 @@ function TabButtons({items, active, select, prefix}: {items: {id: string; label:
   );
 }
 
-function PairBars() {
-  return (
-    <div className="kind-results">
-      {LIVE.byKind.map((row) => (
-        <div className="kind-row" key={row.kind}>
-          <span className="kind-label">{row.kind}</span>
-          <div className="kind-bar-pair">
-            <div className="kind-bar"><span>Teresis</span><i><b style={{width: `${row.teresis / row.asked * 100}%`}} /></i><strong>{row.teresis}/{row.asked}</strong></div>
-            <div className="kind-bar"><span>Stock</span><i><b style={{width: `${row.stock / row.asked * 100}%`}} /></i><strong>{row.stock}/{row.asked}</strong></div>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function E2ETable() {
-  return (
-    <div className="e2e-table-wrap">
-      <table className="e2e-table">
-        <thead><tr><th>System</th><th>Right / answered</th><th>Updates /20</th><th>Paraphrase /20</th><th>Write LLM calls</th><th>Ingest time</th></tr></thead>
-        <tbody>{E2E.rows.map((row) => (
-          <tr key={row.label} className={row.teresis ? 'is-teresis' : ''}>
-            <th scope="row">{row.label}</th><td>{row.right}/{row.answered}</td><td>{row.updates}/20</td><td>{row.paraphrase}/20</td><td>{row.writeLlmCalls}</td><td>{row.ingest}</td>
-          </tr>
-        ))}</tbody>
-      </table>
-      <p className="bench-note">{E2E.method}</p><p className="bench-note">{E2E.note}</p>
-    </div>
-  );
-}
-
 function MetricRows({rows, metrics, note, label}: {rows: BenchRow[]; metrics: Metric[]; note: string; label: string}) {
   const [metric, setMetric] = useState(metrics[0].id);
   const [sort, setSort] = useState<'score' | 'time'>('score');
@@ -707,8 +672,6 @@ function MetricRows({rows, metrics, note, label}: {rows: BenchRow[]; metrics: Me
 function BenchmarkExplorer() {
   const [active, setActive] = useState(0);
   const tabs = [
-    {id: 'live', label: 'Live in Hermes'},
-    {id: 'e2e', label: '200-fact run'},
     {id: 'longmemeval', label: 'LongMemEval'},
     {id: 'locomo', label: 'LoCoMo'},
   ];
@@ -718,26 +681,14 @@ function BenchmarkExplorer() {
       <div className="wrap">
         <div className="section-heading">
           <h2 id="bench-title">Teresis benchmark results</h2>
-          <p>Compare the live Hermes test with retrieval results and a 200-fact run.</p>
+          <p>LongMemEval and LoCoMo. Public retrieval benchmarks, same questions for every system.</p>
         </div>
         <div className="bench-interface ui ui-panel" data-visual>
         <TabButtons items={tabs} active={active} select={setActive} prefix="bench" />
         <div className="bench-panel" role="tabpanel" id="bench-panel-0" aria-labelledby="bench-tab-0" hidden={active !== 0}>
-        <div className="live-totals">
-            <div><strong>{LIVE.teresis.right}/{LIVE.teresis.asked}</strong><span>{LIVE.teresis.label}</span></div>
-            <div><strong>{LIVE.stock.right}/{LIVE.stock.asked}</strong><span>{LIVE.stock.label}</span></div>
-          </div>
-          <h3>By kind of question</h3>
-          <PairBars />
-          <p className="bench-note">{LIVE.method}</p>
-          <div className="caveats">{LIVE.caveats.map((caveat) => <p className="bench-note" key={caveat}>{caveat}</p>)}</div>
-          <p className="bench-note">{LIVE.lookup}</p>
-        </div>
-        <div className="bench-panel" role="tabpanel" id="bench-panel-1" aria-labelledby="bench-tab-1" hidden={active !== 1}><E2ETable /></div>
-        <div className="bench-panel" role="tabpanel" id="bench-panel-2" aria-labelledby="bench-tab-2" hidden={active !== 2}>
           <MetricRows rows={LONGMEMEVAL_ROWS} metrics={LONGMEMEVAL_METRICS} note={LONGMEMEVAL_NOTE} label="LongMemEval" />
         </div>
-        <div className="bench-panel" role="tabpanel" id="bench-panel-3" aria-labelledby="bench-tab-3" hidden={active !== 3}>
+        <div className="bench-panel" role="tabpanel" id="bench-panel-1" aria-labelledby="bench-tab-1" hidden={active !== 1}>
           <MetricRows rows={LOCOMO_ROWS} metrics={LOCOMO_METRICS} note={LOCOMO_NOTE} label="LoCoMo" />
         </div>
         <a className="link results-link" href={RESULTS_URL} target="_blank" rel="noopener noreferrer">Read the result files on GitHub</a>

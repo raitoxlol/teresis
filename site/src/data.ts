@@ -1,5 +1,5 @@
-// Interactive-page data. Every number is copied from README.md (tables "Head-to-head: LongMemEval",
-// "Head-to-head: LoCoMo", "200-fact E2E", "Live in Hermes") and matches bench/results/*.json.
+// Interactive-page data. Every number is copied from README.md (tables "Head-to-head: LongMemEval"
+// and "Head-to-head: LoCoMo") and matches bench/results/*.json.
 // Every terminal line is real CLI output captured from one session against an empty store.
 // Do not edit a value here without changing the README and the results file it comes from.
 
@@ -65,40 +65,6 @@ export const LOCOMO_ROWS: BenchRow[] = [
 
 export const LOCOMO_NOTE =
   'LoCoMo (Maharana et al., ACL 2024), 10 conversations, 1,536 questions, scored on the exact evidence turns. Same weights as LongMemEval, nothing re-tuned. Retrieval only.';
-
-// Live in Hermes: a real Hermes agent, 200 facts told in earlier sessions, 100 questions in fresh sessions.
-export const LIVE = {
-  teresis: {label: 'Hermes + Teresis', right: 100, asked: 100},
-  stock: {label: 'Stock Hermes (built-in memory)', right: 60, asked: 100},
-  byKind: [
-    {kind: 'Direct facts', asked: 40, teresis: 40, stock: 21},
-    {kind: 'Paraphrased questions', asked: 20, teresis: 20, stock: 13},
-    {kind: 'Preferences', asked: 10, teresis: 10, stock: 3},
-    {kind: 'Changed values (newest wins)', asked: 20, teresis: 20, stock: 13},
-    {kind: 'Never told (must say so)', asked: 10, teresis: 10, stock: 10},
-  ],
-  method:
-    'A real Hermes agent was told 200 facts across earlier sessions, then asked 100 questions in fresh sessions with nothing restated. Graded by string match, no AI judge.',
-  // README caveats, kept on the page so the claim stays honest.
-  caveats: [
-    'One run per arm, seed 42.',
-    'A 30-fact version of the same run was a tie, 29 of 30 each: the gap appears once memory outgrows the built-in 3,200-character file.',
-  ],
-  lookup: 'Lookup in the Teresis store took a median of 6.6 ms (p95 8.5 ms).',
-};
-
-// 200-fact end-to-end run: same 220 turns in, same 100 questions, same answer model, string-match grading.
-export const E2E = {
-  method:
-    'The same 200 facts and 20 updates go into each system, then 100 questions with the same answer model at temperature 0. Graded by exact string match.',
-  rows: [
-    {label: 'Teresis + all-minilm', teresis: true, right: 100, answered: 100, updates: 20, paraphrase: 20, writeLlmCalls: 0, ingest: '56 s', ingestS: 56},
-    {label: 'Teresis, no model', teresis: true, right: 99, answered: 99, updates: 20, paraphrase: 20, writeLlmCalls: 0, ingest: '23 s', ingestS: 23},
-    {label: 'mem0 OSS (infer=True, LLM on write)', right: 93, answered: 93, updates: 20, paraphrase: 19, writeLlmCalls: 88, ingest: '321 s', ingestS: 321},
-    {label: 'holographic (Hermes plugin)', right: 64, answered: 98, updates: 0, paraphrase: 5, writeLlmCalls: 0, ingest: '7 s', ingestS: 7},
-  ],
-  note: 'Answered excludes questions lost to transient HTTP 429 errors from the answer model (1 for Teresis no model, 7 for mem0, 2 for holographic).',
-};
 
 export const RESULTS_URL = 'https://github.com/raitoxlol/teresis/tree/main/bench/results';
 export const README_BENCH_URL = 'https://github.com/raitoxlol/teresis#head-to-head-longmemeval';

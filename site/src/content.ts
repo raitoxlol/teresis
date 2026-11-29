@@ -7,24 +7,7 @@ export const HERO = {
   line1: 'Your agents forget.',
   line2: 'Teresis keeps.',
   sub: 'Shared by Hermes, Claude Code, Codex, and other MCP clients. One SQLite file. Zero LLM calls on write.',
-  proof: {teresis: '100/100', stock: '60/100'},
 };
-
-export const LIVE_TOTAL: BarRow[] = [
-  {label: 'Hermes + Teresis', value: 100, display: '100/100', highlight: true},
-  {label: 'Stock Hermes (built-in memory)', value: 60, display: '60/100'},
-];
-
-export const LIVE_BY_KIND = [
-  {kind: 'Direct facts', asked: 40, teresis: 40, stock: 21},
-  {kind: 'Paraphrased questions', asked: 20, teresis: 20, stock: 13},
-  {kind: 'Preferences', asked: 10, teresis: 10, stock: 3},
-  {kind: 'Changed values (newest wins)', asked: 20, teresis: 20, stock: 13},
-  {kind: 'Never told (must say so)', asked: 10, teresis: 10, stock: 10},
-];
-
-export const LIVE_METHOD =
-  'A real Hermes agent was told 200 facts across earlier sessions, then asked 100 questions in fresh sessions with nothing restated. Graded by string match, no AI judge.';
 
 export const LOCOMO: BarRow[] = [
   {label: 'Teresis + all-minilm + reranker', value: 0.718, display: '0.718', note: '738 ms', highlight: true},

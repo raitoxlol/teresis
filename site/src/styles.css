@@ -39,8 +39,6 @@ p{line-height:1.6}
 .hero h1{max-width:900px;margin:0 auto}
 .hero-lead{max-width:780px;margin:20px auto 0;color:var(--sage);font-size:clamp(17px,1.35vw,19px)}
 .hero-actions{justify-content:center;margin-top:24px}
-.hero-proof{margin-top:18px;color:var(--sage);font-size:15px}
-.hero-proof strong{color:var(--cream);font-variant-numeric:tabular-nums}
 .hero-terminal{width:100%;max-height:100%;overflow:hidden;border:1px solid var(--line);border-radius:12px;background:#0c2b1f}
 .terminal-bar,.memory-head{height:44px;display:flex;align-items:center;gap:12px;padding:0 18px;border-bottom:1px solid var(--line);font-size:14px;color:var(--sage)}
 .hero-terminal .terminal-bar{padding-left:0}
@@ -147,30 +145,11 @@ p{line-height:1.6}
 .bench-panel.panel::before,.code-screen.ui-panel::before{display:none}
 .bench-panel[hidden]{display:none}
 .bench-panel[hidden],.install-body [hidden]{display:none}
-.live-totals{display:flex;gap:48px;margin-bottom:20px}
-.live-totals>div{display:grid;gap:4px}
-.live-totals strong{font:400 clamp(72px,6.4vw,96px)/.92 var(--font-display);font-variant-numeric:lining-nums tabular-nums}
-.live-totals>div:first-child strong{color:var(--ochre)}
-.live-totals>div:last-child strong{color:var(--cream)}
-.live-totals span{color:var(--sage);font-size:14px}
-.bench-panel h3{font-size:24px;margin-bottom:8px}
-.kind-row{display:grid;grid-template-columns:1fr;gap:6px;padding:1px 0;border-bottom:1px solid var(--line)}
-.kind-label{font-size:14px}
-.kind-bar-pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-.kind-bar{display:grid;grid-template-columns:52px 1fr 48px;gap:8px;align-items:center;font-size:12px}
-.kind-bar i,.metric-track{display:block;height:7px;border-radius:4px;background:rgba(184,203,180,.2);overflow:hidden}
-.kind-bar i b,.metric-track i{display:block;height:100%;background:var(--ochre)}
-.kind-bar:nth-child(2) i b{background:var(--lichen)}
-.kind-bar strong{font-variant-numeric:tabular-nums;font-weight:400}
+.metric-track{display:block;height:7px;border-radius:4px;background:rgba(184,203,180,.2);overflow:hidden}
+.metric-track i{display:block;height:100%;background:var(--ochre)}
 .bench-note{margin-top:8px;color:var(--sage);font-size:14px;line-height:1.45}
 .bench-interface{padding:0 10px 4px}
 .benchmark-section .section-heading{margin-bottom:8px}
-.caveats{display:flex;gap:24px}
-.e2e-table{width:100%;border-collapse:collapse;font-size:14px}
-.e2e-table th,.e2e-table td{padding:12px 10px;border-bottom:1px solid var(--line);text-align:left}
-.e2e-table thead th{color:var(--sage);font-weight:500}
-.e2e-table tbody th{font-weight:400}
-.e2e-table .is-teresis th{color:var(--ochre);font-weight:500}
 .metric-controls{display:flex;justify-content:space-between;gap:20px;margin-bottom:12px}
 .switch-group{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .switch-group>span{margin-right:6px;color:var(--sage);font-size:14px}
@@ -266,7 +245,6 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(-
   .hero h1{font-size:38px;line-height:1.02}
   .hero-lead{font-size:16px;line-height:1.45;margin-top:12px}
   .hero-actions{margin-top:14px;flex-wrap:wrap;gap:8px}
-  .hero-proof{margin-top:10px;font-size:14px}
   .hero-visual{flex:0 0 auto;width:100%;max-height:330px}
   .hero-transcript{grid-template-columns:1fr;padding:10px 12px;gap:5px;font-size:11px;line-height:1.35}
   .hero-lotus{width:34px;height:34px}
@@ -298,27 +276,12 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(-
   .mcp-tools{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
   .mcp-tools>.tool-card:last-child{grid-column:auto}
   .statement-wrap{grid-template-columns:1fr;gap:20px}
-  .live-totals{gap:22px}
-  .kind-row{grid-template-columns:1fr;gap:6px}
-  .kind-bar-pair{grid-template-columns:1fr}
-  .caveats{display:block}
   .metric-controls{display:grid;gap:10px}
   .switch-group button{min-height:44px}
   .metric-row{grid-template-columns:1fr 56px 64px;gap:6px 8px}
   .metric-name{grid-column:1/-1}
   .metric-track{grid-column:1}
   .metric-value{grid-column:2}.metric-time{grid-column:3}
-  .e2e-table thead{display:none}
-  .e2e-table,.e2e-table tbody,.e2e-table tr,.e2e-table td,.e2e-table th{display:block;width:100%}
-  .e2e-table tr{padding:12px 0;border-bottom:1px solid var(--line)}
-  .e2e-table tbody th{margin-bottom:8px}
-  .e2e-table td{display:flex;justify-content:space-between;padding:4px 0;border:0}
-  .e2e-table td::before{color:var(--sage)}
-  .e2e-table td:nth-of-type(1)::before{content:'Right / answered'}
-  .e2e-table td:nth-of-type(2)::before{content:'Updates /20'}
-  .e2e-table td:nth-of-type(3)::before{content:'Paraphrase /20'}
-  .e2e-table td:nth-of-type(4)::before{content:'Write LLM calls'}
-  .e2e-table td:nth-of-type(5)::before{content:'Ingest time'}
   .install-body{grid-template-columns:1fr;gap:12px}
   .install-method-list{display:none}
   .code-screen{min-height:190px;padding:16px}
@@ -348,7 +311,6 @@ html{scroll-padding-top:0}
 .hero-text{height:100%;justify-content:center;gap:20px}
 .hero-copy{width:100%;max-width:960px}
 .hero-actions{margin-top:16px}
-.hero-proof{margin-top:12px}
 .hero-visual{width:min(100%,1200px);min-height:0;flex:0 0 auto;margin:0 auto;display:grid;grid-template-columns:160px minmax(0,1fr);gap:24px;align-items:center}
 .hero-lotus-mark{width:150px;aspect-ratio:1;display:grid;place-items:center}
 .hero-lotus-mark .lotus{width:100%;height:auto;overflow:visible}
@@ -443,9 +405,7 @@ html{scroll-padding-top:0}
 .benchmark-section .section-heading h2{font-size:clamp(44px,3.4vw,50px);max-width:none}
 .bench-interface{padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--deep)!important}
 .benchmark-section .bench-interface{min-height:620px}
-.benchmark-section .live-totals strong{font-size:clamp(72px,5.2vw,84px)}
 .bench-panel{padding:0;border:0;border-radius:0;background:transparent;box-shadow:none}
-.caveats{display:grid;gap:4px}
 .metric-row{grid-template-columns:minmax(260px,1.2fr) minmax(220px,2fr) 56px 76px;gap:12px}
 .metric-name,.metric-value,.metric-time{white-space:nowrap}
 
@@ -517,7 +477,6 @@ html{scroll-padding-top:0}
   .hero h1{font-size:40px}
   .hero-lead{margin-top:12px;font-size:16px}
   .hero-actions{margin-top:12px}
-  .hero-proof{margin-top:8px}
   .hero-visual{grid-template-columns:1fr;gap:12px}
   .hero-lotus-mark{width:44px;position:absolute;right:12px;top:-48px}
   .hero-transcript{padding:12px;font-size:11px}
@@ -605,11 +564,8 @@ html{scroll-padding-top:0}
 @media(max-width:340px){
   .hero-terminal .command-line,.terminal-output .command-line{white-space:pre-wrap!important;overflow-wrap:anywhere!important;overflow-x:visible!important}
   .footer-news .btn{white-space:normal;overflow-wrap:anywhere}
-  .live-totals{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 }
 @media(max-width:639px){
-  .live-totals{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-  .live-totals strong{font-size:44px;letter-spacing:-.045em}
   .closing{height:calc(2*100lvh);box-sizing:border-box;padding:32px 0 24px}
   .closing-cta{grid-template-columns:minmax(0,1fr);align-items:center;gap:12px}
   .closing-copy,.closing-lotus{grid-column:1}
@@ -665,8 +621,6 @@ html,body{background-color:var(--deep)}
   .method-card--search,.method-card--writes{grid-template-columns:minmax(0,1fr)}
   .method-card--search .method-fragment,.method-card--writes .method-fragment{grid-column:1;grid-row:auto;margin:8px 0 0}
   #keeps-title{font-size:32px!important}
-  .live-totals{grid-template-columns:minmax(0,1fr);gap:12px}
-  .live-totals strong{font-size:48px;letter-spacing:-.03em}
 }
 
 .hero-visual{position:relative;display:block;width:100%;max-width:none}
