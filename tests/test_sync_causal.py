@@ -121,7 +121,7 @@ class CausalSyncTests(unittest.TestCase):
         self.assertIsNotNone(s.get(newer))
         self.assertIsNotNone(s.get(other))
 
-    def test_head_tombstone_still_purges_older_predecessor(self):
+    def test_head_only_tombstone_spares_unobserved_predecessor(self):
         s, _ = self.store("h.db", T0 + 500)
         head, old = "bbbb0000bbbb0002", "aaaa0000aaaa0001"
         _sync.merge(s, [{"id": old, "scope": "global", "kind": "fact", "content": "old", "created_at": T0 - 300,
@@ -129,8 +129,114 @@ class CausalSyncTests(unittest.TestCase):
                         {"id": head, "scope": "global", "kind": "fact", "content": "new", "created_at": T0 - 100,
                          "updated_at": T0 - 100}])
         _sync.merge(s, [{"tombstone": head, "deleted_at": T0, "scope": "global"}])
-        self.assertIsNone(s.get(old))
         self.assertIsNone(s.get(head))
+        self.assertIsNotNone(s.get(old))
+
+    def test_real_peer_hard_forget_removes_observed_predecessors(self):
+        local, _ = self.store("l.db", T0)
+        peer, pc = self.store("p.db", T0)
+        old = peer.remember("The depot code is 1111", key="depot").id
+        pc.now = T0 + 10
+        head = peer.remember("The depot code is 2222", key="depot").id
+        self.ship(peer, local)
+        pc.now = T0 + 20
+        peer.forget(head, hard=True)
+        self.ship(peer, local)
+        self.assertIsNone(local.get(head))
+        self.assertIsNone(local.get(old))
+        self.assertTrue(local.is_tombstoned(old))
+
+    def test_tombstone_before_edit_matches_same_batch_and_edit_first(self):
+        mid = "c0ffee00c0ffee10"
+        tomb = {"tombstone": mid, "deleted_at": T0, "row_updated_at": T0, "scope": "global"}
+        edit = {"id": mid, "scope": "global", "kind": "fact", "content": "Parcels leave at 4pm",
+                "created_at": T0 - 10, "updated_at": T0 + 100}
+        stale = dict(edit, updated_at=T0 - 5)
+        results = []
+        for name, batches in (("a", [[tomb], [edit]]), ("b", [[tomb, edit]]), ("c", [[edit], [tomb]])):
+            s, _ = self.store(f"{name}.db", T0 + 500)
+            for b in batches:
+                _sync.merge(s, b)
+            results.append((s.get(mid) is not None, s.is_tombstoned(mid)))
+        self.assertEqual(set(results), {(True, False)})
+        s, _ = self.store("stale.db", T0 + 500)
+        _sync.merge(s, [tomb])
+        _sync.merge(s, [stale])
+        self.assertIsNone(s.get(mid))
+        self.assertTrue(s.is_tombstoned(mid))
+
+    def test_relay_keeps_higher_peer_cutoff(self):
+        relay, rc = self.store("r.db", T0)
+        peer, pc = self.store("p.db", T0)
+        mid = peer.remember("The depot code is 4417").id
+        self.ship(peer, relay)
+        pc.now = T0 + 50
+        peer.update(mid, pinned=True)
+        pc.now = T0 + 60
+        peer.forget(mid, hard=True)
+        (pt,) = _sync.tombstone_records(peer)
+        _sync.merge(relay, [pt])
+        (rt,) = [t for t in relay.tombstones() if t["id"] == mid]
+        self.assertGreaterEqual(rt["row_updated_at"], pt["row_updated_at"])
+        self.assertGreater(rt["row_updated_at"], T0)
+        _sync.merge(relay, [dict(pt, deleted_at=T0 + 90, row_updated_at=T0 + 80)])
+        (rt,) = [t for t in relay.tombstones() if t["id"] == mid]
+        self.assertEqual((rt["deleted_at"], rt["row_updated_at"]), (T0 + 90, T0 + 80))
+
+    def test_unscoped_duplicate_tombstone_keeps_scope(self):
+        s, _ = self.store("s.db", T0)
+        mid = "c0ffee00c0ffee11"
+        _sync.merge(s, [{"tombstone": mid, "deleted_at": T0, "scope": "global"},
+                        {"tombstone": mid, "deleted_at": T0 + 1}])
+        (t,) = s.tombstones()
+        self.assertEqual(t["scope"], "global")
+
+    def test_soft_delete_syncs_to_replica_that_already_has_row(self):
+        a, _ = self.store("a.db", T0)
+        b, bc = self.store("b.db", T0)
+        mid = a.remember("The ferry leaves at nine").id
+        self.ship(a, b)
+        bc.now = T0 + 30
+        b.forget(mid)
+        self.ship(b, a)
+        self.assertIsNotNone(a.get(mid).deleted_at)
+
+    def test_unkeyed_edit_supersession_syncs_to_replica(self):
+        a, _ = self.store("a.db", T0)
+        b, bc = self.store("b.db", T0)
+        old = a.remember("The ferry leaves at nine").id
+        self.ship(a, b)
+        bc.now = T0 + 30
+        new = b.update(old, content="The ferry leaves at ten").id
+        self.ship(b, a)
+        self.assertIsNotNone(a.get(new))
+        self.assertEqual(a.get(old).superseded_by, new)
+
+    def test_legacy_equal_updated_at_lifecycle_merges(self):
+        s, _ = self.store("s.db", T0 + 500)
+        mid = "c0ffee00c0ffee12"
+        base = {"id": mid, "scope": "global", "kind": "fact", "content": "Parcels leave at 4pm",
+                "created_at": T0, "updated_at": T0 + 10}
+        _sync.merge(s, [base])
+        _sync.merge(s, [dict(base, deleted_at=T0 + 10)])
+        self.assertIsNotNone(s.get(mid).deleted_at)
+
+    def test_export_bundle_uses_exclusive_temp_and_refuses_symlink(self):
+        import os
+        s, _ = self.store("e.db", T0)
+        s.remember("The ferry leaves at nine")
+        d = Path(self._tmp.name)
+        victim = d / "victim.txt"
+        victim.write_text("keep")
+        (d / "out.json.tmp").symlink_to(victim)
+        _sync.export_bundle(s, d / "out.json", "pw")
+        self.assertEqual(victim.read_text(), "keep")
+        self.assertEqual(oct((d / "out.json").stat().st_mode & 0o777), "0o600")
+        self.assertEqual([p.name for p in d.iterdir() if p.name.endswith(".tmp") and p.name != "out.json.tmp"], [])
+        (d / "link.json").symlink_to(victim)
+        with self.assertRaises(ValueError):
+            _sync.export_bundle(s, d / "link.json", "pw")
+        self.assertEqual(victim.read_text(), "keep")
 
 
 if __name__ == "__main__":

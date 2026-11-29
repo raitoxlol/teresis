@@ -633,7 +633,8 @@ class MemoryStore:
             )
             for rid in replaced:
                 c.execute(
-                    "UPDATE memories SET superseded_by=?, superseded_at=? WHERE id=?", [new_id, now, rid]
+                    "UPDATE memories SET superseded_by=?, superseded_at=?, updated_at=max(?, updated_at + 0.001)"
+                    " WHERE id=?", [new_id, now, now, rid]
                 )
             if vec is not None:
                 c.execute(
@@ -773,8 +774,9 @@ class MemoryStore:
         """Mark ``old_id`` as replaced by ``new_id`` (history kept). False when old is already gone."""
         with self._write() as c:
             n = c.execute(
-                "UPDATE memories SET superseded_by=?, superseded_at=? WHERE id=? AND superseded_by IS NULL "
-                "AND deleted_at IS NULL", [new_id, self.clock(), old_id]).rowcount
+                "UPDATE memories SET superseded_by=?, superseded_at=?, updated_at=max(?, updated_at + 0.001)"
+                " WHERE id=? AND superseded_by IS NULL AND deleted_at IS NULL",
+                [new_id, (now := self.clock()), now, old_id]).rowcount
         return bool(n)
 
     def forget(self, memory_id: str | None = None, *, scope: str | None = None, key: str | None = None,
@@ -802,7 +804,8 @@ class MemoryStore:
                 if memory_id:
                     _check_revision(c, memory_id, expected_revision)
                 return c.execute(
-                    f"UPDATE memories SET deleted_at=? WHERE {where} AND deleted_at IS NULL", [self.clock(), *params]
+                    f"UPDATE memories SET deleted_at=?, updated_at=max(?, updated_at + 0.001)"
+                    f" WHERE {where} AND deleted_at IS NULL", [(now := self.clock()), now, *params]
                 ).rowcount
         with self._write() as c:
             if memory_id:
@@ -815,14 +818,16 @@ class MemoryStore:
 
     def _hard_delete(self, c: sqlite3.Connection, ids: Iterable[str], *, at: float | None = None,
                      allowed: Callable[[str], bool] | None = None, cutoff: float | None = None,
-                     scope: str | None = None) -> int:
+                     scope: str | None = None, cascade: bool = True,
+                     versions: dict[str, float | None] | None = None) -> int:
         """Inside a write transaction: delete ``ids`` and every older version they replaced, and
         leave a tombstone for each, so the delete and its tombstone commit (or fail) together.
 
         ``cutoff`` and ``scope`` (a peer's tombstone) spare older versions written after the cutoff
-        or living in another scope; they are neither deleted nor followed."""
+        or living in another scope; they are neither deleted nor followed. ``cascade=False`` deletes
+        only ``ids`` (a peer sends its own tombstone for every version it deleted)."""
         seen = set(i for i in ids if i)
-        frontier = list(seen)
+        frontier = list(seen) if cascade else []
         while frontier:  # older versions this row replaced, transitively
             marks = ",".join("?" * len(frontier))
             frontier = [r[0] for r in c.execute(
@@ -832,7 +837,7 @@ class MemoryStore:
                 and (cutoff is None or float(r[2] or 0) <= cutoff)]
             seen.update(frontier)
         doomed = sorted(seen)
-        self._add_tombstones(c, doomed, at=at)
+        self._add_tombstones(c, doomed, at=at, versions=versions)
         n = 0
         for i in range(0, len(doomed), 500):
             chunk = doomed[i:i + 500]
@@ -875,8 +880,14 @@ class MemoryStore:
                     scopes.setdefault(r[0], r[1])
                     versions.setdefault(r[0], r[2])
         now = self.clock() if at is None else at
-        c.executemany("INSERT OR IGNORE INTO tombstones(id, deleted_at, scope, row_updated_at) VALUES (?, ?, ?, ?)",
-                      [(i, now, scopes.get(i), versions.get(i)) for i in ids])
+        c.executemany(
+            "INSERT INTO tombstones(id, deleted_at, scope, row_updated_at) VALUES (?, ?, ?, ?)"
+            " ON CONFLICT(id) DO UPDATE SET deleted_at=max(deleted_at, excluded.deleted_at),"
+            " scope=coalesce(scope, excluded.scope),"
+            " row_updated_at=CASE WHEN row_updated_at IS NULL THEN excluded.row_updated_at"
+            " WHEN excluded.row_updated_at IS NULL THEN row_updated_at"
+            " ELSE max(row_updated_at, excluded.row_updated_at) END",
+            [(i, now, scopes.get(i), versions.get(i)) for i in ids])
 
     @staticmethod
     def _tombstoned(c: sqlite3.Connection, ids: Iterable[str]) -> set[str]:
@@ -889,6 +900,24 @@ class MemoryStore:
             chunk = ids[i:i + 500]
             out.update(r[0] for r in c.execute(
                 f"SELECT id FROM tombstones WHERE id IN ({','.join('?' * len(chunk))})", chunk))
+        return out
+
+    @staticmethod
+    def _tombstone_state(c: sqlite3.Connection, ids: Iterable[str]) -> dict[str, tuple[float, str | None]]:
+        """Stored tombstones as ``id -> (cutoff, scope)``; cutoff is ``row_updated_at`` else ``deleted_at``."""
+        ids = [i for i in ids if i]
+        if not ids or not c.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tombstones'").fetchone():
+            return {}
+        has_row = "row_updated_at" in MemoryStore._tombstone_cols(c)
+        has_scope = "scope" in MemoryStore._tombstone_cols(c)
+        out: dict[str, tuple[float, str | None]] = {}
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            q = (f"SELECT id, deleted_at, {'row_updated_at' if has_row else 'NULL'},"
+                 f" {'scope' if has_scope else 'NULL'} FROM tombstones WHERE id IN ({','.join('?' * len(chunk))})")
+            for r in c.execute(q, chunk):
+                out[r[0]] = (float(r[2] if r[2] is not None else r[1] or 0), r[3])
         return out
 
     def tombstones(self) -> list[dict[str, Any]]:
