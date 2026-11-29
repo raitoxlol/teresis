@@ -201,7 +201,7 @@ def setup(home: Path | None = None, *, db: str | os.PathLike | None = None,
                 elif dry_run:
                     install_detail = f"would install Hermes provider in {client.config}"
                 else:
-                    from .hermes import install
+                    from .hermes_setup import install
 
                     install_detail = f"installed {install(client.config)}"
                 detail = (f"{install_detail}; select memory.provider=teresis and set "
