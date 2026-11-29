@@ -26,7 +26,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable
 
-from .store import MemoryStore
+from .store import MemoryStore, claim_hash_of
 
 FORMAT = "teresis-sync/1"
 DEFAULT_KEY_ENV = "TERESIS_SYNC_KEY"
@@ -190,6 +190,8 @@ def tombstone_records(store: MemoryStore) -> list[dict[str, Any]]:
             rec["scope"] = t["scope"]
         if t.get("row_updated_at") is not None:
             rec["row_updated_at"] = t["row_updated_at"]
+        if t.get("claim_hash"):  # opaque hash, no text or path: keeps a forgotten vault note forgotten
+            rec["claim_hash"] = t["claim_hash"]
         out.append(rec)
     return out
 
@@ -206,7 +208,8 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
               "kept_newer": 0}
     records = list(records)
     peer_tombs: dict[str, tuple[float, str | None]] = {}
-    peer_rows: dict[str, float | None] = {}
+    peer_cutoffs: dict[str, float] = {}
+    peer_claims: dict[str, str] = {}
     for r in records:
         if isinstance(r, dict) and r.get("tombstone"):
             try:
@@ -221,8 +224,11 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             scope = str(r["scope"]).strip("/") if r.get("scope") else None
             prev = peer_tombs.get(mid)
             peer_tombs[mid] = (max(when, prev[0]) if prev else when, scope or (prev[1] if prev else None))
-            if seen_at is not None:
-                peer_rows[mid] = max(seen_at, peer_rows.get(mid) or 0.0)
+            # Each tombstone has its own cutoff; the newest wins, as when they arrive one by one.
+            rec_cut = seen_at if seen_at is not None else when
+            peer_cutoffs[mid] = max(rec_cut, peer_cutoffs.get(mid, rec_cut))
+            if claim := claim_hash_of(r.get("claim_hash")):
+                peer_claims.setdefault(mid, claim)
     records = [r for r in records if isinstance(r, dict) and not r.get("tombstone")]
 
     def _updated(rec: dict[str, Any]) -> float:
@@ -232,10 +238,10 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             return 0.0
 
     def cutoff(mid: str) -> float:
-        # The newest version the deleting peer saw (its row's updated_at); its wall clock only
-        # for older tombstones that carry no version, so a fast or slow clock cannot decide it.
-        seen_at = peer_rows.get(mid)
-        return seen_at if seen_at is not None else peer_tombs[mid][0]
+        # Per tombstone, the newest version the deleting peer saw (its row's updated_at); its wall
+        # clock only for older tombstones that carry no version, so a fast or slow clock cannot
+        # decide a versioned one.
+        return peer_cutoffs[mid]
 
     newest: dict[str, float] = {}
     for r in records:
@@ -383,14 +389,15 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
         if not dry_run:
             for mid in merge_known:
                 store._add_tombstones(c, [mid], at=peer_tombs[mid][0], scopes={mid: peer_tombs[mid][1]},
-                                      versions={mid: cutoff(mid)})
+                                      versions={mid: cutoff(mid)}, claims=peer_claims)
             for mid, (when, scope) in apply.items():
                 if mid not in to_delete:
                     store._add_tombstones(c, [mid], at=when, scopes={mid: scope},
-                                          versions={mid: cutoff(mid)})
+                                          versions={mid: cutoff(mid)}, claims=peer_claims)
             for mid in to_delete:
                 store._hard_delete(c, [mid], at=apply[mid][0], cutoff=cutoff(mid), scope=apply[mid][1],
-                                   cascade=False, versions={mid: local_versions[mid]} if mid in local_versions else None)
+                                   cascade=False, versions={mid: local_versions[mid]} if mid in local_versions else None,
+                                   claims=peer_claims)
     if to_delete and not dry_run:
         store._scrub_indexes()
     return counts

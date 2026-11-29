@@ -36,6 +36,12 @@ def _validate_db(path: Path, dry_run: bool) -> None:
                 if conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                     raise sqlite3.DatabaseError("integrity check failed")
                 found = int(conn.execute("PRAGMA user_version").fetchone()[0])
+                tables = set()
+                if found <= SCHEMA_VERSION:  # a newer file is refused below, whatever it holds
+                    tables = {r[0] for r in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite!_%' ESCAPE '!'")}
+                    if "memories" in tables:
+                        conn.execute("SELECT 1 FROM memories LIMIT 1").fetchall()
             finally:
                 conn.close()
         except sqlite3.Error as exc:
@@ -43,6 +49,12 @@ def _validate_db(path: Path, dry_run: bool) -> None:
         if found > SCHEMA_VERSION:
             raise ValueError(f"Teresis db_path {path} has schema version {found}, newer than this build "
                              f"supports ({SCHEMA_VERSION})")
+        if "memories" not in tables:
+            if found:
+                raise ValueError(f"Teresis db_path {path} is stamped schema version {found} but has no memories table")
+            if tables:
+                raise ValueError(f"Teresis db_path {path} is another SQLite database: it has tables but no "
+                                 "memories table")
         return
     parent = path.parent
     while not parent.exists() and parent != parent.parent:

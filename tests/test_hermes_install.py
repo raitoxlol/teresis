@@ -191,6 +191,40 @@ class HermesActivationTests(unittest.TestCase):
                 activate("work", self.db, dry_run=dry)
         self._assert_untouched()
 
+    def _sqlite(self, *statements):
+        import sqlite3
+        self.db.unlink(missing_ok=True)
+        c = sqlite3.connect(self.db)
+        for sql in statements:
+            c.execute(sql)
+        c.commit()
+        c.close()
+
+    def test_stamped_or_foreign_db_without_memories_table_rejected(self):
+        from teresis.store import SCHEMA_VERSION
+        for statements, message in (
+            ((f"PRAGMA user_version={SCHEMA_VERSION}",), "no memories table"),
+            ((f"PRAGMA user_version={SCHEMA_VERSION}", "CREATE TABLE t(x)"), "no memories table"),
+            (("PRAGMA user_version=1", "CREATE VIEW memories AS SELECT 1"), "no memories table"),
+            (("CREATE TABLE bookmarks(url)",), "another SQLite database"),
+        ):
+            with self.subTest(statements=statements):
+                self._sqlite(*statements)
+                before = self.db.read_bytes()
+                for dry in (False, True):
+                    with self.assertRaisesRegex(ValueError, message):
+                        activate("work", self.db, dry_run=dry)
+                self.assertEqual(self.db.read_bytes(), before)
+        self._assert_untouched()
+
+    def test_empty_sqlite_file_and_real_store_are_accepted(self):
+        from teresis.store import MemoryStore
+        self.db.touch()
+        self.assertEqual(activate("work", self.db, dry_run=True)["status"], "planned")
+        self.db.unlink()
+        MemoryStore(self.db, embedder=None, reranker=None).close()
+        self.assertEqual(activate("work", self.db)["status"], "configured")
+
     def test_parent_is_file_rejected(self):
         blocker = self.db.parent / "blocker"
         blocker.write_text("x")

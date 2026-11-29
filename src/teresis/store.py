@@ -104,10 +104,26 @@ CREATE TABLE IF NOT EXISTS memory_entities (
     memory_id  TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
     entity_key TEXT NOT NULL REFERENCES entities(key) ON DELETE CASCADE,
     weight     REAL NOT NULL DEFAULT 1.0,
+    explicit   INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (memory_id, entity_key)
 );
 CREATE INDEX IF NOT EXISTS ix_me_entity ON memory_entities(entity_key);
 """
+
+
+def _add_link_explicit(conn: sqlite3.Connection) -> bool:
+    """Give a database created before ``memory_entities.explicit`` that column (no schema version
+    bump: older builds ignore it). False when it cannot be added now (read-only or busy)."""
+    try:
+        conn.execute("ALTER TABLE memory_entities ADD COLUMN explicit INTEGER NOT NULL DEFAULT 0")
+    except sqlite3.OperationalError as exc:
+        return "duplicate column" in str(exc).lower()
+    return True
+
+
+def claim_hash_of(value: Any) -> str | None:
+    """A peer's or backup's ``claim_hash``, only when it is the opaque 32-hex form (never text)."""
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) else None
 
 
 def _read_user_version(conn: sqlite3.Connection) -> int:
@@ -366,6 +382,7 @@ class MemoryStore:
         self._tx_depth = 0
         self._pending_scrub = False
         self._wal_scrub_pending = False
+        self._link_explicit = False  # memory_entities.explicit is known to exist
         self._busy = max(0.0, float(busy_timeout))
         self.read_only = False
         self._ident: tuple[int, int] | None = None
@@ -431,6 +448,10 @@ class MemoryStore:
                     raise
                 except sqlite3.DatabaseError as exc:  # damaged pages: stay up, every call reports the damage
                     log.warning("teresis database %s looks damaged (%s); continuing, run `teresis doctor`", self.path, exc)
+            try:
+                self._link_explicit = _add_link_explicit(c)
+            except sqlite3.DatabaseError:  # damaged: reported above and by every call that reads it
+                self._link_explicit = False
             self._conn = c
             self.read_only = False
         except sqlite3.OperationalError as exc:
@@ -451,6 +472,11 @@ class MemoryStore:
                 ro.close()
                 raise _newer_schema_error(found)
             log.warning("teresis database %s is not writable; recall works, writes are refused", self.path)
+            try:
+                self._link_explicit = any(r[1] == "explicit"
+                                          for r in ro.execute("PRAGMA table_info(memory_entities)"))
+            except sqlite3.DatabaseError:
+                self._link_explicit = False
             self._conn = ro
             self.read_only = True
         except BaseException:
@@ -494,7 +520,10 @@ class MemoryStore:
             sp = f"teresis_sp{self._tx_depth}"
             self._conn.execute(f"SAVEPOINT {sp}" if nested else "BEGIN IMMEDIATE")
             self._tx_depth += 1
+            adding = False
             try:
+                if not nested and not self._link_explicit:  # it could not be added on open
+                    adding = _add_link_explicit(self._conn)
                 yield self._conn
             except BaseException:
                 self._tx_depth -= 1
@@ -508,6 +537,8 @@ class MemoryStore:
             else:
                 self._tx_depth -= 1
                 self._conn.execute(f"RELEASE {sp}" if nested else "COMMIT")
+                if adding:
+                    self._link_explicit = True
                 if not nested and self._pending_scrub:
                     self._pending_scrub = False
                     self._scrub_indexes()
@@ -833,17 +864,15 @@ class MemoryStore:
                 _check_revision(c, memory_id, expected_revision)
             ids = [r[0] for r in c.execute(f"SELECT id FROM memories WHERE {where}", params)]
             n = self._hard_delete(c, ids, allowed=allowed)
-        if n:
-            if self._tx_depth > 0:
+            if n:  # set under the lock, in the deleting transaction: the outermost commit scrubs
                 self._pending_scrub = True
-            else:
-                self._scrub_indexes()
         return n
 
     def _hard_delete(self, c: sqlite3.Connection, ids: Iterable[str], *, at: float | None = None,
                      allowed: Callable[[str], bool] | None = None, cutoff: float | None = None,
                      scope: str | None = None, cascade: bool = True,
-                     versions: dict[str, float | None] | None = None) -> int:
+                     versions: dict[str, float | None] | None = None,
+                     claims: dict[str, str | None] | None = None) -> int:
         """Inside a write transaction: delete ``ids`` and every older version they replaced, and
         leave a tombstone for each, so the delete and its tombstone commit (or fail) together.
 
@@ -861,7 +890,7 @@ class MemoryStore:
                 and (cutoff is None or float(r[2] or 0) <= cutoff)]
             seen.update(frontier)
         doomed = sorted(seen)
-        self._add_tombstones(c, doomed, at=at, versions=versions)
+        self._add_tombstones(c, doomed, at=at, versions=versions, claims=claims)
         n = 0
         for i in range(0, len(doomed), 500):
             chunk = doomed[i:i + 500]
@@ -885,8 +914,11 @@ class MemoryStore:
 
     def _add_tombstones(self, c: sqlite3.Connection, ids: Iterable[str], *, at: float | None = None,
                         scopes: dict[str, str | None] | None = None,
-                        versions: dict[str, float | None] | None = None) -> None:
-        """Record tombstones for ``ids``. Call before deleting the rows, so their scope is known."""
+                        versions: dict[str, float | None] | None = None,
+                        claims: dict[str, str | None] | None = None) -> None:
+        """Record tombstones for ``ids``. Call before deleting the rows, so their scope is known.
+
+        ``claims`` are vault claim hashes carried by a peer or backup tombstone."""
         ids = [i for i in ids if i]
         if not ids:
             return
@@ -896,7 +928,7 @@ class MemoryStore:
             if col not in cols:
                 c.execute(f"ALTER TABLE tombstones ADD COLUMN {col} {ddl}")
         scopes, versions = dict(scopes or {}), dict(versions or {})
-        claims: dict[str, str] = {}
+        claims = {k: v for k, v in (claims or {}).items() if v}
         for i in range(0, len(ids), 500):
             chunk = ids[i:i + 500]
             for r in c.execute(
@@ -909,7 +941,7 @@ class MemoryStore:
                     except ValueError:
                         root = None
                     if root:
-                        claims[r[0]] = self.vault_claim_hash(root, r[4])
+                        claims.setdefault(r[0], self.vault_claim_hash(root, r[4]))
         now = self.clock() if at is None else at
         c.executemany(
             "INSERT INTO tombstones(id, deleted_at, scope, row_updated_at, claim_hash) VALUES (?, ?, ?, ?, ?)"
@@ -973,14 +1005,14 @@ class MemoryStore:
         return out
 
     def tombstones(self) -> list[dict[str, Any]]:
-        """Ids removed by a hard delete (``{"id", "deleted_at"}``), oldest first. No text is kept."""
+        """Ids removed by a hard delete (``{"id", "deleted_at", ...}``), oldest first. No text is kept."""
         with self._lock:
             self._ensure_fresh()
             c = self._conn
             if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tombstones'").fetchone():
                 return []
             have = self._tombstone_cols(c)
-            cols = ", ".join(k for k in ("id", "deleted_at", "scope", "row_updated_at") if k in have)
+            cols = ", ".join(k for k in ("id", "deleted_at", "scope", "row_updated_at", "claim_hash") if k in have)
             return [dict(r) for r in c.execute(f"SELECT {cols} FROM tombstones ORDER BY deleted_at, id")]
 
     def is_tombstoned(self, memory_id: str) -> bool:
@@ -1596,10 +1628,11 @@ class MemoryStore:
                 [e.key, e.name, e.kind, int(e.explicit), now, now],
             )
             c.execute(
-                "INSERT INTO memory_entities(memory_id, entity_key, weight) VALUES (?,?,?)"
+                "INSERT INTO memory_entities(memory_id, entity_key, weight, explicit) VALUES (?,?,?,?)"
                 " ON CONFLICT(memory_id, entity_key) DO UPDATE SET"
-                " weight=max(memory_entities.weight, excluded.weight)",
-                [memory_id, e.key, e.weight],
+                " weight=max(memory_entities.weight, excluded.weight),"
+                " explicit=max(memory_entities.explicit, excluded.explicit)",
+                [memory_id, e.key, e.weight, int(e.explicit)],
             )
 
     def entities_for(self, memory_id: str) -> list[dict[str, Any]]:
@@ -1612,7 +1645,7 @@ class MemoryStore:
         return [dict(r) for r in rows]
 
     def link(self, memory_id: str, name: str, *, kind: str = "concept", weight: float = 1.0) -> str:
-        """Attach an explicit entity (always traversable) to a memory. Returns its key."""
+        """Attach an explicit entity (traversable wherever this memory is readable). Returns its key."""
         key = _entities.normalize(name)
         if not key:
             raise ValueError("entity name must be non-empty")
@@ -1629,9 +1662,9 @@ class MemoryStore:
                 [key, " ".join(name.strip().split()), kind, now, now],
             )
             c.execute(
-                "INSERT INTO memory_entities(memory_id, entity_key, weight) VALUES (?,?,?)"
+                "INSERT INTO memory_entities(memory_id, entity_key, weight, explicit) VALUES (?,?,?,1)"
                 " ON CONFLICT(memory_id, entity_key) DO UPDATE SET"
-                " weight=max(memory_entities.weight, excluded.weight)",
+                " weight=max(memory_entities.weight, excluded.weight), explicit=1",
                 [memory_id, key, float(weight)],
             )
         return key
@@ -1703,15 +1736,18 @@ class MemoryStore:
         cands: list[tuple[dict[str, Any], float]] = []
         for m in head:
             cands += [(e, m.score or 0.0) for e in self.entities_for(m.id)]
-        weak = sorted({e["key"] for e, _ in cands if not e["explicit"]})
-        readable: dict[str, int] = {}
-        if weak:  # mentions are counted over readable rows only, never database-wide
-            readable = {r[0]: r[1] for r in self._q(
-                f"SELECT me.entity_key, count(*) FROM memory_entities me JOIN memories m ON m.id=me.memory_id"
-                f" WHERE me.entity_key IN ({','.join('?' * len(weak))}) AND {base_where} GROUP BY me.entity_key",
-                [*weak, *base_params])}
+        found = sorted({e["key"] for e, _ in cands})
+        readable: dict[str, tuple[int, int]] = {}  # key -> (mentions, explicit)
+        if found:  # both come from readable rows only: entities.mentions/explicit are database-wide
+            explicit = "max(me.explicit)" if self._link_explicit else "0"
+            readable = {r[0]: (r[1], r[2]) for r in self._q(
+                f"SELECT me.entity_key, count(*), {explicit} FROM memory_entities me"
+                f" JOIN memories m ON m.id=me.memory_id"
+                f" WHERE me.entity_key IN ({','.join('?' * len(found))}) AND {base_where} GROUP BY me.entity_key",
+                [*found, *base_params])}
         for e, sc in cands:
-            if e["explicit"] or readable.get(e["key"], 0) >= w.entity_min_mentions:
+            mentions, linked_explicitly = readable.get(e["key"], (0, 0))
+            if linked_explicitly or mentions >= w.entity_min_mentions:
                 anchors[e["key"]] = max(anchors.get(e["key"], 0.0), sc)
         if not anchors:
             return scored
@@ -1863,6 +1899,10 @@ class MemoryStore:
         records = list(records)
         tombs = [r for r in records if isinstance(r, dict) and r.get("tombstone")]
         records = [r for r in records if isinstance(r, dict) and not r.get("tombstone")]
+        claims: dict[str, str] = {}
+        for t in tombs:
+            if claim := claim_hash_of(t.get("claim_hash")):
+                claims.setdefault(str(t["tombstone"]), claim)
         with self._write() as c:
             prune: list[str] = []
             for t in tombs:
@@ -1880,9 +1920,10 @@ class MemoryStore:
                         continue  # another scope, or edited after what the backup deleted
                     prune.append(mid)
                 self._add_tombstones(c, [mid], at=when, scopes={mid: scope or (row["scope"] if row else None)},
-                                     versions={mid: max(cut, float(row["updated_at"] or 0)) if row is not None else cut})
+                                     versions={mid: max(cut, float(row["updated_at"] or 0)) if row is not None else cut},
+                                     claims=claims)
             if prune:
-                self._hard_delete(c, prune, cascade=False)
+                self._hard_delete(c, prune, cascade=False, claims=claims)
                 self._pending_scrub = True
             state = self._tombstone_state(c, [str(d.get("id") or "") for d in records])
             for d in records:

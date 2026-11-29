@@ -24,6 +24,11 @@
 - Unkeyed corrections: "moved from 9:30 to 10:15" links; a "moved X from A" about another subject no longer marks an unrelated statement as corrected; `memory_context` leaves out a statement whose correction it already holds. "When" questions rank memories that state a time or date slightly higher.
 
 ### Release candidate
+- JSONL export/import and sync carry a tombstone's opaque `claim_hash`, so a restored or synced store still refuses to re-import a hard-forgotten vault note.
+- A merge batch holding both a legacy and a versioned tombstone for one id uses the newest cutoff, the same as delivering them separately.
+- The post-hard-delete index scrub is scheduled inside the deleting transaction, so another thread's rollback cannot cancel it.
+- Entity explicitness is per link (`memory_entities.explicit`, added to existing databases on open): an explicit entity in an unreadable scope no longer affects recall. Links written before this count as inferred for recall until re-linked or rebuilt with `teresis entities --rebuild`.
+- `teresis hermes install --activate` refuses a database with a schema stamp or other tables but no `memories` table, before writing Hermes config.
 - Recall (FTS and trigram) is scope-invariant past 1,000 candidates; `abstain_weak`, `_expand_entities` and `stats` are scope-local; `conflicts` filters in SQL and uses a new `ix_mem_superseded` index.
 - `hermes/<profile>` isolation holds across all MCP tools. Desktop `teresis serve --scope global` isolates private Hermes profiles by default (`--all-profiles` is the admin opt-in); successor redaction fails closed.
 - Sync tombstones are causal: they carry `row_updated_at`, cutoffs do not depend on delivery order, peer tombstones delete with `cascade=False`, a duplicate save does not resurrect a hard-forgotten row, and soft-delete and supersession propagate. Bundle export uses `O_EXCL|O_NOFOLLOW`. JSONL export/import round-trips tombstones; a legacy tombstone without `row_updated_at` keeps its `deleted_at` cutoff, and a newer import clears the stored tombstone. `maintain()` scrubs orphan entities and retries on a busy WAL.
