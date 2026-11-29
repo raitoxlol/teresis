@@ -363,6 +363,7 @@ class MemoryStore:
         self.clock = clock
         self._lock = threading.RLock()
         self._tx_depth = 0
+        self._pending_scrub = False
         self._busy = max(0.0, float(busy_timeout))
         self.read_only = False
         self._ident: tuple[int, int] | None = None
@@ -492,10 +493,14 @@ class MemoryStore:
                     self._conn.execute(f"RELEASE {sp}")
                 else:
                     self._conn.execute("ROLLBACK")
+                    self._pending_scrub = False
                 raise
             else:
                 self._tx_depth -= 1
                 self._conn.execute(f"RELEASE {sp}" if nested else "COMMIT")
+                if not nested and self._pending_scrub:
+                    self._pending_scrub = False
+                    self._scrub_indexes()
 
     transaction = _write
 
@@ -813,7 +818,10 @@ class MemoryStore:
             ids = [r[0] for r in c.execute(f"SELECT id FROM memories WHERE {where}", params)]
             n = self._hard_delete(c, ids, allowed=allowed)
         if n:
-            self._scrub_indexes()
+            if self._tx_depth > 0:
+                self._pending_scrub = True
+            else:
+                self._scrub_indexes()
         return n
 
     def _hard_delete(self, c: sqlite3.Connection, ids: Iterable[str], *, at: float | None = None,

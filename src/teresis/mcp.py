@@ -427,8 +427,6 @@ class Server:
                 return text, {"forgotten": 0, "candidates": cands}
             hard = bool(a.get("hard", True))
             n = self.store.forget(target.id, hard=hard, expected_revision=target.revision, allowed=self._scope_ok)
-        if n and hard:
-            self.store._scrub_indexes()
         return (f"forgot {n} memor{'y' if n == 1 else 'ies'}: [{target.id}] {_clip(target.content)}",
                 {"forgotten": n, "id": target.id, "candidates": cands})
 

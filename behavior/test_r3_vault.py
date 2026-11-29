@@ -265,13 +265,20 @@ class R3VaultRaces(_VaultCase):
 
         def make(name):
             def racing(path, *a, **kw):
-                if not fired and os.fspath(path) == os.fspath(note):
+                if not fired and (os.fspath(path) == os.fspath(note) or (
+                        os.fspath(path) == note.name and in_parent(kw.get("src_dir_fd", kw.get("dir_fd"))))):
                     fired.append(name)
                     other = note.parent / "swap.bin"
                     other.write_bytes(foreign)
                     real["replace"](other, note)
                 return real[name](path, *a, **kw)
             return racing
+
+        def in_parent(fd):
+            if fd is None:
+                return False
+            st, want = os.fstat(fd), os.stat(note.parent)
+            return (st.st_dev, st.st_ino) == (want.st_dev, want.st_ino)
 
         with mock.patch.object(os, "unlink", make("unlink")), mock.patch.object(os, "remove", make("remove")), \
                 mock.patch.object(os, "rename", make("rename")), mock.patch.object(os, "replace", make("replace")):
@@ -280,8 +287,8 @@ class R3VaultRaces(_VaultCase):
             except Exception:
                 pass
         self.assertTrue(note.exists(), "export deleted a foreign file swapped in after its check")
-        if fired:  # export tried to remove the note; the file swapped in at that moment survives
-            self.assertEqual(note.read_bytes(), foreign)
+        self.assertTrue(fired, "the race hook never fired (export never attempted to remove the note)")
+        self.assertEqual(note.read_bytes(), foreign)
 
 
 if __name__ == "__main__":

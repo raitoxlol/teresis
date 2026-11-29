@@ -354,5 +354,62 @@ class ResidualFixes(Base):
         V.plan(self.s, self.vault)
 
 
+class RemoveNoteAnchoring(Base):
+    TEXT = "---\ntitle: t\n---\nbody\n"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.sub = self.vault / "sub"
+        self.sub.mkdir(parents=True)
+        self.path = self.sub / "n.md"
+        self.path.write_text(self.TEXT, encoding="utf-8")
+        self.note = V.Note(self.path, Path("sub/n.md"), self.TEXT)
+
+    def _hook_rename(self, action):
+        real, fired = os.rename, []
+
+        def racing(src, dst, *a, **kw):
+            if not fired:
+                fired.append(1)
+                action()
+            return real(src, dst, *a, **kw)
+
+        return mock.patch.object(os, "rename", racing), fired
+
+    def test_parent_swapped_for_symlink_before_remove_never_touches_outside(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "n.md").write_text("foreign", encoding="utf-8")
+        (outside / "sentinel").write_text("keep", encoding="utf-8")
+        before = sorted((p.name, p.read_bytes()) for p in outside.iterdir())
+        moved = self.tmp / "moved"
+
+        def swap():
+            self.sub.rename(moved)
+            self.sub.symlink_to(outside)
+
+        patch, fired = self._hook_rename(swap)
+        with patch:
+            V._remove_note(self.vault, self.note)
+        self.assertTrue(fired, "the race hook never fired")
+        self.assertEqual(sorted((p.name, p.read_bytes()) for p in outside.iterdir()), before)
+        self.assertEqual([p.name for p in outside.iterdir() if p.name.startswith(".")], [])
+
+    def test_note_swapped_for_foreign_file_via_dir_fd_is_preserved(self):
+        foreign = b"the user's own text\n"
+
+        def swap():
+            other = self.sub / "swap.bin"
+            other.write_bytes(foreign)
+            os.replace(other, self.path)
+
+        patch, fired = self._hook_rename(swap)
+        with patch:
+            self.assertFalse(V._remove_note(self.vault, self.note))
+        self.assertTrue(fired, "the race hook never fired")
+        self.assertEqual(self.path.read_bytes(), foreign)
+        self.assertEqual(sorted(p.name for p in self.sub.iterdir()), ["n.md"])
+
+
 if __name__ == "__main__":
     unittest.main()

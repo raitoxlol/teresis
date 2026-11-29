@@ -461,9 +461,9 @@ def _exists_at(name: str, dir_fd: int) -> bool:
 def _remove_note(root: Path, note: Note) -> bool:
     """Delete one unedited managed note, only if it is still the plain file that was scanned.
 
-    Every folder on the way is opened without following symlinks and all later operations go through
-    that descriptor. The note is moved aside by name inside its real folder, re-checked there, and
-    only then unlinked; if something else took its place in the meantime it is put back untouched."""
+    Every folder on the way is opened without following symlinks and all later operations (both rename
+    operands included) are anchored to that descriptor. The note is moved aside by name inside its real
+    folder, re-checked there, and only then unlinked; if something else took its place in the meantime it is put back untouched."""
     name = note.rel.name
     try:
         dfd = _open_dir(root, note.rel.parent.parts, create=False)
@@ -475,16 +475,7 @@ def _remove_note(root: Path, note: Note) -> bool:
         if data.decode("utf-8") != note.text:
             return False
         aside = f".{name}.{os.urandom(6).hex()}.teresis-del"
-        here = os.fstat(dfd)
-        cur = root
-        for part in note.rel.parent.parts:  # no component of the folder path may be a symlink now
-            cur = cur / part
-            if stat.S_ISLNK(os.lstat(cur).st_mode):
-                return False
-        pst = os.stat(note.path.parent, follow_symlinks=False)  # and it is still the folder we hold
-        if (pst.st_dev, pst.st_ino) != (here.st_dev, here.st_ino):
-            return False
-        os.rename(note.path, note.path.parent / aside)
+        os.rename(name, aside, src_dir_fd=dfd, dst_dir_fd=dfd)
         try:
             moved, moved_id = _read_regular(aside, dfd)
         except (OSError, Refused):
