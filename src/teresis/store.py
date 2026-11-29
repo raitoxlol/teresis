@@ -1066,13 +1066,12 @@ class MemoryStore:
             # FTS5's bm25() takes its statistics from every row in the index, so rows in scopes the
             # caller cannot see would shift this caller's ranking. FTS finds the candidates; they
             # are scored with BM25 statistics from the rows the caller can see (``base_where``).
-            # The pool is wide (1,000 visible matches) so which rows get re-scored only depends on
-            # the FTS5 order, and so on other scopes, when a scope has more matches than that.
+            # Every visible match is scored (no FTS5-ordered cutoff), so the result cannot depend
+            # on rows in other scopes.
             rows = self._q(
                 f"SELECT m.* FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
-                f"WHERE memories_fts MATCH ? AND {base_where} "
-                f"ORDER BY bm25(memories_fts, 1.0, 0.6, 1.5), m.id LIMIT ?",
-                [fq, *base_params, max(n * 4, 1000)],
+                f"WHERE memories_fts MATCH ? AND {base_where} ORDER BY m.id",
+                [fq, *base_params],
             )
             if rows:
                 local = self._visible_bm25(fq, rows, base_where, base_params)
@@ -1083,8 +1082,8 @@ class MemoryStore:
         if w.trigram > 0 and (tq := T.trigram_query(query)):
             rows = self._q(
                 f"SELECT m.* FROM memories_tri t JOIN memories m ON m.rowid=t.rowid "
-                f"WHERE memories_tri MATCH ? AND {base_where} ORDER BY bm25(memories_tri) LIMIT ?",
-                [tq, *base_params, n],
+                f"WHERE memories_tri MATCH ? AND {base_where} ORDER BY m.id",
+                [tq, *base_params],
             )
             grams = {g.strip('"') for g in tq.split(" OR ")}
             tri: dict[str, float] = {}
@@ -1093,7 +1092,8 @@ class MemoryStore:
                 overlap = sum(g in body for g in grams) / len(grams)
                 if overlap >= w.min_trigram_overlap:
                     tri[r["id"]] = overlap
-                    rows_by_id.setdefault(r["id"], r)
+            tri = dict(sorted(tri.items(), key=lambda kv: (-kv[1], kv[0]))[:n])
+            rows_by_id.update((r["id"], r) for r in rows if r["id"] in tri and r["id"] not in rows_by_id)
             channels["trigram"] = tri
 
         if w.vector > 0 and self.embedder and qvec is not None:
