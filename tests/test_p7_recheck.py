@@ -13,14 +13,14 @@ from teresis.store import MemoryStore
 
 class EmptyHomeFailsClosed(unittest.TestCase):
     def test_empty_cli_home_flag_exits_nonzero_without_touching_live_home(self):
-        with mock.patch("teresis.hermes.install") as install:
+        with mock.patch("teresis.hermes_setup.install") as install:
             with self.assertRaises(SystemExit) as cm:
                 cli.main(["hermes", "install", "--home", ""])
             self.assertNotEqual(cm.exception.code, 0)
             install.assert_not_called()
 
     def test_empty_hermes_home_env_exits_nonzero_without_touching_live_home(self):
-        with mock.patch.dict(os.environ, {"HERMES_HOME": ""}), mock.patch("teresis.hermes.install") as install:
+        with mock.patch.dict(os.environ, {"HERMES_HOME": ""}), mock.patch("teresis.hermes_setup.install") as install:
             with self.assertRaises(SystemExit) as cm:
                 cli.main(["hermes", "install"])
             self.assertNotEqual(cm.exception.code, 0)
