@@ -279,7 +279,7 @@ def _load_manifest(root: Path) -> tuple[dict[str, Any], bool, str | None]:
     for k, v in data["notes"].items():
         if not (isinstance(k, str) and k and isinstance(v, dict)):
             return empty, False, None
-        if "path" in v and not _safe_rel(v["path"]):
+        if not _safe_rel(v.get("path")):
             return empty, False, None
         for f in ("key", "scope"):
             if f in v and v[f] is not None and not isinstance(v[f], str):
@@ -297,7 +297,7 @@ class Refused(ValueError):
 
 
 _DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-_FILE_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+_FILE_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 
 
 def _open_dir(root: Path, parts: tuple[str, ...] | list[str], *, create: bool) -> int:
@@ -402,11 +402,8 @@ def _write_if_changed(root: Path, path: Path, text: str, expected_text: str | No
                 os.link(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
             except FileExistsError:
                 raise Refused(f"refusing to replace a file that appeared at {path}") from None
-            except OSError:  # no hard links here: fall back to a checked rename
-                if _exists_at(name, dfd):
-                    raise Refused(f"refusing to replace a file that appeared at {path}") from None
-                os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
-                tmp = ""
+            except OSError as exc:  # no atomic no-replace install here: refuse rather than overwrite unchecked
+                raise Refused(f"cannot safely create {path} without hard links: {exc}") from None
         else:
             try:
                 now, now_id = _read_regular(name, dfd)
@@ -414,8 +411,26 @@ def _write_if_changed(root: Path, path: Path, text: str, expected_text: str | No
                 now, now_id = b"", None
             if now_id != old_id or now != old_data:
                 raise Refused(f"refusing to replace a file that changed while writing: {path}")
-            os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
-            tmp = ""
+            bak = f".{name}.{os.urandom(6).hex()}.teresis-bak"
+            os.rename(name, bak, src_dir_fd=dfd, dst_dir_fd=dfd)
+            try:
+                moved, moved_id = _read_regular(bak, dfd)
+            except (OSError, Refused):
+                moved, moved_id = b"", None
+            if moved_id == old_id and moved == old_data:
+                try:
+                    os.link(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
+                except FileExistsError:
+                    raise Refused(f"refusing to replace a file that appeared at {path}") from None
+                finally:
+                    _unlink_quiet(bak, dfd)
+                return True
+            try:  # a save landed just before the move: put it back, never overwrite anything new
+                os.link(bak, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
+                _unlink_quiet(bak, dfd)
+            except OSError:
+                pass
+            raise Refused(f"refusing to replace a file that changed while writing: {path}")
         return True
     finally:
         if tmp:
@@ -424,6 +439,13 @@ def _write_if_changed(root: Path, path: Path, text: str, expected_text: str | No
             except OSError:
                 pass
         os.close(dfd)
+
+
+def _unlink_quiet(name: str, dir_fd: int) -> None:
+    try:
+        os.unlink(name, dir_fd=dir_fd)
+    except OSError:
+        pass
 
 
 def _exists_at(name: str, dir_fd: int) -> bool:
@@ -622,7 +644,8 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
         if note is None and m.id in carried:
             cn = carried[m.id]
             old = store.get(cn.mem_id) if cn.mem_id else None
-            cscope = cn.fm.get("scope") or (old.scope if old is not None else None)
+            cscope = (old.scope if old is not None else
+                      (manifest["notes"].get(cn.mem_id) or {}).get("scope") or scope_of(cn.rel))
             if _in_scope(cscope, scope):
                 note, carried_from = cn, old
         if note is None and (m.meta or {}).get("vault_root") == str(root):
@@ -689,7 +712,8 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
     # Forget manifest entries for ids that no longer have a note or a current memory.
     present = {n.mem_id for n in scan(root) if n.mem_id}
     manifest["notes"] = {k: v for k, v in sorted(manifest["notes"].items())
-                         if k in present and (_head(store, k) is not None or k in keep_ids)}
+                         if k in keep_ids or k in present
+                         or str(v.get("path") or "") in unreadable or _under(str(v.get("path") or ""), bad_dirs)}
     if not owned:
         report["skipped"].append({"path": MANIFEST, "reason": "a file that is not a Teresis manifest is there"})
         return report
@@ -817,6 +841,13 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
                 else:
                     out["conflicts"].append({"id": prior, "path": rel, "content": body,
                                              "reason": "memory changed in the database since this note was imported"})
+            elif m is not None and not (m.meta or {}).get("vault_checksum") and m.source != "vault:import":
+                base = next((v for v in reversed(store.history(m.id)) if v.source == "vault:import"), None)
+                if base is not None and body_matches(base.content, body):
+                    out["unchanged"] += 1  # only the database changed since the import
+                else:
+                    out["conflicts"].append({"id": prior, "path": rel, "content": body,
+                                             "reason": "memory changed in the database since this note was imported"})
             elif m is not None:
                 out["updates"].append({"id": prior, "path": rel, "content": body, "revision": m.revision})
             continue
@@ -826,7 +857,7 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
         out["creates"].append({"path": rel, "scope": nscope, "content": body,
                                "kind": (n.fm.get("kind") or "fact").strip() or "fact"})
     for mid, info in sorted(manifest["notes"].items()):
-        if mid in seen_ids:
+        if mid in seen_ids or not _safe_rel(info.get("path")):
             continue
         m = store.get(mid)
         if m is None or m.superseded_by or m.deleted_at or not _in_scope(m.scope, scope):
@@ -839,6 +870,10 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
     _slot_clashes(store, out)
     out["accept_deletes"] = accept_deletes
     return out
+
+
+def body_matches(stored: str, body: str) -> bool:
+    return checksum(body) == checksum(stored) or checksum(_red(body) or "") == checksum(stored)
 
 
 def _slot_clashes(store: MemoryStore, out: dict[str, Any]) -> None:

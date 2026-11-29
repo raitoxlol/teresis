@@ -280,5 +280,79 @@ class ManifestValidation(Base):
         self.assertFalse(V._parse_manifest(self.vault.resolve())[1])
 
 
+class ResidualFixes(Base):
+    def test_scoped_export_keeps_other_scope_forgotten_edited_baseline(self):
+        mid = self.s.remember("Alpha fact", key="a.k", scope="project/alpha").id
+        self.s.remember("Beta fact", scope="project/beta")
+        V.export(self.s, self.vault)
+        note = next(p for p in self.notes() if "alpha" in p.parts)
+        note.write_text(note.read_text().replace('key: "a.k"', 'key: "edited"'))
+        self.s.forget(mid, hard=True)
+        V.export(self.s, self.vault, scope="project/beta")
+        self.assertIn(mid, json.loads((self.vault / V.MANIFEST).read_text())["notes"])
+        V.export(self.s, self.vault)
+        self.assertTrue(note.exists())
+
+    def test_late_concurrent_save_survives_move_aside(self):
+        self.vault.mkdir()
+        root = self.vault.resolve()
+        p = root / "a.md"
+        p.write_text("old")
+        real = os.rename
+
+        def racing(src, dst, *a, **k):
+            if src == "a.md":
+                q = root / "late.tmp"
+                q.write_text("late save")
+                real(q, p)
+            return real(src, dst, *a, **k)
+
+        with mock.patch.object(V.os, "rename", racing):
+            with self.assertRaises(V.Refused):
+                V._write_if_changed(root, p, "new", "old")
+        self.assertEqual(p.read_text(), "late save")
+        self.assertEqual([x.name for x in root.iterdir()], ["a.md"])
+
+    def test_pathless_manifest_entry_is_invalid_and_never_deletes(self):
+        self.vault.mkdir()
+        mid = self.s.remember("keep me").id
+        (self.vault / V.MANIFEST).write_text(json.dumps({"version": 1, "notes": {mid: {}}}))
+        self.assertEqual(V._parse_manifest(self.vault.resolve()), ({"version": 1, "notes": {}}, False))
+        self.assertEqual(V.plan(self.s, self.vault)["deletes"], [])
+        with mock.patch.object(V, "_load_manifest", return_value=({"version": 1, "notes": {mid: {}}}, True, None)):
+            self.assertEqual(V.plan(self.s, self.vault)["deletes"], [])
+
+    def test_legacy_claim_without_checksum_detects_db_and_note_edit(self):
+        self.vault.mkdir()
+        (self.vault / "n.md").write_text("original text")
+        V.import_(self.s, self.vault)
+        mid = next(iter(self.s._q("SELECT id FROM memories")))["id"]
+        meta = dict(self.s.get(mid).meta)
+        meta.pop("vault_checksum")
+        self.s.update(mid, "db edit", source="agent", meta=meta)
+        # DB changed only: not reverted
+        self.assertEqual(V.plan(self.s, self.vault)["updates"], [])
+        self.assertEqual(V.plan(self.s, self.vault)["conflicts"], [])
+        (self.vault / "n.md").write_text("note edit")
+        self.assertEqual(len(V.plan(self.s, self.vault)["conflicts"]), 1)
+
+    def test_edited_frontmatter_scope_cannot_bypass_carried_scope_check(self):
+        mid = self.s.remember("Alpha fact one", scope="project/alpha").id
+        V.export(self.s, self.vault)
+        old = self.only_note()
+        old.write_text(old.read_text().replace('scope: "project/alpha"', 'scope: "project/beta"'))
+        before = old.read_bytes()
+        self.s.remember("Alpha fact two", scope="project/alpha", replaces=mid)
+        V.export(self.s, self.vault, scope="project/beta")
+        self.assertEqual(old.read_bytes(), before)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs mkfifo")
+    def test_fifo_manifest_does_not_block(self):
+        self.vault.mkdir()
+        os.mkfifo(self.vault / V.MANIFEST)
+        self.assertEqual(V._parse_manifest(self.vault.resolve()), ({"version": 1, "notes": {}}, False))
+        V.plan(self.s, self.vault)
+
+
 if __name__ == "__main__":
     unittest.main()
