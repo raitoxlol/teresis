@@ -539,7 +539,7 @@ def main(argv: list[str] | None = None) -> int:
                           + ("" if args.accept_deletes else " (kept; pass --accept-deletes)")
                           + f", {len(res['conflicts'])} conflicts, {res['unchanged']} unchanged")
                     for c in res["conflicts"]:
-                        print(f"  conflict {c['path']} ({c['id']}): {c['reason']}")
+                        print(f"  conflict {c.get('path') or '<unknown>'} ({c.get('id') or '<unknown>'}): {c['reason']}")
                     for b in res["blocked_forgotten"]:
                         print(f"  blocked {b['path']} ({b['id']}): {b['reason']}")
                 if res["conflicts"]:

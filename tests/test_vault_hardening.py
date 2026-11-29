@@ -1,0 +1,284 @@
+"""Vault hardening: exact-text replacement, dir_fd scan, frontmatter edits, import conflicts, manifest."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from teresis import vault as V
+from teresis.store import MemoryStore, RevisionConflict
+
+
+class Base(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory(prefix="teresis-vh-")
+        self.addCleanup(self._td.cleanup)
+        self.tmp = Path(self._td.name)
+        self.vault = self.tmp / "vault"
+        self.db = str(self.tmp / "m.db")
+        self.s = MemoryStore(self.db, embedder=None, reranker=None)
+        self.addCleanup(self.s.close)
+
+    def notes(self) -> list[Path]:
+        return sorted(p for p in self.vault.rglob("*.md"))
+
+    def only_note(self) -> Path:
+        n = self.notes()
+        self.assertEqual(len(n), 1, n)
+        return n[0]
+
+
+class ExistsAt(Base):
+    def test_exists_at(self):
+        d = self.tmp / "d"
+        d.mkdir()
+        (d / "f").write_text("x")
+        fd = os.open(d, os.O_RDONLY)
+        try:
+            self.assertTrue(V._exists_at("f", fd))
+            self.assertFalse(V._exists_at("nope", fd))
+        finally:
+            os.close(fd)
+
+
+class WriteBinding(Base):
+    def test_new_note_refuses_existing_file(self):
+        self.vault.mkdir()
+        (self.vault / "a.md").write_text("mine")
+        with self.assertRaises(V.Refused):
+            V._write_if_changed(self.vault.resolve(), self.vault.resolve() / "a.md", "new", None)
+        self.assertEqual((self.vault / "a.md").read_text(), "mine")
+
+    def test_in_place_same_inode_edit_is_refused(self):
+        self.vault.mkdir()
+        p = self.vault.resolve() / "a.md"
+        p.write_text("scanned")
+        p.write_text("edited concurrently")  # same inode, different content
+        with self.assertRaises(V.Refused):
+            V._write_if_changed(self.vault.resolve(), p, "replacement", "scanned")
+        self.assertEqual(p.read_text(), "edited concurrently")
+
+    def test_edit_during_write_is_refused(self):
+        self.vault.mkdir()
+        p = self.vault.resolve() / "a.md"
+        p.write_text("scanned")
+        real = os.open
+
+        def racing(path, flags, *a, **kw):
+            if flags & os.O_CREAT and str(path).endswith(".teresis-tmp"):
+                p.write_text("late edit")
+            return real(path, flags, *a, **kw)
+
+        with mock.patch.object(os, "open", racing):
+            with self.assertRaises(V.Refused):
+                V._write_if_changed(self.vault.resolve(), p, "replacement", "scanned")
+        self.assertEqual(p.read_text(), "late edit")
+        self.assertEqual([x.name for x in p.parent.iterdir()], ["a.md"])
+
+    def test_matching_expected_text_is_replaced(self):
+        self.vault.mkdir()
+        p = self.vault.resolve() / "a.md"
+        p.write_text("scanned")
+        self.assertTrue(V._write_if_changed(self.vault.resolve(), p, "replacement", "scanned"))
+        self.assertEqual(p.read_text(), "replacement")
+
+
+class ScanAnchored(Base):
+    def test_scan_skips_symlinks_and_stays_inside(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "secret.md").write_text("outside")
+        (self.vault / "sub").mkdir(parents=True)
+        (self.vault / "sub" / "ok.md").write_text("inside")
+        os.symlink(outside, self.vault / "link")
+        os.symlink(outside / "secret.md", self.vault / "sub" / "l.md")
+        found = [n.rel.as_posix() for n in V.scan(self.vault.resolve())]
+        self.assertEqual(found, ["sub/ok.md"])
+
+    def test_scan_uses_descriptors_for_subfolders(self):
+        (self.vault / "sub").mkdir(parents=True)
+        (self.vault / "sub" / "ok.md").write_text("inside")
+        real = os.open
+        calls = []
+
+        def spy(path, flags, *a, **kw):
+            calls.append((str(path), kw.get("dir_fd")))
+            return real(path, flags, *a, **kw)
+
+        with mock.patch.object(os, "open", spy):
+            V.scan(self.vault.resolve())
+        self.assertIn(("sub", calls[1][1]), calls)
+        self.assertIsNotNone(calls[1][1])
+
+
+class FrontmatterEdits(Base):
+    def test_carried_note_with_frontmatter_edit_is_kept(self):
+        mid = self.s.remember("Standup is at 9:30", key="team.standup").id
+        V.export(self.s, self.vault)
+        note = self.only_note()
+        note.write_text(note.read_text().replace('key: "team.standup"', 'key: "team.standup.time"'))
+        edited = note.read_bytes()
+        self.s.update(mid, "Standup is at 10:00")
+        rep = V.export(self.s, self.vault)
+        self.assertEqual(note.read_bytes(), edited)
+        self.assertTrue(any("edited in the vault" in x["reason"] for x in rep["skipped"]), rep)
+
+    def test_hard_forgotten_note_with_key_edit_is_kept(self):
+        mid = self.s.remember("Standup is at 9:30", key="team.standup").id
+        V.export(self.s, self.vault)
+        manifest = json.loads((self.vault / V.MANIFEST).read_text())
+        self.assertEqual(manifest["notes"][mid]["key"], "team.standup")
+        self.assertEqual(manifest["notes"][mid]["scope"], "global")
+        note = self.only_note()
+        note.write_text(note.read_text().replace('key: "team.standup"', 'key: "other"'))
+        self.s.forget(mid, hard=True)
+        rep = V.export(self.s, self.vault)
+        self.assertTrue(note.exists())
+        self.assertEqual([k["id"] for k in rep["kept_edited"]], [mid])
+        V.export(self.s, self.vault)  # still kept on the next run
+        self.assertTrue(note.exists())
+
+    def test_hard_forgotten_unedited_note_is_removed(self):
+        mid = self.s.remember("Standup is at 9:30", key="team.standup").id
+        V.export(self.s, self.vault)
+        self.s.forget(mid, hard=True)
+        rep = V.export(self.s, self.vault)
+        self.assertEqual(self.notes(), [])
+        self.assertEqual(len(rep["removed"]), 1)
+
+    def test_scoped_export_does_not_overwrite_prior_scope_note(self):
+        mid = self.s.remember("Alpha fact one", scope="project/alpha").id
+        V.export(self.s, self.vault)
+        old = self.only_note()
+        before = old.read_bytes()
+        self.s.remember("Beta fact one", scope="project/beta", replaces=mid, _any_scope=True)
+        V.export(self.s, self.vault, scope="project/beta")
+        self.assertEqual(old.read_bytes(), before)
+        self.assertEqual(len(self.notes()), 2)
+
+
+class ImportConflicts(Base):
+    def _plain(self) -> Path:
+        self.vault.mkdir()
+        p = self.vault / "plain.md"
+        p.write_text("Original plain note\n")
+        res = V.import_(self.s, self.vault)
+        self.assertTrue(res["applied"], res)
+        return p
+
+    def test_db_edit_of_claimed_note_is_a_conflict(self):
+        p = self._plain()
+        mid = self.s.find("Original plain note").id
+        self.s.update(mid, "Edited in the database")
+        p.write_text("Edited in the vault\n")
+        res = V.import_(self.s, self.vault)
+        self.assertEqual(len(res["conflicts"]), 1, res)
+        self.assertFalse(res["applied"])
+        self.assertEqual([m.content for m in [self.s.get(self.s.find("Edited in the database").id)]],
+                         ["Edited in the database"])
+
+    def test_vault_only_edit_of_claimed_note_updates(self):
+        p = self._plain()
+        p.write_text("Edited in the vault\n")
+        res = V.import_(self.s, self.vault)
+        self.assertTrue(res["applied"], res)
+        self.assertEqual(len(res["updates"]), 1)
+        p.write_text("Edited again\n")
+        self.assertTrue(V.import_(self.s, self.vault)["applied"])
+
+    def test_db_edit_with_unchanged_note_is_not_reverted(self):
+        self._plain()
+        mid = self.s.find("Original plain note").id
+        self.s.update(mid, "Edited in the database")
+        res = V.import_(self.s, self.vault)
+        self.assertEqual(res["conflicts"], [])
+        self.assertEqual(res["updates"], [])
+
+    def test_delete_carries_revision_and_rolls_back_on_db_edit(self):
+        self.s.remember("Keep me around", scope="global")
+        V.export(self.s, self.vault)
+        self.only_note().unlink()
+        p = V.plan(self.s, self.vault, accept_deletes=True)
+        self.assertEqual(len(p["deletes"]), 1)
+        d = p["deletes"][0]
+        self.assertTrue(d["revision"])
+        self.s.update(d["id"], "Changed meanwhile")
+        with mock.patch.object(V, "plan", return_value=p):
+            res = V.import_(self.s, self.vault, accept_deletes=True)
+        self.assertFalse(res["applied"])
+        self.assertEqual(res["conflicts"][0]["id"], d["id"])
+        self.assertTrue(res["conflicts"][0]["path"])
+        self.assertNotIn("forgotten", res["deletes"][0])
+        self.assertEqual(self.s.get(d["id"]).deleted_at, None)
+
+    def test_cli_exits_2_on_concurrent_revision_conflict(self):
+        from teresis import cli
+
+        conflict = {"vault": "v", "creates": [], "updates": [], "deletes": [], "blocked_forgotten": [],
+                    "unchanged": 0, "applied": False, "accept_deletes": False,
+                    "conflicts": [{"reason": "memory changed in the database during import: x"}]}
+        proc = subprocess.run([sys.executable, "-c", (
+            "import sys\n"
+            "from unittest import mock\n"
+            "from teresis import cli, vault\n"
+            f"with mock.patch.object(vault, 'import_', return_value={conflict!r}):\n"
+            f"    sys.exit(cli.main(['--db', {self.db!r}, 'vault', 'import', {str(self.vault)!r}]))\n")],
+            capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("<unknown>", proc.stdout)
+        self.assertTrue(hasattr(cli, "main"))
+        self.assertTrue(issubclass(RevisionConflict, ValueError))
+
+
+class ManifestValidation(Base):
+    BAD = [
+        "not json", "[]", '"str"', '{"version": 2, "notes": {}}', '{"notes": {}}',
+        '{"version": 1, "notes": []}', '{"version": 1, "notes": {"a": "x"}}',
+        '{"version": 1, "notes": {"": {}}}', '{"version": 1, "notes": {"a": {"path": "../x.md"}}}',
+        '{"version": 1, "notes": {"a": {"path": "/etc/x.md"}}}', '{"version": 1, "notes": {"a": {"path": 3}}}',
+        '{"version": 1, "notes": {}, "owner": "x"}',
+    ]
+
+    def test_bad_manifests_are_not_owned_and_not_overwritten(self):
+        for raw in self.BAD:
+            with self.subTest(raw=raw):
+                self.vault.mkdir(exist_ok=True)
+                for f in self.vault.rglob("*"):
+                    if f.is_file():
+                        f.unlink()
+                m = self.vault / V.MANIFEST
+                m.write_text(raw)
+                self.assertEqual(V._parse_manifest(self.vault.resolve()), ({"version": 1, "notes": {}}, False))
+                self.s.remember(f"fact for {len(raw)} {raw[:5]}")
+                rep = V.export(self.s, self.vault)
+                self.assertEqual(m.read_text(), raw)
+                self.assertTrue(any(x.get("path") == V.MANIFEST for x in rep["skipped"]))
+                V.plan(self.s, self.vault)  # must not raise
+
+    def test_missing_manifest_is_owned(self):
+        self.vault.mkdir()
+        self.assertEqual(V._parse_manifest(self.vault.resolve()), ({"version": 1, "notes": {}}, True))
+
+    def test_legacy_entries_without_metadata_are_valid(self):
+        self.vault.mkdir()
+        (self.vault / V.MANIFEST).write_text('{"version": 1, "notes": {"abc": {"path": "global/x.md"}}}')
+        man, owned = V._parse_manifest(self.vault.resolve())
+        self.assertTrue(owned)
+        self.assertIn("abc", man["notes"])
+
+    def test_symlink_manifest_not_owned(self):
+        self.vault.mkdir()
+        target = self.tmp / "t.json"
+        target.write_text('{"version": 1, "notes": {}}')
+        os.symlink(target, self.vault / V.MANIFEST)
+        self.assertFalse(V._parse_manifest(self.vault.resolve())[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

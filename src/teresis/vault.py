@@ -184,48 +184,112 @@ def scan(root: Path, unreadable: list[str] | None = None,
          bad_dirs: list[str] | None = None) -> list[Note]:
     """Every Markdown note under ``root``, skipping hidden folders and anything symlinked.
 
-    Notes that cannot be read as UTF-8 are skipped and their paths added to ``unreadable``;
-    folders that cannot be listed are added to ``bad_dirs``."""
+    The walk is anchored to directory descriptors opened with O_NOFOLLOW, so a folder swapped for
+    a symlink mid-scan can never lead outside ``root``. Notes that cannot be read as UTF-8 are
+    skipped and their paths added to ``unreadable``; folders that cannot be listed are added to
+    ``bad_dirs``."""
     notes: list[Note] = []
-    if not root.is_dir():
+    try:
+        rfd = os.open(root, _DIR_FLAGS)
+    except OSError:
         return notes
 
-    def onerror(exc: OSError) -> None:
-        if bad_dirs is not None and exc.filename:
-            try:
-                bad_dirs.append(Path(exc.filename).relative_to(root).as_posix())
-            except ValueError:
-                pass
+    def bad(rel: Path) -> None:
+        if bad_dirs is not None and rel.parts:
+            bad_dirs.append(rel.as_posix())
 
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=onerror):
-        here = Path(dirpath)
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and not (here / d).is_symlink())
-        for name in sorted(filenames):
-            if not name.endswith(".md") or name.startswith("."):
+    def walk(dfd: int, rel_dir: Path) -> None:
+        try:
+            names = sorted(os.listdir(dfd))
+        except OSError:
+            bad(rel_dir)
+            return
+        subdirs: list[str] = []
+        for name in names:
+            try:
+                st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+            except OSError:
                 continue
-            path = here / name
-            if path.is_symlink() or not path.is_file():
+            if stat.S_ISDIR(st.st_mode):
+                if not name.startswith("."):
+                    subdirs.append(name)
+                continue
+            if not stat.S_ISREG(st.st_mode) or not name.endswith(".md") or name.startswith("."):
+                continue
+            rel = rel_dir / name
+            try:
+                data, _ = _read_regular(name, dfd)
+                text = data.decode("utf-8")
+            except (OSError, UnicodeDecodeError, Refused):
+                if unreadable is not None:
+                    unreadable.append(rel.as_posix())
+                continue
+            notes.append(Note(root / rel, rel, text))
+        for name in subdirs:
+            try:
+                sfd = os.open(name, _DIR_FLAGS, dir_fd=dfd)
+            except OSError:
+                bad(rel_dir / name)
                 continue
             try:
-                fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-                with os.fdopen(fd, "rb") as fh:
-                    text = fh.read().decode("utf-8")
-            except (OSError, UnicodeDecodeError):
-                if unreadable is not None:
-                    unreadable.append(path.relative_to(root).as_posix())
-                continue
-            notes.append(Note(path, path.relative_to(root), text))
+                walk(sfd, rel_dir / name)
+            finally:
+                os.close(sfd)
+
+    try:
+        walk(rfd, Path())
+    finally:
+        os.close(rfd)
     return notes
 
 
-def _read_manifest(root: Path) -> dict[str, Any]:
-    p = root / MANIFEST
+def _safe_rel(value: Any) -> bool:
+    if not isinstance(value, str) or not value or value.startswith(("/", "\\")) or "\x00" in value:
+        return False
+    return ".." not in value.replace("\\", "/").split("/")
+
+
+def _load_manifest(root: Path) -> tuple[dict[str, Any], bool, str | None]:
+    """``(manifest, owned, raw_text)``: one strict parse for reading and for the overwrite decision.
+
+    Missing manifest: empty and owned. Anything that is not a well-formed Teresis manifest: empty and
+    not owned, so export leaves it alone and plan trusts nothing in it."""
+    empty: dict[str, Any] = {"version": 1, "notes": {}}
     try:
-        data = json.loads(p.read_text(encoding="utf-8")) if p.is_file() and not p.is_symlink() else {}
-    except (OSError, ValueError):
-        data = {}
-    notes = data.get("notes") if isinstance(data, dict) else None
-    return {"version": 1, "notes": notes if isinstance(notes, dict) else {}}
+        rfd = os.open(root, _DIR_FLAGS)
+    except OSError:
+        return empty, True, None
+    try:
+        try:
+            raw, _ = _read_regular(MANIFEST, rfd)
+        except FileNotFoundError:
+            return empty, True, None
+        except (OSError, Refused):
+            return empty, False, None
+    finally:
+        os.close(rfd)
+    try:
+        text = raw.decode("utf-8")
+        data = json.loads(text)
+    except (UnicodeDecodeError, ValueError):
+        return empty, False, None
+    if not (isinstance(data, dict) and set(data) <= {"version", "notes"} and data.get("version") == 1
+            and isinstance(data.get("notes"), dict)):
+        return empty, False, None
+    for k, v in data["notes"].items():
+        if not (isinstance(k, str) and k and isinstance(v, dict)):
+            return empty, False, None
+        if "path" in v and not _safe_rel(v["path"]):
+            return empty, False, None
+        for f in ("key", "scope"):
+            if f in v and v[f] is not None and not isinstance(v[f], str):
+                return empty, False, None
+    return {"version": 1, "notes": dict(data["notes"])}, True, text
+
+
+def _parse_manifest(root: Path) -> tuple[dict[str, Any], bool]:
+    manifest, owned, _ = _load_manifest(root)
+    return manifest, owned
 
 
 class Refused(ValueError):
@@ -282,30 +346,44 @@ def _ident(name: str, dir_fd: int) -> tuple[int, int] | None:
     return (st.st_dev, st.st_ino) if stat.S_ISREG(st.st_mode) else None
 
 
-def _write_if_changed(root: Path, path: Path, text: str) -> bool:
+def _write_if_changed(root: Path, path: Path, text: str, expected_text: str | None = None) -> bool:
     """Atomically write ``text`` to ``path`` (inside ``root``) unless it already holds it.
 
-    All work happens relative to a descriptor of the target folder opened component by component
-    with O_NOFOLLOW, so a folder swapped for a symlink mid-write cannot redirect it. The temporary
-    file is O_EXCL|O_NOFOLLOW. A new note is linked into place (never over anything); an existing
-    one is replaced only while it is still the same plain file that was read."""
+    ``expected_text`` is the exact text the caller scanned: ``None`` means the note is new and nothing
+    may be there. All work happens relative to a descriptor of the target folder opened component by
+    component with O_NOFOLLOW, so a folder swapped for a symlink mid-write cannot redirect it. The
+    temporary file is O_EXCL|O_NOFOLLOW. A new note is linked into place (never over anything); an
+    existing one is replaced only while it is still the same plain file holding the same text."""
     rel = path.relative_to(root)
     name = rel.name
     try:
-        dfd = _open_dir(root, rel.parent.parts, create=True)
+        dfd = _open_dir(root, rel.parent.parts, create=expected_text is None)
     except OSError as exc:
         raise Refused(f"cannot open the folder for {path}: {exc}") from None
     tmp = ""
     try:
         old_id = None
+        old_data = b""
         try:
-            data, old_id = _read_regular(name, dfd)
-            if data.decode("utf-8") == text:
-                return False
+            old_data, old_id = _read_regular(name, dfd)
         except FileNotFoundError:
             pass
-        except (OSError, UnicodeDecodeError, Refused) as exc:
+        except (OSError, Refused) as exc:
             raise Refused(f"refusing to replace a file it cannot read: {path} ({exc})") from None
+        if expected_text is None:
+            if old_id is not None:
+                raise Refused(f"refusing to replace a file that appeared at {path}")
+        else:
+            if old_id is None:
+                raise Refused(f"the note disappeared before it could be rewritten: {path}")
+            try:
+                current = old_data.decode("utf-8")
+            except UnicodeDecodeError:
+                raise Refused(f"refusing to replace a file it cannot read: {path}") from None
+            if current == text:
+                return False
+            if current != expected_text:
+                raise Refused(f"refusing to replace a note that changed since it was read: {path}")
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         for _ in range(16):
             tmp = f".{name}.{os.urandom(6).hex()}.teresis-tmp"
@@ -330,7 +408,11 @@ def _write_if_changed(root: Path, path: Path, text: str) -> bool:
                 os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
                 tmp = ""
         else:
-            if _ident(name, dfd) != old_id:
+            try:
+                now, now_id = _read_regular(name, dfd)
+            except (OSError, Refused):
+                now, now_id = b"", None
+            if now_id != old_id or now != old_data:
                 raise Refused(f"refusing to replace a file that changed while writing: {path}")
             os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
             tmp = ""
@@ -347,7 +429,7 @@ def _write_if_changed(root: Path, path: Path, text: str) -> bool:
 def _exists_at(name: str, dir_fd: int) -> bool:
     try:
         os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-        return False
+        return True
     except FileNotFoundError:
         return False
     except OSError:
@@ -357,8 +439,9 @@ def _exists_at(name: str, dir_fd: int) -> bool:
 def _remove_note(root: Path, note: Note) -> bool:
     """Delete one unedited managed note, only if it is still the plain file that was scanned.
 
-    The note is moved aside by name inside its real folder, re-checked, and only then unlinked; if
-    something else took its place in the meantime it is put back untouched."""
+    Every folder on the way is opened without following symlinks and all later operations go through
+    that descriptor. The note is moved aside by name inside its real folder, re-checked there, and
+    only then unlinked; if something else took its place in the meantime it is put back untouched."""
     name = note.rel.name
     try:
         dfd = _open_dir(root, note.rel.parent.parts, create=False)
@@ -367,11 +450,16 @@ def _remove_note(root: Path, note: Note) -> bool:
     aside = ""
     try:
         data, ident = _read_regular(name, dfd)
-        if data.decode("utf-8") != note.text.replace("\r\n", "\n") and data.decode("utf-8") != note.text:
+        if data.decode("utf-8") != note.text:
             return False
         aside = f".{name}.{os.urandom(6).hex()}.teresis-del"
         here = os.fstat(dfd)
-        pst = os.stat(note.path.parent, follow_symlinks=False)  # the folder is still the one we hold
+        cur = root
+        for part in note.rel.parent.parts:  # no component of the folder path may be a symlink now
+            cur = cur / part
+            if stat.S_ISLNK(os.lstat(cur).st_mode):
+                return False
+        pst = os.stat(note.path.parent, follow_symlinks=False)  # and it is still the folder we hold
         if (pst.st_dev, pst.st_ino) != (here.st_dev, here.st_ino):
             return False
         os.rename(note.path, note.path.parent / aside)
@@ -407,6 +495,29 @@ def _active(store: MemoryStore, scope: str | None) -> list[Memory]:
     return [Memory.from_row(r) for r in store._q(sql + " ORDER BY m.created_at, m.id", params)]
 
 
+def _fm_vs(n: Note, key: str | None, scope: str | None) -> bool:
+    """The note's frontmatter ``key`` or ``scope`` differs from the given baseline."""
+    fm_key = (n.fm.get("key") or "").strip() or None
+    fm_scope = (n.fm.get("scope") or "").strip().strip("/") or None
+    return fm_key != key or (fm_scope is not None and fm_scope != scope)
+
+
+def _fm_edit_entry(n: Note, entry: dict[str, Any] | None, m: Memory | None) -> bool:
+    """A pending frontmatter edit against the last export: the manifest's key/scope when it has them,
+    else the memory ``m`` (which may be None for a hard-deleted one)."""
+    entry = entry or {}
+    if "key" in entry or "scope" in entry:
+        if m is not None:
+            key = entry["key"] if "key" in entry else _red(m.key)
+            scope = entry["scope"] if "scope" in entry else _red(m.scope)
+        else:
+            key, scope = entry.get("key"), entry.get("scope")
+            if "scope" not in entry:
+                scope = (n.fm.get("scope") or "").strip().strip("/") or None
+        return _fm_vs(n, key, scope)
+    return m is not None and _fm_vs(n, _red(m.key), _red(m.scope))
+
+
 def _fm_edit(n: Note, m: Memory | None) -> bool:
     """The note's frontmatter ``key`` or ``scope`` differs from its memory's (a pending edit)."""
     if m is None:
@@ -414,20 +525,6 @@ def _fm_edit(n: Note, m: Memory | None) -> bool:
     fm_key = (n.fm.get("key") or "").strip() or None
     fm_scope = (n.fm.get("scope") or "").strip().strip("/") or None
     return fm_key != _red(m.key) or (fm_scope is not None and fm_scope != _red(m.scope))
-
-
-def _owned_manifest(root: Path) -> bool:
-    """True when nothing is at the manifest path or what is there is a Teresis manifest."""
-    p = root / MANIFEST
-    if not _exists(p):
-        return True
-    try:
-        if p.is_symlink() or not p.is_file():
-            return False
-        data = json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    return isinstance(data, dict) and isinstance(data.get("notes"), dict) and set(data) <= {"version", "notes"}
 
 
 def _in_scope(scope: str | None, restrict: str | None) -> bool:
@@ -510,7 +607,7 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
             carried.setdefault(head.id, n)
     claims: dict[str, Note] = {n.rel.as_posix(): n for n in notes if not n.has_fm or
                                (not n.mem_id and not n.ignored)}
-    manifest = _read_manifest(root)
+    manifest, owned, manifest_text = _load_manifest(root)
     report: dict[str, Any] = {"vault": str(root), "written": [], "unchanged": 0, "skipped": [], "redacted": 0,
                               "removed": [], "kept_edited": []}
     used: set[str] = set()
@@ -520,7 +617,14 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
             report["redacted"] += 1
         body = shown.content
         text = render(shown, body, _first_created(store, m))
-        note = by_id.get(m.id) or carried.get(m.id)
+        note = by_id.get(m.id)
+        carried_from = None
+        if note is None and m.id in carried:
+            cn = carried[m.id]
+            old = store.get(cn.mem_id) if cn.mem_id else None
+            cscope = cn.fm.get("scope") or (old.scope if old is not None else None)
+            if _in_scope(cscope, scope):
+                note, carried_from = cn, old
         if note is None and (m.meta or {}).get("vault_root") == str(root):
             plain = claims.get(str((m.meta or {}).get("vault_path") or ""))
             if plain is not None and checksum(plain.body if plain.has_fm else plain.text) == checksum(m.content):
@@ -536,11 +640,14 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
             # (its text is this version's text) is rewritten in place with the new id.
             pending = note.mem_id and (
                 (note.edited and checksum(note.body) not in (checksum(m.content), checksum(body)))
-                or (note.mem_id == m.id and _fm_edit(note, m)))
+                or (note.mem_id == m.id and _fm_edit(note, m))
+                or (note.mem_id != m.id and _fm_edit_entry(note, manifest["notes"].get(note.mem_id), carried_from)
+                    and _fm_edit(note, m)))
             if note.ignored or pending:
                 report["skipped"].append({"id": m.id, "path": note.rel.as_posix(),
                                           "reason": "edited in the vault; run vault import first"})
-                manifest["notes"][m.id] = manifest["notes"].get(m.id) or {"path": note.rel.as_posix()}
+                manifest["notes"][m.id] = (manifest["notes"].get(m.id) or manifest["notes"].get(note.mem_id or "")
+                                           or {"path": note.rel.as_posix()})
                 continue
             path = note.path
         else:
@@ -553,7 +660,7 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
                 continue
         used.add(path.relative_to(root).as_posix())
         try:
-            wrote = _write_if_changed(root, path, text)
+            wrote = _write_if_changed(root, path, text, note.text if note is not None else None)
         except (Refused, OSError) as exc:
             report["skipped"].append({"id": m.id, "path": path.relative_to(root).as_posix(), "reason": str(exc)})
             continue
@@ -561,29 +668,34 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
             report["written"].append(path.relative_to(root).as_posix())
         else:
             report["unchanged"] += 1
-        manifest["notes"][m.id] = {"path": path.relative_to(root).as_posix()}
+        manifest["notes"][m.id] = {"path": path.relative_to(root).as_posix(), "key": shown.key,
+                                   "scope": shown.scope}
     # A note whose memory was forgotten goes too, unless the user edited it (then it is kept and
     # reported). Only ids this database itself forgot are pruned, never unknown ones.
+    keep_ids: set[str] = set()
     for n in notes:
         if not n.mem_id or n.ignored or not _in_scope(n.fm.get("scope"), scope):
             continue
         if not _forgotten(store, n.mem_id):
             continue
         rel = n.rel.as_posix()
-        if n.edited or _fm_edit(n, store.get(n.mem_id)):
+        if n.edited or _fm_edit_entry(n, manifest["notes"].get(n.mem_id), store.get(n.mem_id)) \
+                or _fm_edit(n, store.get(n.mem_id)):
             report["kept_edited"].append({"id": n.mem_id, "path": rel,
                                           "reason": "memory was forgotten but the note was edited in the vault"})
+            keep_ids.add(n.mem_id)
         elif _remove_note(root, n):
             report["removed"].append(rel)
     # Forget manifest entries for ids that no longer have a note or a current memory.
     present = {n.mem_id for n in scan(root) if n.mem_id}
     manifest["notes"] = {k: v for k, v in sorted(manifest["notes"].items())
-                         if k in present and _head(store, k) is not None}
-    if not _owned_manifest(root):
+                         if k in present and (_head(store, k) is not None or k in keep_ids)}
+    if not owned:
         report["skipped"].append({"path": MANIFEST, "reason": "a file that is not a Teresis manifest is there"})
         return report
     try:
-        _write_if_changed(root, root / MANIFEST, json.dumps(manifest, indent=1, sort_keys=True) + "\n")
+        _write_if_changed(root, root / MANIFEST, json.dumps(manifest, indent=1, sort_keys=True) + "\n",
+                          manifest_text)
     except (Refused, OSError) as exc:
         report["skipped"].append({"path": MANIFEST, "reason": str(exc)})
     return report
@@ -600,6 +712,7 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
     if scope:
         out["scope"] = scope.strip("/") or "global"
     claimed: dict[str, str] = {}
+    manifest = _parse_manifest(root)[0]
     active, params = store._active_sql("m")
     for r in store._q(f"SELECT id, meta FROM memories m WHERE {active} AND m.meta LIKE ?",
                       [*params, '%"vault_path"%']):
@@ -697,6 +810,13 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
                                          "reason": f"claimed by a memory in {m.scope}, outside --scope {out.get('scope')}"})
             elif m is not None and m.content == body:
                 out["unchanged"] += 1
+            elif m is not None and (vb := (m.meta or {}).get("vault_checksum")) and \
+                    checksum(m.content) != vb:
+                if checksum(_red(body) or "") == vb:
+                    out["unchanged"] += 1  # only the database changed since the import
+                else:
+                    out["conflicts"].append({"id": prior, "path": rel, "content": body,
+                                             "reason": "memory changed in the database since this note was imported"})
             elif m is not None:
                 out["updates"].append({"id": prior, "path": rel, "content": body, "revision": m.revision})
             continue
@@ -705,16 +825,17 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
             continue
         out["creates"].append({"path": rel, "scope": nscope, "content": body,
                                "kind": (n.fm.get("kind") or "fact").strip() or "fact"})
-    for mid, info in sorted(_read_manifest(root)["notes"].items()):
+    for mid, info in sorted(manifest["notes"].items()):
         if mid in seen_ids:
             continue
         m = store.get(mid)
         if m is None or m.superseded_by or m.deleted_at or not _in_scope(m.scope, scope):
             continue
-        rel = str((info or {}).get("path") or "")
+        rel = str(info.get("path") or "")
         if rel and (_exists(root / rel) or _under(rel, bad_dirs)):
             continue  # a file may still be at the exported path (unreadable, symlinked): not a delete
-        out["deletes"].append({"id": mid, "path": (info or {}).get("path"), "content": m.content})
+        out["deletes"].append({"id": mid, "path": info.get("path"), "content": m.content,
+                               "revision": m.revision})
     _slot_clashes(store, out)
     out["accept_deletes"] = accept_deletes
     return out
@@ -756,14 +877,19 @@ def import_(store: MemoryStore, vault: str | os.PathLike, *, dry_run: bool = Fal
         return p
     root = p["vault"]
     meta_base = {"origin": _prov.IMPORT, "trust": _prov.trust_of(_prov.IMPORT), "vault_root": root}
+    cur_entry: dict[str, Any] = {}
     try:
         with store.transaction():
             for c in p["creates"]:
+                cur_entry = c
                 r = store.remember(c["content"], scope=c["scope"], kind=c["kind"], source="vault:import",
-                                   meta={**meta_base, "vault_path": c["path"], "source_file": str(Path(root) / c["path"])})
+                                   meta={**meta_base, "vault_path": c["path"], "source_file": str(Path(root) / c["path"]),
+                                         "vault_checksum": checksum(_red(c["content"]) or "")})
                 c["id"] = r.id
             for u in p["updates"]:
-                meta = {**meta_base, "vault_path": u["path"], "source_file": str(Path(root) / u["path"]), "agent": None}
+                cur_entry = u
+                meta = {**meta_base, "vault_path": u["path"], "source_file": str(Path(root) / u["path"]), "agent": None,
+                        "vault_checksum": checksum(_red(u["content"]) or "")}
                 if "key" in u or "scope" in u:
                     # A frontmatter slot or scope edit: a new version in that slot/scope that replaces this
                     # memory (and, for a key, the slot's current value), history kept.
@@ -779,7 +905,8 @@ def import_(store: MemoryStore, vault: str | os.PathLike, *, dry_run: bool = Fal
                 u["new_id"] = r.id
             if accept_deletes:
                 for d in p["deletes"]:
-                    d["forgotten"] = store.forget(d["id"])  # soft delete: recoverable
+                    cur_entry = d
+                    d["forgotten"] = store.forget(d["id"], expected_revision=d["revision"])  # soft: recoverable
     except RevisionConflict as exc:
         for c in p["creates"]:
             c.pop("id", None)
@@ -787,7 +914,8 @@ def import_(store: MemoryStore, vault: str | os.PathLike, *, dry_run: bool = Fal
             u.pop("new_id", None)
         for d in p["deletes"]:
             d.pop("forgotten", None)
-        p["conflicts"].append({"reason": f"memory changed in the database during import: {exc}"})
+        p["conflicts"].append({"id": exc.memory_id or cur_entry.get("id"), "path": cur_entry.get("path") or "",
+                               "reason": f"memory changed in the database during import: {exc}"})
         return p
     p["applied"] = True
     return p
