@@ -36,6 +36,17 @@
 - `teresis ui` and `teresis http` refuse non-loopback binds without a token and require Bearer auth on all `/api/*` GET and POST routes. `teresis hermes install --activate` validates the database first.
 - Hermes `on_memory_write("replace")` records assistant provenance.
 - `/api/entities?scope=` returns scope-local mention counts instead of database-wide ones.
+- Recall scores candidates from a few columns inside one read snapshot. It caches stemmed word counts (up to 16,384 rows, further bounded by text size and term count) and scope-local statistics, drops both caches on a hard delete, and caps and batches entity hops.
+- A memory's `revision` also covers expiry and author. `legacy_revisions` lists the three earlier formats, and vault import accepts any of them.
+- `sync merge` and `sync import` delete forgotten rows before inserting, so a keyed replacement in the same batch is not blocked. A peer tombstone may name the versions it deleted (`revision` / `revisions`).
+- `memory_forget` with `query` ignores generic words in any inflection ("places", "remotely") when deciding whether a match is clear.
+- Vault export keeps `#` comment lines in note frontmatter, and keeps a forgotten memory's note that has them. It fsyncs written files and their folders, and a failed sync fails the export.
+- Vault import rechecks the destination slot, vacant or occupied, inside the import transaction. A `key` or `scope` edit no longer inherits the previous writer's provenance.
+- On Linux, vault export does not install or remove a note whose folder was moved out of the vault during the write.
+- Where hard links are not supported, vault export refuses to replace a note and puts the original back. Before, it could delete the original. If it cannot be put back, it stays beside the note as a `.teresis-bak` file, named in the report.
+- New text from `teresis update` and from a `teresis ui` edit is recorded as written by a person, not by the previous agent. Memories created in `teresis ui` are too. Metadata-only and same-text updates keep the original provenance.
+- `teresis ui`: an update without `importance` no longer fails with HTTP 500, and `pinned` and `tags` in an update are applied. A wrongly typed `content`, `importance` or `tags` returns HTTP 400.
+- `teresis http` returns HTTP 403, not 500, on a permission error.
 
 ### Known limits (local release candidate)
 - Scope isolation is application-level in a shared SQLite file, not an OS security boundary. Use separate databases and OS permissions for strict tenant isolation.

@@ -91,6 +91,90 @@ class WriteBinding(Base):
         self.assertEqual(p.read_text(), "replacement")
 
 
+class NoHardLinks(Base):
+    """Replacing a note where ``os.link`` fails (a filesystem without hard links) loses nothing."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.vault.mkdir()
+        self.root = self.vault.resolve()
+        self.note = self.root / "a.md"
+        self.note.write_text("original")
+
+    def _no_link(self, code: int = errno.EPERM, before=None):
+        def link(*a, **kw):
+            if before:
+                before()
+            raise OSError(code, os.strerror(code))
+
+        return mock.patch.object(V.os, "link", link)
+
+    def _files(self) -> dict[str, str]:
+        return {p.name: p.read_text() for p in self.root.iterdir()}
+
+    def _replace(self) -> str:
+        with self.assertRaises(V.Refused) as cm:
+            V._write_if_changed(self.root, self.note, "replacement", "original")
+        return str(cm.exception)
+
+    def test_original_is_restored(self):
+        for code in (errno.EPERM, errno.EOPNOTSUPP):
+            with self.subTest(code=errno.errorcode[code]), self._no_link(code):
+                self.assertIn("without hard links", self._replace())
+                self.assertEqual(self._files(), {"a.md": "original"})
+
+    def test_restored_note_folder_is_synced(self):
+        synced: list = []
+        real = os.fsync
+
+        def spy(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                synced.append(self._files())
+            return real(fd)
+
+        with self._no_link(), mock.patch.object(V.os, "fsync", spy):
+            self._replace()
+        self.assertEqual([s.get("a.md") for s in synced], ["original"])
+
+    def test_original_is_kept_when_restore_fails(self):
+        real = os.rename
+
+        def rename(src, dst, **kw):
+            if str(src).endswith(".teresis-bak"):
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            return real(src, dst, **kw)
+
+        with self._no_link(), mock.patch.object(V.os, "rename", rename):
+            reason = self._replace()
+        ((name, text),) = self._files().items()
+        self.assertTrue(name.endswith(".teresis-bak"), name)
+        self.assertEqual(text, "original")
+        self.assertIn(str(self.root / name), reason)
+
+    def test_restore_never_overwrites_a_new_file(self):
+        with self._no_link(before=lambda: self.note.write_text("saved meanwhile")):
+            reason = self._replace()
+        files = self._files()
+        self.assertEqual(files.pop("a.md"), "saved meanwhile")
+        ((name, text),) = files.items()
+        self.assertEqual(text, "original")
+        self.assertIn(str(self.root / name), reason)
+
+    def test_export_keeps_the_note_and_manifest(self):
+        vault = self.tmp / "exported"
+        mid = self.s.remember("Deploys happen on Tuesdays", scope="work").id
+        V.export(self.s, vault)
+        before = {p: p.read_bytes() for p in vault.rglob("*") if p.is_file()}
+        self.s.update(mid, "Deploys happen on Wednesdays")
+        with self._no_link():
+            rep = V.export(self.s, vault)
+        self.assertEqual(rep["written"], [])
+        self.assertTrue(any("without hard links" in s["reason"] for s in rep["skipped"]), rep)
+        for path, data in before.items():
+            self.assertEqual(path.read_bytes(), data, path)
+        self.assertEqual({p for p in vault.rglob("*") if p.is_file()}, set(before))
+
+
 class ScanAnchored(Base):
     def test_scan_skips_symlinks_and_stays_inside(self):
         outside = self.tmp / "outside"

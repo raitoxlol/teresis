@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import math
 import os
 import threading
 import webbrowser
@@ -285,6 +286,29 @@ def _json_memory(m) -> dict[str, Any]:
     return m.to_dict(compact=True) if hasattr(m, "to_dict") else dict(m)
 
 
+# Request fields of the wrong type raise ValueError, which the POST handler answers with HTTP 400.
+def _content(value: Any) -> str | None:
+    if value is not None and not isinstance(value, str):
+        raise ValueError("content must be a string")
+    return value
+
+
+def _importance(value: Any) -> float:
+    try:
+        out = float(value)
+    except (TypeError, OverflowError):
+        raise ValueError("importance must be a number") from None
+    if not math.isfinite(out):
+        raise ValueError("importance must be a finite number")
+    return min(1.0, max(0.0, out))
+
+
+def _tags(value: Any) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(t, str) for t in value):
+        raise ValueError("tags must be a list of strings")
+    return value
+
+
 def make_handler(store: MemoryStore, token: str | None = None):
     class Handler(BaseHTTPRequestHandler):
         server_version = f"teresis-ui/{__version__}"
@@ -409,17 +433,31 @@ def make_handler(store: MemoryStore, token: str | None = None):
                     return self._json({"removed": store.forget(mid, hard=bool(body.get("hard")))})
                 if path.startswith("/api/memories/"):
                     mid = unquote(path[len("/api/memories/"):])
-                    res = store.update(mid, body.get("content"), importance=body.get("importance"))
+                    content = _content(body.get("content"))
+                    changes: dict[str, Any] = {}  # only what the request names; null means unchanged
+                    if body.get("importance") is not None:
+                        changes["importance"] = _importance(body["importance"])
+                    if body.get("pinned") is not None:
+                        changes["pinned"] = bool(body["pinned"])
+                    if body.get("tags") is not None:
+                        changes["tags"] = _tags(body["tags"])
+                    cur = store.get(mid) if content is not None else None
+                    if cur is not None and content.strip() != cur.content:  # new text is written by the person
+                        changes["meta"] = {"origin": "user-explicit-tool", "trust": "human"}
+                    res = store.update(mid, content, **changes)
                     return self._json(res.to_dict())
                 if path == "/api/memories":
+                    importance = body.get("importance")
+                    tags = body.get("tags")
                     res = store.remember(
-                        body.get("content", ""),
+                        _content(body.get("content")) or "",
                         scope=body.get("scope") or "global",
                         kind=body.get("kind") or "fact",
                         key=body.get("key") or None,
-                        importance=float(body.get("importance", 0.5)),
+                        importance=0.5 if importance is None else _importance(importance),
                         pinned=bool(body.get("pinned")),
-                        tags=body.get("tags") or (),
+                        tags=() if tags is None else _tags(tags),
+                        meta={"origin": "user-explicit-tool", "trust": "human"},
                     )
                     return self._json(res.to_dict())
                 self._error(404, "not found")

@@ -503,9 +503,19 @@ def _write_if_changed(root: Path, path: Path, text: str, expected_text: str | No
                 try:
                     os.link(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
                 except FileExistsError:
-                    raise Refused(f"refusing to replace a file that appeared at {path}") from None
-                finally:
                     _unlink_quiet(bak, dfd)
+                    raise Refused(f"refusing to replace a file that appeared at {path}") from None
+                except OSError as exc:  # no atomic no-replace install here: put the original back
+                    kept = ""
+                    try:
+                        if _exists_at(name, dfd):  # never rename over anything new
+                            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), name)
+                        os.rename(bak, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+                    except OSError:
+                        kept = f"; the original note is kept at {path.parent / bak}"
+                    _fsync_dir(dfd, path.parent)
+                    raise Refused(f"cannot safely replace {path} without hard links: {exc}{kept}") from None
+                _unlink_quiet(bak, dfd)
             else:
                 try:  # a save landed just before the move: put it back, never overwrite anything new
                     os.link(bak, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
