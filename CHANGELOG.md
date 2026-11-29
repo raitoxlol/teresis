@@ -23,6 +23,10 @@
 - The Hermes provider records `hermes/<profile>` as the agent of its writes. Subagent, cron and flush contexts no longer write recall bookkeeping.
 - Unkeyed corrections: "moved from 9:30 to 10:15" links; a "moved X from A" about another subject no longer marks an unrelated statement as corrected; `memory_context` leaves out a statement whose correction it already holds. "When" questions rank memories that state a time or date slightly higher.
 
+### Retrieval
+- Recall scores keyword matches with the same Porter stems and accent folding as the search index, so a hit such as "promote" for "promotions" no longer sinks to the bottom. Document length is counted in words. From 100 visible rows, words held by half of them or more carry almost no weight; smaller stores keep the previous weighting.
+- Entity expansion reads entity links in a fixed number of queries and walks only readable rows, which cuts recall time on large stores.
+
 ### Release candidate
 - JSONL export/import and sync carry a tombstone's opaque `claim_hash`, so a restored or synced store still refuses to re-import a hard-forgotten vault note.
 - A merge batch holding both a legacy and a versioned tombstone for one id uses the newest cutoff, the same as delivering them separately.

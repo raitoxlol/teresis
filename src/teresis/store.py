@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 import uuid
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -212,12 +212,23 @@ _TERMS_MAX_CHARS = 16 << 20
 _TERMS_MAX_TERMS = 400_000
 _STATS_MAX = 64
 _STATS_MAX_DF = 1024
+# Visible rows from which document counts say how common a word really is (see ``_idf``).
+_ROBERTSON_MIN_ROWS = 100
 
 
-def _norm_stem(tok: str) -> str:
-    """Close to the porter stems FTS matched on ("services" ~ "service")."""
-    out = T._stem(tok)
-    return out[:-1] if len(out) > 3 and out.endswith("e") else out
+def _fts_words(text: str) -> list[str]:
+    """Split like FTS5's unicode61 tokenizer: "billing.region" and "us-east-2" are several words."""
+    return _FTS_WORD.findall(T.fold_diacritics(text.casefold()))
+
+
+def _idf(total: int, df: int) -> float:
+    """Always-positive weight of a word held by ``df`` of the ``total`` visible rows."""
+    if total < _ROBERTSON_MIN_ROWS:
+        # In a handful of rows that all say "billing service", those words still carry the question:
+        # a flat weight that stays well above zero.
+        return math.log(1 + (total + 1) / (df + 0.5))
+    # Robertson: a word in half the rows or more says almost nothing, so it cannot drown a rare one.
+    return max(0.01, math.log(max(1e-6, (total - df + 0.5) / (df + 0.5))))
 
 
 class _TermCache:
@@ -241,8 +252,8 @@ class _TermCache:
         self._scan += 1
         self._stems.clear()
 
-    def get(self, content: str, tags: str, key: str) -> tuple[dict[str, int], ...]:
-        """Counts for the content, tags and key fields."""
+    def get(self, content: str, tags: str, key: str) -> tuple[tuple[dict[str, int], ...], int]:
+        """Counts for the content, tags and key fields, and the content's length in words."""
         raw = f"{len(content)}:{len(tags)}:{content}{tags}{key}"
         digest = hashlib.blake2b(raw.encode("utf-8", "surrogatepass"), digest_size=16).digest()
         if (hit := self._rows.get(digest)) is not None:
@@ -253,14 +264,13 @@ class _TermCache:
         fields = []
         for text in (content, tags, key):
             counts: dict[str, int] = {}
-            # Split like FTS5's unicode61 tokenizer: "billing.region" and "us-east-2" are several words.
-            for word in _FTS_WORD.findall(text.casefold()):
+            for word in _fts_words(text):
                 if (stem := stems.get(word)) is None:
-                    stem = stems[word] = sys.intern(_norm_stem(word))
+                    stem = stems[word] = sys.intern(T.porter_stem(word))
                 counts[stem] = counts.get(stem, 0) + 1
             fields.append(counts)
-        out = tuple(fields)
-        chars, terms = len(content) + len(tags) + len(key), sum(map(len, out))
+        out = (tuple(fields), sum(fields[0].values()))
+        chars, terms = len(content) + len(tags) + len(key), sum(map(len, fields))
         if chars > _TERMS_MAX_CHARS or terms > _TERMS_MAX_TERMS:
             return out
         while (len(self._rows) >= _TERMS_MAX_ROWS or self._chars + chars > _TERMS_MAX_CHARS
@@ -603,6 +613,7 @@ class MemoryStore:
             if self._wal_scrub_pending and not self.read_only:
                 self._checkpoint_truncate()
             self._term_cache.clear()
+            T.porter_stem.cache_clear()
             self._stats_cache.clear()
             self._conn.close()
 
@@ -1014,6 +1025,7 @@ class MemoryStore:
             n += c.execute(f"DELETE FROM memories WHERE id IN ({','.join('?' * len(chunk))})", chunk).rowcount
         c.execute("DELETE FROM entities WHERE NOT EXISTS (SELECT 1 FROM memory_entities me WHERE me.entity_key=entities.key)")
         self._term_cache.clear()  # forgotten words do not stay behind in memory
+        T.porter_stem.cache_clear()
         self._stats_cache.clear()
         return n
 
@@ -1367,7 +1379,7 @@ class MemoryStore:
                 tri: dict[str, float] = {}
                 for r in rows:
                     body = r["content"].casefold()
-                    overlap = sum(g in body for g in grams) / len(grams)
+                    overlap = sum(map(body.__contains__, grams)) / len(grams)
                     if overlap >= w.min_trigram_overlap:
                         tri[r["id"]] = overlap
                 channels["trigram"] = dict(sorted(tri.items(), key=lambda kv: (-kv[1], kv[0]))[:n])
@@ -1449,9 +1461,9 @@ class MemoryStore:
 
     def _visible_stats(self, base_where: str, base_params: list[Any],
                        terms: list[str]) -> tuple[int, float, dict[str, int]]:
-        """Rows matching ``base_where``: how many, their average length, and how many hold each of
-        ``terms``. Call inside ``_snapshot``. Cached until this or another connection writes; never
-        inside a write transaction, whose changes may still be rolled back."""
+        """Rows matching ``base_where``: how many, their average length in words, and how many hold
+        each of ``terms``. Call inside ``_snapshot``. Cached until this or another connection writes;
+        never inside a write transaction, whose changes may still be rolled back."""
         cached = None
         if not self._tx_depth:
             params = list(base_params)
@@ -1464,8 +1476,9 @@ class MemoryStore:
             if (cached := self._stats_cache.get(slot)) is not None:
                 self._stats_cache.move_to_end(slot)
         if cached is None:
-            stat = self._q(f"SELECT count(*), avg(length(m.content)) FROM memories m WHERE {base_where}",
-                           base_params)[0]
+            # Words are estimated from the spaces and newlines between them: SQL cannot tokenize.
+            stat = self._q("SELECT count(*), avg(length(m.content) - length(replace(replace(m.content, ' ', ''),"
+                           f" char(10), '')) + 1) FROM memories m WHERE {base_where}", base_params)[0]
             cached = ((int(stat[0] or 0), float(stat[1] or 1.0) or 1.0), {})
             if not self._tx_depth:
                 self._stats_cache[slot] = cached
@@ -1494,22 +1507,28 @@ class MemoryStore:
         k1, b = 1.2, 0.75
         terms = [t[1:-1].replace('""', '"') for t in fq.split(" OR ") if len(t) >= 2]
         total, avgdl, df = self._visible_stats(base_where, base_params, terms)
-        # A flat, always-positive IDF: a word every visible row shares still counts for a little,
-        # so a small scope (a few rows that all say "billing service") ranks sensibly.
-        query = [(_norm_stem(t), math.log(1 + (total + 1) / (df[t] + 0.5))) for t in terms]
+        query: list[tuple[str, list[str], float]] = []  # (first stem, further stems, idf)
+        for t in terms:
+            if stems := [T.porter_stem(word) for word in _fts_words(t)]:
+                query.append((stems[0], stems[1:], _idf(total, df[t])))
         out: dict[str, float] = {}
         self._term_cache.new_scan()
         for r in rows:
             content = r["content"] or ""
-            counts = self._term_cache.get(content, r["tags"] or "", r["key"] or "")
-            fields = ((counts[0], 1.0, 1 - b + b * (len(content) / avgdl)),
+            counts, dl = self._term_cache.get(content, r["tags"] or "", r["key"] or "")
+            fields = ((counts[0], 1.0, 1 - b + b * (dl / avgdl)),
                       (counts[1], 0.6, 1.0), (counts[2], 1.5, 1.0))
             score = 0.0
-            for stem, idf in query:
-                for words, weight, lnorm in fields:
+            for words, weight, lnorm in fields:
+                if not words:
+                    continue
+                for stem, more, idf in query:
                     if tf := words.get(stem):
+                        # A term FTS reads as several words ("us-east-2") counts as often as its rarest one.
+                        if more and not (tf := min(tf, *(words.get(s, 0) for s in more))):
+                            continue
                         score += idf * weight * tf * (k1 + 1) / (tf + k1 * lnorm)
-            out[r["id"]] = score if score > 0 else 1e-6  # FTS matched it (e.g. by stem): keep it last
+            out[r["id"]] = score if score > 0 else 1e-6  # FTS matched it, we could not: keep it last
         self._term_cache.new_scan()  # drop the scan's word list
         return out
 
@@ -1871,37 +1890,41 @@ class MemoryStore:
         w = self.w
         head = scored[: max(k * 2, 12)]
         anchors: dict[str, float] = {}
-        cands: list[tuple[dict[str, Any], float]] = []
-        for m in head:
-            cands += [(e, m.score or 0.0) for e in self.entities_for(m.id)]
-        found = sorted({e["key"] for e, _ in cands})
-        readable: dict[str, tuple[int, int]] = {}  # key -> (mentions, explicit)
-        if found:  # both come from readable rows only: entities.mentions/explicit are database-wide
-            explicit = "max(me.explicit)" if self._link_explicit else "0"
-            readable = {r[0]: (r[1], r[2]) for r in self._q(
-                f"SELECT me.entity_key, count(*), {explicit} FROM memory_entities me"
-                f" JOIN memories m ON m.id=me.memory_id"
-                f" WHERE me.entity_key IN ({','.join('?' * len(found))}) AND {base_where} GROUP BY me.entity_key",
-                [*found, *base_params])}
-        for e, sc in cands:
-            mentions, linked_explicitly = readable.get(e["key"], (0, 0))
-            if linked_explicitly or mentions >= w.entity_min_mentions:
-                anchors[e["key"]] = max(anchors.get(e["key"], 0.0), sc)
+        links: dict[str, list[str]] = {}  # memory id -> its entity keys, read for the whole head at once
+        for i in range(0, len(head), 500):
+            chunk = [m.id for m in head[i:i + 500]]
+            for r in self._q("SELECT me.memory_id, me.entity_key FROM memory_entities me"
+                             f" WHERE me.memory_id IN ({','.join('?' * len(chunk))})", chunk):
+                links.setdefault(r[0], []).append(r[1])
+        cands = [(key, m.score or 0.0) for m in head for key in links.get(m.id, ())]
+        found = sorted({key for key, _ in cands})
+        if not found:
+            return scored
+        # Every readable link of those keys, read once: mentions and explicitness come from these rows
+        # only (entities.mentions/explicit are database-wide). CROSS JOIN and the "+" make SQLite walk
+        # the readable memories and look up each one's links; left to itself it probes every readable
+        # memory once per key, and starting from the keys would also pay for unreadable rows.
+        explicit = "me.explicit" if self._link_explicit else "0"
+        linked = self._q(
+            f"SELECT me.memory_id, me.entity_key, me.weight, {explicit} AS explicit FROM memories m"
+            f" CROSS JOIN memory_entities me ON me.memory_id=m.id"
+            f" WHERE +me.entity_key IN ({','.join('?' * len(found))}) AND {base_where}",
+            [*found, *base_params],
+        )
+        mentions = Counter(r["entity_key"] for r in linked)
+        stated = {r["entity_key"] for r in linked if r["explicit"]}
+        for key, sc in cands:
+            if key in stated or mentions[key] >= w.entity_min_mentions:
+                anchors[key] = max(anchors.get(key, 0.0), sc)
         if not anchors:
             return scored
-        keys = list(anchors)
-        ph = ",".join("?" * len(keys))
-        rows = self._q(
-            f"SELECT me.memory_id, me.entity_key, me.weight FROM memory_entities me"
-            f" JOIN memories m ON m.id=me.memory_id"
-            f" WHERE me.entity_key IN ({ph}) AND {base_where}",
-            [*keys, *base_params],
-        )
         top = scored[0].score or 1.0
         by_id = {m.id: m for m in scored}
         best: dict[str, tuple[float, str]] = {}
-        for r in rows:
-            cand = anchors.get(r["entity_key"], 0.0) * w.entity_hop * min(1.0, float(r["weight"]))
+        for r in linked:
+            if r["entity_key"] not in anchors:
+                continue
+            cand = anchors[r["entity_key"]] * w.entity_hop * min(1.0, float(r["weight"]))
             prev = best.get(r["memory_id"])
             if prev is None or cand > prev[0]:
                 best[r["memory_id"]] = (cand, r["entity_key"])

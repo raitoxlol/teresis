@@ -1,0 +1,192 @@
+"""Retrieval: Python-side stems match the FTS5 index, IDF is scope-local and positive, document
+lengths are counted in words, and entity expansion takes a fixed number of queries."""
+
+from __future__ import annotations
+
+import math
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from teresis import text as T
+from teresis.store import MemoryStore, _idf
+
+T0 = 1_750_000_000.0
+
+
+class _Case(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.s = MemoryStore(str(Path(tmp.name) / "m.db"), embedder=None, reranker=None, clock=lambda: T0)
+        self.addCleanup(self.s.close)
+
+    def add(self, content: str, scope: str = "a", **kw) -> str:
+        return self.s.remember(content, scope=scope, **kw).id
+
+    def bm25(self, query: str, scope: str = "a") -> dict[str, float]:
+        """Scores of every row of ``scope`` that FTS matches."""
+        fq = T.fts_query(query)
+        with self.s._snapshot():
+            rows = self.s._q("SELECT m.id, m.content, m.tags, m.key FROM memories_fts f"
+                             " JOIN memories m ON m.rowid=f.rowid WHERE memories_fts MATCH ? AND m.scope=?",
+                             [fq, scope])
+            return self.s._visible_bm25(fq, rows, "m.scope=?", [scope])
+
+
+class PorterStems(_Case):
+    def test_forms_the_index_matches_get_a_real_score(self):
+        for i, (asked, stored) in enumerate((("promote", "promotions"), ("promotions", "promote"),
+                                             ("drop", "dropped"), ("symbol", "symbolizes"),
+                                             ("studies", "studied"), ("cafe", "cafés"),
+                                             ("résumé", "resume"))):
+            with self.subTest(asked=asked, stored=stored):
+                scope = f"p{i}"
+                mid = self.add(f"Notes mention {stored} here", scope=scope)
+                for n in range(4):
+                    self.add(f"Unrelated filler number {n}", scope=scope)
+                scores = self.bm25(asked, scope)
+                self.assertEqual(list(scores), [mid])
+                self.assertGreater(scores[mid], 0.1)
+
+    def test_a_term_of_several_words_gets_a_real_score(self):
+        mid = self.add("The cluster runs in us-east-2 today")
+        for n in range(4):
+            self.add(f"Unrelated filler number {n}")
+        self.assertGreater(self.bm25("us-east-2")[mid], 0.1)
+
+    def test_stemmer_agrees_with_fts5(self):
+        words = """a is as ties flies sses caresses ponies caress cats feed agreed eed plastered bled motoring
+            sing conflated troubled sized hopping tanned falling hissing fizzed failing filing happy sky
+            relational conditional rational valenci hesitanci digitizer conformabli radicalli differentli
+            vileli analogousli vietnamization predication operator feudalism decisiveness hopefulness
+            callousness formaliti sensitiviti sensibiliti geologi triplicate formative formalize electriciti
+            electrical hopeful goodness revival allowance inference airliner gyroscopic adjustable defensible
+            irritant replacement adjustment dependent adoption homologou communism activate angulariti
+            homologous effective bowdlerize probate rate cease controll roll promote promotions drop dropped
+            symbol symbolizes studies studied yying ayyed 2023 abc123 naïve café""".split()
+        words += ["x" * 70 + "ing", "né"]
+        c = sqlite3.connect(":memory:")
+        self.addCleanup(c.close)
+        c.execute("CREATE VIRTUAL TABLE t USING fts5(x, tokenize='porter unicode61 remove_diacritics 2')")
+        c.executemany("INSERT INTO t(rowid, x) VALUES (?,?)", enumerate(words, 1))
+        c.execute("CREATE VIRTUAL TABLE v USING fts5vocab(t, instance)")
+        indexed = {doc: term for term, doc in c.execute("SELECT term, doc FROM v")}
+        for i, word in enumerate(words, 1):
+            self.assertEqual(T.porter_stem(T.fold_diacritics(word)), indexed[i], word)
+
+    def test_hard_forget_drops_cached_words(self):
+        mid = self.add("The zorblatting schedule changed")
+        self.assertTrue(self.bm25("zorblatting"))
+        self.assertGreater(T.porter_stem.cache_info().currsize, 0)
+        self.s.forget(mid, hard=True)
+        self.assertEqual(T.porter_stem.cache_info().currsize, 0)
+
+
+class ScopeLocalIdf(_Case):
+    def test_other_scopes_do_not_change_scores(self):
+        for text in ("Redis holds sessions", "Cache eviction is LRU", "The redis cache is 2 GB",
+                     "Alerts page the engineer"):
+            self.add(text)
+        before = self.bm25("redis cache eviction")
+        for n in range(50):
+            self.add(f"redis cache eviction note {n} with many many extra words in it", scope="b")
+        self.assertEqual(self.bm25("redis cache eviction"), before)
+
+    def test_all_matching_scope_ranks_more_matched_terms_first(self):
+        both = self.add("The billing service uses Postgres")
+        one = self.add("The billing team meets on Friday")
+        self.add("Billing invoices go out monthly")
+        scores = self.bm25("billing service")
+        self.assertEqual(len(scores), 3)
+        self.assertTrue(all(v > 0 for v in scores.values()), scores)
+        self.assertEqual(max(scores, key=scores.get), both)
+        self.assertLess(scores[one], scores[both])
+        x = self.add("Atlas deploy", scope="x")
+        y = self.add("Atlas deploy notes", scope="x")
+        tiny = self.bm25("atlas deploy", "x")
+        self.assertTrue(0 < tiny[y] < tiny[x], tiny)
+
+    def test_a_rare_word_outweighs_ubiquitous_ones(self):
+        rare = self.add("The kayak is stored behind the garage")
+        common = self.add("2023 Caroline 2023 Caroline 2023 Caroline")
+        for n in range(150):
+            self.add(f"2023 Caroline talked about topic {n}")
+        scores = self.bm25("Caroline 2023 kayak")
+        self.assertGreater(scores[rare], 50 * scores[common], scores)
+
+    def test_shared_words_keep_weight_in_a_small_scope(self):
+        shared = self.add("Priya owns the billing service")
+        named = self.add("The billing service owner is Sam")
+        self.add("Billing service region is us-east-2")
+        scores = self.bm25("billing service owner")
+        self.assertGreater(scores[shared], 0.4 * scores[named], scores)
+
+    def test_idf_is_positive_and_discounts_common_words_only_in_large_scopes(self):
+        for total in (1, 2, 99, 100, 101, 5000):
+            weights = [_idf(total, df) for df in range(total + 1)]
+            self.assertGreaterEqual(min(weights), 0.01, total)
+            self.assertEqual(weights, sorted(weights, reverse=True), total)  # rarer never weighs less
+        self.assertEqual(_idf(1000, 1000), 0.01)
+        self.assertEqual(_idf(1000, 500), 0.01)
+        self.assertAlmostEqual(_idf(1000, 3), math.log(997.5 / 3.5))
+        self.assertGreater(_idf(5, 5), 0.5)
+
+    def test_length_is_counted_in_words(self):
+        # the same number of words, very different numbers of characters
+        short = self.add("kayak a b c d")
+        long = self.add("kayak extraordinarily incomprehensible internationalization counterrevolutionaries")
+        for n in range(6):
+            self.add(f"Unrelated filler number {n}")
+        scores = self.bm25("kayak")
+        self.assertAlmostEqual(scores[short], scores[long])
+
+
+class EntityExpansionQueries(_Case):
+    def expand(self, heads: list[str], where: str, params: list[str], k: int) -> tuple[list[str], list[str]]:
+        head = [self.s.get(i) for i in heads]
+        for m in head:
+            m.score = 1.0
+        seen: list[str] = []
+        self.s._conn.set_trace_callback(seen.append)
+        try:
+            out = self.s._expand_entities(head, where, params, k, T0, True)
+        finally:
+            self.s._conn.set_trace_callback(None)
+        return [m.id for m in out], seen
+
+    def test_query_count_does_not_grow_with_the_head(self):
+        ids = [self.add(f"[[project:Zorgblatt]] entry {n} for [[person:Crew{n % 7}]]") for n in range(120)]
+        few_out, few = self.expand(ids[:2], "m.scope=?", ["a"], 1)
+        many_out, many = self.expand(ids[:100], "m.scope=?", ["a"], 50)
+        self.assertEqual(len(many), len(few))
+        self.assertLessEqual(len(many), 3)
+        self.assertGreater(len(few_out), 2)
+        self.assertGreater(len(many_out), 100)
+
+    def test_a_head_over_one_chunk_is_read_in_chunks(self):
+        ids = [self.add(f"[[project:Zorgblatt]] entry {n}") for n in range(520)]
+        out, queries = self.expand(ids[:510], "m.scope=?", ["a"], 300)
+        self.assertEqual(sum("me.memory_id IN" in q for q in queries), 2)
+        self.assertEqual(len(out), 520)
+
+    def test_mentions_and_explicit_links_stay_scope_local(self):
+        mentioned = self.add("Priya owns billing", scope="b")
+        self.add("Priya reviews the invoices", scope="b")
+        lone = self.add("Priya wrote the ledger", scope="a")
+        # inferred, one readable mention: nothing to traverse, however often other scopes mention it
+        out, _ = self.expand([mentioned], "m.scope=?", ["a"], 5)
+        self.assertEqual(out, [mentioned])
+        # an explicit link in an unreadable scope does not count either
+        self.s.link(mentioned, "Priya", kind="person")
+        out, _ = self.expand([mentioned], "m.scope=?", ["a"], 5)
+        self.assertEqual(out, [mentioned])
+        # a readable explicit link makes one readable mention enough
+        self.s.link(lone, "Priya", kind="person")
+        out, _ = self.expand([mentioned], "m.scope=?", ["a"], 5)
+        self.assertEqual(out, [mentioned, lone])
+
+
+if __name__ == "__main__":
+    unittest.main()
