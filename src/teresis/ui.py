@@ -7,6 +7,7 @@ pin / edit / forget without touching sqlite3 by hand.
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import threading
@@ -16,6 +17,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
+from .http import _is_loopback
 from .store import MemoryStore
 
 _INDEX = r"""<!doctype html>
@@ -145,7 +147,18 @@ function toast(msg) {
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("on"), 1800);
 }
 async function api(path, opts) {
-  const r = await fetch(path, opts);
+  opts = {...(opts || {})};
+  const tok = sessionStorage.getItem("teresis_token");
+  if (tok) opts.headers = {...(opts.headers || {}), Authorization: "Bearer " + tok};
+  let r = await fetch(path, opts);
+  if (r.status === 401) {
+    const t = prompt("TERESIS_UI_TOKEN");
+    if (t) {
+      sessionStorage.setItem("teresis_token", t);
+      opts.headers = {...(opts.headers || {}), Authorization: "Bearer " + t};
+      r = await fetch(path, opts);
+    }
+  }
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
   return r.json();
 }
@@ -300,7 +313,7 @@ def make_handler(store: MemoryStore, token: str | None = None):
             if not token:
                 return True
             header = self.headers.get("Authorization", "")
-            return header.removeprefix("Bearer ").strip() == token
+            return hmac.compare_digest(header.removeprefix("Bearer ").strip().encode(), token.encode())
 
         def _body(self) -> dict[str, Any]:
             try:
@@ -314,6 +327,8 @@ def make_handler(store: MemoryStore, token: str | None = None):
         # -- routes -------------------------------------------------------
         def do_GET(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
+            if path.startswith("/api/") and not self._authorized():
+                return self._error(401, "missing or bad TERESIS_UI_TOKEN")
             try:
                 if path in ("/", "/index.html"):
                     self._send(200, _INDEX.encode(), "text/html; charset=utf-8")
@@ -361,7 +376,19 @@ def make_handler(store: MemoryStore, token: str | None = None):
                 elif path == "/api/entities":
                     qs = parse_qs(urlparse(self.path).query)
                     limit = min(int((qs.get("limit") or ["50"])[0]), 200)
-                    self._json(store.top_entities(limit=limit))
+                    scope = (qs.get("scope") or [None])[0]
+                    if scope:
+                        rows = store._q(
+                            "SELECT e.key, e.name, e.kind, e.explicit, e.mentions, count(me.memory_id) AS memories"
+                            " FROM entities e JOIN memory_entities me ON me.entity_key=e.key"
+                            " JOIN memories m ON m.id=me.memory_id"
+                            " WHERE m.scope = ? AND m.deleted_at IS NULL"
+                            " GROUP BY e.key ORDER BY memories DESC, e.mentions DESC, e.key LIMIT ?",
+                            [scope, limit],
+                        )
+                        self._json([dict(r) for r in rows])
+                    else:
+                        self._json(store.top_entities(limit=limit))
                 else:
                     self._error(404, "not found")
             except Exception as exc:  # keep the UI alive on a bad query
@@ -417,11 +444,13 @@ def make_handler(store: MemoryStore, token: str | None = None):
 def serve(store: MemoryStore, *, host: str = "127.0.0.1", port: int = 7878, open_browser: bool = True) -> None:
     """Serve the inspector until interrupted."""
     token = os.environ.get("TERESIS_UI_TOKEN") or None
+    if not _is_loopback(host) and not token:
+        raise ValueError("refusing to bind non-loopback host without TERESIS_UI_TOKEN")
     httpd = ThreadingHTTPServer((host, port), make_handler(store, token))
     url = f"http://{host}:{httpd.server_address[1]}/"
     print(f"teresis ui on {url}  (db: {store.path})", flush=True)
     if token:
-        print("TERESIS_UI_TOKEN is set: writes need `Authorization: Bearer <token>`", flush=True)
+        print("TERESIS_UI_TOKEN is set: the API needs `Authorization: Bearer <token>`", flush=True)
     if open_browser:
         threading.Timer(0.4, lambda: webbrowser.open(url)).start()
     try:

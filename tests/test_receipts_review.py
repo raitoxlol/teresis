@@ -155,7 +155,7 @@ class WhyBoundsTests(ProviderMixin, unittest.TestCase):
         self.check(out, len(ids))
         self.assertEqual(out["receipts"][0]["id"], self.keyed)
         self.assertTrue(out["receipts"][0]["replaced"])
-        text, data = Server(self.p._store).call_tool("memory_why", {"ids": ids})
+        text, data = Server(self.p._store, allow_private=True).call_tool("memory_why", {"ids": ids})
         self.assertEqual(text, out["result"])
 
     def test_no_argument_path(self):

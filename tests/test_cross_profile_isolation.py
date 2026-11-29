@@ -14,7 +14,8 @@ class IsolationTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.addCleanup(self.store.close)
         self.birch = Server(self.store, default_scope="hermes/birch")
-        self.glob = Server(self.store)
+        self.glob = Server(self.store, allow_private=True)
+        self.desktop = Server(self.store)
 
     def test_scoped_server_cannot_touch_siblings(self):
         s = self.store
@@ -192,3 +193,57 @@ class IsolationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DesktopScopeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.s = MemoryStore(Path(self.tmp.name) / "m.db", embedder=None)
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(self.s.close)
+        self.desktop = Server(self.s)
+        self.admin = Server(self.s, allow_private=True)
+        self.priv = self.s.remember("private ocelot secret plan", scope="hermes/atlas")
+        self.priv2 = self.s.remember("private ocelot secret plan changed", scope="hermes/atlas", key="plan")
+        self.s.remember("private ocelot secret plan other", scope="hermes/atlas", key="plan")
+        self.shared = {sc: self.s.remember(f"ocelot shared note {sc}", scope=sc)
+                       for sc in ("global", "user", "project/x")}
+
+    def test_default_server_blocks_private_profiles(self):
+        d = self.desktop
+        for tool, args in [("memory_recall", {"query": "ocelot", "scope": "hermes/atlas"}),
+                           ("memory_history", {"id": self.priv.id}),
+                           ("memory_why", {"ids": [self.priv.id]}),
+                           ("memory_forget", {"id": self.priv.id}),
+                           ("memory_remember", {"content": "x", "scope": "hermes/atlas"})]:
+            with self.assertRaises(PermissionError, msg=tool):
+                d.call_tool(tool, args)
+        text, _ = d.call_tool("memory_recall", {"query": "ocelot secret plan"})
+        self.assertNotIn("private", text)
+        _, data = d.call_tool("memory_conflicts", {})
+        self.assertEqual([p for p in data["conflicts"] if p["newer"]["scope"].startswith("hermes")], [])
+        st = d.call_tool("memory_stats", {})[1]
+        self.assertEqual(st["total"], 3)
+        self.assertFalse(any(k.startswith("hermes") for k in st["scopes"]))
+        self.assertIsNotNone(self.s.get(self.priv.id))
+
+    def test_shared_scopes_work(self):
+        for sc in self.shared:
+            text, _ = self.desktop.call_tool("memory_recall", {"query": "ocelot shared note", "scope": sc})
+            self.assertIn(f"ocelot shared note {sc}", text)
+        for sc, m in self.shared.items():
+            self.desktop.call_tool("memory_history", {"id": m.id})
+        self.desktop.call_tool("memory_forget", {"id": self.shared["user"].id})
+        text, _ = self.desktop.call_tool("memory_recall", {"query": "ocelot shared note", "scope": "user"})
+        self.assertNotIn("ocelot shared note user", text)
+
+    def test_allow_private_reaches_everything(self):
+        text, _ = self.admin.call_tool("memory_recall", {"query": "ocelot secret plan", "scope": "hermes/atlas"})
+        self.assertIn("private", text)
+        self.admin.call_tool("memory_history", {"id": self.priv.id})
+        self.assertEqual(self.admin.call_tool("memory_stats", {})[1], self.s.stats())
+
+    def test_explicit_profile_scope_still_works(self):
+        own = Server(self.s, default_scope="hermes/atlas")
+        text, _ = own.call_tool("memory_recall", {"query": "ocelot secret plan"})
+        self.assertIn("private", text)

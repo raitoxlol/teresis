@@ -725,3 +725,17 @@ class HttpTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HttpBindGuardTests(unittest.TestCase):
+    def test_refuses_public_bind_without_token(self):
+        from unittest.mock import patch
+        from teresis.http import serve
+        with tempfile.TemporaryDirectory() as d:
+            store = MemoryStore(Path(d) / "m.db", embedder=None)
+            try:
+                with patch.dict(os.environ, {"TERESIS_HTTP_TOKEN": ""}):
+                    with self.assertRaisesRegex(ValueError, "TERESIS_HTTP_TOKEN"):
+                        serve(store, host="0.0.0.0", port=0)
+            finally:
+                store.close()

@@ -158,3 +158,46 @@ class HermesActivationTests(unittest.TestCase):
             activate("work", self.db)
         self.assertEqual(self.values["memory.provider"], "holographic")
         self.assertEqual(self.writes, [("plugins.teresis.db_path", str(self.db))])
+
+    def _assert_untouched(self):
+        self.assertEqual(self.writes, [])
+        self.assertFalse((self.home / "plugins").exists())
+        self.assertEqual(self.values["memory.provider"], "builtin")
+
+    def test_directory_db_rejected(self):
+        self.db.mkdir()
+        for dry in (False, True):
+            with self.assertRaisesRegex(ValueError, "directory"):
+                activate("work", self.db, dry_run=dry)
+        self._assert_untouched()
+
+    def test_corrupt_db_rejected(self):
+        self.db.write_text("this is not a sqlite database " * 50)
+        for dry in (False, True):
+            with self.assertRaisesRegex(ValueError, "SQLite"):
+                activate("work", self.db, dry_run=dry)
+        self._assert_untouched()
+
+    def test_newer_schema_db_rejected(self):
+        import sqlite3
+        from teresis.store import SCHEMA_VERSION
+        c = sqlite3.connect(self.db)
+        c.execute(f"PRAGMA user_version={SCHEMA_VERSION + 1}")
+        c.execute("CREATE TABLE t(x)")
+        c.commit()
+        c.close()
+        for dry in (False, True):
+            with self.assertRaisesRegex(ValueError, "newer"):
+                activate("work", self.db, dry_run=dry)
+        self._assert_untouched()
+
+    def test_parent_is_file_rejected(self):
+        blocker = self.db.parent / "blocker"
+        blocker.write_text("x")
+        with self.assertRaisesRegex(ValueError, "not a directory"):
+            activate("work", blocker / "m.db")
+        self._assert_untouched()
+
+    def test_dry_run_does_not_create_db(self):
+        self.assertEqual(activate("work", self.db, dry_run=True)["status"], "planned")
+        self.assertFalse(self.db.exists())

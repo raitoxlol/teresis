@@ -154,11 +154,15 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("serve", help="run the MCP server on stdio", parents=[common])
     s.add_argument("-s", "--scope", action="append",
                    help="default scope (repeatable: writes use the first, recall searches all)")
+    s.add_argument("--all-profiles", action="store_true",
+                   help="admin: also reach private hermes/<profile> memories (default: shared scopes only)")
 
     w = sub.add_parser("http", help="run the local HTTP API", parents=[common])
     w.add_argument("--host", default="127.0.0.1")
     w.add_argument("--port", type=int, default=7077)
     w.add_argument("-s", "--scope", action="append")
+    w.add_argument("--all-profiles", action="store_true",
+                   help="admin: also reach private hermes/<profile> memories")
 
     hm = sub.add_parser("hermes", help="Hermes Agent integration")
     hm_sub = hm.add_subparsers(dest="hermes_cmd", required=True)
@@ -565,11 +569,12 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "serve":
             from .mcp import Server
 
-            Server(store, default_scope=args.scope or ["global"]).serve()
+            Server(store, default_scope=args.scope or ["global"], allow_private=args.all_profiles).serve()
         elif args.cmd == "http":
             from .http import serve
 
-            serve(store, host=args.host, port=args.port, default_scope=args.scope or ["global"])
+            serve(store, host=args.host, port=args.port, default_scope=args.scope or ["global"],
+                  allow_private=args.all_profiles)
     except (KeyError, ValueError, RuntimeError) as exc:
         print(f"teresis: {exc}", file=sys.stderr)
         return 1

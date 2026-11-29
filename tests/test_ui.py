@@ -5,9 +5,10 @@ import unittest
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 from teresis import MemoryStore
-from teresis.ui import make_handler
+from teresis.ui import make_handler, serve
 
 
 class UiTests(unittest.TestCase):
@@ -88,6 +89,50 @@ class UiTests(unittest.TestCase):
         _, ents = self.get("/api/entities?limit=10")
         self.assertTrue(any(e["key"] == "atlas" for e in ents))
 
+
+
+    def test_api_get_requires_token(self):
+        import urllib.error
+        for path in ("/api/stats", "/api/scopes", "/api/memories", "/api/entities", "/api/recall?q=a"):
+            for hdr in ({}, {"Authorization": "Bearer nope"}):
+                with self.assertRaises(urllib.error.HTTPError) as cm:
+                    urllib.request.urlopen(urllib.request.Request(self.base + path, headers=hdr))
+                self.assertEqual(cm.exception.code, 401, path)
+
+    def test_entities_scope_filter(self):
+        self.store.remember("Zebra stripes are unique", scope="project/other")
+        _, all_rows = self.get("/api/entities")
+        _, rows = self.get("/api/entities?scope=project/atlas")
+        keys = {r["key"] for r in rows}
+        self.assertIn("atlas", keys)
+        self.assertNotIn("zebra", keys)
+        self.assertIn("zebra", {r["key"] for r in all_rows})
+
+    def test_serve_refuses_public_bind_without_token(self):
+        with patch.dict("os.environ", {"TERESIS_UI_TOKEN": ""}):
+            with self.assertRaisesRegex(ValueError, "TERESIS_UI_TOKEN"):
+                serve(self.store, host="0.0.0.0", port=0, open_browser=False)
+
+
+class UiLoopbackNoTokenTests(unittest.TestCase):
+    def test_loopback_without_token_works(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        store = MemoryStore(Path(d.name) / "ui.db", embedder=None)
+        self.addCleanup(store.close)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(store, None))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        with urllib.request.urlopen(f"http://127.0.0.1:{httpd.server_address[1]}/api/stats") as r:
+            self.assertEqual(r.status, 200)
+
+    def test_is_loopback(self):
+        from teresis.http import _is_loopback
+        for h in ("127.0.0.1", "127.1.2.3", "::1", "localhost"):
+            self.assertTrue(_is_loopback(h), h)
+        for h in ("0.0.0.0", "::", "192.168.1.5", "example.com", ""):
+            self.assertFalse(_is_loopback(h), h)
 
 if __name__ == "__main__":
     unittest.main()

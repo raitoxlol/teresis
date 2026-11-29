@@ -292,12 +292,14 @@ def _fmt(mems) -> str:
 
 
 class Server:
-    def __init__(self, store: MemoryStore, default_scope: str | list[str] = "global", scope_guard=None):
+    def __init__(self, store: MemoryStore, default_scope: str | list[str] = "global", scope_guard=None,
+                 allow_private: bool = False):
         """``default_scope`` may be a list: writes go to the first scope, reads search all of them."""
         self.store = store
         self.read_scopes = [default_scope] if isinstance(default_scope, str) else list(default_scope)
         self.write_scope = self.read_scopes[0]
         self.scope_guard = scope_guard
+        self.allow_private = allow_private
         self.client_name: str | None = None  # from initialize.clientInfo.name
         self.touch = True  # recall bookkeeping (access counts); off for read-only callers
 
@@ -306,12 +308,15 @@ class Server:
         ``hermes/<profile>`` namespaces are private (as in the Hermes provider): a server reaches one
         only when it is one of its own scopes or under one -- never a sibling such as
         ``hermes/ops-staging`` next to ``hermes/ops``. Shared scopes (user, global, project/...)
-        stay reachable, and a server scoped to ``global`` reaches everything."""
+        stay reachable. ``global`` does not grant access to them; ``allow_private`` (``--all-profiles``)
+        is the explicit admin override."""
         if self.scope_guard:
             return bool(self.scope_guard(scope))
+        if self.allow_private:
+            return True
         scope = (scope or "global").strip("/ ") or "global"
         own = [(r or "global").strip("/ ") or "global" for r in self.read_scopes]
-        if "global" in own or not (scope == "hermes" or scope.startswith("hermes/")):
+        if not (scope == "hermes" or scope.startswith("hermes/")):
             return True
         return any(scope == r or scope.startswith(r + "/") for r in own)
 
@@ -331,8 +336,7 @@ class Server:
         return clean_agent(args.get("agent")) or self.client_name
 
     def _restricted(self) -> bool:
-        own = [(r or "global").strip("/ ") or "global" for r in self.read_scopes]
-        return bool(self.scope_guard) or "global" not in own
+        return bool(self.scope_guard) or not self.allow_private
 
     def _require_scopes(self, scope: Any) -> None:
         for x in ([scope] if isinstance(scope, str) else list(scope or [])):

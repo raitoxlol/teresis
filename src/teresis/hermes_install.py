@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
+import stat
 import subprocess
 from pathlib import Path
 
@@ -14,6 +16,41 @@ from .store import default_db_path
 _BUILTIN = {"", "default", "builtin", "built-in", "none"}
 _PROVIDER_KEY = "memory.provider"
 _DB_KEY = "plugins.teresis.db_path"
+
+
+def _validate_db(path: Path, dry_run: bool) -> None:
+    """Fail before any Hermes config write if ``path`` cannot serve as a Teresis database."""
+    if path.exists():
+        mode = path.stat().st_mode
+        if stat.S_ISDIR(mode):
+            raise ValueError(f"Teresis db_path {path} is a directory, not a SQLite database file")
+        if not stat.S_ISREG(mode):
+            raise ValueError(f"Teresis db_path {path} is not a regular file")
+        if not os.access(path, os.R_OK | os.W_OK):
+            raise ValueError(f"Teresis db_path {path} is not readable and writable")
+        from .store import SCHEMA_VERSION
+
+        try:
+            conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=5)
+            try:
+                if conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    raise sqlite3.DatabaseError("integrity check failed")
+                found = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            finally:
+                conn.close()
+        except sqlite3.Error as exc:
+            raise ValueError(f"Teresis db_path {path} is not a usable SQLite database: {exc}") from exc
+        if found > SCHEMA_VERSION:
+            raise ValueError(f"Teresis db_path {path} has schema version {found}, newer than this build "
+                             f"supports ({SCHEMA_VERSION})")
+        return
+    parent = path.parent
+    while not parent.exists() and parent != parent.parent:
+        parent = parent.parent
+    if not parent.is_dir():
+        raise ValueError(f"Teresis db_path parent {parent} is not a directory")
+    if not os.access(parent, os.W_OK | os.X_OK):
+        raise ValueError(f"Teresis db_path directory {parent} is not writable")
 
 
 def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool = False) -> dict[str, str]:
@@ -77,6 +114,8 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
     if pinned is not None and pinned.resolve() != path:
         raise ValueError(f"Hermes profile {profile!r} already has a different Teresis db_path; "
                          "choose the same database or change the path explicitly in Hermes")
+
+    _validate_db(path, dry_run)
 
     if plugin_root.is_symlink() or dest.is_symlink():
         raise ValueError("refusing to install through a symlinked Hermes plugin directory")
