@@ -43,7 +43,7 @@ class R2HermesParity(ScenarioCase):
         p = self.hermes()
         res = self.htool(p, "memory_remember", {"content": "The atlas profile deploys with Ansible playbooks"})
         self.assertNotIn("error", res, res)
-        srv = self.server()
+        srv = self.server(scope="hermes/atlas")
         _, why = self.call(srv, "memory_why", {"id": res["id"]})
         receipt = why["receipts"][0]
         self.assert_hermes_agent(receipt.get("agent"))
@@ -67,7 +67,7 @@ class R2HermesParity(ScenarioCase):
         ok = self.htool(p, "memory_update", {"id": mid, "content": "The atlas backup window opens at 02:00",
                                              "expected_revision": rev})
         self.assertNotIn("error", ok, ok)
-        _, hist = self.call(self.server(), "memory_history", {"id": ok["id"]})
+        _, hist = self.call(self.server(scope="hermes/atlas"), "memory_history", {"id": ok["id"]})
         self.assertEqual(hist["versions"][-1]["content"], "The atlas backup window opens at 02:00")
         self.assert_hermes_agent(hist["versions"][-1].get("agent"))
         self.assertEqual(origin_of(hist["versions"][-1]), "assistant-tool")

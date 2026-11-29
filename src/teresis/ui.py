@@ -379,11 +379,11 @@ def make_handler(store: MemoryStore, token: str | None = None):
                     scope = (qs.get("scope") or [None])[0]
                     if scope:
                         rows = store._q(
-                            "SELECT e.key, e.name, e.kind, e.explicit, e.mentions, count(me.memory_id) AS memories"
+                            "SELECT e.key, e.name, e.kind, e.explicit, count(me.memory_id) AS mentions, count(me.memory_id) AS memories"
                             " FROM entities e JOIN memory_entities me ON me.entity_key=e.key"
                             " JOIN memories m ON m.id=me.memory_id"
                             " WHERE m.scope = ? AND m.deleted_at IS NULL"
-                            " GROUP BY e.key ORDER BY memories DESC, e.mentions DESC, e.key LIMIT ?",
+                            " GROUP BY e.key ORDER BY memories DESC, e.key LIMIT ?",
                             [scope, limit],
                         )
                         self._json([dict(r) for r in rows])

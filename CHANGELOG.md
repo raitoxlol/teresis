@@ -23,6 +23,22 @@
 - The Hermes provider records `hermes/<profile>` as the agent of its writes. Subagent, cron and flush contexts no longer write recall bookkeeping.
 - Unkeyed corrections: "moved from 9:30 to 10:15" links; a "moved X from A" about another subject no longer marks an unrelated statement as corrected; `memory_context` leaves out a statement whose correction it already holds. "When" questions rank memories that state a time or date slightly higher.
 
+### Release candidate
+- Recall (FTS and trigram) is scope-invariant past 1,000 candidates; `abstain_weak`, `_expand_entities` and `stats` are scope-local; `conflicts` filters in SQL and uses a new `ix_mem_superseded` index.
+- `hermes/<profile>` isolation holds across all MCP tools. Desktop `teresis serve --scope global` isolates private Hermes profiles by default (`--all-profiles` is the admin opt-in); successor redaction fails closed.
+- Sync tombstones are causal: they carry `row_updated_at`, cutoffs do not depend on delivery order, peer tombstones delete with `cascade=False`, a duplicate save does not resurrect a hard-forgotten row, and soft-delete and supersession propagate. Bundle export uses `O_EXCL|O_NOFOLLOW`. JSONL export/import round-trips tombstones; a legacy tombstone without `row_updated_at` keeps its `deleted_at` cutoff, and a newer import clears the stored tombstone. `maintain()` scrubs orphan entities and retries on a busy WAL.
+- Obsidian vault import is atomic (`store.transaction()` savepoints) and detects slot clashes, stale delete revisions and DB conflicts for claimed plain notes. Manifests are validated strictly; user YAML properties (`aliases`, `cssclasses`, block-list `tags`) are preserved; an opaque `claim_hash` blocks re-import of hard-forgotten notes; scan, write and remove use `dir_fd`-anchored `O_NOFOLLOW|O_NONBLOCK` operations.
+- `teresis ui` and `teresis http` refuse non-loopback binds without a token and require Bearer auth on all `/api/*` GET and POST routes. `teresis hermes install --activate` validates the database first.
+- Hermes `on_memory_write("replace")` records assistant provenance.
+- `/api/entities?scope=` returns scope-local mention counts instead of database-wide ones.
+
+### Known limits (local release candidate)
+- Scope isolation is application-level in a shared SQLite file, not an OS security boundary. Use separate databases and OS permissions for strict tenant isolation.
+- Hard-delete WAL truncation is best-effort while external readers hold snapshots; it retries on the next commit or close.
+- Two machines with skewed clocks that both edit a memory before deleting it can still disagree; there are no full vector clocks.
+- Tombstones written before this release have no `claim_hash`.
+- Live Hermes gateway, catalog and upstream `turn_origin` support remain open.
+
 ## v0.1.1 (public preview)
 
 A public preview, not GA. v0.1.0 had no protection against saving system text as memory. This release does.

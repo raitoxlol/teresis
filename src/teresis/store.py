@@ -1880,7 +1880,7 @@ class MemoryStore:
                         continue  # another scope, or edited after what the backup deleted
                     prune.append(mid)
                 self._add_tombstones(c, [mid], at=when, scopes={mid: scope or (row["scope"] if row else None)},
-                                     versions={mid: seen if seen is not None else (row["updated_at"] if row else None)})
+                                     versions={mid: max(cut, float(row["updated_at"] or 0)) if row is not None else cut})
             if prune:
                 self._hard_delete(c, prune, cascade=False)
                 self._pending_scrub = True
@@ -1895,6 +1895,8 @@ class MemoryStore:
                     rscope = str(d.get("scope") or "global").strip("/") or "global"
                     if upd <= st[0] and (st[1] is None or st[1] == rscope):
                         continue  # hard-forgotten here: a stale backup must not bring it back
+                    if upd > st[0] and (st[1] is None or st[1] == rscope):
+                        c.execute("DELETE FROM tombstones WHERE id=?", [d.get("id")])
                 d = {**d, "content": _secrets.redact_secrets(str(d["content"]))[0]}  # never restore a raw credential
                 tags = d.get("tags") or []
                 c.execute(

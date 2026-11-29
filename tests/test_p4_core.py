@@ -151,6 +151,20 @@ class P4CoreTests(unittest.TestCase):
         self.assertIsNone(s.get(a))
         self.assertIsNotNone(s.get(b))
 
+    def test_import_legacy_tombstone_keeps_deleted_at_cutoff(self):
+        s, c = self.store("l.db")
+        a = s.remember("alpha record one").id
+        rec = next(s.export())
+        s.import_([{"tombstone": a, "deleted_at": T0 + 5}])
+        self.assertIsNone(s.get(a))
+        self.assertEqual(s._tombstone_state(s._conn, [a])[a][0], T0 + 5)
+        old = {**rec, "updated_at": T0 + 3}
+        s.import_([old])
+        self.assertIsNone(s.get(a))
+        s.import_([{**old, "updated_at": T0 + 6}])
+        self.assertIsNotNone(s.get(a))
+        self.assertFalse(s.is_tombstoned(a))
+
     def test_hermes_replace_stamps_assistant_provenance(self):
         db = str(Path(self._tmp.name) / "h.db")
         p = TeresisMemoryProvider(config={"db_path": db})
