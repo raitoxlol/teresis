@@ -41,6 +41,11 @@ def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
         status = "candidate"
     else:
         status = "current"
+    succ_id = m.superseded_by
+    if succ_id and allowed is not None:
+        succ = store.get(succ_id)
+        if succ is not None and not allowed(succ.scope):
+            succ_id = None
     chain = store.history(memory_id, allowed=allowed)
     pos = next((i for i, v in enumerate(chain) if v.id == m.id), 0)
     earlier = [v for v in chain[:pos] if v.id != m.id][-3:]
@@ -64,7 +69,7 @@ def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
         "session_id": meta.get("session_id") or None,
         "created": day_of(m.created_at),
         "status": status,
-        "superseded_by": m.superseded_by,
+        "superseded_by": succ_id,
         "kept_via": meta.get("promoted_by") or None,
         "replaced": replaced,
     }

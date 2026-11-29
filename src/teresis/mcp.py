@@ -323,23 +323,43 @@ class Server:
             row = self.store.get(str(mid))
             if row is not None and not self._scope_ok(row.scope):
                 raise PermissionError(f"memory {mid} is outside this server's scopes; nothing was read or changed")
-        if a.get("scope") and a.get("key") and not self._scope_ok(str(a["scope"])):
+        if a.get("scope") and not self._scope_ok(str(a["scope"])):
             raise PermissionError(f"scope {a['scope']} is outside this server's scopes; nothing was read or changed")
 
     def _agent(self, args: dict) -> str | None:
         """Explicit ``agent`` argument, else the MCP client's own name from initialize."""
         return clean_agent(args.get("agent")) or self.client_name
 
+    def _restricted(self) -> bool:
+        own = [(r or "global").strip("/ ") or "global" for r in self.read_scopes]
+        return bool(self.scope_guard) or "global" not in own
+
+    def _require_scopes(self, scope: Any) -> None:
+        for x in ([scope] if isinstance(scope, str) else list(scope or [])):
+            if not self._scope_ok(str(x)):
+                raise PermissionError(f"scope {x} is outside this server's scopes; nothing was read or changed")
+
     def _guarded_read(self, args: dict) -> tuple[str | list[str], bool]:
-        """Read scopes for a search, filtered by ``scope_guard`` (then searched without inheritance)."""
+        """Read scopes for a search: an explicit unauthorized scope is refused, and a restricted server
+        expands inheritance itself, keeping only scopes it may read (then searches without inheritance)."""
+        self._require_scopes(args.get("scope"))
         scope, inherit = self._read_scope(args), args.get("inherit", True)
-        if self.scope_guard:
+        if self._restricted():
             from .store import scope_chain
             scopes = [scope] if isinstance(scope, str) else scope
             scope = list(dict.fromkeys(x for s in scopes for x in (scope_chain(s) if inherit else [s])
-                                       if self.scope_guard(x)))
+                                       if self._scope_ok(x)))
             inherit = False
         return scope, inherit
+
+    def _hide_successor(self, m):
+        """``m`` without a ``superseded_by`` id that points into a scope this server may not read."""
+        if m.superseded_by and self._restricted():
+            succ = self.store.get(m.superseded_by)
+            if succ is not None and not self._scope_ok(succ.scope):
+                from dataclasses import replace
+                return replace(m, superseded_by=None)
+        return m
 
     def _forget_by_query(self, a: dict) -> tuple[str, dict]:
         """Forget by description, safely.
@@ -355,7 +375,7 @@ class Server:
 
         query = str(a.get("query") or "").strip()
         scope, inherit = self._guarded_read(a)
-        hits = self.store.recall(query, scope=scope, inherit=inherit, k=10, touch=False,
+        hits = self.store.recall(query, scope=scope, inherit=inherit, k=1000, touch=False,
                                  exclude_kinds=("episode",), expand_entities=False)
         from .evidence import PREFETCH_WEAK
 
@@ -375,6 +395,9 @@ class Server:
             held = len(distinct & terms)
             if cover >= 0.5 and len(q_terms & terms) >= 2 and held >= 2 and held * 2 > len(distinct):
                 strong.append(m)
+        if len(cands) > 10:
+            sid = {m.id for m in strong} if len(strong) > 1 else set()
+            cands = [c for i, c in enumerate(cands) if i < 10 or c["id"] in sid]
         listing = "\n".join(f"[{c['id']}] ({c['scope']}) {c['content']}" for c in cands)
         if not a.get("confirm"):
             text = (f"nothing deleted: {len(cands)} candidate(s). Forget one by id, or repeat with "
@@ -414,6 +437,7 @@ class Server:
             if hit:
                 raise ValueError(_threats.rejection_message(hit))
         if name == "memory_remember":
+            self._require_scopes(self._scope(a))
             meta = {"origin": "assistant-tool", "trust": "assistant"}
             if agent := self._agent(a):
                 meta["agent"] = agent
@@ -431,16 +455,12 @@ class Server:
                 tags=a.get("tags"), k=int(a.get("k", 8)), budget_tokens=a.get("budget_tokens"),
                 touch=self.touch,
             )
-            mems = s.abstain_weak(a.get("query", ""), mems)
+            mems = s.abstain_weak(a.get("query", ""), mems, scope=scope, inherit=inherit)
             return _fmt(mems), {"memories": _clip_dicts(mems)}
         if name == "memory_context":
-            scope = self._read_scope(a)
-            if self.scope_guard:
-                from .store import scope_chain
-                scopes = [scope] if isinstance(scope, str) else scope
-                scope = list(dict.fromkeys(x for s in scopes for x in scope_chain(s) if self.scope_guard(x)))
-            block = s.context(scope, query=a.get("query", ""), budget_tokens=int(a.get("budget_tokens", 1200)), inherit=not bool(self.scope_guard),
-                              touch=self.touch)
+            scope, inherit = self._guarded_read({"scope": a.get("scope")})
+            block = s.context(scope, query=a.get("query", ""), budget_tokens=int(a.get("budget_tokens", 1200)),
+                              inherit=inherit, touch=self.touch)
             return block or "No memories in this scope yet.", {"context": block}
         if name == "memory_update":
             changes = {k: a[k] for k in ("importance", "pinned", "tags") if k in a}
@@ -460,6 +480,7 @@ class Server:
             return f"forgot {n} memor{'y' if n == 1 else 'ies'}", {"forgotten": n}
         if name == "memory_history":
             mems = s.history(a.get("id"), scope=a.get("scope"), key=a.get("key"), allowed=self._scope_ok)
+            mems = [self._hide_successor(m) for m in mems]
             return _fmt(mems), {"versions": _clip_dicts(mems)}
         if name == "memory_why":
             ids = [str(i) for i in (a.get("ids") or [])] + ([str(a["id"])] if a.get("id") else [])
@@ -470,14 +491,22 @@ class Server:
             r = s.feedback(a["id"], bool(a["helpful"]))
             return f"importance now {r['importance']}" + (" (flagged for review)" if r["flagged"] else ""), r
         if name == "memory_conflicts":
-            pairs = s.conflicts(a.get("scope"), limit=int(a.get("limit", 20)))
+            limit = int(a.get("limit", 20))
+            if a.get("scope"):
+                self._require_scopes(a["scope"])
+                pairs = s.conflicts(a["scope"], limit=limit)
+            elif self._restricted():
+                pairs = [p for p in s.conflicts(None, limit=10**9) if self._scope_ok(p["newer"]["scope"])
+                         and self._scope_ok(p["older"]["scope"])][:limit]
+            else:
+                pairs = s.conflicts(None, limit=limit)
             if not pairs:
                 return "No likely conflicts.", {"conflicts": []}
             text = "\n".join(f"{p['similarity']:.2f}  [{p['newer']['id']}] {p['newer']['content']}\n"
                              f"      vs [{p['older']['id']}] {p['older']['content']}" for p in pairs)
             return text, {"conflicts": pairs}
         if name == "memory_stats":
-            st = s.stats()
+            st = s.stats(self._scope_ok if self._restricted() else None)
             return json.dumps(st, indent=2), st
         raise KeyError(f"unknown tool: {name}")
 

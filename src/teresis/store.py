@@ -1230,7 +1230,8 @@ class MemoryStore:
         return out
 
     def abstain_weak(self, query: str, mems: list[Memory], *, min_terms: float = 0.34,
-                     min_weight: float = 0.15) -> list[Memory]:
+                     min_weight: float = 0.15, scope: str | Sequence[str] | None = None,
+                     inherit: bool = True) -> list[Memory]:
         """Drop lexical hits that only share filler with the question.
 
         A hit is dropped when it holds under ``min_terms`` of the query's meaningful terms AND those
@@ -1245,6 +1246,9 @@ class MemoryStore:
         if len(q_terms) < 3:
             return mems
         active, aparams = self._active_sql("m")
+        if scope is not None:
+            scope_sql, sparams = self._scope_filter(scope, inherit)
+            active, aparams = f"{active} AND {scope_sql}", [*aparams, *sparams]
         total = self._q(f"SELECT count(*) FROM memories m WHERE {active}", aparams)[0][0] or 1
         idf: dict[str, float] = {}
         for stem, tok in q_terms.items():
@@ -1600,27 +1604,43 @@ class MemoryStore:
             scored.sort(key=lambda m: m.score or 0, reverse=True)
         return scored
 
-    def stats(self) -> dict[str, Any]:
+    def stats(self, allowed: Callable[[str], bool] | None = None) -> dict[str, Any]:
+        """Store totals. With ``allowed`` (a scope predicate) every count covers only readable scopes."""
         now = self.clock()
-        row = self._q(
-            "SELECT count(*) total,"
+        rows = self._q(
+            "SELECT scope, count(*) total,"
             " sum(superseded_by IS NULL AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)) active,"
-            " sum(superseded_by IS NOT NULL) superseded, sum(deleted_at IS NOT NULL) deleted FROM memories",
+            " sum(superseded_by IS NOT NULL) superseded, sum(deleted_at IS NOT NULL) deleted,"
+            " sum(superseded_by IS NULL AND deleted_at IS NULL) live FROM memories GROUP BY scope",
             [now],
-        )[0]
-        scopes = self._q(
-            "SELECT scope, count(*) n FROM memories WHERE superseded_by IS NULL AND deleted_at IS NULL "
-            "GROUP BY scope ORDER BY n DESC LIMIT 50"
         )
-        vecs = self._q("SELECT count(*) FROM vectors")[0][0]
+        if allowed is not None:
+            rows = [r for r in rows if allowed(r["scope"])]
+        row = {k: sum(int(r[k] or 0) for r in rows) for k in ("total", "active", "superseded", "deleted")}
+        scopes = sorted(((r["scope"], int(r["live"] or 0)) for r in rows if r["live"]), key=lambda x: -x[1])[:50]
+        if allowed is None:
+            vecs = self._q("SELECT count(*) FROM vectors")[0][0]
+            ents = self._q("SELECT count(*) FROM entities")[0][0]
+            links = self._q("SELECT count(*) FROM memory_entities")[0][0]
+        else:
+            ok = [r["scope"] for r in rows]
+            marks = ",".join("?" * len(ok))
+            vecs = links = ents = 0
+            if ok:
+                vecs = self._q(f"SELECT count(*) FROM vectors v JOIN memories m ON m.id=v.memory_id "
+                               f"WHERE m.scope IN ({marks})", ok)[0][0]
+                links = self._q(f"SELECT count(*) FROM memory_entities e JOIN memories m ON m.id=e.memory_id "
+                                f"WHERE m.scope IN ({marks})", ok)[0][0]
+                ents = self._q(f"SELECT count(DISTINCT e.entity_key) FROM memory_entities e JOIN memories m "
+                               f"ON m.id=e.memory_id WHERE m.scope IN ({marks})", ok)[0][0]
         return {
             "path": str(self.path),
-            **{k: int(row[k] or 0) for k in ("total", "active", "superseded", "deleted")},
+            **row,
             "vectors": vecs,
-            "entities": self._q("SELECT count(*) FROM entities")[0][0],
-            "links": self._q("SELECT count(*) FROM memory_entities")[0][0],
+            "entities": ents,
+            "links": links,
             "embedder": self.embedder.name if self.embedder else None,
-            "scopes": {r["scope"]: r["n"] for r in scopes},
+            "scopes": dict(scopes),
         }
 
     def maintain(self, *, purge_deleted_days: float = 30.0, vacuum: bool = False) -> dict[str, int]:
