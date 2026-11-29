@@ -277,7 +277,7 @@ class RevisionConflict(ValueError):
     """A write named an ``expected_revision`` that is no longer the memory's current one."""
 
     def __init__(self, memory_id: str, current: str | None, expected: str, superseded_by: str | None = None):
-        self.memory_id, self.current, self.expected = memory_id, current, expected
+        self.memory_id, self.current, self.expected, self.superseded_by = memory_id, current, expected, superseded_by
         if current is None:
             msg = f"memory {memory_id} no longer exists; nothing changed"
         else:
@@ -1208,6 +1208,26 @@ class MemoryStore:
         scored.sort(key=lambda m: m.score or 0, reverse=True)
         return scored
 
+    def active_lexical_matches(self, query: str, *, scope: str | Sequence[str] | None = None, inherit: bool = True,
+                        exclude_kinds: Sequence[str] = ()) -> list[Memory]:
+        """Every active memory in ``scope`` that matches ``query`` lexically (no cutoff), best first."""
+        fq = T.fts_query((query or "").strip())
+        if not fq:
+            return []
+        active, aparams = self._active_sql("m")
+        scope_sql, sparams = self._scope_filter(scope, inherit)
+        extra, eparams = "", []
+        if exclude_kinds:
+            extra = f" AND m.kind NOT IN ({','.join('?' * len(exclude_kinds))})"
+            eparams = list(exclude_kinds)
+        base_where, base_params = f"{active} AND {scope_sql}{extra}", [*aparams, *sparams, *eparams]
+        rows = self._q(f"SELECT m.* FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
+                       f"WHERE memories_fts MATCH ? AND {base_where} ORDER BY m.id", [fq, *base_params])
+        if not rows:
+            return []
+        local = self._visible_bm25(fq, rows, base_where, base_params)
+        return [Memory.from_row(r) for r in sorted(rows, key=lambda r: (-local[r["id"]], r["id"]))]
+
     def _visible_bm25(self, fq: str, rows: list[sqlite3.Row], base_where: str,
                       base_params: list[Any]) -> dict[str, float]:
         """BM25 (k1=1.2, b=0.75; content 1.0, tags 0.6, key 1.5) of ``rows`` for the OR-query
@@ -1454,11 +1474,18 @@ class MemoryStore:
         return {"id": memory_id, "importance": round(m.importance, 3), "flagged": m.importance <= 0.1}
 
     def conflicts(self, scope: str | Sequence[str] | None = None, *, limit: int = 20,
-                  low: float = 0.3, high: float = 0.9) -> list[dict[str, Any]]:
+                  low: float = 0.3, high: float = 0.9,
+                  allowed: Callable[[str], bool] | None = None) -> list[dict[str, Any]]:
         """Pairs of active memories that talk about the same thing but differ: likely contradictions or
         stale facts to resolve with a key, update, or forget. Lexical overlap between ``low`` and ``high``."""
         active, aparams = self._active_sql("m")
         scope_sql, sparams = self._scope_filter(scope, False)
+        if scope is None and allowed is not None:
+            ok = [r[0] for r in self._q(f"SELECT DISTINCT m.scope FROM memories m WHERE {active}", aparams)
+                  if allowed(r[0])]
+            if not ok:
+                return []
+            scope_sql, sparams = f"m.scope IN ({','.join('?' * len(ok))})", ok
         rows = self._q(
             f"SELECT * FROM memories m WHERE {active} AND {scope_sql} AND m.kind != 'episode' "
             f"ORDER BY updated_at DESC LIMIT 2000",

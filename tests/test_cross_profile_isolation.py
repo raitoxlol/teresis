@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 from teresis import MemoryStore
+from teresis.store import RevisionConflict
 from teresis.mcp import Server
 
 
@@ -81,6 +82,63 @@ class IsolationTests(unittest.TestCase):
         self.assertEqual(d["forgotten"], 0)
         self.assertLessEqual(len(d["candidates"]), 10 + 15)
         self.assertEqual(len([m for m in s.recall("", scope="global", k=100)]), 15)
+
+    def test_confirm_forget_refuses_with_1005_pinned_partials(self):
+        s = self.store
+        for i in range(1005):
+            s.remember(f"passport renewal partial filler{i}", scope="global", pinned=True, importance=1.0)
+        a = s.remember("passport renewal appointment office downtown", scope="global")
+        b = s.remember("passport renewal appointment embassy uptown", scope="global")
+        _, d = self.glob.call_tool("memory_forget", {"query": "passport renewal appointment", "confirm": True})
+        self.assertEqual(d["forgotten"], 0)
+        self.assertIsNotNone(s.get(a.id))
+        self.assertIsNotNone(s.get(b.id))
+
+    def _foreign_successor(self):
+        s = self.store
+        a = s.remember("birch shared draft", scope="hermes/birch")
+        b = s.remember("atlas replacement", scope="hermes/atlas")
+        with s._write() as c:
+            c.execute("UPDATE memories SET superseded_by=? WHERE id=?", [b.id, a.id])
+        return a, b
+
+    def test_revision_conflict_redacts_foreign_successor(self):
+        a, b = self._foreign_successor()
+        for call in (lambda: self.birch.call_tool("memory_update", {"id": a.id, "content": "x y z", "expected_revision": "stale"}),
+                     lambda: self.birch.call_tool("memory_forget", {"id": a.id, "expected_revision": "stale"})):
+            with self.assertRaises(RevisionConflict) as cm:
+                call()
+            self.assertNotIn(b.id, str(cm.exception))
+        with self.assertRaises(RevisionConflict) as cm:
+            self.glob.call_tool("memory_forget", {"id": a.id, "expected_revision": "stale"})
+        self.assertIn(b.id, str(cm.exception))
+
+    def test_hard_deleted_successor_redacted_and_revision_kept(self):
+        a, b = self._foreign_successor()
+        with self.store._write() as c:
+            c.execute("DELETE FROM memories WHERE id=?", [b.id])
+        self.assertIsNone(self.store.get(b.id))
+        true_rev = self.store.get(a.id).revision
+        _, d = self.birch.call_tool("memory_history", {"id": a.id})
+        self.assertFalse(d["versions"][0].get("superseded_by"))
+        self.assertEqual(d["versions"][0]["revision"], true_rev)
+        text, d = self.birch.call_tool("memory_why", {"id": a.id})
+        self.assertFalse(d["receipts"][0]["superseded_by"])
+        self.assertNotIn(b.id, text)
+        with self.assertRaises(RevisionConflict) as cm:
+            self.birch.call_tool("memory_update", {"id": a.id, "content": "x y z", "expected_revision": "stale"})
+        self.assertNotIn(b.id, str(cm.exception))
+
+    def test_foreign_rows_do_not_hide_authorized_conflicts(self):
+        s = self.store
+        s.remember("deploy target is the blue cluster in region east", scope="hermes/alpha")
+        s.remember("deploy target is the green cluster in region east", scope="hermes/alpha")
+        for i in range(2000):
+            s.remember(f"unrelated beta row {i}", scope="hermes/beta")
+        alpha = Server(s, default_scope="hermes/alpha")
+        _, d = alpha.call_tool("memory_conflicts", {})
+        self.assertEqual({p["newer"]["scope"] for p in d["conflicts"]}, {"hermes/alpha"})
+        self.assertTrue(d["conflicts"])
 
     def test_abstain_weak_scope_invariance(self):
         s = self.store

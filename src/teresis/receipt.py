@@ -44,7 +44,7 @@ def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
     succ_id = m.superseded_by
     if succ_id and allowed is not None:
         succ = store.get(succ_id)
-        if succ is not None and not allowed(succ.scope):
+        if succ is None or not allowed(succ.scope):
             succ_id = None
     chain = store.history(memory_id, allowed=allowed)
     pos = next((i for i, v in enumerate(chain) if v.id == m.id), 0)

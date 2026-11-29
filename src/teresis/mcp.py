@@ -9,7 +9,7 @@ from typing import Any, Callable, TextIO
 from . import __version__
 from . import temporal as _temporal
 from . import threats as _threats
-from .store import MemoryStore
+from .store import MemoryStore, RevisionConflict
 
 SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
 
@@ -352,13 +352,18 @@ class Server:
             inherit = False
         return scope, inherit
 
+    def _succ_hidden(self, succ_id: str | None) -> bool:
+        """Restricted servers fail closed: a successor id is shown only if it exists and is readable."""
+        if not succ_id or not self._restricted():
+            return False
+        succ = self.store.get(succ_id)
+        return succ is None or not self._scope_ok(succ.scope)
+
     def _hide_successor(self, m):
-        """``m`` without a ``superseded_by`` id that points into a scope this server may not read."""
-        if m.superseded_by and self._restricted():
-            succ = self.store.get(m.superseded_by)
-            if succ is not None and not self._scope_ok(succ.scope):
-                from dataclasses import replace
-                return replace(m, superseded_by=None)
+        """``m`` without a ``superseded_by`` id that points outside this server's readable scopes (display only)."""
+        if self._succ_hidden(m.superseded_by):
+            from dataclasses import replace
+            return replace(m, superseded_by=None)
         return m
 
     def _forget_by_query(self, a: dict) -> tuple[str, dict]:
@@ -375,8 +380,6 @@ class Server:
 
         query = str(a.get("query") or "").strip()
         scope, inherit = self._guarded_read(a)
-        hits = self.store.recall(query, scope=scope, inherit=inherit, k=1000, touch=False,
-                                 exclude_kinds=("episode",), expand_entities=False)
         from .evidence import PREFETCH_WEAK
 
         q_terms = _text.term_set(query)
@@ -384,38 +387,48 @@ class Server:
         # more than half of them (and at least two), so overlap on generic words ("weekly notes")
         # while the specific ones ("passport renewal") are missing never deletes anything.
         distinct = {t for t in q_terms if len(t) >= 4 and t not in PREFETCH_WEAK}
-        cands, strong = [], []
-        for m in hits:
-            terms = _text.term_set(m.content)
-            cover = len(q_terms & terms) / len(q_terms) if q_terms else 0.0
-            if cover <= 0:
-                continue  # fuzzy-only hits never count as a description match
-            cands.append({"id": m.id, "content": _clip(m.content), "scope": m.scope,
-                          "revision": m.revision, "match": round(cover, 2)})
-            held = len(distinct & terms)
-            if cover >= 0.5 and len(q_terms & terms) >= 2 and held >= 2 and held * 2 > len(distinct):
-                strong.append(m)
-        if len(cands) > 10:
-            sid = {m.id for m in strong} if len(strong) > 1 else set()
-            cands = [c for i, c in enumerate(cands) if i < 10 or c["id"] in sid]
-        listing = "\n".join(f"[{c['id']}] ({c['scope']}) {c['content']}" for c in cands)
+
+        def analyse() -> tuple[list[dict], list]:
+            cands, strong = [], []
+            for m in self.store.active_lexical_matches(query, scope=scope, inherit=inherit, exclude_kinds=("episode",)):
+                terms = _text.term_set(m.content)
+                cover = len(q_terms & terms) / len(q_terms) if q_terms else 0.0
+                if cover <= 0:
+                    continue  # fuzzy-only hits never count as a description match
+                cands.append({"id": m.id, "content": _clip(m.content), "scope": m.scope,
+                              "revision": m.revision, "match": round(cover, 2)})
+                held = len(distinct & terms)
+                if cover >= 0.5 and len(q_terms & terms) >= 2 and held >= 2 and held * 2 > len(distinct):
+                    strong.append(m)
+            if len(cands) > 10:
+                sid = {m.id for m in strong} if len(strong) > 1 else set()
+                cands = [c for i, c in enumerate(cands) if i < 10 or c["id"] in sid]
+            return cands, strong
+
         if not a.get("confirm"):
+            cands, _ = analyse()
+            listing = "\n".join(f"[{c['id']}] ({c['scope']}) {c['content']}" for c in cands)
             text = (f"nothing deleted: {len(cands)} candidate(s). Forget one by id, or repeat with "
                     f"confirm=true to delete a single clear match.\n{listing}" if cands else
                     "nothing deleted: no memory matches that description.")
             return text, {"forgotten": 0, "candidates": cands}
-        if len(strong) != 1:
-            why = "no memory clearly matches" if not strong else f"{len(strong)} memories match about equally"
-            text = f"nothing deleted: {why}. Forget one by id.\n{listing}".rstrip()
-            return text, {"forgotten": 0, "candidates": cands}
-        target = strong[0]
-        expected = _opt_str(a.get("expected_revision"))
-        if expected is not None and target.revision != expected:
-            text = (f"nothing deleted: [{target.id}] is not the revision you previewed ({expected}); it was "
-                    f"changed or replaced since. Preview again.\n{listing}").rstrip()
-            return text, {"forgotten": 0, "candidates": cands}
-        n = self.store.forget(target.id, hard=bool(a.get("hard", True)), expected_revision=target.revision,
-                              allowed=self._scope_ok)
+        with self.store.transaction():
+            cands, strong = analyse()
+            listing = "\n".join(f"[{c['id']}] ({c['scope']}) {c['content']}" for c in cands)
+            if len(strong) != 1:
+                why = "no memory clearly matches" if not strong else f"{len(strong)} memories match about equally"
+                text = f"nothing deleted: {why}. Forget one by id.\n{listing}".rstrip()
+                return text, {"forgotten": 0, "candidates": cands}
+            target = strong[0]
+            expected = _opt_str(a.get("expected_revision"))
+            if expected is not None and target.revision != expected:
+                text = (f"nothing deleted: [{target.id}] is not the revision you previewed ({expected}); it was "
+                        f"changed or replaced since. Preview again.\n{listing}").rstrip()
+                return text, {"forgotten": 0, "candidates": cands}
+            hard = bool(a.get("hard", True))
+            n = self.store.forget(target.id, hard=hard, expected_revision=target.revision, allowed=self._scope_ok)
+        if n and hard:
+            self.store._scrub_indexes()
         return (f"forgot {n} memor{'y' if n == 1 else 'ies'}: [{target.id}] {_clip(target.content)}",
                 {"forgotten": n, "id": target.id, "candidates": cands})
 
@@ -426,6 +439,14 @@ class Server:
         return args.get("scope") or self.read_scopes
 
     def call_tool(self, name: str, a: dict[str, Any]) -> tuple[str, Any]:
+        try:
+            return self._call_tool(name, a)
+        except RevisionConflict as exc:
+            if exc.superseded_by and self._succ_hidden(exc.superseded_by):
+                raise RevisionConflict(exc.memory_id, exc.current, exc.expected, None) from None
+            raise
+
+    def _call_tool(self, name: str, a: dict[str, Any]) -> tuple[str, Any]:
         if name in ("memory_remember", "memory_update") and len(str(a.get("content") or "")) > MAX_MEMORY_CHARS:
             raise ValueError(f"memory too long ({len(str(a['content']))} chars, max {MAX_MEMORY_CHARS}): "
                              "save a short summary, or split it into separate facts")
@@ -480,13 +501,16 @@ class Server:
             return f"forgot {n} memor{'y' if n == 1 else 'ies'}", {"forgotten": n}
         if name == "memory_history":
             mems = s.history(a.get("id"), scope=a.get("scope"), key=a.get("key"), allowed=self._scope_ok)
-            mems = [self._hide_successor(m) for m in mems]
-            return _fmt(mems), {"versions": _clip_dicts(mems)}
+            versions = _clip_dicts(mems)
+            for d, m in zip(versions, mems):
+                if self._succ_hidden(m.superseded_by):
+                    d.pop("superseded_by", None)
+            return _fmt([self._hide_successor(m) for m in mems]), {"versions": versions}
         if name == "memory_why":
             ids = [str(i) for i in (a.get("ids") or [])] + ([str(a["id"])] if a.get("id") else [])
             if not ids:
                 raise ValueError("memory_why needs an id")
-            return why_reply(s, [("", ids)], allowed=self._scope_ok)
+            return why_reply(s, [("", ids)], allowed=self._scope_ok if self._restricted() else None)
         if name == "memory_feedback":
             r = s.feedback(a["id"], bool(a["helpful"]))
             return f"importance now {r['importance']}" + (" (flagged for review)" if r["flagged"] else ""), r
@@ -496,8 +520,7 @@ class Server:
                 self._require_scopes(a["scope"])
                 pairs = s.conflicts(a["scope"], limit=limit)
             elif self._restricted():
-                pairs = [p for p in s.conflicts(None, limit=10**9) if self._scope_ok(p["newer"]["scope"])
-                         and self._scope_ok(p["older"]["scope"])][:limit]
+                pairs = s.conflicts(None, limit=limit, allowed=self._scope_ok)
             else:
                 pairs = s.conflicts(None, limit=limit)
             if not pairs:
