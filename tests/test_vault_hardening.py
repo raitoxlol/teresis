@@ -79,8 +79,8 @@ class WriteBinding(Base):
 
 
 class NoHardLinks(Base):
-    """Replacing a note where ``os.link`` fails (a filesystem without hard links) loses nothing and
-    never renames anything over the note's name."""
+    """Where ``os.link`` fails, a note is not moved at all; a link that fails only after the preflight
+    probe loses nothing and never renames anything over the note's name."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -89,11 +89,22 @@ class NoHardLinks(Base):
         self.note = self.root / "a.md"
         self.note.write_text("original")
 
-    def _no_link(self, code: int = errno.EPERM, before=None):
+    def _no_link(self, code: int = errno.EPERM):
         def link(*a, **kw):
-            if before:
-                before()
             raise OSError(code, os.strerror(code))
+
+        return mock.patch.object(V.os, "link", link)
+
+    def _install_fails(self, *, restore: bool = False, before=None):
+        """The probe works; linking onto the note's name fails (``restore``: only the install does)."""
+        real = os.link
+
+        def link(src, dst, **kw):
+            if dst == "a.md" and (not restore or str(src).endswith(".teresis-tmp")):
+                if before:
+                    before()
+                raise OSError(errno.EPERM, os.strerror(errno.EPERM))
+            return real(src, dst, **kw)
 
         return mock.patch.object(V.os, "link", link)
 
@@ -111,34 +122,49 @@ class NoHardLinks(Base):
         self.assertEqual(text, "original")
         self.assertIn(str(self.root / name), reason)
 
-    def test_original_is_kept_beside_the_note(self):
-        for code in (errno.EPERM, errno.EOPNOTSUPP):
+    def test_note_is_not_moved(self):
+        inode = self.note.stat().st_ino
+        for code in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS):
             with self.subTest(code=errno.errorcode[code]):
-                for f in self.root.iterdir():
-                    f.unlink()
-                self.note.write_text("original")
-                renames: list = []
-                real = os.rename
-
-                def spy(src, dst, **kw):
-                    renames.append(str(dst))
-                    return real(src, dst, **kw)
-
-                with self._no_link(code), mock.patch.object(V.os, "rename", spy):
+                with self._no_link(code), mock.patch.object(V.os, "rename") as rename:
                     reason = self._replace()
+                rename.assert_not_called()
                 self.assertIn("without hard links", reason)
-                self.assertNotIn("a.md", renames)
-                self._only_backup(self._files(), reason)
+                self.assertEqual(self._files(), {"a.md": "original"})
+                self.assertEqual(self.note.stat().st_ino, inode)
 
-    def test_original_is_restored_when_a_no_replace_link_works(self):
+    def test_note_that_cannot_be_linked_back_is_not_moved(self):
         real = os.link
 
         def link(src, dst, **kw):
-            if str(src).endswith(".teresis-tmp"):
+            if src == "a.md":  # new files can be linked, this one cannot (e.g. another user's)
                 raise OSError(errno.EPERM, os.strerror(errno.EPERM))
             return real(src, dst, **kw)
 
-        with mock.patch.object(V.os, "link", link):
+        with mock.patch.object(V.os, "link", link), mock.patch.object(V.os, "rename") as rename:
+            self.assertIn("nothing was moved", self._replace())
+        rename.assert_not_called()
+        self.assertEqual(self._files(), {"a.md": "original"})
+
+    def test_unremovable_note_is_not_moved(self):
+        V.export(self.s, self.tmp / "exported")
+        self.s.remember("Deploys happen on Tuesdays", scope="work")
+        V.export(self.s, self.tmp / "exported")
+        root = (self.tmp / "exported").resolve()
+        (note,) = V.scan(root)
+        with self._no_link(), mock.patch.object(V.os, "rename") as rename:
+            self.assertFalse(V._remove_note(root, note))
+        rename.assert_not_called()
+        self.assertEqual(note.path.read_text(), note.text)
+
+    def test_long_note_name_can_still_be_replaced(self):
+        long = self.root / ("n" * 200 + ".md")
+        long.write_text("original")
+        self.assertTrue(V._write_if_changed(self.root, long, "replacement", "original"))
+        self.assertEqual(long.read_text(), "replacement")
+
+    def test_original_is_restored_when_a_no_replace_link_works(self):
+        with self._install_fails(restore=True):
             self.assertIn("without hard links", self._replace())
         self.assertEqual(self._files(), {"a.md": "original"})
 
@@ -151,14 +177,14 @@ class NoHardLinks(Base):
                 synced.append(self._files())
             return real(fd)
 
-        with self._no_link(), mock.patch.object(V.os, "fsync", spy):
+        with self._install_fails(), mock.patch.object(V.os, "fsync", spy):
             reason = self._replace()
         self.assertEqual(len(synced), 1)
         self.assertIn("original", synced[0].values())
         self._only_backup(self._files(), reason)
 
     def test_restore_never_overwrites_a_new_file(self):
-        with self._no_link(before=lambda: self.note.write_text("saved meanwhile")):
+        with self._install_fails(before=lambda: self.note.write_text("saved meanwhile")):
             reason = self._replace()
         files = self._files()
         self.assertEqual(files.pop("a.md"), "saved meanwhile")
@@ -168,7 +194,7 @@ class NoHardLinks(Base):
         real = os.link
 
         def link(src, dst, **kw):
-            if str(src).endswith(".teresis-tmp"):
+            if dst == "a.md":
                 self.note.write_text("saved meanwhile")
             return real(src, dst, **kw)
 
@@ -179,7 +205,7 @@ class NoHardLinks(Base):
         self.assertEqual(files.pop("a.md"), "saved meanwhile")
         self._only_backup(files, reason)
 
-    def test_export_keeps_the_note_and_manifest_text_in_backups(self):
+    def test_export_keeps_the_note_and_manifest(self):
         vault = self.tmp / "exported"
         mid = self.s.remember("Deploys happen on Tuesdays", scope="work").id
         V.export(self.s, vault)
@@ -189,14 +215,7 @@ class NoHardLinks(Base):
             rep = V.export(self.s, vault)
         self.assertEqual(rep["written"], [])
         self.assertTrue(any("without hard links" in s["reason"] for s in rep["skipped"]), rep)
-        after = {p: p.read_bytes() for p in vault.rglob("*") if p.is_file()}
-        # The note and the manifest were both due for a rewrite: each old copy stays as a backup.
-        self.assertEqual({p.suffix for p in after}, {".teresis-bak"}, sorted(after))
-        self.assertEqual(sorted(after.values()), sorted(before.values()))
-        for path, data in before.items():
-            (bak,) = [p for p in after if p.parent == path.parent and p.name.startswith(f".{path.name}.")]
-            self.assertEqual(after[bak], data, path)
-            self.assertTrue(any(str(bak) in s["reason"] for s in rep["skipped"]), rep)
+        self.assertEqual({p: p.read_bytes() for p in vault.rglob("*") if p.is_file()}, before)
 
 
 class ScanAnchored(Base):

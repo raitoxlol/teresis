@@ -285,14 +285,18 @@ class VaultReplaceRaces(unittest.TestCase):
         self.note.write_text("original")
 
     def race(self, fail: int | None) -> tuple[str, dict[str, str]]:
-        """A save recreates the note just as the new text is installed; ``fail`` breaks every link."""
+        """A save recreates the note just as the new text is installed (after the preflight probe);
+        ``fail`` breaks every link from then on."""
         real = os.link
+        installing = []
 
         def link(src, dst, **kw):
-            if str(src).endswith(".teresis-tmp"):
-                self.note.write_text("fresh save")
-            if fail is not None:
-                raise OSError(fail, os.strerror(fail))
+            if dst == "a.md":
+                if str(src).endswith(".teresis-tmp"):
+                    installing.append(True)
+                    self.note.write_text("fresh save")
+                if fail is not None and installing:
+                    raise OSError(fail, os.strerror(fail))
             return real(src, dst, **kw)
 
         with mock.patch.object(V.os, "link", link), self.assertRaises(V.Refused) as cm:

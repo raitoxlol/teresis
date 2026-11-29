@@ -17,7 +17,10 @@ Safety rules, all enforced here:
   while its memory also changed in the database is a conflict: nothing at all is applied and
   the command exits 2. ``--dry-run`` only prints the plan.
 * A note missing from the vault is a delete only with ``--accept-deletes`` (a soft delete,
-  recoverable), and only for memories the last export wrote (``.teresis-vault.json``).
+  recoverable), and only for memories the last export wrote (``.teresis-vault.json``). It is no
+  delete while a ``.teresis-bak`` / ``.teresis-del`` copy of the note is still in the vault.
+* No existing note is moved or removed unless a probe shows it can be hard-linked (so it can be put
+  back without overwriting anything). Without hard links, export leaves such notes as they are.
 * Export redacts credential-shaped text, and an export with no changes rewrites nothing.
 * Written files and the folders they were installed in are fsynced before export returns; a sync
   failure ends the export with an error.
@@ -47,6 +50,8 @@ SKIP_KINDS = ("episode", _prov.CANDIDATE_KIND)
 MAX_NOTE_CHARS = 4000  # same cap as one MCP memory: a note is one statement, not a document
 _SAFE_PART = re.compile(r"[^A-Za-z0-9._ -]+")
 _FM_LINE = re.compile(r"^([A-Za-z0-9_]+):\s*(.*)$")
+# A note moved aside by a replace or a removal that did not finish; group 1 is the note's file name.
+_LEFTOVER = re.compile(r"^\.(.+)\.[0-9a-f]{12}\.teresis-(?:bak|del)$", re.DOTALL)
 
 
 # --------------------------------------------------------------------------- notes
@@ -221,14 +226,15 @@ def _under(rel: str, folders: list[str]) -> bool:
     return any(f in ("", ".") or rel == f or rel.startswith(f.rstrip("/") + "/") for f in folders)
 
 
-def scan(root: Path, unreadable: list[str] | None = None,
-         bad_dirs: list[str] | None = None) -> list[Note]:
+def scan(root: Path, unreadable: list[str] | None = None, bad_dirs: list[str] | None = None,
+         leftovers: list[tuple[str, str | None, str]] | None = None) -> list[Note]:
     """Every Markdown note under ``root``, skipping hidden folders and anything symlinked.
 
     The walk is anchored to directory descriptors opened with O_NOFOLLOW, so a folder swapped for
     a symlink mid-scan can never lead outside ``root``. Notes that cannot be read as UTF-8 are
     skipped and their paths added to ``unreadable``; folders that cannot be listed are added to
-    ``bad_dirs``."""
+    ``bad_dirs``. Moved-aside copies of notes are added to ``leftovers`` as
+    ``(note path, teresis_id or None, copy path)``."""
     notes: list[Note] = []
     try:
         rfd = os.open(root, _DIR_FLAGS)
@@ -255,7 +261,16 @@ def scan(root: Path, unreadable: list[str] | None = None,
                 if not name.startswith("."):
                     subdirs.append(name)
                 continue
-            if not stat.S_ISREG(st.st_mode) or not name.endswith(".md") or name.startswith("."):
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if leftovers is not None and (aside := _LEFTOVER.match(name)):
+                try:
+                    fm = parse(_read_regular(name, dfd)[0].decode("utf-8"))[0]
+                except (OSError, UnicodeDecodeError, Refused):
+                    fm = {}
+                leftovers.append(((rel_dir / aside.group(1)).as_posix(),
+                                  (fm.get("teresis_id") or "").strip() or None, (rel_dir / name).as_posix()))
+            if not name.endswith(".md") or name.startswith("."):
                 continue
             rel = rel_dir / name
             try:
@@ -487,6 +502,8 @@ def _write_if_changed(root: Path, path: Path, text: str, expected_text: str | No
             except OSError as exc:  # no atomic no-replace install here: refuse rather than overwrite unchecked
                 raise Refused(f"cannot safely create {path} without hard links: {exc}") from None
         else:
+            # Before anything moves: both the install (tmp) and putting the note back (name) need a link.
+            _require_hard_links(dfd, (tmp, name), path)
             try:
                 now, now_id = _read_regular(name, dfd)
             except (OSError, Refused):
@@ -547,8 +564,26 @@ def _unlink_quiet(name: str, dir_fd: int) -> None:
         pass
 
 
+def _require_hard_links(dfd: int, names: tuple[str, ...], path: Path) -> None:
+    """Raise ``Refused`` unless each of ``names`` in ``dfd`` can be hard-linked right now.
+
+    Called before an existing note is moved: it can only be put back without overwriting by linking
+    it, which filesystems such as vfat and exFAT cannot do (nor may we link some other users' files).
+    Only a throwaway probe link is created; nothing is moved or changed."""
+    for name in names:
+        probe = f".teresis-probe-{os.urandom(8).hex()}"  # short: a long note name must still fit
+        try:
+            os.link(name, probe, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
+        except FileNotFoundError:
+            raise Refused(f"the note disappeared before it could be changed: {path}") from None
+        except OSError as exc:
+            raise Refused(f"cannot safely change {path} without hard links; nothing was moved ({exc})") from None
+        _unlink_quiet(probe, dfd)
+
+
 def _remove_note(root: Path, note: Note) -> bool:
-    """Delete one unedited managed note, only if it is still the plain file that was scanned.
+    """Delete one unedited managed note, only if it is still the plain file that was scanned. Where
+    it cannot be hard-linked (so not put back), it is left alone and False is returned.
 
     Every folder on the way is opened without following symlinks and all later operations (both rename
     operands included) are anchored to that descriptor. The note is moved aside by name inside its real
@@ -566,6 +601,7 @@ def _remove_note(root: Path, note: Note) -> bool:
         aside = f".{name}.{os.urandom(6).hex()}.teresis-del"
         if not _fd_inside_root(root, dfd):
             raise Refused(f"the folder was moved out of the vault: {note.path}")
+        _require_hard_links(dfd, (name,), note.path)
         os.rename(name, aside, src_dir_fd=dfd, dst_dir_fd=dfd)
         try:
             moved, moved_id = _read_regular(aside, dfd)
@@ -793,6 +829,10 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
             keep_ids.add(n.mem_id)
         elif _remove_note(root, n):
             report["removed"].append(rel)
+        else:
+            report["skipped"].append({"id": n.mem_id, "path": rel, "reason":
+                                      "memory was forgotten but its note could not be removed safely (it changed, "
+                                      "or this folder has no hard links); delete it yourself"})
     # Forget manifest entries for ids that no longer have a note or a current memory.
     present = {n.mem_id for n in scan(root) if n.mem_id}
     manifest["notes"] = {k: v for k, v in sorted(manifest["notes"].items())
@@ -837,7 +877,8 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
     seen_ids: set[str] = set()
     unreadable: list[str] = []
     bad_dirs: list[str] = []
-    notes = scan(root, unreadable, bad_dirs)
+    leftovers: list[tuple[str, str | None, str]] = []
+    notes = scan(root, unreadable, bad_dirs, leftovers)
     out["skipped"] += [{"path": rel, "reason": "not readable as UTF-8 text"} for rel in unreadable]
     out["skipped"] += [{"path": rel, "reason": "folder cannot be read"} for rel in bad_dirs]
     copies: dict[str, list[Note]] = {}
@@ -958,6 +999,9 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
             continue
         out["creates"].append({"path": rel, "scope": nscope, "content": body,
                                "kind": (n.fm.get("kind") or "fact").strip() or "fact"})
+    # A note an unfinished export moved aside is not one the user deleted: match it by path or by id.
+    aside_by_path = {note_path: copy for note_path, _, copy in leftovers}
+    aside_by_id = {mem_id: copy for _, mem_id, copy in leftovers if mem_id}
     for mid, info in sorted(manifest["notes"].items()):
         if mid in seen_ids or not _safe_rel(info.get("path")):
             continue
@@ -967,6 +1011,11 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
         rel = str(info.get("path") or "")
         if rel and (_exists(root / rel) or _under(rel, bad_dirs)):
             continue  # a file may still be at the exported path (unreadable, symlinked): not a delete
+        if copy := aside_by_id.get(mid) or aside_by_path.get(rel):
+            out["skipped"].append({"id": mid, "path": rel, "reason":
+                                   f"not treated as deleted: an unfinished export left a copy of the note at {copy}; "
+                                   "rename it back, or delete that file too"})
+            continue
         out["deletes"].append({"id": mid, "path": info.get("path"), "content": m.content,
                                "revision": m.revision})
     _slot_clashes(store, out)

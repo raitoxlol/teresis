@@ -47,7 +47,8 @@
 - Vault export keeps `#` comment lines in note frontmatter, and keeps a forgotten memory's note that has them. It fsyncs written files and their folders, and a failed sync fails the export.
 - Vault import rechecks the destination slot, vacant or occupied, inside the import transaction. A `key` or `scope` edit no longer inherits the previous writer's provenance.
 - On Linux, vault export does not install or remove a note whose folder was moved out of the vault during the write.
-- Where a note cannot be replaced safely (no hard-link support, or a save recreates the note mid-write), vault export refuses and never renames over the note. The previous copy is restored with a no-replace link when that works, and otherwise stays beside the note as a `.teresis-bak` file, named in the report. The vault manifest is treated the same way.
+- Vault export probes for hard-link support before it moves any existing note or the manifest. Without it, nothing is moved or removed and each affected file is reported; the note of a forgotten memory must then be deleted by hand. If a replacement fails after the probe, export never renames over the note: the previous copy is restored with a no-replace link when that works, and otherwise stays as a `.teresis-bak` file.
+- `vault import --accept-deletes` does not delete a memory while a `.teresis-bak` or `.teresis-del` copy of its note is in the vault (matched by path or `teresis_id`), such as after a killed export. `vault import` now prints skipped files.
 - `sync merge` skips a record whose scope differs from the local row with the same id, so content never crosses scopes.
 - Supersession and soft delete sync even past a later metadata edit (such as a pin) on the receiving machine. Existing ids are updated before new rows are inserted.
 - An update that changes nothing writes nothing and leaves `updated_at` alone.

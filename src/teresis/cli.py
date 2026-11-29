@@ -558,6 +558,8 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"  conflict {c.get('path') or '<unknown>'} ({c.get('id') or '<unknown>'}): {c['reason']}")
                     for b in res["blocked_forgotten"]:
                         print(f"  blocked {b['path']} ({b['id']}): {b['reason']}")
+                    for sk in res.get("skipped", ()):
+                        print(f"  skipped {sk.get('path') or sk.get('id')}: {sk['reason']}")
                 if res["conflicts"]:
                     return 2
         elif args.cmd == "link":
