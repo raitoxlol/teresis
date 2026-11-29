@@ -13,6 +13,7 @@ expansion, and the optional explain pass only reads.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from typing import Any, Callable, Iterable, Optional, Sequence
 
 from . import provenance as _prov
@@ -164,17 +165,27 @@ def distinctive_terms(query: str) -> list[str]:
     return [t for t in tokens(query) if len(t) >= 4 and t not in PREFETCH_WEAK]
 
 
-def relevance(query: str, content: str, *, floor: float, score: float | None) -> str:
-    """'' when ``content`` may be injected for ``query``, else BELOW_FLOOR or NO_ANCHOR."""
+@lru_cache(maxsize=64)
+def _distinctive_terms_cached(query: str) -> tuple[str, ...]:
+    return tuple(distinctive_terms(query))
+
+
+def _relevance_with_terms(distinctive: tuple[str, ...], content: str, *, floor: float, score: float | None) -> str:
     if (score or 0) < floor:
         return BELOW_FLOOR
-    distinctive = distinctive_terms(query)
     if not distinctive:
         return NO_ANCHOR
     memory_toks = [t for t in tokens(content) if t not in PREFETCH_WEAK]
     if any(term_covers(q, m) for q in distinctive for m in memory_toks):
         return ""
     return NO_ANCHOR
+
+
+def relevance(query: str, content: str, *, floor: float, score: float | None) -> str:
+    """'' when ``content`` may be injected for ``query``, else BELOW_FLOOR or NO_ANCHOR."""
+    if (score or 0) < floor:
+        return BELOW_FLOOR
+    return _relevance_with_terms(_distinctive_terms_cached(query), content, floor=floor, score=score)
 
 
 def prefetch_relevant(query: str, content: str, *, floor: float, score: float | None) -> bool:
@@ -335,6 +346,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     q = _secrets.redact_secrets(query)[0]
     p.query = q
     floor = opts.min_score
+    query_terms = _distinctive_terms_cached(q)
 
     direct = store.recall(q, scope=list(scopes), inherit=p.inherit, k=min(60, max(12, 3 * p.limit)),
                           exclude_kinds=["episode", _prov.CANDIDATE_KIND], touch=False, expand_entities=False)
@@ -343,7 +355,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     # output, only which reason a row gets). Rows after the packet fills still get their gate
     # reason; only rows that pass it are reported as packet_full.
     for m in direct:
-        why = (trust_gate(m) or relevance(q, m.content, floor=floor, score=m.score)
+        why = (trust_gate(m) or _relevance_with_terms(query_terms, m.content, floor=floor, score=m.score)
                or p._add(m, SECTION_DIRECT, ROLE_DIRECT, DIRECT_HIT))
         if why:
             p.dropped.append(_drop(m, ROLE_DIRECT, why))
@@ -377,7 +389,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
         accepted = 0
         for m in episodes:
             body = " ".join(m.content.casefold().split())
-            why = (trust_gate(m) or relevance(q, m.content, floor=max(0.3, floor), score=m.score)
+            why = (trust_gate(m) or _relevance_with_terms(query_terms, m.content, floor=max(0.3, floor), score=m.score)
                    or (REPEATS_FACT if any(k and k in body for k in known) else "")
                    or (EPISODE_CAP if accepted >= MAX_EPISODES else "")
                    or p._add(m, SECTION_EPISODE, ROLE_EPISODE, EPISODE))

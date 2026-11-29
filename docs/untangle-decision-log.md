@@ -113,3 +113,50 @@ hot paths (`bench/provider_paths.py`).
 - Table-driven `cli.main()`: big churn in a file the owner also edits.
 - `provenance._csv` always adds the defaults (config can't remove a built-in system author): a policy
   decision, not structure.
+
+## Results
+
+Measured on this branch against a detached worktree at `6600502`. `bench/provider_paths.py` used its
+default repetition counts; each row is the median of the three runs, with the three raw values in
+parentheses. Times are milliseconds unless marked otherwise.
+
+| `bench/provider_paths.py` | before | after |
+| --- | ---: | ---: |
+| prefetch | 2.5157 (2.5157, 2.3023, 2.8495) | 2.1685 (2.0002, 2.1685, 2.3486) |
+| system_prompt_block | 0.0008 (0.0016, 0.0008, 0.0008) | 0.0013 (0.0013, 0.0007, 0.0021) |
+| get_config_schema | 0.0037 (0.0073, 0.0036, 0.0037) | 0.0033 (0.0033, 0.0034, 0.0032) |
+| tool_recall | 6.5614 (8.7636, 5.0278, 6.5614) | 4.5787 (4.5787, 4.0787, 5.0605) |
+| sync_turn | 7.0936 (7.0936, 5.7506, 8.1051) | 4.8824 (4.8824, 4.7445, 7.2448) |
+| on_pre_compress | 15.9991 (11.7924, 16.4297, 15.9991) | 13.8882 (13.8882, 11.8168, 14.4675) |
+| import_cli | 148.41 (148.41, 132.39, 165.44) | 105.74 (105.96, 99.52, 105.74) |
+| packet_path | 151.25 (151.25, 150.04, 158.47) | 106.24 (106.24, 99.32, 108.77) |
+| hermes_install | 184.61 (134.49, 205.6, 184.61) | 103.20 (103.20, 106.20, 99.87) |
+| hermes_provider | 184.31 (184.31, 198.36, 167.67) | 113.18 (127.70, 113.18, 109.91) |
+| baseline_python | 15.51 (15.06, 15.51, 20.41) | 13.97 (14.62, 13.27, 13.97) |
+
+Cold `teresis.store` import:
+
+- `python -X importtime -c "import teresis.store"`, final line: before 151046 µs, after 89268 µs.
+- Ten fresh `python -c "import teresis.store"` processes: before median 168.26 ms
+  (samples 192.96, 199.39, 143.86, 193.91, 161.98, 157.24, 164.38, 172.14, 192.91, 131.87),
+  after median 104.50 ms (samples 95.49, 90.17, 90.34, 95.05, 100.21, 113.44, 117.19, 126.72,
+  122.42, 108.79).
+- After the change the import-time log contains only `urllib` and `urllib.parse`; `urllib.request`,
+  `urllib.error`, `http.client`, `email` and `ssl` are absent until an embedder posts.
+
+Microbenchmarks (median of seven samples; each sample is one pass over the input set):
+
+| microbenchmark | before | after |
+| --- | ---: | ---: |
+| `first_threat`, 1000 benign memory strings | 49.8438 ms | 52.3126 ms |
+| `relevance`, 68 candidates | 1.4130 ms | 0.8002 ms |
+
+The benign `first_threat` case is the no-hit path, so it still has to inspect every pattern before
+returning `None`; the measured difference is noise, not an early-exit win. The early exit applies to
+texts with a hit. The relevance pass is about 43% faster.
+
+`git diff --numstat 6600502 -- src`: `src/teresis/embed.py` +27/-7, `src/teresis/evidence.py` +17/-5,
+`src/teresis/threats.py` +9/-2; net `src` delta +39 lines.
+
+Full suite after the change: `timeout 900 python -m unittest discover -s tests` ran 488 tests,
+OK (3 skipped), in 62.706 s.
