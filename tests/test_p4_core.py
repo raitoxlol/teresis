@@ -165,7 +165,9 @@ class P4CoreTests(unittest.TestCase):
         self.assertIsNone(s.get(a))
         s.import_([{**old, "pinned": True, "updated_at": T0 + 6}])  # a later edit the delete never saw
         self.assertIsNotNone(s.get(a))
-        self.assertFalse(s.is_tombstoned(a))
+        self.assertTrue(s.get(a).pinned)
+        # Cutoff was cleared, while the deleted revision hash stays blocked against replay.
+        self.assertEqual(s._tombstone_rules(s._conn, [a])[a][0], {})
 
     def test_hermes_replace_stamps_assistant_provenance(self):
         db = str(Path(self._tmp.name) / "h.db")
