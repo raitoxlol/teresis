@@ -362,6 +362,7 @@ class MemoryStore:
                 log.warning("ignoring bad TERESIS_WEIGHTS: %s", exc)
         self.clock = clock
         self._lock = threading.RLock()
+        self._tx_depth = 0
         self._busy = max(0.0, float(busy_timeout))
         self.read_only = False
         self._ident: tuple[int, int] | None = None
@@ -472,18 +473,31 @@ class MemoryStore:
 
     @contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:
+        """One write transaction; re-entrant, a nested use is a savepoint of the outer one."""
         with self._lock:
             if self.read_only:
                 raise sqlite3.OperationalError("memory database is read-only (its file or directory is not writable)")
-            self._ensure_fresh()
-            self._conn.execute("BEGIN IMMEDIATE")
+            nested = self._tx_depth > 0
+            if not nested:
+                self._ensure_fresh()
+            sp = f"teresis_sp{self._tx_depth}"
+            self._conn.execute(f"SAVEPOINT {sp}" if nested else "BEGIN IMMEDIATE")
+            self._tx_depth += 1
             try:
                 yield self._conn
             except BaseException:
-                self._conn.execute("ROLLBACK")
+                self._tx_depth -= 1
+                if nested:
+                    self._conn.execute(f"ROLLBACK TO {sp}")
+                    self._conn.execute(f"RELEASE {sp}")
+                else:
+                    self._conn.execute("ROLLBACK")
                 raise
             else:
-                self._conn.execute("COMMIT")
+                self._tx_depth -= 1
+                self._conn.execute(f"RELEASE {sp}" if nested else "COMMIT")
+
+    transaction = _write
 
     def _q(self, sql: str, params: Sequence[Any] = ()) -> list[sqlite3.Row]:
         with self._lock:

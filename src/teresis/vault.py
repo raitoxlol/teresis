@@ -37,7 +37,7 @@ from typing import Any
 from . import provenance as _prov
 from . import secrets as _secrets
 from . import threats as _threats
-from .store import Memory, MemoryStore
+from .store import Memory, MemoryStore, RevisionConflict
 
 MANIFEST = ".teresis-vault.json"
 SKIP_KINDS = ("episode", _prov.CANDIDATE_KIND)
@@ -232,66 +232,168 @@ class Refused(ValueError):
     """A vault write that would be unsafe (outside DIR, through a symlink, over a foreign file)."""
 
 
+_DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+_FILE_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+
+
+def _open_dir(root: Path, parts: tuple[str, ...] | list[str], *, create: bool) -> int:
+    """A descriptor for ``root/parts``, walked one component at a time and never through a symlink.
+
+    Every later operation goes through this descriptor, which stays pinned to the real folder
+    even when its path is swapped for a symlink afterwards."""
+    cur = os.open(root, _DIR_FLAGS)
+    try:
+        for part in parts:
+            try:
+                nxt = os.open(part, _DIR_FLAGS, dir_fd=cur)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                try:
+                    os.mkdir(part, dir_fd=cur)
+                except FileExistsError:
+                    pass
+                nxt = os.open(part, _DIR_FLAGS, dir_fd=cur)
+            os.close(cur)
+            cur = nxt
+        return cur
+    except OSError as exc:
+        os.close(cur)
+        if isinstance(exc, FileNotFoundError):
+            raise
+        raise Refused(f"refusing to write through a symlink or non-folder: {Path(root, *parts)}") from None
+
+
+def _read_regular(name: str, dir_fd: int) -> tuple[bytes, tuple[int, int]]:
+    """``(content, (dev, ino))`` of the plain file ``name`` in ``dir_fd``; never follows a symlink."""
+    fd = os.open(name, _FILE_FLAGS, dir_fd=dir_fd)
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise Refused(f"not a plain file: {name}")
+        return fh.read(), (st.st_dev, st.st_ino)
+
+
+def _ident(name: str, dir_fd: int) -> tuple[int, int] | None:
+    try:
+        st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino) if stat.S_ISREG(st.st_mode) else None
+
+
 def _write_if_changed(root: Path, path: Path, text: str) -> bool:
     """Atomically write ``text`` to ``path`` (inside ``root``) unless it already holds it.
 
-    The temporary file has a random name and is created with O_EXCL|O_NOFOLLOW in the target
-    folder, so a planted symlink can never redirect the write. An existing file is replaced
-    only when it is a regular file we can read as text."""
-    if not _inside(root, path.parent if path.parent.exists() else root) or path.is_symlink():
-        raise Refused(f"refusing to write outside the vault: {path}")
-    if _exists(path):
-        try:
-            st = os.lstat(path)
-            if not stat.S_ISREG(st.st_mode):
-                raise Refused(f"refusing to replace something that is not a plain file: {path}")
-            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-            with os.fdopen(fd, "rb") as fh:
-                if fh.read().decode("utf-8") == text:
-                    return False
-        except (OSError, UnicodeDecodeError) as exc:
-            raise Refused(f"refusing to replace a file it cannot read: {path} ({exc})") from None
-    cur = root
-    for part in path.parent.relative_to(root).parts:  # create folders one by one, never via a symlink
-        cur = cur / part
-        if cur.is_symlink():
-            raise Refused(f"refusing to write through a symlinked folder: {cur}")
-        cur.mkdir(exist_ok=True)
-    if not _inside(root, path.parent):
-        raise Refused(f"refusing to write outside the vault: {path}")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    for _ in range(16):
-        tmp = path.parent / f".{path.name}.{os.urandom(6).hex()}.teresis-tmp"
-        try:
-            fd = os.open(tmp, flags, 0o666)
-            break
-        except FileExistsError:
-            continue
-    else:
-        raise Refused(f"could not create a temporary file next to {path}")
+    All work happens relative to a descriptor of the target folder opened component by component
+    with O_NOFOLLOW, so a folder swapped for a symlink mid-write cannot redirect it. The temporary
+    file is O_EXCL|O_NOFOLLOW. A new note is linked into place (never over anything); an existing
+    one is replaced only while it is still the same plain file that was read."""
+    rel = path.relative_to(root)
+    name = rel.name
     try:
+        dfd = _open_dir(root, rel.parent.parts, create=True)
+    except OSError as exc:
+        raise Refused(f"cannot open the folder for {path}: {exc}") from None
+    tmp = ""
+    try:
+        old_id = None
+        try:
+            data, old_id = _read_regular(name, dfd)
+            if data.decode("utf-8") == text:
+                return False
+        except FileNotFoundError:
+            pass
+        except (OSError, UnicodeDecodeError, Refused) as exc:
+            raise Refused(f"refusing to replace a file it cannot read: {path} ({exc})") from None
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        for _ in range(16):
+            tmp = f".{name}.{os.urandom(6).hex()}.teresis-tmp"
+            try:
+                fd = os.open(tmp, flags, 0o666, dir_fd=dfd)
+                break
+            except FileExistsError:
+                continue
+        else:
+            tmp = ""
+            raise Refused(f"could not create a temporary file next to {path}")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    return True
+        if old_id is None:
+            try:
+                os.link(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
+            except FileExistsError:
+                raise Refused(f"refusing to replace a file that appeared at {path}") from None
+            except OSError:  # no hard links here: fall back to a checked rename
+                if _exists_at(name, dfd):
+                    raise Refused(f"refusing to replace a file that appeared at {path}") from None
+                os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+                tmp = ""
+        else:
+            if _ident(name, dfd) != old_id:
+                raise Refused(f"refusing to replace a file that changed while writing: {path}")
+            os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+            tmp = ""
+        return True
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp, dir_fd=dfd)
+            except OSError:
+                pass
+        os.close(dfd)
+
+
+def _exists_at(name: str, dir_fd: int) -> bool:
+    try:
+        os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        return False
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
 
 
 def _remove_note(root: Path, note: Note) -> bool:
-    """Delete one unedited managed note. Only a regular file inside the vault, never a symlink."""
+    """Delete one unedited managed note, only if it is still the plain file that was scanned.
+
+    The note is moved aside by name inside its real folder, re-checked, and only then unlinked; if
+    something else took its place in the meantime it is put back untouched."""
+    name = note.rel.name
     try:
-        st = os.lstat(note.path)
-        if not stat.S_ISREG(st.st_mode) or not _inside(root, note.path.parent):
-            return False
-        os.unlink(note.path)
-        return True
+        dfd = _open_dir(root, note.rel.parent.parts, create=False)
     except OSError:
         return False
+    aside = ""
+    try:
+        data, ident = _read_regular(name, dfd)
+        if data.decode("utf-8") != note.text.replace("\r\n", "\n") and data.decode("utf-8") != note.text:
+            return False
+        aside = f".{name}.{os.urandom(6).hex()}.teresis-del"
+        here = os.fstat(dfd)
+        pst = os.stat(note.path.parent, follow_symlinks=False)  # the folder is still the one we hold
+        if (pst.st_dev, pst.st_ino) != (here.st_dev, here.st_ino):
+            return False
+        os.rename(note.path, note.path.parent / aside)
+        try:
+            moved, moved_id = _read_regular(aside, dfd)
+        except (OSError, Refused):
+            moved, moved_id = b"", None
+        if moved_id == ident and moved == data:
+            os.unlink(aside, dir_fd=dfd)
+            aside = ""
+            return True
+        try:  # not what we checked: restore it without overwriting anything new
+            os.link(aside, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
+            os.unlink(aside, dir_fd=dfd)
+            aside = ""
+        except OSError:
+            aside = ""  # something new sits at the name; the moved file stays beside it, not deleted
+        return False
+    except (OSError, UnicodeDecodeError, Refused):
+        return False
+    finally:
+        os.close(dfd)
 
 
 def _active(store: MemoryStore, scope: str | None) -> list[Memory]:
@@ -300,10 +402,32 @@ def _active(store: MemoryStore, scope: str | None) -> list[Memory]:
     params = [*params, *SKIP_KINDS]
     if scope:
         s = scope.strip("/") or "global"
-        sql += " AND (m.scope=? OR m.scope LIKE ?)"
-        params += [s, s.replace("%", r"\%").replace("_", r"\_") + "/%"]
-        sql = sql.replace("LIKE ?", "LIKE ? ESCAPE '\\'")
+        sql += " AND (m.scope=? OR substr(m.scope, 1, ?)=?)"
+        params += [s, len(s) + 1, s + "/"]
     return [Memory.from_row(r) for r in store._q(sql + " ORDER BY m.created_at, m.id", params)]
+
+
+def _fm_edit(n: Note, m: Memory | None) -> bool:
+    """The note's frontmatter ``key`` or ``scope`` differs from its memory's (a pending edit)."""
+    if m is None:
+        return False
+    fm_key = (n.fm.get("key") or "").strip() or None
+    fm_scope = (n.fm.get("scope") or "").strip().strip("/") or None
+    return fm_key != _red(m.key) or (fm_scope is not None and fm_scope != _red(m.scope))
+
+
+def _owned_manifest(root: Path) -> bool:
+    """True when nothing is at the manifest path or what is there is a Teresis manifest."""
+    p = root / MANIFEST
+    if not _exists(p):
+        return True
+    try:
+        if p.is_symlink() or not p.is_file():
+            return False
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and isinstance(data.get("notes"), dict) and set(data) <= {"version", "notes"}
 
 
 def _in_scope(scope: str | None, restrict: str | None) -> bool:
@@ -410,7 +534,9 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
         if note is not None:
             # A vault edit not yet in the database is never overwritten; one already imported
             # (its text is this version's text) is rewritten in place with the new id.
-            pending = note.mem_id and note.edited and checksum(note.body) not in (checksum(m.content), checksum(body))
+            pending = note.mem_id and (
+                (note.edited and checksum(note.body) not in (checksum(m.content), checksum(body)))
+                or (note.mem_id == m.id and _fm_edit(note, m)))
             if note.ignored or pending:
                 report["skipped"].append({"id": m.id, "path": note.rel.as_posix(),
                                           "reason": "edited in the vault; run vault import first"})
@@ -444,7 +570,7 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
         if not _forgotten(store, n.mem_id):
             continue
         rel = n.rel.as_posix()
-        if n.edited:
+        if n.edited or _fm_edit(n, store.get(n.mem_id)):
             report["kept_edited"].append({"id": n.mem_id, "path": rel,
                                           "reason": "memory was forgotten but the note was edited in the vault"})
         elif _remove_note(root, n):
@@ -453,6 +579,9 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
     present = {n.mem_id for n in scan(root) if n.mem_id}
     manifest["notes"] = {k: v for k, v in sorted(manifest["notes"].items())
                          if k in present and _head(store, k) is not None}
+    if not _owned_manifest(root):
+        report["skipped"].append({"path": MANIFEST, "reason": "a file that is not a Teresis manifest is there"})
+        return report
     try:
         _write_if_changed(root, root / MANIFEST, json.dumps(manifest, indent=1, sort_keys=True) + "\n")
     except (Refused, OSError) as exc:
@@ -563,7 +692,10 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
         prior = claimed.get(rel)
         if prior is not None:
             m = store.get(prior)
-            if m is not None and m.content == body:
+            if m is not None and not _in_scope(m.scope, scope):
+                out["conflicts"].append({"id": prior, "path": rel, "content": body,
+                                         "reason": f"claimed by a memory in {m.scope}, outside --scope {out.get('scope')}"})
+            elif m is not None and m.content == body:
                 out["unchanged"] += 1
             elif m is not None:
                 out["updates"].append({"id": prior, "path": rel, "content": body, "revision": m.revision})
@@ -583,8 +715,25 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
         if rel and (_exists(root / rel) or _under(rel, bad_dirs)):
             continue  # a file may still be at the exported path (unreadable, symlinked): not a delete
         out["deletes"].append({"id": mid, "path": (info or {}).get("path"), "content": m.content})
+    _slot_clashes(store, out)
     out["accept_deletes"] = accept_deletes
     return out
+
+
+def _slot_clashes(store: MemoryStore, out: dict[str, Any]) -> None:
+    """Conflict for updates whose resulting (scope, key) slot is also claimed by another change."""
+    slots: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for kind in ("updates", "deletes"):
+        for e in out[kind]:
+            m = store.get(e["id"])
+            key = e.get("key", m.key if m else None)
+            if m is not None and key:
+                slots.setdefault((e.get("scope", m.scope), key), []).append(e)
+    bad = {id(e) for group in slots.values() if len({x["id"] for x in group}) > 1
+           and any(x in out["updates"] and ("key" in x or "scope" in x) for x in group) for e in group}
+    for e in [e for e in out["updates"] if id(e) in bad]:
+        out["updates"].remove(e)
+        out["conflicts"].append({**e, "reason": "its slot (scope and key) is claimed by another change in this import"})
 
 
 def _note_problem(body: str) -> str | None:
@@ -607,27 +756,38 @@ def import_(store: MemoryStore, vault: str | os.PathLike, *, dry_run: bool = Fal
         return p
     root = p["vault"]
     meta_base = {"origin": _prov.IMPORT, "trust": _prov.trust_of(_prov.IMPORT), "vault_root": root}
-    for c in p["creates"]:
-        r = store.remember(c["content"], scope=c["scope"], kind=c["kind"], source="vault:import",
-                           meta={**meta_base, "vault_path": c["path"], "source_file": str(Path(root) / c["path"])})
-        c["id"] = r.id
-    for u in p["updates"]:
-        meta = {**meta_base, "vault_path": u["path"], "source_file": str(Path(root) / u["path"]), "agent": None}
-        if "key" in u or "scope" in u:
-            # A frontmatter slot or scope edit: a new version in that slot/scope that replaces this
-            # memory (and, for a key, the slot's current value), history kept.
-            old = store.get(u["id"])
-            r = store.remember(u["content"], scope=u.get("scope", old.scope), kind=old.kind,
-                               key=u["key"] if "key" in u else old.key, tags=old.tags,
-                               importance=old.importance, pinned=old.pinned, source="vault:import",
-                               meta={**old.meta, **meta}, replaces=u["id"], _expires_at=old.expires_at,
-                               _expires_specified=True, _expected_revision=u["revision"], _any_scope=True)
-        else:
-            r = store.update(u["id"], u["content"], expected_revision=u["revision"], source="vault:import",
-                             meta=meta)
-        u["new_id"] = r.id
-    if accept_deletes:
+    try:
+        with store.transaction():
+            for c in p["creates"]:
+                r = store.remember(c["content"], scope=c["scope"], kind=c["kind"], source="vault:import",
+                                   meta={**meta_base, "vault_path": c["path"], "source_file": str(Path(root) / c["path"])})
+                c["id"] = r.id
+            for u in p["updates"]:
+                meta = {**meta_base, "vault_path": u["path"], "source_file": str(Path(root) / u["path"]), "agent": None}
+                if "key" in u or "scope" in u:
+                    # A frontmatter slot or scope edit: a new version in that slot/scope that replaces this
+                    # memory (and, for a key, the slot's current value), history kept.
+                    old = store.get(u["id"])
+                    r = store.remember(u["content"], scope=u.get("scope", old.scope), kind=old.kind,
+                                       key=u["key"] if "key" in u else old.key, tags=old.tags,
+                                       importance=old.importance, pinned=old.pinned, source="vault:import",
+                                       meta={**old.meta, **meta}, replaces=u["id"], _expires_at=old.expires_at,
+                                       _expires_specified=True, _expected_revision=u["revision"], _any_scope=True)
+                else:
+                    r = store.update(u["id"], u["content"], expected_revision=u["revision"], source="vault:import",
+                                     meta=meta)
+                u["new_id"] = r.id
+            if accept_deletes:
+                for d in p["deletes"]:
+                    d["forgotten"] = store.forget(d["id"])  # soft delete: recoverable
+    except RevisionConflict as exc:
+        for c in p["creates"]:
+            c.pop("id", None)
+        for u in p["updates"]:
+            u.pop("new_id", None)
         for d in p["deletes"]:
-            d["forgotten"] = store.forget(d["id"])  # soft delete: recoverable
+            d.pop("forgotten", None)
+        p["conflicts"].append({"reason": f"memory changed in the database during import: {exc}"})
+        return p
     p["applied"] = True
     return p
