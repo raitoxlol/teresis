@@ -65,8 +65,8 @@ class PorterStems(_Case):
     def test_distinct_index_terms_with_the_same_python_stem(self):
         rare = "\u01e1tlas"
         shared = self.add(f"Survey labels include atlas and {rare}")
-        self.add("An atlas for the road")
-        self.add(f"Reading about {rare}")
+        plain_only = self.add("An atlas for the road")
+        rare_only = self.add(f"Reading about {rare}")
         for unequal_frequencies in (False, True):
             with self.subTest(unequal_frequencies=unequal_frequencies):
                 if unequal_frequencies:
@@ -74,7 +74,27 @@ class PorterStems(_Case):
                 a, b = self.bm25("atlas"), self.bm25(rare)
                 self.assertNotEqual(a.keys(), b.keys())
                 for query in (f"atlas {rare}", f"{rare} atlas"):
-                    self.assertAlmostEqual(self.bm25(query)[shared], a[shared] + b[shared])
+                    scores = self.bm25(query)
+                    self.assertAlmostEqual(scores[plain_only], a[plain_only])
+                    self.assertAlmostEqual(scores[rare_only], b[rare_only])
+                    self.assertAlmostEqual(scores[shared], a[shared] + b[shared])
+
+    def test_equal_length_rows_count_only_the_requested_spelling(self):
+        rare = "\u01e1tlas"
+        rows = [self.add(text) for text in ("atlas plain", f"atlas {rare}", "atlas atlas")]
+        scores = self.bm25("atlas")
+        self.assertAlmostEqual(scores[rows[0]], scores[rows[1]])
+        self.assertLess(scores[rows[1]], scores[rows[2]])
+
+    def test_distinct_spellings_in_tags_and_keys_stay_scope_local(self):
+        rare = "\u01e1tlas"
+        tagged = self.add("Mountain trail notes", tags=["atlas"])
+        keyed = self.add("Printed survey maps", key=rare)
+        query = f"atlas {rare}"
+        expected = {tagged: self.bm25("atlas")[tagged], keyed: self.bm25(rare)[keyed]}
+        self.assertEqual(self.bm25(query), expected)
+        self.add(f"Unrelated {rare} waypoint", scope="other", tags=["atlas"])
+        self.assertEqual(self.bm25(query), expected)
 
     def test_multiword_terms_remain_distinct_from_single_stems(self):
         self.add("The cluster runs in us-east-2 today")
@@ -105,8 +125,11 @@ class PorterStems(_Case):
     def test_hard_forget_drops_cached_words(self):
         mid = self.add("The zorblatting schedule changed")
         self.assertTrue(self.bm25("zorblatting"))
+        self.assertTrue(self.s._term_cache._rows)
+        T.porter_stem("zorblatting")  # callers of the standalone stemmer have a separate cache
         self.assertGreater(T.porter_stem.cache_info().currsize, 0)
         self.s.forget(mid, hard=True)
+        self.assertFalse(self.s._term_cache._rows)
         self.assertEqual(T.porter_stem.cache_info().currsize, 0)
 
 

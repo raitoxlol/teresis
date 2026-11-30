@@ -18,7 +18,9 @@ evidence for 24, and none for 31; one question has no turn annotations.
 Complete multi-hop coverage was 6/31. The lexical change preserved here addresses
 duplicate scoring, not that coverage gap. On `62f4b96`, Python folded `atlas`
 and `ǡtlas` together even when SQLite indexed them separately. The corrected
-implementation confirms suspected collisions with the index tokenizer.
+implementation uses the index tokenizer for both the query and the counts in
+each visible row's content, tags, and key. A row containing just `atlas` earns
+no extra score when the query also asks for `ǡtlas`.
 
 From the repository root:
 

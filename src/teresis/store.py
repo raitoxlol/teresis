@@ -10,7 +10,6 @@ import os
 import re
 import sqlite3
 from urllib.parse import quote
-import sys
 import threading
 import time
 import uuid
@@ -331,8 +330,6 @@ _MOVED_FROM = re.compile(
     r"(?:to|for|with)\b", re.I)
 
 
-_FTS_WORD = re.compile(r"[^\W_]+", re.UNICODE)
-
 # A question that asks for a time or date, and text that states one.
 _ASKS_TIME = re.compile(r"(?:^|[.?!]\s*)(?:when|what time|what day|which day|how early|how late)\b", re.I)
 _STATES_TIME = re.compile(
@@ -355,29 +352,25 @@ _STATS_MAX_DF = 1024
 _ROBERTSON_MIN_ROWS = 100
 
 
-def _fts_words(text: str) -> list[str]:
-    """Split like FTS5's unicode61 tokenizer: "billing.region" and "us-east-2" are several words."""
-    return _FTS_WORD.findall(T.fold_diacritics(text.casefold()))
-
-
-def _query_stems(terms: list[str]) -> dict[str, tuple[str, ...]]:
-    stems = {t: tuple(T.porter_stem(w) for w in _fts_words(t)) for t in terms}
-    if len(set(stems.values())) == len(stems):
-        return stems
-    # Python's Unicode folding is only an approximation. Confirm collisions with
-    # the index tokenizer, without writing query text to the memory database.
+@contextmanager
+def _index_tokenizer():
+    """Tokenize query terms and visible row fields exactly as the index does, off disk."""
     with closing(sqlite3.connect(":memory:")) as db:
         db.execute("PRAGMA temp_store=MEMORY")
         db.execute(f"CREATE VIRTUAL TABLE q USING fts5(text, {_PORTER_TOKENIZER})")
-        db.executemany("INSERT INTO q(text) VALUES (?)", ((t,) for t in stems))
         db.execute("CREATE VIRTUAL TABLE vocab USING fts5vocab(q, instance)")
-        tokens: list[list[str]] = [[] for _ in stems]
-        for doc, word in db.execute("SELECT doc, term FROM vocab ORDER BY doc, offset"):
-            tokens[doc - 1].append(word)
-    unique = {}
-    for t, words in zip(stems, tokens):
-        unique.setdefault((stems[t], tuple(words)), t)
-    return {t: stems[t] for t in unique.values()}
+        db.commit()
+
+        def tokenize(texts: Sequence[str]) -> list[list[str]]:
+            tokens: list[list[str]] = [[] for _ in texts]
+            db.executemany("INSERT INTO q(rowid,text) VALUES (?,?)",
+                           ((i, t) for i, t in enumerate(texts, 1) if t))
+            for doc, word in db.execute("SELECT doc, term FROM vocab ORDER BY doc, offset"):
+                tokens[doc - 1].append(word)
+            db.rollback()  # each batch starts with an empty index
+            return tokens
+
+        yield tokenize
 
 
 def _idf(total: int, df: int) -> float:
@@ -400,50 +393,49 @@ class _TermCache:
         # digest -> [scan that last used it, field counts, source characters, terms]
         self._rows: OrderedDict[bytes, list[Any]] = OrderedDict()
         self._chars = self._terms = self._scan = 0
-        self._stems: dict[str, str] = {}  # word -> stem, for the current scan only
 
     def clear(self) -> None:
         self._rows.clear()
-        self._stems.clear()
         self._chars = self._terms = 0
 
-    def new_scan(self) -> None:
+    def scan(self, rows: list[sqlite3.Row], tokenize):
+        """Yield field counts in row order; batch cold fields in the scratch index."""
         self._scan += 1
-        self._stems.clear()
+        for start in range(0, len(rows), 32):
+            order, ready, cold = [], {}, {}
+            for r in rows[start:start + 32]:
+                content, tags, key = r["content"] or "", r["tags"] or "", r["key"] or ""
+                raw = f"{len(content)}:{len(tags)}:{content}{tags}{key}"
+                digest = hashlib.blake2b(raw.encode("utf-8", "surrogatepass"), digest_size=16).digest()
+                order.append(digest)
+                if (hit := self._rows.get(digest)) is not None:
+                    hit[0] = self._scan
+                    self._rows.move_to_end(digest)
+                    ready[digest] = hit[1]
+                else:
+                    cold[digest] = (content, tags, key)
+            if cold:
+                words = iter(tokenize([text for fields in cold.values() for text in fields]))
+                for digest, fields in cold.items():
+                    counts = tuple(Counter(next(words)) for _ in fields)
+                    ready[digest] = (counts, sum(counts[0].values()))
+                    self._cache(digest, ready[digest], sum(map(len, fields)), sum(map(len, counts)))
+            yield from (ready[d] for d in order)
 
-    def get(self, content: str, tags: str, key: str) -> tuple[tuple[dict[str, int], ...], int]:
-        """Counts for the content, tags and key fields, and the content's length in words."""
-        raw = f"{len(content)}:{len(tags)}:{content}{tags}{key}"
-        digest = hashlib.blake2b(raw.encode("utf-8", "surrogatepass"), digest_size=16).digest()
-        if (hit := self._rows.get(digest)) is not None:
-            hit[0] = self._scan
-            self._rows.move_to_end(digest)
-            return hit[1]
-        stems = self._stems
-        fields = []
-        for text in (content, tags, key):
-            counts: dict[str, int] = {}
-            for word in _fts_words(text):
-                if (stem := stems.get(word)) is None:
-                    stem = stems[word] = sys.intern(T.porter_stem(word))
-                counts[stem] = counts.get(stem, 0) + 1
-            fields.append(counts)
-        out = (tuple(fields), sum(fields[0].values()))
-        chars, terms = len(content) + len(tags) + len(key), sum(map(len, fields))
+    def _cache(self, digest, out, chars, terms) -> None:
         if chars > _TERMS_MAX_CHARS or terms > _TERMS_MAX_TERMS:
-            return out
+            return
         while (len(self._rows) >= _TERMS_MAX_ROWS or self._chars + chars > _TERMS_MAX_CHARS
                or self._terms + terms > _TERMS_MAX_TERMS):
             oldest = next(iter(self._rows))
             if self._rows[oldest][0] == self._scan:
-                return out
+                return
             _, _, old_chars, old_terms = self._rows.pop(oldest)
             self._chars -= old_chars
             self._terms -= old_terms
         self._rows[digest] = [self._scan, out, chars, terms]
         self._chars += chars
         self._terms += terms
-        return out
 
 
 # Meta fields that describe one write (who, where, from what file). A new version written by
@@ -1812,16 +1804,20 @@ class MemoryStore:
                       base_params: list[Any]) -> dict[str, float]:
         """BM25 (k1=1.2, b=0.75; content 1.0, tags 0.6, key 1.5) of ``rows`` for the OR-query
         ``fq``, with document counts and lengths taken only from rows matching ``base_where``."""
-        k1, b = 1.2, 0.75
         terms = [t[1:-1].replace('""', '"') for t in fq.split(" OR ") if len(t) >= 2]
-        stems = _query_stems(terms)
-        total, avgdl, df = self._visible_stats(base_where, base_params, list(stems))
-        query = [(words[0], words[1:], _idf(total, df[t])) for t, words in stems.items() if words]
+        with _index_tokenizer() as tokenize:
+            unique = {}
+            for term, words in zip(terms, tokenize(terms)):
+                if words:
+                    unique.setdefault(tuple(words), term)
+            total, avgdl, df = self._visible_stats(base_where, base_params, list(unique.values()))
+            query = [(words[0], words[1:], _idf(total, df[t])) for words, t in unique.items()]
+            return self._bm25_rows(rows, query, avgdl, tokenize)
+
+    def _bm25_rows(self, rows, query, avgdl, tokenize):
+        k1, b = 1.2, 0.75
         out: dict[str, float] = {}
-        self._term_cache.new_scan()
-        for r in rows:
-            content = r["content"] or ""
-            counts, dl = self._term_cache.get(content, r["tags"] or "", r["key"] or "")
+        for r, (counts, dl) in zip(rows, self._term_cache.scan(rows, tokenize)):
             fields = ((counts[0], 1.0, 1 - b + b * (dl / avgdl)),
                       (counts[1], 0.6, 1.0), (counts[2], 1.5, 1.0))
             score = 0.0
@@ -1835,7 +1831,6 @@ class MemoryStore:
                             continue
                         score += idf * weight * tf * (k1 + 1) / (tf + k1 * lnorm)
             out[r["id"]] = score if score > 0 else 1e-6  # FTS matched it, we could not: keep it last
-        self._term_cache.new_scan()  # drop the scan's word list
         return out
 
     def abstain_weak(self, query: str, mems: list[Memory], *, min_terms: float = 0.34,
