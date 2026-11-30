@@ -760,6 +760,10 @@ class MemoryStore:
                 f"SELECT * FROM memories m WHERE scope=? AND content_hash=? AND {active}",
                 [scope, h, *active_params],
             ).fetchone()
+            if dup is None and kind != "episode" and not key and not replaces:
+                claim_hit = self._claim_correction(c, content, scope, kind, active, active_params)
+                if claim_hit is not None:
+                    replaces = claim_hit["id"]
             if dup is None and not key and not replaces:
                 near = self._near_duplicate(c, content, scope, kind, active, active_params)
                 if near is not None and near[1] == "refine":
@@ -827,6 +831,29 @@ class MemoryStore:
                 self._link_correction(c, new_id, content, scope, active, active_params)
         status = "created" if not replaced else ("refined" if refined else "superseded")
         return RememberResult(new_id, status, replaced, redacted)
+
+    def _claim_correction(self, c, content, scope, kind, active, active_params):
+        q = T.fts_query(content)
+        if q:
+            rows = c.execute(
+                f"SELECT m.* FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
+                f"WHERE memories_fts MATCH ? AND m.scope=? AND m.kind=? AND {active} "
+                f"ORDER BY m.created_at DESC LIMIT 10",
+                [q, scope, kind, *active_params],
+            ).fetchall()
+        else:
+            rows = c.execute(
+                f"SELECT m.* FROM memories m WHERE scope=? AND kind=? AND {active} "
+                f"ORDER BY created_at DESC LIMIT 10",
+                [scope, kind, *active_params],
+            ).fetchall()
+        if not rows:
+            return None
+        from . import claims
+        for row in rows:
+            if claims.relation(row["content"], content) == "correct":
+                return row
+        return None
 
     def _link_correction(self, c, new_id, content, scope, active, active_params) -> list[str]:
         """Link an unkeyed correction to the statement it corrects (invalidate, never delete).

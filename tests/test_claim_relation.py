@@ -82,8 +82,10 @@ class ProviderDedupTest(unittest.TestCase):
         clock[0] += 3 * 86400
         self.p.sync_turn("We decided the team does deploy on fridays to the production servers.", "ok",
                          session_id="s3", turn_author=author)
-        kinds = sorted(r["kind"] for r in self.p._store.export() if r["kind"] != "episode")
-        self.assertEqual(kinds, ["candidate", "decision"])
+        active = [r for r in self.p._store.export()
+                  if r["kind"] != "episode" and not r.get("superseded_by") and not r.get("deleted_at")]
+        self.assertEqual([r["kind"] for r in active], ["candidate"])
+        self.assertIn("does deploy", active[0]["content"])
 
     def test_duplicates_and_renumbering_still_collapse(self):
         self.p.on_memory_write("add", "memory", "Atlas dev server listens on port 4321")

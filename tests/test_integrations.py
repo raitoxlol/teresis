@@ -225,12 +225,12 @@ class StoreExtrasTests(unittest.TestCase):
         self.assertTrue(r["flagged"])
 
     def test_conflicts(self):
-        self.s.remember("The user's code editor is VS Code", scope="user")
-        self.s.remember("The user's code editor is Neovim", scope="user")
+        self.s.remember("The user's preferred deploy strategy is blue-green", scope="user")
+        self.s.remember("The user's preferred deploy strategy is canary", scope="user")
         self.s.remember("Backups run nightly via restic", scope="user")
         pairs = self.s.conflicts("user")
         self.assertEqual(len(pairs), 1)
-        self.assertIn("Neovim", pairs[0]["newer"]["content"])
+        self.assertIn("canary", pairs[0]["newer"]["content"])
 
     def test_tuned_weight_defaults(self):
         from teresis import Weights
