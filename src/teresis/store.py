@@ -431,6 +431,7 @@ class RememberResult:
     status: str  # created | duplicate | superseded | refined
     replaced: list[str] = field(default_factory=list)
     redacted: list[str] = field(default_factory=list)  # secret kinds scrubbed from content
+    correction: str | None = None  # "port 4400 → 6600" when a parsed claim was corrected
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -753,6 +754,7 @@ class MemoryStore:
         active, active_params = self._active_sql("m")
 
         refined = False
+        correction = None
         with self._write() as c:
             if replaces:
                 _check_revision(c, replaces, _expected_revision)
@@ -765,6 +767,8 @@ class MemoryStore:
                 claim_hit = self._claim_correction(c, content, scope, kind, active, active_params)
                 if claim_hit is not None:
                     replaces = claim_hit["id"]
+                    from . import claims as _claims
+                    correction = _claims.describe(claim_hit["content"], content)
             if dup is None and not key and not replaces:
                 near = self._near_duplicate(c, content, scope, kind, active, active_params)
                 if near is not None and near[1] == "refine":
@@ -831,7 +835,7 @@ class MemoryStore:
             if not key and not replaced:
                 self._link_correction(c, new_id, content, scope, active, active_params)
         status = "created" if not replaced else ("refined" if refined else "superseded")
-        return RememberResult(new_id, status, replaced, redacted)
+        return RememberResult(new_id, status, replaced, redacted, correction)
 
     def _claim_correction(self, c, content, scope, kind, active, active_params):
         q = T.fts_query(content)

@@ -478,6 +478,8 @@ class Server:
                 ttl_days=a.get("ttl_days"), source=a.get("source"), meta=meta,
             )
             msg = f"{r.status}: {r.id}" + (f" (replaced {', '.join(r.replaced)})" if r.replaced else "")
+            if r.correction:
+                msg += f"; updated {r.correction}. Tell the user what changed."
             return msg, r.to_dict()
         if name == "memory_recall":
             scope, inherit = self._guarded_read(a)

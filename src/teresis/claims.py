@@ -176,3 +176,11 @@ def relation(old_text: str, new_text: str) -> str | None:
             if old_slot.value != new.value and _frames_compatible(old_slot, new, new_text):
                 return "correct"
     return None
+
+
+def describe(old_text: str, new_text: str) -> str:
+    """One-line confirmation of a correction, e.g. ``port 4400 → 6600``."""
+    old, new = parse(old_text), parse(new_text)
+    if old and new and old.attribute == new.attribute and old.value != new.value:
+        return f"{old.attribute} {old.value} → {new.value}"
+    return f"{old_text.strip()!r} → {new_text.strip()!r}"
