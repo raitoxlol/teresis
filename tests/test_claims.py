@@ -77,6 +77,27 @@ class ClaimStoreTests(unittest.TestCase):
         finally:
             store.close()
 
+    def test_candidates_are_not_superseded_by_claim_relation(self):
+        store = MemoryStore(":memory:", embedder=None, reranker=None, clock=lambda: 1000000.0)
+        try:
+            first = store.remember("We deploy on Fridays", scope="bench", kind="candidate")
+            second = store.remember("We do not deploy on Fridays", scope="bench", kind="candidate")
+            self.assertEqual(second.status, "created")
+            rows = [store.get(first.id), store.get(second.id)]
+            self.assertTrue(all(row is not None and row.superseded_by is None for row in rows))
+        finally:
+            store.close()
+
+    def test_editor_correction_is_explicitly_superseded_not_a_conflict(self):
+        store = MemoryStore(":memory:", embedder=None, reranker=None, clock=lambda: 1000000.0)
+        try:
+            store.remember("The user's code editor is VS Code", scope="user")
+            result = store.remember("The user's code editor is Neovim", scope="user")
+            self.assertEqual(result.status, "superseded")
+            self.assertEqual(store.conflicts("user"), [])
+        finally:
+            store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -22,6 +22,7 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from . import embed as _embed
 from . import entities as _entities
+from . import provenance as _prov
 from . import secrets as _secrets
 from . import temporal as _temporal
 from . import text as T
@@ -760,7 +761,7 @@ class MemoryStore:
                 f"SELECT * FROM memories m WHERE scope=? AND content_hash=? AND {active}",
                 [scope, h, *active_params],
             ).fetchone()
-            if dup is None and kind != "episode" and not key and not replaces:
+            if dup is None and kind not in ("episode", _prov.CANDIDATE_KIND) and not key and not replaces:
                 claim_hit = self._claim_correction(c, content, scope, kind, active, active_params)
                 if claim_hit is not None:
                     replaces = claim_hit["id"]
