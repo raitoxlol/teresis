@@ -14,6 +14,8 @@ import {
   QA_METRICS,
   QA_NOTE,
   QA_ROWS,
+  REPORTED_NOTE,
+  REPORTED_ROWS,
   LOCOMO_METRICS,
   LOCOMO_NOTE,
   LOCOMO_ROWS,
@@ -291,7 +293,7 @@ function Hero() {
               <a className="btn btn--primary" href="#install">Install Teresis</a>
               <a className="btn btn--secondary" href="#benchmarks">See the benchmarks</a>
             </div>
-            <p className="hero-proof">Live Hermes test: <strong>{LIVE.teresis.right}/{LIVE.teresis.asked}</strong> with Teresis, <strong>{LIVE.stock.right}/{LIVE.stock.asked}</strong> with stock memory.</p>
+            <p className="hero-proof">LoCoMo answers: <strong>70.3%</strong> with Teresis, <strong>66.9%</strong> with Mem0, same test, no model on save.</p>
           </div>
           <div className="hero-visual">
             <YouTerminal told={told} returning={returning} onTell={tell} onForget={forget} />
@@ -713,12 +715,13 @@ function MetricRows({rows, metrics, note, label}: {rows: BenchRow[]; metrics: Me
 function BenchmarkExplorer() {
   const [active, setActive] = useState(0);
   const tabs = [
-    {id: 'live', label: 'Live in Hermes'},
+    {id: 'qa', label: 'LoCoMo answers'},
     {id: 'e2e', label: '200-fact run'},
     {id: 'longmemeval', label: 'LongMemEval'},
     {id: 'locomo', label: 'LoCoMo'},
-    {id: 'qa', label: 'LoCoMo answers'},
+    {id: 'reported', label: 'Provider claims'},
     {id: 'corrections', label: 'Corrections'},
+    {id: 'live', label: 'Live in Hermes'},
   ];
 
   return (
@@ -726,20 +729,16 @@ function BenchmarkExplorer() {
       <div className="wrap">
         <div className="section-heading">
           <h2 id="bench-title">Teresis benchmark results</h2>
-          <p>Compare the live Hermes test with retrieval results and a 200-fact run.</p>
+          <p>Answer accuracy on LoCoMo, corrections, retrieval, and a live Hermes test.</p>
         </div>
         <div className="bench-interface ui ui-panel" data-visual>
         <TabButtons items={tabs} active={active} select={setActive} prefix="bench" />
         <div className="bench-panel" role="tabpanel" id="bench-panel-0" aria-labelledby="bench-tab-0" hidden={active !== 0}>
         <div className="live-totals">
-            <div><strong>{LIVE.teresis.right}/{LIVE.teresis.asked}</strong><span>{LIVE.teresis.label}</span></div>
-            <div><strong>{LIVE.stock.right}/{LIVE.stock.asked}</strong><span>{LIVE.stock.label}</span></div>
+            <div><strong>70.3%</strong><span>Teresis, LoCoMo answers</span></div>
+            <div><strong>66.9%</strong><span>Mem0, same test</span></div>
           </div>
-          <h3>By kind of question</h3>
-          <PairBars />
-          <p className="bench-note">{LIVE.method}</p>
-          <div className="caveats">{LIVE.caveats.map((caveat) => <p className="bench-note" key={caveat}>{caveat}</p>)}</div>
-          <p className="bench-note">{LIVE.lookup}</p>
+          <MetricRows rows={QA_ROWS} metrics={QA_METRICS} note={QA_NOTE} label="LoCoMo answers" />
         </div>
         <div className="bench-panel" role="tabpanel" id="bench-panel-1" aria-labelledby="bench-tab-1" hidden={active !== 1}><E2ETable /></div>
         <div className="bench-panel" role="tabpanel" id="bench-panel-2" aria-labelledby="bench-tab-2" hidden={active !== 2}>
@@ -749,10 +748,32 @@ function BenchmarkExplorer() {
           <MetricRows rows={LOCOMO_ROWS} metrics={LOCOMO_METRICS} note={LOCOMO_NOTE} label="LoCoMo" />
         </div>
         <div className="bench-panel" role="tabpanel" id="bench-panel-4" aria-labelledby="bench-tab-4" hidden={active !== 4}>
-          <MetricRows rows={QA_ROWS} metrics={QA_METRICS} note={QA_NOTE} label="LoCoMo answers" />
+          <h3>What each provider reports about itself</h3>
+          <ol className="metric-list">
+            {REPORTED_ROWS.map((row) => (
+              <li className={row.teresis ? 'metric-row is-teresis' : 'metric-row'} key={row.label}>
+                <span className="metric-name">{row.label}</span>
+                <span className="metric-track"><i style={{width: `${row.score}%`}} /></span>
+                <strong className="metric-value">{row.score.toFixed(1)}%</strong>
+                <span className="metric-time">{row.model}</span>
+              </li>
+            ))}
+          </ol>
+          <p className="bench-note">{REPORTED_NOTE}</p>
         </div>
         <div className="bench-panel" role="tabpanel" id="bench-panel-5" aria-labelledby="bench-tab-5" hidden={active !== 5}>
           <MetricRows rows={CORRECTION_ROWS} metrics={CORRECTION_METRICS} note={CORRECTION_NOTE} label="Corrections" />
+        </div>
+        <div className="bench-panel" role="tabpanel" id="bench-panel-6" aria-labelledby="bench-tab-6" hidden={active !== 6}>
+        <div className="live-totals">
+            <div><strong>{LIVE.teresis.right}/{LIVE.teresis.asked}</strong><span>{LIVE.teresis.label}</span></div>
+            <div><strong>{LIVE.stock.right}/{LIVE.stock.asked}</strong><span>{LIVE.stock.label}</span></div>
+          </div>
+          <h3>By kind of question</h3>
+          <PairBars />
+          <p className="bench-note">{LIVE.method}</p>
+          <div className="caveats">{LIVE.caveats.map((caveat) => <p className="bench-note" key={caveat}>{caveat}</p>)}</div>
+          <p className="bench-note">{LIVE.lookup}</p>
         </div>
         <a className="link results-link" href={RESULTS_URL} target="_blank" rel="noopener noreferrer">Read the result files on GitHub</a>
         </div>

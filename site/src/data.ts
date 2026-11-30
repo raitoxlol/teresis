@@ -86,6 +86,27 @@ export const QA_ROWS: BenchRow[] = [
 export const QA_NOTE =
   'LoCoMo answer accuracy with the mem0 paper method: gpt-4o-mini answers from the top 20 results, gpt-4o-mini judges, 1,540 questions. One run per Teresis row. Rows marked (paper) are quoted from the mem0 paper, not re-run. Teresis search time is the median per query.';
 
+// Scores each provider published about itself on LoCoMo (categories 1-4). Different answer models,
+// judges and harnesses, so these are not a ranking. Sources: Zep blog (6 May 2025, corrected figure),
+// Letta blog (12 Aug 2025), memobase docs/experiments/locomo-benchmark, EverMemOS (arXiv:2601.02163),
+// supermemory.ai/research/runs/locomo, mem0.ai and MemOS pages as summarised by memhouse.org.
+export type ReportedRow = {label: string; score: number; model: string; teresis?: boolean};
+
+export const REPORTED_ROWS: ReportedRow[] = [
+  {label: 'Supermemory', score: 93.0, model: 'Claude Sonnet 5.5 answers'},
+  {label: 'Mem0 platform (2026)', score: 92.5, model: 'not stated'},
+  {label: 'MemOS', score: 88.8, model: 'not stated'},
+  {label: 'EverMemOS', score: 86.76, model: 'gpt-4o-mini'},
+  {label: 'Memobase v0.0.37', score: 75.78, model: 'gpt-4o-mini'},
+  {label: 'Zep (corrected)', score: 75.14, model: 'not stated'},
+  {label: 'Letta filesystem agent', score: 74.0, model: 'gpt-4o-mini, own harness'},
+  {label: 'Teresis + reranker', score: 70.32, model: 'gpt-4o-mini, mem0 harness', teresis: true},
+  {label: 'Mem0 (paper, 2025)', score: 66.88, model: 'gpt-4o-mini'},
+];
+
+export const REPORTED_NOTE =
+  'Each provider ran its own test. Answer models, judges and question sets differ, and newer answer models score much higher on the same memory. Only the gpt-4o-mini rows are close to comparable with Teresis.';
+
 // Corrections: bench/corrections.py. "X", then a change or "not X", then a question; the old value must
 // not come back. Holdout 2 was written before results and scored once.
 export const CORRECTION_METRICS: Metric[] = [{id: 'pass', label: 'Cases passed', hint: 'Newest value wins, look-alikes survive'}];
