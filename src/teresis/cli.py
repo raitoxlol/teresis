@@ -27,6 +27,49 @@ def _print_mems(mems, as_json: bool) -> None:
             print(f"    why: {m.why}")
 
 
+def _packet(args) -> int:
+    """`teresis packet`: build the prefetch packet for a query without writing to the store."""
+    from pathlib import Path
+
+    from . import evidence as _evidence
+    from .hermes import DEFAULTS, _is_trivial, authorized_read_scopes
+    from .store import default_db_path
+
+    path = Path(args.db) if args.db else default_db_path()
+    if str(path) != ":memory:" and not path.exists():
+        print(f"teresis: no database at {path}", file=sys.stderr)
+        return 1
+    scopes = list(dict.fromkeys(s.strip("/ ") for s in (args.scope or ["hermes/default", "user"]) if s.strip("/ ")))
+    if not scopes:
+        print("teresis: packet needs a non-empty --scope", file=sys.stderr)
+        return 1
+    opts = _evidence.PacketOptions(
+        min_score=DEFAULTS["prefetch_min_score"] if args.min_score is None else args.min_score,
+        linked=args.linked, episodes=not args.no_episodes, explain=args.explain)
+    store = MemoryStore(path)
+    try:
+        # Same reads as Hermes prefetch: the authorized chain only, no inheritance.
+        packet = _evidence.build_packet(
+            store, args.query, authorized_read_scopes(scopes),
+            limit=DEFAULTS["prefetch_k"] if args.k is None else args.k,
+            budget=DEFAULTS["prefetch_budget_tokens"] if args.budget is None else args.budget,
+            options=opts, inherit=False, trivial=_is_trivial)
+    except (KeyError, ValueError, RuntimeError) as exc:
+        print(f"teresis: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        store.close()
+    if args.json:
+        print(json.dumps(packet.to_dict(), indent=2, default=str))
+    elif args.explain:
+        print(_evidence.explain_text(packet))
+    elif packet.text:
+        print(packet.text)
+    else:
+        print(f"(nothing would be injected: {packet.empty_reason})")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--db", default=argparse.SUPPRESS,
@@ -83,21 +126,43 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("-s", "--scope")
     h.add_argument("--key")
 
+    w2 = sub.add_parser("why", help="explain where a memory came from", parents=[common])
+    w2.add_argument("ids", nargs="+")
+
+    pk = sub.add_parser("packet", help="show what Hermes prefetch would inject for a query (read-only)",
+                        parents=[common])
+    pk.add_argument("query")
+    pk.add_argument("--explain", action="store_true", help="also show why each memory is in or out")
+    pk.add_argument("-s", "--scope", action="append",
+                    help="read scope (repeatable). The first is the agent scope, the only one past "
+                         "conversation comes from. Default: hermes/default and user")
+    pk.add_argument("--budget", type=int, default=None, help="estimated token cap (prefetch_budget_tokens, default 700)")
+    pk.add_argument("-n", "--k", type=int, default=None, help="max memories (prefetch_k, default 6)")
+    pk.add_argument("--min-score", type=float, default=None, help="score floor (prefetch_min_score, default 0.45)")
+    pk.add_argument("--linked", action="store_true", help="also try one linked fact (prefetch_linked)")
+    pk.add_argument("--no-episodes", action="store_true", help="leave out past conversation (capture_turns off)")
+
     sub.add_parser("stats", help="store statistics", parents=[common])
     m = sub.add_parser("maintain", help="purge expired/deleted, optimize indexes", parents=[common])
     m.add_argument("--vacuum", action="store_true")
     sub.add_parser("embed", help="backfill vectors with the configured embedder", parents=[common])
-    sub.add_parser("export", help="dump all memories as JSONL to stdout", parents=[common])
+    ex = sub.add_parser("export", help="dump memories (with history) as JSONL to stdout", parents=[common])
+    ex.add_argument("--include-deleted", action="store_true",
+                    help="also include soft-deleted memories (hard-deleted ones are gone for good)")
     sub.add_parser("import", help="load JSONL from stdin", parents=[common])
 
     s = sub.add_parser("serve", help="run the MCP server on stdio", parents=[common])
     s.add_argument("-s", "--scope", action="append",
                    help="default scope (repeatable: writes use the first, recall searches all)")
+    s.add_argument("--all-profiles", action="store_true",
+                   help="admin: also reach private hermes/<profile> memories (default: shared scopes only)")
 
     w = sub.add_parser("http", help="run the local HTTP API", parents=[common])
     w.add_argument("--host", default="127.0.0.1")
     w.add_argument("--port", type=int, default=7077)
     w.add_argument("-s", "--scope", action="append")
+    w.add_argument("--all-profiles", action="store_true",
+                   help="admin: also reach private hermes/<profile> memories")
 
     hm = sub.add_parser("hermes", help="Hermes Agent integration")
     hm_sub = hm.add_subparsers(dest="hermes_cmd", required=True)
@@ -162,6 +227,20 @@ def build_parser() -> argparse.ArgumentParser:
     spl.add_argument("--key-env", default="TERESIS_SYNC_KEY")
     spl.add_argument("--dry-run", action="store_true")
 
+    va = sub.add_parser("vault", help="Obsidian vault: one Markdown note per memory")
+    va_sub = va.add_subparsers(dest="vault_cmd", required=True)
+    ve = va_sub.add_parser("export", parents=[common], help="write one note per active memory into DIR")
+    ve.add_argument("dir")
+    ve.add_argument("-s", "--scope", help="only this scope (and its sub-scopes)")
+    vi = va_sub.add_parser("import", parents=[common],
+                           help="apply vault edits to the database (never writes to the vault)")
+    vi.add_argument("dir")
+    vi.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
+    vi.add_argument("-s", "--scope", help="only notes for this scope (and its sub-scopes); a note moved "
+                    "outside it is a conflict")
+    vi.add_argument("--accept-deletes", action="store_true",
+                    help="soft-delete memories whose exported note was removed from the vault")
+
     lk = sub.add_parser("link", help="attach an entity to a memory", parents=[common])
     lk.add_argument("id")
     lk.add_argument("entity")
@@ -189,7 +268,7 @@ def main(argv: list[str] | None = None) -> int:
         import os
         from pathlib import Path
 
-        from .hermes import import_memories, install
+        from .hermes_setup import import_memories, install
 
         home = args.home or os.environ.get("HERMES_HOME") or str(Path.home() / ".hermes")
         if args.hermes_cmd == "install":
@@ -264,6 +343,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"\n{'healthy' if res['ok'] else 'problems found'} · db {res['db']}")
         return 0 if res["ok"] else 1
 
+    if args.cmd == "packet":
+        return _packet(args)
+
     store = MemoryStore(args.db)
     try:
         if args.cmd == "remember":
@@ -288,12 +370,22 @@ def main(argv: list[str] | None = None) -> int:
                 changes["importance"] = args.importance
             if args.pin is not None:
                 changes["pinned"] = args.pin
+            cur = store.get(args.id) if args.content is not None else None
+            if cur is not None and args.content.strip() != cur.content:  # new text is written by the person
+                changes["meta"] = {"origin": "user-explicit-tool", "trust": "human"}
             r = store.update(args.id, args.content, **changes)
             print(json.dumps(r.to_dict()) if args.json else f"{r.status} {r.id}")
         elif args.cmd == "forget":
             print(store.forget(args.id, scope=args.scope, key=args.key, hard=args.hard))
         elif args.cmd == "history":
             _print_mems(store.history(args.id, scope=args.scope, key=args.key), args.json)
+        elif args.cmd == "why":
+            from . import receipt as _receipt
+
+            text, data = _receipt.explain(store, args.ids)
+            print(text if not args.json else json.dumps(data, indent=2))
+            if not data["receipts"]:
+                return 1
         elif args.cmd == "stats":
             print(json.dumps(store.stats(), indent=2))
         elif args.cmd == "maintain":
@@ -379,8 +471,20 @@ def main(argv: list[str] | None = None) -> int:
                     for row in flagged:
                         print(f"{row['id']}  [{row['reason']}] {row['content'][:160]}")
         elif args.cmd == "export":
+            excluded = 0
             for rec in store.export():
+                if rec.get("deleted_at") and not args.include_deleted:
+                    excluded += 1
+                    continue
                 sys.stdout.write(json.dumps(rec) + "\n")
+            from . import sync as _sync
+
+            for t in _sync.tombstone_records(store):
+                sys.stdout.write(json.dumps(t) + "\n")
+            if excluded:
+                print(f"note: {excluded} soft-deleted memor{'y' if excluded == 1 else 'ies'} not exported "
+                      "(they cannot be restored from this file); pass --include-deleted to keep them",
+                      file=sys.stderr)
         elif args.cmd == "import":
             print(f"imported {store.import_(json.loads(line) for line in sys.stdin if line.strip())}")
         elif args.cmd == "ui":
@@ -402,7 +506,7 @@ def main(argv: list[str] | None = None) -> int:
             elif args.sync_cmd == "merge":
                 other = MemoryStore(args.src, embedder=None)
                 try:
-                    recs = list(other.export())
+                    recs = list(other.export()) + _sync.tombstone_records(other)
                 finally:
                     other.close()
                 print(json.dumps(_sync.merge(store, recs, dry_run=args.dry_run)))
@@ -418,6 +522,39 @@ def main(argv: list[str] | None = None) -> int:
                 _sync.pull(args.src, inp)
                 recs = _sync.read_bundle(inp, pw)
                 print(json.dumps(_sync.merge(store, recs, dry_run=args.dry_run)))
+        elif args.cmd == "vault":
+            from . import vault as _vault
+
+            if args.vault_cmd == "export":
+                rep_ = _vault.export(store, args.dir, scope=args.scope)
+                if args.json:
+                    print(json.dumps(rep_, indent=2))
+                else:
+                    print(f"vault export → {rep_['vault']}: wrote {len(rep_['written'])}, "
+                          f"unchanged {rep_['unchanged']}, skipped {len(rep_['skipped'])}")
+                    for sk in rep_["skipped"]:
+                        print(f"  skipped {sk.get('path') or sk.get('id')}: {sk['reason']}")
+                    for rm in rep_["removed"]:
+                        print(f"  removed {rm} (its memory was forgotten)")
+                    for ke in rep_["kept_edited"]:
+                        print(f"  kept {ke['path']}: {ke['reason']}")
+            else:
+                res = _vault.import_(store, args.dir, dry_run=args.dry_run, accept_deletes=args.accept_deletes,
+                                     scope=args.scope)
+                if args.json:
+                    print(json.dumps(res, indent=2))
+                else:
+                    mode = "dry-run" if args.dry_run else ("applied" if res["applied"] else "not applied")
+                    print(f"vault import ({mode}): {len(res['creates'])} new, {len(res['updates'])} edited, "
+                          f"{len(res['deletes'])} removed from the vault"
+                          + ("" if args.accept_deletes else " (kept; pass --accept-deletes)")
+                          + f", {len(res['conflicts'])} conflicts, {res['unchanged']} unchanged")
+                    for c in res["conflicts"]:
+                        print(f"  conflict {c.get('path') or '<unknown>'} ({c.get('id') or '<unknown>'}): {c['reason']}")
+                    for b in res["blocked_forgotten"]:
+                        print(f"  blocked {b['path']} ({b['id']}): {b['reason']}")
+                if res["conflicts"]:
+                    return 2
         elif args.cmd == "link":
             print(store.link(args.id, args.entity, kind=args.kind, weight=args.weight))
         elif args.cmd == "unlink":
@@ -435,11 +572,12 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "serve":
             from .mcp import Server
 
-            Server(store, default_scope=args.scope or ["global"]).serve()
+            Server(store, default_scope=args.scope or ["global"], allow_private=args.all_profiles).serve()
         elif args.cmd == "http":
             from .http import serve
 
-            serve(store, host=args.host, port=args.port, default_scope=args.scope or ["global"])
+            serve(store, host=args.host, port=args.port, default_scope=args.scope or ["global"],
+                  allow_private=args.all_profiles)
     except (KeyError, ValueError, RuntimeError) as exc:
         print(f"teresis: {exc}", file=sys.stderr)
         return 1

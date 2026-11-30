@@ -5,9 +5,10 @@ import unittest
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 from teresis import MemoryStore
-from teresis.ui import make_handler
+from teresis.ui import make_handler, serve
 
 
 class UiTests(unittest.TestCase):
@@ -84,10 +85,116 @@ class UiTests(unittest.TestCase):
         _, detail = self.get(f"/api/memories/{res['id']}")
         self.assertEqual(len(detail["history"]), 2)
 
+    def _assistant_memory(self):
+        return self.store.remember(
+            "The staging server runs in Frankfurt", scope="project/atlas", importance=0.7, tags=["infra"],
+            meta={"origin": "assistant-tool", "trust": "assistant", "agent": "codex"})
+
+    def _post_status(self, path, body):
+        try:
+            return self.post(path, body)[0]
+        except urllib.error.HTTPError as exc:
+            return exc.code
+
+    def test_update_without_importance_keeps_it(self):
+        mid = self._assistant_memory().id
+        status, res = self.post(f"/api/memories/{mid}", {"pinned": True, "tags": ["ops"], "importance": None})
+        self.assertEqual((status, res["status"]), (200, "updated"))
+        mem = self.store.get(mid)
+        self.assertEqual((mem.importance, mem.pinned, mem.tags), (0.7, True, ["ops"]))
+        status, res = self.post(f"/api/memories/{mid}", {"content": "The staging server runs in Dublin"})
+        self.assertEqual((status, res["status"]), (200, "superseded"))
+        new = self.store.get(res["id"])
+        self.assertEqual((new.importance, new.pinned, new.tags), (0.7, True, ["ops"]))
+
+    def test_bad_field_values_are_400_and_change_nothing(self):
+        mid = self._assistant_memory().id
+        before = self.store.get(mid).revision
+        for body in ({"importance": "high"}, {"importance": [1]}, {"importance": {}}, {"importance": "nan"},
+                     {"importance": 10 ** 400}, {"tags": "ops"}, {"tags": [1]}, {"content": 5}):
+            with self.subTest(body=str(body)[:60]):
+                self.assertEqual(self._post_status(f"/api/memories/{mid}", body), 400)
+                self.assertEqual(self._post_status("/api/memories", {"content": "Never saved", **body}), 400)
+        self.assertEqual(self.store.get(mid).revision, before)
+        self.assertEqual(self.store.stats()["total"], 2)
+
+    def test_create_stamps_human_provenance(self):
+        status, res = self.post("/api/memories", {"content": "Releases ship on Fridays", "importance": None})
+        self.assertEqual(status, 200)
+        mem = self.store.get(res["id"])
+        self.assertEqual((mem.meta["origin"], mem.meta["trust"]), ("user-explicit-tool", "human"))
+        self.assertIsNone(mem.agent)
+        self.assertEqual(mem.importance, 0.5)
+
+    def test_content_edit_is_attributed_to_the_person(self):
+        mid = self._assistant_memory().id
+        _, res = self.post(f"/api/memories/{mid}", {"content": "The staging server runs in Dublin"})
+        new = self.store.get(res["id"])
+        self.assertEqual((new.meta["origin"], new.meta["trust"]), ("user-explicit-tool", "human"))
+        self.assertIsNone(new.agent)
+        old = self.store.get(mid)
+        self.assertEqual((old.meta["origin"], old.agent), ("assistant-tool", "codex"))
+
+    def test_metadata_and_same_text_updates_keep_provenance(self):
+        mid = self._assistant_memory().id
+        for body in ({"importance": 0.9}, {"content": "  The staging server runs in Frankfurt  "},
+                     {"content": "The staging server runs in Frankfurt", "pinned": True}):
+            with self.subTest(body=body):
+                _, res = self.post(f"/api/memories/{mid}", body)
+                self.assertEqual((res["status"], res["id"]), ("updated", mid))
+                mem = self.store.get(mid)
+                self.assertEqual((mem.meta["origin"], mem.meta["trust"], mem.agent),
+                                 ("assistant-tool", "assistant", "codex"))
+        self.assertEqual(self.store.get(mid).importance, 0.9)
+
     def test_entities_endpoint(self):
         _, ents = self.get("/api/entities?limit=10")
         self.assertTrue(any(e["key"] == "atlas" for e in ents))
 
+
+
+    def test_api_get_requires_token(self):
+        import urllib.error
+        for path in ("/api/stats", "/api/scopes", "/api/memories", "/api/entities", "/api/recall?q=a"):
+            for hdr in ({}, {"Authorization": "Bearer nope"}):
+                with self.assertRaises(urllib.error.HTTPError) as cm:
+                    urllib.request.urlopen(urllib.request.Request(self.base + path, headers=hdr))
+                self.assertEqual(cm.exception.code, 401, path)
+
+    def test_entities_scope_filter(self):
+        self.store.remember("Zebra stripes are unique", scope="project/other")
+        _, all_rows = self.get("/api/entities")
+        _, rows = self.get("/api/entities?scope=project/atlas")
+        keys = {r["key"] for r in rows}
+        self.assertIn("atlas", keys)
+        self.assertNotIn("zebra", keys)
+        self.assertIn("zebra", {r["key"] for r in all_rows})
+
+    def test_serve_refuses_public_bind_without_token(self):
+        with patch.dict("os.environ", {"TERESIS_UI_TOKEN": ""}):
+            with self.assertRaisesRegex(ValueError, "TERESIS_UI_TOKEN"):
+                serve(self.store, host="0.0.0.0", port=0, open_browser=False)
+
+
+class UiLoopbackNoTokenTests(unittest.TestCase):
+    def test_loopback_without_token_works(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        store = MemoryStore(Path(d.name) / "ui.db", embedder=None)
+        self.addCleanup(store.close)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(store, None))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        with urllib.request.urlopen(f"http://127.0.0.1:{httpd.server_address[1]}/api/stats") as r:
+            self.assertEqual(r.status, 200)
+
+    def test_is_loopback(self):
+        from teresis.http import _is_loopback
+        for h in ("127.0.0.1", "127.1.2.3", "::1", "localhost"):
+            self.assertTrue(_is_loopback(h), h)
+        for h in ("0.0.0.0", "::", "192.168.1.5", "example.com", ""):
+            self.assertFalse(_is_loopback(h), h)
 
 if __name__ == "__main__":
     unittest.main()

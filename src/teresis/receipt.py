@@ -1,0 +1,130 @@
+"""Receipts: where a memory came from, who said it, and what it replaced.
+
+``memory_why`` / ``teresis why`` answer "why do you know this" with a receipt per id:
+origin and trust, platform/profile/author of the write, status, and the versions it
+replaced. Core module, zero dependencies.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from . import provenance as P
+from .review import day_of
+
+_SAID = {
+    P.USER_TYPED: "you said this",
+    P.USER_TOOL: "saved from the command line",
+    P.ASSISTANT_TOOL: "the assistant saved this",
+    P.IMPORT: "imported from Hermes memory files",
+    P.AUTO_CANDIDATE: "picked up automatically from conversation",
+    P.SYSTEM_TURN: "from an automated turn, not typed by a person",
+    P.LEGACY: "saved before sources were tracked",
+}
+
+
+def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
+    """One receipt for ``memory_id``, or None when the id does not exist (or, with ``allowed``,
+    a scope predicate, when the caller may not read it). Replaced versions it may not read are left out."""
+    m = store.get(memory_id)
+    if m is None or (allowed is not None and not allowed(m.scope)):
+        return None
+    meta = m.meta or {}
+    origin = P.effective_origin(meta, m.source, m.kind)
+    if m.deleted_at:
+        status = "forgotten"
+    elif m.superseded_by:
+        status = "superseded"
+    elif m.expires_at is not None and m.expires_at <= store.clock():
+        status = "expired"
+    elif P.is_candidate(m.kind):
+        status = "candidate"
+    else:
+        status = "current"
+    succ_id = m.superseded_by
+    if succ_id and allowed is not None:
+        succ = store.get(succ_id)
+        if succ is None or not allowed(succ.scope):
+            succ_id = None
+    chain = store.history(memory_id, allowed=allowed)
+    pos = next((i for i, v in enumerate(chain) if v.id == m.id), 0)
+    earlier = [v for v in chain[:pos] if v.id != m.id][-3:]
+    replaced = [{"id": v.id, "content": v.content, "created": day_of(v.created_at),
+                 "until": day_of(v.superseded_at) if v.superseded_at else None} for v in earlier]
+    return {
+        "id": m.id,
+        "content": m.content,
+        "kind": m.kind,
+        "key": m.key,
+        "scope": m.scope,
+        "origin": origin,
+        "trust": P.trust_of(origin),
+        "said": _SAID.get(origin, _SAID[P.LEGACY]),
+        "source": m.source,
+        "platform": meta.get("platform") or None,
+        "profile": meta.get("profile") or None,
+        "author": meta.get("author") or None,
+        "agent": m.agent,
+        "source_file": meta.get("source_file") or None,
+        "session_id": meta.get("session_id") or None,
+        "created": day_of(m.created_at),
+        "status": status,
+        "superseded_by": succ_id,
+        "kept_via": meta.get("promoted_by") or None,
+        "replaced": replaced,
+    }
+
+
+def _lines(r: dict[str, Any], injected: str = "") -> list[str]:
+    lines = [f"[{r['id']}] {r['content']}"]
+    kind = r["kind"] + (f" {r['key']}" if r.get("key") else "")
+    status = r["status"] + (f" (replaced by {r['superseded_by']})" if r.get("superseded_by") else "")
+    if r["status"] == "candidate":
+        status += " (unreviewed, never injected)"
+    lines.append(f"- {kind} in {r['scope']}; status: {status}")
+    if injected:
+        lines.append(f"- injected: {injected}")
+    said = r["said"]
+    if r.get("platform"):
+        said += f" on {r['platform']}"
+    if r.get("author"):
+        said += f" by {r['author']}"
+    if r.get("agent"):
+        said += f" (agent {r['agent']})"
+    if r.get("source_file"):
+        said += f" from {r['source_file']}"
+    if r.get("profile"):
+        said += f", profile {r['profile']}"
+    lines.append(f"- source: {said}, {r['created']}")
+    if r.get("kept_via"):
+        lines.append(f"- kept via: {r['kept_via']}")
+    for v in r.get("replaced") or []:
+        lines.append(f'- replaced: "{v["content"]}" ({v["created"]} to {v["until"]})')
+    return lines
+
+
+def render(receipts: list[dict[str, Any]], missing: list[str], notes: dict[str, str] | None = None) -> str:
+    """Human-readable receipts, one block each, separated by a blank line.
+
+    ``notes`` maps an id to why the packet builder injected it (``evidence.injected_note``);
+    it adds one text line and leaves the receipt keys unchanged.
+    """
+    if not receipts and not missing:
+        return "No memories to explain."
+    notes = notes or {}
+    blocks = ["\n".join(_lines(r, notes.get(r["id"], ""))) for r in receipts]
+    blocks += [f"[{i}] not found" for i in missing]
+    return "\n\n".join(blocks)
+
+
+def explain(store, ids: list[str], allowed=None) -> tuple[str, dict[str, Any]]:
+    """Receipts for ``ids`` (de-duplicated, order kept) plus the rendered text."""
+    seen: dict[str, None] = {}
+    for i in ids:
+        if i:
+            seen[str(i)] = None
+    receipts, missing = [], []
+    for i in seen:
+        r = receipt(store, i, allowed)
+        (receipts if r else missing).append(r if r else i)
+    return render(receipts, missing), {"receipts": receipts, "missing": missing}

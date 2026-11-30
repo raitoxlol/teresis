@@ -158,3 +158,91 @@ class HermesActivationTests(unittest.TestCase):
             activate("work", self.db)
         self.assertEqual(self.values["memory.provider"], "holographic")
         self.assertEqual(self.writes, [("plugins.teresis.db_path", str(self.db))])
+
+    def _assert_untouched(self):
+        self.assertEqual(self.writes, [])
+        self.assertFalse((self.home / "plugins").exists())
+        self.assertEqual(self.values["memory.provider"], "builtin")
+
+    def test_directory_db_rejected(self):
+        self.db.mkdir()
+        for dry in (False, True):
+            with self.assertRaisesRegex(ValueError, "directory"):
+                activate("work", self.db, dry_run=dry)
+        self._assert_untouched()
+
+    def test_corrupt_db_rejected(self):
+        self.db.write_text("this is not a sqlite database " * 50)
+        for dry in (False, True):
+            with self.assertRaisesRegex(ValueError, "SQLite"):
+                activate("work", self.db, dry_run=dry)
+        self._assert_untouched()
+
+    def test_newer_schema_db_rejected(self):
+        import sqlite3
+        from teresis.store import SCHEMA_VERSION
+        c = sqlite3.connect(self.db)
+        c.execute(f"PRAGMA user_version={SCHEMA_VERSION + 1}")
+        c.execute("CREATE TABLE t(x)")
+        c.commit()
+        c.close()
+        for dry in (False, True):
+            with self.assertRaisesRegex(ValueError, "newer"):
+                activate("work", self.db, dry_run=dry)
+        self._assert_untouched()
+
+    def _sqlite(self, *statements):
+        import sqlite3
+        self.db.unlink(missing_ok=True)
+        c = sqlite3.connect(self.db)
+        for sql in statements:
+            c.execute(sql)
+        c.commit()
+        c.close()
+
+    def test_stamped_or_foreign_db_without_memories_table_rejected(self):
+        from teresis.store import SCHEMA_VERSION
+        for statements, message in (
+            ((f"PRAGMA user_version={SCHEMA_VERSION}",), "no memories table"),
+            ((f"PRAGMA user_version={SCHEMA_VERSION}", "CREATE TABLE t(x)"), "no memories table"),
+            (("PRAGMA user_version=1", "CREATE VIEW memories AS SELECT 1"), "no memories table"),
+            (("CREATE TABLE bookmarks(url)",), "another SQLite database"),
+        ):
+            with self.subTest(statements=statements):
+                self._sqlite(*statements)
+                before = self.db.read_bytes()
+                for dry in (False, True):
+                    with self.assertRaisesRegex(ValueError, message):
+                        activate("work", self.db, dry_run=dry)
+                self.assertEqual(self.db.read_bytes(), before)
+        self._assert_untouched()
+
+    def test_unversioned_db_with_views_only_rejected(self):
+        for view in ("memories", "bookmarks"):
+            with self.subTest(view=view):
+                self._sqlite(f"CREATE VIEW {view} AS SELECT 1")
+                before = self.db.read_bytes()
+                for dry in (False, True):
+                    with self.assertRaisesRegex(ValueError, "no memories table"):
+                        activate("work", self.db, dry_run=dry)
+                self.assertEqual(self.db.read_bytes(), before)
+        self._assert_untouched()
+
+    def test_empty_sqlite_file_and_real_store_are_accepted(self):
+        from teresis.store import MemoryStore
+        self.db.touch()
+        self.assertEqual(activate("work", self.db, dry_run=True)["status"], "planned")
+        self.db.unlink()
+        MemoryStore(self.db, embedder=None, reranker=None).close()
+        self.assertEqual(activate("work", self.db)["status"], "configured")
+
+    def test_parent_is_file_rejected(self):
+        blocker = self.db.parent / "blocker"
+        blocker.write_text("x")
+        with self.assertRaisesRegex(ValueError, "not a directory"):
+            activate("work", blocker / "m.db")
+        self._assert_untouched()
+
+    def test_dry_run_does_not_create_db(self):
+        self.assertEqual(activate("work", self.db, dry_run=True)["status"], "planned")
+        self.assertFalse(self.db.exists())

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
+from functools import lru_cache
 
 _WORD = re.compile(r"[\w][\w'’.-]*[\w]|[\w]", re.UNICODE)
 _CONTRACTIONS = frozenset(
@@ -58,6 +59,103 @@ def _stem(tok: str) -> str:
         if len(tok) > len(suf) + 2 and tok.endswith(suf):
             return tok[: -len(suf)]
     return tok
+
+
+# Porter's 1980 stemming algorithm as SQLite FTS5's ``porter`` tokenizer runs it (which adds
+# "bli" and "logi" to step 2, leaves words under 3 or over 64 bytes alone and never takes a word
+# down to nothing). Python-side scoring must reduce words exactly as the index that matched them.
+_STEP2 = (("ational", "ate"), ("tional", "tion"), ("enci", "ence"), ("anci", "ance"), ("izer", "ize"),
+          ("logi", "log"), ("bli", "ble"), ("alli", "al"), ("entli", "ent"), ("eli", "e"), ("ousli", "ous"),
+          ("ization", "ize"), ("ation", "ate"), ("ator", "ate"), ("alism", "al"), ("iveness", "ive"),
+          ("fulness", "ful"), ("ousness", "ous"), ("aliti", "al"), ("iviti", "ive"), ("biliti", "ble"))
+_STEP3 = (("icate", "ic"), ("ative", ""), ("alize", "al"), ("iciti", "ic"), ("ical", "ic"), ("ful", ""),
+          ("ness", ""))
+_STEP4 = ("al", "ance", "ence", "er", "ic", "able", "ible", "ant", "ement", "ment", "ent", "ion", "ou",
+          "ism", "ate", "iti", "ous", "ive", "ize")
+
+
+def _shape(word: str) -> str:
+    """"c"/"v" per letter. "y" is a vowel only after a consonant."""
+    out = ""
+    for ch in word:
+        out += "v" if ch in "aeiou" or (ch == "y" and out.endswith("c")) else "c"
+    return out
+
+
+def _measure(stem: str) -> int:
+    """Porter's m: how many vowel run -> consonant run transitions the stem has."""
+    return _shape(stem).count("vc")
+
+
+def _ends_cvc(word: str) -> bool:
+    return _shape(word).endswith("cvc") and word[-1] not in "wxy"
+
+
+def _replace_suffix(word: str, rules: tuple[tuple[str, str], ...]) -> str:
+    """Apply the longest matching suffix rule, if what is left has m > 0."""
+    best = max((r for r in rules if len(word) > len(r[0]) and word.endswith(r[0])),
+               key=lambda r: len(r[0]), default=None)
+    if best is not None and _measure(word[: -len(best[0])]) > 0:
+        return word[: -len(best[0])] + best[1]
+    return word
+
+
+@lru_cache(maxsize=65536)
+def porter_stem(word: str) -> str:
+    """Porter stem of one case-folded word."""
+    if not 3 <= len(word.encode("utf-8", "surrogatepass")) <= 64:
+        return word
+    w = word
+    # 1a: plurals
+    if (w.endswith("sses") and len(w) > 4) or (w.endswith("ies") and len(w) > 3):
+        w = w[:-2]
+    elif w.endswith("s") and not w.endswith("ss"):
+        w = w[:-1]
+    # 1b: -eed, -ed, -ing
+    if w.endswith("eed") and len(w) > 3:
+        if _measure(w[:-3]) > 0:
+            w = w[:-1]
+    else:
+        for suffix in ("ed", "ing"):
+            stem = w[: -len(suffix)]
+            if w.endswith(suffix) and "v" in _shape(stem):
+                w = stem
+                if w.endswith(("at", "bl", "iz")):
+                    w += "e"
+                elif len(w) > 1 and w[-1] == w[-2] and w[-1] not in "aeioulsz":  # a doubled "y" counts too
+                    w = w[:-1]
+                elif _measure(w) == 1 and _ends_cvc(w):
+                    w += "e"
+                break
+    # 1c
+    if w.endswith("y") and "v" in _shape(w[:-1]):
+        w = w[:-1] + "i"
+    w = _replace_suffix(w, _STEP2)
+    w = _replace_suffix(w, _STEP3)
+    # 4: drop a residual suffix from a long enough stem
+    suffix = max((s for s in _STEP4 if len(w) > len(s) and w.endswith(s)), key=len, default="")
+    if suffix:
+        stem = w[: -len(suffix)]
+        if _measure(stem) > 1 and (suffix != "ion" or stem.endswith(("s", "t"))):
+            w = stem
+    # 5: final -e and -ll
+    if w.endswith("e"):
+        m = _measure(w[:-1])
+        if m > 1 or (m == 1 and not _ends_cvc(w[:-1])):
+            w = w[:-1]
+    if w.endswith("ll") and _measure(w[:-1]) > 1:
+        w = w[:-1]
+    return w
+
+
+_LATIN_MARKS = re.compile(r"(?<=[a-z])[\u0300-\u036f]+")
+
+
+def fold_diacritics(text: str) -> str:
+    """Drop accents from Latin letters of case-folded text, like FTS5's ``remove_diacritics 2``."""
+    if text.isascii():
+        return text
+    return unicodedata.normalize("NFC", _LATIN_MARKS.sub("", unicodedata.normalize("NFD", text)))
 
 
 def term_set(text: str) -> set[str]:

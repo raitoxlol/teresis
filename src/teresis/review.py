@@ -17,29 +17,62 @@ from typing import Any, Iterable
 
 from . import provenance as P
 from .store import DAY, Memory, MemoryStore
-from .text import containment, term_set
+from .text import containment, term_set, tokens
 
 MIN_SESSIONS = 2
 MIN_DAYS = 2
-_POLARITY = {"never", "always", "not", "no", "dont", "don't", "stop", "avoid", "without"}
+# Words that flip a statement. Read from the raw words: term_set drops "not", "no" and
+# contractions as stopwords and stems "always", so it cannot see them.
+_POLARITY = frozenset({"never", "always", "not", "no", "stop", "avoid", "without"})
 
 
 def day_of(ts: float) -> str:
     return time.strftime("%Y-%m-%d", time.gmtime(ts))
 
 
+def polarity(text: str) -> frozenset[str]:
+    """The polarity words in ``text``; every "n't" contraction counts as "not"."""
+    out = set()
+    for tok in tokens(text, keep_stopwords=True):
+        if tok.endswith("n't") or tok == "dont":
+            out.add("not")
+        elif tok in _POLARITY:
+            out.add(tok)
+    return frozenset(out)
+
+
+def _has_digit(term: str) -> bool:
+    return any(ch.isdigit() for ch in term)
+
+
+def claim_relation(a: str, b: str, *, min_overlap: float) -> str | None:
+    """How claim ``a`` relates to claim ``b``.
+
+    ``"same"``: the same statement in different words, with the same polarity and numbers.
+    ``"renumbered"``: the same statement with different numbers (a changed port or version).
+    ``None``: a different statement, including the same words with opposite polarity.
+    ``min_overlap`` is the share of the non-numeric terms the two must have in common.
+    """
+    ta, tb = term_set(a), term_set(b)
+    if containment({t for t in ta if not _has_digit(t)}, {t for t in tb if not _has_digit(t)}) < min_overlap:
+        return None
+    if polarity(a) != polarity(b):
+        return None
+    na, nb = {t for t in ta if _has_digit(t)}, {t for t in tb if _has_digit(t)}
+    if na == nb:
+        return "same"
+    return "renumbered" if na and nb else None
+
+
 def same_claim(a: str, b: str) -> bool:
     """Same statement in different words, same polarity, same numbers."""
-    ta, tb = term_set(a.removeprefix("User: ")), term_set(b.removeprefix("User: "))
+    sa, sb = a.removeprefix("User: "), b.removeprefix("User: ")
+    ta, tb = term_set(sa), term_set(sb)
     if len(ta) < 2 or len(tb) < 2:
         return a.strip().casefold() == b.strip().casefold()
-    words = lambda ts: {t for t in ts if not any(ch.isdigit() for ch in t)}
-    if containment(words(ta), words(tb)) < 0.85 or abs(len(ta) - len(tb)) > max(2, len(ta) // 3):
+    if abs(len(ta) - len(tb)) > max(2, len(ta) // 3):
         return False
-    if any(t in _POLARITY for t in ta ^ tb):
-        return False
-    nums = lambda ts: {t for t in ts if any(ch.isdigit() for ch in t)}
-    return nums(ta) == nums(tb)
+    return claim_relation(sa, sb, min_overlap=0.85) == "same"
 
 
 def is_active(rec: dict[str, Any], now: float) -> bool:

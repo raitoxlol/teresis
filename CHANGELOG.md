@@ -1,5 +1,69 @@
 # Changelog
 
+## v0.2.0
+
+### Added
+- **Claim corrections on write, no model.** A new value for the same thing ("port 4400" → "port 6600", "moved to Lisbon") or the opposite polarity ("we don't deploy on Fridays") supersedes the old memory and keeps it in history. Look-alike facts about other subjects are left alone. Quarantined candidates still wait for sightings.
+- **Correction confirmations.** `memory_remember` reports `updated port 4400 → 6600`; `RememberResult.correction` carries the same line.
+- **Benchmarks:** `bench/corrections.py` (30 cases plus 2 holdouts) and `bench/locomo_qa.py` (LoCoMo answer accuracy, mem0 paper method). See README.
+- **Provenance per memory.** MCP writes record the agent (`agent` argument, else the client's `initialize` name). Recall data carries `origin`, `agent`, `created_at` and `revision`; recall lines show `agent · date`; `memory_why` names the agent and, for Hermes imports, the source file.
+- **Optimistic concurrency.** Every memory has a checksum `revision`. `memory_update` and `memory_forget` take `expected_revision` and refuse a stale write, naming the current revision.
+- **Safe forget by description.** `memory_forget` with `query` lists candidates and deletes nothing; with `confirm=true` it deletes only a single clear match.
+- **Unkeyed corrections.** "Actually X, not Y" and "moved from Y to Z" link to the statement they correct (`conflicts_with`); recall ranks the correction first. Nothing is deleted.
+- **Obsidian vault round trip.** `teresis vault export DIR` writes one note per active memory; `teresis vault import DIR` applies vault edits (`--dry-run`, `--accept-deletes`). Conflicts change nothing and exit 2. Notes with `teresis: ignore` are never touched; nothing is written outside DIR; secrets are redacted.
+- MCP recall abstains when a hit shares only common filler words with the question (lexical-only stores).
+
+### Changed
+- A near-duplicate with opposite polarity ("X" vs "not X") is never merged into the original.
+- Faster cold start and prefetch: lazy HTTP imports, early-exit threat scan, query terms computed once per packet.
+- A hard forget leaves a bare-id tombstone, so `sync merge`, `sync import` and `teresis import` never bring the memory back, and bundles carry the forget to peers (who hard-delete that id too).
+- `teresis export` leaves out soft-deleted memories unless `--include-deleted` is passed, and says on stderr how many it left out.
+- Vault export writes through a random `O_EXCL|O_NOFOLLOW` temporary file and never replaces a file it did not write (another note, an unreadable or binary file, a `teresis: ignore` note, a symlink). Filenames and frontmatter are redacted like the body. Export removes the untouched note of a forgotten memory and lists edited ones under `kept_edited`.
+- Vault import: two notes claiming one memory with an edit is a conflict (nothing applied, exit 2); a note of a forgotten memory is reported under `blocked_forgotten` and never brings it back; a `key` or `scope` edit in frontmatter applies as a new version in that slot/scope; `--scope` limits the import, and a note moved outside it is a conflict. A note that cannot be read (or sits in an unreadable folder) is never treated as deleted.
+- Sync tombstones carry their scope: a scoped bundle carries only its own scopes' tombstones, and a peer tombstone never deletes a row written here after it. The delete and its tombstone are one transaction.
+- `memory_forget` with `query` and `confirm=true` needs at least two matching words and honours the preview's `expected_revision`.
+- A memory's `revision` also covers importance and provenance (origin, trust, agent). Vault notes exported with the older revision still import.
+- `memory_update` with unchanged text keeps the original author and origin.
+- MCP by-id calls (`memory_update`, `memory_forget`, `memory_history`, `memory_why`, `memory_feedback`) cannot reach another `hermes/<profile>` namespace, including prefix siblings such as `hermes/ops-staging` next to `hermes/ops`.
+- The Hermes provider records `hermes/<profile>` as the agent of its writes. Subagent, cron and flush contexts no longer write recall bookkeeping.
+- Unkeyed corrections: "moved from 9:30 to 10:15" links; a "moved X from A" about another subject no longer marks an unrelated statement as corrected; `memory_context` leaves out a statement whose correction it already holds. "When" questions rank memories that state a time or date slightly higher.
+
+### Retrieval
+- Recall scores keyword matches with the same Porter stems and accent folding as the search index, so a hit such as "promote" for "promotions" no longer sinks to the bottom. Document length is counted in words. From 100 visible rows, words held by half of them or more carry almost no weight; smaller stores keep the previous weighting.
+- Entity expansion reads entity links in a fixed number of queries and walks only readable rows, which cuts recall time on large stores.
+
+### Release candidate
+- JSONL export/import and sync carry a tombstone's opaque `claim_hash`, so a restored or synced store still refuses to re-import a hard-forgotten vault note.
+- A merge batch holding both a legacy and a versioned tombstone for one id uses the newest cutoff, the same as delivering them separately.
+- The post-hard-delete index scrub is scheduled inside the deleting transaction, so another thread's rollback cannot cancel it.
+- Entity explicitness is per link (`memory_entities.explicit`, added to existing databases on open): an explicit entity in an unreadable scope no longer affects recall. Links written before this count as inferred for recall until re-linked or rebuilt with `teresis entities --rebuild`.
+- `teresis hermes install --activate` refuses a database with a schema stamp or other tables but no `memories` table, before writing Hermes config.
+- Recall (FTS and trigram) is scope-invariant past 1,000 candidates; `abstain_weak`, `_expand_entities` and `stats` are scope-local; `conflicts` filters in SQL and uses a new `ix_mem_superseded` index.
+- `hermes/<profile>` isolation holds across all MCP tools. Desktop `teresis serve --scope global` isolates private Hermes profiles by default (`--all-profiles` is the admin opt-in); successor redaction fails closed.
+- Sync tombstones are causal: they carry `row_updated_at`, cutoffs do not depend on delivery order, peer tombstones delete with `cascade=False`, a duplicate save does not resurrect a hard-forgotten row, and soft-delete and supersession propagate. Bundle export uses `O_EXCL|O_NOFOLLOW`. JSONL export/import round-trips tombstones; a legacy tombstone without `row_updated_at` keeps its `deleted_at` cutoff, and a newer import clears the stored tombstone. `maintain()` scrubs orphan entities and retries on a busy WAL.
+- Obsidian vault import is atomic (`store.transaction()` savepoints) and detects slot clashes, stale delete revisions and DB conflicts for claimed plain notes. Manifests are validated strictly; user YAML properties (`aliases`, `cssclasses`, block-list `tags`) are preserved; an opaque `claim_hash` blocks re-import of hard-forgotten notes; scan, write and remove use `dir_fd`-anchored `O_NOFOLLOW|O_NONBLOCK` operations.
+- `teresis ui` and `teresis http` refuse non-loopback binds without a token and require Bearer auth on all `/api/*` GET and POST routes. `teresis hermes install --activate` validates the database first.
+- Hermes `on_memory_write("replace")` records assistant provenance.
+- `/api/entities?scope=` returns scope-local mention counts instead of database-wide ones.
+- Recall scores candidates from a few columns inside one read snapshot. It caches stemmed word counts (up to 16,384 rows, further bounded by text size and term count) and scope-local statistics, drops both caches on a hard delete, and caps and batches entity hops.
+- A memory's `revision` also covers expiry and author. `legacy_revisions` lists the three earlier formats, and vault import accepts any of them.
+- `sync merge` and `sync import` delete forgotten rows before inserting, so a keyed replacement in the same batch is not blocked. A peer tombstone may name the versions it deleted (`revision` / `revisions`).
+- `memory_forget` with `query` ignores generic words in any inflection ("places", "remotely") when deciding whether a match is clear.
+- Vault export keeps `#` comment lines in note frontmatter, and keeps a forgotten memory's note that has them. It fsyncs written files and their folders, and a failed sync fails the export.
+- Vault import rechecks the destination slot, vacant or occupied, inside the import transaction. A `key` or `scope` edit no longer inherits the previous writer's provenance.
+- On Linux, vault export does not install or remove a note whose folder was moved out of the vault during the write.
+- Where hard links are not supported, vault export refuses to replace a note and puts the original back. Before, it could delete the original. If it cannot be put back, it stays beside the note as a `.teresis-bak` file, named in the report.
+- New text from `teresis update` and from a `teresis ui` edit is recorded as written by a person, not by the previous agent. Memories created in `teresis ui` are too. Metadata-only and same-text updates keep the original provenance.
+- `teresis ui`: an update without `importance` no longer fails with HTTP 500, and `pinned` and `tags` in an update are applied. A wrongly typed `content`, `importance` or `tags` returns HTTP 400.
+- `teresis http` returns HTTP 403, not 500, on a permission error.
+
+### Known limits (local release candidate)
+- Scope isolation is application-level in a shared SQLite file, not an OS security boundary. Use separate databases and OS permissions for strict tenant isolation.
+- Hard-delete WAL truncation is best-effort while external readers hold snapshots; it retries on the next commit or close.
+- Two machines with skewed clocks that both edit a memory before deleting it can still disagree; there are no full vector clocks.
+- Tombstones written before this release have no `claim_hash`.
+- Live Hermes gateway, catalog and upstream `turn_origin` support remain open.
+
 ## v0.1.1 (public preview)
 
 A public preview, not GA. v0.1.0 had no protection against saving system text as memory. This release does.

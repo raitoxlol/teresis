@@ -8,10 +8,21 @@ from typing import Any, Callable, TextIO
 
 from . import __version__
 from . import temporal as _temporal
+from . import text as _text
 from . import threats as _threats
-from .store import MemoryStore
+from .evidence import PREFETCH_WEAK
+from .store import MemoryStore, RevisionConflict
 
 SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
+
+# Stems of words too generic to identify one memory in forget-by-query. Query terms are compared after
+# stemming, so "places" or "remotely" cannot slip past a list that holds the base forms.
+_WEAK_STEMS = frozenset(_text._stem(w) for w in PREFETCH_WEAK) | frozenset(_text._stem(w) for w in (
+    "place", "places", "remote", "remotely", "archive", "item", "thing", "stuff", "note", "notes",
+    "entry", "entries", "value", "values", "setting", "settings", "detail", "details", "info",
+    "information", "weekly", "daily", "monthly", "nightly", "general", "common", "standard", "default",
+    "normal", "usual", "regular", "current", "recent", "previous", "earlier", "later", "other",
+    "another", "extra", "local", "global"))
 
 INSTRUCTIONS = """teresis is persistent long-term memory shared across sessions and agents.
 - At the start of a task call memory_context (or memory_recall with the task) for the relevant scope.
@@ -19,8 +30,11 @@ INSTRUCTIONS = """teresis is persistent long-term memory shared across sessions 
 - For facts that change over time, pass a stable `key` (e.g. "user.editor", "project.db"): the new value
   supersedes the old one and history is kept.
 - Scopes are paths: "global", "user", "project/<name>", "project/<name>/agent-x". Recall in a scope also
-  sees its parents. Never store secrets or credentials."""
+  sees its parents. Never store secrets or credentials.
+- When asked why you know or said something, call memory_why with the memory id and cite it."""
 
+_EXPECTED = {"type": "string", "description": "The `revision` you last read (from recall or history). "
+             "If the memory changed since, the call is refused and nothing changes."}
 _SCOPE = {"type": "string", "description": "Scope path, e.g. 'global', 'user', 'project/acme'. Default 'global'."}
 
 TOOLS: list[dict[str, Any]] = [
@@ -41,6 +55,8 @@ TOOLS: list[dict[str, Any]] = [
                 "pinned": {"type": "boolean", "description": "Always include in memory_context."},
                 "ttl_days": {"type": "number", "description": "Expire after N days (for temporary facts)."},
                 "source": {"type": "string", "description": "Who/what produced this memory."},
+                "agent": {"type": "string", "description": "Name of the agent saving this (e.g. 'codex'). "
+                          "Defaults to the MCP client's name."},
             },
             "required": ["content"],
         },
@@ -86,18 +102,26 @@ TOOLS: list[dict[str, Any]] = [
                 "importance": {"type": "number"},
                 "pinned": {"type": "boolean"},
                 "tags": {"type": "array", "items": {"type": "string"}},
+                "expected_revision": _EXPECTED,
+                "agent": {"type": "string", "description": "Name of the agent making the change."},
             },
             "required": ["id"],
         },
     },
     {
         "name": "memory_forget",
-        "description": "Delete a memory by id, or a keyed slot by scope+key. This is a real delete: the "
+        "description": "Delete a memory by id, a keyed slot by scope+key, or by description (query). This is a real delete: the "
         "text, its older versions and its search entries are removed. Pass hard=false only for a recoverable soft-delete.",
         "inputSchema": {
             "type": "object",
             "properties": {"id": {"type": "string"}, "scope": _SCOPE, "key": {"type": "string"},
-                           "hard": {"type": "boolean", "default": True}},
+                           "hard": {"type": "boolean", "default": True},
+                           "expected_revision": _EXPECTED,
+                           "query": {"type": "string", "description": "Describe what to forget instead of an id. "
+                                     "Without confirm nothing is deleted; the matching candidates are listed."},
+                           "confirm": {"type": "boolean", "default": False,
+                                       "description": "With query: delete the single clear match. Refused when "
+                                       "several memories match about equally."}},
         },
     },
     {
@@ -106,6 +130,19 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {"id": {"type": "string"}, "scope": _SCOPE, "key": {"type": "string"}},
+        },
+    },
+    {
+        "name": "memory_why",
+        "description": "Explain where a memory came from: who said it, when, on which platform and "
+        "profile, what it replaced, and whether it is current. Use it when asked why you know or "
+        "said something.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"},
+                "ids": {"type": "array", "items": {"type": "string"}},
+            },
         },
     },
     {
@@ -133,7 +170,8 @@ TOOLS: list[dict[str, Any]] = [
     },
 ]
 
-_READONLY = {"memory_recall", "memory_context", "memory_history", "memory_stats", "memory_conflicts"}
+_READONLY = {"memory_recall", "memory_context", "memory_history", "memory_stats", "memory_conflicts",
+             "memory_why"}
 for _t in TOOLS:
     _t["annotations"] = {"readOnlyHint": _t["name"] in _READONLY, "destructiveHint": _t["name"] == "memory_forget"}
 
@@ -150,15 +188,95 @@ def _clip(text: str, n: int = MAX_TOOL_ITEM_CHARS) -> str:
 
 def _clip_dicts(mems) -> list[dict]:
     """Compact dicts for the structured half of a reply, bounded like the text half."""
+    from . import provenance as _prov
+
     out, used = [], 0
     for m in mems:
         d = m.to_dict(compact=True)
         d["content"] = _clip(d.get("content", ""))
+        d["origin"] = _prov.effective_origin(m.meta, m.source, m.kind)
+        if m.agent:
+            d["agent"] = m.agent
+        d["revision"] = m.revision
+        if (m.meta or {}).get("conflicts_with"):
+            d["conflicts_with"] = list(m.meta["conflicts_with"])
         used += len(d["content"]) + 200
         if used > MAX_TOOL_OUTPUT_CHARS:
             break
         out.append(d)
     return out
+
+
+def _clip_receipt(r: dict) -> dict:
+    """A receipt with every text field clipped like a recalled memory; the keys are unchanged."""
+    out = {k: _clip(v) if isinstance(v, str) else v for k, v in r.items()}
+    out["replaced"] = [{k: _clip(v) if isinstance(v, str) else v for k, v in rep.items()}
+                       for rep in r.get("replaced") or []]
+    return out
+
+
+def why_reply(store: MemoryStore, groups: list[tuple[str, list[str]]],
+              notes: dict[str, str] | None = None, allowed=None) -> tuple[str, dict]:
+    """memory_why text and data for ``(label, ids)`` groups, bounded like other tool replies.
+
+    Each text field is clipped to MAX_TOOL_ITEM_CHARS. Receipts and missing ids stop at
+    MAX_TOOL_OUTPUT_CHARS of JSON (``omitted`` counts the rest), and the text is cut at
+    MAX_TOOL_OUTPUT_CHARS. A group with a label is rendered under ``<label>:``. ``notes``
+    (id -> why the packet injected it) adds a text line per receipt; the data keys are unchanged.
+    """
+    from . import receipt as _receipt
+
+    sections: list[str] = []
+    receipts: list[dict] = []
+    missing: list[str] = []
+    used = omitted = 0
+    for label, ids in groups:
+        if not ids:
+            continue
+        _, data = _receipt.explain(store, ids, allowed)
+        shown: list[dict] = []
+        gone: list[str] = []
+        for item in [_clip_receipt(r) for r in data["receipts"]] + [_clip(i) for i in data["missing"]]:
+            size = len(json.dumps(item, default=str)) + 2  # with its ", " in the list
+            if used + size > MAX_TOOL_OUTPUT_CHARS:
+                omitted += 1
+                continue
+            used += size
+            (shown if isinstance(item, dict) else gone).append(item)
+        if not shown and not gone:
+            continue
+        text = _receipt.render(shown, gone, {k: _clip(v) for k, v in (notes or {}).items()})
+        sections.append(f"{label}:\n{text}" if label else text)
+        receipts += shown
+        missing += gone
+    text = "\n\n".join(sections) or "No memories to explain."
+    if omitted:
+        text += f"\n\n... [{omitted} more not shown; ask for fewer ids]"
+    if len(text) > MAX_TOOL_OUTPUT_CHARS:
+        text = text[:MAX_TOOL_OUTPUT_CHARS] + "\n... [truncated; ask for fewer ids]"
+    data = {"receipts": receipts, "missing": missing}
+    if omitted:
+        data["omitted"] = omitted
+    return text, data
+
+
+def _day_of(ts: float) -> str:
+    from .review import day_of
+
+    return day_of(ts)
+
+
+def _opt_str(value: Any) -> str | None:
+    return None if value is None or value == "" else str(value)
+
+
+MAX_AGENT_CHARS = 64
+
+
+def clean_agent(value: Any) -> str | None:
+    """An agent name fit to store: one short line of printable text, or None."""
+    text = " ".join(str(value or "").split())[:MAX_AGENT_CHARS]
+    return text or None
 
 
 def _fmt(mems) -> str:
@@ -173,6 +291,9 @@ def _fmt(mems) -> str:
             bits.append(f"key={m.key}")
         if m.superseded_by:
             bits.append(f"superseded_by={m.superseded_by}")
+        if m.created_at:
+            day = _day_of(m.created_at)
+            bits.append(f"{_clip(m.agent, 64)} · {day}" if m.agent else day)
         content = _temporal.with_saved_note(m.content, m.created_at, display_content=_clip(m.content))
         lines.append(f"[{m.id}] ({', '.join(bits)}) {content}")
     text = "\n".join(lines)
@@ -182,11 +303,144 @@ def _fmt(mems) -> str:
 
 
 class Server:
-    def __init__(self, store: MemoryStore, default_scope: str | list[str] = "global"):
+    def __init__(self, store: MemoryStore, default_scope: str | list[str] = "global", scope_guard=None,
+                 allow_private: bool = False):
         """``default_scope`` may be a list: writes go to the first scope, reads search all of them."""
         self.store = store
         self.read_scopes = [default_scope] if isinstance(default_scope, str) else list(default_scope)
         self.write_scope = self.read_scopes[0]
+        self.scope_guard = scope_guard
+        self.allow_private = allow_private
+        self.client_name: str | None = None  # from initialize.clientInfo.name
+        self.touch = True  # recall bookkeeping (access counts); off for read-only callers
+
+    def _scope_ok(self, scope: str) -> bool:
+        """May a by-id call touch a memory in ``scope``? ``scope_guard`` decides when given. Otherwise
+        ``hermes/<profile>`` namespaces are private (as in the Hermes provider): a server reaches one
+        only when it is one of its own scopes or under one -- never a sibling such as
+        ``hermes/ops-staging`` next to ``hermes/ops``. Shared scopes (user, global, project/...)
+        stay reachable. ``global`` does not grant access to them; ``allow_private`` (``--all-profiles``)
+        is the explicit admin override."""
+        if self.scope_guard:
+            return bool(self.scope_guard(scope))
+        if self.allow_private:
+            return True
+        scope = (scope or "global").strip("/ ") or "global"
+        own = [(r or "global").strip("/ ") or "global" for r in self.read_scopes]
+        if not (scope == "hermes" or scope.startswith("hermes/")):
+            return True
+        return any(scope == r or scope.startswith(r + "/") for r in own)
+
+    def _check_ids(self, name: str, a: dict) -> None:
+        mids = [a["id"]] if a.get("id") else []
+        if name == "memory_why" and isinstance(a.get("ids"), (list, tuple)):
+            mids += list(a["ids"])
+        for mid in mids:
+            row = self.store.get(str(mid))
+            if row is not None and not self._scope_ok(row.scope):
+                raise PermissionError(f"memory {mid} is outside this server's scopes; nothing was read or changed")
+        if a.get("scope") and not self._scope_ok(str(a["scope"])):
+            raise PermissionError(f"scope {a['scope']} is outside this server's scopes; nothing was read or changed")
+
+    def _agent(self, args: dict) -> str | None:
+        """Explicit ``agent`` argument, else the MCP client's own name from initialize."""
+        return clean_agent(args.get("agent")) or self.client_name
+
+    def _restricted(self) -> bool:
+        return bool(self.scope_guard) or not self.allow_private
+
+    def _require_scopes(self, scope: Any) -> None:
+        for x in ([scope] if isinstance(scope, str) else list(scope or [])):
+            if not self._scope_ok(str(x)):
+                raise PermissionError(f"scope {x} is outside this server's scopes; nothing was read or changed")
+
+    def _guarded_read(self, args: dict) -> tuple[str | list[str], bool]:
+        """Read scopes for a search: an explicit unauthorized scope is refused, and a restricted server
+        expands inheritance itself, keeping only scopes it may read (then searches without inheritance)."""
+        self._require_scopes(args.get("scope"))
+        scope, inherit = self._read_scope(args), args.get("inherit", True)
+        if self._restricted():
+            from .store import scope_chain
+            scopes = [scope] if isinstance(scope, str) else scope
+            scope = list(dict.fromkeys(x for s in scopes for x in (scope_chain(s) if inherit else [s])
+                                       if self._scope_ok(x)))
+            inherit = False
+        return scope, inherit
+
+    def _succ_hidden(self, succ_id: str | None) -> bool:
+        """Restricted servers fail closed: a successor id is shown only if it exists and is readable."""
+        if not succ_id or not self._restricted():
+            return False
+        succ = self.store.get(succ_id)
+        return succ is None or not self._scope_ok(succ.scope)
+
+    def _hide_successor(self, m):
+        """``m`` without a ``superseded_by`` id that points outside this server's readable scopes (display only)."""
+        if self._succ_hidden(m.superseded_by):
+            from dataclasses import replace
+            return replace(m, superseded_by=None)
+        return m
+
+    def _forget_by_query(self, a: dict) -> tuple[str, dict]:
+        """Forget by description, safely.
+
+        Without ``confirm`` nothing is deleted: the reply lists the candidates (ids and text) so the
+        caller can forget one by id. With ``confirm=true`` exactly one memory is deleted, and only
+        when it is the single strong match (it holds at least half of the query's terms, at least
+        two of them, and no other candidate does); otherwise nothing is deleted and the candidates
+        are listed. A query of one meaningful word, or of common words only, never deletes. With
+        ``expected_revision`` (from the preview) the match must still be that exact revision.
+        """
+        query = str(a.get("query") or "").strip()
+        scope, inherit = self._guarded_read(a)
+        q_terms = _text.term_set(query)
+        # Distinctive query terms: not everyday words (in any inflection), at least 4 letters. A strong
+        # match must hold more than half of them (and at least two), so overlap on generic words
+        # ("weekly notes", "places remotely") while the specific ones are missing never deletes anything.
+        distinct = {t for t in q_terms
+                    if len(t) >= 4 and t not in PREFETCH_WEAK and _text._stem(t) not in _WEAK_STEMS}
+
+        def analyse() -> tuple[list[dict], list]:
+            cands, strong = [], []
+            for m in self.store.active_lexical_matches(query, scope=scope, inherit=inherit, exclude_kinds=("episode",)):
+                terms = _text.term_set(m.content)
+                cover = len(q_terms & terms) / len(q_terms) if q_terms else 0.0
+                if cover <= 0:
+                    continue  # fuzzy-only hits never count as a description match
+                cands.append({"id": m.id, "content": _clip(m.content), "scope": m.scope,
+                              "revision": m.revision, "match": round(cover, 2)})
+                held = len(distinct & terms)
+                if cover >= 0.5 and len(q_terms & terms) >= 2 and held >= 2 and held * 2 > len(distinct):
+                    strong.append(m)
+            if len(cands) > 10:
+                sid = {m.id for m in strong} if len(strong) > 1 else set()
+                cands = [c for i, c in enumerate(cands) if i < 10 or c["id"] in sid]
+            return cands, strong
+
+        if not a.get("confirm"):
+            cands, _ = analyse()
+            listing = "\n".join(f"[{c['id']}] ({c['scope']}) {c['content']}" for c in cands)
+            text = (f"nothing deleted: {len(cands)} candidate(s). Forget one by id, or repeat with "
+                    f"confirm=true to delete a single clear match.\n{listing}" if cands else
+                    "nothing deleted: no memory matches that description.")
+            return text, {"forgotten": 0, "candidates": cands}
+        with self.store.transaction():
+            cands, strong = analyse()
+            listing = "\n".join(f"[{c['id']}] ({c['scope']}) {c['content']}" for c in cands)
+            if len(strong) != 1:
+                why = "no memory clearly matches" if not strong else f"{len(strong)} memories match about equally"
+                text = f"nothing deleted: {why}. Forget one by id.\n{listing}".rstrip()
+                return text, {"forgotten": 0, "candidates": cands}
+            target = strong[0]
+            expected = _opt_str(a.get("expected_revision"))
+            if expected is not None and target.revision != expected:
+                text = (f"nothing deleted: [{target.id}] is not the revision you previewed ({expected}); it was "
+                        f"changed or replaced since. Preview again.\n{listing}").rstrip()
+                return text, {"forgotten": 0, "candidates": cands}
+            hard = bool(a.get("hard", True))
+            n = self.store.forget(target.id, hard=hard, expected_revision=target.revision, allowed=self._scope_ok)
+        return (f"forgot {n} memor{'y' if n == 1 else 'ies'}: [{target.id}] {_clip(target.content)}",
+                {"forgotten": n, "id": target.id, "candidates": cands})
 
     def _scope(self, args: dict) -> str:
         return args.get("scope") or self.write_scope
@@ -195,54 +449,99 @@ class Server:
         return args.get("scope") or self.read_scopes
 
     def call_tool(self, name: str, a: dict[str, Any]) -> tuple[str, Any]:
+        try:
+            return self._call_tool(name, a)
+        except RevisionConflict as exc:
+            if exc.superseded_by and self._succ_hidden(exc.superseded_by):
+                raise RevisionConflict(exc.memory_id, exc.current, exc.expected, None) from None
+            raise
+
+    def _call_tool(self, name: str, a: dict[str, Any]) -> tuple[str, Any]:
         if name in ("memory_remember", "memory_update") and len(str(a.get("content") or "")) > MAX_MEMORY_CHARS:
             raise ValueError(f"memory too long ({len(str(a['content']))} chars, max {MAX_MEMORY_CHARS}): "
                              "save a short summary, or split it into separate facts")
         s = self.store
+        if name in ("memory_update", "memory_forget", "memory_history", "memory_why", "memory_feedback"):
+            self._check_ids(name, a)
         if name in ("memory_remember", "memory_update") and a.get("content"):
             hit = _threats.first_threat(str(a["content"]))
             if hit:
                 raise ValueError(_threats.rejection_message(hit))
         if name == "memory_remember":
+            self._require_scopes(self._scope(a))
+            meta = {"origin": "assistant-tool", "trust": "assistant"}
+            if agent := self._agent(a):
+                meta["agent"] = agent
             r = s.remember(
                 a["content"], scope=self._scope(a), kind=a.get("kind", "fact"), key=a.get("key"),
                 tags=a.get("tags") or (), importance=a.get("importance", 0.5), pinned=bool(a.get("pinned")),
-                ttl_days=a.get("ttl_days"), source=a.get("source"),
-                meta={"origin": "assistant-tool", "trust": "assistant"},
+                ttl_days=a.get("ttl_days"), source=a.get("source"), meta=meta,
             )
             msg = f"{r.status}: {r.id}" + (f" (replaced {', '.join(r.replaced)})" if r.replaced else "")
+            if r.correction:
+                msg += f"; updated {r.correction}. Tell the user what changed."
             return msg, r.to_dict()
         if name == "memory_recall":
+            scope, inherit = self._guarded_read(a)
             mems = s.recall(
-                a.get("query", ""), scope=self._read_scope(a), inherit=a.get("inherit", True), kinds=a.get("kinds"),
+                a.get("query", ""), scope=scope, inherit=inherit, kinds=a.get("kinds"),
                 tags=a.get("tags"), k=int(a.get("k", 8)), budget_tokens=a.get("budget_tokens"),
+                touch=self.touch,
             )
+            mems = s.abstain_weak(a.get("query", ""), mems, scope=scope, inherit=inherit)
             return _fmt(mems), {"memories": _clip_dicts(mems)}
         if name == "memory_context":
-            block = s.context(self._read_scope(a), query=a.get("query", ""), budget_tokens=int(a.get("budget_tokens", 1200)))
+            scope, inherit = self._guarded_read({"scope": a.get("scope")})
+            block = s.context(scope, query=a.get("query", ""), budget_tokens=int(a.get("budget_tokens", 1200)),
+                              inherit=inherit, touch=self.touch)
             return block or "No memories in this scope yet.", {"context": block}
         if name == "memory_update":
             changes = {k: a[k] for k in ("importance", "pinned", "tags") if k in a}
-            r = s.update(a["id"], a.get("content"), **changes)
+            cur = s.get(a["id"]) if a.get("content") else None
+            same_text = cur is not None and str(a["content"]).strip() == cur.content
+            if a.get("content") and not same_text:  # the new version is written by this agent
+                changes["meta"] = {"origin": "assistant-tool", "trust": "assistant"}
+                changes["meta"]["agent"] = self._agent(a)  # None clears an older version's agent
+            r = s.update(a["id"], a.get("content"), expected_revision=_opt_str(a.get("expected_revision")),
+                         **changes)
             return f"{r.status}: {r.id}", r.to_dict()
         if name == "memory_forget":
-            n = s.forget(a.get("id"), scope=a.get("scope"), key=a.get("key"), hard=bool(a.get("hard", True)))
+            if not a.get("id") and not (a.get("scope") and a.get("key")) and a.get("query"):
+                return self._forget_by_query(a)
+            n = s.forget(a.get("id"), scope=a.get("scope"), key=a.get("key"), hard=bool(a.get("hard", True)),
+                         expected_revision=_opt_str(a.get("expected_revision")), allowed=self._scope_ok)
             return f"forgot {n} memor{'y' if n == 1 else 'ies'}", {"forgotten": n}
         if name == "memory_history":
-            mems = s.history(a.get("id"), scope=a.get("scope"), key=a.get("key"))
-            return _fmt(mems), {"versions": _clip_dicts(mems)}
+            mems = s.history(a.get("id"), scope=a.get("scope"), key=a.get("key"), allowed=self._scope_ok)
+            versions = _clip_dicts(mems)
+            for d, m in zip(versions, mems):
+                if self._succ_hidden(m.superseded_by):
+                    d.pop("superseded_by", None)
+            return _fmt([self._hide_successor(m) for m in mems]), {"versions": versions}
+        if name == "memory_why":
+            ids = [str(i) for i in (a.get("ids") or [])] + ([str(a["id"])] if a.get("id") else [])
+            if not ids:
+                raise ValueError("memory_why needs an id")
+            return why_reply(s, [("", ids)], allowed=self._scope_ok if self._restricted() else None)
         if name == "memory_feedback":
             r = s.feedback(a["id"], bool(a["helpful"]))
             return f"importance now {r['importance']}" + (" (flagged for review)" if r["flagged"] else ""), r
         if name == "memory_conflicts":
-            pairs = s.conflicts(a.get("scope"), limit=int(a.get("limit", 20)))
+            limit = int(a.get("limit", 20))
+            if a.get("scope"):
+                self._require_scopes(a["scope"])
+                pairs = s.conflicts(a["scope"], limit=limit)
+            elif self._restricted():
+                pairs = s.conflicts(None, limit=limit, allowed=self._scope_ok)
+            else:
+                pairs = s.conflicts(None, limit=limit)
             if not pairs:
                 return "No likely conflicts.", {"conflicts": []}
             text = "\n".join(f"{p['similarity']:.2f}  [{p['newer']['id']}] {p['newer']['content']}\n"
                              f"      vs [{p['older']['id']}] {p['older']['content']}" for p in pairs)
             return text, {"conflicts": pairs}
         if name == "memory_stats":
-            st = s.stats()
+            st = s.stats(self._scope_ok if self._restricted() else None)
             return json.dumps(st, indent=2), st
         raise KeyError(f"unknown tool: {name}")
 
@@ -252,6 +551,9 @@ class Server:
             return None
         try:
             if method == "initialize":
+                info = params.get("clientInfo")
+                if isinstance(info, dict):
+                    self.client_name = clean_agent(info.get("name"))
                 want = params.get("protocolVersion")
                 result = {
                     "protocolVersion": want if want in SUPPORTED else SUPPORTED[0],

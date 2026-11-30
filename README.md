@@ -189,6 +189,41 @@ How to read it:
 Reproduce: download `locomo10.json` from the LoCoMo repo to `.data/`, then
 `python bench/locomo.py --data .data/locomo10.json --system <naive|teresis|teresis-emb|holographic|mem0>`.
 
+For the separate, opt-in experiment on speaker and neighboring-turn context, see [the paired dialogue retrieval replay](bench/dialogue_context.md).
+
+## LoCoMo answer accuracy (mem0 paper method)
+
+gpt-4o-mini answers from the top 20 results and gpt-4o-mini judges, on LoCoMo categories 1-4
+(1,540 questions). Script: `bench/locomo_qa.py`. One run per Teresis row. Rows marked (paper) are
+quoted from the mem0 paper (Chhikara et al., 2025, Table 2) and were not re-run here.
+
+| System | J score | Search p50 |
+|---|---|---|
+| Full conversation in context (paper) | 72.90 | |
+| Teresis + all-minilm + reranker | 70.32 | 1,070 ms |
+| Teresis + all-minilm | 69.94 | 82 ms |
+| Mem0 graph (paper) | 68.44 | |
+| Teresis, no model | 67.92 | 36 ms |
+| Mem0 (paper) | 66.88 | |
+| Zep (paper) | 65.99 | |
+| LangMem (paper) | 58.10 | |
+| OpenAI memory (paper) | 52.90 | |
+
+Results: `bench/results/locomo-qa-teresis*.json`.
+
+## Corrections
+
+`bench/corrections.py`: a fact, then a changed value or its negation, then a question. The old
+value must not come back, and look-alike facts about other subjects must both survive.
+
+| Set | Before | Now |
+|---|---|---|
+| Main (30 cases) | 17/30 | 29/30 |
+| Holdout 1 (20) | 12/20 | 17/20 |
+| Holdout 2, written before results (17) | | 13/17 |
+
+Misses are changes stated with no cue ("Atlas uses Postgres", then "Atlas uses SQLite"). Teresis keeps both rather than delete a fact that may still be true; "Actually, Atlas uses SQLite" corrects. No look-alike fact was merged in any set.
+
 ## Head-to-head: 200-fact E2E (including LLM-backed mem0 `infer=True`)
 
 `bench/e2e_compare.py` feeds the same 200 facts + 20 updates (220 turns) into each memory system,
@@ -245,8 +280,9 @@ Caveats:
 - Both arms ran the same questions with seed 42. One run per arm, so there is no variance estimate.
 - The embedding variant did not run: Hermes does not forward `TERESIS_EMBED*` env vars to
   providers, so that arm stored no vectors. Set `embed` and `embed_model` under `plugins.teresis`
-  instead. Even without embeddings Teresis scored 100%, because every question here contains the
-  project name, so this run cannot show what embeddings add.
+  instead. Even without embeddings Teresis scored 100%, because every answerable question shares a
+  project name with its fact (only the 10 never-told questions have no such cue), so this run cannot show
+  what embeddings add.
 - Answers were re-graded once after fixing the grader: "4,249" now matches `4249`, and "I don't
   remember" counts as a refusal. It applied to every arm, and the results files say so.
 
@@ -401,10 +437,10 @@ What the provider does on each Hermes hook:
 | Hook | Behavior |
 | --- | --- |
 | `prefetch` | Hybrid recall over `hermes/<profile>` + `user` + `global`, injected before each turn. Trivial prompts ("ok", "thanks", slash commands) skip recall. |
-| `sync_turn` | Saves the turn as an `episode` (30-day TTL, low importance, kept out of fact recall). If the turn is provably human-authored (see [Auto-capture trust](#auto-capture-trust)) it also extracts stated preferences, rules and decisions. |
+| `sync_turn` | Off by default. Opt-in `capture_turns` saves episodes; opt-in `auto_extract` extracts stated preferences, rules and decisions from qualifying human turns. |
 | `on_memory_write` | Mirrors Hermes' built-in `memory` tool. `add` → remember, `replace` → new version of the matching memory, `remove` → forget. |
-| `on_pre_compress` | Checkpoints a metadata-only episode. It does not extract anything by default, because the messages include model-written compaction summaries and system prompts. |
-| `on_delegation` | Records the subagent task and its result as an episode. |
+| `on_pre_compress` | Off by default. `pre_compress_checkpoint` opts into a metadata-only episode; extraction is separately opt-in. |
+| `on_delegation` | Off by default; `capture_delegations` opts into recording task and result as an episode. |
 | subagent / cron / flush | Read-only. Write tools return an error, and the hooks do not save anything. |
 
 Config goes under `plugins.teresis` in `config.yaml`:
@@ -417,14 +453,67 @@ Config goes under `plugins.teresis` in `config.yaml`:
 | `embed` / `embed_model` / `embed_url` | `""` | Embedder settings are per-profile, e.g. `ollama` / `all-minilm`. |
 | `embed_auth` / `embed_timeout` | `profile` / `120` | OpenAI-compatible auth uses an optional Hermes-scoped `TERESIS_EMBED_KEY`; `none` sends no bearer. Timeout is seconds. |
 | `rerank` / `rerank_model` | `""` | Optional local ONNX cross-encoder (`fastembed` / `Xenova/ms-marco-MiniLM-L-6-v2`). |
-| `capture_turns` | `true` | Save turns as episodes |
+| `capture_turns` | `false` | Save turns as episodes |
+| `capture_delegations` | `false` | Save delegation tasks and results as episodes |
+| `pre_compress_checkpoint` | `false` | Save metadata-only compaction checkpoints |
 | `episode_ttl_days` | `30` | `0` keeps them forever |
-| `auto_extract` | `true` | Rule-based; precision over recall. See [Auto-capture trust](#auto-capture-trust). |
+| `auto_extract` | `false` | Rule-based; precision over recall. See [Auto-capture trust](#auto-capture-trust). |
 | `extract_on_pre_compress` | `false` | Compaction summaries are model-written, so extraction there is off. If you turn it on, rows land in the candidate quarantine only. |
 | `candidate_ttl_days` | `14` | Unpromoted candidates expire after this many days |
 | `system_authors` / `untrusted_platforms` / `interactive_platforms` | `""` | Comma-separated additions to the built-in trust lists |
-| `prefetch_k` / `prefetch_budget_tokens` | `6` / `700` | Injection size |
+| `prefetch_k` / `prefetch_budget_tokens` | `6` / `700` | Hard caps on the injected block: at most `prefetch_k` memories and `prefetch_budget_tokens` estimated tokens (`ceil(chars/4)`) for the whole rendered text, headers, citations and past conversation included. `0` for either disables prefetch. See [Prefetch](#prefetch-what-gets-injected). |
+| `prefetch_linked` | `false` | Also admit at most one fact tied to an admitted fact by a single unambiguous entity in the same scope. See [Prefetch](#prefetch-what-gets-injected). |
 | `prefetch_min_score` | `0.45` | Score floor for automatic prefetch only. Tool `memory_recall` is not filtered. |
+
+### Prefetch: what gets injected
+
+Prefetch builds one small evidence packet per turn, or nothing. It is lexical by default, with no
+network and no model call. Rows must pass the trust gate and be in a readable scope. The order is:
+direct facts first, then (only if `prefetch_linked` is on) one linked fact, then at most two related past
+conversations. Automatic prefetch does not reinforce memories; explicit recall is unchanged. The packet stops at `prefetch_k` rows or
+`prefetch_budget_tokens`, whichever comes first, and an empty packet is a normal result when no row shares a
+distinctive term with the question.
+
+`prefetch_linked` is off because a shared name cannot tell which fact matters. If you store "Priya owns the
+billing service" and "Priya is on leave through October", the link answers "is the billing owner available?".
+If the second fact is "Priya collects vintage fountain pens", the same link adds noise. Stored conversation
+can also contradict a corrected value: after `kestrel.port` changes from 4400 to 6600, an old turn saying 4400
+may still be injected as past conversation. That gap is open; see the plan below.
+
+The design, release protocol and open work are in [`docs/hermes-ga-plan.md`](docs/hermes-ga-plan.md).
+To see what prefetch returns on a small synthetic replay (a diagnostic, not a benchmark or accuracy result):
+
+```bash
+PYTHONPATH=src python bench/hermes_packet.py
+```
+
+#### Why a memory is in or out: `teresis packet --explain`
+
+`teresis packet` builds the packet Hermes prefetch would inject for a question, with the same code
+(`evidence.build_packet`), and prints it. It only reads the database: no access counts, no
+reinforcement, no other writes.
+
+```bash
+teresis packet --explain "Who owns the billing service?"
+teresis packet --explain --db /path/to/memory.db -s hermes/work -s user --budget 400 "Who owns billing?"
+teresis packet --json --explain "Who owns the billing service?"   # items and left-out rows as JSON
+```
+
+Every included memory has a reason code: `direct_hit`, `linked_peer` or `episode`. Every row it looked at and left out has one too: the trust gate's reason
+(`candidate`, `unreviewed_auto`, `system_turn`, `threat`, ...), `below_floor`, `no_anchor`,
+`over_budget`, `packet_full`, `episode_cap`, `repeats_fact` or `duplicate`. `--explain` also lists rows
+the word index matches that recall did not return, as `superseded`, `expired`, `forgotten`,
+`out_of_scope` or `rank_cutoff`; forgotten and out-of-scope rows show only their id. An empty packet
+says why (`no_anchor`, `no_match`, `below_floor`, `budget_zero`, `trivial_query`). Reason codes are
+never injected.
+
+The command does not read the Hermes profile config. It uses the defaults (`prefetch_k` 6,
+`prefetch_budget_tokens` 700, `prefetch_min_score` 0.45, `prefetch_linked` off, past conversation on,
+scopes `hermes/default` and `user`); pass `--db`, `-s/--scope`, `-n/--k`, `--budget`, `--min-score`,
+`--linked` or `--no-episodes` to match a profile (Hermes' `capture_turns` is off by default, so add
+`--no-episodes` for a default profile). The first `--scope` is the agent scope, the only one past
+conversation comes from. Like prefetch, it reads each scope and its parents except the bare `hermes`
+parent and other profiles' `hermes/...` scopes; `--json` lists the exact scopes read.
 
 Credential-shaped values (including published AWS access-key examples) are redacted before
 the fact is stored. Ordinary placeholders like `API_KEY=your-api-key-here` still pass through.
@@ -483,8 +572,8 @@ claude mcp add teresis -- env PYTHONPATH=/path/to/teresis/src python3 -m teresis
 Repeat `--scope` as needed: writes go to the first scope, and recall searches all of them plus their parents.
 
 Tools: `memory_remember`, `memory_recall`, `memory_context`, `memory_update`, `memory_forget`,
-`memory_history`, `memory_feedback`, `memory_conflicts`, `memory_stats`. The server sends usage
-instructions in `initialize`.
+`memory_history`, `memory_why`, `memory_feedback`, `memory_conflicts`, `memory_stats`. The server
+sends usage instructions in `initialize`.
 
 ### HTTP (anything else)
 
@@ -509,6 +598,8 @@ print(m.context(["project/atlas", "user"], query="writing a reply"))
 
 Scope inheritance follows the path: `project/atlas/agent-x` → `project/atlas` → `project` → `global`.
 `user` is a sibling scope. To search it together with a project, pass `scope=["project/atlas", "user"]`.
+Scopes are namespaces, not access control: anyone who can open the database file or reach the MCP or
+HTTP server can read every scope, so use separate `db_path` files when you need isolation.
 
 ### Embeddings (optional)
 
@@ -533,6 +624,8 @@ Re-scores the top first-stage candidates with a local ONNX cross-encoder (no clo
 
 ### Auto-capture trust
 
+Automatic extraction is off by default; the following behavior applies only when explicitly enabled.
+
 A phrase denylist always loses to new wrapper text, so auto-capture is an allowlist with provenance and a quarantine:
 
 1. **Trust gate.** Teresis extracts only from a turn that is provably typed by a person. It uses the `turn_author` (`{id, name, is_bot}`) and `platform` that Hermes already passes. A turn is not human if `is_bot` is true, the author name or id is a system author (`Kanban dispatcher`, `cron`, `webhook`, `system`, `gateway`, `scheduler`, …), or the platform is `kanban`, `cron`, `webhook`, `system` or `batch`. Hermes sends no `turn_author` for an ordinary chat turn, so a missing author counts as human only on an interactive platform (`cli`, `telegram`, `discord`, `slack`, `imessage`, `photon`, …). A missing author on any other platform means no extraction. Text that looks like a task body, notice, cron wake-up, compaction summary or `<memory-context>` block is also refused, whoever sent it. Episodes are still captured and carry `meta.trust`.
@@ -552,6 +645,19 @@ teresis doctor                      # counts by origin/kind, candidate queue, un
 ```
 
 Hermes passes `turn_author` and `platform`, not an explicit origin for the turn. A proposal for a `turn_origin` argument is in [`docs/upstream-issue-turn-origin.md`](docs/upstream-issue-turn-origin.md). It is a draft and has not been filed.
+
+#### Receipts
+
+`memory_why` returns a receipt for a memory: who said it, when, on which platform and profile, what
+it replaced, and whether it is current, superseded, forgotten or still a candidate. Called with no
+arguments inside Hermes it explains what was injected this turn and last turn, with the packet's reason
+for each (`injected: matched the question`, a linked fact, past conversation); the same receipt text is
+available on the command line as `teresis why <id>`. As a tool reply it is clipped like recall: 1200
+characters per memory text and 20000 for the reply.
+
+Numbered in-chat review is disabled: the tool is not exposed, and messages such as
+`keep 1` or `drop 2` never apply old offers. Existing candidate rows and offer files are
+left intact. The separate CLI review commands above remain available to operators.
 
 ### Cleanup
 

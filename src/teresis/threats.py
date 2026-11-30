@@ -51,8 +51,15 @@ def scan(text: str) -> list[str]:
 
 
 def first_threat(text: str) -> str | None:
-    hits = scan(text)
-    return hits[0] if hits else None
+    if not text:
+        return None
+    text = text[:_MAX_SCAN]
+    for rx, pid in _COMPILED:
+        if rx.search(text):
+            return pid
+    if _INVISIBLE.search(text):
+        return "invisible_text"
+    return None
 
 
 def rejection_message(hit: str) -> str:

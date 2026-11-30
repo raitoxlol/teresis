@@ -225,12 +225,12 @@ class StoreExtrasTests(unittest.TestCase):
         self.assertTrue(r["flagged"])
 
     def test_conflicts(self):
-        self.s.remember("The user's code editor is VS Code", scope="user")
-        self.s.remember("The user's code editor is Neovim", scope="user")
+        self.s.remember("The user's preferred deploy strategy is blue-green", scope="user")
+        self.s.remember("The user's preferred deploy strategy is canary", scope="user")
         self.s.remember("Backups run nightly via restic", scope="user")
         pairs = self.s.conflicts("user")
         self.assertEqual(len(pairs), 1)
-        self.assertIn("Neovim", pairs[0]["newer"]["content"])
+        self.assertIn("canary", pairs[0]["newer"]["content"])
 
     def test_tuned_weight_defaults(self):
         from teresis import Weights
@@ -267,7 +267,7 @@ class HermesProviderTests(unittest.TestCase):
         self.d.cleanup()
 
     def provider(self, **init):
-        p = TeresisMemoryProvider(config={"db_path": self.db})
+        p = TeresisMemoryProvider(config={"db_path": self.db, "capture_turns": True, "auto_extract": True})
         self.assertTrue(p.is_available())
         self.addCleanup(p.shutdown)
         p.initialize("sess-1", hermes_home=self.d.name, platform="cli", agent_identity="max", **init)
@@ -297,11 +297,12 @@ class HermesProviderTests(unittest.TestCase):
         p.sync_turn("my prod database is called quokka-prod on port 6000.", "ok")
         hits = p._store.recall("quokka-prod database port", scope=p._read_scopes, k=10, exclude_kinds=["episode"])
         self.assertTrue(any("quokka-prod" in m.content and m.kind == "candidate" for m in hits))
-        # flipped polarity is kept too
+        # flipped polarity is a correction when the trusted rows otherwise make the same claim
         p.sync_turn("we never ship on Fridays.", "ok")
         p.sync_turn("we always ship on Fridays.", "ok")
         hits = p._store.recall("ship on Fridays", scope=p._read_scopes, k=10, exclude_kinds=["episode"])
-        self.assertEqual(len(hits), 2)
+        self.assertEqual(len(hits), 1)
+        self.assertIn("always", hits[0].content)
 
     def test_embedder_settings_come_from_config(self):
         import os
@@ -725,3 +726,17 @@ class HttpTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HttpBindGuardTests(unittest.TestCase):
+    def test_refuses_public_bind_without_token(self):
+        from unittest.mock import patch
+        from teresis.http import serve
+        with tempfile.TemporaryDirectory() as d:
+            store = MemoryStore(Path(d) / "m.db", embedder=None)
+            try:
+                with patch.dict(os.environ, {"TERESIS_HTTP_TOKEN": ""}):
+                    with self.assertRaisesRegex(ValueError, "TERESIS_HTTP_TOKEN"):
+                        serve(store, host="0.0.0.0", port=0)
+            finally:
+                store.close()

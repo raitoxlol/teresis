@@ -19,7 +19,6 @@ import json
 import logging
 import math
 import os
-import shutil
 import sqlite3
 import threading
 from contextvars import copy_context
@@ -33,11 +32,21 @@ from . import extract as _extract
 from . import provenance as _prov
 from . import review as _review
 from . import secrets as _secrets
-from . import temporal as _temporal
 from . import threats as _threats
-from .mcp import TOOLS, Server
-from .store import MemoryStore, default_db_path
-from .text import containment, term_set, tokens
+from . import evidence as _evidence
+from .mcp import TOOLS, Server, why_reply
+from .store import MemoryStore, default_db_path  # noqa: F401  (default_db_path kept for importers)
+# Disk-side setup helpers live in hermes_setup; re-exported so existing imports keep working.
+from .hermes_setup import (  # noqa: F401
+    PLUGIN_KEY,
+    _PLUGIN_INIT,
+    _profile_db_path,
+    _read_teresis_yaml_config,
+    import_memories,
+    install,
+    parse_hermes_memory_file,
+)
+from .text import term_set
 
 log = logging.getLogger("teresis.hermes")
 
@@ -51,12 +60,8 @@ except Exception:  # pragma: no cover - lets the module import (and be tested) w
 try:
     from agent.memory_provider import is_trivial_prompt as _is_trivial
 except Exception:
-    def _is_trivial(text: Optional[str]) -> bool:
-        t = (text or "").strip().lower().strip("!?. ")
-        return not t or t.startswith("/") or t in {"ok", "okay", "yes", "no", "thanks", "thank you", "hi", "hey",
-                                                    "continue", "go ahead", "do it", "done", "next", "lgtm", "k"}
+    _is_trivial = _evidence.is_trivial
 
-PLUGIN_KEY = "teresis"
 _NO_WRITE_CONTEXTS = {"subagent", "cron", "flush"}
 _WRITE_TOOLS = {"memory_remember", "memory_update", "memory_forget", "memory_feedback"}
 
@@ -66,13 +71,14 @@ DEFAULTS: Dict[str, Any] = {
     "extra_scopes": "user",    # comma-separated scopes also searched on recall
     "prefetch_k": 6,
     "prefetch_budget_tokens": 700,
+    "prefetch_linked": False,
     # Lexical ranking normalizes the best hit to ~1.0, so a shared weak word
     # ("want", "like") looks relevant. Prefetch also requires a distinctive
     # term overlap; this floor drops the leftovers. Tool recall stays open.
     "prefetch_min_score": 0.45,
-    "capture_turns": True,
+    "capture_turns": False,
     "episode_ttl_days": 30,
-    "auto_extract": True,
+    "auto_extract": False,
     # Trust gate. Extraction needs a turn that is provably typed by a person.
     "system_authors": "",          # extra comma-separated author names/ids treated as non-human
     "untrusted_platforms": "",     # extra platforms whose user-role turns are never human
@@ -80,7 +86,8 @@ DEFAULTS: Dict[str, Any] = {
     # Compaction summaries are model-written. Never extract from them unless explicitly opted in,
     # and even then only into the candidate quarantine.
     "extract_on_pre_compress": False,
-    "pre_compress_checkpoint": True,   # metadata-only episode, never a preference/decision/procedure row
+    "pre_compress_checkpoint": False,
+    "capture_delegations": False,
     "candidate_ttl_days": 14,
     "embed_timeout": 120,
     "busy_timeout": 5,         # seconds a write waits on another writer before it fails (CLI default: 30)
@@ -88,17 +95,6 @@ DEFAULTS: Dict[str, Any] = {
     "rerank": "",            # "fastembed" enables the local ONNX cross-encoder; empty/none = off
     "rerank_model": "Xenova/ms-marco-MiniLM-L-6-v2",
 }
-
-
-def _profile_db_path(configured: str, home: str | os.PathLike) -> Path:
-    raw = configured.strip()
-    if not raw:
-        return default_db_path()
-    path = Path(raw.replace("${HERMES_HOME}", os.fspath(home)).replace("$HERMES_HOME", os.fspath(home)))
-    try:
-        return path.expanduser()
-    except RuntimeError as exc:
-        raise ValueError("cannot expand the user home in Hermes Teresis db_path") from exc
 
 
 def _load_config() -> Dict[str, Any]:
@@ -232,40 +228,28 @@ def _trim(text: str, n: int) -> str:
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
-# Unstemmed tokens that are too common to justify injecting a memory on their own.
-# Inflected forms are included so "likes" does not sneak past "like".
-_PREFETCH_WEAK = frozenset(
-    t + suffix
-    for t in """like want need order get make use have take give please help really just more some also
-    thing things stuff good bad new one user call write read file run set put see look time day
-    way work said first later check about would could should done yeah yes okay thanks something
-    anything remotely table place can""".split()
-    for suffix in ("", "s", "es", "ed", "ing")
-)
+# The packet builder and its relevance gate live in evidence.py; these names stay for callers.
+_PREFETCH_WEAK = _evidence.PREFETCH_WEAK
+_term_covers = _evidence.term_covers
+_prefetch_relevant = _evidence.prefetch_relevant
 
 
-def _term_covers(query_tok: str, memory_tok: str) -> bool:
-    """True when the memory token is the query token or a light inflection of it.
-
-    Query "rolls" does not cover memory "roll". That direction is how lexical
-    search pulled "roll back" into a tuna-rolls turn.
-    """
-    if query_tok == memory_tok:
+def scope_allowed(scope: Any, read_scopes: List[str]) -> bool:
+    """True for shared scopes (anything outside ``hermes/``) and for ``read_scopes`` and their children."""
+    if not isinstance(scope, str):
+        return False
+    s = scope.strip("/ ")
+    if not s.startswith("hermes/") and s != "hermes":
         return True
-    if len(query_tok) < 4 or not memory_tok.startswith(query_tok):
-        return False
-    return memory_tok[len(query_tok):] in {"s", "es", "ed", "ing", "d"}
+    return any(s == a or s.startswith(a + "/") for a in read_scopes)
 
 
-def _prefetch_relevant(query: str, content: str, *, floor: float, score: float | None) -> bool:
-    """Prefetch injection gate. Tool recall does not use this."""
-    if (score or 0) < floor:
-        return False
-    distinctive = [t for t in tokens(query) if len(t) >= 4 and t not in _PREFETCH_WEAK]
-    if not distinctive:
-        return False
-    memory_toks = [t for t in tokens(content) if t not in _PREFETCH_WEAK]
-    return any(_term_covers(q, m) for q in distinctive for m in memory_toks)
+def authorized_read_scopes(read_scopes: List[str]) -> List[str]:
+    """The exact scopes a profile reading ``read_scopes`` may see: each scope's parent chain minus
+    other profiles' namespaces and the bare ``hermes`` parent. Read these with ``inherit=False``."""
+    from .store import scope_chain
+    return list(dict.fromkeys(s for scope in read_scopes for s in scope_chain(scope)
+                              if scope_allowed(s, read_scopes)))
 
 
 def _min_score(config: Dict[str, Any], default: float = 0.45) -> float:
@@ -295,6 +279,13 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._session_id = ""
         self._platform = ""
         self._last_count: Optional[int] = None
+        self._identity = ""
+        self._last_ids: List[str] = []
+        self._prev_ids: List[str] = []
+        self._last_reasons: Dict[str, str] = {}  # id -> why it was injected (from the packet's reason codes)
+        self._prev_reasons: Dict[str, str] = {}
+        self._last_packet: Optional[_evidence.Packet] = None
+        self._turn_author = ""
         self._init_error = ""
 
     # -- identity ----------------------------------------------------------
@@ -327,6 +318,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._write_enabled = kwargs.get("agent_context", "primary") not in _NO_WRITE_CONTEXTS
         self._session_id = session_id
         self._platform = kwargs.get("platform", "")
+        self._identity = identity
         try:
             embedder = _profile_embedder(self._config, hermes_home)
         except (TypeError, ValueError):
@@ -340,13 +332,15 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             log.warning("teresis reranker unavailable (%s); continuing without rerank", exc)
             reranker = None
         try:
-            self._store = MemoryStore(self._db_path(hermes_home), embedder=embedder, reranker=reranker,
+            db_path = self._db_path(hermes_home)
+            self._store = MemoryStore(db_path, embedder=embedder, reranker=reranker,
                                       busy_timeout=float(self._config.get("busy_timeout", 5)))
         except Exception as exc:
             self._init_error = f"{type(exc).__name__}: {exc}"
             raise
         self._init_error = ""
-        self._server = Server(self._store, default_scope=self._read_scopes)
+        self._server = Server(self._store, default_scope=self._read_scopes, scope_guard=self._scope_allowed)
+        self._server.touch = self._write_enabled  # subagent/cron/flush recall writes no bookkeeping
         if embedder and self._write_enabled:
             self._capture_indexer = _CaptureIndexer(self._store, embedder, hermes_home)
 
@@ -377,52 +371,61 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             "Use scope `user` for facts about the user.\n"
             "- For facts that change, pass a stable `key` (e.g. `user.editor`): the new value replaces the old.\n"
             "- Search deeper with memory_recall; rate memories you used with memory_feedback.\n"
+            "- If the user asks why you know or said something, call memory_why (no arguments explains "
+            "what was injected this turn and last turn) and cite the source.\n"
             "- Never store secrets, credentials or tokens."
         )
 
-    def _format(self, mems, title: str) -> str:
-        lines = [f"## {title}"]
-        for m in mems:
-            label = m.kind + (f" {m.key}" if m.key else "")
-            content = _temporal.with_saved_note(m.content, m.created_at, display_content=_trim(m.content, 1200))
-            lines.append(f"- [{label}] {content} (id {m.id})")
-        return "\n".join(lines)
+    def on_turn_start(self, turn_number: int, message: str, **kwargs) -> None:
+        self._prev_ids, self._last_ids = self._last_ids, []
+        self._prev_reasons, self._last_reasons = self._last_reasons, {}
+        self._turn_author = str(kwargs.get("author_name") or "")
+
+    def packet_options(self, *, explain: bool = False) -> "_evidence.PacketOptions":
+        return _evidence.PacketOptions(min_score=_min_score(self._config),
+                                       linked=_truthy(self._config['prefetch_linked']),
+                                       episodes=_truthy(self._config['capture_turns']), explain=explain)
+
+    def build_packet(self, query: str, *, explain: bool = False) -> "_evidence.Packet":
+        """The packet prefetch injects for ``query`` with this profile's settings. Read-only.
+
+        Reads only the authorized scope chain, without inheritance, so a parent scope this
+        profile may not read (``hermes``) is never searched. A non-integer
+        ``prefetch_budget_tokens`` falls back to the default. Raises on a missing store or a
+        non-integer ``prefetch_k``."""
+        if not self._store:
+            raise RuntimeError("teresis is not initialized")
+        try:
+            budget = int(self._config['prefetch_budget_tokens'])
+        except (TypeError, ValueError):
+            budget = int(DEFAULTS['prefetch_budget_tokens'])
+        return _evidence.build_packet(self._store, query, self._authorized_read_scopes(),
+                                      limit=int(self._config['prefetch_k']), budget=budget,
+                                      options=self.packet_options(explain=explain),
+                                      inherit=False, trivial=_is_trivial)
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         self._last_count = 0
-        if not self._store or _is_trivial(query):
+        self._last_ids = []
+        self._last_reasons = {}
+        self._last_packet = None
+        if not self._store:
             return ""
         try:
-            k = int(self._config.get("prefetch_k", 6))
-            budget = int(self._config.get("prefetch_budget_tokens", 700))
-            query = _secrets.redact_secrets(query)[0]  # keep raw secrets out of remote embedder calls
-            facts = self._store.recall(query, scope=self._read_scopes, k=k, budget_tokens=budget,
-                                       exclude_kinds=["episode", _prov.CANDIDATE_KIND])
-            floor = _min_score(self._config)
-            facts = [m for m in facts if _prefetch_relevant(query, m.content, floor=floor, score=m.score)
-                     and _prov.injectable(m.kind, m.content, m.meta, m.source)[0]]
-            blocks = [self._format(facts, "Long-term memory (teresis)")] if facts else []
-            if _truthy(self._config.get("capture_turns", True)):
-                eps = self._store.recall(query, scope=[self._scope], inherit=False, kinds=["episode"], k=2)
-                known = [" ".join(m.content.casefold().split()) for m in facts]
-                eps = [m for m in eps if _prov.injectable(m.kind, m.content, m.meta, m.source)[0]
-                       and _prefetch_relevant(query, m.content, floor=max(0.3, floor), score=m.score)
-                       and not any(k and k.removeprefix("user: ") in " ".join(m.content.casefold().split()) for k in known)]
-                if eps:
-                    blocks.append(self._format(eps, "Related past conversation"))
-                facts += eps
-            self._last_count = len(facts)
-            return "\n\n".join(blocks)
+            packet = self.build_packet(query)
         except Exception as exc:
             log.debug("teresis prefetch failed: %s", exc)
             return ""
+        self._last_packet = packet
+        self._last_count = len(packet.memories)
+        self._last_ids = packet.ids
+        self._last_reasons = {it.id: _evidence.injected_note(it) for it in packet.memories}
+        return packet.text
 
     def recall_status(self):
         if not self._last_count or _RecallStatus is None:
             return None
         return _RecallStatus(provider_label="teresis", count=self._last_count)
-
-    _POLARITY = {"never", "always", "not", "no", "dont", "don't", "stop", "avoid", "without"}
 
     def _near_dup(self, content: str, *, lexical_only: bool = False):
         """Compare against existing non-episode memories about the same subject.
@@ -433,29 +436,19 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         ("never" vs "always") is always a new fact.
         """
         strip = lambda t: t.replace("-", "").removeprefix("User: ")
-        mine = term_set(strip(content))
-        if len(mine) < 3:
+        mine = strip(content)
+        if len(term_set(mine)) < 3:
             return None
         try:
-            cands = self._store.recall(content, scope=self._read_scopes, k=5,
+            cands = self._store.recall(content, scope=self._authorized_read_scopes(), inherit=False, k=5,
                                        exclude_kinds=["episode", _prov.CANDIDATE_KIND],
                                        lexical_only=lexical_only)
         except Exception:
             return None
         for m in cands:
-            theirs = term_set(strip(m.content))
-            words = lambda ts: {t for t in ts if not any(ch.isdigit() for ch in t)}
-            if containment(words(mine), words(theirs)) < 0.8:
-                continue
-            diff = mine ^ theirs
-            if any(t in self._POLARITY for t in diff):
-                continue
-            num_mine = {t for t in mine if any(ch.isdigit() for ch in t)}
-            num_theirs = {t for t in theirs if any(ch.isdigit() for ch in t)}
-            if num_mine == num_theirs:
-                return ("dup", m)
-            if num_mine and num_theirs:
-                return ("supersede", m)
+            relation = _review.claim_relation(mine, strip(m.content), min_overlap=0.8)
+            if relation:
+                return ("dup" if relation == "same" else "supersede", m)
         return None
 
     def _write_or_skip(self, content: str, *, automatic: bool = False, **kw) -> bool:
@@ -507,14 +500,20 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if indexer:
             indexer.wake.set()
 
+    def _origin_meta(self) -> Dict[str, Any]:
+        """Platform/profile/author of the writer, stamped on every Hermes-originated row."""
+        return {k: v for k, v in {"platform": self._platform, "profile": self._identity,
+                                  "author": self._turn_author}.items() if v}
+
     def _store_explicit(self, c: "_extract.Candidate", scope: str, source: str) -> bool:
         """A person said it with a strong marker: store (or promote) it as a standing memory."""
         sid = self._session_id
-        meta = {"session_id": sid, "origin": _prov.USER_TYPED, "trust": "human",
+        meta = {**self._origin_meta(), "session_id": sid, "origin": _prov.USER_TYPED, "trust": "human",
                 "promoted_by": "explicit-marker"}
         cand = _review.find_candidate(self._store, c.content, scope)
         if cand is not None:
-            self._store.update(cand.id, meta={"origin": _prov.USER_TYPED, "trust": "human"})
+            self._store.update(cand.id, meta={**self._origin_meta(),
+                                              "origin": _prov.USER_TYPED, "trust": "human"})
             _review.promote(self._store, cand.id, by="explicit-marker")
             return True
         return self._write_or_skip(c.content, automatic=True, scope=scope, kind=c.kind,
@@ -537,6 +536,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                 _review.promote(self._store, existing.id, by="corroboration")
             return True
         meta = {
+            **self._origin_meta(),
             "session_id": sid, "origin": _prov.AUTO_CANDIDATE, "trust": "untrusted",
             "candidate_kind": c.kind, "candidate_importance": c.importance,
             "seen": [{"s": sid or "unknown", "d": _review.day_of(now)}] if human else [],
@@ -582,19 +582,22 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if not authored.strip():
             return
         human, reason = self._turn_is_human(turn_author, authored, turn_origin)
+        if (turn_author or {}).get("name"):
+            self._turn_author = str(turn_author["name"])
         try:
-            if _truthy(self._config.get("capture_turns", True)) and not _is_trivial(authored):
+            if _truthy(self._config.get("capture_turns", False)) and not _is_trivial(authored):
                 who = (turn_author or {}).get("name") or "User"
                 self._remember_episode(
                     f"{who}: {_trim(authored, 600)}\nAssistant: {_trim(assistant_content, 900)}",
                     importance=0.2,
                     ttl_days=float(self._config.get("episode_ttl_days", 30)) or None,
                     source=f"hermes:{self._platform or 'turn'}",
-                    meta={"session_id": session_id or self._session_id,
+                    meta={**self._origin_meta(),
+                          "session_id": session_id or self._session_id,
                           "origin": _prov.USER_TYPED if human else _prov.SYSTEM_TURN,
                           "trust": "human" if human else "system", "trust_reason": reason},
                 )
-            if human and _truthy(self._config.get("auto_extract", True)):
+            if human and _truthy(self._config.get("auto_extract", False)):
                 if session_id:
                     self._session_id = session_id
                 self._save_extracted(authored, "hermes:auto-extract", human=True)
@@ -618,14 +621,18 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         try:
             if action == "add" and content:
                 self._write_or_skip(content, scope=scope, kind=kind, importance=0.7, source="hermes:memory-tool",
-                                    meta={"origin": _prov.ASSISTANT_TOOL, "trust": "assistant"})
+                                    meta={**self._origin_meta(), "origin": _prov.ASSISTANT_TOOL,
+                                          "trust": "assistant"})
             elif action == "replace" and content:
                 old = self._store.find(prev, scope=scope) if prev else None
                 if old:
-                    self._store.update(old.id, content)
+                    self._store.update(old.id, content, source="hermes:memory-tool",
+                                       meta={"origin": _prov.ASSISTANT_TOOL, "trust": _prov.trust_of(_prov.ASSISTANT_TOOL),
+                                             **self._origin_meta()})
                 else:
                     self._store.remember(content, scope=scope, kind=kind, importance=0.7, source="hermes:memory-tool",
-                                         meta={"origin": _prov.ASSISTANT_TOOL, "trust": "assistant"})
+                                         meta={**self._origin_meta(), "origin": _prov.ASSISTANT_TOOL,
+                                               "trust": "assistant"})
             elif action == "remove":
                 old = self._store.find(prev or content, scope=scope) if (prev or content) else None
                 if old:
@@ -637,15 +644,15 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         """Compaction hook. Never writes preference/decision/procedure/fact rows by default.
 
         The message list holds model-written compaction summaries, system prompts, assistant and
-        tool messages, and notices, none of which are user-authored. A metadata-only episode is
-        checkpointed. With ``extract_on_pre_compress: true`` user-role text goes through the
+        tool messages, and notices, none of which are user-authored. An optional metadata-only episode is
+        checkpointed when enabled. With ``extract_on_pre_compress: true`` user-role text goes through the
         candidate quarantine only (unverified, never promoted by marker or corroboration).
         """
         if not (self._store and self._write_enabled):
             return ""
         msgs = [m for m in (messages or []) if isinstance(m, dict)]
         try:
-            if _truthy(self._config.get("pre_compress_checkpoint", True)) and msgs:
+            if _truthy(self._config.get("pre_compress_checkpoint", False)) and msgs:
                 users = sum(1 for m in msgs if m.get("role") == "user")
                 self._remember_episode(
                     f"Context compaction checkpoint: {len(msgs)} messages ({users} user-role) in session "
@@ -655,7 +662,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                     meta={"session_id": self._session_id, "origin": _prov.SYSTEM_TURN, "trust": "system"},
                 )
             if _truthy(self._config.get("extract_on_pre_compress", False)) and _truthy(
-                    self._config.get("auto_extract", True)):
+                    self._config.get("auto_extract", False)):
                 for msg in msgs:
                     content = msg.get("content")
                     if msg.get("role") != "user" or not isinstance(content, str):
@@ -668,7 +675,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         return ""
 
     def on_delegation(self, task: str, result: str, *, child_session_id: str = "", **kwargs) -> None:
-        if not (self._store and self._write_enabled and task):
+        if not (self._store and self._write_enabled and task and _truthy(self._config.get("capture_delegations", False))):
             return
         try:
             task, result = _secrets.redact_secrets(task)[0], _secrets.redact_secrets(result)[0]
@@ -684,33 +691,50 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
     def get_tool_schemas(self) -> List[Dict[str, Any]]:
         return _openai_schemas()
 
+    def _why_packets(self) -> str:
+        this_ids = list(self._last_ids)
+        prev_ids = [i for i in self._prev_ids if i not in set(this_ids)]
+        if not this_ids and not prev_ids:
+            return json.dumps({"result": "Nothing was injected from memory in this or the previous "
+                                         "turn. Pass an id from memory_recall."})
+        notes = {**self._prev_reasons, **self._last_reasons}
+        text, data = why_reply(self._store, [("This turn", this_ids), ("Previous turn", prev_ids)], notes=notes,
+                               allowed=self._scope_allowed)
+        return json.dumps({"result": text, **data}, default=str)
+
     def _scope_allowed(self, scope: Any) -> bool:
         """``hermes/<identity>`` is one profile's namespace. Everything outside ``hermes/`` (user, global,
         project/...) is shared by design. Without this a model could name another profile's scope in a
         tool argument and read, forge or delete its memories in a shared database."""
-        if not isinstance(scope, str):
-            return False
-        s = scope.strip("/ ")
-        if not s.startswith("hermes/") and s != "hermes":
-            return True
-        return any(s == a or s.startswith(a + "/") for a in self._read_scopes)
+        return scope_allowed(scope, self._read_scopes)
+
+    def _authorized_read_scopes(self) -> List[str]:
+        return authorized_read_scopes(self._read_scopes)
 
     def _tool_scope_error(self, tool_name: str, args: Dict[str, Any]) -> Optional[str]:
         refused = (f"scope belongs to another Hermes profile; this profile can use `{self._scope}`, "
                    f"{', '.join(f'`{s}`' for s in self._read_scopes[1:]) or 'no extra scopes'} and shared scopes (user, global, project/...).")
         if "scope" in args and args["scope"] not in (None, "") and not self._scope_allowed(args["scope"]):
             return refused
-        mid = args.get("id")
-        if mid and tool_name in {"memory_update", "memory_forget", "memory_feedback", "memory_history"}:
-            row = self._store.get(str(mid)) if self._store else None
-            if row is not None and not self._scope_allowed(row.scope):
-                return refused
+        mids = [args["id"]] if args.get("id") else []
+        if tool_name == "memory_why" and isinstance(args.get("ids"), (list, tuple)):
+            mids += list(args["ids"])  # receipts show content, so every id is checked like a read
+        if tool_name in {"memory_update", "memory_forget", "memory_feedback", "memory_history", "memory_why"}:
+            for mid in mids:
+                row = self._store.get(str(mid)) if (self._store and mid) else None
+                if row is not None and not self._scope_allowed(row.scope):
+                    return refused
         return None
 
     def handle_tool_call(self, tool_name: str, args: Dict[str, Any], **kwargs) -> str:
         if not self._server:
             why = f": {self._init_error}" if self._init_error else ""
             return json.dumps({"error": f"teresis is not initialized{why}"})
+        if tool_name == "memory_review":
+            return json.dumps({"error": "numbered memory review is disabled"})
+        if (tool_name == "memory_why" and isinstance(args, dict)
+                and not args.get("id") and not args.get("ids")):
+            return self._why_packets()
         if tool_name in _WRITE_TOOLS and not self._write_enabled:
             return json.dumps({"error": "memory writes are disabled in this agent context (subagent/cron/flush)"})
         try:
@@ -718,6 +742,12 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             denied = self._tool_scope_error(tool_name, args)
             if denied:
                 return json.dumps({"error": denied})
+            if tool_name in ("memory_remember", "memory_update"):
+                # The provider, not the model, says who wrote it: this Hermes profile.
+                args["agent"] = f"hermes/{self._identity}"
+            # Server's unscoped conflict query otherwise searches every profile in the DB.
+            if tool_name == "memory_conflicts" and not args.get("scope"):
+                args["scope"] = list(dict.fromkeys([*self._read_scopes, "global"]))
             text, data = self._server.call_tool(tool_name, args)
             if tool_name == "memory_stats" and isinstance(data, dict) and isinstance(data.get("scopes"), dict):
                 data = {**data, "scopes": {k: v for k, v in data["scopes"].items() if self._scope_allowed(k)}}
@@ -745,10 +775,12 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
              "Needs `pip install fastembed`; falls back gracefully if missing.", "default": ""},
             {"key": "rerank_model", "description": "Reranker model name.", "default": "Xenova/ms-marco-MiniLM-L-6-v2"},
             {"key": "capture_turns", "description": "Store each turn as a short-lived episode.", "type": "boolean",
-             "default": True},
+             "default": False},
+            {"key": "pre_compress_checkpoint", "description": "Store metadata-only compaction checkpoints.", "type": "boolean", "default": False},
+            {"key": "capture_delegations", "description": "Store delegation task and result episodes.", "type": "boolean", "default": False},
             {"key": "auto_extract", "description": "Save stated preferences/decisions automatically. Claims stored from a "
              "human turn without a strong marker are quarantined as candidates.",
-             "type": "boolean", "default": True},
+             "type": "boolean", "default": False},
             {"key": "extract_on_pre_compress", "description": "Extract from messages about to be compressed. Off by "
              "default: compaction summaries are model-written. When on, results are candidates only.",
              "type": "boolean", "default": False},
@@ -764,6 +796,10 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
              "default": 30, "minimum": 0},
             {"key": "prefetch_k", "description": "Max memories injected per turn.", "type": "integer", "default": 6,
              "minimum": 0, "maximum": 30},
+            {"key": "prefetch_budget_tokens", "description": "Estimated token cap on the full rendered memory block, including episodes and citations; 0 disables prefetch.",
+             "type": "integer", "default": 700, "minimum": 0},
+            {"key": "prefetch_linked", "description": "Include at most one fact linked to an admitted fact by an unambiguous same-scope entity.",
+             "type": "boolean", "default": False},
             {"key": "prefetch_min_score", "description": "Score floor for automatic prefetch. Tool recall is not filtered. "
              "Lexical search normalizes the best hit, so also require a distinctive shared term.",
              "type": "number", "default": 0.45, "minimum": 0, "maximum": 1},
@@ -783,140 +819,3 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 def register(ctx) -> None:
     """Hermes plugin entry point."""
     ctx.register_memory_provider(TeresisMemoryProvider())
-
-
-_PLUGIN_INIT = '''"""teresis memory provider for Hermes (MemoryProvider). Generated by `teresis hermes install`."""
-from .teresis.hermes import TeresisMemoryProvider, register  # noqa: F401  (register_memory_provider)
-'''
-
-def install(hermes_home: str | os.PathLike, *, link: bool = False) -> Path:
-    """Install the plugin into ``$HERMES_HOME/plugins/teresis``. ``link`` symlinks the package (dev mode)."""
-    pkg = Path(__file__).resolve().parent
-    manifest = (pkg / "plugin.yaml").read_text(encoding="utf-8")
-    dest = Path(hermes_home).expanduser() / "plugins" / PLUGIN_KEY
-    dest.mkdir(parents=True, exist_ok=True)
-    target = dest / "teresis"
-    if target.is_symlink() or target.is_file():
-        target.unlink()
-    elif target.exists():
-        shutil.rmtree(target)
-    if link:
-        target.symlink_to(pkg, target_is_directory=True)
-    else:
-        shutil.copytree(pkg, target, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    (dest / "__init__.py").write_text(_PLUGIN_INIT)
-    (dest / "plugin.yaml").write_text(manifest, encoding="utf-8")
-    return dest
-
-
-def _read_teresis_yaml_config(hermes_home: Path) -> Dict[str, str]:
-    """Read plugins.teresis scalar fields (db_path, scope) from config.yaml with zero deps."""
-    cfg_path = hermes_home / "config.yaml"
-    if not cfg_path.is_file():
-        return {}
-    lines = cfg_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    out: Dict[str, str] = {}
-    in_plugins = False
-    in_teresis = False
-    teresis_indent = -1
-    for line in lines:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        if indent == 0:
-            in_plugins = stripped == "plugins:"
-            in_teresis = False
-            continue
-        if in_plugins and not in_teresis and stripped == f"{PLUGIN_KEY}:":
-            in_teresis = True
-            teresis_indent = indent
-            continue
-        if in_teresis:
-            if indent <= teresis_indent:
-                in_teresis = False
-                continue
-            if ":" in stripped:
-                k, v = stripped.split(":", 1)
-                val = v.strip().strip("'\"")
-                if val:
-                    out[k.strip()] = val
-    return out
-
-
-def parse_hermes_memory_file(text: str) -> List[str]:
-    """Split a Hermes MEMORY.md / USER.md file on its '§' entry separator (or paragraphs)."""
-    import re
-
-    raw = (text or "").strip()
-    if not raw:
-        return []
-    if re.search(r"(?:^|\n)\s*§\s*(?:\n|$)", raw):
-        parts = re.split(r"(?:^|\n)\s*§\s*(?:\n|$)", raw)
-    else:
-        parts = re.split(r"\n\s*\n+", raw)
-    out: List[str] = []
-    for p in parts:
-        cleaned = " ".join(line.strip() for line in p.strip().splitlines() if line.strip())
-        if cleaned:
-            out.append(cleaned)
-    return out
-
-
-def import_memories(
-    hermes_home: str | os.PathLike,
-    *,
-    db_path: str | os.PathLike | None = None,
-    scope: str | None = None,
-    user_scope: str = "user",
-    dry_run: bool = False,
-) -> Dict[str, Any]:
-    """Import Hermes built-in MEMORY.md and USER.md entries into a Teresis store (non-destructive, idempotent)."""
-    home = Path(hermes_home).expanduser()
-    cfg = _read_teresis_yaml_config(home)
-    target_db = Path(db_path).expanduser() if db_path else _profile_db_path(cfg.get("db_path", ""), home.absolute())
-    if not db_path and cfg.get("db_path", "").strip() and not target_db.is_absolute():
-        raise ValueError("Hermes Teresis db_path must be absolute or start with $HERMES_HOME; "
-                         "use --db to choose the import destination")
-    default_scope = f"hermes/{home.name}" if home.parent.name == "profiles" else "hermes/default"
-    target_scope = (scope or cfg.get("scope") or default_scope).strip()
-
-    mem_dir = home / "memories"
-    mem_entries = parse_hermes_memory_file((mem_dir / "MEMORY.md").read_text(encoding="utf-8", errors="replace")) if (mem_dir / "MEMORY.md").is_file() else []
-    user_entries = parse_hermes_memory_file((mem_dir / "USER.md").read_text(encoding="utf-8", errors="replace")) if (mem_dir / "USER.md").is_file() else []
-
-    stats: Dict[str, Any] = {
-        "hermes_home": str(home),
-        "db_path": str(target_db),
-        "scope": target_scope,
-        "user_scope": user_scope,
-        "memory_entries": len(mem_entries),
-        "user_entries": len(user_entries),
-        "created": 0,
-        "duplicates": 0,
-        "redacted": 0,
-        "dry_run": dry_run,
-    }
-    if dry_run or not (mem_entries or user_entries):
-        return stats
-
-    with MemoryStore(target_db, embedder=None, reranker=None) as store:
-        for entry in mem_entries:
-            res = store.remember(entry, scope=target_scope, kind="fact", importance=0.7,
-                                 source="hermes:import:MEMORY.md", meta={"origin": "import", "trust": "import"})
-            if res.status == "created":
-                stats["created"] += 1
-            else:
-                stats["duplicates"] += 1
-            if res.redacted:
-                stats["redacted"] += 1
-        for entry in user_entries:
-            res = store.remember(entry, scope=user_scope, kind="preference", importance=0.7,
-                                 source="hermes:import:USER.md", meta={"origin": "import", "trust": "import"})
-            if res.status == "created":
-                stats["created"] += 1
-            else:
-                stats["duplicates"] += 1
-            if res.redacted:
-                stats["redacted"] += 1
-    return stats
