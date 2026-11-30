@@ -193,6 +193,8 @@ For the separate, opt-in experiment on speaker and neighboring-turn context, see
 
 ## LoCoMo answer accuracy (mem0 paper method)
 
+![LoCoMo answer accuracy](docs/img/locomo-answers.svg)
+
 gpt-4o-mini answers from the top 20 results and gpt-4o-mini judges, on LoCoMo categories 1-4
 (1,540 questions). Script: `bench/locomo_qa.py`. One run per Teresis row. Rows marked (paper) are
 quoted from the mem0 paper (Chhikara et al., 2025, Table 2) and were not re-run here.
