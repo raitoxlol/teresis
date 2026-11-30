@@ -1,8 +1,6 @@
 """Positive/negative correction regressions for claim comparison and store dedupe.
 
-The store cases marked ``expectedFailure`` document the open ``store._near_duplicate``
-negation bug (handed to the store owner). When it is fixed they will report
-"unexpected success"; drop the decorator then.
+The store cases cover the polarity guard in ``store._near_duplicate``.
 """
 from __future__ import annotations
 
@@ -84,17 +82,29 @@ class StoreDedupeNegationTest(unittest.TestCase):
         self.assertEqual(r2.status, "created")
         self.assertNotEqual(r1.id, r2.id)
 
-    @unittest.expectedFailure
+    def test_negated_old_row_is_not_marked_as_conflicting(self):
+        for old_text, expect_link in (
+            ("We don't deploy on Fridays in production", False),
+            ("We deploy on Fridays in production", True),
+        ):
+            with self.subTest(old_text=old_text):
+                store = MemoryStore(":memory:", embedder=None, reranker=None)
+                try:
+                    old = store.remember(old_text, scope="t")
+                    correction = store.remember("Correction: the deploy window is weekends, not Fridays", scope="t")
+                    self.assertEqual(correction.status, "created")
+                    self.assertEqual(bool(store.get(old.id).meta.get("corrected_by")), expect_link)
+                finally:
+                    store.close()
+
     def test_not_correction_is_kept_apart(self):
         r1, r2 = _store_pair(*NEGATED[0])
         self.assertNotEqual(r1.id, r2.id)
 
-    @unittest.expectedFailure
     def test_dont_correction_is_kept_apart(self):
         r1, r2 = _store_pair(*NEGATED[1])
         self.assertNotEqual(r1.id, r2.id)
 
-    @unittest.expectedFailure
     def test_no_correction_is_kept_apart(self):
         r1, r2 = _store_pair(*NEGATED[2])
         self.assertNotEqual(r1.id, r2.id)

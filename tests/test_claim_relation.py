@@ -73,14 +73,17 @@ class ProviderDedupTest(unittest.TestCase):
         self.p.sync_turn("We decided the team does not deploy on fridays to the production servers.", "ok",
                          session_id="s2", turn_author=author)
         rows = [r for r in self.p._store.export() if r["kind"] != "episode"]
-        self.assertEqual([r["kind"] for r in rows], ["candidate"])
-        self.assertEqual(len(rows[0]["meta"]["seen"]), 1)
+        self.assertEqual([r["kind"] for r in rows], ["candidate", "candidate"])
+        positive = next(r for r in rows if "does deploy" in r["content"])
+        negative = next(r for r in rows if "does not deploy" in r["content"])
+        self.assertEqual(len(positive["meta"]["seen"]), 1)
+        self.assertEqual(len(negative["meta"]["seen"]), 1)
         # The same claim restated does corroborate it.
         clock[0] += 3 * 86400
         self.p.sync_turn("We decided the team does deploy on fridays to the production servers.", "ok",
                          session_id="s3", turn_author=author)
-        kinds = [r["kind"] for r in self.p._store.export() if r["kind"] != "episode"]
-        self.assertEqual(kinds, ["decision"])
+        kinds = sorted(r["kind"] for r in self.p._store.export() if r["kind"] != "episode")
+        self.assertEqual(kinds, ["candidate", "decision"])
 
     def test_duplicates_and_renumbering_still_collapse(self):
         self.p.on_memory_write("add", "memory", "Atlas dev server listens on port 4321")

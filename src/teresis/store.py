@@ -838,6 +838,7 @@ class MemoryStore:
         correction; nothing is superseded or removed, so a wrong guess costs only rank."""
         if not _CORRECTION_MARK.search(content):
             return []
+        from . import review as _review
         rejected = {T._stem(t) for m in _REJECTS.finditer(content) for t in T.tokens(m.group(1))}
         moves = list(_MOVED_FROM.finditer(content))
         rejected |= {T._stem(t) for m in moves for t in T.tokens(m.group(1))}
@@ -856,7 +857,7 @@ class MemoryStore:
             terms |= {T._stem(p) for t in terms for p in re.split(r"[.\-_/]", t) if p}  # "Fly.io" names "fly"
             if not (terms & rejected) or not ((terms & new_terms) - rejected):
                 continue
-            if T._stem("not") in terms or _REJECTS.search(row["content"]):
+            if "not" in _review.polarity(row["content"]) or _REJECTS.search(row["content"]):
                 continue  # the old row already says "not X": it agrees with the correction
             if subjects and not _REJECTS.search(content) and all(
                     (subj - terms) and (terms - new_terms - rejected) for subj in subjects):
@@ -885,7 +886,11 @@ class MemoryStore:
             [q, scope, kind, *active_params],
         ).fetchall()
         new_terms = T.term_set(content)
+        from . import review as _review
+        new_polarity = _review.polarity(content)
         for row in rows:
+            if new_polarity != _review.polarity(row["content"]):
+                continue
             old_terms = T.term_set(row["content"])
             if T.jaccard(new_terms, old_terms) >= self.w.dup_jaccard:
                 return row, "dup"
