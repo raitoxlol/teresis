@@ -77,9 +77,9 @@ class StoreDedupeNegationTest(unittest.TestCase):
                 self.assertEqual(r2.status, "created")
                 self.assertNotEqual(r1.id, r2.id)
 
-    def test_never_correction_is_kept_apart(self):
+    def test_never_correction_supersedes_positive_claim(self):
         r1, r2 = _store_pair("We deploy on Fridays", "We never deploy on Fridays")
-        self.assertEqual(r2.status, "created")
+        self.assertEqual(r2.status, "superseded")
         self.assertNotEqual(r1.id, r2.id)
 
     def test_negated_old_row_is_not_marked_as_conflicting(self):

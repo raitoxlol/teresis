@@ -29,7 +29,7 @@ class ClaimRelationTests(unittest.TestCase):
         for case in CASES:
             with self.subTest(case=case["id"]):
                 got = relation(case["writes"][0], case["writes"][-1])
-                if case["group"] == "lookalike":
+                if case["group"] == "lookalike" or case["id"] == "value-db":
                     self.assertIsNone(got)
                 else:
                     self.assertEqual(got, "correct")
@@ -42,8 +42,13 @@ class ClaimRelationTests(unittest.TestCase):
 
     def test_copula_value_change(self):
         self.assertEqual(
-            relation("My artifact registry is in region eu", "My artifact registry is in region us"),
+            relation("My artifact registry is in region eu", "Actually my artifact registry is in region us"),
             "correct",
+        )
+
+    def test_copula_value_change_needs_a_cue(self):
+        self.assertIsNone(
+            relation("My artifact registry is in region eu", "My artifact registry is in region us")
         )
 
     def test_copula_value_change_with_leading_cue(self):
@@ -54,6 +59,10 @@ class ClaimRelationTests(unittest.TestCase):
 
     def test_city_lives_and_moved_to(self):
         self.assertEqual(relation("Mina lives in Porto", "Mina moved to Seoul"), "correct")
+
+    def test_host_value_change_needs_a_cue(self):
+        self.assertIsNone(relation("The repo is on GitHub", "The repo is on GitLab"))
+        self.assertEqual(relation("The repo is on GitHub", "No, the repo is on GitLab"), "correct")
 
     def test_number_swap(self):
         self.assertEqual(relation("The renderer uses WebGL 1", "The renderer uses WebGL 2"), "correct")
@@ -123,6 +132,134 @@ class ClaimStoreTests(unittest.TestCase):
             self.assertEqual(second.status, "created")
             rows = [store.get(first.id), store.get(second.id)]
             self.assertTrue(all(row is not None and row.superseded_by is None for row in rows))
+        finally:
+            store.close()
+
+
+    def test_slot_value_change_with_polarity_change_is_not_a_correction(self):
+        store = MemoryStore(":memory:", embedder=None, reranker=None, clock=lambda: 1000000.0)
+        try:
+            old = store.remember("Kestrel listens on port 4400", scope="user")
+            new = store.remember("Kestrel does not listen on port 6600", scope="user")
+            self.assertEqual(new.status, "created")
+            self.assertIsNone(new.correction)
+            self.assertIsNone(store.get(old.id).superseded_by)
+            self.assertEqual(
+                {m.content for m in store.recall("", scope="user", k=10, touch=False)},
+                {"Kestrel listens on port 4400", "Kestrel does not listen on port 6600"},
+            )
+        finally:
+            store.close()
+
+    def test_additive_database_value_change_needs_a_cue(self):
+        store = MemoryStore(":memory:", embedder=None, reranker=None, clock=lambda: 1000000.0)
+        try:
+            old = store.remember("The staging cluster uses Postgres", scope="user")
+            new = store.remember("The staging cluster uses Redis", scope="user")
+            self.assertEqual(new.status, "created")
+            self.assertIsNone(store.get(old.id).superseded_by)
+            self.assertEqual(len(store.recall("", scope="user", k=10, touch=False)), 2)
+        finally:
+            store.close()
+
+    def test_copula_independent_attributes_are_not_a_correction_without_cue(self):
+        store = MemoryStore(":memory:", embedder=None, reranker=None, clock=lambda: 1000000.0)
+        try:
+            old = store.remember("My office is quiet", scope="user")
+            new = store.remember("My office is bright", scope="user")
+            self.assertEqual(new.status, "created")
+            self.assertIsNone(store.get(old.id).superseded_by)
+            self.assertEqual(len(store.recall("", scope="user", k=10, touch=False)), 2)
+        finally:
+            store.close()
+
+    def test_copula_independent_attributes_correct_with_cue(self):
+        store = MemoryStore(":memory:", embedder=None, reranker=None, clock=lambda: 1000000.0)
+        try:
+            old = store.remember("My office is quiet", scope="user")
+            new = store.remember("Actually my office is loud", scope="user")
+            self.assertEqual(new.status, "superseded")
+            self.assertEqual(store.get(old.id).superseded_by, new.id)
+        finally:
+            store.close()
+
+    def test_ambiguous_cue_only_correction_does_not_pick_a_subject(self):
+        store = MemoryStore(":memory:", embedder=None, reranker=None, clock=lambda: 1000000.0)
+        try:
+            office = store.remember("The office is on floor 3", scope="user")
+            annex = store.remember("The annex is on floor 4", scope="user")
+            new = store.remember("No, floor 5", scope="user")
+            self.assertEqual(new.status, "created")
+            self.assertIsNone(store.get(office.id).superseded_by)
+            self.assertIsNone(store.get(annex.id).superseded_by)
+        finally:
+            store.close()
+
+    def test_cue_correction_without_lexical_overlap_still_finds_recent_row(self):
+        for old_text, new_text in (
+            ("I live in Paris", "I moved to Lisbon"),
+            ("Lunch is at noon", "Actually, it's at 1pm"),
+        ):
+            with self.subTest(old_text=old_text):
+                store = MemoryStore(":memory:", embedder=None, reranker=None, clock=lambda: 1000000.0)
+                try:
+                    old = store.remember(old_text, scope="user")
+                    new = store.remember(new_text, scope="user")
+                    self.assertEqual(new.status, "superseded")
+                    self.assertEqual(store.get(old.id).superseded_by, new.id)
+                finally:
+                    store.close()
+
+    def test_negative_rephrasing_is_not_a_correction(self):
+        store = MemoryStore(":memory:", embedder=None, reranker=None, clock=lambda: 1000000.0)
+        try:
+            old = store.remember("The team never deploys on Fridays", scope="user")
+            new = store.remember("The team does not deploy on Fridays", scope="user")
+            self.assertEqual(new.status, "created")
+            self.assertIsNone(new.correction)
+            self.assertIsNone(store.get(old.id).superseded_by)
+        finally:
+            store.close()
+
+    def test_no_longer_and_anymore_negations_correct_positive_claims(self):
+        for old_text, new_text in (
+            ("We deploy on Fridays", "We no longer deploy on Fridays"),
+            ("I drink coffee", "I don't drink coffee anymore"),
+        ):
+            with self.subTest(new_text=new_text):
+                store = MemoryStore(":memory:", embedder=None, reranker=None, clock=lambda: 1000000.0)
+                try:
+                    old = store.remember(old_text, scope="user")
+                    new = store.remember(new_text, scope="user")
+                    self.assertEqual(new.status, "superseded")
+                    self.assertEqual(store.get(old.id).superseded_by, new.id)
+                finally:
+                    store.close()
+
+    def test_multiword_city_values_correct(self):
+        for old_text, new_text, old_city, new_city in (
+            ("Maya lives in New York", "Maya moved to New Jersey", "new york", "new jersey"),
+            ("Maya lives in São Paulo", "Maya moved to São Carlos", "são paulo", "são carlos"),
+        ):
+            with self.subTest(new_text=new_text):
+                store = MemoryStore(":memory:", embedder=None, reranker=None, clock=lambda: 1000000.0)
+                try:
+                    old = store.remember(old_text, scope="user")
+                    new = store.remember(new_text, scope="user")
+                    self.assertEqual(new.status, "superseded")
+                    self.assertEqual(new.correction, f"city {old_city} → {new_city}")
+                    self.assertEqual(store.get(old.id).superseded_by, new.id)
+                finally:
+                    store.close()
+
+    def test_editor_trailing_punctuation_is_not_part_of_the_value(self):
+        store = MemoryStore(":memory:", embedder=None, reranker=None, clock=lambda: 1000000.0)
+        try:
+            old = store.remember("My editor is vim.", scope="user")
+            new = store.remember("My editor is now vim", scope="user")
+            self.assertNotEqual(new.status, "superseded")
+            self.assertIsNone(new.correction)
+            self.assertIsNone(store.get(old.id).superseded_by)
         finally:
             store.close()
 

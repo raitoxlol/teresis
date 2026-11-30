@@ -8,15 +8,18 @@ from dataclasses import dataclass
 from . import text as T
 
 CUE = re.compile(
-    r"^\s*(?:no|nope|actually|correction|update)\b[\s,:!-]*|\b(?:now|anymore|any more|instead|these days|moved to|changed to|switched to)\b",
+    r"^\s*(?:no|nope|actually|correction|update)\b[\s,:!-]*|\b(?:now|anymore|any more|instead|these days|moved to|changed to|switched to|migrated to)\b",
     re.I,
 )
+
+_CITY_WORD = r"[A-ZÀ-ÖØ-Þ][\w-]*"
+_CITY_VALUE = rf"{_CITY_WORD}(?:\s+{_CITY_WORD})*"
 
 SLOTS = [
     ("port", re.compile(r"\bport\s+(\d+)", re.I)),
     ("editor", re.compile(r"\beditor\s+is\s+(?:now\s+)?([\w.+-]+)", re.I)),
-    ("city", re.compile(r"\bliv(?:e|es|ing)\s+in\s+([A-Z][\w-]+)", re.I)),
-    ("city", re.compile(r"\bmoved\s+to\s+([A-Z][\w-]+)", re.I)),
+    ("city", re.compile(rf"(?i:\bliv(?:e|es|ing)\s+in\s+)({_CITY_VALUE})")),
+    ("city", re.compile(rf"(?i:\bmoved\s+to\s+)({_CITY_VALUE})")),
     ("python", re.compile(r"\bpython\s+(\d+\.\d+(?:\.\d+)?)", re.I)),
     ("deploy_day", re.compile(r"\bdeploy\s+on\s+(\w+days?)\b", re.I)),
     ("database", re.compile(r"\buses\s+(postgres(?:ql)?|sqlite|mysql|mariadb|mongodb|redis|duckdb)\b", re.I)),
@@ -26,7 +29,14 @@ SLOTS = [
     ("host", re.compile(r"\bon\s+(github|gitlab|bitbucket|codeberg)\b", re.I)),
 ]
 
-_POLARITY_SPAN = re.compile(r"\b(?:never|always|not|no|stop|avoid|without)\b|\b[\w']+n't\b|\bdon't\b", re.I)
+_POLARITY_SPAN = re.compile(
+    r"\b(?:no\s+longer|anymore|any\s+more|never|always|not|no|stop|avoid|without)\b"
+    r"|\b[\w']+n't\b|\bdon't\b",
+    re.I,
+)
+_NEGATIVE_WORDS = frozenset({"never", "not", "no", "stop", "avoid", "without"})
+_ADDITIVE_SLOTS = frozenset({"database", "host"})
+_TRAILING_VALUE_PUNCT = re.compile(r"[.,;:!?]+$")
 
 
 @dataclass(frozen=True)
@@ -60,7 +70,8 @@ def _claim_from_match(text: str, attribute: str, match) -> Claim:
     spans.extend(m.span() for m in _POLARITY_SPAN.finditer(text))
     spans.extend(m.span() for m in CUE.finditer(text) if m.end() > m.start())
     frame = frozenset(T.term_set(_blank_spans(text, spans)))
-    return Claim(attribute, match.group(1).casefold(), frame, review.polarity(text))
+    value = _TRAILING_VALUE_PUNCT.sub("", match.group(1)).casefold()
+    return Claim(attribute, value, frame, review.polarity(text))
 
 
 def parse(text: str) -> Claim | None:
@@ -79,19 +90,32 @@ def _matches_for_attribute(text: str, attribute: str):
                 yield match
 
 
-def _frames_compatible(old: Claim, new: Claim, new_text: str) -> bool:
+def _frames_compatible(old: Claim, new: Claim, new_text: str, *, allow_cue_relaxation: bool = True) -> bool:
     compatible = (
         old.frame <= new.frame
         or new.frame <= old.frame
         or T.jaccard(set(old.frame), set(new.frame)) >= 0.5
     )
-    if CUE.search(new_text):
+    if allow_cue_relaxation and CUE.search(new_text):
         compatible = compatible or bool(old.frame & new.frame) or not new.frame
     return compatible
 
 
 def _without_cues(text: str) -> str:
     return _blank_spans(text, [m.span() for m in CUE.finditer(text) if m.end() > m.start()])
+
+
+def _negative(text: str) -> bool:
+    from . import review
+
+    plain = _without_cues(text)
+    return bool(review.polarity(plain) & _NEGATIVE_WORDS)
+
+
+def _comparison_terms(text: str) -> set[str]:
+    spans = [m.span() for m in _POLARITY_SPAN.finditer(text)]
+    spans.extend(m.span() for m in CUE.finditer(text) if m.end() > m.start())
+    return T.term_set(_blank_spans(text, spans))
 
 
 def _copula_parts(text: str) -> tuple[str, str] | None:
@@ -102,15 +126,15 @@ def _copula_parts(text: str) -> tuple[str, str] | None:
     return plain[:match.start()], plain[match.end():]
 
 
+def _terms_without_polarity(text: str) -> set[str]:
+    return T.term_set(_blank_spans(text, [m.span() for m in _POLARITY_SPAN.finditer(text)]))
+
+
 def _copula_terms(text: str) -> tuple[set[str], set[str]] | None:
     parts = _copula_parts(text)
     if parts is None:
         return None
-    return T.term_set(parts[0]), T.term_set(parts[1])
-
-
-def _single_valued_subject(subject: str) -> bool:
-    return bool(re.search(r"\b(?:my|your|his|her|its|our|their|default|current|primary)\b", subject, re.I))
+    return _terms_without_polarity(parts[0]), _terms_without_polarity(parts[1])
 
 
 def _digit_split(text: str) -> tuple[set[str], set[str]]:
@@ -125,6 +149,8 @@ def _terminal_version_number(text: str) -> str | None:
 
 
 def _number_swap(old_text: str, new_text: str) -> bool:
+    if _negative(old_text) != _negative(new_text):
+        return False
     old_base, old_digits = _digit_split(old_text)
     new_base, new_digits = _digit_split(new_text)
     if len(old_base) < 2 or old_base != new_base or old_digits == new_digits:
@@ -137,43 +163,50 @@ def _number_swap(old_text: str, new_text: str) -> bool:
     )
 
 
-def relation(old_text: str, new_text: str) -> str | None:
-    from . import review
+def _slot_change_correct(old: Claim, new: Claim, old_text: str, new_text: str,
+                         *, allow_cue_relaxation: bool = True) -> bool:
+    if old.attribute != new.attribute or old.value == new.value:
+        return False
+    if _negative(old_text) != _negative(new_text):
+        return False
+    if old.attribute in _ADDITIVE_SLOTS and not CUE.search(new_text):
+        return False
+    return _frames_compatible(old, new, new_text, allow_cue_relaxation=allow_cue_relaxation)
 
-    old_polarity = review.polarity(old_text)
-    new_polarity = review.polarity(new_text)
-    if old_polarity != new_polarity and T.jaccard(T.term_set(old_text), T.term_set(new_text)) >= 0.75:
+
+def relation(old_text: str, new_text: str, *, allow_cue_relaxation: bool = True) -> str | None:
+    old_negative = _negative(old_text)
+    new_negative = _negative(new_text)
+    if (old_negative != new_negative
+            and T.jaccard(_comparison_terms(old_text), _comparison_terms(new_text)) >= 0.75):
         return "correct"
 
     old_copula = _copula_terms(old_text)
     new_copula = _copula_terms(new_text)
-    if old_copula and new_copula:
+    if old_copula and new_copula and CUE.search(new_text):
         old_subject, old_predicate = old_copula
         new_subject, new_predicate = new_copula
-        old_parts = _copula_parts(old_text)
-        new_parts = _copula_parts(new_text)
-        explicitly_single_valued = (
-            CUE.search(new_text)
-            or (old_parts is not None and _single_valued_subject(old_parts[0]))
-            or (new_parts is not None and _single_valued_subject(new_parts[0]))
-        )
-        if (old_subject and old_subject == new_subject and old_predicate != new_predicate
-                and explicitly_single_valued):
-            return "correct"
+        if old_subject and old_subject == new_subject:
+            if old_negative == new_negative and old_predicate != new_predicate:
+                return "correct"
+            if old_negative != new_negative and old_predicate == new_predicate:
+                return "correct"
 
     if _number_swap(old_text, new_text):
         return "correct"
 
     old = parse(old_text)
     new = parse(new_text)
-    if (old is not None and new is not None and old.attribute == new.attribute
-            and old.value != new.value and _frames_compatible(old, new, new_text)):
+    if (old is not None and new is not None
+            and _slot_change_correct(old, new, old_text, new_text,
+                                     allow_cue_relaxation=allow_cue_relaxation)):
         return "correct"
 
     if new is not None and CUE.search(new_text):
         for old_match in _matches_for_attribute(old_text, new.attribute):
             old_slot = _claim_from_match(old_text, new.attribute, old_match)
-            if old_slot.value != new.value and _frames_compatible(old_slot, new, new_text):
+            if _slot_change_correct(old_slot, new, old_text, new_text,
+                                    allow_cue_relaxation=allow_cue_relaxation):
                 return "correct"
     return None
 

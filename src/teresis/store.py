@@ -839,6 +839,7 @@ class MemoryStore:
 
     def _claim_correction(self, c, content, scope, kind, active, active_params):
         q = T.fts_query(content)
+        rows = []
         if q:
             rows = c.execute(
                 f"SELECT m.* FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
@@ -846,7 +847,7 @@ class MemoryStore:
                 f"ORDER BY m.created_at DESC LIMIT 10",
                 [q, scope, kind, *active_params],
             ).fetchall()
-        else:
+        if not rows:
             rows = c.execute(
                 f"SELECT m.* FROM memories m WHERE scope=? AND kind=? AND {active} "
                 f"ORDER BY created_at DESC LIMIT 10",
@@ -855,9 +856,27 @@ class MemoryStore:
         if not rows:
             return None
         from . import claims
+        matches = []
         for row in rows:
             if claims.relation(row["content"], content) == "correct":
-                return row
+                strict = claims.relation(row["content"], content, allow_cue_relaxation=False) == "correct"
+                matches.append((row, strict))
+        if not matches:
+            return None
+        if len(matches) == 1:
+            return matches[0][0]
+        new_claim = claims.parse(content)
+        overlapping = []
+        if new_claim is not None:
+            for row, strict in matches:
+                old_claim = claims.parse(row["content"])
+                if (old_claim is not None and old_claim.attribute == new_claim.attribute
+                        and old_claim.frame & new_claim.frame):
+                    overlapping.append((row, strict))
+        if len(overlapping) == 1:
+            chosen = overlapping[0][0]
+            if all(not strict for row, strict in matches if row["id"] != chosen["id"]):
+                return chosen
         return None
 
     def _link_correction(self, c, new_id, content, scope, active, active_params) -> list[str]:
