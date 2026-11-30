@@ -28,7 +28,8 @@ Ask for that branch if you want to test corrections.
 
 ## Known limits
 
-- Unclear changes keep both values. Example: "The rent is 1200", then "The rent is 1350".
+- A change with no cue keeps both values: "uses Postgres", then "uses SQLite". Say "actually" or "switched to" to correct.
+- A memory with several facts is compared on its first fact only.
 - The correction line names the attribute but leaves out the subject.
 - No "when was this true" timeline yet.
 
@@ -36,7 +37,7 @@ Ask for that branch if you want to test corrections.
 
 - LoCoMo answer accuracy, mem0's paper method, gpt-4o-mini: 67.9% with no model,
   70.3% with embeddings and reranker.
-- Corrections: 30/30 on our main set, 14/17 on a holdout set we never tuned on.
+- Corrections: 29/30 on our main set, 17/20 and 13/17 on two holdout sets. Misses keep both values; none merged a look-alike.
 
 ## Report back
 

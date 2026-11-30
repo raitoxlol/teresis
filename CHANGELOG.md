@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased
+## v0.2.0
 
 ### Added
+- **Claim corrections on write, no model.** A new value for the same thing ("port 4400" → "port 6600", "moved to Lisbon") or the opposite polarity ("we don't deploy on Fridays") supersedes the old memory and keeps it in history. Look-alike facts about other subjects are left alone. Quarantined candidates still wait for sightings.
+- **Correction confirmations.** `memory_remember` reports `updated port 4400 → 6600`; `RememberResult.correction` carries the same line.
+- **Benchmarks:** `bench/corrections.py` (30 cases plus 2 holdouts) and `bench/locomo_qa.py` (LoCoMo answer accuracy, mem0 paper method). See README.
 - **Provenance per memory.** MCP writes record the agent (`agent` argument, else the client's `initialize` name). Recall data carries `origin`, `agent`, `created_at` and `revision`; recall lines show `agent · date`; `memory_why` names the agent and, for Hermes imports, the source file.
 - **Optimistic concurrency.** Every memory has a checksum `revision`. `memory_update` and `memory_forget` take `expected_revision` and refuse a stale write, naming the current revision.
 - **Safe forget by description.** `memory_forget` with `query` lists candidates and deletes nothing; with `confirm=true` it deletes only a single clear match.
@@ -11,6 +14,8 @@
 - MCP recall abstains when a hit shares only common filler words with the question (lexical-only stores).
 
 ### Changed
+- A near-duplicate with opposite polarity ("X" vs "not X") is never merged into the original.
+- Faster cold start and prefetch: lazy HTTP imports, early-exit threat scan, query terms computed once per packet.
 - A hard forget leaves a bare-id tombstone, so `sync merge`, `sync import` and `teresis import` never bring the memory back, and bundles carry the forget to peers (who hard-delete that id too).
 - `teresis export` leaves out soft-deleted memories unless `--include-deleted` is passed, and says on stderr how many it left out.
 - Vault export writes through a random `O_EXCL|O_NOFOLLOW` temporary file and never replaces a file it did not write (another note, an unreadable or binary file, a `teresis: ignore` note, a symlink). Filenames and frontmatter are redacted like the body. Export removes the untouched note of a forgotten memory and lists edited ones under `kept_edited`.

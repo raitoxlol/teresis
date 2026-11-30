@@ -218,11 +218,11 @@ value must not come back, and look-alike facts about other subjects must both su
 
 | Set | Before | Now |
 |---|---|---|
-| Main (30 cases) | 17/30 | 30/30 |
-| Holdout 1 (20) | 12/20 | 20/20 |
-| Holdout 2, written first, scored once (17) | | 14/17 |
+| Main (30 cases) | 17/30 | 29/30 |
+| Holdout 1 (20) | 12/20 | 17/20 |
+| Holdout 2, written before results (17) | | 13/17 |
 
-The 3 holdout-2 misses are unclear changes ("The rent is 1200", then "1350"); Teresis keeps both.
+Misses are changes stated with no cue ("Atlas uses Postgres", then "Atlas uses SQLite"). Teresis keeps both rather than delete a fact that may still be true; "Actually, Atlas uses SQLite" corrects. No look-alike fact was merged in any set.
 
 ## Head-to-head: 200-fact E2E (including LLM-backed mem0 `infer=True`)
 

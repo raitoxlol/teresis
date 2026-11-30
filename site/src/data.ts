@@ -112,14 +112,14 @@ export const REPORTED_NOTE =
 export const CORRECTION_METRICS: Metric[] = [{id: 'pass', label: 'Cases passed', hint: 'Newest value wins, look-alikes survive'}];
 
 export const CORRECTION_ROWS: BenchRow[] = [
-  {label: 'Teresis now: main set (30)', teresis: true, scores: {pass: 1}, p50: '30/30', p50ms: 0},
-  {label: 'Teresis now: holdout 1 (20)', teresis: true, scores: {pass: 1}, p50: '20/20', p50ms: 0},
-  {label: 'Teresis now: holdout 2, scored once (17)', teresis: true, scores: {pass: 14 / 17}, p50: '14/17', p50ms: 0},
+  {label: 'Teresis now: main set (30)', teresis: true, scores: {pass: 29 / 30}, p50: '29/30', p50ms: 0},
+  {label: 'Teresis now: holdout 1 (20)', teresis: true, scores: {pass: 17 / 20}, p50: '17/20', p50ms: 0},
+  {label: 'Teresis now: holdout 2 (17)', teresis: true, scores: {pass: 13 / 17}, p50: '13/17', p50ms: 0},
   {label: 'Teresis before: main set (30)', scores: {pass: 17 / 30}, p50: '17/30', p50ms: 0},
 ];
 
 export const CORRECTION_NOTE =
-  'Value changes, "not X" after "X", "no, it is Y", keyed updates, and look-alike facts that must both survive. No model on save: rules parse the claim. Holdout 2 misses keep both values when the change is unclear; no look-alike was ever merged.';
+  'Value changes, "not X" after "X", "no, it is Y", keyed updates, and look-alike facts that must both survive. No model on save: rules parse the claim. Misses are changes stated with no cue ("uses Postgres", then "uses SQLite"): Teresis keeps both rather than delete a fact that may still be true. No look-alike was merged in any set.';
 
 // Live in Hermes: a real Hermes agent, 200 facts told in earlier sessions, 100 questions in fresh sessions.
 export const LIVE = {
