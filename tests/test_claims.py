@@ -40,6 +40,44 @@ class ClaimRelationTests(unittest.TestCase):
     def test_unrelated_negation_is_not_a_correction(self):
         self.assertIsNone(relation("We deploy on Fridays", "I don't drink coffee"))
 
+    def test_copula_value_change(self):
+        self.assertEqual(
+            relation("My artifact registry is in region eu", "My artifact registry is in region us"),
+            "correct",
+        )
+
+    def test_copula_value_change_with_leading_cue(self):
+        self.assertEqual(
+            relation("The status page is hosted internally", "Correction: the status page is hosted externally"),
+            "correct",
+        )
+
+    def test_city_lives_and_moved_to(self):
+        self.assertEqual(relation("Mina lives in Porto", "Mina moved to Seoul"), "correct")
+
+    def test_number_swap(self):
+        self.assertEqual(relation("The renderer uses WebGL 1", "The renderer uses WebGL 2"), "correct")
+
+    def test_copula_subjects_must_match(self):
+        self.assertIsNone(relation("Alice is a designer", "Bob is a designer"))
+        self.assertIsNone(relation("The backend is written in Go", "The CLI is written in Go"))
+        self.assertIsNone(relation("Room 4 is booked", "Room 5 is free"))
+
+    def test_numbered_series_are_not_corrections(self):
+        self.assertIsNone(relation("Build step 0 compiles the crate", "Build step 1 compiles the crate"))
+        self.assertIsNone(relation("unrelated beta row 0", "unrelated beta row 1"))
+
+    def test_holdout_lookalike_shapes_are_not_corrections(self):
+        pairs = [
+            ("Sam has a dog named Rex", "Lee has a dog named Rex"),
+            ("Grafana runs on port 3000", "Gitea runs on port 3000"),
+            ("I speak Spanish", "I speak Japanese"),
+            ("The billing service uses Postgres", "The analytics service uses DuckDB"),
+        ]
+        for old, new in pairs:
+            with self.subTest(old=old, new=new):
+                self.assertIsNone(relation(old, new))
+
 
 class ClaimStoreTests(unittest.TestCase):
     def test_correction_supersedes_and_keeps_old_row_in_history(self):

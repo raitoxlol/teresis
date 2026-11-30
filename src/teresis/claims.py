@@ -15,7 +15,7 @@ CUE = re.compile(
 SLOTS = [
     ("port", re.compile(r"\bport\s+(\d+)", re.I)),
     ("editor", re.compile(r"\beditor\s+is\s+(?:now\s+)?([\w.+-]+)", re.I)),
-    ("city", re.compile(r"\blive\s+in\s+([A-Z][\w-]+)", re.I)),
+    ("city", re.compile(r"\bliv(?:e|es|ing)\s+in\s+([A-Z][\w-]+)", re.I)),
     ("city", re.compile(r"\bmoved\s+to\s+([A-Z][\w-]+)", re.I)),
     ("python", re.compile(r"\bpython\s+(\d+\.\d+(?:\.\d+)?)", re.I)),
     ("deploy_day", re.compile(r"\bdeploy\s+on\s+(\w+days?)\b", re.I)),
@@ -90,12 +90,78 @@ def _frames_compatible(old: Claim, new: Claim, new_text: str) -> bool:
     return compatible
 
 
+def _without_cues(text: str) -> str:
+    return _blank_spans(text, [m.span() for m in CUE.finditer(text) if m.end() > m.start()])
+
+
+def _copula_parts(text: str) -> tuple[str, str] | None:
+    plain = _without_cues(text)
+    match = re.search(r"\b(?:is|are|was)\b", plain, re.I)
+    if match is None:
+        return None
+    return plain[:match.start()], plain[match.end():]
+
+
+def _copula_terms(text: str) -> tuple[set[str], set[str]] | None:
+    parts = _copula_parts(text)
+    if parts is None:
+        return None
+    return T.term_set(parts[0]), T.term_set(parts[1])
+
+
+def _single_valued_subject(subject: str) -> bool:
+    return bool(re.search(r"\b(?:my|your|his|her|its|our|their|default|current|primary)\b", subject, re.I))
+
+
+def _digit_split(text: str) -> tuple[set[str], set[str]]:
+    terms = T.term_set(text)
+    digits = {term for term in terms if any(ch.isdigit() for ch in term)}
+    return terms - digits, digits
+
+
+def _terminal_version_number(text: str) -> str | None:
+    match = re.search(r"\b[A-Z][\w.+-]*\s+(\d+(?:\.\d+)*)\s*[.!?]?\s*$", text)
+    return match.group(1) if match else None
+
+
+def _number_swap(old_text: str, new_text: str) -> bool:
+    old_base, old_digits = _digit_split(old_text)
+    new_base, new_digits = _digit_split(new_text)
+    if len(old_base) < 2 or old_base != new_base or old_digits == new_digits:
+        return False
+    if len(old_digits) != 1 or len(new_digits) != 1:
+        return False
+    return (
+        next(iter(old_digits)) == _terminal_version_number(old_text)
+        and next(iter(new_digits)) == _terminal_version_number(new_text)
+    )
+
+
 def relation(old_text: str, new_text: str) -> str | None:
     from . import review
 
     old_polarity = review.polarity(old_text)
     new_polarity = review.polarity(new_text)
     if old_polarity != new_polarity and T.jaccard(T.term_set(old_text), T.term_set(new_text)) >= 0.75:
+        return "correct"
+
+    old_copula = _copula_terms(old_text)
+    new_copula = _copula_terms(new_text)
+    if old_copula and new_copula:
+        old_subject, old_predicate = old_copula
+        new_subject, new_predicate = new_copula
+        old_parts = _copula_parts(old_text)
+        new_parts = _copula_parts(new_text)
+        explicitly_single_valued = (
+            CUE.search(new_text)
+            or (old_parts is not None and _single_valued_subject(old_parts[0]))
+            or (new_parts is not None and _single_valued_subject(new_parts[0]))
+        )
+        if (old_subject and old_subject == new_subject and old_predicate != new_predicate
+                and explicitly_single_valued):
+            return "correct"
+
+    if _number_swap(old_text, new_text):
         return "correct"
 
     old = parse(old_text)
