@@ -66,6 +66,40 @@ export const LOCOMO_ROWS: BenchRow[] = [
 export const LOCOMO_NOTE =
   'LoCoMo (Maharana et al., ACL 2024), 10 conversations, 1,536 questions, scored on the exact evidence turns. Same weights as LongMemEval, nothing re-tuned. Retrieval only.';
 
+// LoCoMo answer accuracy, mem0 paper protocol: gpt-4o-mini answers, gpt-4o-mini judges, categories 1-4,
+// 1,540 questions. Teresis rows: bench/results/locomo-qa-teresis*.json. Other rows quoted from the mem0
+// paper (Chhikara et al., 2025, Table 2), not re-run here.
+export const QA_METRICS: Metric[] = [{id: 'j', label: 'J score', hint: 'Share of answers an LLM judge marks correct'}];
+
+export const QA_ROWS: BenchRow[] = [
+  {label: 'Full conversation in context (paper)', scores: {j: 0.729}, p50: '—', p50ms: 0},
+  {label: 'Teresis + all-minilm + reranker', teresis: true, scores: {j: 0.7032}, p50: '1.1 s', p50ms: 1070},
+  {label: 'Teresis + all-minilm', teresis: true, scores: {j: 0.6994}, p50: '82 ms', p50ms: 82},
+  {label: 'Mem0 graph (paper)', scores: {j: 0.6844}, p50: '—', p50ms: 0},
+  {label: 'Teresis, no model', teresis: true, scores: {j: 0.6792}, p50: '36 ms', p50ms: 36},
+  {label: 'Mem0 (paper)', scores: {j: 0.6688}, p50: '—', p50ms: 0},
+  {label: 'Zep (paper)', scores: {j: 0.6599}, p50: '—', p50ms: 0},
+  {label: 'LangMem (paper)', scores: {j: 0.581}, p50: '—', p50ms: 0},
+  {label: 'OpenAI memory (paper)', scores: {j: 0.529}, p50: '—', p50ms: 0},
+];
+
+export const QA_NOTE =
+  'LoCoMo answer accuracy with the mem0 paper method: gpt-4o-mini answers from the top 20 results, gpt-4o-mini judges, 1,540 questions. One run per Teresis row. Rows marked (paper) are quoted from the mem0 paper, not re-run. Teresis search time is the median per query.';
+
+// Corrections: bench/corrections.py. "X", then a change or "not X", then a question; the old value must
+// not come back. Holdout 2 was written before results and scored once.
+export const CORRECTION_METRICS: Metric[] = [{id: 'pass', label: 'Cases passed', hint: 'Newest value wins, look-alikes survive'}];
+
+export const CORRECTION_ROWS: BenchRow[] = [
+  {label: 'Teresis now: main set (30)', teresis: true, scores: {pass: 1}, p50: '30/30', p50ms: 0},
+  {label: 'Teresis now: holdout 1 (20)', teresis: true, scores: {pass: 1}, p50: '20/20', p50ms: 0},
+  {label: 'Teresis now: holdout 2, scored once (17)', teresis: true, scores: {pass: 14 / 17}, p50: '14/17', p50ms: 0},
+  {label: 'Teresis before: main set (30)', scores: {pass: 17 / 30}, p50: '17/30', p50ms: 0},
+];
+
+export const CORRECTION_NOTE =
+  'Value changes, "not X" after "X", "no, it is Y", keyed updates, and look-alike facts that must both survive. No model on save: rules parse the claim. Holdout 2 misses keep both values when the change is unclear; no look-alike was ever merged.';
+
 // Live in Hermes: a real Hermes agent, 200 facts told in earlier sessions, 100 questions in fresh sessions.
 export const LIVE = {
   teresis: {label: 'Hermes + Teresis', right: 100, asked: 100},

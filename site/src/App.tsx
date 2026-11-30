@@ -8,6 +8,12 @@ import {
   LIVE,
   type BenchRow,
   type Metric,
+  CORRECTION_METRICS,
+  CORRECTION_NOTE,
+  CORRECTION_ROWS,
+  QA_METRICS,
+  QA_NOTE,
+  QA_ROWS,
   LOCOMO_METRICS,
   LOCOMO_NOTE,
   LOCOMO_ROWS,
@@ -711,6 +717,8 @@ function BenchmarkExplorer() {
     {id: 'e2e', label: '200-fact run'},
     {id: 'longmemeval', label: 'LongMemEval'},
     {id: 'locomo', label: 'LoCoMo'},
+    {id: 'qa', label: 'LoCoMo answers'},
+    {id: 'corrections', label: 'Corrections'},
   ];
 
   return (
@@ -739,6 +747,12 @@ function BenchmarkExplorer() {
         </div>
         <div className="bench-panel" role="tabpanel" id="bench-panel-3" aria-labelledby="bench-tab-3" hidden={active !== 3}>
           <MetricRows rows={LOCOMO_ROWS} metrics={LOCOMO_METRICS} note={LOCOMO_NOTE} label="LoCoMo" />
+        </div>
+        <div className="bench-panel" role="tabpanel" id="bench-panel-4" aria-labelledby="bench-tab-4" hidden={active !== 4}>
+          <MetricRows rows={QA_ROWS} metrics={QA_METRICS} note={QA_NOTE} label="LoCoMo answers" />
+        </div>
+        <div className="bench-panel" role="tabpanel" id="bench-panel-5" aria-labelledby="bench-tab-5" hidden={active !== 5}>
+          <MetricRows rows={CORRECTION_ROWS} metrics={CORRECTION_METRICS} note={CORRECTION_NOTE} label="Corrections" />
         </div>
         <a className="link results-link" href={RESULTS_URL} target="_blank" rel="noopener noreferrer">Read the result files on GitHub</a>
         </div>

@@ -67,7 +67,7 @@ export const STEPS: Step[] = [
   },
   {
     title: 'New facts replace old ones.',
-    body: 'A repeated fact reinforces the same row. A keyed fact replaces the old value and keeps the previous one in history. Secrets are redacted on write.',
+    body: 'Say "port 4400", then "port 6600", or "we deploy Fridays", then "we don\'t". Teresis spots the correction with no model, replaces the old value, keeps it in history, and tells the agent: updated port 4400 → 6600.',
     demo: 'supersede',
   },
   {

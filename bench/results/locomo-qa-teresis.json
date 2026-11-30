@@ -1,0 +1,28 @@
+{
+ "benchmark": "locomo-qa (mem0 J protocol)",
+ "system": "teresis",
+ "answer_model": "gpt-4o-mini",
+ "judge_model": "gpt-4o-mini",
+ "top_k": 20,
+ "n": 1540,
+ "J": 67.92,
+ "by_type": {
+  "multi-hop": {
+   "J": 52.48,
+   "n": 282
+  },
+  "open-domain": {
+   "J": 41.67,
+   "n": 96
+  },
+  "single-hop": {
+   "J": 75.03,
+   "n": 841
+  },
+  "temporal": {
+   "J": 70.72,
+   "n": 321
+  }
+ },
+ "search_p50_ms": 35.53
+}
