@@ -15,7 +15,7 @@ import threading
 import time
 import uuid
 from collections import Counter, OrderedDict
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
@@ -30,6 +30,7 @@ log = logging.getLogger("teresis")
 
 SCHEMA_VERSION = 3
 DAY = 86400.0
+_PORTER_TOKENIZER = "tokenize='porter unicode61 remove_diacritics 2'"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS memories (
@@ -60,7 +61,7 @@ CREATE INDEX IF NOT EXISTS ix_mem_superseded ON memories(superseded_by, created_
 
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     content, tags, key, content='memories', content_rowid='rowid',
-    tokenize='porter unicode61 remove_diacritics 2'
+    """ + _PORTER_TOKENIZER + """
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_tri USING fts5(
     content, content='memories', content_rowid='rowid', tokenize='trigram'
@@ -357,6 +358,26 @@ _ROBERTSON_MIN_ROWS = 100
 def _fts_words(text: str) -> list[str]:
     """Split like FTS5's unicode61 tokenizer: "billing.region" and "us-east-2" are several words."""
     return _FTS_WORD.findall(T.fold_diacritics(text.casefold()))
+
+
+def _query_stems(terms: list[str]) -> dict[str, tuple[str, ...]]:
+    stems = {t: tuple(T.porter_stem(w) for w in _fts_words(t)) for t in terms}
+    if len(set(stems.values())) == len(stems):
+        return stems
+    # Python's Unicode folding is only an approximation. Confirm collisions with
+    # the index tokenizer, without writing query text to the memory database.
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("PRAGMA temp_store=MEMORY")
+        db.execute(f"CREATE VIRTUAL TABLE q USING fts5(text, {_PORTER_TOKENIZER})")
+        db.executemany("INSERT INTO q(text) VALUES (?)", ((t,) for t in stems))
+        db.execute("CREATE VIRTUAL TABLE vocab USING fts5vocab(q, instance)")
+        tokens: list[list[str]] = [[] for _ in stems]
+        for doc, word in db.execute("SELECT doc, term FROM vocab ORDER BY doc, offset"):
+            tokens[doc - 1].append(word)
+    unique = {}
+    for t, words in zip(stems, tokens):
+        unique.setdefault((stems[t], tuple(words)), t)
+    return {t: stems[t] for t in unique.values()}
 
 
 def _idf(total: int, df: int) -> float:
@@ -1793,16 +1814,9 @@ class MemoryStore:
         ``fq``, with document counts and lengths taken only from rows matching ``base_where``."""
         k1, b = 1.2, 0.75
         terms = [t[1:-1].replace('""', '"') for t in fq.split(" OR ") if len(t) >= 2]
-        total, avgdl, df = self._visible_stats(base_where, base_params, terms)
-        query: list[tuple[str, list[str], float]] = []  # (first stem, further stems, idf)
-        seen_stems: set[tuple[str, ...]] = set()
-        for t in terms:
-            if stems := [T.porter_stem(word) for word in _fts_words(t)]:
-                signature = tuple(stems)
-                if signature in seen_stems:
-                    continue
-                seen_stems.add(signature)
-                query.append((stems[0], stems[1:], _idf(total, df[t])))
+        stems = _query_stems(terms)
+        total, avgdl, df = self._visible_stats(base_where, base_params, list(stems))
+        query = [(words[0], words[1:], _idf(total, df[t])) for t, words in stems.items() if words]
         out: dict[str, float] = {}
         self._term_cache.new_scan()
         for r in rows:

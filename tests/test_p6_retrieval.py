@@ -62,6 +62,20 @@ class PorterStems(_Case):
         self.assertEqual(self.bm25("billing service owner"),
                          self.bm25("billing billed bill service owner"))
 
+    def test_distinct_index_terms_with_the_same_python_stem(self):
+        rare = "\u01e1tlas"
+        shared = self.add(f"Survey labels include atlas and {rare}")
+        self.add("An atlas for the road")
+        self.add(f"Reading about {rare}")
+        for unequal_frequencies in (False, True):
+            with self.subTest(unequal_frequencies=unequal_frequencies):
+                if unequal_frequencies:
+                    self.add("An atlas of mountain ranges")
+                a, b = self.bm25("atlas"), self.bm25(rare)
+                self.assertNotEqual(a.keys(), b.keys())
+                for query in (f"atlas {rare}", f"{rare} atlas"):
+                    self.assertAlmostEqual(self.bm25(query)[shared], a[shared] + b[shared])
+
     def test_multiword_terms_remain_distinct_from_single_stems(self):
         self.add("The cluster runs in us-east-2 today")
         scores = self.bm25("us-east-2")
