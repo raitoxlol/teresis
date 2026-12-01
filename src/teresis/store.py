@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from . import embed as _embed
 from . import entities as _entities
+from . import provenance as _prov
 from . import secrets as _secrets
 from . import temporal as _temporal
 from . import text as T
@@ -581,6 +582,7 @@ class RememberResult:
     status: str  # created | duplicate | superseded | refined
     replaced: list[str] = field(default_factory=list)
     redacted: list[str] = field(default_factory=list)  # secret kinds scrubbed from content
+    correction: str | None = None  # "port 4400 → 6600" when a parsed claim was corrected
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -903,6 +905,7 @@ class MemoryStore:
         active, active_params = self._active_sql("m")
 
         refined = False
+        correction = None
         with self._write() as c:
             if replaces:
                 _check_revision(c, replaces, _expected_revision)
@@ -911,6 +914,12 @@ class MemoryStore:
                 f"SELECT * FROM memories m WHERE scope=? AND content_hash=? AND {active}",
                 [scope, h, *active_params],
             ).fetchone()
+            if dup is None and kind not in ("episode", _prov.CANDIDATE_KIND) and not key and not replaces:
+                claim_hit = self._claim_correction(c, content, scope, kind, active, active_params)
+                if claim_hit is not None:
+                    replaces = claim_hit["id"]
+                    from . import claims as _claims
+                    correction = _claims.describe(claim_hit["content"], content)
             if dup is None and not key and not replaces:
                 near = self._near_duplicate(c, content, scope, kind, active, active_params)
                 if near is not None and near[1] == "refine":
@@ -977,7 +986,49 @@ class MemoryStore:
             if not key and not replaced:
                 self._link_correction(c, new_id, content, scope, active, active_params)
         status = "created" if not replaced else ("refined" if refined else "superseded")
-        return RememberResult(new_id, status, replaced, redacted)
+        return RememberResult(new_id, status, replaced, redacted, correction)
+
+    def _claim_correction(self, c, content, scope, kind, active, active_params):
+        q = T.fts_query(content)
+        rows = []
+        if q:
+            rows = c.execute(
+                f"SELECT m.* FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
+                f"WHERE memories_fts MATCH ? AND m.scope=? AND m.kind=? AND {active} "
+                f"ORDER BY m.created_at DESC LIMIT 10",
+                [q, scope, kind, *active_params],
+            ).fetchall()
+        if not rows:
+            rows = c.execute(
+                f"SELECT m.* FROM memories m WHERE scope=? AND kind=? AND {active} "
+                f"ORDER BY created_at DESC LIMIT 10",
+                [scope, kind, *active_params],
+            ).fetchall()
+        if not rows:
+            return None
+        from . import claims
+        matches = []
+        for row in rows:
+            if claims.relation(row["content"], content) == "correct":
+                strict = claims.relation(row["content"], content, allow_cue_relaxation=False) == "correct"
+                matches.append((row, strict))
+        if not matches:
+            return None
+        if len(matches) == 1:
+            return matches[0][0]
+        new_claim = claims.parse(content)
+        overlapping = []
+        if new_claim is not None:
+            for row, strict in matches:
+                old_claim = claims.parse(row["content"])
+                if (old_claim is not None and old_claim.attribute == new_claim.attribute
+                        and old_claim.frame & new_claim.frame):
+                    overlapping.append((row, strict))
+        if len(overlapping) == 1:
+            chosen = overlapping[0][0]
+            if all(not strict for row, strict in matches if row["id"] != chosen["id"]):
+                return chosen
+        return None
 
     def _link_correction(self, c, new_id, content, scope, active, active_params) -> list[str]:
         """Link an unkeyed correction to the statement it corrects (invalidate, never delete).
@@ -989,6 +1040,7 @@ class MemoryStore:
         correction; nothing is superseded or removed, so a wrong guess costs only rank."""
         if not _CORRECTION_MARK.search(content):
             return []
+        from . import review as _review
         rejected = {T._stem(t) for m in _REJECTS.finditer(content) for t in T.tokens(m.group(1))}
         moves = list(_MOVED_FROM.finditer(content))
         rejected |= {T._stem(t) for m in moves for t in T.tokens(m.group(1))}

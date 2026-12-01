@@ -192,6 +192,41 @@ Reproduce: download `locomo10.json` from the LoCoMo repo to `.data/`, then
 
 For the separate, opt-in experiment on speaker and neighboring-turn context, see [the paired dialogue retrieval replay](bench/dialogue_context.md).
 
+## LoCoMo answer accuracy (mem0 paper method)
+
+![LoCoMo answer accuracy](docs/img/locomo-answers.svg)
+
+gpt-4o-mini answers from the top 20 results and gpt-4o-mini judges, on LoCoMo categories 1-4
+(1,540 questions). Script: `bench/locomo_qa.py`. One run per Teresis row. Rows marked (paper) are
+quoted from the mem0 paper (Chhikara et al., 2025, Table 2) and were not re-run here.
+
+| System | J score | Search p50 |
+|---|---|---|
+| Full conversation in context (paper) | 72.90 | |
+| Teresis + all-minilm + reranker | 70.32 | 1,070 ms |
+| Teresis + all-minilm | 69.94 | 82 ms |
+| Mem0 graph (paper) | 68.44 | |
+| Teresis, no model | 67.92 | 36 ms |
+| Mem0 (paper) | 66.88 | |
+| Zep (paper) | 65.99 | |
+| LangMem (paper) | 58.10 | |
+| OpenAI memory (paper) | 52.90 | |
+
+Results: `bench/results/locomo-qa-teresis*.json`.
+
+## Corrections
+
+`bench/corrections.py`: a fact, then a changed value or its negation, then a question. The old
+value must not come back, and look-alike facts about other subjects must both survive.
+
+| Set | Before | Now |
+|---|---|---|
+| Main (30 cases) | 17/30 | 29/30 |
+| Holdout 1 (20) | 12/20 | 17/20 |
+| Holdout 2, written before results (17) | | 13/17 |
+
+Misses are changes stated with no cue ("Atlas uses Postgres", then "Atlas uses SQLite"). Teresis keeps both rather than delete a fact that may still be true; "Actually, Atlas uses SQLite" corrects. No look-alike fact was merged in any set.
+
 ## Head-to-head: 200-fact E2E (including LLM-backed mem0 `infer=True`)
 
 `bench/e2e_compare.py` feeds the same 200 facts + 20 updates (220 turns) into each memory system,

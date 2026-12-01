@@ -12,9 +12,7 @@ from __future__ import annotations
 import json
 import math
 import os
-import urllib.error
 import urllib.parse
-import urllib.request
 from array import array
 from ipaddress import ip_address
 from typing import Callable, Protocol, Sequence
@@ -31,14 +29,36 @@ class Embedder(Protocol):
     def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # A configured Hermes endpoint is the disclosure boundary, not any redirect target.
-        raise urllib.error.HTTPError(req.full_url, code, "embedding endpoint redirected", headers, fp)
+_NoRedirectType = None
+
+
+def _no_redirect_type():
+    global _NoRedirectType
+    if _NoRedirectType is None:
+        import urllib.request
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                # A configured Hermes endpoint is the disclosure boundary, not any redirect target.
+                import urllib.error
+                raise urllib.error.HTTPError(req.full_url, code, "embedding endpoint redirected", headers, fp)
+
+        _NoRedirectType = NoRedirect
+    return _NoRedirectType
+
+
+def __getattr__(name: str):
+    if name == "_NoRedirect":
+        cls = _no_redirect_type()
+        globals()[name] = cls
+        return cls
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _post(url: str, payload: dict, headers: dict | None = None, timeout: float | None = None,
           *, no_redirect: bool = False) -> dict:
+    import urllib.request
+
     timeout = timeout or float(os.environ.get("TERESIS_EMBED_TIMEOUT", "120"))
     req = urllib.request.Request(
         url,
@@ -47,7 +67,7 @@ def _post(url: str, payload: dict, headers: dict | None = None, timeout: float |
         method="POST",
     )
     if no_redirect:
-        handlers = [_NoRedirect()]
+        handlers = [_no_redirect_type()()]
         if _is_loopback_host(urllib.parse.urlsplit(url).hostname):
             # Don't send a configured loopback service (or its bearer) to an ambient HTTP proxy.
             handlers.append(urllib.request.ProxyHandler({}))

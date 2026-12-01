@@ -66,6 +66,61 @@ export const LOCOMO_ROWS: BenchRow[] = [
 export const LOCOMO_NOTE =
   'LoCoMo (Maharana et al., ACL 2024), 10 conversations, 1,536 questions, scored on the exact evidence turns. Same weights as LongMemEval, nothing re-tuned. Retrieval only.';
 
+// LoCoMo answer accuracy, mem0 paper protocol: gpt-4o-mini answers, gpt-4o-mini judges, categories 1-4,
+// 1,540 questions. Teresis rows: bench/results/locomo-qa-teresis*.json. Other rows quoted from the mem0
+// paper (Chhikara et al., 2025, Table 2), not re-run here.
+export const QA_METRICS: Metric[] = [{id: 'j', label: 'J score', hint: 'Share of answers an LLM judge marks correct'}];
+
+export const QA_ROWS: BenchRow[] = [
+  {label: 'Full conversation in context (paper)', scores: {j: 0.729}, p50: '—', p50ms: 0},
+  {label: 'Teresis + all-minilm + reranker', teresis: true, scores: {j: 0.7032}, p50: '1.1 s', p50ms: 1070},
+  {label: 'Teresis + all-minilm', teresis: true, scores: {j: 0.6994}, p50: '82 ms', p50ms: 82},
+  {label: 'Mem0 graph (paper)', scores: {j: 0.6844}, p50: '—', p50ms: 0},
+  {label: 'Teresis, no model', teresis: true, scores: {j: 0.6792}, p50: '36 ms', p50ms: 36},
+  {label: 'Mem0 (paper)', scores: {j: 0.6688}, p50: '—', p50ms: 0},
+  {label: 'Zep (paper)', scores: {j: 0.6599}, p50: '—', p50ms: 0},
+  {label: 'LangMem (paper)', scores: {j: 0.581}, p50: '—', p50ms: 0},
+  {label: 'OpenAI memory (paper)', scores: {j: 0.529}, p50: '—', p50ms: 0},
+];
+
+export const QA_NOTE =
+  'LoCoMo answer accuracy with the mem0 paper method: gpt-4o-mini answers from the top 20 results, gpt-4o-mini judges, 1,540 questions. One run per Teresis row. Rows marked (paper) are quoted from the mem0 paper, not re-run. Teresis search time is the median per query.';
+
+// Scores each provider published about itself on LoCoMo (categories 1-4). Different answer models,
+// judges and harnesses, so these are not a ranking. Sources: Zep blog (6 May 2025, corrected figure),
+// Letta blog (12 Aug 2025), memobase docs/experiments/locomo-benchmark, EverMemOS (arXiv:2601.02163),
+// supermemory.ai/research/runs/locomo, mem0.ai and MemOS pages as summarised by memhouse.org.
+export type ReportedRow = {label: string; score: number; model: string; teresis?: boolean};
+
+export const REPORTED_ROWS: ReportedRow[] = [
+  {label: 'Supermemory', score: 93.0, model: 'Claude Sonnet 5.5 answers'},
+  {label: 'Mem0 platform (2026)', score: 92.5, model: 'not stated'},
+  {label: 'MemOS', score: 88.8, model: 'not stated'},
+  {label: 'EverMemOS', score: 86.76, model: 'gpt-4o-mini'},
+  {label: 'Memobase v0.0.37', score: 75.78, model: 'gpt-4o-mini'},
+  {label: 'Zep (corrected)', score: 75.14, model: 'not stated'},
+  {label: 'Letta filesystem agent', score: 74.0, model: 'gpt-4o-mini, own harness'},
+  {label: 'Teresis + reranker', score: 70.32, model: 'gpt-4o-mini, mem0 harness', teresis: true},
+  {label: 'Mem0 (paper, 2025)', score: 66.88, model: 'gpt-4o-mini'},
+];
+
+export const REPORTED_NOTE =
+  'Each provider ran its own test. Answer models, judges and question sets differ, and newer answer models score much higher on the same memory. Only the gpt-4o-mini rows are close to comparable with Teresis.';
+
+// Corrections: bench/corrections.py. "X", then a change or "not X", then a question; the old value must
+// not come back. Holdout 2 was written before results and scored once.
+export const CORRECTION_METRICS: Metric[] = [{id: 'pass', label: 'Cases passed', hint: 'Newest value wins, look-alikes survive'}];
+
+export const CORRECTION_ROWS: BenchRow[] = [
+  {label: 'Teresis now: main set (30)', teresis: true, scores: {pass: 29 / 30}, p50: '29/30', p50ms: 0},
+  {label: 'Teresis now: holdout 1 (20)', teresis: true, scores: {pass: 17 / 20}, p50: '17/20', p50ms: 0},
+  {label: 'Teresis now: holdout 2 (17)', teresis: true, scores: {pass: 13 / 17}, p50: '13/17', p50ms: 0},
+  {label: 'Teresis before: main set (30)', scores: {pass: 17 / 30}, p50: '17/30', p50ms: 0},
+];
+
+export const CORRECTION_NOTE =
+  'Value changes, "not X" after "X", "no, it is Y", keyed updates, and look-alike facts that must both survive. No model on save: rules parse the claim. Misses are changes stated with no cue ("uses Postgres", then "uses SQLite"): Teresis keeps both rather than delete a fact that may still be true. No look-alike was merged in any set.';
+
 // Live in Hermes: a real Hermes agent, 200 facts told in earlier sessions, 100 questions in fresh sessions.
 export const LIVE = {
   teresis: {label: 'Hermes + Teresis', right: 100, asked: 100},

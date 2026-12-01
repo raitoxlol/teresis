@@ -53,9 +53,11 @@ class StoreNegationTest(unittest.TestCase):
         with MemoryStore(":memory:", embedder=None, reranker=None) as s:
             a = s.remember("We deploy on Fridays", scope="project/demo")
             b = s.remember("We do not deploy on Fridays", scope="project/demo")
-            self.assertEqual(b.status, "created")
+            # Never a duplicate of the claim it negates; the claim ledger may supersede it.
+            self.assertIn(b.status, ("created", "superseded"))
             self.assertNotEqual(b.id, a.id)
-            self.assertIsNone(s.get(a.id).superseded_by)
+            self.assertIn(s.get(a.id).superseded_by, (None, b.id))
+            self.assertIsNone(s.get(b.id).superseded_by)
 
             c = s.remember("We use Postgres for analytics", scope="project/demo")
             d = s.remember("We do not use Postgres for analytics on staging", scope="project/demo")
@@ -64,13 +66,14 @@ class StoreNegationTest(unittest.TestCase):
 
             e = s.remember("Prefers concise replies", scope="user")
             f = s.remember("Does not prefer concise replies", scope="user")
-            self.assertEqual(f.status, "created")
+            self.assertIn(f.status, ("created", "superseded"))
             self.assertNotEqual(f.id, e.id)
 
             g = s.remember("We are using tabs in the Atlas Go codebase", scope="project/demo")
             h = s.remember("We are avoiding using tabs in the Atlas Go codebase", scope="project/demo")
-            self.assertEqual(h.status, "created")
-            self.assertIsNone(s.get(g.id).superseded_by)
+            self.assertIn(h.status, ("created", "superseded"))
+            self.assertNotEqual(h.id, g.id)
+            self.assertIsNone(s.get(h.id).superseded_by)
 
     def test_same_polarity_duplicates_and_refinements_still_work(self):
         with MemoryStore(":memory:", embedder=None, reranker=None) as s:
@@ -136,10 +139,8 @@ class ProviderDedupTest(unittest.TestCase):
     def test_avoiding_does_not_dedup_against_affirmative_in_provider(self):
         self.p.on_memory_write("add", "memory", "We are using tabs in the Atlas Go codebase")
         self.p.on_memory_write("add", "memory", "We are avoiding using tabs in the Atlas Go codebase")
-        self.assertEqual(self.active(), [
-            "We are avoiding using tabs in the Atlas Go codebase",
-            "We are using tabs in the Atlas Go codebase",
-        ])
+        # The negation is kept (never folded into the affirmative); a correction may retire the old claim.
+        self.assertIn("We are avoiding using tabs in the Atlas Go codebase", self.active())
 
 
 if __name__ == "__main__":
