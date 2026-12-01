@@ -2,7 +2,7 @@ import json
 import subprocess
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -117,6 +117,9 @@ class HermesActivationTests(unittest.TestCase):
                 self.assertEqual(main(["hermes", "install", "--activate", "--profile", "work team"]), 0)
             self.assertIn("Check: hermes --profile 'work team' memory status\n", out.getvalue())
             self.assertIn("Start a new Hermes session to use Teresis.\n", out.getvalue())
+            self.assertIn("To let recall use past conversation, turn capture on: "
+                          "hermes --profile 'work team' config set plugins.teresis.capture_turns true\n",
+                          out.getvalue())
             out = StringIO()
             with redirect_stdout(out):
                 self.assertEqual(main(["hermes", "install", "--activate", "--profile", "work team", "--dry-run"]), 0)
@@ -246,3 +249,46 @@ class HermesActivationTests(unittest.TestCase):
     def test_dry_run_does_not_create_db(self):
         self.assertEqual(activate("work", self.db, dry_run=True)["status"], "planned")
         self.assertFalse(self.db.exists())
+
+    def test_capture_turns_opt_in_writes_the_key_after_provider(self):
+        res = activate("work", self.db, capture_turns=True)
+        self.assertEqual(res["capture_turns"], "on")
+        self.assertEqual(self.writes, [("plugins.teresis.db_path", str(self.db)),
+                                       ("memory.provider", "teresis"),
+                                       ("plugins.teresis.capture_turns", "true")])
+
+    def test_capture_turns_on_an_already_configured_profile(self):
+        activate("work", self.db)
+        self.writes.clear()
+        res = activate("work", self.db, capture_turns=True)
+        self.assertEqual((res["status"], res["capture_turns"]), ("already", "on"))
+        self.assertEqual(self.writes, [("plugins.teresis.capture_turns", "true")])
+
+    def test_capture_turns_already_on_writes_nothing(self):
+        self.values["plugins.teresis.capture_turns"] = True
+        res = activate("work", self.db, capture_turns=True)
+        self.assertEqual(res["capture_turns"], "on")
+        self.assertNotIn(("plugins.teresis.capture_turns", "true"), self.writes)
+
+    def test_capture_turns_must_persist(self):
+        self.drop.add("plugins.teresis.capture_turns")
+        with self.assertRaisesRegex(ValueError, "capture_turns"):
+            activate("work", self.db, capture_turns=True)
+
+    def test_capture_turns_dry_run_writes_nothing(self):
+        res = activate("work", self.db, dry_run=True, capture_turns=True)
+        self.assertEqual(res["capture_turns"], "planned")
+        self.assertEqual(self.writes, [])
+
+    def test_capture_turns_stays_off_by_default(self):
+        res = activate("work", self.db)
+        self.assertNotIn("capture_turns", res)
+        self.assertFalse([k for k, _ in self.writes if k == "plugins.teresis.capture_turns"])
+
+    def test_capture_turns_flag_requires_activate(self):
+        from teresis.cli import main
+        err = StringIO()
+        with redirect_stderr(err):
+            with self.assertRaises(SystemExit):
+                main(["hermes", "install", "--capture-turns"])
+        self.assertIn("apply to hermes install --activate", err.getvalue())

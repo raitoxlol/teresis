@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `teresis hermes install --activate --capture-turns` turns on turn capture for the profile in the same step. Capture stays off by default; without the flag, install prints the command that turns it on.
+
 ## v0.3.0
 
 ### Added

@@ -419,10 +419,12 @@ teresis hermes install --activate --profile default --db "$HOME/.local/share/ter
 hermes --profile default memory status
 ```
 
-Use `--profile work` for a named profile, or add `--dry-run` to preview. The command uses the
-Hermes CLI on PATH (tested with Hermes 0.23.3), installs the local plugin, and shows the database
-it will use. It refuses to replace another external provider, a different Teresis DB pin, or a
-deliberately disabled plugin. Use the same path you gave `teresis setup --db` for other agents.
+Add `--capture-turns` to store each conversation turn for 30 days so recall and prefetch can use
+past conversation. Use `--profile work` for a named profile, or add `--dry-run` to preview. The
+command uses the Hermes CLI on PATH (tested with Hermes 0.23.3), installs the local plugin, and
+shows the database it will use. It refuses to replace another external provider, a different
+Teresis DB pin, or a deliberately disabled plugin. Use the same path you gave `teresis setup --db`
+for other agents.
 Without `--db`, activation reuses the profile's configured database or chooses the standard shared
 Teresis path for a new pin. Start a new Hermes session after this change. No built-in memory files
 are moved, and Hermes's built-in memory remains active. Keep other Hermes settings edits closed
@@ -444,7 +446,7 @@ What the provider does on each Hermes hook:
 | Hook | Behavior |
 | --- | --- |
 | `prefetch` | Hybrid recall over `hermes/<profile>` + `user` + `global`, injected before each turn. Trivial prompts ("ok", "thanks", slash commands) skip recall. |
-| `sync_turn` | Off by default. Opt-in `capture_turns` saves episodes; opt-in `auto_extract` extracts stated preferences, rules and decisions from qualifying human turns. |
+| `sync_turn` | Off by default. Opt-in `capture_turns` saves episodes; opt-in `auto_extract` extracts stated preferences, rules and decisions from qualifying human turns. `teresis hermes install --activate --capture-turns` turns capture on at install. |
 | `on_memory_write` | Mirrors Hermes' built-in `memory` tool. `add` → remember, `replace` → new version of the matching memory, `remove` → forget. |
 | `on_pre_compress` | Off by default. `pre_compress_checkpoint` opts into a metadata-only episode; extraction is separately opt-in. |
 | `on_delegation` | Off by default; `capture_delegations` opts into recording task and result as an episode. |
@@ -460,7 +462,7 @@ Config goes under `plugins.teresis` in `config.yaml`:
 | `embed` / `embed_model` / `embed_url` | `""` | Embedder settings are per-profile, e.g. `ollama` / `all-minilm`. |
 | `embed_auth` / `embed_timeout` | `profile` / `120` | OpenAI-compatible auth uses an optional Hermes-scoped `TERESIS_EMBED_KEY`; `none` sends no bearer. Timeout is seconds. |
 | `rerank` / `rerank_model` | `""` | Optional local ONNX cross-encoder (`fastembed` / `Xenova/ms-marco-MiniLM-L-6-v2`). |
-| `capture_turns` | `false` | Save turns as episodes |
+| `capture_turns` | `false` | Save turns as episodes for `episode_ttl_days`. Needed for recall and prefetch of past conversation, including the reply after a question. Turn on with `teresis hermes install --activate --profile <name> --capture-turns`. |
 | `capture_delegations` | `false` | Save delegation tasks and results as episodes |
 | `pre_compress_checkpoint` | `false` | Save metadata-only compaction checkpoints |
 | `episode_ttl_days` | `30` | `0` keeps them forever |
