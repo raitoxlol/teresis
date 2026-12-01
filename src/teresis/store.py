@@ -1742,16 +1742,18 @@ class MemoryStore:
                     channels["fts"] = {mid: local[mid] for mid in top_ids}
 
             if w.trigram > 0 and (tq := T.trigram_query(query)):
+                grams = list(dict.fromkeys(tq.split(" OR ")))  # the quoted grams as trigram_query built them
+                need = max(1, math.ceil(w.min_trigram_overlap * len(grams) - 1e-9))
+                sub = " UNION ALL ".join("SELECT rowid FROM memories_tri WHERE memories_tri MATCH ?"
+                                        for _ in grams)
                 rows = self._q(
-                    f"SELECT m.id, m.content FROM memories_tri t JOIN memories m ON m.rowid=t.rowid "
-                    f"WHERE memories_tri MATCH ? AND {base_where} ORDER BY m.id",
-                    [tq, *base_params],
+                    f"SELECT m.id, c.n FROM (SELECT rowid, count(*) AS n FROM ({sub}) GROUP BY rowid"
+                    f" HAVING count(*) >= ?) c JOIN memories m ON m.rowid=c.rowid WHERE {base_where}",
+                    [*grams, need, *base_params],
                 )
-                grams = {g.strip('"') for g in tq.split(" OR ")}
                 tri: dict[str, float] = {}
                 for r in rows:
-                    body = r["content"].casefold()
-                    overlap = sum(map(body.__contains__, grams)) / len(grams)
+                    overlap = r["n"] / len(grams)
                     if overlap >= w.min_trigram_overlap:
                         tri[r["id"]] = overlap
                 channels["trigram"] = dict(sorted(tri.items(), key=lambda kv: (-kv[1], kv[0]))[:n])
