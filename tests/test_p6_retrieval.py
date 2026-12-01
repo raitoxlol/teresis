@@ -265,5 +265,36 @@ class DeterministicCutoffs(unittest.TestCase):
         self.assertEqual(got[0], got[1])
 
 
+class StatsCacheSurvivesTouch(_Case):
+    """_touch's access_count write cannot change any cached statistic, so a touched recall keeps
+    the BM25 statistics cache; a real write still invalidates it."""
+
+    STAT_SQL = "avg(length(m.content)"
+
+    def count_stats_queries(self, fn):
+        seen: list[str] = []
+        self.s._conn.set_trace_callback(seen.append)
+        try:
+            out = fn()
+        finally:
+            self.s._conn.set_trace_callback(None)
+        return out, sum(self.STAT_SQL in q for q in seen)
+
+    def test_touch_keeps_the_stats_cache(self):
+        for n in range(3):
+            self.add(f"Kestrel note number {n}")
+        recall = lambda: self.s.recall("kestrel", scope="a", inherit=False, k=10, touch=True)
+        first, n1 = self.count_stats_queries(recall)
+        self.assertEqual(n1, 1)
+        self.assertTrue(self.s._stats_cache)
+        second, n2 = self.count_stats_queries(recall)
+        self.assertEqual(n2, 0)  # the touch wrote, the cache stood
+        self.assertEqual([m.content for m in second], [m.content for m in first])
+        self.add("Kestrel note number 3")
+        third, n3 = self.count_stats_queries(recall)
+        self.assertEqual(n3, 1)  # a real write still invalidates
+        self.assertEqual(len(third), 4)
+
+
 if __name__ == "__main__":
     unittest.main()

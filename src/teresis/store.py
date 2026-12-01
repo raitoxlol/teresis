@@ -653,6 +653,7 @@ class MemoryStore:
         self._term_cache = _TermCache()
         # (where, params, generation) -> ((visible rows, average length), {term: document count})
         self._stats_cache: OrderedDict[tuple, tuple[tuple[int, float], dict[str, int]]] = OrderedDict()
+        self._touch_changes = 0  # access_count writes: they cannot change any cached statistic
         self._busy = max(0.0, float(busy_timeout))
         self.read_only = False
         self._ident: tuple[int, int] | None = None
@@ -756,6 +757,7 @@ class MemoryStore:
             c.close()
             raise
         self._stats_cache.clear()  # change counters restart with every connection
+        self._touch_changes = 0
         self._ident = None if memory else self._file_ident()
 
     def _ensure_fresh(self) -> None:
@@ -1847,7 +1849,7 @@ class MemoryStore:
                 # The current time differs on every call, but it only matters through which rows
                 # have expired, and that set only grows with time: its size identifies it.
                 params[0] = self._q("SELECT count(*) FROM memories WHERE expires_at <= ?", [params[0]])[0][0]
-            generation = (self._conn.total_changes, self._q("PRAGMA data_version")[0][0])
+            generation = (self._conn.total_changes - self._touch_changes, self._q("PRAGMA data_version")[0][0])
             slot = (base_where, tuple(params), generation)
             if (cached := self._stats_cache.get(slot)) is not None:
                 self._stats_cache.move_to_end(slot)
@@ -2034,6 +2036,7 @@ class MemoryStore:
         with self._lock:
             # Bookkeeping must never make a read wait for another writer.
             self._conn.execute("PRAGMA busy_timeout=0")
+            before = self._conn.total_changes
             try:
                 with self._write() as c:
                     c.executemany(
@@ -2043,6 +2046,7 @@ class MemoryStore:
             except sqlite3.DatabaseError as exc:  # reads must not fail because a writer is busy or the file is damaged
                 log.debug("touch skipped: %s", exc)
             finally:
+                self._touch_changes += self._conn.total_changes - before
                 try:
                     self._conn.execute(f"PRAGMA busy_timeout={int(self._busy * 1000)}")
                 except sqlite3.Error:
