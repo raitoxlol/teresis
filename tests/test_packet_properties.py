@@ -166,19 +166,25 @@ class PacketPropertyTests(unittest.TestCase):
         for group in (direct, [it for it in packet.items if it.role == E.ROLE_EPISODE]):
             scores = [it.score for it in group]
             self.assertEqual(scores, sorted(scores, reverse=True))
-        for it in packet.items:
+        for i, it in enumerate(packet.items):
             if it.role == E.ROLE_LINKED:
                 self.assertIn(it.via, [d.id for d in direct])
                 self.assertEqual(by_id[it.id].scope, by_id[it.via].scope)
+            elif it.reason == E.REPLY:
+                prev = packet.items[i - 1]
+                self.assertEqual(it.role, E.ROLE_EPISODE)
+                self.assertEqual(it.via, prev.id)
+                self.assertEqual(prev.role, E.ROLE_EPISODE)
+                self.assertEqual(by_id[it.id].scope, by_id[prev.id].scope)
             else:
                 self.assertIsNone(it.via)
         self.assertEqual(len(set(packet.ids)), len(packet.ids))
 
         # 6. reason codes
-        role_reason = {E.ROLE_DIRECT: E.DIRECT_HIT, E.ROLE_LINKED: E.LINKED_PEER,
-                       E.ROLE_EPISODE: E.EPISODE}
+        role_reason = {E.ROLE_DIRECT: {E.DIRECT_HIT}, E.ROLE_LINKED: {E.LINKED_PEER},
+                       E.ROLE_EPISODE: {E.EPISODE, E.REPLY}}
         for it in packet.items:
-            self.assertEqual(it.reason, role_reason[it.role])
+            self.assertIn(it.reason, role_reason[it.role])
         included = set(packet.ids)
         for d in packet.dropped:
             self.assertIn(d.reason, KNOWN, d)

@@ -38,7 +38,8 @@ ROLE_ORDER = (ROLE_DIRECT, ROLE_LINKED, ROLE_EPISODE)
 DIRECT_HIT = "direct_hit"
 LINKED_PEER = "linked_peer"
 EPISODE = "episode"
-INCLUDED = frozenset({DIRECT_HIT, LINKED_PEER, EPISODE})
+REPLY = "reply"
+INCLUDED = frozenset({DIRECT_HIT, LINKED_PEER, EPISODE, REPLY})
 
 # Why a candidate was left out. The trust gate's own reasons (provenance.injectable) are kept
 # with '-' turned into '_': candidate, threat, system_turn, checkpoint, injected, unreviewed_auto.
@@ -67,6 +68,7 @@ REASONS = {
     DIRECT_HIT: "matched the question",
     LINKED_PEER: "shares one unambiguous entity with an injected fact",
     EPISODE: "past conversation that matched the question",
+    REPLY: "the turn after a past question that matched",
     BELOW_FLOOR: "score below prefetch_min_score",
     NO_ANCHOR: "shares no distinctive word with the question",
     DUPLICATE: "already in the packet",
@@ -292,13 +294,14 @@ class Packet:
                 "dropped": [asdict(d) for d in self.dropped]}
 
     # -- building (build_packet only) --
-    def _add(self, m: Memory, section: str, role: str, reason: str, via: str | None = None) -> str:
+    def _add(self, m: Memory, section: str, role: str, reason: str, via: str | None = None,
+             *, cite_via: bool = True) -> str:
         """Append ``m`` if it fits; '' on success, else the reason it was left out."""
         if self.full:
             return PACKET_FULL
         if m.id in self._ids:
             return DUPLICATE
-        line = render_line(m, via)
+        line = render_line(m, via if cite_via else None)
         fragment = _fragment(bool(self.text), self._section, section, line)
         total = estimate_tokens(self.text + fragment)
         if total > self.budget:
@@ -328,7 +331,8 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     estimated tokens of rendered text.
 
     ``scopes[0]`` is the agent scope: past conversation comes only from it. Order: direct facts,
-    at most one linked fact (``options.linked``), then at most two episodes.
+    at most one linked fact (``options.linked``), then at most two episodes, with the turn after
+    a past question directly behind its question.
     Every row passes the trust gate; recall supplies only active rows in readable scopes.
     With ``inherit=False`` only the listed scopes are read, not their parents: the caller passes
     the exact chain it is allowed to read (Hermes does, so a profile never reads ``hermes``).
@@ -384,19 +388,42 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     else:
         episodes = store.recall(q, scope=[scopes[0]], inherit=False, kinds=["episode"], k=8,
                                 touch=False, expand_entities=False)
+        # A reply (recall's ``_context_of`` marker) is emitted right after its question; a reply
+        # whose question is not in the results keeps its place and is judged on its own words.
+        replies: dict[str, list[Memory]] = {}
+        ordinary: list[Memory] = []
+        ids_in_list = {m.id for m in episodes}
+        for m in episodes:
+            via = getattr(m, "_context_of", None)
+            if via is not None and via in ids_in_list:
+                replies.setdefault(via, []).append(m)
+            else:
+                ordinary.append(m)
+        ordered = [e for m in ordinary for e in (m, *replies.get(m.id, ()))]
         # Deduplicate against all accepted facts, including a linked fact.
         known = [" ".join(m.content.casefold().split()).removeprefix("user: ") for m in anchors]
         accepted = 0
-        for m in episodes:
+        for m in ordered:
+            via = getattr(m, "_context_of", None)
             body = " ".join(m.content.casefold().split())
-            why = (trust_gate(m) or _relevance_with_terms(query_terms, m.content, floor=max(0.3, floor), score=m.score)
-                   or (REPEATS_FACT if any(k and k in body for k in known) else "")
-                   or (EPISODE_CAP if accepted >= MAX_EPISODES else "")
-                   or p._add(m, SECTION_EPISODE, ROLE_EPISODE, EPISODE))
-            if why:
-                p.dropped.append(_drop(m, ROLE_EPISODE, why))
+            if via is not None and via in p._ids:
+                why = (trust_gate(m)
+                       or (REPEATS_FACT if any(k and k in body for k in known) else "")
+                       or (EPISODE_CAP if accepted >= MAX_EPISODES else "")
+                       or p._add(m, SECTION_EPISODE, ROLE_EPISODE, REPLY, via=via, cite_via=False))
+                if why:
+                    p.dropped.append(_drop(m, ROLE_EPISODE, why, via=via))
+                else:
+                    accepted += 1
             else:
-                accepted += 1
+                why = (trust_gate(m) or _relevance_with_terms(query_terms, m.content, floor=max(0.3, floor), score=m.score)
+                       or (REPEATS_FACT if any(k and k in body for k in known) else "")
+                       or (EPISODE_CAP if accepted >= MAX_EPISODES else "")
+                       or p._add(m, SECTION_EPISODE, ROLE_EPISODE, EPISODE))
+                if why:
+                    p.dropped.append(_drop(m, ROLE_EPISODE, why))
+                else:
+                    accepted += 1
 
     if opts.explain:
         _explain_misses(store, p, episode_stage)
@@ -450,7 +477,7 @@ def injected_note(item: PacketItem) -> str:
     """One line for a receipt: why this item was injected."""
     note = describe(item.reason)
     if item.via:
-        note += f" (linked from {item.via})"
+        note += f" (reply to {item.via})" if item.reason == REPLY else f" (linked from {item.via})"
     return note
 
 
