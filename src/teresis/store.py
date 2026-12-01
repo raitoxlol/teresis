@@ -58,6 +58,7 @@ CREATE INDEX IF NOT EXISTS ix_mem_scope_active ON memories(scope) WHERE supersed
 CREATE INDEX IF NOT EXISTS ix_mem_key ON memories(scope, key) WHERE key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_mem_hash ON memories(scope, content_hash);
 CREATE INDEX IF NOT EXISTS ix_mem_superseded ON memories(superseded_by, created_at) WHERE superseded_by IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_mem_episode_time ON memories(scope, created_at) WHERE kind='episode';
 
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     content, tags, key, content='memories', content_rowid='rowid',
@@ -340,6 +341,9 @@ _STATES_TIME = re.compile(
 
 
 # Which rows are live "now" (the one bound value is the current time).
+# The text ends with a question, ignoring a trailing bracketed note such as an image caption.
+_ENDS_WITH_QUESTION = re.compile(r"\?[\s\"'\u201d)]*(?:\[[^\]]*\]\s*)?$")
+
 _LIVE_SQL = ("{a}.superseded_by IS NULL AND {a}.deleted_at IS NULL "
              "AND ({a}.expires_at IS NULL OR {a}.expires_at > ?)")
 
@@ -611,6 +615,8 @@ class Weights:
     mmr: float = 0.0  # diversity penalty (0 = off): demotes near-copies of already-picked results
     entity_hop: float = 0.45  # scale for one entity-hop neighbours (0 = off)
     entity_min_mentions: int = 2  # inferred entity must appear in this many memories to be traversed
+    neighbor: float = 0.8  # scale for the turns just before/after a matching episode (0 = off)
+    neighbor_gap_s: float = 3600.0  # a neighbour turn must be this close in time (and in the same session)
     dup_jaccard: float = 0.9
     refine_containment: float = 0.9
 
@@ -704,8 +710,11 @@ class MemoryStore:
                     if not c.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='ix_mem_superseded'").fetchone():
                         c.execute("CREATE INDEX IF NOT EXISTS ix_mem_superseded ON memories(superseded_by, created_at)"
                                   " WHERE superseded_by IS NOT NULL")
+                    if not c.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='ix_mem_episode_time'").fetchone():
+                        c.execute("CREATE INDEX IF NOT EXISTS ix_mem_episode_time ON memories(scope, created_at)"
+                                  " WHERE kind='episode'")
                 except sqlite3.OperationalError:
-                    pass  # read-only or busy: the index is an optimisation only
+                    pass  # read-only or busy: the indexes are an optimisation only
                 try:
                     c.execute("SELECT 1 FROM memories LIMIT 1").fetchall()  # also proves the file is readable here
                 except sqlite3.OperationalError:
@@ -1662,6 +1671,9 @@ class MemoryStore:
         if expand_entities and w.entity_hop > 0 and scored:
             scored = self._expand_entities(scored, base_where, base_params, k, now, explain)
 
+        if w.neighbor > 0 and scored:
+            scored = self._expand_neighbors(scored, base_where, base_params, k, explain)
+
         scored = self._demote_corrected(scored)
         if w.mmr > 0:
             scored = self._mmr(scored, w.mmr)
@@ -2308,6 +2320,62 @@ class MemoryStore:
                 added += 1
             wanted = []
         if added:
+            scored.sort(key=lambda m: m.score or 0, reverse=True)
+        return scored
+
+    def _expand_neighbors(self, scored: list[Memory], base_where: str, base_params: list[Any], k: int,
+                          explain: bool) -> list[Memory]:
+        """Conversation context: the reply to a matching episode that ends with a question.
+
+        A reply often shares no word with the question it answers ("Which database?" / "Postgres,
+        mostly"), so the next turn after a question is evidence the word index cannot see. Only
+        questions are followed: other neighbours mostly repeat the same session and crowd out
+        evidence from other sessions. Neighbours come from the same scope and session, within
+        ``neighbor_gap_s``, and pass ``base_where`` like every other result, so they never widen
+        what the caller can read."""
+        w = self.w
+        head = [m for m in scored[: max(k, 10)] if m.kind == "episode" and _ENDS_WITH_QUESTION.search(m.content)][:20]
+        if not head:
+            return scored
+        by_id = {m.id: m for m in scored}
+        best: dict[str, tuple[float, str]] = {}
+        for hit in head:
+            sid = (hit.meta or {}).get("session_id")
+            same = " AND json_extract(m.meta, '$.session_id') IS ?" if sid else ""
+            for cmp, order, lo, hi in ((">", "ASC", hit.created_at, hit.created_at + w.neighbor_gap_s),):
+                rows = self._q(
+                    f"SELECT m.id FROM memories m WHERE m.kind='episode' AND m.scope=? AND m.created_at {cmp} ?"
+                    f" AND m.created_at BETWEEN ? AND ?{same} AND {base_where}"
+                    f" ORDER BY m.created_at {order}, m.id {order} LIMIT 1",
+                    [hit.scope, hit.created_at, lo, hi, *([sid] if sid else []), *base_params])
+                if not rows:
+                    continue
+                cand = (hit.score or 0.0) * w.neighbor
+                mid = rows[0][0]
+                if mid not in best or cand > best[mid][0]:
+                    best[mid] = (cand, hit.id)
+        changed = False
+        missing = [mid for mid in best if mid not in by_id]
+        found: dict[str, sqlite3.Row] = {}
+        for i in range(0, len(missing), 500):
+            chunk = missing[i:i + 500]
+            found.update((r["id"], r) for r in self._q(
+                f"SELECT * FROM memories WHERE id IN ({','.join('?' * len(chunk))})", chunk))
+        for mid, (cand, via) in best.items():
+            mem = by_id.get(mid)
+            if mem is None:
+                if mid not in found:
+                    continue
+                mem = Memory.from_row(found[mid])
+                mem.score = None
+                scored.append(mem)
+                by_id[mid] = mem
+            if cand > (mem.score or 0.0):
+                mem.score = round(cand, 6)
+                if explain:
+                    mem.why = {**(mem.why or {}), "neighbor_of": via}
+                changed = True
+        if changed:
             scored.sort(key=lambda m: m.score or 0, reverse=True)
         return scored
 
