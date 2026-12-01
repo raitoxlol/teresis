@@ -177,8 +177,11 @@ def _slot_change_correct(old: Claim, new: Claim, old_text: str, new_text: str,
 def relation(old_text: str, new_text: str, *, allow_cue_relaxation: bool = True) -> str | None:
     old_negative = _negative(old_text)
     new_negative = _negative(new_text)
-    if (old_negative != new_negative
-            and T.jaccard(_comparison_terms(old_text), _comparison_terms(new_text)) >= 0.75):
+    old_terms, new_terms = _comparison_terms(old_text), _comparison_terms(new_text)
+    # A negation that adds a qualifier ("... not ... on staging") narrows the old claim instead of
+    # reversing it, so both stay true unless the user marks it as a correction.
+    if (old_negative != new_negative and T.jaccard(old_terms, new_terms) >= 0.75
+            and (not (new_terms - old_terms) or CUE.search(new_text))):
         return "correct"
 
     old_copula = _copula_terms(old_text)
