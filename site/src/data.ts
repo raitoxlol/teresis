@@ -48,9 +48,9 @@ export const LOCOMO_METRICS: Metric[] = [
 ];
 
 export const LOCOMO_ROWS: BenchRow[] = [
-  {label: 'Teresis + all-minilm + reranker', teresis: true, scores: {any5: 0.718, any10: 0.758, all10: 0.624, ndcg10: 0.589}, p50: '738 ms', p50ms: 738},
-  {label: 'Teresis + all-minilm', teresis: true, scores: {any5: 0.664, any10: 0.732, all10: 0.594, ndcg10: 0.52}, p50: '37 ms', p50ms: 37},
-  {label: 'Teresis, no model', teresis: true, scores: {any5: 0.641, any10: 0.716, all10: 0.587, ndcg10: 0.516}, p50: '17 ms', p50ms: 17},
+  {label: 'Teresis + all-minilm + reranker', teresis: true, scores: {any5: 0.73, any10: 0.772, all10: 0.632, ndcg10: 0.595}, p50: '274 ms', p50ms: 274},
+  {label: 'Teresis + all-minilm', teresis: true, scores: {any5: 0.689, any10: 0.76, all10: 0.624, ndcg10: 0.536}, p50: '56 ms', p50ms: 56},
+  {label: 'Teresis, no model', teresis: true, scores: {any5: 0.684, any10: 0.76, all10: 0.625, ndcg10: 0.54}, p50: '17 ms', p50ms: 17},
   {label: 'total-agent-memory (no reranker)', scores: {any5: 0.612, any10: 0.696, all10: 0.572, ndcg10: 0.488}, p50: '45 ms', p50ms: 45},
   {label: 'SQLite FTS5 (BM25)', scores: {any5: 0.606, any10: 0.689, all10: 0.566, ndcg10: 0.485}, p50: '0.5 ms', p50ms: 0.5},
   {label: 'LanceDB hybrid', scores: {any5: 0.589, any10: 0.686, all10: 0.555, ndcg10: 0.457}, p50: '19 ms', p50ms: 19},
@@ -64,7 +64,7 @@ export const LOCOMO_ROWS: BenchRow[] = [
 ];
 
 export const LOCOMO_NOTE =
-  'LoCoMo (Maharana et al., ACL 2024), 10 conversations, 1,536 questions, scored on the exact evidence turns. Same weights as LongMemEval, nothing re-tuned. Retrieval only.';
+  'LoCoMo (Maharana et al., ACL 2024), 10 conversations, 1,536 questions, scored on the exact evidence turns. Same weights as LongMemEval, except the reply-after-a-question setting, chosen on conversations 0-4. Retrieval only.';
 
 // LoCoMo answer accuracy, mem0 paper protocol: gpt-4o-mini answers, gpt-4o-mini judges, categories 1-4,
 // 1,540 questions. Teresis rows: bench/results/locomo-qa-teresis*.json. Other rows quoted from the mem0

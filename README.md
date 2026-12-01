@@ -143,14 +143,17 @@ and `python bench/report.py bench/results`.
 ingested one turn at a time, scored on whether the retrieved turns contain the exact evidence
 `dia_id`s. It covers 1,536 QA pairs across multi-hop, temporal, open-domain and single-hop
 categories. The adversarial category is excluded because it has no evidence to retrieve. The
-retrieval weights are the same ones from the LongMemEval dev split. Nothing was re-tuned on LoCoMo.
+retrieval weights are the ones from the LongMemEval dev split, with one exception: the
+reply-after-a-question setting (v0.3.0) was chosen on conversations 0-4. On conversations 5-9
+alone, held out and run once, it took no-model recall_any@10 from 0.705 to 0.753. The three
+Teresis rows were re-measured at v0.3.0; the other systems' rows are from the earlier run.
 Everything ran on nucbox (CPU only).
 
 | System | recall_any@5 | recall_any@10 | recall_all@10 | NDCG@10 | ingest turns/s | query p50 |
 | --- | --- | --- | --- | --- | --- | --- |
-| **teresis + all-minilm + MiniLM reranker** | **0.718** | **0.758** | **0.624** | **0.589** | cached* | 738 ms** |
-| **teresis + all-minilm** | 0.664 | 0.732 | 0.594 | 0.520 | 22** | 37 ms** |
-| **teresis (no model)** | 0.641 | 0.716 | 0.587 | 0.516 | 297 | 17 ms** |
+| **teresis + all-minilm + MiniLM reranker** | **0.730** | **0.772** | **0.632** | **0.595** | cached* | 274 ms** |
+| **teresis + all-minilm** | 0.689 | 0.760 | 0.624 | 0.536 | 61** | 56 ms** |
+| **teresis (no model)** | 0.684 | 0.760 | 0.625 | 0.540 | 274 | 17 ms** |
 | total-agent-memory 14.10 (FastEmbed + FTS + RRF, no reranker) | 0.612 | 0.696 | 0.572 | 0.488 | 12.5 | 45 ms |
 | SQLite FTS5 (BM25, porter) | 0.606 | 0.689 | 0.566 | 0.485 | 147,213 | 0.5 ms |
 | LanceDB hybrid (BM25 + all-minilm, RRF) | 0.589 | 0.686 | 0.555 | 0.457 | 63 | 19 ms |
@@ -166,9 +169,9 @@ recall_any@5 by category:
 
 | System | multi-hop (282) | temporal (321) | open-domain (92) | single-hop (841) |
 | --- | --- | --- | --- | --- |
-| teresis + all-minilm + MiniLM reranker | **0.674** | **0.763** | **0.413** | **0.749** |
-| teresis + all-minilm | 0.610 | 0.723 | 0.359 | 0.693 |
-| teresis (no model) | 0.543 | 0.692 | 0.380 | 0.684 |
+| teresis + all-minilm + MiniLM reranker | **0.684** | **0.766** | **0.424** | **0.765** |
+| teresis + all-minilm | 0.610 | 0.726 | 0.370 | 0.736 |
+| teresis (no model) | 0.560 | 0.692 | 0.391 | 0.754 |
 | total-agent-memory (no reranker) | 0.443 | 0.685 | 0.380 | 0.666 |
 | SQLite FTS5 (BM25) | 0.457 | 0.682 | 0.359 | 0.653 |
 | LanceDB hybrid | 0.560 | 0.654 | 0.348 | 0.601 |
@@ -179,10 +182,11 @@ recall_any@5 by category:
 
 How to read it:
 - Turns are short and full of names and dates, which is where exact-term matching earns its keep.
-  Teresis with no model at all beats mem0 with embeddings by 18.8 points of recall_any@5. With the
-  same embedding model it leads by 20.5 points and queries 5.6 times faster.
-- The embedding model mainly helps multi-hop (`0.539 → 0.603`). It does not help open-domain, where
-  the no-model run is slightly ahead (`0.380` vs `0.359`, 92 questions, so within noise).
+  Teresis with no model at all beats mem0 with embeddings by 23.5 points of recall_any@5 (`0.684`
+  vs `0.449`). With the same embedding model it leads by 24.0 points and queries 2.2 times faster.
+- Since v0.3.0 the embedding model no longer raises recall in the top 10 (`0.760` with and
+  without). It still helps multi-hop in the top 5 (`0.560 → 0.610`), and the reranker improves
+  ranking quality (NDCG@10 `0.540 → 0.595`). Open-domain differences are within noise (92 questions).
 - This is retrieval only. It does not test answer generation or abstention. `mem0` ran with
   `infer=False` (no LLM) in both vector-only and v3 hybrid (`fastembed` BM25 + spaCy) modes;
   `total-agent-memory` ran with its default FastEmbed MiniLM and `defer_cross_rerank=True`.

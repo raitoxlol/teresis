@@ -653,6 +653,7 @@ class MemoryStore:
         self._term_cache = _TermCache()
         # (where, params, generation) -> ((visible rows, average length), {term: document count})
         self._stats_cache: OrderedDict[tuple, tuple[tuple[int, float], dict[str, int]]] = OrderedDict()
+        self._touch_changes = 0  # access_count writes: they cannot change any cached statistic
         self._busy = max(0.0, float(busy_timeout))
         self.read_only = False
         self._ident: tuple[int, int] | None = None
@@ -756,6 +757,7 @@ class MemoryStore:
             c.close()
             raise
         self._stats_cache.clear()  # change counters restart with every connection
+        self._touch_changes = 0
         self._ident = None if memory else self._file_ident()
 
     def _ensure_fresh(self) -> None:
@@ -1732,29 +1734,33 @@ class MemoryStore:
                 # Every visible match is scored (no FTS5-ordered cutoff), so the result cannot depend
                 # on rows in other scopes.
                 rows = self._q(
-                    f"SELECT m.id, m.content, m.tags, m.key FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
-                    f"WHERE memories_fts MATCH ? AND {base_where} ORDER BY m.id",
+                    f"SELECT m.id, m.rowid, m.content, m.tags, m.key FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
+                    f"WHERE memories_fts MATCH ? AND {base_where} ORDER BY m.rowid",
                     [fq, *base_params],
                 )
                 if rows:
                     local = self._visible_bm25(fq, rows, base_where, base_params)
-                    top_ids = sorted(local, key=lambda mid: (-local[mid], mid))[:n]
+                    rowid = {r["id"]: r["rowid"] for r in rows}
+                    top_ids = sorted(local, key=lambda mid: (-local[mid], rowid[mid]))[:n]
                     channels["fts"] = {mid: local[mid] for mid in top_ids}
 
             if w.trigram > 0 and (tq := T.trigram_query(query)):
+                grams = list(dict.fromkeys(tq.split(" OR ")))  # the quoted grams as trigram_query built them
+                need = max(1, math.ceil(w.min_trigram_overlap * len(grams) - 1e-9))
+                sub = " UNION ALL ".join("SELECT rowid FROM memories_tri WHERE memories_tri MATCH ?"
+                                        for _ in grams)
                 rows = self._q(
-                    f"SELECT m.id, m.content FROM memories_tri t JOIN memories m ON m.rowid=t.rowid "
-                    f"WHERE memories_tri MATCH ? AND {base_where} ORDER BY m.id",
-                    [tq, *base_params],
+                    f"SELECT m.id, m.rowid, c.n FROM (SELECT rowid, count(*) AS n FROM ({sub}) GROUP BY rowid"
+                    f" HAVING count(*) >= ?) c JOIN memories m ON m.rowid=c.rowid WHERE {base_where}",
+                    [*grams, need, *base_params],
                 )
-                grams = {g.strip('"') for g in tq.split(" OR ")}
-                tri: dict[str, float] = {}
+                tri: dict[str, tuple[float, int]] = {}
                 for r in rows:
-                    body = r["content"].casefold()
-                    overlap = sum(map(body.__contains__, grams)) / len(grams)
+                    overlap = r["n"] / len(grams)
                     if overlap >= w.min_trigram_overlap:
-                        tri[r["id"]] = overlap
-                channels["trigram"] = dict(sorted(tri.items(), key=lambda kv: (-kv[1], kv[0]))[:n])
+                        tri[r["id"]] = (overlap, r["rowid"])
+                top = sorted(tri, key=lambda mid: (-tri[mid][0], tri[mid][1]))[:n]
+                channels["trigram"] = {mid: tri[mid][0] for mid in top}
 
             if w.vector > 0 and self.embedder and qvec is not None:
                 vrows = self._q(
@@ -1824,12 +1830,12 @@ class MemoryStore:
             eparams = list(exclude_kinds)
         base_where, base_params = f"{active} AND {scope_sql}{extra}", [*aparams, *sparams, *eparams]
         with self._snapshot():
-            rows = self._q(f"SELECT m.* FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
-                           f"WHERE memories_fts MATCH ? AND {base_where} ORDER BY m.id", [fq, *base_params])
+            rows = self._q(f"SELECT m.rowid AS _rowid, m.* FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
+                           f"WHERE memories_fts MATCH ? AND {base_where} ORDER BY m.rowid", [fq, *base_params])
             if not rows:
                 return []
             local = self._visible_bm25(fq, rows, base_where, base_params)
-        return [Memory.from_row(r) for r in sorted(rows, key=lambda r: (-local[r["id"]], r["id"]))]
+        return [Memory.from_row(r) for r in sorted(rows, key=lambda r: (-local[r["id"]], r["_rowid"]))]
 
     def _visible_stats(self, base_where: str, base_params: list[Any],
                        terms: list[str]) -> tuple[int, float, dict[str, int]]:
@@ -1843,7 +1849,7 @@ class MemoryStore:
                 # The current time differs on every call, but it only matters through which rows
                 # have expired, and that set only grows with time: its size identifies it.
                 params[0] = self._q("SELECT count(*) FROM memories WHERE expires_at <= ?", [params[0]])[0][0]
-            generation = (self._conn.total_changes, self._q("PRAGMA data_version")[0][0])
+            generation = (self._conn.total_changes - self._touch_changes, self._q("PRAGMA data_version")[0][0])
             slot = (base_where, tuple(params), generation)
             if (cached := self._stats_cache.get(slot)) is not None:
                 self._stats_cache.move_to_end(slot)
@@ -1954,7 +1960,7 @@ class MemoryStore:
         if not fq or limit <= 0:
             return []
         rows = self._q("SELECT m.* FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
-                       "WHERE memories_fts MATCH ? ORDER BY bm25(memories_fts, 1.0, 0.6, 1.5), m.id LIMIT ?",
+                       "WHERE memories_fts MATCH ? ORDER BY bm25(memories_fts, 1.0, 0.6, 1.5), m.rowid LIMIT ?",
                        [fq, limit])
         return [Memory.from_row(r) for r in rows]
 
@@ -2030,6 +2036,7 @@ class MemoryStore:
         with self._lock:
             # Bookkeeping must never make a read wait for another writer.
             self._conn.execute("PRAGMA busy_timeout=0")
+            before = self._conn.total_changes
             try:
                 with self._write() as c:
                     c.executemany(
@@ -2039,6 +2046,7 @@ class MemoryStore:
             except sqlite3.DatabaseError as exc:  # reads must not fail because a writer is busy or the file is damaged
                 log.debug("touch skipped: %s", exc)
             finally:
+                self._touch_changes += self._conn.total_changes - before
                 try:
                     self._conn.execute(f"PRAGMA busy_timeout={int(self._busy * 1000)}")
                 except sqlite3.Error:
