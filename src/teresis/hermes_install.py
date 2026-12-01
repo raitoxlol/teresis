@@ -16,6 +16,7 @@ from .store import default_db_path
 _BUILTIN = {"", "default", "builtin", "built-in", "none"}
 _PROVIDER_KEY = "memory.provider"
 _DB_KEY = "plugins.teresis.db_path"
+_CAPTURE_KEY = "plugins.teresis.capture_turns"
 
 
 def _validate_db(path: Path, dry_run: bool) -> None:
@@ -67,7 +68,8 @@ def _validate_db(path: Path, dry_run: bool) -> None:
         raise ValueError(f"Teresis db_path directory {parent} is not writable")
 
 
-def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool = False) -> dict[str, str]:
+def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool = False,
+             capture_turns: bool = False) -> dict[str, str]:
     """Install and select Teresis without switching away from another provider or pin."""
     hermes = shutil.which("hermes")
     if not hermes:
@@ -152,5 +154,19 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
             run("set", _PROVIDER_KEY, PLUGIN_KEY)
         if get(_PROVIDER_KEY) != PLUGIN_KEY:
             raise ValueError("Hermes did not persist memory.provider=teresis; provider not verified")
-    return {"profile": profile, "plugin": str(dest), "db": str(path),
-            "status": "already" if unchanged else "planned" if dry_run else "configured"}
+    result = {"profile": profile, "plugin": str(dest), "db": str(path),
+              "status": "already" if unchanged else "planned" if dry_run else "configured"}
+    if capture_turns:
+        def capture_on() -> bool:
+            value = get(_CAPTURE_KEY)
+            return value is True or (isinstance(value, str) and value in ("true", "True"))
+
+        if dry_run:
+            result["capture_turns"] = "planned"
+        else:
+            if not capture_on():
+                run("set", _CAPTURE_KEY, "true")
+                if not capture_on():
+                    raise ValueError("Hermes did not persist plugins.teresis.capture_turns")
+            result["capture_turns"] = "on"
+    return result
