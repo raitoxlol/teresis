@@ -1678,6 +1678,9 @@ class MemoryStore:
         if w.mmr > 0:
             scored = self._mmr(scored, w.mmr)
         out = self._pack(scored, k, budget_tokens)
+        if w.neighbor > 0:
+            ids = {m.id for m in out}  # a reply is context: never return it without its question
+            out = [m for m in out if getattr(m, "_context_of", None) in (None, *ids)]
         if touch and as_of is None:
             self._touch([m.id for m in out])
         return out
@@ -1927,22 +1930,16 @@ class MemoryStore:
                 df = 0
             idf[stem] = math.log((total + 1) / (df + 0.5))
         whole = sum(max(v, 0.0) for v in idf.values()) or 1.0
-        out = []
         kept: set[str] = set()
         for m in mems:
-            if (via := getattr(m, "_context_of", None)) is not None:
-                # A reply added as context of a question hit stands or falls with that hit.
-                if via in kept or any(x.id == via for x in out):
-                    out.append(m)
-                    kept.add(m.id)
-                continue
             shared = set(q_terms) & T.term_set(m.content + " " + " ".join(m.tags) + " " + (m.key or ""))
             cover = len(shared) / len(q_terms)
             weight = sum(max(idf[t], 0.0) for t in shared) / whole
             if cover < min_terms and weight < min_weight:
                 continue
-            out.append(m)
             kept.add(m.id)
+        # A reply added as context of a question hit stands or falls with that hit, wherever it ranks.
+        out = [m for m in mems if m.id in kept or getattr(m, "_context_of", None) in kept]
         return out
 
     def lexical_matches(self, query: str, *, limit: int = 50) -> list[Memory]:
@@ -2342,22 +2339,33 @@ class MemoryStore:
         ``neighbor_gap_s``, and pass ``base_where`` like every other result, so they never widen
         what the caller can read."""
         w = self.w
-        head = [m for m in scored[: max(k, 10)] if m.kind == "episode" and _ENDS_WITH_QUESTION.search(m.content)][:20]
+        head = [m for m in scored[: max(k, 10)]
+                if m.kind == "episode" and _ENDS_WITH_QUESTION.search(m.content[-300:])][:20]
         if not head:
             return scored
         by_id = {m.id: m for m in scored}
         best: dict[str, tuple[float, str]] = {}
+        order = {r[0]: r[1] for r in self._q(
+            f"SELECT id, rowid FROM memories WHERE id IN ({','.join('?' * len(head))})", [m.id for m in head])}
         for hit in head:
             sid = (hit.meta or {}).get("session_id")
-            same = " AND json_extract(m.meta, '$.session_id') IS ?" if sid else ""
-            for cmp, order, lo, hi in ((">", "ASC", hit.created_at, hit.created_at + w.neighbor_gap_s),):
-                rows = self._q(
-                    f"SELECT m.id FROM memories m WHERE m.kind='episode' AND m.scope=? AND m.created_at {cmp} ?"
-                    f" AND m.created_at BETWEEN ? AND ?{same} AND {base_where}"
-                    f" ORDER BY m.created_at {order}, m.id {order} LIMIT 1",
-                    [hit.scope, hit.created_at, lo, hi, *([sid] if sid else []), *base_params])
-                if not rows:
-                    continue
+            if sid is None or sid == "":
+                sid = ""  # no session: the reply must have none either
+            elif isinstance(sid, (str, int)) and not isinstance(sid, bool):
+                sid = str(sid)
+            else:
+                continue  # an unreadable session id cannot prove two turns belong together
+            if hit.id not in order:
+                continue
+            # The next turn: later, or written in the same clock tick but inserted after it.
+            rows = self._q(
+                "SELECT m.id FROM memories m WHERE m.kind='episode' AND m.scope=?"
+                " AND m.created_at BETWEEN ? AND ? AND (m.created_at > ? OR m.rowid > ?)"
+                " AND IFNULL(CAST(json_extract(m.meta, '$.session_id') AS TEXT), '') = ?"
+                f" AND {base_where} ORDER BY m.created_at, m.rowid LIMIT 1",
+                [hit.scope, hit.created_at, hit.created_at + w.neighbor_gap_s, hit.created_at, order[hit.id],
+                 sid, *base_params])
+            if rows:
                 cand = (hit.score or 0.0) * w.neighbor
                 mid = rows[0][0]
                 if mid not in best or cand > best[mid][0]:

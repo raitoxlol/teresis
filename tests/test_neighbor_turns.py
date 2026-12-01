@@ -61,6 +61,38 @@ class NeighborTurnTest(unittest.TestCase):
         self.assertEqual(got[reply].why.get("neighbor_of"), q)
         self.assertLess(got[reply].score, got[q].score)
 
+    def test_review_edge_cases(self):
+        # A non-scalar session id is skipped instead of crashing recall.
+        self.s.remember("assistant: Which kiln glaze fits stoneware?", scope="hermes/max", kind="episode",
+                        meta={"session_id": {"bad": 1}})
+        self.assertTrue(self.ids("kiln glaze stoneware"))
+        # A question without a session never pulls a reply from a session.
+        self.t[0] += 10_000
+        self.turn("assistant: Which harbour ferry leaves first?", session=None)
+        sessioned = self.turn("user: The 7am boat", session="s9")
+        self.assertNotIn(sessioned, self.ids("harbour ferry leaves"))
+        # A reply written in the same clock tick as its question is still found.
+        self.t[0] += 10_000
+        self.turn("assistant: Which orchard ladder did you buy?")
+        same_tick = self.turn("user: The tall aluminium one", step=0.0)
+        self.assertIn(same_tick, self.ids("orchard ladder buy"))
+
+    def test_reply_never_returned_without_its_question_under_a_budget(self):
+        self.turn("assistant: Which telescope mount do you want? " + "detail " * 300)
+        reply = self.turn("user: An equatorial one")
+        got = [m.id for m in self.s.recall("telescope mount", scope="hermes/max", inherit=False,
+                                           budget_tokens=60, touch=False)]
+        self.assertNotIn(reply, got)
+
+    def test_abstain_weak_keeps_reply_wherever_it_ranks(self):
+        q = self.turn("assistant: Which greenhouse sensor rig protocol should we use?")
+        reply = self.turn("user: The quartz lantern mesh")
+        mems = self.s.recall("greenhouse sensor rig protocol", scope="hermes/max", inherit=False, k=10, touch=False)
+        mems.reverse()  # e.g. a correction demoted the question below its reply
+        kept = [m.id for m in self.s.abstain_weak("greenhouse sensor rig protocol", mems, scope="hermes/max")]
+        self.assertIn(reply, kept)
+        self.assertIn(q, kept)
+
 
 class NeighborToolTest(unittest.TestCase):
     """The recall tool's weak-hit filter keeps a reply exactly when it keeps the question it answers."""
