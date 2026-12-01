@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.3.0
+
+### Added
+- **The reply after a question.** When a past conversation turn that matches the query ends with a question, recall also returns the next turn of the same session (same scope, within an hour). A reply often shares no word with the question it answers. Tool output marks it with `context_of`. It passes the same visibility checks as every other result and is never returned without its question.
+- **Hermes prefetch shows that reply** directly after its question (with `capture_turns` on). It passes the trust gate, the token budget and the duplicate-fact check, and counts toward the two-excerpt cap.
+
+### Changed
+- **Recall is reproducible.** Score ties at a candidate cutoff are broken by insertion order, not by the random id. Before, the same memories could rank differently in two databases.
+- **Faster recall and prefetch on larger stores, with unchanged rankings.** The trigram index counts overlap itself, and reading a memory no longer discards the BM25 statistics cache. On a 5,882-turn store, prefetch p50 went from 45 to 21 ms and recall of 50 results from 84 to 62 ms. With recall bookkeeping writes between queries, as in normal use, they went from 55 to 21 ms and from 95 to 63 ms.
+- A negation that adds a qualifier ("not ... on staging") narrows the earlier claim instead of replacing it. A reversal with a filler word ("doesn't support pagination yet") still replaces it.
+- Trigram matching folds case the way the index does. Rows with characters such as "ß" can match differently than before.
+- LoCoMo with no model: recall_any@5 0.641 → 0.684 and recall_any@10 0.716 → 0.760. See README.
+
 ## v0.2.0
 
 ### Added
