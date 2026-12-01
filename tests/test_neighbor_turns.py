@@ -62,5 +62,35 @@ class NeighborTurnTest(unittest.TestCase):
         self.assertLess(got[reply].score, got[q].score)
 
 
+class NeighborToolTest(unittest.TestCase):
+    """The recall tool's weak-hit filter keeps a reply exactly when it keeps the question it answers."""
+
+    def setUp(self):
+        from teresis.mcp import Server
+        self.t = [1_800_000_000.0]
+        self.s = MemoryStore(":memory:", embedder=None, reranker=None, clock=lambda: self.t[0])
+        self.addCleanup(self.s.close)
+        self.srv = Server(self.s, default_scope="hermes/max")
+        for text in ("User: set up the greenhouse sensor rig\nAssistant: Which wireless protocol should the rig use?",
+                     "User: The quartz lantern mesh, with two relays.\nAssistant: Noted.",
+                     "User: lunch was good\nAssistant: Nice."):
+            self.t[0] += 5
+            self.s.remember(text, scope="hermes/max", kind="episode", meta={"session_id": "s1"})
+        other = Server(self.s, default_scope="hermes/coach")
+        other.call_tool("memory_remember", {"content": "Coach notes: greenhouse sensor rig budget"})
+
+    def test_reply_survives_tool_filter_and_names_its_question(self):
+        _, data = self.srv.call_tool("memory_recall", {"query": "greenhouse sensor rig protocol"})
+        rows = data["memories"]
+        reply = [r for r in rows if "quartz lantern" in r["content"]]
+        self.assertEqual(len(reply), 1, rows)
+        self.assertEqual(reply[0]["context_of"], rows[0]["id"])
+        self.assertFalse(any("Coach" in r["content"] or "lunch" in r["content"] for r in rows), rows)
+
+    def test_reply_is_not_kept_without_its_question(self):
+        _, data = self.srv.call_tool("memory_recall", {"query": "quartz relays budget weather"})
+        self.assertFalse(any("context_of" in r for r in data["memories"]))
+
+
 if __name__ == "__main__":
     unittest.main()

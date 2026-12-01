@@ -1928,13 +1928,21 @@ class MemoryStore:
             idf[stem] = math.log((total + 1) / (df + 0.5))
         whole = sum(max(v, 0.0) for v in idf.values()) or 1.0
         out = []
+        kept: set[str] = set()
         for m in mems:
+            if (via := getattr(m, "_context_of", None)) is not None:
+                # A reply added as context of a question hit stands or falls with that hit.
+                if via in kept or any(x.id == via for x in out):
+                    out.append(m)
+                    kept.add(m.id)
+                continue
             shared = set(q_terms) & T.term_set(m.content + " " + " ".join(m.tags) + " " + (m.key or ""))
             cover = len(shared) / len(q_terms)
             weight = sum(max(idf[t], 0.0) for t in shared) / whole
             if cover < min_terms and weight < min_weight:
                 continue
             out.append(m)
+            kept.add(m.id)
         return out
 
     def lexical_matches(self, query: str, *, limit: int = 50) -> list[Memory]:
@@ -2372,6 +2380,7 @@ class MemoryStore:
                 by_id[mid] = mem
             if cand > (mem.score or 0.0):
                 mem.score = round(cand, 6)
+                mem._context_of = via  # read by abstain_weak and tool output; not stored
                 if explain:
                     mem.why = {**(mem.why or {}), "neighbor_of": via}
                 changed = True
