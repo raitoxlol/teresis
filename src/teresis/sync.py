@@ -26,7 +26,20 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable
 
-from .store import Memory, MemoryStore, claim_hash_of
+from .store import (
+    Memory,
+    MemoryStore,
+    _cutoff_for_scope,
+    _merged_scope,
+    _parse_rev_bounds,
+    _parse_scope_cutoffs,
+    _record_matches_revisions,
+    _record_revision,
+    _revision_set,
+    _scope_field,
+    _tomb_scopes,
+    claim_hash_of,
+)
 
 FORMAT = "teresis-sync/1"
 DEFAULT_KEY_ENV = "TERESIS_SYNC_KEY"
@@ -38,6 +51,9 @@ _FIELDS = (
     "created_at", "updated_at", "accessed_at", "access_count", "expires_at",
     "superseded_by", "superseded_at", "deleted_at",
 )
+# Tombstone flag: its ``revisions`` add to what the ``row_updated_at`` cutoff covers. Without it a
+# tombstone that names versions removes only those (see ``merge``).
+_EXTENDS_CUTOFF = "revisions_extend_cutoff"
 
 
 # --------------------------------------------------------------------------- crypto
@@ -132,22 +148,6 @@ def passphrase(env: str = DEFAULT_KEY_ENV, *, confirm: bool = False) -> str:
 
 
 # --------------------------------------------------------------------------- bundle
-def _tomb_scopes(raw: Any) -> list[str]:
-    """The scopes a tombstone names: one scope string, a list, or a JSON-encoded list."""
-    if isinstance(raw, str) and raw.lstrip().startswith("["):
-        try:
-            raw = json.loads(raw)
-        except ValueError:
-            pass
-    items = raw if isinstance(raw, (list, tuple)) else [raw]
-    return [s for s in (str(v).strip().strip("/") for v in items if v) if s]
-
-
-def _scope_field(scopes: list[str]) -> str:
-    """Tombstone ``scope`` value: a plain string for one scope (older readers), else a JSON list."""
-    return scopes[0] if len(scopes) == 1 else json.dumps(scopes)
-
-
 def _payload(store: MemoryStore, scopes: Iterable[str] | None = None) -> bytes:
     wanted = {s.strip("/") for s in scopes} if scopes else None
     lines = []
@@ -163,6 +163,30 @@ def _payload(store: MemoryStore, scopes: Iterable[str] | None = None) -> bytes:
             if not matched:
                 continue
             t = {**t, "scope": _scope_field(matched)}
+            raw_sc = t.get("scope_cutoffs")
+            if raw_sc is not None:
+                all_cuts = _parse_scope_cutoffs(raw_sc)
+                sliced = {s: all_cuts[s] for s in matched if s in all_cuts}
+                if "" in all_cuts:
+                    for s in matched:
+                        sliced[s] = max(sliced.get(s, all_cuts[""]), all_cuts[""])
+                t.pop("scope_cutoffs", None)
+                if sliced:
+                    t["row_updated_at"] = max(sliced.values())
+                    if len(set(sliced.values())) > 1 or len(sliced) < len(matched):
+                        t["scope_cutoffs"] = sliced
+                    if t.get("revisions"):
+                        t[_EXTENDS_CUTOFF] = True
+                else:
+                    t.pop(_EXTENDS_CUTOFF, None)
+                    if not t.get("revisions"):
+                        t.pop("row_updated_at", None)
+                        continue
+                    rb = t.get("revision_bounds")
+                    if isinstance(rb, dict) and rb:
+                        t["row_updated_at"] = max(rb.values())
+                    else:
+                        t.pop("row_updated_at", None)
         lines.append(json.dumps(t, sort_keys=True))
     return ("\n".join(lines) + ("\n" if lines else "")).encode()
 
@@ -206,63 +230,64 @@ def tombstone_records(store: MemoryStore) -> list[dict[str, Any]]:
     """The store's hard-delete tombstones as merge records."""
     out = []
     for t in store.tombstones():
-        rec = {"tombstone": t["id"], "deleted_at": t["deleted_at"]}
+        rec: dict[str, Any] = {"tombstone": t["id"], "deleted_at": t["deleted_at"]}
         if t.get("scope"):
             rec["scope"] = t["scope"]
-        if t.get("row_updated_at") is not None:
+        cuts = _parse_scope_cutoffs(
+            t.get("scope_cutoffs"), t.get("scope"),
+            t["row_updated_at"] if t.get("row_updated_at") is not None else t["deleted_at"],
+        ) if "scope_cutoffs" in t else (
+            _parse_scope_cutoffs(None, t.get("scope"), t["row_updated_at"])
+            if t.get("row_updated_at") is not None else {}
+        )
+        if cuts:
+            rec["row_updated_at"] = max(cuts.values())
+            if len(cuts) > 1 or len(_tomb_scopes(t.get("scope"))) > 1:
+                rec["scope_cutoffs"] = cuts
+        elif t.get("row_updated_at") is not None:
             rec["row_updated_at"] = t["row_updated_at"]
         if t.get("claim_hash"):  # opaque hash, no text or path: keeps a forgotten vault note forgotten
             rec["claim_hash"] = t["claim_hash"]
+        if t.get("revisions"):  # bare hashes of the deleted versions: they never come back
+            rec["revisions"] = t["revisions"]
+            if t.get("rev_bounds"):
+                rec["revision_bounds"] = t["rev_bounds"]
+            if cuts:  # ours name versions *besides* the cutoff, not instead of it
+                rec[_EXTENDS_CUTOFF] = True
         out.append(rec)
     return out
 
 
 def _tombstone_revisions(rec: dict[str, Any]) -> frozenset[str] | None:
     """The versions a peer tombstone says it deleted (``revision`` / ``revisions``), if it names any."""
-    found: list[Any] = []
-    for field in ("revision", "revisions"):
-        value = rec.get(field)
-        found += [value] if isinstance(value, str) else list(value) if isinstance(value, (list, tuple)) else []
-    return frozenset(v for v in found if isinstance(v, str) and v) or None
-
-
-def _record_revision(rec: dict[str, Any]) -> str | None:
-    """``Memory.revision`` of an incoming record, or None when it is too malformed to have one."""
-    try:
-        tags, meta = rec.get("tags") or [], rec.get("meta") or {}
-        if isinstance(meta, str):
-            meta = json.loads(meta)
-        importance = rec.get("importance")
-        return Memory(
-            id=str(rec.get("id") or ""), scope=str(rec.get("scope") or "global").strip("/") or "global",
-            kind=rec.get("kind") or "fact", content=str(rec.get("content") or ""), key=rec.get("key"),
-            tags=tags.split() if isinstance(tags, str) else list(tags), meta=meta,
-            importance=0.5 if importance is None else float(importance), pinned=bool(rec.get("pinned")),
-            expires_at=rec.get("expires_at"), superseded_by=rec.get("superseded_by"),
-            deleted_at=rec.get("deleted_at"),
-        ).revision
-    except (TypeError, ValueError, AttributeError):
-        return None
+    return (_revision_set(rec.get("revision")) | _revision_set(rec.get("revisions"))) or None
 
 
 def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: bool = False) -> dict[str, int]:
     """Deterministic, idempotent merge. Newer ``updated_at`` wins; keyed slots supersede.
 
     A memory hard-forgotten here (its id is in ``tombstones``) is never brought back by a peer
-    that still has it. A tombstone record from a peer (``{"tombstone": id}``) hard-deletes that
+    that still has it, and a version a tombstone names is never brought back at any timestamp. A tombstone record from a peer (``{"tombstone": id}``) hard-deletes that
     id here too, so a forget on one machine reaches the others -- but only when the local row was
     not written after the peer deleted it, and only in the scope the tombstone names. A tombstone
     that names the versions it deleted (``revision`` / ``revisions``) removes a local row only when
-    that row is one of them; an older revision format counts only up to the tombstone's cutoff.
-    Deletes run before any insert, so a doomed keyed row never blocks its replacement. Everything,
-    deletes and tombstones included, is one transaction."""
+    that row is one of them (one flagged ``revisions_extend_cutoff``, as ours are, also covers
+    everything up to its cutoff); an older revision format counts only up to the tombstone's cutoff.
+
+    A record never changes the scope of an existing id: such a record is skipped whole. Supersession
+    and soft delete travel even past a later metadata edit here. Deletes run first, then updates to
+    existing ids, then inserts, so neither a doomed nor a just-replaced keyed row blocks its
+    replacement. Everything, deletes and tombstones included, is one transaction."""
     counts = {"inserted": 0, "updated": 0, "skipped": 0, "superseded": 0, "forgotten": 0,
               "kept_newer": 0}
     records = list(records)
     peer_tombs: dict[str, tuple[float, str | None]] = {}
-    peer_cutoffs: dict[str, float] = {}
+    peer_scope_cutoffs: dict[str, dict[str, float]] = {}
+    peer_rev_bounds: dict[str, dict[str, float]] = {}
     peer_claims: dict[str, str] = {}
-    peer_rules: dict[str, list[tuple[float, frozenset[str] | None]]] = {}  # one (cutoff, versions) per tombstone
+    # one (rule_scopes_or_None, per_scope_cutoffs, legacy_cut, versions, rev_bounds, extends) per tombstone
+    peer_rules: dict[str, list[tuple[frozenset[str] | None, dict[str, float], float,
+                                     frozenset[str] | None, dict[str, float], bool]]] = {}
     for r in records:
         if isinstance(r, dict) and r.get("tombstone"):
             try:
@@ -274,16 +299,27 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             except (TypeError, ValueError):
                 seen_at = None
             mid = str(r["tombstone"])
-            raw = r.get("scope")
-            if isinstance(raw, (list, tuple)):
-                raw = _scope_field(_tomb_scopes(raw)) if raw else None
-            scope = str(raw).strip("/") if raw else None
+            rec_scopes_list = _tomb_scopes(r.get("scope"))
+            rec_scopes = frozenset(rec_scopes_list) if rec_scopes_list else None
             prev = peer_tombs.get(mid)
-            peer_tombs[mid] = (max(when, prev[0]) if prev else when, scope or (prev[1] if prev else None))
-            # Each tombstone has its own cutoff; the newest wins, as when they arrive one by one.
-            rec_cut = seen_at if seen_at is not None else when
-            peer_cutoffs[mid] = max(rec_cut, peer_cutoffs.get(mid, rec_cut))
-            peer_rules.setdefault(mid, []).append((rec_cut, _tombstone_revisions(r)))
+            scope = _merged_scope(r.get("scope"), prev[1] if prev else None)
+            peer_tombs[mid] = (max(when, prev[0]) if prev else when, scope)
+            revs = _tombstone_revisions(r)
+            extends = bool(r.get(_EXTENDS_CUTOFF))
+            raw_sc = r.get("scope_cutoffs")
+            legacy_cut = seen_at if seen_at is not None else when
+            rbounds = _parse_rev_bounds(r.get("revision_bounds"), revs or (), legacy_cut)
+            merged_rb = peer_rev_bounds.setdefault(mid, {})
+            for k, v in rbounds.items():
+                merged_rb[k] = max(merged_rb.get(k, v), v)
+            if revs is not None and not extends and raw_sc is None:
+                rec_cuts: dict[str, float] = {}
+            else:
+                rec_cuts = _parse_scope_cutoffs(raw_sc, r.get("scope"), legacy_cut)
+            merged_cuts = peer_scope_cutoffs.setdefault(mid, {})
+            for k, v in rec_cuts.items():
+                merged_cuts[k] = max(merged_cuts.get(k, v), v)
+            peer_rules.setdefault(mid, []).append((rec_scopes, rec_cuts, legacy_cut, revs, rbounds, extends))
             if claim := claim_hash_of(r.get("claim_hash")):
                 peer_claims.setdefault(mid, claim)
     records = [r for r in records if isinstance(r, dict) and not r.get("tombstone")]
@@ -294,111 +330,252 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
         except (TypeError, ValueError):
             return 0.0
 
-    def cutoff(mid: str) -> float:
-        # Per tombstone, the newest version the deleting peer saw (its row's updated_at); its wall
-        # clock only for older tombstones that carry no version, so a fast or slow clock cannot
-        # decide a versioned one.
-        return peer_cutoffs[mid]
+    def _rec_scope(rec: dict[str, Any]) -> str:
+        return str(rec.get("scope") or "global").strip("/") or "global"
+
+    def cutoff_for(mid: str, scope: str | None) -> float | None:
+        return _cutoff_for_scope(peer_scope_cutoffs.get(mid, {}), scope)
+
+    def names(mid: str) -> frozenset[str]:
+        return frozenset().union(*(revs or () for _, _, _, revs, _, _ in peer_rules.get(mid, ())))
 
     def named(mid: str, rec: dict[str, Any]) -> bool:
-        """Does a tombstone name exactly this incoming version?"""
-        wanted = frozenset().union(*(revs or () for _, revs in peer_rules.get(mid, ())))
-        return bool(wanted) and _record_revision(rec) in wanted
-
-    def deletes(mid: str, row: Any) -> bool:
-        """Does any one of the id's tombstones cover this local row? Without named versions: not
-        written after its cutoff. With them: the row is one of those versions."""
-        updated = float(row["updated_at"] or 0)
-        mem = None
-        for cut, revs in peer_rules[mid]:
-            if revs is None:
-                if updated <= cut:
-                    return True
+        """Does a peer tombstone cover this incoming version by current or bounded legacy hash?"""
+        rscope = _rec_scope(rec)
+        for rscopes, _, leg_cut, revs, rbounds, _ in peer_rules.get(mid, ()):
+            if rscopes is not None and rscope not in rscopes:
                 continue
-            mem = mem or Memory.from_row(row)
-            # An older format does not see every field, so it never outranks a later write.
-            if mem.revision in revs or (updated <= cut and not revs.isdisjoint(mem.legacy_revisions)):
+            if revs and _record_matches_revisions(rec, revs, rbounds, leg_cut):
                 return True
         return False
 
-    newest: dict[str, float] = {}
-    outlived: set[str] = set()
+    def deletes(mid: str, row: Any) -> bool:
+        """Does any one of the id's tombstones cover this local row?"""
+        updated = float(row["updated_at"] or 0)
+        rscope = row["scope"]
+        mem = None
+        for rscopes, rcuts, leg_cut, revs, rbounds, extends in peer_rules[mid]:
+            if rscopes is not None and rscope not in rscopes:
+                continue
+            rcut = _cutoff_for_scope(rcuts, rscope)
+            if (revs is None or extends) and rcut is not None and updated <= rcut:
+                return True
+            if revs is None:
+                continue
+            mem = mem or Memory.from_row(row)
+            # An older format does not see every field, so it never outranks a later write.
+            if mem.revision in revs or any(h in revs and updated <= rbounds.get(h, leg_cut)
+                                           for h in mem.legacy_revisions):
+                return True
+        return False
+
+    def legacy_bound(mid: str) -> float | None:
+        vals = [leg_cut for _, _, leg_cut, _, _, _ in peer_rules.get(mid, ())]
+        return max(vals) if vals else None
+
+    newest_by_scope: dict[tuple[str, str], float] = {}
+    outlived_scopes: dict[str, set[str]] = {}
     for r in records:
         mid = r.get("id")
         if mid in peer_tombs:
-            newest[mid] = max(_updated(r), newest.get(mid, 0.0))
-            if _updated(r) > cutoff(mid) and not named(mid, r):
-                outlived.add(mid)
-    # A record in this batch written after what the tombstone deleted outlives the tombstone.
-    for mid in [m for m in peer_tombs if m in outlived]:
+            rscope = _rec_scope(r)
+            upd = _updated(r)
+            if not named(mid, r):  # a row rejected only by its revision hash must not inflate broad cutoffs
+                newest_by_scope[(mid, rscope)] = max(upd, newest_by_scope.get((mid, rscope), 0.0))
+            rcut = cutoff_for(mid, rscope)
+            if rcut is not None and upd > rcut and not named(mid, r):
+                outlived_scopes.setdefault(mid, set()).add(rscope)
+    # A record in this batch written after what the tombstone deleted outlives that scope's cutoff
+    # (while preserving any named revisions and any other scopes' cutoffs).
+    for mid, dead_scopes in outlived_scopes.items():
         counts["kept_newer"] += 1
-        del peer_tombs[mid]
+        cuts = peer_scope_cutoffs.get(mid, {})
+        for s in dead_scopes:
+            cuts.pop(s, None)
+        cuts.pop("", None)
+        if not cuts and not names(mid):
+            del peer_tombs[mid]
+            peer_scope_cutoffs.pop(mid, None)
     # What is left of the batch's versions is covered: the stored tombstone must block them later too.
-    for mid in peer_tombs:
-        peer_cutoffs[mid] = max(peer_cutoffs[mid], newest.get(mid, peer_cutoffs[mid]))
+    for (mid, rscope), nupd in newest_by_scope.items():
+        if mid in peer_tombs:
+            cuts = peer_scope_cutoffs.get(mid, {})
+            if rscope in cuts:
+                cuts[rscope] = max(cuts[rscope], nupd)
+            elif "" in cuts:
+                cuts[""] = max(cuts[""], nupd)
     with store._write() as c:
-        stored = store._tombstone_state(c, set(peer_tombs) | {str(r.get("id") or "") for r in records})
+        stored = store._tombstone_rules(c, set(peer_tombs) | {str(r.get("id") or "") for r in records})
         known = set(stored)
         apply: dict[str, tuple[float, str | None]] = {}
+        keep_revs: dict[str, tuple[float, str | None]] = {}
         to_delete: list[str] = []
-        local_versions: dict[str, float | None] = {}
         for mid, (when, scope) in peer_tombs.items():
-            if mid in known:
-                continue
             row = c.execute("SELECT * FROM memories WHERE id=?", [mid]).fetchone()
             if row is not None:
                 if scope and row["scope"] not in _tomb_scopes(scope):
                     counts["skipped"] += 1
                     continue
-                if not deletes(mid, row):  # edited here after what the peer deleted
+                if not deletes(mid, row):  # edited here after what the peer deleted (or unmatched revision-only)
                     counts["kept_newer"] += 1
+                    if names(mid):  # still remember any named forgotten revisions against later replay
+                        keep_revs[mid] = (when, scope or row["scope"])
                     continue
                 to_delete.append(mid)
-                local_versions[mid] = max(cutoff(mid), float(row["updated_at"] or 0))
-            apply[mid] = (when, scope or (row["scope"] if row is not None else None))
-        # A stored tombstone only blocks versions it saw: a newer record (same scope) outlives it.
-        overridden: set[str] = set()
+            if mid not in known or mid in to_delete:
+                apply[mid] = (when, scope or (row["scope"] if row is not None else None))
+        # A stored tombstone only blocks versions it saw: a newer distinct record outlives that scope's
+        # cutoff, while keeping named revisions and other scopes' cutoffs intact.
+        cleared_scopes: dict[str, set[str]] = {}
         for rec in records:
             mid = rec.get("id")
             if mid not in stored:
                 continue
-            t_cut, t_scope = stored[mid]
-            if mid in peer_tombs:
-                t_cut = max(t_cut, cutoff(mid))
-                t_scope = t_scope or peer_tombs[mid][1]
-            rscope = str(rec.get("scope") or "global").strip("/") or "global"
-            if _updated(rec) > t_cut and (t_scope is None or rscope in _tomb_scopes(t_scope)) \
-                    and not named(mid, rec):
-                overridden.add(mid)
-        gone = (known - overridden) | set(apply)
-        if overridden and not dry_run:
-            marks = ",".join("?" * len(overridden))
-            c.execute(f"DELETE FROM tombstones WHERE id IN ({marks})", sorted(overridden))
-        merge_known = [m for m in peer_tombs if m in known and m not in overridden]
+            t_cuts, t_scope, t_revs, t_rbounds, t_fallback = stored[mid]
+            rscope = _rec_scope(rec)
+            combined_cuts = dict(t_cuts)
+            if mid in peer_scope_cutoffs:
+                for k, v in peer_scope_cutoffs[mid].items():
+                    combined_cuts[k] = max(combined_cuts.get(k, v), v)
+            t_cut = _cutoff_for_scope(combined_cuts, rscope)
+            if t_cut is not None and _updated(rec) > t_cut \
+                    and (t_scope is None or rscope in _tomb_scopes(t_scope)) \
+                    and not named(mid, rec) \
+                    and not _record_matches_revisions(rec, t_revs, t_rbounds, t_fallback):
+                cleared_scopes.setdefault(mid, set()).add(rscope)
+        if cleared_scopes and not dry_run:
+            for mid, scs in cleared_scopes.items():
+                for sc in scs:
+                    store._clear_tombstone_scope_cutoff(c, mid, sc)
+        # Update in-memory effective cutoffs for prepare() and merge_known.
+        eff_stored: dict[str, tuple[dict[str, float], str | None, frozenset[str], dict[str, float], float]] = {}
+        for mid, (t_cuts, t_scope, t_revs, t_rbounds, t_fallback) in stored.items():
+            cuts = dict(t_cuts)
+            for sc in cleared_scopes.get(mid, ()):
+                cuts.pop(sc, None)
+                cuts.pop("", None)
+            eff_stored[mid] = (cuts, t_scope, t_revs, t_rbounds, t_fallback)
         doomed = set(to_delete)
+        merge_known = [m for m in peer_tombs if m in known and m not in doomed and m not in keep_revs]
         counts["forgotten"] = len(to_delete)
         # Deletes first, in this same transaction: a doomed row must not block an incoming record,
         # such as the replacement for its keyed slot.
         if not dry_run:
+            for mid, (when, scope) in keep_revs.items():
+                store._add_tombstones(c, [mid], at=when, scopes={mid: scope},
+                                      versions={mid: legacy_bound(mid)}, claims=peer_claims,
+                                      revisions={mid: names(mid)}, scope_cutoffs={mid: {}},
+                                      rev_bounds={mid: peer_rev_bounds.get(mid, {})},
+                                      include_local=False)
             for mid in merge_known:
+                # Never re-add a cutoff for a scope that was just cleared by a newer record in this batch.
+                p_cuts = {k: v for k, v in peer_scope_cutoffs.get(mid, {}).items()
+                          if k not in cleared_scopes.get(mid, ()) and not (cleared_scopes.get(mid) and k == "")}
                 store._add_tombstones(c, [mid], at=peer_tombs[mid][0], scopes={mid: peer_tombs[mid][1]},
-                                      versions={mid: cutoff(mid)}, claims=peer_claims)
+                                      versions={mid: legacy_bound(mid)}, claims=peer_claims,
+                                      revisions={mid: names(mid)}, scope_cutoffs={mid: p_cuts},
+                                      rev_bounds={mid: peer_rev_bounds.get(mid, {})},
+                                      include_local=False)
             for mid, (when, scope) in apply.items():
                 if mid not in doomed:
                     store._add_tombstones(c, [mid], at=when, scopes={mid: scope},
-                                          versions={mid: cutoff(mid)}, claims=peer_claims)
+                                          versions={mid: legacy_bound(mid)}, claims=peer_claims,
+                                          revisions={mid: names(mid)},
+                                          scope_cutoffs={mid: peer_scope_cutoffs.get(mid, {})},
+                                          rev_bounds={mid: peer_rev_bounds.get(mid, {})},
+                                          include_local=False)
             for mid in to_delete:
-                store._hard_delete(c, [mid], at=apply[mid][0], cutoff=cutoff(mid), scope=apply[mid][1],
-                                   cascade=False, versions={mid: local_versions[mid]} if mid in local_versions else None,
-                                   claims=peer_claims)
-        for rec in records:
-            if rec.get("id") in gone:
+                store._hard_delete(c, [mid], at=apply[mid][0], scope=apply[mid][1],
+                                   cascade=False, versions={mid: legacy_bound(mid)},
+                                   claims=peer_claims, revisions={mid: names(mid)},
+                                   scope_cutoffs={mid: peer_scope_cutoffs.get(mid, {})},
+                                   rev_bounds={mid: peer_rev_bounds.get(mid, {})})
+        retired: set[str] = set()  # replaced or deleted by this batch (a dry run still holds them as active)
+
+        def successor_leads_back(new_id: str, old_id: str) -> bool:
+            """Would ``old_id -> new_id`` close a supersession loop among the local rows?"""
+            seen: set[str] = set()
+            while new_id and new_id not in seen:
+                if new_id == old_id:
+                    return True
+                seen.add(new_id)
+                row = c.execute("SELECT superseded_by FROM memories WHERE id=?", [new_id]).fetchone()
+                new_id = row["superseded_by"] if row is not None else None
+            return False
+
+        def apply_existing(rec: dict[str, Any], local: Any) -> None:
+            if rec["scope"] != local["scope"]:
+                # An id never changes scope (a move is a new version under a new id), and content
+                # must never cross scopes: nothing from this record applies.
                 counts["skipped"] += 1
-                continue
-            rec = {k: rec.get(k) for k in _FIELDS if k in rec}
+                return
+            if float(rec["updated_at"] or 0) <= float(local["updated_at"] or 0):
+                # Lifecycle transitions (soft delete, supersession) only ever move forward, so they
+                # travel even when this row was edited later (say, pinned) or never rewritten.
+                lt = float(local["updated_at"] or 0)
+                sets, vals, accepted = [], [], lt
+                if rec.get("superseded_by") and local["superseded_by"] is None \
+                        and not successor_leads_back(rec["superseded_by"], rec["id"]):
+                    sets += ["superseded_by=?", "superseded_at=?"]
+                    vals += [rec["superseded_by"], rec.get("superseded_at")]
+                    accepted = max(accepted, float(rec.get("superseded_at") or rec["updated_at"] or 0))
+                if rec.get("deleted_at") and local["deleted_at"] is None:
+                    sets.append("deleted_at=?")
+                    vals.append(rec["deleted_at"])
+                    accepted = max(accepted, float(rec["deleted_at"]))
+                if sets:
+                    retired.add(rec["id"])
+                    sets.append("updated_at=?")
+                    vals.append(accepted)
+                    if not dry_run:
+                        c.execute(f"UPDATE memories SET {', '.join(sets)} WHERE id=?", [*vals, rec["id"]])
+                    counts["updated"] += 1
+                else:
+                    counts["skipped"] += 1
+                return
+            # A newer row that never saw this one's replacement or delete must not undo it.
+            sup_by = rec.get("superseded_by") or local["superseded_by"]
+            sup_at = rec.get("superseded_at") or local["superseded_at"]
+            del_at = rec.get("deleted_at") or local["deleted_at"]
+            if sup_by or del_at:
+                retired.add(rec["id"])
+            if not dry_run:
+                c.execute(
+                    "UPDATE memories SET kind=?, key=?, content=?, tags=?, meta=?, source=?,"
+                    " importance=?, pinned=?, created_at=?, updated_at=?, accessed_at=?, access_count=?,"
+                    " expires_at=?, superseded_by=?, superseded_at=?, deleted_at=?, content_hash=?"
+                    " WHERE id=?",
+                    [rec["kind"], rec.get("key"), rec["content"], rec["tags"], rec["meta"],
+                     rec.get("source"), rec.get("importance", 0.5), int(bool(rec.get("pinned"))),
+                     rec["created_at"], rec["updated_at"], rec.get("accessed_at"),
+                     rec.get("access_count", 0), rec.get("expires_at"), sup_by,
+                     sup_at, del_at, rec["content_hash"], rec["id"]],
+                )
+                store._link_entities(c, rec["id"], rec["content"], float(rec["updated_at"]))
+            counts["updated"] += 1
+
+        def prepare(raw: dict[str, Any]) -> dict[str, Any] | None:
+            mid = raw.get("id")
+            if named(mid, raw):
+                return None
+            rscope = _rec_scope(raw)
+            upd = _updated(raw)
+            if mid in eff_stored:
+                t_cuts, t_scope, t_revs, t_rbounds, t_fallback = eff_stored[mid]
+                if (t_scope is None or rscope in _tomb_scopes(t_scope)) \
+                        and _record_matches_revisions(raw, t_revs, t_rbounds, t_fallback):
+                    return None
+                t_cut = _cutoff_for_scope(t_cuts, rscope)
+                if t_cut is not None and upd <= t_cut and (t_scope is None or rscope in _tomb_scopes(t_scope)):
+                    return None
+            if mid in apply:
+                p_cut = cutoff_for(mid, rscope)
+                _, p_scope = apply[mid]
+                if p_cut is not None and upd <= p_cut and (p_scope is None or rscope in _tomb_scopes(p_scope)):
+                    return None
+            rec = {k: raw.get(k) for k in _FIELDS if k in raw}
             if not rec.get("id") or not rec.get("content"):
-                counts["skipped"] += 1
-                continue
+                return None
             rec.setdefault("scope", "global")
             rec.setdefault("kind", "fact")
             rec.setdefault("created_at", rec.get("updated_at") or store.clock())
@@ -411,62 +588,38 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             rec["content_hash"] = hashlib.sha256(
                 " ".join(str(rec["content"]).casefold().split()).encode()
             ).hexdigest()[:32]
+            return rec
 
-            local = c.execute("SELECT * FROM memories WHERE id=?", [rec["id"]]).fetchone()
-            if local is not None:
-                if float(rec["updated_at"] or 0) <= float(local["updated_at"] or 0):
-                    # Lifecycle transitions (soft delete, supersession) travel even when the row
-                    # itself was not rewritten, unless a genuinely newer local edit followed them.
-                    lt = float(local["updated_at"] or 0)
-                    sets, vals, accepted = [], [], lt
-                    if rec.get("superseded_by") and local["superseded_by"] is None \
-                            and float(rec.get("superseded_at") or rec["updated_at"] or 0) >= lt:
-                        sets += ["superseded_by=?", "superseded_at=?"]
-                        vals += [rec["superseded_by"], rec.get("superseded_at")]
-                        accepted = max(accepted, float(rec.get("superseded_at") or rec["updated_at"] or 0))
-                    if rec.get("deleted_at") and local["deleted_at"] is None \
-                            and float(rec["deleted_at"]) >= lt:
-                        sets.append("deleted_at=?")
-                        vals.append(rec["deleted_at"])
-                        accepted = max(accepted, float(rec["deleted_at"]))
-                    if sets:
-                        sets.append("updated_at=?")
-                        vals.append(accepted)
-                        if not dry_run:
-                            c.execute(f"UPDATE memories SET {', '.join(sets)} WHERE id=?", [*vals, rec["id"]])
-                        counts["updated"] += 1
-                    else:
-                        counts["skipped"] += 1
-                    continue
-                # A newer row that never saw this one's replacement or delete must not undo it, and
-                # an id never changes scope (a move is a new version under a new id).
-                rec["scope"] = local["scope"]
-                sup_by = rec.get("superseded_by") or local["superseded_by"]
-                sup_at = rec.get("superseded_at") or local["superseded_at"]
-                del_at = rec.get("deleted_at") or local["deleted_at"]
-                if not dry_run:
-                    c.execute(
-                        "UPDATE memories SET scope=?, kind=?, key=?, content=?, tags=?, meta=?, source=?,"
-                        " importance=?, pinned=?, created_at=?, updated_at=?, accessed_at=?, access_count=?,"
-                        " expires_at=?, superseded_by=?, superseded_at=?, deleted_at=?, content_hash=?"
-                        " WHERE id=?",
-                        [rec["scope"], rec["kind"], rec.get("key"), rec["content"], rec["tags"], rec["meta"],
-                         rec.get("source"), rec.get("importance", 0.5), int(bool(rec.get("pinned"))),
-                         rec["created_at"], rec["updated_at"], rec.get("accessed_at"),
-                         rec.get("access_count", 0), rec.get("expires_at"), sup_by,
-                         sup_at, del_at, rec["content_hash"], rec["id"]],
-                    )
-                    store._link_entities(c, rec["id"], rec["content"], float(rec["updated_at"]))
-                counts["updated"] += 1
+        def local_row(mid: str) -> Any:
+            return c.execute("SELECT * FROM memories WHERE id=?", [mid]).fetchone()
+
+        # Pass 1: ids already here. Their replacements and deletes land before any new row competes
+        # for the same keyed slot.
+        incoming: list[dict[str, Any]] = []
+        for raw in records:
+            rec = prepare(raw)
+            if rec is None:
+                counts["skipped"] += 1
                 continue
-
+            local = local_row(rec["id"])
+            if local is None:
+                incoming.append(rec)
+            else:
+                apply_existing(rec, local)
+        # Pass 2: new ids.
+        for rec in incoming:
+            local = local_row(rec["id"])
+            if local is not None:  # the same new id twice in one batch
+                apply_existing(rec, local)
+                continue
             # Keyed slot arriving under a different id: keep the newer value, keep both histories.
             if rec.get("key") and not rec.get("deleted_at") and not rec.get("superseded_by"):
                 clash = next((row for row in c.execute(
                     "SELECT id, updated_at FROM memories WHERE scope=? AND key=? AND superseded_by IS NULL"
                     " AND deleted_at IS NULL AND id<>?",
                     [rec["scope"], rec["key"], rec["id"]],
-                ).fetchall() if row["id"] not in doomed), None)  # a dry run still holds the doomed rows
+                    # a dry run still holds the doomed and retired rows
+                ).fetchall() if row["id"] not in doomed and row["id"] not in retired), None)
                 if clash is not None and float(clash["updated_at"] or 0) >= float(rec["updated_at"] or 0):
                     counts["skipped"] += 1
                     continue

@@ -167,9 +167,15 @@ class MultiScopeTombstones(_Case):
         _sync.merge(peer, [stale])
         self.assertIsNone(peer.get(mid))
 
-        _sync.merge(peer, [{**stale, "updated_at": T0 + 100}])
+        _sync.merge(peer, [{**stale, "updated_at": T0 + 100}])  # exactly the deleted version: never back
+        self.assertIsNone(peer.get(mid))
+
+        _sync.merge(peer, [{**stale, "pinned": True, "updated_at": T0 + 100}])
         self.assertIsNotNone(peer.get(mid))
-        self.assertFalse(peer.is_tombstoned(mid))
+        self.assertTrue(peer.get(mid).pinned)
+        # Project/a's cutoff is cleared, while project/b's cutoff and the forgotten revision stay protected.
+        _sync.merge(peer, [{**stale, "updated_at": T0 + 200}])
+        self.assertTrue(peer.get(mid).pinned)
 
 
 if __name__ == "__main__":

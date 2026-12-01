@@ -220,6 +220,19 @@ class PacketTests(unittest.TestCase):
         self.assertEqual(text.count("- [episode]"), 1)
         self.assertEqual(text.count("- [fact]"), 1)
 
+    def test_prefetch_includes_reply_after_its_question(self):
+        p = self.provider()
+        q = self.remember(p, "User: Should we move the Kestrel worker to Postgres?\n"
+                             "Assistant: Which region do you want it in?",
+                          kind="episode", source="hermes:cli", meta={"session_id": "s1"})
+        reply = self.remember(p, "User: Frankfurt, mostly.\nAssistant: Noted.",
+                              kind="episode", source="hermes:cli", meta={"session_id": "s1"})
+        text = p.prefetch("Kestrel worker Postgres")
+        self.assertIn(q, text)
+        self.assertIn(reply, text)
+        self.assertLess(text.index(q), text.index(reply))
+        self.assertNotIn("linked from", text.split(reply)[1].split("\n")[0])
+
     def test_episode_dedup_against_admitted_fact(self):
         p = self.provider()
         owner = self.remember(p, "Priya owns the billing service.")

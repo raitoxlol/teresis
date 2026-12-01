@@ -97,6 +97,16 @@ class StoreDedupeNegationTest(unittest.TestCase):
                 finally:
                     store.close()
 
+    def test_negation_with_filler_word_still_reverses_but_qualifier_narrows(self):
+        from teresis import claims
+        self.assertEqual(claims.relation("The API supports pagination", "The API doesn't support pagination yet"),
+                         "correct")
+        self.assertEqual(claims.relation("Tests require network access", "Tests do not require network access today"),
+                         "correct")
+        self.assertIsNone(claims.relation("We use Postgres for analytics",
+                                          "We do not use Postgres for analytics on staging"))
+        self.assertIsNone(claims.relation("We deploy with docker", "We do not deploy with docker on staging"))
+
     def test_not_correction_is_kept_apart(self):
         r1, r2 = _store_pair(*NEGATED[0])
         self.assertNotEqual(r1.id, r2.id)

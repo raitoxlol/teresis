@@ -17,28 +17,14 @@ from typing import Any, Iterable
 
 from . import provenance as P
 from .store import DAY, Memory, MemoryStore
-from .text import containment, term_set, tokens
+from .text import containment, polarity, term_set
 
 MIN_SESSIONS = 2
 MIN_DAYS = 2
-# Words that flip a statement. Read from the raw words: term_set drops "not", "no" and
-# contractions as stopwords and stems "always", so it cannot see them.
-_POLARITY = frozenset({"never", "always", "not", "no", "stop", "avoid", "without"})
 
 
 def day_of(ts: float) -> str:
     return time.strftime("%Y-%m-%d", time.gmtime(ts))
-
-
-def polarity(text: str) -> frozenset[str]:
-    """The polarity words in ``text``; every "n't" contraction counts as "not"."""
-    out = set()
-    for tok in tokens(text, keep_stopwords=True):
-        if tok.endswith("n't") or tok == "dont":
-            out.add("not")
-        elif tok in _POLARITY:
-            out.add(tok)
-    return frozenset(out)
 
 
 def _has_digit(term: str) -> bool:

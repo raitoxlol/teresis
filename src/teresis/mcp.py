@@ -198,6 +198,8 @@ def _clip_dicts(mems) -> list[dict]:
         if m.agent:
             d["agent"] = m.agent
         d["revision"] = m.revision
+        if via := getattr(m, "_context_of", None):
+            d["context_of"] = via  # the reply to this question hit; it need not share query words
         if (m.meta or {}).get("conflicts_with"):
             d["conflicts_with"] = list(m.meta["conflicts_with"])
         used += len(d["content"]) + 200

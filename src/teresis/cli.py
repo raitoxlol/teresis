@@ -270,12 +270,17 @@ def main(argv: list[str] | None = None) -> int:
 
         from .hermes_setup import import_memories, install
 
-        home = args.home or os.environ.get("HERMES_HOME") or str(Path.home() / ".hermes")
+        if args.home is not None and not str(args.home).strip():
+            p.error("--home must be a non-empty path")
+        env_home = os.environ.get("HERMES_HOME")
+        if args.home is None and env_home is not None and not env_home.strip():
+            p.error("HERMES_HOME is set but empty; unset it or pass --home <dir>")
+        home = args.home or env_home or str(Path.home() / ".hermes")
         if args.hermes_cmd == "install":
             if args.activate:
                 from .hermes_install import activate
 
-                if not args.profile or args.home or args.link:
+                if not args.profile or args.home is not None or args.link:
                     p.error("hermes install --activate needs --profile, without --home or --link")
                 try:
                     res = activate(args.profile, args.db, dry_run=args.dry_run)
@@ -553,6 +558,8 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"  conflict {c.get('path') or '<unknown>'} ({c.get('id') or '<unknown>'}): {c['reason']}")
                     for b in res["blocked_forgotten"]:
                         print(f"  blocked {b['path']} ({b['id']}): {b['reason']}")
+                    for sk in res.get("skipped", ()):
+                        print(f"  skipped {sk.get('path') or sk.get('id')}: {sk['reason']}")
                 if res["conflicts"]:
                     return 2
         elif args.cmd == "link":
