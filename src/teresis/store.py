@@ -1678,9 +1678,14 @@ class MemoryStore:
         if w.mmr > 0:
             scored = self._mmr(scored, w.mmr)
         out = self._pack(scored, k, budget_tokens)
-        if w.neighbor > 0:
-            ids = {m.id for m in out}  # a reply is context: never return it without its question
+        if w.neighbor > 0 and any(getattr(m, "_context_of", None) for m in out):
+            # A reply is context: never return it without its question. Refill a fixed-k result.
+            ids = {m.id for m in out}
             out = [m for m in out if getattr(m, "_context_of", None) in (None, *ids)]
+            if not budget_tokens and len(out) < k:
+                ids = {m.id for m in out}
+                out += [m for m in scored if m.id not in ids and getattr(m, "_context_of", None) is None][:k - len(out)]
+                out.sort(key=lambda m: m.score or 0, reverse=True)
         if touch and as_of is None:
             self._touch([m.id for m in out])
         return out

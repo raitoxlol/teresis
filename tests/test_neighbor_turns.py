@@ -78,8 +78,11 @@ class NeighborTurnTest(unittest.TestCase):
         self.assertIn(same_tick, self.ids("orchard ladder buy"))
 
     def test_reply_never_returned_without_its_question_under_a_budget(self):
-        self.turn("assistant: Which telescope mount do you want? " + "detail " * 300)
+        q = self.turn("assistant: " + "detail " * 300 + "Which telescope mount do you want?")
         reply = self.turn("user: An equatorial one")
+        full = [m.id for m in self.s.recall("telescope mount", scope="hermes/max", inherit=False,
+                                            budget_tokens=5000, touch=False)]
+        self.assertEqual(full, [q, reply])  # the pair is linked
         got = [m.id for m in self.s.recall("telescope mount", scope="hermes/max", inherit=False,
                                            budget_tokens=60, touch=False)]
         self.assertNotIn(reply, got)
