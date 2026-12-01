@@ -201,20 +201,28 @@ For the separate, opt-in experiment on speaker and neighboring-turn context, see
 ![LoCoMo answer accuracy](docs/img/locomo-answers.svg)
 
 gpt-4o-mini answers from the top 20 results and gpt-4o-mini judges, on LoCoMo categories 1-4
-(1,540 questions). Script: `bench/locomo_qa.py`. One run per Teresis row. Rows marked (paper) are
-quoted from the mem0 paper (Chhikara et al., 2025, Table 2) and were not re-run here.
+(1,540 questions). Script: `bench/locomo_qa.py`. One run per Teresis row, at v0.3.0. Rows marked
+(paper) are quoted from the mem0 paper (Chhikara et al., 2025, Table 2) and were not re-run here.
 
 | System | J score | Search p50 |
 |---|---|---|
 | Full conversation in context (paper) | 72.90 | |
-| Teresis + all-minilm + reranker | 70.32 | 1,070 ms |
-| Teresis + all-minilm | 69.94 | 82 ms |
+| Teresis + all-minilm | 71.69 | 73 ms |
+| Teresis, no model | 71.36 | 33 ms |
+| Teresis + all-minilm + reranker | 71.30 | 267 ms |
 | Mem0 graph (paper) | 68.44 | |
-| Teresis, no model | 67.92 | 36 ms |
 | Mem0 (paper) | 66.88 | |
 | Zep (paper) | 65.99 | |
 | LangMem (paper) | 58.10 | |
 | OpenAI memory (paper) | 52.90 | |
+
+The three Teresis rows are within noise of each other: on this benchmark the embedding model and
+the reranker no longer change the answers. v0.2.0 with no model scores 67.14 in the same pipeline,
+so v0.3.0 is 4.2 points higher (95% interval 2.9 to 5.6; 91 answers fixed, 26 broken). On
+conversations 5-9, which were not used to choose the reply setting, the gain is 3.7 points (1.8 to
+5.7). This run sent each prompt as a user message through an OpenAI-compatible gateway and gave
+memories ids in insertion order so retrieval is repeatable; the v0.2.0 release measured 67.92 with
+a system message.
 
 Results: `bench/results/locomo-qa-teresis*.json`.
 

@@ -73,10 +73,10 @@ export const QA_METRICS: Metric[] = [{id: 'j', label: 'J score', hint: 'Share of
 
 export const QA_ROWS: BenchRow[] = [
   {label: 'Full conversation in context (paper)', scores: {j: 0.729}, p50: '—', p50ms: 0},
-  {label: 'Teresis + all-minilm + reranker', teresis: true, scores: {j: 0.7032}, p50: '1.1 s', p50ms: 1070},
-  {label: 'Teresis + all-minilm', teresis: true, scores: {j: 0.6994}, p50: '82 ms', p50ms: 82},
+  {label: 'Teresis + all-minilm', teresis: true, scores: {j: 0.7169}, p50: '73 ms', p50ms: 73},
+  {label: 'Teresis, no model', teresis: true, scores: {j: 0.7136}, p50: '33 ms', p50ms: 33},
+  {label: 'Teresis + all-minilm + reranker', teresis: true, scores: {j: 0.713}, p50: '267 ms', p50ms: 267},
   {label: 'Mem0 graph (paper)', scores: {j: 0.6844}, p50: '—', p50ms: 0},
-  {label: 'Teresis, no model', teresis: true, scores: {j: 0.6792}, p50: '36 ms', p50ms: 36},
   {label: 'Mem0 (paper)', scores: {j: 0.6688}, p50: '—', p50ms: 0},
   {label: 'Zep (paper)', scores: {j: 0.6599}, p50: '—', p50ms: 0},
   {label: 'LangMem (paper)', scores: {j: 0.581}, p50: '—', p50ms: 0},
@@ -84,7 +84,7 @@ export const QA_ROWS: BenchRow[] = [
 ];
 
 export const QA_NOTE =
-  'LoCoMo answer accuracy with the mem0 paper method: gpt-4o-mini answers from the top 20 results, gpt-4o-mini judges, 1,540 questions. One run per Teresis row. Rows marked (paper) are quoted from the mem0 paper, not re-run. Teresis search time is the median per query.';
+  'LoCoMo answer accuracy with the mem0 paper method: gpt-4o-mini answers from the top 20 results, gpt-4o-mini judges, 1,540 questions. One run per Teresis row, at v0.3.0. Rows marked (paper) are quoted from the mem0 paper, not re-run. Teresis search time is the median per query. v0.2.0 with no model scores 67.14 in the same pipeline.';
 
 // Scores each provider published about itself on LoCoMo (categories 1-4). Different answer models,
 // judges and harnesses, so these are not a ranking. Sources: Zep blog (6 May 2025, corrected figure),
@@ -100,7 +100,7 @@ export const REPORTED_ROWS: ReportedRow[] = [
   {label: 'Memobase v0.0.37', score: 75.78, model: 'gpt-4o-mini'},
   {label: 'Zep (corrected)', score: 75.14, model: 'not stated'},
   {label: 'Letta filesystem agent', score: 74.0, model: 'gpt-4o-mini, own harness'},
-  {label: 'Teresis + reranker', score: 70.32, model: 'gpt-4o-mini, mem0 harness', teresis: true},
+  {label: 'Teresis, no model', score: 71.36, model: 'gpt-4o-mini, mem0 harness', teresis: true},
   {label: 'Mem0 (paper, 2025)', score: 66.88, model: 'gpt-4o-mini'},
 ];
 
