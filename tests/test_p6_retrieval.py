@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from teresis import evidence as E
 from teresis import text as T
 from teresis.store import MemoryStore, _idf
 
@@ -235,6 +236,33 @@ class EntityExpansionQueries(_Case):
         self.s.link(lone, "Priya", kind="person")
         out, _ = self.expand([mentioned], "m.scope=?", ["a"], 5)
         self.assertEqual(out, [mentioned, lone])
+
+
+class DeterministicCutoffs(unittest.TestCase):
+    """Score ties at a channel cutoff break by insertion order, not the random id: two stores
+    built with the same writes in the same order return the same ranking and the same packet."""
+
+    def stores(self):
+        out = []
+        for _ in range(2):
+            s = MemoryStore(":memory:", embedder=None, reranker=None, clock=lambda: T0)
+            self.addCleanup(s.close)
+            for n in range(200):  # more than the 60-candidate channel cutoff, all tied on the query
+                s.remember(f"note {n:04d} about the kestrel deployment window", scope="a")
+            out.append(s)
+        return out
+
+    def test_same_writes_same_ranking_and_packet(self):
+        a, b = self.stores()
+        query = "kestrel deployment window"
+        got = [[m.content for m in s.recall(query, scope="a", inherit=False, k=10, touch=False)]
+               for s in (a, b)]
+        self.assertEqual(got[0], got[1])
+        for s in (a, b):
+            self.assertEqual(len(got[0]), 10)
+        packets = [E.build_packet(s, query, ["a"], limit=6, budget=700) for s in (a, b)]
+        got = [[s.get(it.id).content for it in p.items] for s, p in zip((a, b), packets)]
+        self.assertEqual(got[0], got[1])
 
 
 if __name__ == "__main__":
