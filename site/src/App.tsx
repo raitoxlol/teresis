@@ -293,7 +293,7 @@ function Hero() {
               <a className="btn btn--primary" href="#install">Install Teresis</a>
               <a className="btn btn--secondary" href="#benchmarks">See the benchmarks</a>
             </div>
-            <p className="hero-proof">LoCoMo answers: <strong>70.3%</strong> with Teresis, <strong>66.9%</strong> with Mem0, same test, no model on save.</p>
+            <p className="hero-proof">LoCoMo answers: <strong>71.4%</strong> with Teresis, <strong>66.9%</strong> with Mem0, same test, no model on save.</p>
           </div>
           <div className="hero-visual">
             <YouTerminal told={told} returning={returning} onTell={tell} onForget={forget} />
@@ -735,7 +735,7 @@ function BenchmarkExplorer() {
         <TabButtons items={tabs} active={active} select={setActive} prefix="bench" />
         <div className="bench-panel" role="tabpanel" id="bench-panel-0" aria-labelledby="bench-tab-0" hidden={active !== 0}>
         <div className="live-totals">
-            <div><strong>70.3%</strong><span>Teresis, LoCoMo answers</span></div>
+            <div><strong>71.4%</strong><span>Teresis, LoCoMo answers</span></div>
             <div><strong>66.9%</strong><span>Mem0, same test</span></div>
           </div>
           <MetricRows rows={QA_ROWS} metrics={QA_METRICS} note={QA_NOTE} label="LoCoMo answers" />
