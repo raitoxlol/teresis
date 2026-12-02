@@ -11,7 +11,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-from .hermes_setup import PLUGIN_KEY, _PLUGIN_INIT, _profile_db_path, install
+from .hermes_setup import PLUGIN_KEY, _PLUGIN_INIT, _profile_db_path, install, package_text, package_tree
 from .store import default_db_path
 
 _BUILTIN = {"", "default", "builtin", "built-in", "none"}
@@ -34,14 +34,11 @@ def _plugin_version(manifest_text: str) -> tuple[int, ...] | None:
 
 def _copy_is_stale(dest: Path) -> bool:
     """True when the installed copy differs from the package this CLI ships."""
-    pkg = Path(__file__).resolve().parent
     target = dest / "teresis"
     if target.is_symlink():
         return False  # a --link dev install is left alone
     manifest = dest / "plugin.yaml"
-    if (not manifest.is_file()
-            or manifest.read_text(encoding="utf-8")
-            != (pkg / "plugin.yaml").read_text(encoding="utf-8")):
+    if not manifest.is_file() or manifest.read_text(encoding="utf-8") != package_text("plugin.yaml"):
         return True
     if not target.is_dir():
         return True
@@ -57,7 +54,7 @@ def _copy_is_stale(dest: Path) -> bool:
             out[os.fspath(rel)] = path.read_bytes()
         return out
 
-    return tree(pkg) != tree(target)
+    return package_tree() != tree(target)
 
 
 def _validate_db(path: Path, dry_run: bool) -> None:
@@ -184,9 +181,8 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
             raise ValueError("a non-Teresis-CLI plugin already occupies this slot; use Hermes' native memory setup")
         stale = _copy_is_stale(dest)
         if stale:
-            pkg = Path(__file__).resolve().parent
             old = _plugin_version((dest / "plugin.yaml").read_text(encoding="utf-8"))
-            new = _plugin_version((pkg / "plugin.yaml").read_text(encoding="utf-8"))
+            new = _plugin_version(package_text("plugin.yaml"))
             old_str = ".".join(map(str, old)) if old is not None else "unknown"
             new_str = ".".join(map(str, new)) if new is not None else "unknown"
             if old is not None and new is not None and old > new:

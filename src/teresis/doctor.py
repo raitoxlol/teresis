@@ -8,6 +8,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
@@ -39,6 +40,8 @@ def server_command(db: Path) -> tuple[str, list[str], dict[str, str]]:
     if exe:
         return os.path.abspath(exe), serve, env
     src = Path(__file__).resolve().parents[1]
+    if src.is_file() and zipfile.is_zipfile(src):  # running from teresis.pyz: there is no package directory
+        return sys.executable or "python3", [str(src), *serve], env
     if (src / "teresis" / "__init__.py").exists():
         env["PYTHONPATH"] = str(src)
     return sys.executable or "python3", ["-m", "teresis", *serve], env

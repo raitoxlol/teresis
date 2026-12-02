@@ -8,6 +8,7 @@ every name here, so ``from teresis.hermes import install, import_memories`` keep
 
 from __future__ import annotations
 
+import importlib.resources
 import os
 import re
 import shutil
@@ -37,10 +38,37 @@ def _profile_db_path(configured: str, home: str | os.PathLike) -> Path:
         raise ValueError("cannot expand the user home in Hermes Teresis db_path") from exc
 
 
+def package_text(name: str) -> str:
+    """A text file shipped inside the ``teresis`` package, read the same way from a source checkout,
+    an installed wheel or the ``teresis.pyz`` zip app (where the package is not a directory on disk)."""
+    return (importlib.resources.files(__package__) / name).read_text(encoding="utf-8")
+
+
+def package_tree() -> dict[str, bytes]:
+    """Every file of the ``teresis`` package (relative posix path -> bytes), without bytecode caches."""
+    out: dict[str, bytes] = {}
+
+    def walk(node, prefix: str) -> None:
+        for child in sorted(node.iterdir(), key=lambda c: c.name):
+            if child.name == "__pycache__" or child.name.endswith(".pyc"):
+                continue
+            if child.is_dir():
+                walk(child, f"{prefix}{child.name}/")
+            else:
+                out[f"{prefix}{child.name}"] = child.read_bytes()
+
+    walk(importlib.resources.files(__package__), "")
+    return out
+
+
 def install(hermes_home: str | os.PathLike, *, link: bool = False) -> Path:
     """Install the plugin into ``$HERMES_HOME/plugins/teresis``. ``link`` symlinks the package (dev mode)."""
     pkg = Path(__file__).resolve().parent
-    manifest = (pkg / "plugin.yaml").read_text(encoding="utf-8")
+    if link and not pkg.is_dir():
+        raise ValueError("--link needs the package on disk (a checkout or an installed package), "
+                         "not a zip app such as teresis.pyz")
+    manifest = package_text("plugin.yaml")
+    files = None if link else package_tree()  # read first: a failed read must not leave a half-removed copy
     dest = Path(hermes_home).expanduser() / "plugins" / PLUGIN_KEY
     dest.mkdir(parents=True, exist_ok=True)
     target = dest / "teresis"
@@ -51,7 +79,10 @@ def install(hermes_home: str | os.PathLike, *, link: bool = False) -> Path:
     if link:
         target.symlink_to(pkg, target_is_directory=True)
     else:
-        shutil.copytree(pkg, target, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        for rel, data in files.items():
+            path = target / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
     (dest / "__init__.py").write_text(_PLUGIN_INIT)
     (dest / "plugin.yaml").write_text(manifest, encoding="utf-8")
     return dest
