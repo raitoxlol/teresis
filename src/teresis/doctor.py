@@ -317,7 +317,7 @@ def _yaml_section(cfg: Path, section: str) -> dict[str, str]:
             continue
         indent = len(line) - len(line.lstrip(" "))
         if indent == 0:
-            inside, child = stripped == f"{section}:", -1
+            inside, child = stripped.partition("#")[0].rstrip() == f"{section}:", -1
             continue
         if not inside:
             continue

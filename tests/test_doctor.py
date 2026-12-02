@@ -292,9 +292,9 @@ class HermesDoctorTests(unittest.TestCase):
 
         home = self.root / "profiles" / name
         home.mkdir(parents=True)
-        lines = ["memory:", "  memory_enabled: true", f"  provider: '{provider}'"]
+        lines = ["memory: # Selected memory provider", "  memory_enabled: true", f"  provider: '{provider}'"]
         if db is not None:
-            lines += ["plugins:", "  teresis:", f"    db_path: {db}", "    capture_turns: true"]
+            lines += ["plugins: # Plugins", "  teresis: # Profile settings", f"    db_path: {db}", "    capture_turns: true"]
         (home / "config.yaml").write_text("\n".join(lines) + "\n")
         install(home)
         return home
