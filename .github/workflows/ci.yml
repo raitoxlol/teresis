@@ -36,6 +36,13 @@ jobs:
           /tmp/smoke-venv/bin/pip install dist/*.whl
           /tmp/smoke-venv/bin/teresis --version
           /tmp/smoke-venv/bin/teresis stats --db /tmp/smoke.db --json
+      - name: Build release assets and smoke-test teresis.pyz
+        run: |
+          python scripts/build_release.py --out /tmp/release
+          (cd /tmp/release && sha256sum -c SHA256SUMS)
+          mkdir -p /tmp/pyz-home
+          python /tmp/release/teresis.pyz hermes install --home /tmp/pyz-home
+          test -f /tmp/pyz-home/plugins/teresis/plugin.yaml
 
   site:
     runs-on: ubuntu-latest

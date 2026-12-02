@@ -322,7 +322,11 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if args.profile or args.dry_run or args.db or args.capture_turns:
                 p.error("--profile, --dry-run, --db and --capture-turns apply to hermes install --activate")
-            dest = install(home, link=args.link)
+            try:
+                dest = install(home, link=args.link)
+            except (OSError, ValueError) as exc:
+                print(f"Teresis Hermes setup stopped: {exc}", file=sys.stderr)
+                return 1
             print(f"installed teresis provider at {dest}\nactivate: hermes config set memory.provider teresis")
             return 0
         try:
