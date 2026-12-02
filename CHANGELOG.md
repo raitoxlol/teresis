@@ -8,6 +8,9 @@
 ### Fixed
 - `teresis hermes install --activate` now refreshes an older CLI-made plugin copy in the profile instead of reporting "already" and leaving the old code in place. It reports `updated` and the version change, leaves a `--link` install alone, and refuses a profile whose plugin is newer than the CLI.
 - Activation without `--capture-turns` no longer tells you to turn capture on when the profile already has it on.
+- Auto-extract no longer saves a sentence as a standing rule just because it contains "always" or "never". A rule must give an instruction: "Never force-push to main", "Important: always run the tests", "we always label backups", "You should never commit .env files". Statements such as "never was good at it" or "the services never restarted" are dropped, and `teresis scrub` now flags rows like these that earlier versions saved.
+- `teresis doctor` checks each Hermes profile instead of always reporting Hermes as unverified: provider, plugin version against the CLI, `db_path` and the database schema. A stale plugin copy fails with the command that refreshes it. Doctor honours `$HERMES_HOME`.
+- Upgrading a plugin copy from before 0.2.0 now says which settings were on by default then and are off now (`capture_turns`, `auto_extract`) when the profile does not set them, and prints the commands that keep them on.
 
 ### Benchmarks
 - LoCoMo answer accuracy re-measured at v0.3.0: 71.36 with no model, against 67.14 for v0.2.0 in the same pipeline (4.2 points, 95% interval 2.9 to 5.6). With embeddings 71.69, with the reranker 71.30. See README.

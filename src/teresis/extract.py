@@ -17,6 +17,20 @@ _LEAD = re.compile(r"^(?:for future reference|update|correction|note that|rememb
 _SPEAKER = re.compile(r"^(?:user|human)\s*:\s*", re.I)
 _QUOTES = "\"'“”‘’"
 
+# "always"/"never" makes a standing rule only when it gives an instruction: at the start of a
+# clause (after an optional short label such as "Important:"), or after "we" / "you should".
+# "never was good at it", "services never restarted" and "the check can never be true" are
+# statements, not rules. The word after the marker must read as a verb, not as an
+# auxiliary, a preposition or a past tense.
+_NOT_A_VERB = (r"(?!(?:in|at|on|was|were|is|are|been|had|has|will|would|could|can|did|does|mind|again|"
+               r"before|once|knew|saw|seen|got|thought|said|really|bloody|even)\b)"
+               r"(?!(?!(?:proceed|need|embed|exceed|heed|feed|seed|shred|speed)\b)\w+ed\b)")
+_STANDING_RULE = re.compile(
+    r"(?:^(?:[\w ]{1,24}:\s*)?(?:please\s+|and\s+|so\s+)?"
+    r"|\bwe\s+(?:should\s+|must\s+)?|\byou\s+(?:should|must)\s+)"
+    r"(?:always|never|don't ever|do not ever)\s+" + _NOT_A_VERB + r"\w+", re.I)
+_HABIT = re.compile(r"\bI\s+(?:always|never)\s+(?:prefer|use|like|want|need|eat|order)\b", re.I)
+
 # Preferences must be stated as habits, not one-off wants. Importance stays
 # above MIN_PREFERENCE_IMPORTANCE so a weak match cannot become a preference.
 MIN_PREFERENCE_IMPORTANCE = 0.7
@@ -24,12 +38,12 @@ MIN_PREFERENCE_IMPORTANCE = 0.7
 _RULES: list[tuple[str, float, list[re.Pattern]]] = [
     ("preference", 0.8, [
         re.compile(r"\bI\s+(?:really\s+)?prefer\b", re.I),
-        re.compile(r"\bI\s+(?:always|never)\s+(?:prefer|use|like|want|need|eat|order)\b", re.I),
+        _HABIT,
         re.compile(r"\bmy\s+(?:favou?rite|preferred|default|usual)\s+\w+(?:\s+\w+)?\s+is\b", re.I),
         re.compile(r"\bI(?:'m| am)\s+(?:based|located|living)\s+in\b", re.I),
     ]),
     ("procedure", 0.7, [
-        re.compile(r"\b(?:always|never|don't ever|do not ever)\s+\w+", re.I),
+        _STANDING_RULE,
         re.compile(r"\bfrom now on\b", re.I),
         re.compile(r"\bmake sure (?:to|you)\b", re.I),
         # build / test / ops runbook statements
@@ -131,14 +145,15 @@ EXTRACT_SOURCES = ("hermes:auto-extract", "hermes:pre-compress")
 
 # A human stating a rule with one of these markers is explicitly asking for it to
 # stick. Everything else the extractor finds is only a candidate.
-_STRONG_MARKER = re.compile(
-    r"\bI\s+(?:really\s+)?prefer\b|\bfrom now on\b|\balways\b|\bnever\b(?!\s+mind)", re.I)
+_STRONG_MARKER = re.compile(r"\bI\s+(?:really\s+)?prefer\b|\bfrom now on\b", re.I)
 _REMEMBER = re.compile(r"\bremember\b", re.I)
 
 
 def has_strong_marker(sentence: str, clause: str = "") -> bool:
     """True when the user explicitly asked for this to stick (remember / always / from now on / I prefer)."""
-    return bool(_STRONG_MARKER.search(clause or sentence) or _REMEMBER.search(sentence))
+    text = clause or sentence
+    return bool(_STRONG_MARKER.search(text) or _STANDING_RULE.search(_prepare_clause(text))
+                or _HABIT.search(text) or _REMEMBER.search(sentence))
 
 
 @dataclass(frozen=True)

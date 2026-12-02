@@ -281,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
         home = args.home or env_home or str(Path.home() / ".hermes")
         if args.hermes_cmd == "install":
             if args.activate:
-                from .hermes_install import activate
+                from .hermes_install import _CAPTURE_KEY, activate
 
                 if not args.profile or args.home is not None or args.link:
                     p.error("hermes install --activate needs --profile, without --home or --link")
@@ -298,6 +298,14 @@ def main(argv: list[str] | None = None) -> int:
                     if res.get("plugin_update"):
                         print(f"planned: plugin files {res['plugin_update']}" if args.dry_run
                               else f"Plugin files: {res['plugin_update']}")
+                    profile_arg = shlex.quote(res["profile"])
+                    if res.get("defaults_now_off"):
+                        names = " and ".join(key.rsplit(".", 1)[1] for key in res["defaults_now_off"])
+                        them = "them" if len(res["defaults_now_off"]) > 1 else "it"
+                        print(f"Note: the old plugin had {names} on by default. This version has {them} off, "
+                              f"and this profile does not set {them}, so {them} will be off. To keep {them} on:")
+                        for key in res["defaults_now_off"]:
+                            print(f"  hermes --profile {profile_arg} config set {key} true")
                     if args.dry_run:
                         if res.get("capture_turns") == "planned":
                             print("planned: turn capture on")
@@ -307,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
                         if res.get("capture_turns") == "on":
                             print("Turn capture is on: each turn is stored for 30 days "
                                   "(plugins.teresis.capture_turns).")
-                        elif "capture_turns" not in res:
+                        elif "capture_turns" not in res and _CAPTURE_KEY not in res.get("defaults_now_off", ()):
                             print("To let recall use past conversation, turn capture on: "
                                   f"hermes --profile {shlex.quote(res['profile'])} config set "
                                   "plugins.teresis.capture_turns true")

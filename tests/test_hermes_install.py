@@ -319,6 +319,38 @@ class HermesActivationTests(unittest.TestCase):
                          (pkg / "plugin.yaml").read_text(encoding="utf-8"))
         self.assertTrue(dest.is_dir())
 
+    def test_upgrade_from_before_0_2_names_defaults_that_turn_off(self):
+        """0.1.x captured turns and auto-extracted by default; a profile relying on that is told."""
+        activate("work", self.db)
+        self._make_stale_copy("0.1.1")
+        res = activate("work", self.db, dry_run=True)
+        self.assertEqual(res["defaults_now_off"],
+                         ["plugins.teresis.capture_turns", "plugins.teresis.auto_extract"])
+        self.values["plugins.teresis.auto_extract"] = True  # set explicitly: nothing changes for it
+        res = activate("work", self.db, capture_turns=True)
+        self.assertEqual(res["status"], "updated")
+        self.assertNotIn("defaults_now_off", res)
+        self.assertEqual(res["capture_turns"], "on")
+
+    def test_upgrade_from_0_2_or_later_has_no_defaults_note(self):
+        activate("work", self.db)
+        self._make_stale_copy("0.2.0")
+        self.assertNotIn("defaults_now_off", activate("work", self.db))
+
+    def test_cli_prints_the_commands_that_keep_old_defaults(self):
+        from teresis.cli import main
+        activate("work", self.db)
+        self._make_stale_copy("0.1.1")
+        out = StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(main(["hermes", "install", "--activate", "--profile", "work",
+                                   "--db", str(self.db), "--capture-turns"]), 0)
+        text = out.getvalue()
+        self.assertIn("Plugin files: 0.1.1 → ", text)
+        self.assertIn("the old plugin had auto_extract on by default. This version has it off", text)
+        self.assertIn("hermes --profile work config set plugins.teresis.auto_extract true", text)
+        self.assertNotIn("config set plugins.teresis.capture_turns", text)
+
     def test_stale_plugin_copy_dry_run_reports_update_without_writing(self):
         activate("work", self.db)
         _, store_py, _ = self._make_stale_copy("0.2.0")
