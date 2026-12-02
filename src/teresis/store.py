@@ -613,7 +613,7 @@ class Weights:
     rerank: float = 0.65  # blend weight for optional cross-encoder reranker (0..1)
     rerank_pool: int = 25  # top first-stage candidates passed to optional reranker
     mmr: float = 0.0  # diversity penalty (0 = off): demotes near-copies of already-picked results
-    entity_hop: float = 0.45  # scale for one entity-hop neighbours (0 = off)
+    entity_hop: float = 0.2  # scale for one entity-hop neighbours (0 = off)
     entity_min_mentions: int = 2  # inferred entity must appear in this many memories to be traversed
     neighbor: float = 0.8  # scale for the turns just before/after a matching episode (0 = off)
     neighbor_gap_s: float = 3600.0  # a neighbour turn must be this close in time (and in the same session)
