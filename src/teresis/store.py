@@ -602,7 +602,7 @@ class Weights:
     candidates: int = 60
     half_life_days: float = 30.0
     recency: float = 0.0  # max share of the score that recency can remove
-    temporal: float = 0.5  # boost for memories inside a date/time window named in the query
+    temporal: float = 0.8  # boost for memories inside a date/time window named in the query
     answer_type: float = 0.08  # boost for memories stating a time/date when the query asks "when"
     importance: float = 0.2  # importance scales score within [1 - w/2, 1 + w/2]
     access: float = 0.02
