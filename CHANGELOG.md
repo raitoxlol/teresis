@@ -1,9 +1,13 @@
 # Changelog
 
-## Unreleased
+## v0.3.1
 
 ### Added
 - `teresis hermes install --activate --capture-turns` turns on turn capture for the profile in the same step. Capture stays off by default; without the flag, install prints the command that turns it on.
+
+### Fixed
+- `teresis hermes install --activate` now refreshes an older CLI-made plugin copy in the profile instead of reporting "already" and leaving the old code in place. It reports `updated` and the version change, leaves a `--link` install alone, and refuses a profile whose plugin is newer than the CLI.
+- Activation without `--capture-turns` no longer tells you to turn capture on when the profile already has it on.
 
 ### Benchmarks
 - LoCoMo answer accuracy re-measured at v0.3.0: 71.36 with no model, against 67.14 for v0.2.0 in the same pipeline (4.2 points, 95% interval 2.9 to 5.6). With embeddings 71.69, with the reranker 71.30. See README.
