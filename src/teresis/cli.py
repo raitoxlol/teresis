@@ -295,6 +295,9 @@ def main(argv: list[str] | None = None) -> int:
                     print(json.dumps(res, indent=2))
                 else:
                     print(f"{res['status']}: Teresis for Hermes profile {res['profile']} → {res['db']}")
+                    if res.get("plugin_update"):
+                        print(f"planned: plugin files {res['plugin_update']}" if args.dry_run
+                              else f"Plugin files: {res['plugin_update']}")
                     if args.dry_run:
                         if res.get("capture_turns") == "planned":
                             print("planned: turn capture on")

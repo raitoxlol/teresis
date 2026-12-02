@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import stat
@@ -17,6 +18,43 @@ _BUILTIN = {"", "default", "builtin", "built-in", "none"}
 _PROVIDER_KEY = "memory.provider"
 _DB_KEY = "plugins.teresis.db_path"
 _CAPTURE_KEY = "plugins.teresis.capture_turns"
+
+
+def _plugin_version(manifest_text: str) -> tuple[int, ...] | None:
+    """First ``version:`` line of a plugin manifest as an int tuple."""
+    for line in manifest_text.splitlines():
+        match = re.match(r"^version:\s*[\"']?([0-9]+(?:\.[0-9]+)*)", line)
+        if match:
+            return tuple(int(part) for part in match.group(1).split("."))
+    return None
+
+
+def _copy_is_stale(dest: Path) -> bool:
+    """True when the installed copy differs from the package this CLI ships."""
+    pkg = Path(__file__).resolve().parent
+    target = dest / "teresis"
+    if target.is_symlink():
+        return False  # a --link dev install is left alone
+    manifest = dest / "plugin.yaml"
+    if (not manifest.is_file()
+            or manifest.read_text(encoding="utf-8")
+            != (pkg / "plugin.yaml").read_text(encoding="utf-8")):
+        return True
+    if not target.is_dir():
+        return True
+
+    def tree(root: Path) -> dict[str, bytes]:
+        out = {}
+        for path in root.rglob("*"):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(root)
+            if "__pycache__" in rel.parts or path.suffix == ".pyc":
+                continue
+            out[os.fspath(rel)] = path.read_bytes()
+        return out
+
+    return tree(pkg) != tree(target)
 
 
 def _validate_db(path: Path, dry_run: bool) -> None:
@@ -135,15 +173,26 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
 
     if plugin_root.is_symlink() or dest.is_symlink():
         raise ValueError("refusing to install through a symlinked Hermes plugin directory")
+    stale = False
     if dest.exists():
         wrapper = dest / "__init__.py"
         if (not wrapper.is_file() or wrapper.read_text(encoding="utf-8") != _PLUGIN_INIT
                 or not (dest / "plugin.yaml").is_file() or not (dest / "teresis/hermes.py").is_file()):
             raise ValueError("a non-Teresis-CLI plugin already occupies this slot; use Hermes' native memory setup")
+        stale = _copy_is_stale(dest)
+        if stale:
+            pkg = Path(__file__).resolve().parent
+            old = _plugin_version((dest / "plugin.yaml").read_text(encoding="utf-8"))
+            new = _plugin_version((pkg / "plugin.yaml").read_text(encoding="utf-8"))
+            old_str = ".".join(map(str, old)) if old is not None else "unknown"
+            new_str = ".".join(map(str, new)) if new is not None else "unknown"
+            if old is not None and new is not None and old > new:
+                raise ValueError(f"Hermes profile {profile!r} has Teresis plugin {old_str}, "
+                                 f"newer than this CLI ({new_str}); upgrade the Teresis CLI")
 
-    unchanged = dest.is_dir() and pinned is not None and provider == PLUGIN_KEY
+    unchanged = dest.is_dir() and pinned is not None and provider == PLUGIN_KEY and not stale
     if not dry_run and not unchanged:
-        if not dest.exists():
+        if not dest.exists() or stale:
             install(home)
         if pinned is None:
             run("set", _DB_KEY, str(path))
@@ -154,13 +203,18 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
             run("set", _PROVIDER_KEY, PLUGIN_KEY)
         if get(_PROVIDER_KEY) != PLUGIN_KEY:
             raise ValueError("Hermes did not persist memory.provider=teresis; provider not verified")
+    updated = stale and pinned is not None and provider == PLUGIN_KEY
     result = {"profile": profile, "plugin": str(dest), "db": str(path),
-              "status": "already" if unchanged else "planned" if dry_run else "configured"}
-    if capture_turns:
-        def capture_on() -> bool:
-            value = get(_CAPTURE_KEY)
-            return value is True or (isinstance(value, str) and value in ("true", "True"))
+              "status": "already" if unchanged else "planned" if dry_run
+              else "updated" if updated else "configured"}
+    if stale:
+        result["plugin_update"] = f"{old_str} → {new_str}"
 
+    def capture_on() -> bool:
+        value = get(_CAPTURE_KEY)
+        return value is True or (isinstance(value, str) and value in ("true", "True"))
+
+    if capture_turns:
         if dry_run:
             result["capture_turns"] = "planned"
         else:
@@ -169,4 +223,6 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
                 if not capture_on():
                     raise ValueError("Hermes did not persist plugins.teresis.capture_turns")
             result["capture_turns"] = "on"
+    elif not dry_run and capture_on():
+        result["capture_turns"] = "on"
     return result

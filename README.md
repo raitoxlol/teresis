@@ -430,7 +430,8 @@ hermes --profile default memory status
 Add `--capture-turns` to store each conversation turn for 30 days so recall and prefetch can use
 past conversation. Use `--profile work` for a named profile, or add `--dry-run` to preview. The
 command uses the Hermes CLI on PATH (tested with Hermes 0.23.3), installs the local plugin, and
-shows the database it will use. It refuses to replace another external provider, a different
+shows the database it will use. Run the same command again after upgrading the CLI: it refreshes
+the profile's plugin files. It refuses to replace another external provider, a different
 Teresis DB pin, or a deliberately disabled plugin. Use the same path you gave `teresis setup --db`
 for other agents.
 Without `--db`, activation reuses the profile's configured database or chooses the standard shared

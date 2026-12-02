@@ -1,4 +1,6 @@
 import json
+import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -292,3 +294,89 @@ class HermesActivationTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 main(["hermes", "install", "--capture-turns"])
         self.assertIn("apply to hermes install --activate", err.getvalue())
+
+    def _make_stale_copy(self, version="0.2.0"):
+        """Downgrade the installed copy so it looks like an older CLI put it there."""
+        dest = Path(self.home) / "plugins" / "teresis"
+        store_py = dest / "teresis" / "store.py"
+        store_py.write_text("# old\n", encoding="utf-8")
+        manifest = dest / "plugin.yaml"
+        manifest.write_text(
+            re.sub(r"^version:.*$", f"version: {version}", manifest.read_text(encoding="utf-8"),
+                   count=1, flags=re.M), encoding="utf-8")
+        return dest, store_py, manifest
+
+    def test_stale_plugin_copy_is_refreshed(self):
+        activate("work", self.db)
+        dest, store_py, manifest = self._make_stale_copy("0.2.0")
+        res = activate("work", self.db)
+        import teresis
+        self.assertEqual(res["status"], "updated")
+        self.assertEqual(res["plugin_update"], f"0.2.0 → {teresis.__version__}")
+        pkg = Path(teresis.__file__).resolve().parent
+        self.assertEqual(store_py.read_bytes(), (pkg / "store.py").read_bytes())
+        self.assertEqual(manifest.read_text(encoding="utf-8"),
+                         (pkg / "plugin.yaml").read_text(encoding="utf-8"))
+        self.assertTrue(dest.is_dir())
+
+    def test_stale_plugin_copy_dry_run_reports_update_without_writing(self):
+        activate("work", self.db)
+        _, store_py, _ = self._make_stale_copy("0.2.0")
+        res = activate("work", self.db, dry_run=True)
+        self.assertEqual(res["status"], "planned")
+        self.assertIn("plugin_update", res)
+        self.assertEqual(store_py.read_text(encoding="utf-8"), "# old\n")
+
+    def test_identical_plugin_copy_reports_already_without_update(self):
+        activate("work", self.db)
+        res = activate("work", self.db)
+        self.assertEqual(res["status"], "already")
+        self.assertNotIn("plugin_update", res)
+
+    def test_newer_profile_plugin_is_refused(self):
+        activate("work", self.db)
+        _, _, manifest = self._make_stale_copy("99.0.0")
+        values_before = dict(self.values)
+        writes_before = list(self.writes)
+        manifest_bytes = manifest.read_bytes()
+        with self.assertRaisesRegex(ValueError, "newer than this CLI"):
+            activate("work", self.db)
+        self.assertEqual(manifest.read_bytes(), manifest_bytes)
+        self.assertEqual(self.values, values_before)
+        self.assertEqual(self.writes, writes_before)
+
+    def test_linked_plugin_copy_is_left_alone(self):
+        activate("work", self.db)
+        target = Path(self.home) / "plugins" / "teresis" / "teresis"
+        shutil.rmtree(target)
+        import teresis.hermes_install
+        target.symlink_to(Path(teresis.hermes_install.__file__).resolve().parent,
+                          target_is_directory=True)
+        res = activate("work", self.db)
+        self.assertEqual(res["status"], "already")
+        self.assertTrue(target.is_symlink())
+        self.assertNotIn("plugin_update", res)
+
+    def test_pycache_in_the_copy_does_not_make_it_stale(self):
+        activate("work", self.db)
+        cache = Path(self.home) / "plugins" / "teresis" / "teresis" / "__pycache__"
+        cache.mkdir(exist_ok=True)
+        (cache / "x.pyc").write_bytes(b"")
+        res = activate("work", self.db)
+        self.assertEqual(res["status"], "already")
+        self.assertNotIn("plugin_update", res)
+
+    def test_activation_without_flag_reports_capture_already_on(self):
+        self.values["plugins.teresis.capture_turns"] = True
+        res = activate("work", self.db)
+        self.assertEqual(res["capture_turns"], "on")
+
+    def test_cli_does_not_hint_capture_when_already_on(self):
+        from teresis.cli import main
+        self.values["plugins.teresis.capture_turns"] = True
+        out = StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(main(["hermes", "install", "--activate", "--profile", "work",
+                                   "--db", str(self.db)]), 0)
+        self.assertIn("Turn capture is on:", out.getvalue())
+        self.assertNotIn("To let recall use past conversation", out.getvalue())
