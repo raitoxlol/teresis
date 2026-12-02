@@ -274,5 +274,97 @@ class DoctorTests(unittest.TestCase):
             self.assertEqual(ids, {"claude-code", "cursor", "codex", "hermes"})
 
 
+class HermesDoctorTests(unittest.TestCase):
+    """Doctor reads each Hermes profile: provider, plugin version, db_path and the database."""
+
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        self.home = Path(self.d.name)
+        self.root = self.home / ".hermes"
+        self.root.mkdir()
+        (self.root / "config.yaml").write_text("memory:\n  provider: ''\n")
+
+    def tearDown(self):
+        self.d.cleanup()
+
+    def _profile(self, name: str, *, provider: str = "teresis", db: Path | None = None) -> Path:
+        from teresis.hermes_setup import install
+
+        home = self.root / "profiles" / name
+        home.mkdir(parents=True)
+        lines = ["memory: # Selected memory provider", "  memory_enabled: true", f"  provider: '{provider}'"]
+        if db is not None:
+            lines += ["plugins: # Plugins", "  teresis: # Profile settings", f"    db_path: {db}", "    capture_turns: true"]
+        (home / "config.yaml").write_text("\n".join(lines) + "\n")
+        install(home)
+        return home
+
+    def _hermes_checks(self) -> dict:
+        res = run_doctor(self.home / "shared.db", home=self.home)
+        return {c["name"]: c for c in res["checks"] if c["name"].startswith("client:hermes")}
+
+    def test_current_profile_is_healthy_and_reports_its_database(self):
+        from teresis import MemoryStore
+
+        db = self.home / "max.db"
+        with MemoryStore(db) as store:
+            store.remember("The deploy box is called hydra.", scope="hermes/max")
+        self._profile("max", db=db)
+        checks = self._hermes_checks()
+        self.assertEqual(set(checks), {"client:hermes/max"})
+        max_check = checks["client:hermes/max"]
+        self.assertTrue(max_check["ok"], max_check["detail"])
+        self.assertIn("turn capture on", max_check["detail"])
+        self.assertIn(f"{db} (1 memories)", max_check["detail"])
+
+    def test_stale_plugin_copy_fails_with_the_upgrade_command(self):
+        home = self._profile("max", db=self.home / "max.db")
+        manifest = home / "plugins/teresis/plugin.yaml"
+        manifest.write_text(manifest.read_text().replace("version: ", "version: 0.1.1\nold_version: ", 1))
+        check = self._hermes_checks()["client:hermes/max"]
+        self.assertFalse(check["ok"])
+        self.assertIn("Teresis 0.1.1, older than this CLI", check["detail"])
+        self.assertIn("teresis hermes install --activate --profile max", check["detail"])
+
+    def test_unselected_copy_is_harmless_when_another_profile_uses_teresis(self):
+        from teresis.hermes_setup import install
+
+        install(self.root)  # what `teresis setup` leaves in the default home
+        alone = self._hermes_checks()
+        self.assertFalse(alone["client:hermes"]["ok"])  # nothing uses it yet: finish the setup
+        self._profile("max", db=self.home / "max.db")
+        checks = self._hermes_checks()
+        self.assertTrue(checks["client:hermes"]["ok"], checks["client:hermes"]["detail"])
+        self.assertTrue(checks["client:hermes/max"]["ok"], checks["client:hermes/max"]["detail"])
+
+    def test_no_profile_using_teresis_is_not_a_failure(self):
+        checks = self._hermes_checks()
+        self.assertEqual(list(checks), ["client:hermes"])
+        self.assertTrue(checks["client:hermes"]["ok"])
+        self.assertIn("no Hermes profile uses Teresis", checks["client:hermes"]["detail"])
+
+    def test_newer_database_schema_fails(self):
+        import sqlite3
+
+        from teresis.store import SCHEMA_VERSION
+
+        db = self.home / "future.db"
+        conn = sqlite3.connect(db)
+        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION + 1}")
+        conn.close()
+        self._profile("max", db=db)
+        check = self._hermes_checks()["client:hermes/max"]
+        self.assertFalse(check["ok"])
+        self.assertIn("newer than this CLI", check["detail"])
+
+    def test_empty_database_file_is_not_reported_unreadable(self):
+        db = self.home / "empty.db"
+        db.write_bytes(b"")
+        self._profile("max", db=db)
+        check = self._hermes_checks()["client:hermes/max"]
+        self.assertTrue(check["ok"], check["detail"])
+        self.assertIn("(0 memories)", check["detail"])
+
+
 if __name__ == "__main__":
     unittest.main()

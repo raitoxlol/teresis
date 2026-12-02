@@ -378,8 +378,11 @@ exits nonzero if any selected client failed or is partial. Use `--only claude-co
 for desktop MCP wiring alone.
 
 `doctor` performs a write/recall/forget probe, checks the graph and optional embedder, and verifies
-the saved desktop launcher targets that DB. It does not verify a running desktop session or an
-active Hermes profile; a detected Hermes profile is reported as unverified. For an end-to-end
+the saved desktop launcher targets that DB. For Hermes it reads `$HERMES_HOME` (or `~/.hermes`) and
+each profile under it: a profile that selects Teresis passes when its plugin files are not older
+than the CLI and its database opens at a supported schema, and a stale copy fails with the
+command that refreshes it. A profile with the plugin installed but not selected fails only when no
+profile uses Teresis. It does not verify a running desktop or Hermes session. For an end-to-end
 check, write a disposable fact in one agent and recall the same ID and scope in another, then
 remove the test fact.
 
@@ -431,7 +434,9 @@ Add `--capture-turns` to store each conversation turn for 30 days so recall and 
 past conversation. Use `--profile work` for a named profile, or add `--dry-run` to preview. The
 command uses the Hermes CLI on PATH (tested with Hermes 0.23.3), installs the local plugin, and
 shows the database it will use. Run the same command again after upgrading the CLI: it refreshes
-the profile's plugin files. It refuses to replace another external provider, a different
+the profile's plugin files. When the old copy is from before 0.2.0, which captured turns and
+auto-extracted rules by default, it names the settings the profile relied on and the commands that
+keep them on. It refuses to replace another external provider, a different
 Teresis DB pin, or a deliberately disabled plugin. Use the same path you gave `teresis setup --db`
 for other agents.
 Without `--db`, activation reuses the profile's configured database or chooses the standard shared
@@ -683,7 +688,7 @@ left intact. The separate CLI review commands above remain available to operator
 optimizes the FTS indexes. `teresis export > backup.jsonl` and `teresis import < backup.jsonl` round-trip
 the full history.
 
-`teresis scrub` finds auto-extracted rows that are one-off wants or system/compaction text, any non-episode row with source `hermes:pre-compress`, expired candidates, and unreviewed `auto-candidate` rows older than `--expiry-days` (14). It skips rows you promoted with `teresis review`. It is dry-run unless you pass `--apply`, `--apply` only soft-deletes, and nothing calls it automatically.
+`teresis scrub` finds auto-extracted rows that are one-off wants, system/compaction text or that the current extractor would not keep (for example a sentence that merely contains "never"), any non-episode row with source `hermes:pre-compress`, expired candidates, and unreviewed `auto-candidate` rows older than `--expiry-days` (14). It skips rows you promoted with `teresis review`. It is dry-run unless you pass `--apply`, `--apply` only soft-deletes, and nothing calls it automatically.
 
 ```bash
 teresis scrub --db "${TERESIS_DB:-$HOME/.local/share/teresis/memory.db}"

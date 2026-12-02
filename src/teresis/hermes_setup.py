@@ -73,10 +73,10 @@ def _read_teresis_yaml_config(hermes_home: Path) -> Dict[str, str]:
             continue
         indent = len(line) - len(line.lstrip(" "))
         if indent == 0:
-            in_plugins = stripped == "plugins:"
+            in_plugins = stripped.partition("#")[0].rstrip() == "plugins:"
             in_teresis = False
             continue
-        if in_plugins and not in_teresis and stripped == f"{PLUGIN_KEY}:":
+        if in_plugins and not in_teresis and stripped.partition("#")[0].rstrip() == f"{PLUGIN_KEY}:":
             in_teresis = True
             teresis_indent = indent
             continue

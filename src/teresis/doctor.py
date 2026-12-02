@@ -62,11 +62,14 @@ class Client:
 
 def clients(home: Path | None = None) -> list[Client]:
     h = home or Path.home()
+    # Like Hermes and `teresis hermes install`, honour $HERMES_HOME unless a home was given.
+    hermes_home = Path(os.environ["HERMES_HOME"]).expanduser() if home is None and os.environ.get("HERMES_HOME") \
+        else h / ".hermes"
     return [
         Client("claude-code", "Claude Code", h / ".claude.json", "json"),
         Client("cursor", "Cursor", h / ".cursor" / "mcp.json", "json"),
         Client("codex", "Codex", h / ".codex" / "config.toml", "toml"),
-        Client("hermes", "Hermes Agent", h / ".hermes", "hermes"),
+        Client("hermes", "Hermes Agent", hermes_home, "hermes"),
     ]
 
 
@@ -300,13 +303,127 @@ def _check_embedder() -> Check:
     return Check("embedder", bool(vec), f"{emb.name} → {len(vec)} dims")
 
 
+def _yaml_section(cfg: Path, section: str) -> dict[str, str]:
+    """Direct scalar children of a top-level ``section:`` in a Hermes config.yaml (zero deps)."""
+    try:
+        lines = cfg.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {}
+    out: dict[str, str] = {}
+    inside, child = False, -1
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent == 0:
+            inside, child = stripped.partition("#")[0].rstrip() == f"{section}:", -1
+            continue
+        if not inside:
+            continue
+        if child < 0:
+            child = indent
+        if indent == child and ":" in stripped:
+            key, value = stripped.split(":", 1)
+            out[key.strip()] = value.split(" #", 1)[0].strip().strip("'\"")
+    return out
+
+
+def _hermes_profiles(root: Path) -> list[tuple[str, Path]]:
+    """(name, home) for the default Hermes home and each named profile under it."""
+    found = [("default", root)]
+    profiles = root / "profiles"
+    if profiles.is_dir():
+        found.extend((p.name, p) for p in sorted(profiles.iterdir()) if p.is_dir())
+    return found
+
+
+def _check_hermes_profile(name: str, home: Path) -> tuple[Check, bool] | None:
+    """(check, selected) for one Hermes profile, or None when the profile has no Teresis at all.
+
+    ``selected`` is True when the profile's memory.provider is teresis."""
+    from .hermes_install import _plugin_version
+    from .hermes_setup import _PLUGIN_INIT, _profile_db_path, _read_teresis_yaml_config
+    from .store import SCHEMA_VERSION
+
+    label = "client:hermes" if name == "default" else f"client:hermes/{name}"
+    activate = f"teresis hermes install --activate --profile {name}"
+    provider = _yaml_section(home / "config.yaml", "memory").get("provider", "")
+    plugin = home / "plugins" / "teresis"
+    if provider != "teresis":
+        if os.path.lexists(plugin):
+            shown = provider or "the built-in memory"
+            return Check(label, False, f"{home}: Teresis plugin installed but memory.provider is {shown}; "
+                         f"run `{activate}` to select it"), False
+        return None
+    manifest = plugin / "plugin.yaml"
+    if not manifest.is_file():
+        return Check(label, False, f"{home}: memory.provider is teresis but {plugin} has no plugin.yaml; "
+                     f"run `{activate}`"), True
+    try:
+        found = _plugin_version(manifest.read_text(encoding="utf-8"))
+    except OSError as exc:
+        return Check(label, False, f"{manifest}: {exc}"), True
+    ours = _plugin_version(f"version: {__version__}")
+    shown = ".".join(map(str, found)) if found else "unknown"
+    if found is None or (ours is not None and found < ours):
+        wrapper = plugin / "__init__.py"
+        cli_copy = wrapper.is_file() and wrapper.read_text(encoding="utf-8", errors="replace") == _PLUGIN_INIT
+        fix = f"run `{activate}`" if cli_copy else "update it the way it was installed (for example `hermes plugins update teresis`)"
+        return Check(label, False, f"{home}: plugin files are Teresis {shown}, older than this CLI "
+                     f"({__version__}); {fix}"), True
+    cfg = _read_teresis_yaml_config(home)
+    configured = cfg.get("db_path", "")
+    db = _profile_db_path(configured, home.absolute())
+    if configured.strip() and not db.is_absolute():
+        return Check(label, False, f"{home}: plugins.teresis.db_path {configured!r} is not absolute"), True
+    capture = "on" if cfg.get("capture_turns", "").lower() == "true" else "off"
+    if db.exists():
+        try:
+            conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
+            try:
+                version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+                has_table = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                                         "AND name = 'memories'").fetchone() is not None
+                rows = (conn.execute("SELECT count(*) FROM memories WHERE deleted_at IS NULL").fetchone()[0]
+                        if has_table and version <= SCHEMA_VERSION else 0)
+            finally:
+                conn.close()
+        except sqlite3.Error as exc:
+            return Check(label, False, f"{home}: database {db} is not readable: {exc}"), True
+        if version > SCHEMA_VERSION:
+            return Check(label, False, f"{home}: database {db} has schema {version}, newer than this CLI "
+                         f"supports ({SCHEMA_VERSION}); upgrade Teresis"), True
+        where = f"{db} ({rows} memories)"
+    else:
+        where = f"{db} (created on first write)"
+    return Check(label, True, f"plugin {shown}, provider teresis, turn capture {capture}, db {where}"), True
+
+
+def _check_hermes(root: Path) -> list[Check]:
+    found = []
+    for name, home in _hermes_profiles(root):
+        try:
+            result = _check_hermes_profile(name, home)
+        except (OSError, ValueError) as exc:
+            result = (Check("client:hermes" if name == "default" else f"client:hermes/{name}", False,
+                            f"{home}: {exc}"), True)
+        if result:
+            found.append(result)
+    if any(selected for _, selected in found):
+        # Another profile uses Teresis: a copy left in a profile that does not select it is harmless.
+        for check, selected in found:
+            if not selected:
+                check.ok, check.detail = True, check.detail.replace(" to select it", " to use it there")
+    checks = [check for check, _ in found]
+    return checks or [Check("client:hermes", True, f"{root}: no Hermes profile uses Teresis "
+                            "(run `teresis hermes install --activate --profile <name>` to opt in)")]
+
+
 def _check_client(client: Client, db: Path) -> Check:
     name = f"client:{client.id}"
     if not client.detected():
         return Check(name, True, "not installed (skipped)")
-    if client.kind == "hermes":
-        return Check(name, False, f"{client.config}: active Hermes provider and db_path not verified; "
-                     f"check the selected profile uses Teresis and {db}")
     if not client.config.exists():
         return Check(name, False, f"{client.config} missing — run `teresis setup`")
     try:
@@ -343,7 +460,11 @@ def run_doctor(db: str | os.PathLike | None = None, *, home: Path | None = None,
         checks.append(Check("graph", False, str(exc)))
     prov_check, prov = _check_provenance(path)
     checks.append(prov_check)
-    checks.extend(_check_client(c, path) for c in clients(home))
+    for client in clients(home):
+        if client.kind == "hermes" and client.detected():
+            checks.extend(_check_hermes(client.config))
+        else:
+            checks.append(_check_client(client, path))
     failed = [c for c in checks if not c.ok]
     return {
         "provenance": prov,

@@ -18,6 +18,9 @@ _BUILTIN = {"", "default", "builtin", "built-in", "none"}
 _PROVIDER_KEY = "memory.provider"
 _DB_KEY = "plugins.teresis.db_path"
 _CAPTURE_KEY = "plugins.teresis.capture_turns"
+# Before 0.2.0 these were on by default; since then they are off unless the profile sets them.
+_OLD_DEFAULT_ON = ("plugins.teresis.capture_turns", "plugins.teresis.auto_extract")
+_DEFAULTS_FLIPPED_IN = (0, 2, 0)
 
 
 def _plugin_version(manifest_text: str) -> tuple[int, ...] | None:
@@ -209,6 +212,12 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
               else "updated" if updated else "configured"}
     if stale:
         result["plugin_update"] = f"{old_str} → {new_str}"
+        if old is not None and old < _DEFAULTS_FLIPPED_IN:
+            # The profile ran with these on without saying so; the new code turns them off.
+            unset = [key for key in _OLD_DEFAULT_ON
+                     if get(key) is None and not (capture_turns and key == _CAPTURE_KEY)]
+            if unset:
+                result["defaults_now_off"] = unset
 
     def capture_on() -> bool:
         value = get(_CAPTURE_KEY)

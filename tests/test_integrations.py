@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from teresis import MemoryStore
-from teresis.extract import extract
+from teresis.extract import extract, extraction_problem
 from teresis.hermes import TeresisMemoryProvider, install
 from teresis.http import make_handler
 from teresis.mcp import Server
@@ -64,6 +64,43 @@ class ExtractTests(unittest.TestCase):
         self.assertIn(("fact", "This repo uses SQLite for storage."), got)
         self.assertIn(("fact", "The codebase uses ruff for linting."), got)
         self.assertIn(("fact", "We run CI on GitHub Actions."), got)
+
+    def test_always_never_in_a_statement_is_not_a_standing_rule(self):
+        statements = [
+            "never was very good at chess anyway",
+            "never in my life will I buy that brand again",
+            "It's not that I never saw it, I just lost it",
+            "the staging services never restarted.",
+            "The same cause explains why the check at `store.py:85` can never be true.",
+            "I always say thanks and yet you keep doing it",
+            "The release branch is dirty with staged deletions: never change it or the worktrees.",
+            "Use a disposable HOME for the local run, never touch the real profiles.",
+            "you never listen",
+        ]
+        for text in statements:
+            with self.subTest(text=text):
+                self.assertEqual(extract(text), [])
+                self.assertEqual(extraction_problem(text, kind="procedure", source="hermes:auto-extract"),
+                                 "rejected-by-extractor")
+
+    def test_always_never_instructions_stay_explicit_rules(self):
+        rules = [
+            "Never force-push to main.",
+            "- never put credentials in prompts or logs.",
+            "Important: always run the tests before merging.",
+            "we always run the linter before merging.",
+            "You should never commit .env files.",
+            "Always be polite to customers.",
+            "Never proceed without approval.",
+        ]
+        for text in rules:
+            with self.subTest(text=text):
+                got = extract(text)
+                self.assertEqual([(c.kind, c.explicit) for c in got], [("procedure", True)])
+        self.assertEqual([(c.kind, c.explicit) for c in extract("I always use tabs.")], [("preference", True)])
+        # A decision that merely mentions "never" is found but is not an explicit standing rule.
+        self.assertEqual([(c.kind, c.explicit) for c in extract("We switched from npm to pnpm but it never worked.")],
+                         [("decision", False)])
 
     def test_agentic_patterns_still_skip_questions_and_hypotheticals(self):
         text = ("Should we switch to Bun? What if we moved to Deno?\n"
