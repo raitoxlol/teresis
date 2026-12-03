@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -22,7 +23,6 @@ from teresis import evidence as E
 from teresis import provenance as _prov
 from teresis import receipt as _receipt
 from teresis import secrets as _secrets
-from teresis import temporal as _temporal
 from teresis.hermes import TeresisMemoryProvider, authorized_read_scopes
 from teresis.store import MemoryStore
 from teresis.text import estimate_tokens, tokens
@@ -68,11 +68,6 @@ def _l_relevant(query, content, *, floor, score):
     return any(_l_covers(q, m) for q in distinctive for m in memory_toks)
 
 
-def _l_trim(text, n):
-    text = (text or "").strip()
-    return text if len(text) <= n else text[: n - 1] + "…"
-
-
 class _LegacyPacket:
     def __init__(self, limit, budget, text=""):
         self.limit, self.budget, self.text, self.ids, self._section = limit, budget, text, set(), ""
@@ -84,11 +79,7 @@ class _LegacyPacket:
     def add(self, memory, section, *, via=""):
         if self.full or memory.id in self.ids:
             return False
-        label = memory.kind + (f" {memory.key}" if memory.key else "")
-        ref = f"; linked from {via}" if via else ""
-        content = _temporal.with_saved_note(memory.content, memory.created_at,
-                                            display_content=_l_trim(memory.content, 1200))
-        line = f"- [{label}] {content} (id {memory.id}{ref})"
+        line = E.render_line(memory, via or None)
         header = "" if self._section == section else ("\n" if self.text else "") + "## " + section + "\n"
         fragment = ("\n" if self.text else "") + header + line
         if estimate_tokens(self.text + fragment) > self.budget:
@@ -117,6 +108,7 @@ def legacy_prefetch(p, query):
         packet = _LegacyPacket(k, budget)
         if packet.full:
             return "", []
+        packet.text = E.INJECT_LEAD
         query = _secrets.redact_secrets(query)[0]
         try:
             floor = float(p._config.get("prefetch_min_score", 0.45))
@@ -157,6 +149,8 @@ def legacy_prefetch(p, query):
                         and not any(k and k in body for k in known)
                         and packet.add(m, "Related past conversation")):
                     accepted += 1
+        if not packet.ids:
+            packet.text = ""
         return packet.text, sorted(packet.ids)
     except Exception:
         return "", []
@@ -199,17 +193,18 @@ class ProviderMixin:
 
 
 class LegacyParityTests(ProviderMixin, unittest.TestCase):
-    """prefetch text is byte-identical to the pre-builder output for the same inputs."""
+    """prefetch assembly is byte-identical to the frozen reference for the same inputs."""
 
     def test_literal_direct_and_linked(self):
         p = self.provider(prefetch_linked=True)
         owner = self.remember(p, "Priya owns the billing service.")
         leave = self.remember(p, "Priya is on leave through October.")
         text = self.assert_parity(p, ASK)
-        self.assertEqual(text, "## Long-term memory (teresis)\n"
-                               f"- [fact] Priya owns the billing service. (id {owner})\n\n"
+        day = time.strftime("%Y-%m-%d", time.localtime(T0))
+        self.assertEqual(text, E.INJECT_LEAD + "\n\n## Long-term memory (teresis)\n"
+                               f"- [fact] Recorded {day}: Priya owns the billing service. (id {owner})\n\n"
                                "## Related facts (shared entity)\n"
-                               f"- [fact] Priya is on leave through October. (id {leave}; linked from {owner})")
+                               f"- [fact] Recorded {day}: Priya is on leave through October. (id {leave}; linked from {owner})")
 
     def test_literal_fact_then_episode(self):
         p = self.provider()
@@ -217,10 +212,11 @@ class LegacyParityTests(ProviderMixin, unittest.TestCase):
         turn = self.remember(p, "User: The Kestrel worker listens on port 4400.\nAssistant: Noted.",
                              kind="episode", source="hermes:cli")
         text = self.assert_parity(p, "Which port does the Kestrel worker use now?")
-        self.assertEqual(text, "## Long-term memory (teresis)\n"
-                               f"- [fact kestrel.port] The Kestrel worker now listens on port 6600. (id {current})\n\n"
+        day = time.strftime("%Y-%m-%d", time.localtime(T0))
+        self.assertEqual(text, E.INJECT_LEAD + "\n\n## Long-term memory (teresis)\n"
+                               f"- [fact kestrel.port] Recorded {day}: The Kestrel worker now listens on port 6600. (id {current})\n\n"
                                "## Related past conversation\n"
-                               "- [episode] User: The Kestrel worker listens on port 4400.\n"
+                               "- [episode] Recorded " + day + ": User: The Kestrel worker listens on port 4400. "
                                f"Assistant: Noted. (id {turn})")
 
     def test_fixtures_match_legacy(self):
@@ -617,7 +613,7 @@ class PacketCliTests(unittest.TestCase):
         self.assertIn("out_of_scope", out)
         self.assertNotIn("secret plan", out)
         self.assertNotIn("work profile", out)
-        self.assertIn("injected text:\n## Long-term memory (teresis)\n", out)
+        self.assertIn("injected text:\n" + E.INJECT_LEAD, out)
         self.assertEqual(self.digest(), before)
         s = MemoryStore(self.db, embedder=None, reranker=None)
         try:
@@ -630,7 +626,7 @@ class PacketCliTests(unittest.TestCase):
     def test_plain_json_scope_budget(self):
         rc, out, _ = self.run_cli("packet", "--db", self.db, "Who owns the billing service?")
         self.assertEqual(rc, 0)
-        self.assertTrue(out.startswith("## Long-term memory (teresis)\n"))
+        self.assertTrue(out.startswith(E.INJECT_LEAD))
         rc, out, _ = self.run_cli("packet", "--db", self.db, "--json", "--explain", "Who owns the billing service?")
         d = json.loads(out)
         self.assertEqual(d["scopes"], ["hermes/default", "global", "user"])

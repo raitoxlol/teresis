@@ -22,6 +22,7 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 from . import embed as _embed
 from . import entities as _entities
 from . import provenance as _prov
+from . import rendering as _rendering
 from . import secrets as _secrets
 from . import temporal as _temporal
 from . import text as T
@@ -2095,18 +2096,33 @@ class MemoryStore:
         """A ready-to-inject prompt block: pinned + relevant + important memories within a token budget."""
         active, aparams = self._active_sql("m")
         scope_sql, sparams = self._scope_filter(scope, inherit)
+        label_scope = scope if isinstance(scope, str) else ",".join(scope)
         pinned = self._q(
             f"SELECT * FROM memories m WHERE m.pinned=1 AND {active} AND {scope_sql} ORDER BY importance DESC",
             [*aparams, *sparams],
         )
-        chosen = {r["id"]: Memory.from_row(r) for r in pinned}
+
+        def injectable(m: Memory) -> bool:
+            return _prov.injectable(m.kind, m.content, m.meta, m.source)[0]
+
+        chosen = {}
+        for r in pinned:
+            m = Memory.from_row(r)
+            if injectable(m):
+                chosen[m.id] = m
+
+        def line_cost(m: Memory) -> int:
+            return T.estimate_tokens(_rendering.recorded_line(m, max_chars=1200)) + 1
+
+        fixed_cost = T.estimate_tokens(
+            f"<memory scope=\"{label_scope}\">\n{_rendering.INJECT_LEAD}\n</memory>") + 1
 
         def fill(mems: list[Memory]) -> None:
-            used = sum(T.estimate_tokens(m.content) + 8 for m in chosen.values())
+            used = fixed_cost + sum(line_cost(m) for m in chosen.values())
             for m in mems:
-                cost = T.estimate_tokens(m.content) + 8
-                if (m.meta or {}).get("corrected_by") in chosen:
+                if not injectable(m) or (m.meta or {}).get("corrected_by") in chosen:
                     continue  # its correction is already in the block: the old statement would contradict it
+                cost = line_cost(m)
                 if m.id not in chosen and used + cost <= budget_tokens:
                     chosen[m.id] = m
                     used += cost
@@ -2116,11 +2132,9 @@ class MemoryStore:
         fill(self.recall("", scope=scope, inherit=inherit, k=200, exclude_kinds=exclude_kinds, touch=touch))
         if not chosen:
             return ""
-        label_scope = scope if isinstance(scope, str) else ",".join(scope)
-        lines = [f"<memory scope=\"{label_scope}\">"]
+        lines = [f"<memory scope=\"{label_scope}\">", _rendering.INJECT_LEAD]
         for m in chosen.values():
-            label = m.kind + (f" {m.key}" if m.key else "")
-            lines.append(f"- [{label}] {m.content}")
+            lines.append(_rendering.recorded_line(m, max_chars=1200))
         lines.append("</memory>")
         return "\n".join(lines)
 

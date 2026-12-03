@@ -17,9 +17,10 @@ from functools import lru_cache
 from typing import Any, Callable, Iterable, Optional, Sequence
 
 from . import provenance as _prov
+from . import rendering as _rendering
 from . import secrets as _secrets
-from . import temporal as _temporal
 from .store import Memory, scope_chain
+from .rendering import INJECT_LEAD
 from .text import estimate_tokens, tokens
 
 ITEM_CHARS = 1200  # per memory in the injected block, so one legacy row cannot crowd out the rest
@@ -102,21 +103,17 @@ def describe(reason: str) -> str:
 # -- rendering ------------------------------------------------------------------------------
 
 def _trim(text: str, n: int) -> str:
-    text = (text or "").strip()
-    return text if len(text) <= n else text[: n - 1] + "…"
+    return _rendering.trim(text, n)
 
 
 def render_content(memory: Memory) -> str:
-    """The text injected for one memory: trimmed, plus the day it was saved when it says
+    """The text injected for one memory: flattened, trimmed, plus the day it was saved when it says
     "tomorrow" or "next week" (detected on the full content, so a trimmed phrase still counts)."""
-    return _temporal.with_saved_note(memory.content, memory.created_at,
-                                     display_content=_trim(memory.content, ITEM_CHARS))
+    return _rendering.memory_content(memory, max_chars=ITEM_CHARS)
 
 
 def render_line(memory: Memory, via: str | None = None) -> str:
-    label = memory.kind + (f" {memory.key}" if memory.key else "")
-    ref = f"; linked from {via}" if via else ""
-    return f"- [{label}] {render_content(memory)} (id {memory.id}{ref})"
+    return _rendering.recorded_line(memory, max_chars=ITEM_CHARS, via=via)
 
 
 def _fragment(has_text: bool, prev_section: str, section: str, line: str) -> str:
@@ -129,11 +126,11 @@ def _fragment(has_text: bool, prev_section: str, section: str, line: str) -> str
 
 def render(items: Iterable["PacketItem"]) -> str:
     """The prompt text for ``items``."""
-    text, section = "", ""
+    body, section = "", ""
     for it in items:
-        text += _fragment(bool(text), section, it.section, it.text)
+        body += _fragment(bool(body), section, it.section, it.text)
         section = it.section
-    return text
+    return INJECT_LEAD + "\n\n" + body if body else ""
 
 
 # -- the relevance gate (prefetch only; tool recall does not use it) -------------------------
@@ -306,10 +303,11 @@ class Packet:
         total = estimate_tokens(self.text + fragment)
         if total > self.budget:
             return OVER_BUDGET
+        before = estimate_tokens(self.text) if self.items else 0
         origin = _prov.effective_origin(m.meta, m.source, m.kind)
         self.items.append(PacketItem(
             m.id, m.kind, m.key, m.scope, role, reason, section, line,
-            total - (estimate_tokens(self.text) if self.text else 0), via=via, score=m.score,
+            total - before, via=via, score=m.score,
             origin=origin, trust=_prov.trust_of(origin), created_at=m.created_at, expires_at=m.expires_at))
         self.text += fragment
         self._ids.add(m.id)
@@ -347,6 +345,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     if p.full:
         p.empty_reason = BUDGET_ZERO if p.budget <= 0 else LIMIT_ZERO
         return p
+    p.text = INJECT_LEAD
     q = _secrets.redact_secrets(query)[0]
     p.query = q
     floor = opts.min_score
@@ -429,6 +428,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
         _explain_misses(store, p, episode_stage)
     if not p._ids:
         p.empty_reason = _empty_reason(p)
+        p.text = ""
     return p
 
 

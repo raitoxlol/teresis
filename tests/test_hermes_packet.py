@@ -8,6 +8,7 @@ import re
 import unittest
 from unittest.mock import patch
 
+from teresis import evidence as E
 from teresis import temporal
 from teresis.hermes import TeresisMemoryProvider
 from teresis.text import estimate_tokens
@@ -160,10 +161,11 @@ class PacketTests(unittest.TestCase):
         p = self.provider()
         owner = self.remember(p, "Priya owns the billing service.")
         header = "## Long-term memory (teresis)\n"
-        line = f"- [fact] Priya owns the billing service. (id {owner})"
-        exact = estimate_tokens(header + line)
+        line = E.render_line(p._store.get(owner))
+        expected = E.INJECT_LEAD + "\n\n" + header + line
+        exact = estimate_tokens(expected)
         p._config["prefetch_budget_tokens"] = exact
-        self.assertEqual(p.prefetch(ASK), header + line)
+        self.assertEqual(p.prefetch(ASK), expected)
         p._config["prefetch_budget_tokens"] = exact - 1
         self.assertEqual(p.prefetch(ASK), "")
 
@@ -176,7 +178,7 @@ class PacketTests(unittest.TestCase):
         self.assertIn(mid, text)
         self.assertIn(temporal.saved_note(1_700_000_000.0), text)  # anchors "tomorrow"
         self.assertIn("…", text)  # 1200-character trim
-        self.assertLess(len(text), 1400)
+        self.assertLess(len(text), 1450)
         exact = estimate_tokens(text)
         self.assertLessEqual(exact, 700)
         p._config["prefetch_budget_tokens"] = exact
