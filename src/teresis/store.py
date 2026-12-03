@@ -353,6 +353,8 @@ _TERMS_MAX_CHARS = 16 << 20
 _TERMS_MAX_TERMS = 400_000
 _STATS_MAX = 64
 _STATS_MAX_DF = 1024
+_INDEX_TERMS_MAX = 1024
+_INDEX_TERM_MAX_CHARS = 128
 # Visible rows from which document counts say how common a word really is (see ``_idf``).
 _ROBERTSON_MIN_ROWS = 100
 
@@ -376,6 +378,25 @@ def _index_tokenizer():
             return tokens
 
         yield tokenize
+
+
+class _LazyIndexTokenizer:
+    """Create the scratch FTS index only when a scan actually has uncached text."""
+
+    def __init__(self) -> None:
+        self._cm = None
+        self._fn = None
+
+    def __call__(self, texts: Sequence[str]) -> list[list[str]]:
+        if self._fn is None:
+            self._cm = _index_tokenizer()
+            self._fn = self._cm.__enter__()
+        return self._fn(texts)
+
+    def close(self) -> None:
+        if self._cm is not None:
+            self._cm.__exit__(None, None, None)
+            self._cm = self._fn = None
 
 
 def _idf(total: int, df: int) -> float:
@@ -638,6 +659,7 @@ class MemoryStore:
         self.embedder = _embed.from_env() if embedder == "env" else embedder
         self.reranker = _embed.reranker_from_env() if reranker == "env" else reranker
         self.w = weights or Weights()
+        self._index_terms: OrderedDict[str, tuple[str, ...]] = OrderedDict()
         if (override := os.environ.get("TERESIS_WEIGHTS")) and weights is None:
             try:  # e.g. TERESIS_WEIGHTS={entity_hop: 0.25} for A/B benchmarking
                 self.w = replace(self.w, **json.loads(override))
@@ -1883,14 +1905,30 @@ class MemoryStore:
         """BM25 (k1=1.2, b=0.75; content 1.0, tags 0.6, key 1.5) of ``rows`` for the OR-query
         ``fq``, with document counts and lengths taken only from rows matching ``base_where``."""
         terms = [t[1:-1].replace('""', '"') for t in fq.split(" OR ") if len(t) >= 2]
-        with _index_tokenizer() as tokenize:
+        tokenize = _LazyIndexTokenizer()
+        try:
             unique = {}
-            for term, words in zip(terms, tokenize(terms)):
-                if words:
-                    unique.setdefault(tuple(words), term)
+            missing = []
+            for term in terms:
+                if (words := self._index_terms.get(term)) is not None:
+                    self._index_terms.move_to_end(term)
+                    if words:
+                        unique.setdefault(tuple(words), term)
+                else:
+                    missing.append(term)
+            if missing:
+                for term, words in zip(missing, tokenize(missing)):
+                    if len(term) <= _INDEX_TERM_MAX_CHARS:
+                        while len(self._index_terms) >= _INDEX_TERMS_MAX:
+                            self._index_terms.popitem(last=False)
+                        self._index_terms[term] = tuple(words)
+                    if words:
+                        unique.setdefault(tuple(words), term)
             total, avgdl, df = self._visible_stats(base_where, base_params, list(unique.values()))
             query = [(words[0], words[1:], _idf(total, df[t])) for words, t in unique.items()]
             return self._bm25_rows(rows, query, avgdl, tokenize)
+        finally:
+            tokenize.close()
 
     def _bm25_rows(self, rows, query, avgdl, tokenize):
         k1, b = 1.2, 0.75
