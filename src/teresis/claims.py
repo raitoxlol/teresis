@@ -75,7 +75,7 @@ def _claim_from_match(text: str, attribute: str, match) -> Claim:
     return Claim(attribute, value, frame, review.polarity(text))
 
 
-@lru_cache(maxsize=8192)
+@lru_cache(maxsize=1024)
 def parse(text: str) -> Claim | None:
     attribute, match = _slot_match(text)
     if match is None:
@@ -107,7 +107,7 @@ def _without_cues(text: str) -> str:
     return _blank_spans(text, [m.span() for m in CUE.finditer(text) if m.end() > m.start()])
 
 
-@lru_cache(maxsize=8192)
+@lru_cache(maxsize=1024)
 def _negative(text: str) -> bool:
     from . import review
 
@@ -115,7 +115,7 @@ def _negative(text: str) -> bool:
     return bool(review.polarity(plain) & _NEGATIVE_WORDS)
 
 
-@lru_cache(maxsize=8192)
+@lru_cache(maxsize=1024)
 def _comparison_terms_cached(text: str) -> frozenset[str]:
     spans = [m.span() for m in _POLARITY_SPAN.finditer(text)]
     spans.extend(m.span() for m in CUE.finditer(text) if m.end() > m.start())
@@ -138,7 +138,7 @@ def _terms_without_polarity(text: str) -> set[str]:
     return T.term_set(_blank_spans(text, [m.span() for m in _POLARITY_SPAN.finditer(text)]))
 
 
-@lru_cache(maxsize=8192)
+@lru_cache(maxsize=1024)
 def _copula_terms_cached(text: str) -> tuple[frozenset[str], frozenset[str]] | None:
     parts = _copula_parts(text)
     if parts is None:
@@ -154,7 +154,7 @@ def _copula_terms(text: str) -> tuple[set[str], set[str]] | None:
     return set(parts[0]), set(parts[1])
 
 
-@lru_cache(maxsize=8192)
+@lru_cache(maxsize=1024)
 def _digit_split_cached(text: str) -> tuple[frozenset[str], frozenset[str]]:
     terms = frozenset(T.term_set(text))
     digits = frozenset(term for term in terms if any(ch.isdigit() for ch in term))
