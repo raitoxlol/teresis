@@ -75,6 +75,7 @@ def _claim_from_match(text: str, attribute: str, match) -> Claim:
     return Claim(attribute, value, frame, review.polarity(text))
 
 
+@lru_cache(maxsize=8192)
 def parse(text: str) -> Claim | None:
     attribute, match = _slot_match(text)
     if match is None:
