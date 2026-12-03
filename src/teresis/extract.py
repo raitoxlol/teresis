@@ -129,6 +129,8 @@ _SYSTEM_SENTENCE = re.compile(
 
 _MEMORY_BLOCK = re.compile(r"<\s*memory-context\b[^>]*>[\s\S]*?</\s*memory-context\s*>", re.I)
 _MEMORY_UNCLOSED = re.compile(r"<\s*memory-context\b[^>]*>[\s\S]*$", re.I)
+_MEMORY_SCOPE_BLOCK = re.compile(r"<\s*memory\s+scope\s*=\s*[\"'][^>]*>[\s\S]*?</\s*memory\s*>", re.I)
+_MEMORY_SCOPE_UNCLOSED = re.compile(r"<\s*memory\s+scope\s*=\s*[\"'][^>]*>[\s\S]*$", re.I)
 _SYSTEM_NOTE = re.compile(r"\[System note:[^\]]*\]", re.I)
 _OOB = re.compile(r"\[/?OUT-OF-BAND USER MESSAGE[^\]]*\]", re.I)
 _TERESIS_HEAD = re.compile(
@@ -172,8 +174,8 @@ def _strip_speaker(text: str) -> str:
 def user_authored_text(text: str) -> str:
     """Text safe to treat as something the user wrote.
 
-    Empty means "do not extract". Strips Teresis's own ``<memory-context>``
-    block so a prefetch cannot be saved again. Compaction summaries, system
+    Empty means "do not extract". Strips Teresis's own memory wrappers
+    so injected context cannot be saved again. Compaction summaries, system
     prompts, kanban wrappers and tool dumps are cut off, including any text
     after the marker.
     """
@@ -182,6 +184,8 @@ def user_authored_text(text: str) -> str:
         return ""
     cleaned = _MEMORY_BLOCK.sub("\n", raw)
     cleaned = _MEMORY_UNCLOSED.sub("\n", cleaned)
+    cleaned = _MEMORY_SCOPE_BLOCK.sub("\n", cleaned)
+    cleaned = _MEMORY_SCOPE_UNCLOSED.sub("\n", cleaned)
     cleaned = _TERESIS_HEAD.sub("\n", cleaned)
     cleaned = _INJECTION_BULLET.sub("\n", cleaned)
     cleaned = _SYSTEM_NOTE.sub("\n", cleaned)
