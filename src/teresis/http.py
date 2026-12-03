@@ -13,6 +13,7 @@ import hmac
 import ipaddress
 import json
 import os
+from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__
@@ -31,6 +32,30 @@ def _is_loopback(host: str) -> bool:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+def _hostname(value: str) -> str:
+    try:
+        return (urlsplit("//" + (value or "").strip()).hostname or "").strip("[]")
+    except ValueError:
+        return ""
+
+
+def browser_allowed(headers) -> bool:
+    """Loopback browser guard: DNS-rebinding Hosts and cross-site Origins are not local clients."""
+    if not _is_loopback(_hostname(headers.get("Host", ""))):
+        return False
+    origin = headers.get("Origin")
+    if not origin:
+        return True
+    try:
+        return _is_loopback(urlsplit(origin).hostname or "")
+    except ValueError:
+        return False
+
+
+def json_content_type(headers) -> bool:
+    return (headers.get("Content-Type") or "").split(";", 1)[0].strip().lower() == "application/json"
 
 
 def make_handler(server: Server, token: str | None):
@@ -55,6 +80,8 @@ def make_handler(server: Server, token: str | None):
             return hmac.compare_digest(got, f"Bearer {token}")
 
         def do_GET(self):
+            if not browser_allowed(self.headers):
+                return self._send(403, {"error": "loopback clients only"})
             if not self._authorized():
                 return self._send(401, {"error": "unauthorized"})
             if self.path == "/health":
@@ -64,12 +91,21 @@ def make_handler(server: Server, token: str | None):
             self._send(404, {"error": "not found"})
 
         def do_POST(self):
+            if not browser_allowed(self.headers):
+                return self._send(403, {"error": "loopback clients only"})
             if not self._authorized():
                 return self._send(401, {"error": "unauthorized"})
+            if not json_content_type(self.headers):
+                return self._send(415, {"error": "Content-Type must be application/json"})
             name = self.path.removeprefix("/tools/")
             if not self.path.startswith("/tools/") or name not in _NAMES:
                 return self._send(404, {"error": f"unknown tool: {name}"})
-            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return self._send(400, {"error": "bad Content-Length"})
+            if length < 0:
+                return self._send(400, {"error": "bad Content-Length"})
             if length > _MAX_BODY:
                 return self._send(413, {"error": "body too large"})
             try:
