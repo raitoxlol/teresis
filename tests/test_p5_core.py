@@ -90,7 +90,8 @@ class HttpPermission(_Case):
         self.addCleanup(httpd.shutdown)
         req = urllib.request.Request(
             f"http://127.0.0.1:{httpd.server_address[1]}/tools/memory_recall",
-            data=json.dumps({"query": "code", "scope": "hermes/other"}).encode(), method="POST")
+            data=json.dumps({"query": "code", "scope": "hermes/other"}).encode(), method="POST",
+            headers={"Content-Type": "application/json"})
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(req, timeout=10)
         with caught.exception as err:

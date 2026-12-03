@@ -603,7 +603,7 @@ class HttpTests(unittest.TestCase):
 
             def call(path, body=None, token="tok"):
                 req = urllib.request.Request(base + path, data=json.dumps(body).encode() if body is not None else None,
-                                             headers={"Authorization": f"Bearer {token}"})
+                                             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
                 try:
                     with urllib.request.urlopen(req) as r:
                         return r.status, json.loads(r.read())
@@ -619,6 +619,21 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(body["memories"][0]["content"], "Port is 4000")
             self.assertEqual(call("/tools/nope", {})[0], 404)
             self.assertEqual(call("/tools/memory_update", {"id": "missing", "content": "x"})[0], 400)
+
+            def raw(path, body=b"{}", headers=None):
+                req = urllib.request.Request(base + path, data=body, method="POST", headers=headers or {})
+                try:
+                    with urllib.request.urlopen(req) as r:
+                        return r.status, json.loads(r.read())
+                except urllib.error.HTTPError as e:
+                    with e:
+                        return e.code, json.loads(e.read())
+
+            self.assertEqual(raw("/tools/memory_recall", headers={"Content-Type": "text/plain", "Authorization": "Bearer tok"})[0], 415)
+            self.assertEqual(raw("/tools/memory_recall", headers={"Content-Type": "application/json", "Authorization": "Bearer tok",
+                                                                  "Origin": "http://evil.example"})[0], 403)
+            self.assertEqual(raw("/tools/memory_recall", headers={"Content-Type": "application/json", "Authorization": "Bearer tok",
+                                                                  "Host": "evil.example"})[0], 403)
             httpd.shutdown()
             httpd.server_close()
             store.close()

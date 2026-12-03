@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
-from .http import _is_loopback
+from .http import _MAX_BODY, _is_loopback, browser_allowed, json_content_type
 from .store import MemoryStore
 
 _INDEX = r"""<!doctype html>
@@ -341,7 +341,7 @@ def make_handler(store: MemoryStore, token: str | None = None):
 
         def _body(self) -> dict[str, Any]:
             try:
-                n = int(self.headers.get("Content-Length") or 0)
+                n = max(0, int(self.headers.get("Content-Length") or 0))
                 raw = self.rfile.read(n) if n else b"{}"
                 data = json.loads(raw or b"{}")
                 return data if isinstance(data, dict) else {}
@@ -350,6 +350,8 @@ def make_handler(store: MemoryStore, token: str | None = None):
 
         # -- routes -------------------------------------------------------
         def do_GET(self) -> None:  # noqa: N802
+            if not browser_allowed(self.headers):
+                return self._error(403, "loopback clients only")
             path = urlparse(self.path).path
             if path.startswith("/api/") and not self._authorized():
                 return self._error(401, "missing or bad TERESIS_UI_TOKEN")
@@ -368,7 +370,7 @@ def make_handler(store: MemoryStore, token: str | None = None):
                     qs = parse_qs(urlparse(self.path).query)
                     scope = (qs.get("scope") or [None])[0]
                     kind = (qs.get("kind") or [None])[0]
-                    limit = min(int((qs.get("limit") or ["100"])[0]), 500)
+                    limit = max(0, min(int((qs.get("limit") or ["100"])[0]), 500))
                     where = ["m.deleted_at IS NULL"]
                     params: list[Any] = []
                     if scope:
@@ -419,8 +421,20 @@ def make_handler(store: MemoryStore, token: str | None = None):
                 self._error(400, str(exc))
 
         def do_POST(self) -> None:  # noqa: N802
+            if not browser_allowed(self.headers):
+                return self._error(403, "loopback clients only")
             if not self._authorized():
                 return self._error(401, "missing or bad TERESIS_UI_TOKEN")
+            if not json_content_type(self.headers):
+                return self._error(415, "Content-Type must be application/json")
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return self._error(400, "bad Content-Length")
+            if length < 0:
+                return self._error(400, "bad Content-Length")
+            if length > _MAX_BODY:
+                return self._error(413, "body too large")
             path = urlparse(self.path).path
             body = self._body()
             try:

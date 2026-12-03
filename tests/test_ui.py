@@ -46,6 +46,18 @@ class UiTests(unittest.TestCase):
         self.assertIn("teresis", body)
         self.assertIn("memory inspector", body)
 
+
+    def test_post_rejects_browser_cross_site_shapes(self):
+        for headers in (
+            {"Authorization": "Bearer tok", "Content-Type": "text/plain"},
+            {"Authorization": "Bearer tok", "Content-Type": "application/json", "Origin": "http://evil.example"},
+            {"Authorization": "Bearer tok", "Content-Type": "application/json", "Host": "evil.example"},
+        ):
+            req = urllib.request.Request(self.base + "/api/memories", data=b"{}", method="POST", headers=headers)
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(req)
+            self.assertIn(caught.exception.code, (403, 415))
+
     def test_stats_scopes_and_list(self):
         _, stats = self.get("/api/stats")
         self.assertEqual(stats["active"], 1)
