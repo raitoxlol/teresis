@@ -1,4 +1,6 @@
-# Draft upstream issue (not filed): pass an explicit `turn_origin` to memory providers
+# Upstream issue: pass an explicit `turn_origin` to memory providers
+
+Filed as [NousResearch/hermes-agent#163929](https://github.com/NousResearch/hermes-agent/issues/163929). This copy is the reference text.
 
 Target: Hermes Agent, `MemoryProvider.sync_turn` / `on_pre_compress`.
 

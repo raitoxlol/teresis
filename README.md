@@ -676,7 +676,7 @@ teresis review reject <id> [<id>…]  # soft-delete
 teresis doctor                      # counts by origin/kind, candidate queue, untrusted rows
 ```
 
-Hermes passes `turn_author` and `platform`, not an explicit origin for the turn. A proposal for a `turn_origin` argument is in [`docs/upstream-issue-turn-origin.md`](docs/upstream-issue-turn-origin.md). It is a draft and has not been filed.
+Hermes passes `turn_author` and `platform`, not an explicit origin for the turn. A proposal for a `turn_origin` argument is filed upstream as [hermes-agent#163929](https://github.com/NousResearch/hermes-agent/issues/163929); the reference text is in [`docs/upstream-issue-turn-origin.md`](docs/upstream-issue-turn-origin.md).
 
 #### Receipts
 
