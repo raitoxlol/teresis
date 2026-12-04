@@ -209,6 +209,14 @@ class PacketTests(unittest.TestCase):
             self.assertIn("Biscuit", p.prefetch(question))
         self.assertEqual(p.prefetch("Let me try and add that"), "")
 
+    def test_facts_leave_room_for_past_conversation(self):
+        p = self.provider()
+        for i in range(40):
+            self.remember(p, f"Kestrel worker {i} runs on host {i * 7} in rack {i * 13}.")
+        self.remember(p, "User: The Kestrel worker should be named Biscuit.\nAssistant: Noted.",
+                      kind="episode", source="hermes:cli")
+        self.assertIn("Biscuit", p.prefetch("Kestrel worker name"))
+
     @patch.object(E, "MAX_EPISODES", 2)
     def test_episodes_are_capped(self):
         p = self.provider()

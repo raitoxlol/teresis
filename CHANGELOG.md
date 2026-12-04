@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.5.1
+
+### Fixed
+- Many saved facts no longer crowd past conversation out of Hermes's memory. Past conversation keeps a share of the slots, and `prefetch_k` is now 16 instead of 10.
+
 ## v0.5.0
 
 ### Changed

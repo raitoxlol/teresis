@@ -409,7 +409,10 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
             if why:
                 p.dropped.append(_drop(m, ROLE_CORE, why))
 
-    direct = store.recall(q, scope=list(scopes), inherit=p.inherit, k=min(60, max(12, 3 * p.limit)),
+    # Facts may not take every slot: a third of what is left is kept for past conversation.
+    kept = max(0, p.limit - len(p._ids)) // 3 if opts.episodes else 0
+    p.limit -= kept
+    direct = store.recall(q, scope=list(scopes), inherit=p.inherit, k=min(60, max(12, 3 * (p.limit + kept))),
                           exclude_kinds=["episode", _prov.CANDIDATE_KIND], touch=False, expand_entities=False)
     anchors: list[Memory] = []
     # The trust gate is reported before relevance (both are pure, so the order changes no
@@ -449,6 +452,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
             else:
                 anchors.append(peer)
 
+    p.limit += kept
     episode_stage = ""  # why the episode stage did not run, if it did not
     if p.full:
         episode_stage = PACKET_FULL

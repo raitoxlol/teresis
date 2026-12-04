@@ -74,7 +74,7 @@ DEFAULTS: Dict[str, Any] = {
     "db_path": "",             # empty: $TERESIS_DB, else ~/.local/share/teresis/memory.db (shared with MCP agents)
     "scope": "",               # empty: hermes/<agent_identity>
     "extra_scopes": "user",    # comma-separated scopes also searched on recall
-    "prefetch_k": 10,
+    "prefetch_k": 16,
     "prefetch_budget_tokens": 1500,
     "prefetch_linked": False,
     "prefetch_core": True,
@@ -850,7 +850,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
              "turn_author is a person.", "default": ""},
             {"key": "episode_ttl_days", "description": "Days to keep episodes (0 = forever).", "type": "integer",
              "default": 0, "minimum": 0},
-            {"key": "prefetch_k", "description": "Max memories injected per turn.", "type": "integer", "default": 10,
+            {"key": "prefetch_k", "description": "Max memories injected per turn.", "type": "integer", "default": 16,
              "minimum": 0, "maximum": 30},
             {"key": "prefetch_budget_tokens", "description": "Estimated token cap on the full rendered memory block, including episodes and citations; 0 disables prefetch.",
              "type": "integer", "default": 1500, "minimum": 0},
