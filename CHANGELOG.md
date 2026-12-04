@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.4.0
+
+**Before you upgrade:** the database moves to schema version 4 the first time v0.4.0 opens it. v0.3.x refuses to open it after that. To be able to go back, install v0.4.0 and run `teresis backup --out FILE` before starting any agent. The backup stays in the old format.
+
+### Added
+- **Standing memory in Hermes.** Pinned memories and keyed facts about the user are in every non-trivial turn, even when they share no word with the question. Up to 6 rows, inside the same token budget and trust checks. `teresis user` lists them. `prefetch_core: false` turns this off.
+- **Typed relations.** Teresis records simple relations from what you save (prefers, uses, listens on, located in, scheduled at) and uses them to find a fact that shares no word with the question. Rules only, no model. Run `teresis relations rebuild` once to cover memories saved before this release.
+- **Review tab in `teresis ui`.** Approve or reject waiting memories with one click.
+- **`teresis backup --out FILE`** makes a consistent copy of the database while agents keep writing.
+- **`memory_recall` over MCP takes `as_of`**, a date or timestamp, and answers with what was true then.
+- `memory_why` says when Hermes prefetch failed, instead of looking the same as having no memory.
+
+### Changed
+- Automatic memory is shown to the model as dated past records, not as instructions.
+- Writing and recalling are faster: the write-and-recall benchmark went from 2.74 s to 1.42 s.
+
+### Security
+- `sync merge` redacts secrets, and another machine can no longer mark its memories as typed by you.
+- Secrets in a recall query are redacted before the query goes to an embedding server.
+- The local web UI and HTTP API reject requests made by other websites in your browser.
+- `memory_context` applies the same trust checks as automatic recall.
+- MCP number arguments are limited to their allowed range. A negative `k` used to return every memory in scope.
+
+### Benchmarks
+- LoCoMo retrieval is unchanged from v0.3.1: the same top 20 memories for all 1,540 questions, recall_any@5 0.686, query p50 17 ms. Answer accuracy (mem0 paper method, one run each): 71.2 with no model and 75.8 with `embeddinggemma`. The same runs on v0.3.1 gave 71.0 and 76.2, which is grading noise.
+
 ## v0.3.1
 
 ### Added
