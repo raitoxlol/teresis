@@ -64,6 +64,7 @@ except Exception:
 
 _NO_WRITE_CONTEXTS = {"subagent", "cron", "flush"}
 _WRITE_TOOLS = {"memory_remember", "memory_update", "memory_forget", "memory_feedback"}
+_PREFETCH_ERROR = "recall_failed"  # fixed category: exception text can contain paths or secrets
 
 DEFAULTS: Dict[str, Any] = {
     "db_path": "",             # empty: $TERESIS_DB, else ~/.local/share/teresis/memory.db (shared with MCP agents)
@@ -285,6 +286,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._last_reasons: Dict[str, str] = {}  # id -> why it was injected (from the packet's reason codes)
         self._prev_reasons: Dict[str, str] = {}
         self._last_packet: Optional[_evidence.Packet] = None
+        self._last_error = ""
         self._turn_author = ""
         self._init_error = ""
 
@@ -415,8 +417,12 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         try:
             packet = self.build_packet(query)
         except Exception as exc:
+            # Do not inject a synthetic warning line: sync_turn can capture text outside the
+            # memory wrapper as an episode. The failure is visible through memory_why instead.
+            self._last_error = _PREFETCH_ERROR
             log.debug("teresis prefetch failed: %s", exc)
             return ""
+        self._last_error = ""
         self._last_packet = packet
         self._last_count = len(packet.memories)
         self._last_ids = packet.ids
@@ -695,12 +701,21 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
     def _why_packets(self) -> str:
         this_ids = list(self._last_ids)
         prev_ids = [i for i in self._prev_ids if i not in set(this_ids)]
+        failure = ""
+        if self._last_error:
+            failure = (f"Memory prefetch failed ({self._last_error.replace('_', ' ')}); "
+                       "memory may exist but was not injected.")
         if not this_ids and not prev_ids:
-            return json.dumps({"result": "Nothing was injected from memory in this or the previous "
-                                         "turn. Pass an id from memory_recall."})
+            result = ("Nothing was injected from memory in this or the previous "
+                      "turn. Pass an id from memory_recall.")
+            if failure:
+                result = failure + " " + result
+            return json.dumps({"result": result})
         notes = {**self._prev_reasons, **self._last_reasons}
         text, data = why_reply(self._store, [("This turn", this_ids), ("Previous turn", prev_ids)], notes=notes,
                                allowed=self._scope_allowed)
+        if failure:
+            text = failure + "\n\n" + text
         return json.dumps({"result": text, **data}, default=str)
 
     def _scope_allowed(self, scope: Any) -> bool:

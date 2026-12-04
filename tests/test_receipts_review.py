@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from teresis import receipt as _receipt
 from teresis import review as _review
@@ -110,6 +111,37 @@ class HermesWhyTests(ProviderMixin, unittest.TestCase):
         p = self.provider()
         out = json.loads(p.handle_tool_call("memory_why", {}))
         self.assertIn("Nothing was injected", out["result"])
+
+    def test_memory_why_reports_redacted_prefetch_failure_until_success(self):
+        p = self.provider()
+        detail = "/home/max/private/memory.db sk-abcdefghijklmnopqrstuvwxyz0123456789"
+        with patch.object(p._store, "recall", side_effect=RuntimeError(detail)):
+            self.assertEqual(p.prefetch("who owns billing?"), "")
+        out = json.loads(p.handle_tool_call("memory_why", {}))
+        self.assertIn("prefetch failed", out["result"])
+        self.assertIn("memory may exist but was not injected", out["result"])
+        self.assertIn("Nothing was injected", out["result"])
+        self.assertNotIn(detail, out["result"])
+        self.assertNotIn("/home/max", out["result"])
+        self.assertNotIn("sk-", out["result"])
+
+        p._store.remember("Priya owns the billing service.", scope=SCOPE, kind="fact")
+        p.prefetch("who owns billing?")
+        out = json.loads(p.handle_tool_call("memory_why", {}))
+        self.assertNotIn("prefetch failed", out["result"])
+
+    def test_memory_why_prefetch_failure_keeps_previous_receipts(self):
+        p = self.provider()
+        mid = p._store.remember("Priya owns the billing service.", scope=SCOPE, kind="fact").id
+        p.on_turn_start(1, "who owns billing?")
+        p.prefetch("who owns billing?")
+        p.on_turn_start(2, "who owns billing?")
+        with patch.object(p._store, "recall", side_effect=RuntimeError("database is locked")):
+            p.prefetch("who owns billing?")
+        out = json.loads(p.handle_tool_call("memory_why", {}))
+        self.assertIn("prefetch failed", out["result"])
+        self.assertIn("Previous turn", out["result"])
+        self.assertIn(mid, out["result"])
 
     def test_hermes_writes_carry_platform_profile(self):
         p = self.provider(init={"platform": "telegram", "agent_identity": "max"})

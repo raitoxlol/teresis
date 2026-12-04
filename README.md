@@ -683,7 +683,9 @@ Hermes passes `turn_author` and `platform`, not an explicit origin for the turn.
 `memory_why` returns a receipt for a memory: who said it, when, on which platform and profile, what
 it replaced, and whether it is current, superseded, forgotten or still a candidate. Called with no
 arguments inside Hermes it explains what was injected this turn and last turn, with the packet's reason
-for each (`injected: matched the question`, a linked fact, past conversation); the same receipt text is
+for each (`injected: matched the question`, a linked fact, past conversation). If the latest prefetch
+failed, the no-argument form first warns that memory may exist but was not injected; exception details
+are not shown, and the warning clears after the next successful prefetch. The same receipt text is
 available on the command line as `teresis why <id>`. As a tool reply it is clipped like recall: 1200
 characters per memory text and 20000 for the reply.
 
