@@ -26,21 +26,26 @@ from .text import estimate_tokens, tokens
 ITEM_CHARS = 1200  # per memory in the injected block, so one legacy row cannot crowd out the rest
 MAX_ITEMS = 30     # hard cap on memories per packet, whatever the caller asks for
 MAX_EPISODES = 2   # past-conversation excerpts per packet
+MAX_CORE = 6       # standing rows per packet: pinned + keyed user facts present without a query match
+CORE_SCAN = 24     # standing rows inspected per packet before the cap is applied
 
+SECTION_CORE = "Standing memory (pinned, user)"
 SECTION_DIRECT = "Long-term memory (teresis)"
 SECTION_LINKED = "Related facts (shared entity)"
 SECTION_EPISODE = "Related past conversation"
 
 # Roles, in packet order.
-ROLE_DIRECT, ROLE_LINKED, ROLE_EPISODE = "direct", "linked", "episode"
-ROLE_ORDER = (ROLE_DIRECT, ROLE_LINKED, ROLE_EPISODE)
+ROLE_CORE, ROLE_DIRECT, ROLE_LINKED, ROLE_EPISODE = "core", "direct", "linked", "episode"
+ROLE_ORDER = (ROLE_CORE, ROLE_DIRECT, ROLE_LINKED, ROLE_EPISODE)
 
 # Why an item is in the packet.
+PINNED = "pinned"
+USER_KEY = "user_key"
 DIRECT_HIT = "direct_hit"
 LINKED_PEER = "linked_peer"
 EPISODE = "episode"
 REPLY = "reply"
-INCLUDED = frozenset({DIRECT_HIT, LINKED_PEER, EPISODE, REPLY})
+INCLUDED = frozenset({PINNED, USER_KEY, DIRECT_HIT, LINKED_PEER, EPISODE, REPLY})
 
 # Why a candidate was left out. The trust gate's own reasons (provenance.injectable) are kept
 # with '-' turned into '_': candidate, threat, system_turn, checkpoint, injected, unreviewed_auto.
@@ -52,6 +57,8 @@ OVER_BUDGET = "over_budget"
 PACKET_FULL = "packet_full"
 EPISODE_CAP = "episode_cap"
 EPISODES_OFF = "episodes_off"
+CORE_CAP = "core_cap"
+CORE_OFF = "core_off"
 # Only from the explain pass: rows the word index matches that recall never returned.
 RANK_CUTOFF = "rank_cutoff"
 OUT_OF_SCOPE = "out_of_scope"
@@ -66,6 +73,8 @@ TRIVIAL = "trivial_query"
 NO_MATCH = "no_match"
 
 REASONS = {
+    PINNED: "pinned, present on every non-trivial turn",
+    USER_KEY: "a keyed fact in the user scope, present on every non-trivial turn",
     DIRECT_HIT: "matched the question",
     LINKED_PEER: "shares one unambiguous entity with an injected fact",
     EPISODE: "past conversation that matched the question",
@@ -78,6 +87,8 @@ REASONS = {
     PACKET_FULL: "the packet already holds the maximum number of memories",
     EPISODE_CAP: f"{MAX_EPISODES} conversation excerpts already included",
     EPISODES_OFF: "past conversation is turned off",
+    CORE_CAP: f"{MAX_CORE} standing rows already included",
+    CORE_OFF: "standing memory is turned off",
     CANDIDATE: "unreviewed candidate (quarantined)",
     "threat": "instruction-shaped text",
     "system_turn": "written by an automated turn",
@@ -248,6 +259,7 @@ class PacketOptions:
     min_score: float = 0.45   # prefetch_min_score; episodes use max(0.3, min_score)
     linked: bool = False      # prefetch_linked
     episodes: bool = True     # capture_turns
+    core: bool = True         # prefetch_core: pinned + keyed user rows without a query match
     explain: bool = False     # also report rows recall never returned (read-only, extra queries)
 
 
@@ -350,6 +362,19 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     p.query = q
     floor = opts.min_score
     query_terms = _distinctive_terms_cached(q)
+
+    # Standing rows first: pinned curation and the keyed user model are present whether or not
+    # they share a word with the question. They draw from the same budget and item cap as
+    # query-matched rows, and a row the question also matches is reported here, not duplicated
+    # in the direct stage.
+    if opts.core and not p.full:
+        for m in store.standing(scopes, inherit=p.inherit, limit=CORE_SCAN):
+            reason = PINNED if m.pinned else USER_KEY
+            why = (trust_gate(m)
+                   or (CORE_CAP if sum(1 for it in p.items if it.role == ROLE_CORE) >= MAX_CORE else "")
+                   or p._add(m, SECTION_CORE, ROLE_CORE, reason))
+            if why:
+                p.dropped.append(_drop(m, ROLE_CORE, why))
 
     direct = store.recall(q, scope=list(scopes), inherit=p.inherit, k=min(60, max(12, 3 * p.limit)),
                           exclude_kinds=["episode", _prov.CANDIDATE_KIND], touch=False, expand_entities=False)

@@ -2,7 +2,9 @@
 
 ``legacy_prefetch`` below is a frozen copy of the prefetch assembly as it was before the packet
 builder (commit 18d3cc9: numbered review retired, so no review note; reads only the authorized
-scope chain with ``inherit=False``). The parity tests pin the injected text to it byte for byte.
+scope chain with ``inherit=False``), updated for two deliberate behavior changes since: the dated
+-evidence rendering and the standing-memory stage (pinned rows and keyed ``user`` facts are present
+without a query match). The parity tests pin the injected text to it byte for byte.
 """
 
 import contextlib
@@ -114,7 +116,16 @@ def legacy_prefetch(p, query):
             floor = float(p._config.get("prefetch_min_score", 0.45))
         except (TypeError, ValueError):
             floor = 0.45
-        direct = p._store.recall(query, scope=p._authorized_read_scopes(), inherit=False, k=min(60, max(12, 3 * k)),
+        read_scopes = p._authorized_read_scopes()
+        if _l_truthy(p._config.get("prefetch_core", True)) and not packet.full:
+            core_accepted = 0
+            for m in p._store.standing(read_scopes, inherit=False, limit=E.CORE_SCAN):
+                if packet.full or core_accepted >= E.MAX_CORE:
+                    break
+                if (_prov.injectable(m.kind, m.content, m.meta, m.source)[0]
+                        and packet.add(m, "Standing memory (pinned, user)")):
+                    core_accepted += 1
+        direct = p._store.recall(query, scope=read_scopes, inherit=False, k=min(60, max(12, 3 * k)),
                                  exclude_kinds=["episode", _prov.CANDIDATE_KIND], touch=False, expand_entities=False)
         anchors = []
         for m in direct:
@@ -156,10 +167,10 @@ def legacy_prefetch(p, query):
         return "", []
 
 
-def legacy_for(store, scopes, *, limit, budget, min_score=0.45, linked=False, episodes=True):
+def legacy_for(store, scopes, *, limit, budget, min_score=0.45, linked=False, episodes=True, core=True):
     """A provider-shaped namespace for ``legacy_prefetch`` from build_packet arguments."""
     config = {"prefetch_k": limit, "prefetch_budget_tokens": budget, "prefetch_min_score": min_score,
-              "prefetch_linked": linked, "capture_turns": episodes}
+              "prefetch_linked": linked, "capture_turns": episodes, "prefetch_core": core}
     read = authorized_read_scopes(list(scopes))
     return SimpleNamespace(_config=config, _store=store, _scope=scopes[0],
                            _authorized_read_scopes=lambda: list(read))

@@ -2101,6 +2101,24 @@ class MemoryStore:
                 except sqlite3.Error:
                     pass
 
+    def standing(self, scope: str | Sequence[str], *, inherit: bool = True, limit: int = 24) -> list["Memory"]:
+        """Pinned rows plus keyed ``user``-scope facts in a stable order: the standing memory a
+        packet may include whatever the query. Active rows only, filtered by the same scope rules
+        as recall, so a caller that may not read ``user`` never receives those rows. The trust
+        gate is the caller's job, so rows a packet must explain (candidates, blocked rows) are
+        returned, not filtered away. Episodes are never standing rows: past conversation has its
+        own packet stage."""
+        active, aparams = self._active_sql("m")
+        scope_sql, sparams = self._scope_filter(scope, inherit)
+        rows = self._q(
+            "SELECT * FROM memories m WHERE m.kind != 'episode'"
+            " AND (m.pinned=1 OR (m.scope='user' AND m.key IS NOT NULL AND m.key != ''))"
+            f" AND {active} AND {scope_sql}"
+            " ORDER BY m.pinned DESC, m.importance DESC, m.created_at ASC, m.id LIMIT ?",
+            [*aparams, *sparams, int(limit)],
+        )
+        return [Memory.from_row(r) for r in rows]
+
     def context(self, scope: str | Sequence[str] = "global", *, query: str = "", budget_tokens: int = 1200, inherit: bool = True,
                 exclude_kinds: Sequence[str] = ("episode", "candidate"), touch: bool = True) -> str:
         """A ready-to-inject prompt block: pinned + relevant + important memories within a token budget."""
