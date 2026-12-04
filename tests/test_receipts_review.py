@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from teresis import receipt as _receipt
 from teresis import review as _review
+from teresis import sync as _sync
 from teresis.hermes import TeresisMemoryProvider
 from teresis.mcp import MAX_TOOL_ITEM_CHARS, MAX_TOOL_OUTPUT_CHARS, Server
 from teresis.store import MemoryStore
@@ -57,6 +58,58 @@ class ReceiptTests(StoreMixin, unittest.TestCase):
         self.assertEqual(r["status"], "candidate")
         text, _ = _receipt.explain(self.store, [mid])
         self.assertIn("never injected", text)
+
+    def merged(self, meta):
+        """A row written on a peer and merged here: merge clamps its provenance and keeps the claim."""
+        writer = MemoryStore(str(Path(self.dir) / "writer.db"))
+        self.addCleanup(writer.close)
+        mid = writer.remember("Priya owns the billing service", scope="global", meta=meta).id
+        rec = next(r for r in writer.export() if r["id"] == mid)
+        _sync.merge(self.store, [rec])
+        return mid
+
+    def test_peer_provenance_is_surfaced_as_a_claim(self):
+        # The writer typed it on the peer; here the row is import-tier. The receipt must say both.
+        mid = self.merged({"origin": "user-typed", "trust": "human"})
+        r = _receipt.receipt(self.store, mid)
+        self.assertEqual((r["origin"], r["trust"]), ("import", "import"))
+        self.assertEqual((r["peer_origin"], r["peer_trust"]), ("user-typed", "human"))
+        text, _ = _receipt.explain(self.store, [mid])
+        self.assertIn("import-tier here", text)
+        self.assertIn("the peer claimed user-typed there", text)
+        self.assertNotIn("you said this", text)
+        self.assertNotIn("imported from Hermes memory files", text)
+
+    def test_peer_trust_redundant_with_the_origin_claim_is_not_repeated(self):
+        mid = self.merged({"origin": "user-typed", "trust": "human"})
+        text, _ = _receipt.explain(self.store, [mid])
+        self.assertNotIn("human trust", text)  # user-typed already implies it
+
+    def test_peer_trust_claim_without_an_origin_claim(self):
+        # A valid non-human origin passes the merge unclamped, but an inflated trust claim is kept.
+        mid = self.merged({"origin": "assistant-tool", "trust": "human"})
+        r = _receipt.receipt(self.store, mid)
+        self.assertEqual((r["origin"], r["trust"]), ("assistant-tool", "assistant"))
+        self.assertEqual((r["peer_origin"], r["peer_trust"]), (None, "human"))
+        text, _ = _receipt.explain(self.store, [mid])
+        self.assertIn("the assistant saved this", text)
+        self.assertIn("the peer claimed human trust", text)
+
+    def test_peer_row_without_a_claim_stays_silent(self):
+        mid = self.merged(None)
+        r = _receipt.receipt(self.store, mid)
+        self.assertEqual((r["peer_origin"], r["peer_trust"]), (None, None))
+        text, _ = _receipt.explain(self.store, [mid])
+        self.assertNotIn("the peer claimed", text)
+
+    def test_local_human_row_has_no_peer_wording(self):
+        mid = self.store.remember("Tea over coffee", scope="user",
+                                  meta={"origin": "user-typed", "trust": "human"}).id
+        r = _receipt.receipt(self.store, mid)
+        self.assertEqual((r["peer_origin"], r["peer_trust"]), (None, None))
+        text, _ = _receipt.explain(self.store, [mid])
+        self.assertIn("you said this", text)
+        self.assertNotIn("the peer claimed", text)
 
     def test_mcp_no_id_is_error(self):
         server = Server(self.store)

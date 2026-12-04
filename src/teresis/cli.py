@@ -104,6 +104,76 @@ def _packet(args) -> int:
     return 0
 
 
+def _backup(args) -> int:
+    """`teresis backup`: a consistent snapshot of the whole SQLite file (vectors, links, history),
+    taken with the online backup API so agents can keep writing while it runs."""
+    import os
+    import sqlite3
+    from pathlib import Path
+
+    from .store import default_db_path
+
+    path = Path(args.db) if args.db else default_db_path()
+    if not path.exists():
+        print(f"teresis: no database at {path}", file=sys.stderr)
+        return 1
+    out = Path(args.out)
+    if out.is_symlink():
+        print(f"teresis: refusing to write backup through symlink {out}", file=sys.stderr)
+        return 1
+    try:  # never replace the live database, --force or not: it is the thing being backed up
+        same = os.path.lexists(out) and os.path.samefile(path, out)
+    except OSError:
+        same = False
+    if same or out.resolve() == path.resolve():
+        print(f"teresis: backup target {out} is the database itself", file=sys.stderr)
+        return 1
+    if os.path.lexists(out) and not args.force:
+        print(f"teresis: {out} already exists (pass --force to overwrite it)", file=sys.stderr)
+        return 1
+    try:  # write to a fresh temporary neighbour first, so the target never halves a failure
+        out.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        tmp = None
+        for _ in range(16):
+            candidate = out.with_name(f".{out.name}.{os.urandom(6).hex()}.tmp")
+            try:
+                fd = os.open(candidate, flags, 0o600)
+                os.close(fd)
+                tmp = candidate
+                break
+            except FileExistsError:
+                continue
+        if tmp is None:
+            raise FileExistsError(f"could not create a temporary file next to {out}")
+        try:
+            src = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
+            try:
+                dst = sqlite3.connect(str(tmp))
+                try:
+                    src.backup(dst)
+                    check = dst.execute("PRAGMA quick_check").fetchone()[0]
+                finally:
+                    dst.close()
+            finally:
+                src.close()
+            if check != "ok":
+                raise ValueError(f"the backup copy failed its integrity check ({check}); nothing was written")
+            os.replace(tmp, out)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            for suffix in ("-wal", "-shm"):  # sidecars of the temporary copy, never of the target
+                Path(f"{tmp}{suffix}").unlink(missing_ok=True)
+            raise
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        print(f"teresis: backup failed: {exc}", file=sys.stderr)
+        return 1
+    size = out.stat().st_size
+    payload = {"path": str(out), "bytes": size, "quick_check": "ok"}
+    print(json.dumps(payload) if args.json else f"backup → {out} ({size / 1024:.0f} KB, quick_check ok)")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--db", default=argparse.SUPPRESS,
@@ -189,6 +259,10 @@ def build_parser() -> argparse.ArgumentParser:
     ex.add_argument("--include-deleted", action="store_true",
                     help="also include soft-deleted memories (hard-deleted ones are gone for good)")
     sub.add_parser("import", help="load JSONL from stdin", parents=[common])
+    bk = sub.add_parser("backup", help="consistent snapshot of the whole SQLite file (vectors and links included)",
+                        parents=[common])
+    bk.add_argument("--out", required=True, help="target file (must not exist unless --force)")
+    bk.add_argument("--force", action="store_true", help="overwrite an existing target file")
 
     s = sub.add_parser("serve", help="run the MCP server on stdio", parents=[common])
     s.add_argument("-s", "--scope", action="append",
@@ -420,6 +494,9 @@ def main(argv: list[str] | None = None) -> int:
         return _packet(args)
     if args.cmd == "user":
         return _user_model(args)
+
+    if args.cmd == "backup":
+        return _backup(args)
 
     store = MemoryStore(args.db)
     try:

@@ -59,6 +59,8 @@ def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
         "scope": m.scope,
         "origin": origin,
         "trust": P.trust_of(origin),
+        "peer_origin": meta.get("peer_origin") or None,
+        "peer_trust": meta.get("peer_trust") or None,
         "said": _SAID.get(origin, _SAID[P.LEGACY]),
         "source": m.source,
         "platform": meta.get("platform") or None,
@@ -85,6 +87,19 @@ def _lines(r: dict[str, Any], injected: str = "") -> list[str]:
     if injected:
         lines.append(f"- injected: {injected}")
     said = r["said"]
+    if r.get("peer_origin"):
+        # A sync merge clamped the writer's provenance to the import tier and kept the claim as
+        # peer_origin/peer_trust (see sync._merge_meta). The claim is data, not proof: it says what
+        # the writer asserted on the peer, never that anyone typed anything here. "imported from
+        # Hermes memory files" would be wrong for such a row, so the clamp is named instead.
+        claim = str(r["peer_origin"])
+        if r.get("peer_trust") and r["peer_trust"] != P.trust_of(claim):
+            claim += f" with {r['peer_trust']} trust"
+        said = f"{r['trust']}-tier here; the peer claimed {claim} there"
+    elif r.get("peer_trust"):
+        # The origin passed the merge unclamped, but the writer asserted a trust this machine
+        # does not grant (merge keeps it as data only when it diverges from the recomputed one).
+        said += f"; the peer claimed {r['peer_trust']} trust"
     if r.get("platform"):
         said += f" on {r['platform']}"
     if r.get("author"):

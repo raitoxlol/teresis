@@ -685,7 +685,9 @@ Hermes passes `turn_author` and `platform`, not an explicit origin for the turn.
 #### Receipts
 
 `memory_why` returns a receipt for a memory: who said it, when, on which platform and profile, what
-it replaced, and whether it is current, superseded, forgotten or still a candidate. Called with no
+it replaced, and whether it is current, superseded, forgotten or still a candidate. A row that arrived
+through a sync merge says so honestly — `import-tier here; the peer claimed user-typed there` — because
+the peer's claim is data, not proof. Called with no
 arguments inside Hermes it explains what was injected this turn and last turn, with the packet's reason
 for each (`injected: matched the question`, a linked fact, past conversation). If the latest prefetch
 failed, the no-argument form first warns that memory may exist but was not injected; exception details
@@ -702,6 +704,15 @@ left intact. The separate CLI review commands above remain available to operator
 `teresis maintain` hard-deletes expired memories and memories soft-deleted more than 30 days ago, then
 optimizes the FTS indexes. `teresis export > backup.jsonl` and `teresis import < backup.jsonl` round-trip
 the full history.
+
+`teresis backup --out backup.db` snapshots the whole SQLite file with SQLite's online backup API, so the
+copy is consistent even while agents keep writing — and lossless where the JSONL round-trip drops vectors
+and manual entity links. The copy is verified with `PRAGMA quick_check` before it lands (atomically, next
+to the target), and an existing target is never overwritten unless `--force` is passed:
+
+```bash
+teresis backup --out ~/backups/memory-$(date +%F).db
+```
 
 `teresis scrub` finds auto-extracted rows that are one-off wants, system/compaction text or that the current extractor would not keep (for example a sentence that merely contains "never"), any non-episode row with source `hermes:pre-compress`, expired candidates, and unreviewed `auto-candidate` rows older than `--expiry-days` (14). It skips rows you promoted with `teresis review`. It is dry-run unless you pass `--apply`, `--apply` only soft-deletes, and nothing calls it automatically.
 
