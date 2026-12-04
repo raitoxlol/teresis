@@ -468,7 +468,8 @@ class _TermCache:
 # Meta fields that describe one write (who, where, from what file). A new version written by
 # someone else (its meta names a new ``origin``) does not inherit them from the version it replaces.
 _WRITE_PROVENANCE = frozenset({"origin", "trust", "agent", "author", "platform", "profile", "source_file",
-                               "session_id", "promoted_by", "message_id", "turn_id"})
+                               "session_id", "promoted_by", "message_id", "turn_id",
+                               "peer_origin", "peer_trust"})
 
 
 def revision_of(memory_id: str, scope: str, kind: str, key: str | None, content: str, tags: Any,
@@ -540,8 +541,17 @@ class Memory:
     def _revision(self, *, covered: bool = True, **extra: Any) -> str:
         meta = self.meta if isinstance(self.meta, dict) else {}
         if covered:
+            # A merge clamps human provenance to the import tier but keeps the writer's claim as
+            # peer_origin/peer_trust. The claim is what the version was written with, so it is
+            # what the checksum covers: every copy of one version then hashes identically on
+            # every machine, and a tombstone naming it still lands (see sync._merge_meta).
+            # Key presence, never truthiness: a merge records an explicit null when the writer
+            # made no claim at all, and that absence of a claim is exactly what the writer's own
+            # checksum covered.
             extra.update(importance=self.importance,
-                         provenance=(meta.get("origin"), meta.get("trust"), meta.get("agent")))
+                         provenance=(meta["peer_origin"] if "peer_origin" in meta else meta.get("origin"),
+                                     meta["peer_trust"] if "peer_trust" in meta else meta.get("trust"),
+                                     meta.get("agent")))
         return revision_of(self.id, self.scope, self.kind, self.key, self.content, self.tags,
                            self.pinned, self.superseded_by, self.deleted_at, **extra)
 

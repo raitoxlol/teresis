@@ -421,9 +421,11 @@ deterministic and idempotent: memories match by `id` and resolve by `updated_at`
 that exists under two ids keeps the newer value while both histories survive. `--dry-run` reports
 what would change. A bundle is untrusted input even when the MAC passes: credential-shaped spans are
 redacted before anything is stored, and human-tier provenance (`user-typed`, `user-explicit-tool`)
-is clamped to the import tier — the peer's claim is kept as `peer_origin` for receipts, but only a
-write on this machine can mint human trust here. Rows merged this way are still injectable when
-their content passes the render-time gate, because merging is itself the trust decision.
+is clamped to the import tier — the peer's claim is kept losslessly as `peer_origin`/`peer_trust`,
+where it feeds receipts and the version checksum (so every copy of one version hashes identically
+on every machine and a forget that names it still lands), but only a write on this machine can mint
+human trust here. Rows merged this way are still injectable when their content passes the
+render-time gate, because merging is itself the trust decision.
 
 ### Hermes Agent
 

@@ -223,3 +223,35 @@ class MergeTrustTests(unittest.TestCase):
         self.assertEqual(stored.meta["origin"], "import")
         self.assertEqual(stored.meta["trust"], "import")
 
+    def test_merged_copy_keeps_the_versions_revision(self):
+        # The revision checksum covers the writer's provenance claim, so clamping must not
+        # change it: one version hashes identically on the writing machine, on a merged copy,
+        # and on a copy re-exported through a second merge -- or a tombstone naming it would
+        # silently stop landing.
+        for i, meta in enumerate((None,
+                                  {"origin": "user-typed", "trust": "human"},
+                                  {"origin": "assistant-tool"},
+                                  {"origin": "system-turn", "trust": "system"})):
+            writer = MemoryStore(Path(self.d.name) / f"w{i}.db", embedder=None)
+            mid = writer.remember("Merit reviews the queue", scope="p", meta=meta).id
+            original = writer.get(mid).revision
+            rec = next(r for r in writer.export() if r["id"] == mid)
+            S.merge(self.a, [rec])
+            self.assertEqual(self.a.get(mid).revision, original, meta)
+            relayed = next(r for r in self.a.export() if r["id"] == mid)
+            second = MemoryStore(Path(self.d.name) / f"second{i}.db", embedder=None)
+            S.merge(second, [relayed])
+            self.assertEqual(second.get(mid).revision, original, meta)
+            writer.close()
+            second.close()
+
+    def test_stuffed_peer_keys_do_not_rewrite_the_claim(self):
+        # A human or unknown origin proves the record was never merged, so peer_* keys riding
+        # along in it are stuffing: the claim is the record's own origin/trust.
+        rec = self.rec("Nils runs the backups", meta=json.dumps(
+            {"origin": "user-typed", "trust": "human", "peer_origin": "legacy"}))
+        S.merge(self.a, [rec])
+        stored = self.a.get(rec["id"])
+        self.assertEqual(stored.meta["peer_origin"], "user-typed")
+        self.assertEqual(stored.meta["peer_trust"], "human")
+
