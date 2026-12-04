@@ -419,7 +419,11 @@ Bundles are PBKDF2-HMAC-SHA256 -> ChaCha20 -> HMAC-SHA256 (encrypt-then-MAC), im
 standard library alone; a wrong passphrase or a single flipped byte fails the MAC. Merging is
 deterministic and idempotent: memories match by `id` and resolve by `updated_at`, and a keyed slot
 that exists under two ids keeps the newer value while both histories survive. `--dry-run` reports
-what would change.
+what would change. A bundle is untrusted input even when the MAC passes: credential-shaped spans are
+redacted before anything is stored, and human-tier provenance (`user-typed`, `user-explicit-tool`)
+is clamped to the import tier — the peer's claim is kept as `peer_origin` for receipts, but only a
+write on this machine can mint human trust here. Rows merged this way are still injectable when
+their content passes the render-time gate, because merging is itself the trust decision.
 
 ### Hermes Agent
 
@@ -707,8 +711,10 @@ PYTHONPATH=src python3 -m teresis bench
 
 ## Limits
 
-- Contradictions without a shared `key` are not detected. "Prefers vim" and then "prefers emacs" are
-  stored as two memories, and recency ranks the newer one first. Use keys for facts that change.
+- Corrections need either a shared `key` or a cue. "Actually, the port is 6600", "no, use emacs" and
+  negations supersede the old value even without one (see [Corrections](#corrections)); a plain
+  restatement with no cue ("Atlas uses Postgres", later "Atlas uses SQLite") keeps both, and recency
+  ranks the newer one first. Use keys for facts that change.
 - Brute-force vector search is fine up to roughly 100k memories with numpy, and a few thousand
   without it.
 - No LLM is in the loop: there is no automatic summarization or extraction. The agent decides what is

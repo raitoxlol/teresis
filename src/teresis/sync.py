@@ -26,6 +26,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable
 
+from . import provenance as _prov
+from . import secrets as _secrets
 from .store import (
     Memory,
     MemoryStore,
@@ -261,6 +263,43 @@ def tombstone_records(store: MemoryStore) -> list[dict[str, Any]]:
 def _tombstone_revisions(rec: dict[str, Any]) -> frozenset[str] | None:
     """The versions a peer tombstone says it deleted (``revision`` / ``revisions``), if it names any."""
     return (_revision_set(rec.get("revision")) | _revision_set(rec.get("revisions"))) or None
+
+
+# Origins a merge may keep as claimed. Anything stronger (user-typed, user-explicit-tool)
+# is clamped to IMPORT: a peer can assert a person typed something, but the proof of that
+# never leaves the machine it happened on. Weaker rows (auto-candidate, system-turn) stay
+# clamped down so peer checkpoints and quarantined rows keep their lower standing here.
+_HUMAN_ORIGINS = (_prov.USER_TYPED, _prov.USER_TOOL)
+
+
+def _merge_meta(meta: Any) -> dict[str, Any]:
+    """Provenance for a merged row: the peer's claim is data, not proof.
+
+    Human-tier origins are clamped to ``import`` (still injectable when the content passes the
+    render-time gate -- merging is itself the trust decision) and ``trust`` is recomputed from
+    the clamped origin. The peer's original claim is preserved as ``peer_origin`` /
+    ``peer_trust`` for receipts. ``promoted_by`` is kept: it only lifts auto-candidate rows,
+    and a peer that wanted to bypass the quarantine could write plain facts anyway."""
+    m = meta
+    if isinstance(m, str):
+        try:
+            m = json.loads(m)
+        except ValueError:
+            m = {}
+    m = dict(m) if isinstance(m, dict) else {}
+    origin = m.get("origin")
+    out = {k: v for k, v in m.items() if k not in ("origin", "trust")}
+    if origin in _HUMAN_ORIGINS:
+        out["peer_origin"] = origin  # the claim survives as data; its force does not
+        origin = _prov.IMPORT
+    elif origin not in _prov.ORIGINS:
+        origin = _prov.IMPORT
+    trust = _prov.trust_of(origin)
+    if m.get("trust") and m["trust"] != trust:
+        out["peer_trust"] = m["trust"]
+    out["origin"] = origin
+    out["trust"] = trust
+    return out
 
 
 def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: bool = False) -> dict[str, int]:
@@ -539,6 +578,27 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             del_at = rec.get("deleted_at") or local["deleted_at"]
             if sup_by or del_at:
                 retired.add(rec["id"])
+            try:
+                lmeta = json.loads(local["meta"] or "{}")
+            except ValueError:
+                lmeta = {}
+            if (
+                _prov.effective_origin(lmeta, local["source"], rec["kind"]) in _HUMAN_ORIGINS
+                and local["content_hash"] == rec["content_hash"]
+            ):
+                # Human provenance verified on this machine is not revoked by a peer copy that
+                # lost it in transit (merge clamps peer claims to the import tier) -- but only
+                # when the content is provably the same memory. A peer that edited the text
+                # gets import-tier provenance like any other merged write.
+                try:
+                    rmeta = json.loads(rec["meta"])
+                except ValueError:
+                    rmeta = {}
+                rmeta.pop("peer_origin", None)
+                rmeta.pop("peer_trust", None)
+                rmeta["origin"] = lmeta["origin"]
+                rmeta["trust"] = _prov.trust_of(lmeta["origin"])
+                rec["meta"] = json.dumps(rmeta, sort_keys=True)
             if not dry_run:
                 c.execute(
                     "UPDATE memories SET kind=?, key=?, content=?, tags=?, meta=?, source=?,"
@@ -583,8 +643,10 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             rec["scope"] = str(rec["scope"]).strip("/") or "global"
             tags = rec.get("tags") or []
             rec["tags"] = " ".join(tags) if isinstance(tags, list) else str(tags)
-            if not isinstance(rec.get("meta"), str):
-                rec["meta"] = json.dumps(rec.get("meta") or {})
+            # A peer bundle is untrusted input. Credential-shaped spans are redacted before the
+            # hash is computed, exactly as remember() does, so raw secrets never reach SQLite.
+            rec["content"] = _secrets.redact_secrets(str(rec["content"]))[0]
+            rec["meta"] = json.dumps(_merge_meta(rec.get("meta")), sort_keys=True)
             rec["content_hash"] = hashlib.sha256(
                 " ".join(str(rec["content"]).casefold().split()).encode()
             ).hexdigest()[:32]
