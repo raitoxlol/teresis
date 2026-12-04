@@ -13,7 +13,7 @@ from teresis import cli
 from teresis import evidence as E
 from teresis import relations as R
 from teresis import sync as _sync
-from teresis.store import MemoryStore
+from teresis.store import MemoryStore, SCHEMA_VERSION
 
 SCOPE = "project/x"
 
@@ -195,6 +195,41 @@ class RelationStoreAndPacketTests(unittest.TestCase):
         self.assertEqual(second["inserted"], 0)
         self.assertEqual(first["relations"], second["relations"])
         self.assertEqual(len(store.relations(SCOPE)), 1)
+
+    def test_schema_upgrade_adds_relations_and_rebuild_backfills(self):
+        import sqlite3
+
+        path = os.path.join(tempfile.mkdtemp(), "legacy.db")
+        self.addCleanup(shutil.rmtree, os.path.dirname(path), True)
+        store = MemoryStore(path, embedder=None, reranker=None)
+        mid = self.remember(store, "The project uses postgres")
+        store.close()
+        with contextlib.closing(sqlite3.connect(path)) as conn:
+            conn.execute("DROP TABLE relations")
+            conn.execute("PRAGMA user_version=3")
+            conn.commit()
+        store = MemoryStore(path, embedder=None, reranker=None)
+        self.addCleanup(store.close)
+        self.assertEqual(store._q("PRAGMA user_version")[0][0], SCHEMA_VERSION)
+        self.assertEqual(store.relations(SCOPE), [])
+        self.assertEqual(store.rebuild_relations()["inserted"], 1)
+        self.assertEqual(store.relations(SCOPE)[0]["evidence_id"], mid)
+
+    def test_parent_scope_relation_is_visible_in_child_chain(self):
+        store = self.store()
+        mid = self.remember(store, "The project uses postgres", scope="project")
+        packet = self.packet(store, "what database does the service use?", scopes=(SCOPE,))
+        self.assertIn(mid, packet.ids)
+
+    def test_demoted_candidate_is_not_admitted_even_if_a_relation_exists(self):
+        store = self.store()
+        mid = self.remember(store, "The project uses postgres")
+        self.assertEqual(len(store.relations(SCOPE)), 1)
+        store.update(mid, kind="candidate")
+        packet = self.packet(store, "what database does the service use?")
+        self.assertNotIn(mid, packet.ids)
+        drop = next(d for d in packet.dropped if d.id == mid and d.stage == E.ROLE_LINKED)
+        self.assertEqual(drop.reason, "candidate")
 
 
 class RelationCliTests(unittest.TestCase):
