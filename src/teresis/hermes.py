@@ -73,6 +73,7 @@ DEFAULTS: Dict[str, Any] = {
     "prefetch_k": 6,
     "prefetch_budget_tokens": 700,
     "prefetch_linked": False,
+    "prefetch_core": True,
     # Lexical ranking normalizes the best hit to ~1.0, so a shared weak word
     # ("want", "like") looks relevant. Prefetch also requires a distinctive
     # term overlap; this floor drops the leftovers. Tool recall stays open.
@@ -386,6 +387,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 
     def packet_options(self, *, explain: bool = False) -> "_evidence.PacketOptions":
         return _evidence.PacketOptions(min_score=_min_score(self._config),
+                                       core=_truthy(self._config.get('prefetch_core', True)),
                                        linked=_truthy(self._config['prefetch_linked']),
                                        episodes=_truthy(self._config['capture_turns']), explain=explain)
 

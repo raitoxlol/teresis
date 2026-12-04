@@ -27,6 +27,40 @@ def _print_mems(mems, as_json: bool) -> None:
             print(f"    why: {m.why}")
 
 
+def _user_model(args) -> int:
+    """`teresis user`: the standing memory every non-trivial packet opens with, in injection order."""
+    from pathlib import Path
+
+    from . import evidence as _evidence
+    from . import provenance as _prov
+    from .store import default_db_path
+
+    path = Path(args.db) if args.db else default_db_path()
+    if str(path) != ":memory:" and not path.exists():
+        print(f"teresis: no database at {path}", file=sys.stderr)
+        return 1
+    scopes = list(dict.fromkeys(s2.strip("/ ") for s2 in (args.scope or ["hermes/default", "user"]) if s2.strip("/ ")))
+    store = MemoryStore(path)
+    try:
+        rows = store.standing(scopes, inherit=True, limit=200)
+        cap = _evidence.MAX_CORE
+        if not rows:
+            print("no standing memory yet — pin a memory or save keyed facts in the user scope")
+            return 0
+        print(f"{len(rows)} standing row(s), in the order packets include them (cap {cap} per turn):\n")
+        for n, m in enumerate(rows, 1):
+            ok, why = _prov.injectable(m.kind, m.content, m.meta, m.source)
+            key = f" {m.key}" if m.key else ""
+            pin = "pinned" if m.pinned else "user-scope"
+            gate = "injected" if ok else f"BLOCKED: {why}"
+            print(f"  {n}. [{m.kind}{key}] ({pin}, {gate}) {m.content[:100]}")
+        if len(rows) > cap:
+            print(f"\nonly the first {cap} enter any one packet; unpin or delete the rest to trim the core")
+        return 0
+    finally:
+        store.close()
+
+
 def _packet(args) -> int:
     """`teresis packet`: build the prefetch packet for a query without writing to the store."""
     from pathlib import Path
@@ -141,6 +175,11 @@ def build_parser() -> argparse.ArgumentParser:
     pk.add_argument("--min-score", type=float, default=None, help="score floor (prefetch_min_score, default 0.45)")
     pk.add_argument("--linked", action="store_true", help="also try one linked fact (prefetch_linked)")
     pk.add_argument("--no-episodes", action="store_true", help="leave out past conversation (capture_turns off)")
+
+    um = sub.add_parser("user", help="show the standing user model: pinned rows and keyed user facts",
+                        parents=[common])
+    um.add_argument("-s", "--scope", action="append",
+                    help="read scope (repeatable). Default: hermes/default and user")
 
     sub.add_parser("stats", help="store statistics", parents=[common])
     m = sub.add_parser("maintain", help="purge expired/deleted, optimize indexes", parents=[common])
@@ -379,6 +418,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "packet":
         return _packet(args)
+    if args.cmd == "user":
+        return _user_model(args)
 
     store = MemoryStore(args.db)
     try:

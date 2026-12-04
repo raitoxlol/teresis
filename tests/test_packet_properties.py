@@ -158,6 +158,14 @@ class PacketPropertyTests(unittest.TestCase):
         roles = [it.role for it in packet.items]
         self.assertLessEqual(roles.count(E.ROLE_LINKED), 1)
         self.assertLessEqual(roles.count(E.ROLE_EPISODE), E.MAX_EPISODES)
+        self.assertLessEqual(roles.count(E.ROLE_CORE), E.MAX_CORE)
+        if not opts.core:
+            self.assertNotIn(E.ROLE_CORE, roles)
+        for it in packet.items:
+            if it.role == E.ROLE_CORE:
+                row = by_id[it.id]
+                self.assertTrue(row.pinned or (row.scope == "user" and row.key), it)
+                self.assertNotEqual(row.kind, "episode", it)
         if not opts.linked:
             self.assertNotIn(E.ROLE_LINKED, roles)
         if not opts.episodes:
@@ -181,16 +189,18 @@ class PacketPropertyTests(unittest.TestCase):
         self.assertEqual(len(set(packet.ids)), len(packet.ids))
 
         # 6. reason codes
-        role_reason = {E.ROLE_DIRECT: {E.DIRECT_HIT}, E.ROLE_LINKED: {E.LINKED_PEER},
-                       E.ROLE_EPISODE: {E.EPISODE, E.REPLY}}
+        role_reason = {E.ROLE_CORE: {E.PINNED, E.USER_KEY}, E.ROLE_DIRECT: {E.DIRECT_HIT},
+                       E.ROLE_LINKED: {E.LINKED_PEER}, E.ROLE_EPISODE: {E.EPISODE, E.REPLY}}
         for it in packet.items:
             self.assertIn(it.reason, role_reason[it.role])
         included = set(packet.ids)
         for d in packet.dropped:
             self.assertIn(d.reason, KNOWN, d)
             self.assertNotIn(d.reason, E.INCLUDED, d)
-            if d.id in included:  # only a direct-stage miss can come back as the linked peer, or a dup
-                self.assertTrue(d.reason == E.DUPLICATE or (d.stage == E.ROLE_DIRECT and d.id in
+            if d.id in included:  # a dup, a direct-stage miss that came back as the linked peer,
+                # or a core row re-evaluated on its own merits in a later stage
+                core = d.id in [it.id for it in packet.items if it.role == E.ROLE_CORE]
+                self.assertTrue(d.reason == E.DUPLICATE or core or (d.stage == E.ROLE_DIRECT and d.id in
                                 [it.id for it in packet.items if it.role == E.ROLE_LINKED]), d)
             if d.reason in (E.FORGOTTEN, E.OUT_OF_SCOPE):
                 self.assertEqual(d.preview, "")
@@ -204,14 +214,14 @@ class PacketPropertyTests(unittest.TestCase):
         again = E.build_packet(store, query, read, limit=limit, budget=budget, options=opts, inherit=False)
         self.assertEqual(again.to_dict(), packet.to_dict())
         flipped = E.PacketOptions(min_score=opts.min_score, linked=opts.linked, episodes=opts.episodes,
-                                  explain=not opts.explain)
+                                  core=opts.core, explain=not opts.explain)
         other = E.build_packet(store, query, read, limit=limit, budget=budget, options=flipped, inherit=False)
         self.assertEqual((other.text, other.items, other.empty_reason), (packet.text, packet.items, packet.empty_reason))
         self.assertEqual(snapshot(store), before, "building a packet wrote to the store")
 
         # 7. byte-identical to the pre-builder prefetch
         ns = legacy_for(store, scopes, limit=limit, budget=budget, min_score=opts.min_score, linked=opts.linked,
-                        episodes=opts.episodes)
+                        episodes=opts.episodes, core=opts.core)
         text, ids = legacy_prefetch(ns, query)
         self.assertEqual(packet.text, text)
         self.assertEqual(sorted(packet.ids), ids)
@@ -229,10 +239,10 @@ class PacketPropertyTests(unittest.TestCase):
                 for _ in range(QUERIES_PER_STORE):
                     scopes = [AGENT] + rng.sample(["user", "project/x", "hermes/b"], k=rng.randint(0, 2))
                     limit = rng.choice((0, 1, 2, 3, 6, 6, 8, 40))
-                    budget = rng.choice((0, 5, 12, 30, 60, 120, 300, 700, 700, 2000))
+                    budget = rng.choice((0, 5, 12, 30, 60, 120, 300, 700, 700, 700, 2000))
                     opts = E.PacketOptions(min_score=rng.choice((0.0, 0.2, 0.45, 0.45, 0.8)),
                                            linked=rng.random() < 0.5, episodes=rng.random() < 0.8,
-                                           explain=rng.random() < 0.5)
+                                           core=rng.random() < 0.8, explain=rng.random() < 0.5)
                     now = store.clock()
                     if rng.random() < 0.3:  # move the clock: some rows expire between packets
                         now = T0 + rng.choice((40 * 3600, 3 * DAY, 10 * DAY))
