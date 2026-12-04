@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
+from . import review as _review
 from .http import _MAX_BODY, _is_loopback, browser_allowed, json_content_type
 from .store import MemoryStore
 
@@ -89,6 +90,9 @@ _INDEX = r"""<!doctype html>
   }
   .pill.pinned { border-color: var(--ochre); color: var(--ink-ochre); }
   .pill.superseded { text-decoration: line-through; opacity: .7; }
+  .pill.untrusted { border-color: var(--ochre); color: var(--ink-ochre); }
+  .pill.expiring { border-color: var(--ochre); color: var(--ink-ochre); font-weight: 800; }
+  .pill.expiring.urgent { background: var(--ochre); color: #131210; }
   .score { font-family: var(--mono); font-size: 11px; color: var(--ink-ochre); }
   h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); margin: 22px 0 8px; }
   .empty { color: var(--muted); padding: 26px 4px; }
@@ -99,6 +103,8 @@ _INDEX = r"""<!doctype html>
   .chip { font-family: var(--mono); font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--vellum); cursor: pointer; }
   .chip.explicit { border-color: var(--ochre); color: var(--ink-ochre); }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+  .row .actions { margin-top: 8px; }
+  .row .actions button { padding: 4px 8px; font-size: 12px; }
   .history { display: flex; flex-direction: column; gap: 8px; }
   .ver { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; }
   .ver.current { border-color: var(--ochre); }
@@ -111,6 +117,12 @@ _INDEX = r"""<!doctype html>
   .toast.on { opacity: 1; }
   .tabs { display: flex; gap: 6px; }
   .tabs button.on { border-color: var(--ochre); color: var(--ink-ochre); font-weight: 650; }
+  .tabcount {
+    display: inline-grid; place-items: center; min-width: 17px; height: 17px;
+    margin-left: 5px; padding: 0 5px; border-radius: 999px;
+    background: var(--ochre); color: #131210; font-family: var(--mono); font-size: 10px; font-weight: 750;
+  }
+  .tabcount[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -120,6 +132,7 @@ _INDEX = r"""<!doctype html>
   <div class="tabs">
     <button id="tabBrowse" class="on">Browse</button>
     <button id="tabSearch">Recall</button>
+    <button id="tabReview">Review <span class="tabcount" id="reviewCount" hidden>0</span></button>
   </div>
   <input id="q" type="search" placeholder="Search memories…" />
   <select id="scope"><option value="">all scopes</option></select>
@@ -141,7 +154,8 @@ _INDEX = r"""<!doctype html>
 <div class="toast" id="toast"></div>
 <script>
 const $ = (s) => document.querySelector(s);
-let mode = "browse", selected = null;
+let mode = "browse", selected = null, reviewCount = 0;
+const reviewEmpty = "Auto-captured memories wait here for a person to promote or reject them before they can ever be injected.";
 
 function toast(msg) {
   const t = $("#toast"); t.textContent = msg; t.classList.add("on");
@@ -149,6 +163,7 @@ function toast(msg) {
 }
 async function api(path, opts) {
   opts = {...(opts || {})};
+  opts.headers = {...(opts.body ? {"Content-Type": "application/json"} : {}), ...(opts.headers || {})};
   const tok = sessionStorage.getItem("teresis_token");
   if (tok) opts.headers = {...(opts.headers || {}), Authorization: "Bearer " + tok};
   let r = await fetch(path, opts);
@@ -165,10 +180,26 @@ async function api(path, opts) {
 }
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmt = (t) => t ? new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ") : "—";
+const dayText = (d) => String(Math.round((Number(d) || 0) * 10) / 10).replace(/\.0$/, "");
+
+function setMode(next) {
+  mode = next;
+  $("#tabBrowse").classList.toggle("on", mode === "browse");
+  $("#tabSearch").classList.toggle("on", mode === "search");
+  $("#tabReview").classList.toggle("on", mode === "review");
+}
+
+function updateReviewCount(n) {
+  reviewCount = Math.max(0, Number(n) || 0);
+  const el = $("#reviewCount");
+  el.textContent = reviewCount > 99 ? "99+" : String(reviewCount);
+  el.hidden = reviewCount === 0;
+}
 
 async function loadStats() {
   const s = await api("/api/stats");
   $("#ver").textContent = "v" + s.version;
+  updateReviewCount(s.review || 0);
   $("#stats").innerHTML = ["active","total","superseded","entities","links"]
     .map((k) => `<span><b>${s[k] ?? 0}</b> ${k}</span>`).join("");
   const scopes = await api("/api/scopes");
@@ -193,7 +224,90 @@ function rowHtml(m) {
     <div>${pills}</div></div>`;
 }
 
+function reviewRowHtml(r) {
+  const cls = ["row", "review"];
+  if (selected === r.id) cls.push("sel");
+  const expires = r.days_to_expire != null ? Number(r.days_to_expire) : null;
+  const expiry = expires != null
+    ? `<span class="pill expiring${expires <= 3 ? " urgent" : ""}">${dayText(expires)}d left</span>`
+    : "";
+  const intended = r.intended_kind && r.intended_kind !== r.kind
+    ? `<span class="pill">→ ${esc(r.intended_kind)}</span>`
+    : "";
+  const pills = [
+    r.kind && `<span class="pill">${esc(r.kind)}</span>`,
+    intended,
+    r.origin && `<span class="pill">${esc(r.origin)}</span>`,
+    r.trust && `<span class="pill${r.trust === "untrusted" ? " untrusted" : ""}">${esc(r.trust)}</span>`,
+    expiry,
+  ].filter(Boolean).join(" ");
+  const seen = `${Number(r.sessions) || 0}s/${Number(r.days) || 0}d`;
+  const meta = `${esc(r.scope)} · age ${dayText(r.age_days)}d · seen ${seen}${r.legacy ? " · legacy unreviewed" : ""}`;
+  return `<div class="${cls.join(" ")}" data-id="${esc(r.id)}">
+    <div><div class="content">${esc(r.content)}</div>
+      <div class="meta">${meta}</div>
+      <div class="actions">
+        <button class="primary" data-review-action="promote">Promote</button>
+        <button data-review-action="reject">Reject</button>
+      </div></div>
+    <div>${pills}</div></div>`;
+}
+
+function filteredReview(rows) {
+  const q = $("#q").value.trim().toLowerCase();
+  const scope = $("#scope").value;
+  const kind = $("#kind").value;
+  return rows.filter((r) =>
+    (!q || String(r.content || "").toLowerCase().includes(q)) &&
+    (!scope || r.scope === scope) &&
+    (!kind || r.kind === kind || r.intended_kind === kind));
+}
+
+async function reviewAction(btn) {
+  const rowEl = btn.closest(".row");
+  const id = rowEl && rowEl.dataset.id;
+  const action = btn.dataset.reviewAction;
+  if (!id || !action) return;
+  const buttons = rowEl.querySelectorAll("button");
+  buttons.forEach((b) => { b.disabled = true; });
+  let res;
+  try {
+    res = await api("/api/memories/" + encodeURIComponent(id) + (action === "promote" ? "/promote" : "/forget"),
+      {method: "POST", body: "{}"});
+    if (action === "reject" && !res.removed) throw new Error("memory is already gone");
+  } catch (e) {
+    toast(e.message);
+    buttons.forEach((b) => { b.disabled = false; });
+    return;
+  }
+  rowEl.remove();
+  updateReviewCount(reviewCount - 1);
+  if (selected === id) {
+    selected = null;
+    $("#detail").innerHTML = '<div class="empty">Select a memory to inspect it.</div>';
+  }
+  toast(action === "promote" ? "Promoted" : "Rejected");
+  loadStats().catch((e) => toast(e.message));
+  if (!document.querySelector("#rows .row")) loadReview().catch((e) => toast(e.message));
+}
+
+async function loadReview() {
+  const limit = 500;
+  const rows = await api("/api/review?limit=" + limit);
+  if (rows.length < limit) updateReviewCount(rows.length);
+  const shown = filteredReview(rows);
+  $("#entities").innerHTML = "";
+  $("#rows").innerHTML = shown.length
+    ? shown.map(reviewRowHtml).join("")
+    : `<div class="empty">${rows.length ? "No review items match the current filters." : reviewEmpty}</div>`;
+  document.querySelectorAll("#rows .row").forEach((el) =>
+    el.addEventListener("click", () => openMemory(el.dataset.id)));
+  document.querySelectorAll("#rows [data-review-action]").forEach((el) =>
+    el.addEventListener("click", (ev) => { ev.stopPropagation(); reviewAction(el); }));
+}
+
 async function loadList() {
+  if (mode === "review") return loadReview();
   const q = $("#q").value.trim();
   const scope = $("#scope").value;
   const kind = $("#kind").value;
@@ -218,7 +332,7 @@ async function loadEntities() {
     rows.map((e) => `<span class="chip${e.explicit ? " explicit" : ""}" data-key="${esc(e.key)}" title="${esc(e.kind)} · ${e.memories} memories">${esc(e.name)} <b>${e.memories}</b></span>`).join("") +
     `</div>`;
   document.querySelectorAll(".chip").forEach((el) =>
-    el.addEventListener("click", () => { $("#q").value = el.dataset.key; mode = "search"; loadList(); }));
+    el.addEventListener("click", () => { $("#q").value = el.dataset.key; setMode("search"); loadList(); }));
 }
 
 async function openMemory(id) {
@@ -270,11 +384,15 @@ async function openMemory(id) {
   };
 }
 
-$("#q").addEventListener("input", () => { mode = $("#q").value.trim() ? "search" : "browse"; loadList(); });
+$("#q").addEventListener("input", () => {
+  if (mode !== "review") setMode($("#q").value.trim() ? "search" : "browse");
+  loadList();
+});
 $("#scope").addEventListener("change", loadList);
 $("#kind").addEventListener("change", loadList);
-$("#tabBrowse").onclick = () => { mode = "browse"; $("#q").value = ""; loadList(); };
-$("#tabSearch").onclick = () => { mode = "search"; $("#q").focus(); };
+$("#tabBrowse").onclick = () => { setMode("browse"); $("#q").value = ""; loadList(); };
+$("#tabSearch").onclick = () => { setMode("search"); $("#q").focus(); loadList(); };
+$("#tabReview").onclick = () => { setMode("review"); loadList(); };
 loadStats().then(loadList).catch((e) => toast(e.message));
 </script>
 </body>
@@ -359,7 +477,11 @@ def make_handler(store: MemoryStore, token: str | None = None):
                 if path in ("/", "/index.html"):
                     self._send(200, _INDEX.encode(), "text/html; charset=utf-8")
                 elif path == "/api/stats":
-                    self._json({**store.stats(), "version": __version__})
+                    self._json({**store.stats(), "review": len(_review.queue(store)), "version": __version__})
+                elif path == "/api/review":
+                    qs = parse_qs(urlparse(self.path).query)
+                    limit = max(0, min(int((qs.get("limit") or ["500"])[0]), 500))
+                    self._json(_review.queue(store)[:limit])
                 elif path == "/api/scopes":
                     rows = store._q(
                         "SELECT scope, count(*) AS n FROM memories WHERE deleted_at IS NULL"
@@ -438,6 +560,20 @@ def make_handler(store: MemoryStore, token: str | None = None):
             path = urlparse(self.path).path
             body = self._body()
             try:
+                if path.startswith("/api/memories/") and path.endswith("/promote"):
+                    mid = unquote(path[len("/api/memories/"):-len("/promote")])
+                    mem = store.get(mid)
+                    if mem is None or mem.deleted_at or mem.superseded_by:
+                        return self._error(404, "no active memory")
+                    if mid not in {row["id"] for row in _review.queue(store)}:
+                        return self._error(409, "memory is not awaiting review")
+                    try:
+                        promoted = _review.promote(store, mid, by="ui-review")
+                    except KeyError as exc:
+                        return self._error(404, str(exc))
+                    if promoted is None:
+                        return self._error(404, "no active memory")
+                    return self._json(promoted.to_dict(compact=True))
                 if path.startswith("/api/memories/") and path.endswith("/pin"):
                     mid = unquote(path[len("/api/memories/"):-len("/pin")])
                     res = store.update(mid, pinned=bool(body.get("pinned", True)))
@@ -501,6 +637,10 @@ def serve(store: MemoryStore, *, host: str = "127.0.0.1", port: int = 7878, open
     httpd = ThreadingHTTPServer((host, port), make_handler(store, token))
     url = f"http://{host}:{httpd.server_address[1]}/"
     print(f"teresis ui on {url}  (db: {store.path})", flush=True)
+    waiting = len(_review.queue(store))
+    if waiting:
+        noun = "memory" if waiting == 1 else "memories"
+        print(f"{waiting} {noun} awaiting review — open the Review lane", flush=True)
     if token:
         print("TERESIS_UI_TOKEN is set: the API needs `Authorization: Bearer <token>`", flush=True)
     if open_browser:

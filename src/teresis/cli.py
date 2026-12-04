@@ -590,7 +590,7 @@ def main(argv: list[str] | None = None) -> int:
                 if rec.get("deleted_at") or rec.get("superseded_by"):
                     continue
                 kind, meta, source = rec.get("kind") or "", rec.get("meta") or {}, rec.get("source") or ""
-                reviewed = meta.get("promoted_by") == "review"
+                reviewed = meta.get("promoted_by") in {"review", "ui-review"}
                 reason = None if reviewed else extraction_problem(rec.get("content") or "", kind=kind, source=source)
                 if not reason and kind != "episode" and not reviewed:
                     origin = _prov.effective_origin(meta, source, kind)

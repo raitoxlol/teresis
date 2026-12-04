@@ -354,6 +354,11 @@ Browse by scope, search with the real recall engine, open a memory to see its ve
 entities, then pin, edit (new version) or forget it. Writes need
 `Authorization: Bearer $TERESIS_UI_TOKEN` when that variable is set.
 
+The **Review** lane lists quarantined auto-captured memories with their origin, trust,
+corroboration and time to expiry. **Promote** makes one a standing memory and **Reject**
+soft-deletes it; candidates are never injected into agent prompts before that review. When the
+server starts with rows waiting, `teresis ui` prints the count in the terminal.
+
 ### Wire every agent at once: `teresis setup` + `teresis doctor`
 
 ```bash
@@ -669,11 +674,12 @@ A phrase denylist always loses to new wrapper text, so auto-capture is an allowl
 3. **Quarantine.** A claim the extractor finds without a strong marker is stored as kind `candidate` (importance 0.2, expires in 14 days). Candidates are searchable with `memory_recall`, labelled `candidate`, and never injected by prefetch or `memory_context`. A candidate becomes a preference, decision, procedure or fact when:
    - a human turn states it with a strong marker (`remember`, `always`, `never`, `from now on`, `I prefer`), which stores it directly,
    - the same claim is seen in 2+ distinct sessions on 2+ distinct days, or
-   - you run `teresis review promote <id>`.
+   - you promote it in the **Review** lane of `teresis ui`, or run `teresis review promote <id>`.
 4. **Automatic injection** (`prefetch` and `memory_context`) injects only non-candidates, never an unreviewed auto-extracted row, and never a row that matches the system/injected detector, promoted or not.
 5. **Compaction.** `on_pre_compress` never creates durable rows by default. It writes a metadata-only checkpoint episode.
 
 ```bash
+teresis ui                          # Review lane: promote or reject in the browser
 teresis review                      # candidates and old unreviewed auto rows, with origin and trust
 teresis review promote <id> [<id>…] # make a standing memory
 teresis review reject <id> [<id>…]  # soft-delete
@@ -697,7 +703,8 @@ characters per memory text and 20000 for the reply.
 
 Numbered in-chat review is disabled: the tool is not exposed, and messages such as
 `keep 1` or `drop 2` never apply old offers. Existing candidate rows and offer files are
-left intact. The separate CLI review commands above remain available to operators.
+left intact. The CLI review commands and the local UI Review lane above remain available to
+operators.
 
 ### Cleanup
 
@@ -714,7 +721,7 @@ to the target), and an existing target is never overwritten unless `--force` is 
 teresis backup --out ~/backups/memory-$(date +%F).db
 ```
 
-`teresis scrub` finds auto-extracted rows that are one-off wants, system/compaction text or that the current extractor would not keep (for example a sentence that merely contains "never"), any non-episode row with source `hermes:pre-compress`, expired candidates, and unreviewed `auto-candidate` rows older than `--expiry-days` (14). It skips rows you promoted with `teresis review`. It is dry-run unless you pass `--apply`, `--apply` only soft-deletes, and nothing calls it automatically.
+`teresis scrub` finds auto-extracted rows that are one-off wants, system/compaction text or that the current extractor would not keep (for example a sentence that merely contains "never"), any non-episode row with source `hermes:pre-compress`, expired candidates, and unreviewed `auto-candidate` rows older than `--expiry-days` (14). It skips rows you promoted in the Review lane or with `teresis review`. It is dry-run unless you pass `--apply`, `--apply` only soft-deletes, and nothing calls it automatically.
 
 ```bash
 teresis scrub --db "${TERESIS_DB:-$HOME/.local/share/teresis/memory.db}"

@@ -427,11 +427,17 @@ class ToolingTests(Base):
 
     def test_scrub_leaves_review_promoted_rows_alone(self):
         store = MemoryStore(self.db, embedder=None)
-        r = store.remember("Always keep the quokka cache warm.", scope="hermes/max", kind="procedure",
-                           source="hermes:pre-compress", meta={"origin": "auto-candidate", "promoted_by": "review"})
+        rows = [
+            store.remember("Always keep the quokka cache warm.", scope="hermes/max", kind="procedure",
+                           source="hermes:pre-compress", meta={"origin": "auto-candidate", "promoted_by": "review"}),
+            store.remember("Always keep the juniper cache warm.", scope="hermes/max", kind="procedure",
+                           source="hermes:pre-compress", meta={"origin": "auto-candidate", "promoted_by": "ui-review"}),
+        ]
         store.close()
         rc, out = self.run_cli("--json", "scrub")
-        self.assertNotIn(r.id, [x["id"] for x in json.loads(out)["rows"]])
+        flagged = [x["id"] for x in json.loads(out)["rows"]]
+        for row in rows:
+            self.assertNotIn(row.id, flagged)
 
 
 class RemoteOriginTests(Base):
