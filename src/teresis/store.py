@@ -29,7 +29,7 @@ from . import text as T
 
 log = logging.getLogger("teresis")
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 DAY = 86400.0
 _PORTER_TOKENIZER = "tokenize='porter unicode61 remove_diacritics 2'"
 
@@ -114,6 +114,19 @@ CREATE TABLE IF NOT EXISTS memory_entities (
     PRIMARY KEY (memory_id, entity_key)
 );
 CREATE INDEX IF NOT EXISTS ix_me_entity ON memory_entities(entity_key);
+
+CREATE TABLE IF NOT EXISTS relations (
+    id          TEXT PRIMARY KEY,
+    scope       TEXT NOT NULL,
+    subject     TEXT NOT NULL,
+    predicate   TEXT NOT NULL,
+    object      TEXT NOT NULL,
+    evidence_id TEXT NOT NULL,
+    origin      TEXT NOT NULL DEFAULT 'rule-extract',
+    created_at  REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS relations_unique ON relations(evidence_id, predicate, subject, object);
+CREATE INDEX IF NOT EXISTS relations_scope_pred ON relations(scope, predicate);
 """
 
 
