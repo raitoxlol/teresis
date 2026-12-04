@@ -128,6 +128,8 @@ def legacy_prefetch(p, query):
                 if (_prov.injectable(m.kind, m.content, m.meta, m.source)[0]
                         and packet.add(m, "Standing memory (pinned, user)")):
                     core_accepted += 1
+        kept = max(0, k - len(packet.ids)) // 3 if _l_truthy(p._config["capture_turns"]) else 0
+        packet.limit -= kept
         direct = p._store.recall(query, scope=read_scopes, inherit=False, k=min(60, max(12, 3 * k)),
                                  exclude_kinds=["episode", _prov.CANDIDATE_KIND], touch=False, expand_entities=False)
         anchors = []
@@ -156,6 +158,7 @@ def legacy_prefetch(p, query):
                 if (_prov.injectable(peer.kind, peer.content, peer.meta, peer.source)[0]
                         and packet.add(peer, "Related facts (shared entity)")):
                     anchors.append(peer)
+        packet.limit += kept
         if not packet.full and _l_truthy(p._config["capture_turns"]):
             episodes = p._store.recall(query, scope=[p._scope], inherit=False, kinds=["episode"],
                                        k=E.EPISODE_SCAN, touch=False, expand_entities=False)
@@ -655,13 +658,13 @@ class PacketCliTests(unittest.TestCase):
         self.assertEqual(d["scopes"], ["hermes/default", "global", "user"])
         self.assertIs(d["inherit"], False)
         self.assertEqual(d["budget"], 1500)
-        self.assertEqual(d["limit"], 10)
+        self.assertEqual(d["limit"], 16)
         self.assertIn(self.owner, [it["id"] for it in d["items"]])
         self.assertTrue(all(it["reason"] in E.INCLUDED for it in d["items"]))
         s = MemoryStore(self.db, embedder=None, reranker=None)
         try:
             direct = E.build_packet(s, "Who owns the billing service?", ["hermes/default", "global", "user"],
-                                    limit=10, budget=1500, options=E.PacketOptions(explain=True), inherit=False)
+                                    limit=16, budget=1500, options=E.PacketOptions(explain=True), inherit=False)
         finally:
             s.close()
         self.assertEqual(d, json.loads(json.dumps(direct.to_dict())))

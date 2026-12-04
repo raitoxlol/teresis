@@ -518,7 +518,7 @@ Config goes under `plugins.teresis` in `config.yaml`:
 | `extract_on_pre_compress` | `false` | Compaction summaries are model-written, so extraction there is off. If you turn it on, rows land in the candidate quarantine only. |
 | `candidate_ttl_days` | `14` | Unpromoted candidates expire after this many days |
 | `system_authors` / `untrusted_platforms` / `interactive_platforms` | `""` | Comma-separated additions to the built-in trust lists |
-| `prefetch_k` / `prefetch_budget_tokens` | `10` / `1500` | Hard caps on the injected block: at most `prefetch_k` memories and `prefetch_budget_tokens` estimated tokens (`ceil(chars/4)`) for the whole rendered text, headers, citations and past conversation included. `0` for either disables prefetch. See [Prefetch](#prefetch-what-gets-injected). |
+| `prefetch_k` / `prefetch_budget_tokens` | `16` / `1500` | Hard caps on the injected block: at most `prefetch_k` memories and `prefetch_budget_tokens` estimated tokens (`ceil(chars/4)`) for the whole rendered text, headers, citations and past conversation included. `0` for either disables prefetch. See [Prefetch](#prefetch-what-gets-injected). |
 | `prefetch_linked` | `false` | Also admit at most one fact tied to an admitted fact by a single unambiguous co-mentioned entity in the same scope. Typed-relation admission is separate and rule-based. See [Prefetch](#prefetch-what-gets-injected). |
 | `prefetch_core` | `true` | Open every non-trivial packet with standing memory: pinned rows in readable scopes and keyed facts in the `user` scope (the curated user model: editor, timezone, shell, standing preferences). Capped at 6 rows, draws from the same budget and trust gate as everything else. Set `false` for purely query-driven injection. |
 | `prefetch_min_score` | `0.45` | Score floor for automatic prefetch only. Tool `memory_recall` is not filtered. |
@@ -533,7 +533,7 @@ dated historical record instead of becoming a present-tense directive. Rows must
 standing memory first — pinned rows and keyed facts in the `user` scope, present whether or not they share a
 word with the question, capped at 6 — then direct facts, then linked evidence: at most one co-mentioned fact
 when `prefetch_linked` is on, followed by rows whose typed relation matches the question's intent, then at
-most six related excerpts of past conversation. Automatic prefetch does not reinforce memories; explicit recall is unchanged. The packet stops at `prefetch_k` rows or
+most six related excerpts of past conversation, which always keep some of the slots. Automatic prefetch does not reinforce memories; explicit recall is unchanged. The packet stops at `prefetch_k` rows or
 `prefetch_budget_tokens`, whichever comes first, and an empty packet is a normal result when no row shares a
 distinctive term with the question.
 
@@ -573,7 +573,7 @@ the word index matches that recall did not return, as `superseded`, `expired`, `
 says why (`no_anchor`, `no_match`, `below_floor`, `budget_zero`, `trivial_query`). Reason codes are
 never injected.
 
-The command does not read the Hermes profile config. It uses the defaults (`prefetch_k` 10,
+The command does not read the Hermes profile config. It uses the defaults (`prefetch_k` 16,
 `prefetch_budget_tokens` 1500, `prefetch_min_score` 0.45, `prefetch_linked` off, past conversation on,
 scopes `hermes/default` and `user`); pass `--db`, `-s/--scope`, `-n/--k`, `--budget`, `--min-score`,
 `--linked` or `--no-episodes` to match a profile (add `--no-episodes` for a profile with

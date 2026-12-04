@@ -241,7 +241,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="read scope (repeatable). The first is the agent scope, the only one past "
                          "conversation comes from. Default: hermes/default and user")
     pk.add_argument("--budget", type=int, default=None, help="estimated token cap (prefetch_budget_tokens, default 1500)")
-    pk.add_argument("-n", "--k", type=int, default=None, help="max memories (prefetch_k, default 10)")
+    pk.add_argument("-n", "--k", type=int, default=None, help="max memories (prefetch_k, default 16)")
     pk.add_argument("--min-score", type=float, default=None, help="score floor (prefetch_min_score, default 0.45)")
     pk.add_argument("--linked", action="store_true", help="also try one linked fact (prefetch_linked)")
     pk.add_argument("--no-episodes", action="store_true", help="leave out past conversation (capture_turns off)")
