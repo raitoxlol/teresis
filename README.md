@@ -39,7 +39,7 @@ the write path as much as the read path:
 | Stale and temporary facts | Recency, importance, reinforcement and pinning act as gentle tie-breakers. `ttl_days` makes memories expire. |
 | Context windows are finite | `budget_tokens` packs the best memories that fit. `context()` returns a ready-to-inject block. |
 | Many agents, one store | WAL mode, `BEGIN IMMEDIATE` writes, busy timeouts. The test suite runs 4 processes writing concurrently. |
-| Secrets leak into memory | Write-time pattern rules redact API keys, Bearer/JWT tokens, private keys, and inline passwords before storage or embedding. |
+| Secrets leak into memory | Write-time pattern rules redact API keys, Bearer/JWT tokens, private keys, and inline passwords before storage or embedding. Recall queries get the same scrub before they reach an embedding endpoint. |
 
 ### Retrieval
 

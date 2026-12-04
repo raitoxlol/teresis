@@ -1676,7 +1676,12 @@ class MemoryStore:
         if not lexical_only and w.vector > 0 and self.embedder:
             try:
                 all_q = [query, *subs]
-                for qt, vec in zip(all_q, self.embedder.embed(all_q)):
+                # A recall query is user-typed text, so it gets the same scrub as stored content
+                # before it can leave the process: a pasted credential must not reach the embedding
+                # endpoint. Stored vectors are always of redacted content, so redacted queries embed
+                # consistently with them. Keys stay the original text; ranking is unaffected.
+                egress_q = [_secrets.redact_secrets(qt)[0] for qt in all_q]
+                for qt, vec in zip(all_q, self.embedder.embed(egress_q)):
                     qvecs[qt] = vec
             except Exception as exc:
                 log.warning("vector channel unavailable: %s", exc)
