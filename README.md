@@ -4,7 +4,7 @@
 SQLite file and has no dependencies. It ships a Hermes memory provider, an MCP server, a local HTTP
 API, a CLI and a Python API, and all of them share the same store.
 
-Website: https://www.raitox.tech/teresis · License: Apache 2.0 (`LICENSE`).
+Website: https://www.raitox.tech/teresis · Comparison: https://www.raitox.tech/teresis/compare/ · License: Apache 2.0 (`LICENSE`).
 
 ## Start with Hermes
 
@@ -83,7 +83,7 @@ The agent saves what matters through tools, and rules catch explicit preferences
 providers. Each question comes with a ~50-session chat history. Every system ingests the same units
 (one user/assistant round, at most 2,000 characters) and gets the question as its query. Scoring is
 at the session level, as in the paper. The 30 abstention questions have no evidence, so they are
-skipped. Everything ran on nucbox: 8-core CPU, no GPU, Ollama on CPU.
+skipped. Everything ran locally, with Ollama on CPU.
 
 Retrieval weights (`vector=2.0`, `min_cosine=0.0`) were selected via `bench/tune.py` on a disjoint
 80-question dev split (seed 7; dev objective `0.942 → 0.979`, `recall_all@10 0.938 → 1.000`), then
@@ -147,7 +147,7 @@ retrieval weights are the ones from the LongMemEval dev split, with one exceptio
 reply-after-a-question setting (v0.3.0) was chosen on conversations 0-4. On conversations 5-9
 alone, held out and run once, it took no-model recall_any@10 from 0.705 to 0.753. The three
 Teresis rows were re-measured at v0.3.0; the other systems' rows are from the earlier run.
-Everything ran on nucbox (CPU only).
+Everything ran locally on CPU.
 
 | System | recall_any@5 | recall_any@10 | recall_all@10 | NDCG@10 | ingest turns/s | query p50 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -305,7 +305,7 @@ Caveats:
 
 `teresis bench` runs 35 queries over 34 target memories hidden among 2,000 distractors. The queries
 cover supersession, scope isolation, inheritance, typos, morphology, recency, expiry and paraphrase.
-It also measures latency at scale. Results on nucbox (8-core, Python 3.14, SQLite 3.54):
+It also measures latency at scale. Current result files are in `bench/results`:
 
 | System | hit@1 | hit@5 | MRR | leak@5 |
 | --- | --- | --- | --- | --- |
@@ -437,8 +437,8 @@ rule cannot assign a tuple, nothing is stored.
 ```bash
 export TERESIS_SYNC_KEY="$(openssl rand -hex 32)"   # same value on every machine
 teresis sync export --out teresis.bundle.json
-teresis sync push --to nucbox:/srv/teresis.bundle.json
-teresis sync pull --from nucbox:/srv/teresis.bundle.json
+teresis sync push --to <host>:/srv/teresis.bundle.json
+teresis sync pull --from <host>:/srv/teresis.bundle.json
 teresis sync merge --from ~/backup/memory.db        # plain SQLite, no passphrase
 ```
 
