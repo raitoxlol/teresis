@@ -2,9 +2,10 @@
 
 ``legacy_prefetch`` below is a frozen copy of the prefetch assembly as it was before the packet
 builder (commit 18d3cc9: numbered review retired, so no review note; reads only the authorized
-scope chain with ``inherit=False``), updated for three deliberate behavior changes since: the dated
+scope chain with ``inherit=False``), updated for deliberate behavior changes since: the dated
 -evidence rendering, the standing-memory stage (pinned rows and keyed ``user`` facts are present
-without a query match), and typed-relation evidence admission. The parity tests pin the injected
+without a query match), typed-relation evidence admission, and the v0.5 limits (up to
+``MAX_EPISODES`` excerpts, three-letter words count as distinctive). The parity tests pin the injected
 text to it byte for byte.
 """
 
@@ -42,7 +43,8 @@ _L_WEAK = frozenset(
     for t in """like want need order get make use have take give please help really just more some also
     thing things stuff good bad new one user call write read file run set put see look time day
     way work said first later check about would could should done yeah yes okay thanks something
-    anything remotely table place can""".split()
+    anything remotely table place can got let lot yet try say ask add
+    ago hey big man guy bit put""".split()
     for suffix in ("", "s", "es", "ed", "ing")
 )
 
@@ -64,7 +66,7 @@ def _l_covers(q, m):
 def _l_relevant(query, content, *, floor, score):
     if (score or 0) < floor:
         return False
-    distinctive = [t for t in tokens(query) if len(t) >= 4 and t not in _L_WEAK]
+    distinctive = [t for t in tokens(query) if len(t) >= 3 and t not in _L_WEAK]
     if not distinctive:
         return False
     memory_toks = [t for t in tokens(content) if t not in _L_WEAK]
@@ -156,11 +158,11 @@ def legacy_prefetch(p, query):
                     anchors.append(peer)
         if not packet.full and _l_truthy(p._config["capture_turns"]):
             episodes = p._store.recall(query, scope=[p._scope], inherit=False, kinds=["episode"],
-                                       k=8, touch=False, expand_entities=False)
+                                       k=E.EPISODE_SCAN, touch=False, expand_entities=False)
             known = [" ".join(m.content.casefold().split()).removeprefix("user: ") for m in anchors]
             accepted = 0
             for m in episodes:
-                if packet.full or accepted >= 2:
+                if packet.full or accepted >= E.MAX_EPISODES:
                     break
                 body = " ".join(m.content.casefold().split())
                 if (_prov.injectable(m.kind, m.content, m.meta, m.source)[0]
@@ -399,6 +401,7 @@ class ReasonCodeTests(ProviderMixin, unittest.TestCase):
         self.assertEqual((plain.text, plain.items), (packet.text, packet.items))
         self.assertFalse({d.id for d in plain.dropped if d.stage == "index"})
 
+    @unittest.mock.patch.object(E, "MAX_EPISODES", 2)
     def test_floor_anchor_budget_full_cap_repeat_duplicate(self):
         p = self.provider()
         a = self.remember(p, "Priya owns the billing service.")
@@ -512,6 +515,7 @@ class EpisodeReplyTests(ProviderMixin, unittest.TestCase):
         self.assertNotIn("linked from", reply.text)
         self.assertTrue(E.injected_note(reply).endswith(f"(reply to {a})"))
 
+    @unittest.mock.patch.object(E, "MAX_EPISODES", 2)
     def test_reply_counts_toward_the_episode_cap(self):
         p = self.provider()
         a, b = self.pair(p)
@@ -650,14 +654,14 @@ class PacketCliTests(unittest.TestCase):
         d = json.loads(out)
         self.assertEqual(d["scopes"], ["hermes/default", "global", "user"])
         self.assertIs(d["inherit"], False)
-        self.assertEqual(d["budget"], 700)
-        self.assertEqual(d["limit"], 6)
+        self.assertEqual(d["budget"], 1500)
+        self.assertEqual(d["limit"], 10)
         self.assertIn(self.owner, [it["id"] for it in d["items"]])
         self.assertTrue(all(it["reason"] in E.INCLUDED for it in d["items"]))
         s = MemoryStore(self.db, embedder=None, reranker=None)
         try:
             direct = E.build_packet(s, "Who owns the billing service?", ["hermes/default", "global", "user"],
-                                    limit=6, budget=700, options=E.PacketOptions(explain=True), inherit=False)
+                                    limit=10, budget=1500, options=E.PacketOptions(explain=True), inherit=False)
         finally:
             s.close()
         self.assertEqual(d, json.loads(json.dumps(direct.to_dict())))

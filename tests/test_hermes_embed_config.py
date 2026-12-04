@@ -157,6 +157,30 @@ class EmbedConfigDegradationTests(unittest.TestCase):
                 self.assertIsNone(p._store.embedder)
                 self.assert_lexical_memory_works(p)
 
+    def test_stuck_service_is_asked_once_with_a_short_timeout(self):
+        p = self.provider(embed="ollama", embed_model="m")
+        p._capture_indexer.stop()
+        asked = []
+
+        def stuck(engine, texts):
+            asked.append(engine.timeout)
+            raise TimeoutError("timed out")
+
+        with patch("teresis.embed.OllamaEmbedder.embed", stuck), self.assertLogs("teresis", level="WARNING"):
+            p._store.recall("juniper archive")
+            p._store.recall("where is the juniper")
+            self.assertEqual(asked, [4.0])
+            p._store.embedder._retry_at = 0.0  # a minute later
+            p._store.recall("where is the juniper")
+        self.assertEqual(asked, [4.0, 4.0])
+
+    def test_one_turn_embeds_its_question_once(self):
+        p = self.provider(embed="ollama", embed_model="m")
+        p._capture_indexer.stop()
+        with patch("teresis.embed.OllamaEmbedder.embed", return_value=[[1.0, 0.0]]) as embed:
+            p.prefetch("where is the juniper archive")
+            self.assertEqual(embed.call_count, 1)
+
     def test_unreachable_endpoint_never_breaks_memory(self):
         down = urllib.error.URLError("connection refused")
         self._keep(patch("teresis.embed._post", side_effect=down))

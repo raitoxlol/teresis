@@ -107,8 +107,10 @@ def _validate_db(path: Path, dry_run: bool) -> None:
 
 
 def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool = False,
-             capture_turns: bool = False) -> dict[str, str]:
-    """Install and select Teresis without switching away from another provider or pin."""
+             capture_turns: bool | None = None) -> dict[str, str]:
+    """Install and select Teresis without switching away from another provider or pin.
+
+    ``capture_turns`` None turns conversation saving on for a first install, and leaves every existing install as it is."""
     hermes = shutil.which("hermes")
     if not hermes:
         raise ValueError("Hermes CLI was not found on PATH")
@@ -173,6 +175,9 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
 
     if plugin_root.is_symlink() or dest.is_symlink():
         raise ValueError("refusing to install through a symlinked Hermes plugin directory")
+    if (capture_turns is None and pinned is None and provider != PLUGIN_KEY and not dest.exists()
+            and get(_CAPTURE_KEY) is None):
+        capture_turns = True
     stale = False
     if dest.exists():
         wrapper = dest / "__init__.py"
@@ -229,5 +234,10 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
                     raise ValueError("Hermes did not persist plugins.teresis.capture_turns")
             result["capture_turns"] = "on"
     elif not dry_run and capture_on():
-        result["capture_turns"] = "on"
+        if capture_turns is False:
+            run("set", _CAPTURE_KEY, "false")
+            if capture_on():
+                raise ValueError("Hermes did not persist plugins.teresis.capture_turns")
+        else:
+            result["capture_turns"] = "on"
     return result

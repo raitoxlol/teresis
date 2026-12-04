@@ -21,7 +21,9 @@ import math
 import os
 import sqlite3
 import threading
+import time
 from contextvars import copy_context
+from copy import copy
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.error import HTTPError
@@ -64,14 +66,16 @@ except Exception:
 
 _NO_WRITE_CONTEXTS = {"subagent", "cron", "flush"}
 _WRITE_TOOLS = {"memory_remember", "memory_update", "memory_forget", "memory_feedback"}
+_QUERY_TIMEOUT = 4.0   # seconds a search waits for the embedding service
+_QUERY_RETRY = 60.0    # seconds searches skip a service that failed
 _PREFETCH_ERROR = "recall_failed"  # fixed category: exception text can contain paths or secrets
 
 DEFAULTS: Dict[str, Any] = {
     "db_path": "",             # empty: $TERESIS_DB, else ~/.local/share/teresis/memory.db (shared with MCP agents)
     "scope": "",               # empty: hermes/<agent_identity>
     "extra_scopes": "user",    # comma-separated scopes also searched on recall
-    "prefetch_k": 6,
-    "prefetch_budget_tokens": 700,
+    "prefetch_k": 10,
+    "prefetch_budget_tokens": 1500,
     "prefetch_linked": False,
     "prefetch_core": True,
     # Lexical ranking normalizes the best hit to ~1.0, so a shared weak word
@@ -79,7 +83,7 @@ DEFAULTS: Dict[str, Any] = {
     # term overlap; this floor drops the leftovers. Tool recall stays open.
     "prefetch_min_score": 0.45,
     "capture_turns": False,
-    "episode_ttl_days": 30,
+    "episode_ttl_days": 0,     # 0: a saved conversation stays until it is deleted
     "auto_extract": False,
     # Trust gate. Extraction needs a turn that is provably typed by a person.
     "system_authors": "",          # extra comma-separated author names/ids treated as non-human
@@ -128,14 +132,43 @@ class _ProfileEmbedder:
         self._delegate = delegate
         self._home = Path(hermes_home).resolve()
         self.name = delegate.name
+        # Someone waits on a search, and Hermes drops a prefetch after 8 seconds: a search gets a
+        # short timeout, while indexing in the background keeps ``embed_timeout``.
+        self._query_delegate = copy(delegate)
+        self._query_delegate.timeout = min(delegate.timeout, _QUERY_TIMEOUT)
+        self._retry_at = 0.0
+        self._last_query: tuple = ((), [])
 
     def embed(self, texts):
+        return self._embed(self._delegate, texts)
+
+    def embed_query(self, texts):
+        """Vectors for a search. After a failure, searches use words alone for a minute."""
+        self._check_home()
+        wanted = tuple(texts)
+        known, vectors = self._last_query  # one turn searches facts, then past conversation
+        if known == wanted:
+            return vectors
+        if time.monotonic() < self._retry_at:
+            raise RuntimeError("embedding service failed recently; searching by words")
+        try:
+            vectors = self._embed(self._query_delegate, texts)
+        except Exception:
+            self._retry_at = time.monotonic() + _QUERY_RETRY
+            raise
+        self._last_query = (wanted, vectors)
+        return vectors
+
+    def _check_home(self) -> None:
         from hermes_constants import get_hermes_home
 
         if get_hermes_home().resolve() != self._home:
             raise RuntimeError("Teresis embedding request is outside its owning Hermes profile")
+
+    def _embed(self, delegate, texts):
+        self._check_home()
         # Automatic and explicit tool recall both use the store. Protect both egress paths.
-        return self._delegate.embed([_secrets.redact_secrets(s)[0] for s in texts])
+        return delegate.embed([_secrets.redact_secrets(s)[0] for s in texts])
 
 
 class _CaptureIndexer:
@@ -604,7 +637,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                 self._remember_episode(
                     f"{who}: {_trim(authored, 600)}\nAssistant: {_trim(assistant_content, 900)}",
                     importance=0.2,
-                    ttl_days=float(self._config.get("episode_ttl_days", 30)) or None,
+                    ttl_days=float(self._config.get("episode_ttl_days", 0)) or None,
                     source=f"hermes:{self._platform or 'turn'}",
                     meta={**self._origin_meta(),
                           "session_id": session_id or self._session_id,
@@ -671,7 +704,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                 self._remember_episode(
                     f"Context compaction checkpoint: {len(msgs)} messages ({users} user-role) in session "
                     f"{self._session_id or 'unknown'}",
-                    importance=0.1, ttl_days=float(self._config.get("episode_ttl_days", 30)) or None,
+                    importance=0.1, ttl_days=float(self._config.get("episode_ttl_days", 0)) or None,
                     source="hermes:pre-compress",
                     meta={"session_id": self._session_id, "origin": _prov.SYSTEM_TURN, "trust": "system"},
                 )
@@ -695,7 +728,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             task, result = _secrets.redact_secrets(task)[0], _secrets.redact_secrets(result)[0]
             self._remember_episode(
                 f"Delegated: {_trim(task, 300)}\nResult: {_trim(result, 600)}",
-                importance=0.3, ttl_days=float(self._config.get("episode_ttl_days", 30)) or None,
+                importance=0.3, ttl_days=float(self._config.get("episode_ttl_days", 0)) or None,
                 source="hermes:delegation", meta={"child_session_id": child_session_id},
             )
         except Exception as exc:
@@ -816,11 +849,11 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             {"key": "interactive_platforms", "description": "Extra comma-separated platforms where a turn without a "
              "turn_author is a person.", "default": ""},
             {"key": "episode_ttl_days", "description": "Days to keep episodes (0 = forever).", "type": "integer",
-             "default": 30, "minimum": 0},
-            {"key": "prefetch_k", "description": "Max memories injected per turn.", "type": "integer", "default": 6,
+             "default": 0, "minimum": 0},
+            {"key": "prefetch_k", "description": "Max memories injected per turn.", "type": "integer", "default": 10,
              "minimum": 0, "maximum": 30},
             {"key": "prefetch_budget_tokens", "description": "Estimated token cap on the full rendered memory block, including episodes and citations; 0 disables prefetch.",
-             "type": "integer", "default": 700, "minimum": 0},
+             "type": "integer", "default": 1500, "minimum": 0},
             {"key": "prefetch_linked", "description": "Include at most one fact linked to an admitted fact by an unambiguous same-scope entity.",
              "type": "boolean", "default": False},
             {"key": "prefetch_min_score", "description": "Score floor for automatic prefetch. Tool recall is not filtered. "

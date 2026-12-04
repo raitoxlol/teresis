@@ -70,7 +70,7 @@ that work locally without an LLM:
 | Always-in-context core memory vs searchable archive | Letta | `pinned` + `context()` vs `recall()` |
 | Agents rate memories; trust rises and falls | holographic | `memory_feedback` |
 | Surface contradictions for cleanup | holographic | `memory_conflicts` |
-| Capture conversation turns automatically | supermemory, mem0 | Episodes with a TTL, kept out of fact recall |
+| Capture conversation turns automatically | supermemory, mem0 | Episodes, kept out of fact recall |
 | Non-primary agent contexts must not write | supermemory | Read-only in subagent, cron and flush |
 
 Deliberately not borrowed: LLM-based extraction on every turn (mem0, honcho). It costs a model call per
@@ -463,8 +463,9 @@ teresis hermes install --activate --profile default --db "$HOME/.local/share/ter
 hermes --profile default memory status
 ```
 
-Add `--capture-turns` to store each conversation turn for 30 days so recall and prefetch can use
-past conversation. Use `--profile work` for a named profile, or add `--dry-run` to preview. The
+A first install saves your Hermes conversations in that database, on your computer, so Hermes can
+recall them. Add `--no-capture-turns` to leave that off. An existing install keeps its setting;
+`--capture-turns` turns it on. Use `--profile work` for a named profile, or add `--dry-run` to preview. The
 command uses the Hermes CLI on PATH (tested with Hermes 0.23.3), installs the local plugin, and
 shows the database it will use. Run the same command again after upgrading the CLI: it refreshes
 the profile's plugin files. When the old copy is from before 0.2.0, which captured turns and
@@ -493,7 +494,7 @@ What the provider does on each Hermes hook:
 | Hook | Behavior |
 | --- | --- |
 | `prefetch` | Hybrid recall over `hermes/<profile>` + `user` + `global`, injected before each turn. Trivial prompts ("ok", "thanks", slash commands) skip recall. |
-| `sync_turn` | Off by default. Opt-in `capture_turns` saves episodes; opt-in `auto_extract` extracts stated preferences, rules and decisions from qualifying human turns. `teresis hermes install --activate --capture-turns` turns capture on at install. |
+| `sync_turn` | `capture_turns` saves episodes (on after a first `teresis hermes install --activate`, otherwise off); opt-in `auto_extract` extracts stated preferences, rules and decisions from qualifying human turns. |
 | `on_memory_write` | Mirrors Hermes' built-in `memory` tool. `add` → remember, `replace` → new version of the matching memory, `remove` → forget. |
 | `on_pre_compress` | Off by default. `pre_compress_checkpoint` opts into a metadata-only episode; extraction is separately opt-in. |
 | `on_delegation` | Off by default; `capture_delegations` opts into recording task and result as an episode. |
@@ -507,17 +508,17 @@ Config goes under `plugins.teresis` in `config.yaml`:
 | `scope` | `hermes/<profile>` | Write scope |
 | `extra_scopes` | `user` | Also searched on recall (comma-separated) |
 | `embed` / `embed_model` / `embed_url` | `""` | Embedder settings are per-profile, e.g. `ollama` / `all-minilm`. |
-| `embed_auth` / `embed_timeout` | `profile` / `120` | OpenAI-compatible auth uses an optional Hermes-scoped `TERESIS_EMBED_KEY`; `none` sends no bearer. Timeout is seconds. |
+| `embed_auth` / `embed_timeout` | `profile` / `120` | OpenAI-compatible auth uses an optional Hermes-scoped `TERESIS_EMBED_KEY`; `none` sends no bearer. Timeout is seconds and covers indexing; a search waits at most 4 seconds, then uses words alone for a minute. |
 | `rerank` / `rerank_model` | `""` | Optional local ONNX cross-encoder (`fastembed` / `Xenova/ms-marco-MiniLM-L-6-v2`). |
-| `capture_turns` | `false` | Save turns as episodes for `episode_ttl_days`. Needed for recall and prefetch of past conversation, including the reply after a question. Turn on with `teresis hermes install --activate --profile <name> --capture-turns`. |
+| `capture_turns` | `false`, or `true` after a first `install --activate` | Save turns as episodes. Needed for recall and prefetch of past conversation, including the reply after a question. Turn on with `teresis hermes install --activate --profile <name> --capture-turns`. |
 | `capture_delegations` | `false` | Save delegation tasks and results as episodes |
 | `pre_compress_checkpoint` | `false` | Save metadata-only compaction checkpoints |
-| `episode_ttl_days` | `30` | `0` keeps them forever |
+| `episode_ttl_days` | `0` | Days to keep saved turns. `0` keeps them until you delete them. |
 | `auto_extract` | `false` | Rule-based; precision over recall. See [Auto-capture trust](#auto-capture-trust). |
 | `extract_on_pre_compress` | `false` | Compaction summaries are model-written, so extraction there is off. If you turn it on, rows land in the candidate quarantine only. |
 | `candidate_ttl_days` | `14` | Unpromoted candidates expire after this many days |
 | `system_authors` / `untrusted_platforms` / `interactive_platforms` | `""` | Comma-separated additions to the built-in trust lists |
-| `prefetch_k` / `prefetch_budget_tokens` | `6` / `700` | Hard caps on the injected block: at most `prefetch_k` memories and `prefetch_budget_tokens` estimated tokens (`ceil(chars/4)`) for the whole rendered text, headers, citations and past conversation included. `0` for either disables prefetch. See [Prefetch](#prefetch-what-gets-injected). |
+| `prefetch_k` / `prefetch_budget_tokens` | `10` / `1500` | Hard caps on the injected block: at most `prefetch_k` memories and `prefetch_budget_tokens` estimated tokens (`ceil(chars/4)`) for the whole rendered text, headers, citations and past conversation included. `0` for either disables prefetch. See [Prefetch](#prefetch-what-gets-injected). |
 | `prefetch_linked` | `false` | Also admit at most one fact tied to an admitted fact by a single unambiguous co-mentioned entity in the same scope. Typed-relation admission is separate and rule-based. See [Prefetch](#prefetch-what-gets-injected). |
 | `prefetch_core` | `true` | Open every non-trivial packet with standing memory: pinned rows in readable scopes and keyed facts in the `user` scope (the curated user model: editor, timezone, shell, standing preferences). Capped at 6 rows, draws from the same budget and trust gate as everything else. Set `false` for purely query-driven injection. |
 | `prefetch_min_score` | `0.45` | Score floor for automatic prefetch only. Tool `memory_recall` is not filtered. |
@@ -532,7 +533,7 @@ dated historical record instead of becoming a present-tense directive. Rows must
 standing memory first — pinned rows and keyed facts in the `user` scope, present whether or not they share a
 word with the question, capped at 6 — then direct facts, then linked evidence: at most one co-mentioned fact
 when `prefetch_linked` is on, followed by rows whose typed relation matches the question's intent, then at
-most two related past conversations. Automatic prefetch does not reinforce memories; explicit recall is unchanged. The packet stops at `prefetch_k` rows or
+most six related excerpts of past conversation. Automatic prefetch does not reinforce memories; explicit recall is unchanged. The packet stops at `prefetch_k` rows or
 `prefetch_budget_tokens`, whichever comes first, and an empty packet is a normal result when no row shares a
 distinctive term with the question.
 
@@ -572,11 +573,11 @@ the word index matches that recall did not return, as `superseded`, `expired`, `
 says why (`no_anchor`, `no_match`, `below_floor`, `budget_zero`, `trivial_query`). Reason codes are
 never injected.
 
-The command does not read the Hermes profile config. It uses the defaults (`prefetch_k` 6,
-`prefetch_budget_tokens` 700, `prefetch_min_score` 0.45, `prefetch_linked` off, past conversation on,
+The command does not read the Hermes profile config. It uses the defaults (`prefetch_k` 10,
+`prefetch_budget_tokens` 1500, `prefetch_min_score` 0.45, `prefetch_linked` off, past conversation on,
 scopes `hermes/default` and `user`); pass `--db`, `-s/--scope`, `-n/--k`, `--budget`, `--min-score`,
-`--linked` or `--no-episodes` to match a profile (Hermes' `capture_turns` is off by default, so add
-`--no-episodes` for a default profile). The first `--scope` is the agent scope, the only one past
+`--linked` or `--no-episodes` to match a profile (add `--no-episodes` for a profile with
+`capture_turns` off). The first `--scope` is the agent scope, the only one past
 conversation comes from. Like prefetch, it reads each scope and its parents except the bare `hermes`
 parent and other profiles' `hermes/...` scopes; `--json` lists the exact scopes read.
 

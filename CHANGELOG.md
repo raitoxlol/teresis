@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.5.0
+
+### Changed
+- **New Hermes installs save your conversations**, so Hermes can recall them in later chats. They stay in the local database on your computer. `teresis hermes install --activate` says so, and `--no-capture-turns` leaves it off. Existing installs keep their setting.
+- **Saved conversation no longer expires.** `episode_ttl_days` is now `0` (keep until deleted). It was 30 days. Turns saved before this change keep their old expiry date.
+- **Hermes gets more of the past conversation it asks about.** Up to 6 excerpts per turn instead of 2 (`prefetch_k` 10, `prefetch_budget_tokens` 1500).
+
+### Fixed
+- Questions about short words such as "dog", "son" or "car" now find memories in Hermes prefetch. Words under four letters were ignored.
+- A stuck embedding service no longer blocks recall for minutes. A search waits at most 4 seconds, then uses words alone for a minute.
+- Prefetch embeds each question once instead of twice.
+
 ## v0.4.0
 
 **Before you upgrade:** the database moves to schema version 4 the first time v0.4.0 opens it. v0.3.x refuses to open it after that. To be able to go back, install v0.4.0 and run `teresis backup --out FILE` before starting any agent. The backup stays in the old format.

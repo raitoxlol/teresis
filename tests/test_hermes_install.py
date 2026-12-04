@@ -52,7 +52,8 @@ class HermesActivationTests(unittest.TestCase):
     def test_named_profile_install_is_pinned_and_repeat_does_not_write(self):
         res = activate("work", self.db)
         self.assertEqual(res["status"], "configured")
-        self.assertEqual(self.writes, [("plugins.teresis.db_path", str(self.db)), ("memory.provider", "teresis")])
+        self.assertEqual(self.writes, [("plugins.teresis.db_path", str(self.db)), ("memory.provider", "teresis"),
+                                       ("plugins.teresis.capture_turns", "true")])
         plugin = Path(res["plugin"]) / "plugin.yaml"
         self.assertTrue(plugin.is_file())
         before = plugin.stat().st_mtime_ns
@@ -107,7 +108,8 @@ class HermesActivationTests(unittest.TestCase):
         with patch("teresis.hermes_install.default_db_path", return_value=self.db):
             res = activate("work")
         self.assertEqual(res["db"], str(self.db))
-        self.assertEqual(self.writes, [("plugins.teresis.db_path", str(self.db)), ("memory.provider", "teresis")])
+        self.assertEqual(self.writes, [("plugins.teresis.db_path", str(self.db)), ("memory.provider", "teresis"),
+                                       ("plugins.teresis.capture_turns", "true")])
 
     def test_activation_hint_quotes_profile_and_dry_run_and_json_are_unchanged(self):
         from teresis.cli import main
@@ -260,7 +262,7 @@ class HermesActivationTests(unittest.TestCase):
                                        ("plugins.teresis.capture_turns", "true")])
 
     def test_capture_turns_on_an_already_configured_profile(self):
-        activate("work", self.db)
+        activate("work", self.db, capture_turns=False)
         self.writes.clear()
         res = activate("work", self.db, capture_turns=True)
         self.assertEqual((res["status"], res["capture_turns"]), ("already", "on"))
@@ -282,10 +284,31 @@ class HermesActivationTests(unittest.TestCase):
         self.assertEqual(res["capture_turns"], "planned")
         self.assertEqual(self.writes, [])
 
-    def test_capture_turns_stays_off_by_default(self):
-        res = activate("work", self.db)
+    def test_first_install_saves_conversations_and_says_so(self):
+        from teresis.cli import main
+        out = StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(main(["hermes", "install", "--activate", "--profile", "work", "--db", str(self.db)]), 0)
+        self.assertIn(("plugins.teresis.capture_turns", "true"), self.writes)
+        self.assertIn("Conversations are saved on this computer", out.getvalue())
+        self.assertIn("config set plugins.teresis.capture_turns false", out.getvalue())
+
+    def test_first_install_can_decline_saving_conversations(self):
+        res = activate("work", self.db, capture_turns=False)
         self.assertNotIn("capture_turns", res)
         self.assertFalse([k for k, _ in self.writes if k == "plugins.teresis.capture_turns"])
+
+    def test_existing_install_keeps_conversation_saving_off(self):
+        activate("work", self.db, capture_turns=False)
+        self._make_stale_copy("0.4.0")
+        self.writes.clear()
+        self.assertEqual(activate("work", self.db)["status"], "updated")
+        self.assertFalse([k for k, _ in self.writes if k == "plugins.teresis.capture_turns"])
+
+    def test_no_capture_turns_turns_it_off(self):
+        self.values["plugins.teresis.capture_turns"] = True
+        self.assertNotIn("capture_turns", activate("work", self.db, capture_turns=False))
+        self.assertIn(("plugins.teresis.capture_turns", "false"), self.writes)
 
     def test_capture_turns_flag_requires_activate(self):
         from teresis.cli import main
@@ -321,7 +344,7 @@ class HermesActivationTests(unittest.TestCase):
 
     def test_upgrade_from_before_0_2_names_defaults_that_turn_off(self):
         """0.1.x captured turns and auto-extracted by default; a profile relying on that is told."""
-        activate("work", self.db)
+        activate("work", self.db, capture_turns=False)
         self._make_stale_copy("0.1.1")
         res = activate("work", self.db, dry_run=True)
         self.assertEqual(res["defaults_now_off"],
@@ -349,7 +372,7 @@ class HermesActivationTests(unittest.TestCase):
         self.assertIn("Plugin files: 0.1.1 → ", text)
         self.assertIn("the old plugin had auto_extract on by default. This version has it off", text)
         self.assertIn("hermes --profile work config set plugins.teresis.auto_extract true", text)
-        self.assertNotIn("config set plugins.teresis.capture_turns", text)
+        self.assertNotIn("config set plugins.teresis.capture_turns true", text)
 
     def test_stale_plugin_copy_dry_run_reports_update_without_writing(self):
         activate("work", self.db)
@@ -410,5 +433,5 @@ class HermesActivationTests(unittest.TestCase):
         with redirect_stdout(out):
             self.assertEqual(main(["hermes", "install", "--activate", "--profile", "work",
                                    "--db", str(self.db)]), 0)
-        self.assertIn("Turn capture is on:", out.getvalue())
+        self.assertIn("Conversations are saved on this computer", out.getvalue())
         self.assertNotIn("To let recall use past conversation", out.getvalue())
