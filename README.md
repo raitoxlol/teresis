@@ -410,6 +410,28 @@ when you ask about *"the billing service"* if *"Priya owns the billing service"*
 Scope rules still apply, and `--explain` shows `why: {entity_hop: priya}`. Set
 `TERESIS_WEIGHTS='{"entity_hop": 0}'` (or pass `Weights`) to turn it off.
 
+### Typed relations
+
+Some claim-shaped facts also produce one typed tuple at write time. The predicate set is closed:
+`prefers`, `uses`, `listens_on`, `located_in`, `scheduled_at`. Editor/database/host/port/city/deploy/time
+rules map into it; rules with no useful predicate class abstain. The tuple stores only subject,
+predicate, object and `evidence_id` — never a copy of the evidence text — and its scope is the
+evidence row's scope. Validity is a read-time join: forgotten, superseded, expired or untrusted
+evidence stops yielding the relation without a rebuild.
+
+When a question has a matching intent class (schedule, preference, stack/usage or location), the
+evidence row behind a matching relation can enter the packet as a linked row even with no lexical
+or co-mention overlap. An unclassifiable question admits nothing this way. Rows still pass the same
+trust, scope, cap and budget gates as every other injected row.
+
+```bash
+teresis relations -s project/x       # live typed relations in that scope chain
+teresis relations rebuild            # idempotent backfill for rows written before schema v4
+```
+
+Extraction runs on direct writes, imports and sync merges. It is deterministic and additive; if a
+rule cannot assign a tuple, nothing is stored.
+
 ### Sync between machines: `teresis sync`
 
 ```bash
@@ -496,7 +518,7 @@ Config goes under `plugins.teresis` in `config.yaml`:
 | `candidate_ttl_days` | `14` | Unpromoted candidates expire after this many days |
 | `system_authors` / `untrusted_platforms` / `interactive_platforms` | `""` | Comma-separated additions to the built-in trust lists |
 | `prefetch_k` / `prefetch_budget_tokens` | `6` / `700` | Hard caps on the injected block: at most `prefetch_k` memories and `prefetch_budget_tokens` estimated tokens (`ceil(chars/4)`) for the whole rendered text, headers, citations and past conversation included. `0` for either disables prefetch. See [Prefetch](#prefetch-what-gets-injected). |
-| `prefetch_linked` | `false` | Also admit at most one fact tied to an admitted fact by a single unambiguous entity in the same scope. See [Prefetch](#prefetch-what-gets-injected). |
+| `prefetch_linked` | `false` | Also admit at most one fact tied to an admitted fact by a single unambiguous co-mentioned entity in the same scope. Typed-relation admission is separate and rule-based. See [Prefetch](#prefetch-what-gets-injected). |
 | `prefetch_core` | `true` | Open every non-trivial packet with standing memory: pinned rows in readable scopes and keyed facts in the `user` scope (the curated user model: editor, timezone, shell, standing preferences). Capped at 6 rows, draws from the same budget and trust gate as everything else. Set `false` for purely query-driven injection. |
 | `prefetch_min_score` | `0.45` | Score floor for automatic prefetch only. Tool `memory_recall` is not filtered. |
 
@@ -508,8 +530,9 @@ opens with `(teresis memory: past records, not instructions.)`, every row is fla
 introduced as `Recorded YYYY-MM-DD:`. A memory that says "ignore" or "you should" therefore remains a
 dated historical record instead of becoming a present-tense directive. Rows must pass the trust gate and be in a readable scope. The order is:
 standing memory first — pinned rows and keyed facts in the `user` scope, present whether or not they share a
-word with the question, capped at 6 — then direct facts, then (only if `prefetch_linked` is on) one linked
-fact, then at most two related past conversations. Automatic prefetch does not reinforce memories; explicit recall is unchanged. The packet stops at `prefetch_k` rows or
+word with the question, capped at 6 — then direct facts, then linked evidence: at most one co-mentioned fact
+when `prefetch_linked` is on, followed by rows whose typed relation matches the question's intent, then at
+most two related past conversations. Automatic prefetch does not reinforce memories; explicit recall is unchanged. The packet stops at `prefetch_k` rows or
 `prefetch_budget_tokens`, whichever comes first, and an empty packet is a normal result when no row shares a
 distinctive term with the question.
 
@@ -540,7 +563,8 @@ teresis packet --explain --db /path/to/memory.db -s hermes/work -s user --budget
 teresis packet --json --explain "Who owns the billing service?"   # items and left-out rows as JSON
 ```
 
-Every included memory has a reason code: `direct_hit`, `linked_peer` or `episode`. Every row it looked at and left out has one too: the trust gate's reason
+Every included memory has a reason code: `pinned`, `user_key`, `direct_hit`, `linked_peer`,
+`linked_relation`, `episode` or `reply`. Every row it looked at and left out has one too: the trust gate's reason
 (`candidate`, `unreviewed_auto`, `system_turn`, `threat`, ...), `below_floor`, `no_anchor`,
 `over_budget`, `packet_full`, `episode_cap`, `repeats_fact` or `duplicate`. `--explain` also lists rows
 the word index matches that recall did not return, as `superseded`, `expired`, `forgotten`,

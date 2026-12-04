@@ -653,6 +653,12 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                      sup_at, del_at, rec["content_hash"], rec["id"]],
                 )
                 store._link_entities(c, rec["id"], rec["content"], float(rec["updated_at"]))
+                try:
+                    merged_meta = json.loads(rec["meta"] or "{}")
+                except ValueError:
+                    merged_meta = {}
+                store._link_relations(c, rec["id"], rec["scope"], rec["kind"], rec["content"],
+                                      merged_meta, rec.get("source"), float(rec["updated_at"]))
             counts["updated"] += 1
 
         def prepare(raw: dict[str, Any]) -> dict[str, Any] | None:
@@ -748,6 +754,12 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                  rec.get("superseded_at"), rec.get("deleted_at")],
             )
             store._link_entities(c, rec["id"], rec["content"], float(rec["updated_at"]))
+            try:
+                merged_meta = json.loads(rec["meta"] or "{}")
+            except ValueError:
+                merged_meta = {}
+            store._link_relations(c, rec["id"], rec["scope"], rec["kind"], rec["content"],
+                                  merged_meta, rec.get("source"), float(rec["updated_at"]))
             counts["inserted"] += 1
     if to_delete and not dry_run:
         store._scrub_indexes()

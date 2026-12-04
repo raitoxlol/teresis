@@ -12,11 +12,13 @@ expansion, and the optional explain pass only reads.
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from typing import Any, Callable, Iterable, Optional, Sequence
 
 from . import provenance as _prov
+from . import relations as _relations
 from . import rendering as _rendering
 from . import secrets as _secrets
 from .store import Memory, scope_chain
@@ -28,6 +30,7 @@ MAX_ITEMS = 30     # hard cap on memories per packet, whatever the caller asks f
 MAX_EPISODES = 2   # past-conversation excerpts per packet
 MAX_CORE = 6       # standing rows per packet: pinned + keyed user facts present without a query match
 CORE_SCAN = 24     # standing rows inspected per packet before the cap is applied
+RELATION_SCAN = 24 # typed-relation evidence rows inspected per packet
 
 SECTION_CORE = "Standing memory (pinned, user)"
 SECTION_DIRECT = "Long-term memory (teresis)"
@@ -43,9 +46,10 @@ PINNED = "pinned"
 USER_KEY = "user_key"
 DIRECT_HIT = "direct_hit"
 LINKED_PEER = "linked_peer"
+LINKED_RELATION = "linked_relation"
 EPISODE = "episode"
 REPLY = "reply"
-INCLUDED = frozenset({PINNED, USER_KEY, DIRECT_HIT, LINKED_PEER, EPISODE, REPLY})
+INCLUDED = frozenset({PINNED, USER_KEY, DIRECT_HIT, LINKED_PEER, LINKED_RELATION, EPISODE, REPLY})
 
 # Why a candidate was left out. The trust gate's own reasons (provenance.injectable) are kept
 # with '-' turned into '_': candidate, threat, system_turn, checkpoint, injected, unreviewed_auto.
@@ -77,6 +81,7 @@ REASONS = {
     USER_KEY: "a keyed fact in the user scope, present on every non-trivial turn",
     DIRECT_HIT: "matched the question",
     LINKED_PEER: "shares one unambiguous entity with an injected fact",
+    LINKED_RELATION: "backs a typed relation matching the question's intent",
     EPISODE: "past conversation that matched the question",
     REPLY: "the turn after a past question that matched",
     BELOW_FLOOR: "score below prefetch_min_score",
@@ -201,6 +206,32 @@ def relevance(query: str, content: str, *, floor: float, score: float | None) ->
 def prefetch_relevant(query: str, content: str, *, floor: float, score: float | None) -> bool:
     """Prefetch injection gate. Tool recall does not use this."""
     return not relevance(query, content, floor=floor, score=score)
+
+
+# Query intent classes keyed to the closed relation predicates. Several classes may match;
+# no match means the relation stage abstains entirely.
+_INTENT_RULES = (
+    (re.compile(r"\b(?:when|schedule|scheduled|standup|deploy|deploys|deployment|meeting|every|time)\b", re.I),
+     (_relations.SCHEDULED_AT,)),
+    (re.compile(r"\b(?:prefer|prefers|preferred|preference|favou?rite|editor|style|like|likes|liked)\b", re.I),
+     (_relations.PREFERS,)),
+    (re.compile(r"\b(?:use|uses|using|used|stack|database|host|hosted|framework|run|runs|running)\b", re.I),
+     (_relations.USES, _relations.LISTENS_ON)),
+    (re.compile(r"\b(?:where|city|live|lives|living|based)\b", re.I),
+     (_relations.LOCATED_IN,)),
+)
+
+
+@lru_cache(maxsize=256)
+def intent_predicates(query: str) -> tuple[str, ...]:
+    """Closed relation predicates admitted by the intent of ``query`` (empty: abstain)."""
+    out: list[str] = []
+    for pattern, predicates in _INTENT_RULES:
+        if pattern.search(query or ""):
+            for predicate in predicates:
+                if predicate not in out:
+                    out.append(predicate)
+    return tuple(out)
 
 
 def trust_gate(m: Memory) -> str:
@@ -403,6 +434,18 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
                 break
             if linked:
                 break
+
+    # Typed relations are a view over their evidence rows. An intent match admits the evidence
+    # itself through the ordinary rendering path; no relation text is copied into the packet.
+    predicates = intent_predicates(q)
+    if not p.full and predicates:
+        for peer, _relation in store.relation_evidence(scopes, predicates, inherit=p.inherit,
+                                                       limit=RELATION_SCAN):
+            why = trust_gate(peer) or p._add(peer, SECTION_LINKED, ROLE_LINKED, LINKED_RELATION)
+            if why:
+                p.dropped.append(_drop(peer, ROLE_LINKED, why))
+            else:
+                anchors.append(peer)
 
     episode_stage = ""  # why the episode stage did not run, if it did not
     if p.full:

@@ -22,6 +22,7 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 from . import embed as _embed
 from . import entities as _entities
 from . import provenance as _prov
+from . import relations as _relations
 from . import rendering as _rendering
 from . import secrets as _secrets
 from . import temporal as _temporal
@@ -29,7 +30,7 @@ from . import text as T
 
 log = logging.getLogger("teresis")
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 DAY = 86400.0
 _PORTER_TOKENIZER = "tokenize='porter unicode61 remove_diacritics 2'"
 
@@ -114,6 +115,19 @@ CREATE TABLE IF NOT EXISTS memory_entities (
     PRIMARY KEY (memory_id, entity_key)
 );
 CREATE INDEX IF NOT EXISTS ix_me_entity ON memory_entities(entity_key);
+
+CREATE TABLE IF NOT EXISTS relations (
+    id          TEXT PRIMARY KEY,
+    scope       TEXT NOT NULL,
+    subject     TEXT NOT NULL,
+    predicate   TEXT NOT NULL,
+    object      TEXT NOT NULL,
+    evidence_id TEXT NOT NULL,
+    origin      TEXT NOT NULL DEFAULT 'rule-extract',
+    created_at  REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS relations_unique ON relations(evidence_id, predicate, subject, object);
+CREATE INDEX IF NOT EXISTS relations_scope_pred ON relations(scope, predicate);
 """
 
 
@@ -981,6 +995,8 @@ class MemoryStore:
                     c.execute("UPDATE memories SET access_count=access_count+1, accessed_at=? WHERE id=?",
                               [now, dup["id"]])
                 self._link_entities(c, dup["id"], content, now)
+                self._link_relations(c, dup["id"], dup["scope"], dup["kind"], dup["content"],
+                                     json.loads(dup["meta"] or "{}"), dup["source"], now)
                 return RememberResult(dup["id"], "duplicate", redacted=redacted)
 
             new_id = uuid.uuid4().hex[:16]
@@ -1027,6 +1043,7 @@ class MemoryStore:
             elif embedding_owner:
                 c.execute("INSERT INTO pending_embeddings VALUES (?,?)", [new_id, embedding_owner])
             self._link_entities(c, new_id, content, now)
+            self._link_relations(c, new_id, scope, kind, content, meta or {}, source, now)
             if not key and not replaced:
                 self._link_correction(c, new_id, content, scope, active, active_params)
         status = "created" if not replaced else ("refined" if refined else "superseded")
@@ -1191,6 +1208,11 @@ class MemoryStore:
                             f"UPDATE memories SET {', '.join(sets)}, updated_at=? WHERE id=?",
                             [*params, max(self.clock(), cur.updated_at + 0.001), memory_id],
                         )
+                        fresh = c.execute("SELECT * FROM memories WHERE id=?", [memory_id]).fetchone()
+                        if fresh is not None:
+                            mem = Memory.from_row(fresh)
+                            self._link_relations(c, mem.id, mem.scope, mem.kind, mem.content,
+                                                 mem.meta, mem.source, self.clock())
             return RememberResult(memory_id, "updated")
         res = self.remember(
             content,
@@ -2242,6 +2264,26 @@ class MemoryStore:
 
     # ------------------------------------------------------------------ admin
     # --------------------------------------------------------------- entities
+    def _link_relations(self, c: sqlite3.Connection, memory_id: str, scope: str, kind: str,
+                        content: str, meta: dict[str, Any], source: str | None, now: float) -> bool:
+        """Record the rule-extracted typed relation of one durable row, when it states one.
+
+        Extraction is additive and idempotent. Rows that could not themselves stand in a prompt
+        (candidates, unreviewed auto-extraction, injected or instruction-shaped text) abstain.
+        """
+        if kind == "episode" or not _prov.injectable(kind, content, meta, source)[0]:
+            return False
+        rel = _relations.extract(content)
+        if rel is None:
+            return False
+        cur = c.execute(
+            "INSERT OR IGNORE INTO relations(id, scope, subject, predicate, object, evidence_id, origin, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            [_relations.relation_id(memory_id, rel.predicate, rel.subject, rel.object), scope,
+             rel.subject, rel.predicate, rel.object, memory_id, _relations.ORIGIN, now],
+        )
+        return cur.rowcount > 0
+
     def _link_entities(self, c: sqlite3.Connection, memory_id: str, content: str, now: float) -> None:
         """Record candidate entities for a memory (caller owns the transaction)."""
         for e in _entities.extract(content):
@@ -2333,6 +2375,91 @@ class MemoryStore:
             for r in rows:
                 self._link_entities(c, r["id"], r["content"], r["updated_at"] or now)
         return {"memories": len(rows), "entities": self._q("SELECT count(*) FROM entities")[0][0]}
+
+    # -------------------------------------------------------------- relations
+    def _relation_sql(self, scope: str | Sequence[str] | None, inherit: bool,
+                      predicates: Sequence[str] | None) -> tuple[str, list[Any]]:
+        active, aparams = self._active_sql("m")
+        scope_sql, sparams = self._scope_filter(scope, inherit)
+        pred_sql, pparams = "", []
+        if predicates is not None:
+            preds = [p for p in dict.fromkeys(predicates) if p in _relations.PREDICATES]
+            if not preds:
+                return "", []
+            pred_sql = f" AND r.predicate IN ({','.join('?' * len(preds))})"
+            pparams = preds
+        where = f"r.scope=m.scope AND m.kind != 'episode' AND {active} AND {scope_sql}{pred_sql}"
+        return where, [*aparams, *sparams, *pparams]
+
+    def relations(self, scope: str | Sequence[str] | None = None, *, inherit: bool = True,
+                  predicates: Sequence[str] | None = None, limit: int = 500) -> list[dict[str, Any]]:
+        """Typed relations whose evidence rows are live in the readable scope chain.
+
+        The tuple never copies evidence content; ``evidence_id`` is the join back to the memory.
+        """
+        limit = max(0, min(1000, int(limit)))
+        if not limit:
+            return []
+        where, params = self._relation_sql(scope, inherit, predicates)
+        if not where:
+            return []
+        try:
+            rows = self._q(
+                "SELECT r.id, r.scope, r.subject, r.predicate, r.object, r.evidence_id, r.origin, r.created_at"
+                f" FROM relations r JOIN memories m ON m.id=r.evidence_id WHERE {where}"
+                " ORDER BY r.predicate, r.subject, r.object, r.evidence_id LIMIT ?",
+                [*params, limit],
+            )
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc).lower() and "relations" in str(exc).lower():
+                return []  # a read-only store opened before the relations migration can still serve recall
+            raise
+        return [dict(r) for r in rows]
+
+    def relation_evidence(self, scope: str | Sequence[str] | None, predicates: Sequence[str], *,
+                          inherit: bool = True, limit: int = 24) -> list[tuple[Memory, dict[str, Any]]]:
+        """Live evidence rows backing relations of ``predicates``, in a deterministic order.
+
+        Trust is deliberately not applied here: packet building must see blocked rows too so it can
+        account for them in its drops.
+        """
+        limit = max(0, min(200, int(limit)))
+        if not limit:
+            return []
+        where, params = self._relation_sql(scope, inherit, predicates)
+        if not where:
+            return []
+        try:
+            rows = self._q(
+                "SELECT m.*, r.id AS relation_id, r.subject AS relation_subject,"
+                " r.predicate AS relation_predicate, r.object AS relation_object"
+                f" FROM relations r JOIN memories m ON m.id=r.evidence_id WHERE {where}"
+                " ORDER BY m.pinned DESC, m.importance DESC, m.created_at ASC, r.id LIMIT ?",
+                [*params, limit],
+            )
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc).lower() and "relations" in str(exc).lower():
+                return []
+            raise
+        return [
+            (Memory.from_row(r), {"id": r["relation_id"], "subject": r["relation_subject"],
+                                  "predicate": r["relation_predicate"], "object": r["relation_object"]})
+            for r in rows
+        ]
+
+    def rebuild_relations(self) -> dict[str, int]:
+        """Extract relations for every live durable row, idempotently (INSERT OR IGNORE)."""
+        active, aparams = self._active_sql("m")
+        rows = self._q(f"SELECT * FROM memories m WHERE m.kind != 'episode' AND {active}", aparams)
+        inserted = 0
+        now = self.clock()
+        with self._write() as c:
+            for r in rows:
+                mem = Memory.from_row(r)
+                inserted += int(self._link_relations(c, mem.id, mem.scope, mem.kind, mem.content,
+                                                     mem.meta, mem.source, now))
+        return {"scanned": len(rows), "inserted": inserted,
+                "relations": self._q("SELECT count(*) FROM relations")[0][0]}
 
     def unique_peers(self, anchor: Memory) -> Iterator[Memory]:
         """Other end of an unambiguous entity link among active durable rows in the same scope."""
@@ -2725,4 +2852,6 @@ class MemoryStore:
                 n += inserted
                 if inserted:
                     self._link_entities(c, d["id"], d["content"], d.get("updated_at") or self.clock())
+                    self._link_relations(c, d["id"], d["scope"], d.get("kind", "fact"), d["content"],
+                                         d.get("meta") or {}, d.get("source"), self.clock())
         return n
