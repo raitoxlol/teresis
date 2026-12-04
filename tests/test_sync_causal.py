@@ -37,11 +37,12 @@ class CausalSyncTests(unittest.TestCase):
 
     def test_tombstone_records_carry_version_not_text(self):
         peer, _ = self.store("p.db", T0)
-        mid = peer.remember("The depot code is 4417").id
+        mid = peer.remember("The depot code is zulu-4417").id
         peer.forget(mid, hard=True)
         (rec,) = _sync.tombstone_records(peer)
         self.assertEqual(rec["row_updated_at"], T0)
-        self.assertNotIn("4417", repr(rec))
+        for text in ("depot", "zulu"):  # not hex, so a random id or checksum cannot contain them
+            self.assertNotIn(text, repr(rec))
 
     def test_peer_edit_then_delete_removes_stale_local_copy(self):
         local, lc = self.store("l.db", T0)
