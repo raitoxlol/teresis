@@ -80,7 +80,7 @@ def describe(rec: dict[str, Any], now: float) -> dict[str, Any]:
     meta = rec.get("meta") or {}
     origin = P.effective_origin(meta, rec.get("source"), rec.get("kind") or "")
     seen = meta.get("seen") or []
-    return {
+    out = {
         "id": rec["id"],
         "scope": rec.get("scope"),
         "kind": rec.get("kind"),
@@ -94,6 +94,9 @@ def describe(rec: dict[str, Any], now: float) -> dict[str, Any]:
         "legacy": not P.is_candidate(rec.get("kind") or ""),
         "content": rec.get("content"),
     }
+    if rec.get("expires_at") is not None:
+        out["days_to_expire"] = round((rec["expires_at"] - now) / DAY, 1)
+    return out
 
 
 def corroborated(meta: dict[str, Any], *, min_sessions: int = MIN_SESSIONS, min_days: int = MIN_DAYS) -> bool:

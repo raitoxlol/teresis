@@ -1,8 +1,11 @@
+import io
 import json
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
+from contextlib import redirect_stdout
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -39,24 +42,53 @@ class UiTests(unittest.TestCase):
         with urllib.request.urlopen(req) as r:
             return r.status, json.loads(r.read())
 
+    def candidate(self, content="Quokka staging uses port 5433.", ttl_days=5.0, seen=()):
+        res = self.store.remember(
+            content, scope="project/atlas", kind="candidate", ttl_days=ttl_days,
+            source="hermes:auto-extract",
+            meta={"origin": "auto-candidate", "trust": "untrusted", "candidate_kind": "fact", "seen": list(seen)},
+        )
+        return res.id
+
     def test_index_serves_html(self):
         with urllib.request.urlopen(self.base + "/") as r:
             body = r.read().decode()
         self.assertEqual(r.status, 200)
         self.assertIn("teresis", body)
         self.assertIn("memory inspector", body)
+        self.assertIn("tabReview", body)
+        self.assertIn("esc(r.content)", body)
+        self.assertIn('"Content-Type": "application/json"', body)
 
 
     def test_post_rejects_browser_cross_site_shapes(self):
+        paths = [
+            "/api/memories",
+            f"/api/memories/{self.mem.id}/promote",
+            f"/api/memories/{self.mem.id}/forget",
+        ]
+        for path in paths:
+            for headers in (
+                {"Authorization": "Bearer tok", "Content-Type": "text/plain"},
+                {"Authorization": "Bearer tok", "Content-Type": "application/json", "Origin": "http://evil.example"},
+                {"Authorization": "Bearer tok", "Content-Type": "application/json", "Host": "evil.example"},
+            ):
+                req = urllib.request.Request(self.base + path, data=b"{}", method="POST", headers=headers)
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    urllib.request.urlopen(req)
+                with caught.exception as err:
+                    self.assertIn(err.code, (403, 415), path)
+
+    def test_review_get_rejects_browser_cross_site_shapes(self):
         for headers in (
-            {"Authorization": "Bearer tok", "Content-Type": "text/plain"},
-            {"Authorization": "Bearer tok", "Content-Type": "application/json", "Origin": "http://evil.example"},
-            {"Authorization": "Bearer tok", "Content-Type": "application/json", "Host": "evil.example"},
+            {"Authorization": "Bearer tok", "Origin": "http://evil.example"},
+            {"Authorization": "Bearer tok", "Host": "evil.example"},
         ):
-            req = urllib.request.Request(self.base + "/api/memories", data=b"{}", method="POST", headers=headers)
+            req = urllib.request.Request(self.base + "/api/review", headers=headers)
             with self.assertRaises(urllib.error.HTTPError) as caught:
                 urllib.request.urlopen(req)
-            self.assertIn(caught.exception.code, (403, 415))
+            with caught.exception as err:
+                self.assertEqual(err.code, 403)
 
     def test_stats_scopes_and_list(self):
         _, stats = self.get("/api/stats")
@@ -77,6 +109,69 @@ class UiTests(unittest.TestCase):
         _, hits = self.get("/api/recall?q=postgres&scope=project/atlas")
         self.assertEqual(hits[0]["id"], self.mem.id)
 
+    def test_review_endpoint_lists_candidates_with_expiry(self):
+        mid = self.candidate(
+            "<img src=x onerror=alert(1)> quokka staging uses port 5433.", ttl_days=2.5,
+            seen=[{"s": "chat-one", "d": "2026-12-01"}, {"s": "chat-two", "d": "2026-12-02"}],
+        )
+        _, rows = self.get("/api/review")
+        self.assertEqual([r["id"] for r in rows], [mid])
+        row = rows[0]
+        self.assertEqual(row["content"], "<img src=x onerror=alert(1)> quokka staging uses port 5433.")
+        self.assertEqual((row["kind"], row["intended_kind"]), ("candidate", "fact"))
+        self.assertEqual((row["origin"], row["trust"]), ("auto-candidate", "untrusted"))
+        self.assertEqual((row["sessions"], row["days"]), (2, 2))
+        self.assertFalse(row["legacy"])
+        self.assertAlmostEqual(row["days_to_expire"], 2.5, delta=0.02)
+        _, stats = self.get("/api/stats")
+        self.assertEqual(stats["review"], 1)
+        _, limited = self.get("/api/review?limit=0")
+        self.assertEqual(limited, [])
+        _, clamped = self.get("/api/review?limit=999")
+        self.assertEqual([r["id"] for r in clamped], [mid])
+
+    def test_promote_candidate_endpoint(self):
+        mid = self.candidate()
+        status, res = self.post(f"/api/memories/{mid}/promote", {})
+        self.assertEqual(status, 200)
+        self.assertEqual((res["id"], res["kind"]), (mid, "fact"))
+        mem = self.store.get(mid)
+        self.assertEqual((mem.kind, mem.meta["promoted_by"]), ("fact", "ui-review"))
+        self.assertIsNone(mem.expires_at)
+        _, rows = self.get("/api/review")
+        self.assertEqual(rows, [])
+        self.assertEqual(self._post_status(f"/api/memories/{mid}/promote", {}), 409)
+
+    def test_promote_gone_candidate_is_a_clean_404(self):
+        mid = self.candidate()
+        self.store.forget(mid)
+        self.assertEqual(self._post_status(f"/api/memories/{mid}/promote", {}), 404)
+        self.assertEqual(self._post_status("/api/memories/not-a-memory/promote", {}), 404)
+
+    def test_review_reject_uses_the_existing_forget_endpoint(self):
+        mid = self.candidate()
+        status, res = self.post(f"/api/memories/{mid}/forget", {})
+        self.assertEqual((status, res["removed"]), (200, 1))
+        self.assertIsNotNone(self.store.get(mid).deleted_at)
+        _, rows = self.get("/api/review")
+        self.assertEqual(rows, [])
+
+    def test_serve_prints_review_notice(self):
+        self.candidate("First quokka candidate.")
+        self.candidate("Second quokka candidate.")
+        out = io.StringIO()
+        with patch.object(ThreadingHTTPServer, "serve_forever", lambda srv: None):
+            with redirect_stdout(out):
+                serve(self.store, port=0, open_browser=False)
+        self.assertIn("2 memories awaiting review — open the Review lane", out.getvalue())
+
+    def test_serve_omits_review_notice_when_queue_is_empty(self):
+        out = io.StringIO()
+        with patch.object(ThreadingHTTPServer, "serve_forever", lambda srv: None):
+            with redirect_stdout(out):
+                serve(self.store, port=0, open_browser=False)
+        self.assertNotIn("awaiting review", out.getvalue())
+
     def test_pin_and_forget(self):
         _, res = self.post(f"/api/memories/{self.mem.id}/pin", {"pinned": True})
         self.assertEqual(res["status"], "updated")
@@ -86,9 +181,12 @@ class UiTests(unittest.TestCase):
         self.assertIsNotNone(self.store.get(self.mem.id).deleted_at)
 
     def test_writes_need_token(self):
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            self.post(f"/api/memories/{self.mem.id}/pin", {"pinned": True}, token="bad")
-        self.assertEqual(ctx.exception.code, 401)
+        for path in (f"/api/memories/{self.mem.id}/pin", f"/api/memories/{self.mem.id}/promote"):
+            with self.subTest(path=path):
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    self.post(path, {"pinned": True}, token="bad")
+                with ctx.exception as err:
+                    self.assertEqual(err.code, 401)
 
     def test_create_and_edit(self):
         _, res = self.post("/api/memories", {"content": "Atlas moved to Postgres 17", "scope": "project/atlas",
@@ -106,7 +204,8 @@ class UiTests(unittest.TestCase):
         try:
             return self.post(path, body)[0]
         except urllib.error.HTTPError as exc:
-            return exc.code
+            with exc:
+                return exc.code
 
     def test_update_without_importance_keeps_it(self):
         mid = self._assistant_memory().id
@@ -166,12 +265,12 @@ class UiTests(unittest.TestCase):
 
 
     def test_api_get_requires_token(self):
-        import urllib.error
-        for path in ("/api/stats", "/api/scopes", "/api/memories", "/api/entities", "/api/recall?q=a"):
+        for path in ("/api/stats", "/api/scopes", "/api/memories", "/api/entities", "/api/recall?q=a", "/api/review"):
             for hdr in ({}, {"Authorization": "Bearer nope"}):
                 with self.assertRaises(urllib.error.HTTPError) as cm:
                     urllib.request.urlopen(urllib.request.Request(self.base + path, headers=hdr))
-                self.assertEqual(cm.exception.code, 401, path)
+                with cm.exception as err:
+                    self.assertEqual(err.code, 401, path)
 
     def test_entities_scope_filter(self):
         self.store.remember("Zebra stripes are unique", scope="project/other")
