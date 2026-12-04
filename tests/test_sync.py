@@ -139,3 +139,119 @@ class BundleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class MergeTrustTests(unittest.TestCase):
+    """A peer bundle is untrusted input: secrets are redacted and human provenance cannot be forged."""
+
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        self.a = MemoryStore(Path(self.d.name) / "a.db", embedder=None)
+
+    def tearDown(self):
+        self.a.close()
+        self.d.cleanup()
+
+    def rec(self, content, **kw):
+        base = {"id": "m" + content.encode().hex()[:10], "scope": "p", "kind": "fact", "content": content,
+                "created_at": 1000.0, "updated_at": 1000.0, "tags": "", "importance": 0.5}
+        base.update(kw)
+        return base
+
+    def test_secrets_redacted_on_merge(self):
+        raw = "The token is sk-abcdefghijklmnopqrstuvwxyz0123456789 for the deploy bot"
+        S.merge(self.a, [self.rec(raw)])
+        stored = self.a.get(self.rec(raw)["id"])
+        self.assertIsNotNone(stored)
+        self.assertNotIn("sk-abcdefghijklmnopqrstuvwxyz0123456789", stored.content)
+        self.assertIn("[REDACTED:", stored.content)
+
+    def test_human_origin_clamped_to_import(self):
+        rec = self.rec("Priya owns billing.", meta=json.dumps({"origin": "user-typed", "trust": "human"}))
+        S.merge(self.a, [rec])
+        stored = self.a.get(rec["id"])
+        self.assertEqual(stored.meta["origin"], "import")
+        self.assertEqual(stored.meta["trust"], "import")
+        self.assertEqual(stored.meta["peer_origin"], "user-typed")
+        # import-tier rows with clean content are still injectable: merging is the trust decision
+        from teresis import provenance as prov
+        self.assertEqual(prov.injectable(stored.kind, stored.content, stored.meta, stored.source)[0], True)
+
+    def test_system_turn_stays_clamped_down(self):
+        rec = self.rec("Kanban noise episode", kind="episode",
+                       meta=json.dumps({"origin": "system-turn", "trust": "system"}))
+        S.merge(self.a, [rec])
+        stored = self.a.get(rec["id"])
+        self.assertEqual(stored.meta["origin"], "system-turn")
+        self.assertEqual(stored.meta["trust"], "system")
+        from teresis import provenance as prov
+        self.assertEqual(prov.injectable(stored.kind, stored.content, stored.meta, stored.source)[0], False)
+
+    def test_unknown_or_missing_origin_becomes_import(self):
+        rec = self.rec("some fact")
+        S.merge(self.a, [rec])
+        stored = self.a.get(rec["id"])
+        self.assertEqual(stored.meta["origin"], "import")
+
+    def test_local_human_provenance_survives_peer_roundtrip(self):
+        # Same content synced back through a peer (which clamped it to import) must not
+        # downgrade provenance verified on this machine.
+        mine = self.a.remember("Atlas uses Postgres", scope="p",
+                               meta={"origin": "user-typed", "trust": "human"})
+        rec = next(r for r in self.a.export() if r["id"] == mine.id)
+        rec["meta"] = json.dumps({"origin": "import", "trust": "import",
+                                  "peer_origin": "user-typed"})
+        rec["updated_at"] = rec["updated_at"] + 60
+        res = S.merge(self.a, [rec])
+        self.assertEqual(res["updated"], 1)
+        stored = self.a.get(mine.id)
+        self.assertEqual(stored.content, "Atlas uses Postgres")
+        self.assertEqual(stored.meta["origin"], "user-typed")
+        self.assertEqual(stored.meta["trust"], "human")
+        self.assertNotIn("peer_origin", stored.meta)
+
+    def test_peer_edit_of_human_row_drops_to_import(self):
+        # A peer that rewrote the text cannot keep the human label: nobody here typed it.
+        mine = self.a.remember("Atlas uses Postgres", scope="p",
+                               meta={"origin": "user-typed", "trust": "human"})
+        rec = next(r for r in self.a.export() if r["id"] == mine.id)
+        rec["content"] = "Atlas uses Postgres 17"
+        rec["updated_at"] = rec["updated_at"] + 60
+        res = S.merge(self.a, [rec])
+        self.assertEqual(res["updated"], 1)
+        stored = self.a.get(mine.id)
+        self.assertEqual(stored.content, "Atlas uses Postgres 17")
+        self.assertEqual(stored.meta["origin"], "import")
+        self.assertEqual(stored.meta["trust"], "import")
+
+    def test_merged_copy_keeps_the_versions_revision(self):
+        # The revision checksum covers the writer's provenance claim, so clamping must not
+        # change it: one version hashes identically on the writing machine, on a merged copy,
+        # and on a copy re-exported through a second merge -- or a tombstone naming it would
+        # silently stop landing.
+        for i, meta in enumerate((None,
+                                  {"origin": "user-typed", "trust": "human"},
+                                  {"origin": "assistant-tool"},
+                                  {"origin": "system-turn", "trust": "system"})):
+            writer = MemoryStore(Path(self.d.name) / f"w{i}.db", embedder=None)
+            mid = writer.remember("Merit reviews the queue", scope="p", meta=meta).id
+            original = writer.get(mid).revision
+            rec = next(r for r in writer.export() if r["id"] == mid)
+            S.merge(self.a, [rec])
+            self.assertEqual(self.a.get(mid).revision, original, meta)
+            relayed = next(r for r in self.a.export() if r["id"] == mid)
+            second = MemoryStore(Path(self.d.name) / f"second{i}.db", embedder=None)
+            S.merge(second, [relayed])
+            self.assertEqual(second.get(mid).revision, original, meta)
+            writer.close()
+            second.close()
+
+    def test_stuffed_peer_keys_do_not_rewrite_the_claim(self):
+        # A human or unknown origin proves the record was never merged, so peer_* keys riding
+        # along in it are stuffing: the claim is the record's own origin/trust.
+        rec = self.rec("Nils runs the backups", meta=json.dumps(
+            {"origin": "user-typed", "trust": "human", "peer_origin": "legacy"}))
+        S.merge(self.a, [rec])
+        stored = self.a.get(rec["id"])
+        self.assertEqual(stored.meta["peer_origin"], "user-typed")
+        self.assertEqual(stored.meta["peer_trust"], "human")
+

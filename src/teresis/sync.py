@@ -26,6 +26,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable
 
+from . import provenance as _prov
+from . import secrets as _secrets
 from .store import (
     Memory,
     MemoryStore,
@@ -263,6 +265,79 @@ def _tombstone_revisions(rec: dict[str, Any]) -> frozenset[str] | None:
     return (_revision_set(rec.get("revision")) | _revision_set(rec.get("revisions"))) or None
 
 
+# Origins a merge may keep as claimed. Anything stronger (user-typed, user-explicit-tool)
+# is clamped to IMPORT: a peer can assert a person typed something, but the proof of that
+# never leaves the machine it happened on. Weaker rows (auto-candidate, system-turn) stay
+# clamped down so peer checkpoints and quarantined rows keep their lower standing here.
+_HUMAN_ORIGINS = (_prov.USER_TYPED, _prov.USER_TOOL)
+
+
+def _merge_meta(meta: Any) -> dict[str, Any]:
+    """Provenance for a merged row: the peer's claim is data, not proof.
+
+    Human-tier origins are clamped to ``import`` (still injectable when the content passes the
+    render-time gate -- merging is itself the trust decision) and ``trust`` is recomputed from
+    the clamped origin. The writer's claim is preserved *losslessly* as ``peer_origin`` /
+    ``peer_trust``: present whenever the clamped values differ from what was written, even when
+    the claim is empty (an explicit null then, so key presence -- never truthiness -- is what
+    reconstructs it). The checksum in ``Memory._revision`` covers exactly that reconstructed
+    claim, so one version hashes identically on every machine and a tombstone naming it still
+    lands no matter how often the row changed hands. ``promoted_by`` is kept: it only lifts
+    auto-candidate rows, and a peer that wanted to bypass the quarantine could write plain
+    facts anyway."""
+    m = meta
+    if isinstance(m, str):
+        try:
+            m = json.loads(m)
+        except ValueError:
+            m = {}
+    m = dict(m) if isinstance(m, dict) else {}
+    origin = m.get("origin")
+    trust = m.get("trust")
+    out = {k: v for k, v in m.items() if k not in ("origin", "trust", "peer_origin", "peer_trust")}
+    if origin in _HUMAN_ORIGINS or origin not in _prov.ORIGINS:
+        # A human, unknown or missing origin never survives a merge, so finding one here proves
+        # the record is still in the exact form its writer produced: the claim is these very
+        # fields, and any peer_* keys it carries are foreign stuffing rather than custody.
+        clamped_trust = _prov.trust_of(_prov.IMPORT)
+        out["peer_origin"] = origin  # the claim survives as data (possibly null); its force does not
+        if trust != clamped_trust:
+            out["peer_trust"] = trust
+        origin = _prov.IMPORT
+        trust = clamped_trust
+    else:
+        # A valid non-human origin is either an original write or a merge survivor whose claim
+        # chain already rides in the peer_* keys. Carry the chain through untouched, and capture
+        # a trust claim the recompute would otherwise erase.
+        if "peer_origin" in m:
+            out["peer_origin"] = m["peer_origin"]
+        if "peer_trust" in m:
+            out["peer_trust"] = m["peer_trust"]
+        recomputed = _prov.trust_of(origin)
+        if "peer_trust" not in out and trust != recomputed:
+            out["peer_trust"] = trust
+        trust = recomputed
+    out["origin"] = origin
+    out["trust"] = trust
+    return out
+
+
+def _record_matches_names(rec: dict[str, Any], revs: frozenset[str],
+                          rbounds: dict[str, float], fallback_bound: float) -> bool:
+    """Revision match against the record as it arrived or as it would be stored.
+
+    Merge redacts credential-shaped spans before anything is hashed, so the copy of a hostile
+    record that would land here is its redacted form: a tombstone naming that version must
+    recognise it in either shape (``import_`` already checks both)."""
+    if _record_matches_revisions(rec, revs, rbounds, fallback_bound):
+        return True
+    content = str(rec.get("content") or "")
+    redacted = _secrets.redact_secrets(content)[0]
+    if redacted != content:
+        return _record_matches_revisions({**rec, "content": redacted}, revs, rbounds, fallback_bound)
+    return False
+
+
 def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: bool = False) -> dict[str, int]:
     """Deterministic, idempotent merge. Newer ``updated_at`` wins; keyed slots supersede.
 
@@ -345,7 +420,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
         for rscopes, _, leg_cut, revs, rbounds, _ in peer_rules.get(mid, ()):
             if rscopes is not None and rscope not in rscopes:
                 continue
-            if revs and _record_matches_revisions(rec, revs, rbounds, leg_cut):
+            if revs and _record_matches_names(rec, revs, rbounds, leg_cut):
                 return True
         return False
 
@@ -441,7 +516,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             if t_cut is not None and _updated(rec) > t_cut \
                     and (t_scope is None or rscope in _tomb_scopes(t_scope)) \
                     and not named(mid, rec) \
-                    and not _record_matches_revisions(rec, t_revs, t_rbounds, t_fallback):
+                    and not _record_matches_names(rec, t_revs, t_rbounds, t_fallback):
                 cleared_scopes.setdefault(mid, set()).add(rscope)
         if cleared_scopes and not dry_run:
             for mid, scs in cleared_scopes.items():
@@ -539,6 +614,32 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             del_at = rec.get("deleted_at") or local["deleted_at"]
             if sup_by or del_at:
                 retired.add(rec["id"])
+            try:
+                lmeta = json.loads(local["meta"] or "{}")
+            except ValueError:
+                lmeta = {}
+            if (
+                _prov.effective_origin(lmeta, local["source"], rec["kind"]) in _HUMAN_ORIGINS
+                and local["content_hash"] == rec["content_hash"]
+            ):
+                # Human provenance verified on this machine is not revoked by a peer copy that
+                # lost it in transit (merge clamps peer claims to the import tier) -- but only
+                # when the content is provably the same memory. A peer that edited the text
+                # gets import-tier provenance like any other merged write.
+                try:
+                    rmeta = json.loads(rec["meta"])
+                except ValueError:
+                    rmeta = {}
+                rmeta.pop("peer_origin", None)
+                rmeta.pop("peer_trust", None)
+                rmeta["origin"] = lmeta["origin"]
+                # Verbatim, not trust_of(): the row is still the version written here, so its
+                # checksum provenance must stay byte-identical to what that write carried.
+                if "trust" in lmeta:
+                    rmeta["trust"] = lmeta["trust"]
+                else:
+                    rmeta.pop("trust", None)
+                rec["meta"] = json.dumps(rmeta, sort_keys=True)
             if not dry_run:
                 c.execute(
                     "UPDATE memories SET kind=?, key=?, content=?, tags=?, meta=?, source=?,"
@@ -563,7 +664,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             if mid in eff_stored:
                 t_cuts, t_scope, t_revs, t_rbounds, t_fallback = eff_stored[mid]
                 if (t_scope is None or rscope in _tomb_scopes(t_scope)) \
-                        and _record_matches_revisions(raw, t_revs, t_rbounds, t_fallback):
+                        and _record_matches_names(raw, t_revs, t_rbounds, t_fallback):
                     return None
                 t_cut = _cutoff_for_scope(t_cuts, rscope)
                 if t_cut is not None and upd <= t_cut and (t_scope is None or rscope in _tomb_scopes(t_scope)):
@@ -583,8 +684,10 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             rec["scope"] = str(rec["scope"]).strip("/") or "global"
             tags = rec.get("tags") or []
             rec["tags"] = " ".join(tags) if isinstance(tags, list) else str(tags)
-            if not isinstance(rec.get("meta"), str):
-                rec["meta"] = json.dumps(rec.get("meta") or {})
+            # A peer bundle is untrusted input. Credential-shaped spans are redacted before the
+            # hash is computed, exactly as remember() does, so raw secrets never reach SQLite.
+            rec["content"] = _secrets.redact_secrets(str(rec["content"]))[0]
+            rec["meta"] = json.dumps(_merge_meta(rec.get("meta")), sort_keys=True)
             rec["content_hash"] = hashlib.sha256(
                 " ".join(str(rec["content"]).casefold().split()).encode()
             ).hexdigest()[:32]
