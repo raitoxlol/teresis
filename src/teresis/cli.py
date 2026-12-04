@@ -251,6 +251,12 @@ def build_parser() -> argparse.ArgumentParser:
     um.add_argument("-s", "--scope", action="append",
                     help="read scope (repeatable). Default: hermes/default and user")
 
+    rel = sub.add_parser("relations", help="list typed relations, or rebuild rule extraction",
+                         parents=[common])
+    rel.add_argument("action", nargs="?", default="list", choices=["list", "rebuild"])
+    rel.add_argument("-s", "--scope", action="append",
+                     help="read scope (repeatable). Default: hermes/default and user")
+
     sub.add_parser("stats", help="store statistics", parents=[common])
     m = sub.add_parser("maintain", help="purge expired/deleted, optimize indexes", parents=[common])
     m.add_argument("--vacuum", action="store_true")
@@ -538,6 +544,24 @@ def main(argv: list[str] | None = None) -> int:
             print(text if not args.json else json.dumps(data, indent=2))
             if not data["receipts"]:
                 return 1
+        elif args.cmd == "relations":
+            if args.action == "rebuild":
+                res = store.rebuild_relations()
+                print(json.dumps(res) if args.json else
+                      f"relations rebuild: scanned {res['scanned']} live rows, inserted {res['inserted']} "
+                      f"({res['relations']} total)")
+            else:
+                scopes = list(dict.fromkeys(s.strip("/ ") for s in (args.scope or ["hermes/default", "user"])
+                                            if s.strip("/ ")))
+                rows = store.relations(scopes, inherit=True)
+                if args.json:
+                    print(json.dumps(rows, indent=2))
+                elif not rows:
+                    print("(no relations)")
+                else:
+                    for row in rows:
+                        print(f"{row['subject']} -[{row['predicate']}]-> {row['object']}"
+                              f"  (evidence {row['evidence_id']} · {row['scope']})")
         elif args.cmd == "stats":
             print(json.dumps(store.stats(), indent=2))
         elif args.cmd == "maintain":
