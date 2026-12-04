@@ -12,6 +12,7 @@ import unittest.mock
 from teresis import cli
 from teresis import evidence as E
 from teresis import relations as R
+from teresis import sync as _sync
 from teresis.store import MemoryStore
 
 SCOPE = "project/x"
@@ -82,6 +83,16 @@ class RelationStoreAndPacketTests(unittest.TestCase):
         records = list(source.export())
         target = self.store()
         self.assertEqual(target.import_(records), 1)
+        rows = target.relations(SCOPE)
+        self.assertEqual([(r["evidence_id"], r["predicate"], r["object"]) for r in rows],
+                         [(mid, "uses", "postgres")])
+
+    def test_sync_merge_extracts_relations(self):
+        source = self.store()
+        mid = self.remember(source, "The project uses postgres")
+        target = self.store()
+        counts = _sync.merge(target, list(source.export()))
+        self.assertEqual(counts["inserted"], 1)
         rows = target.relations(SCOPE)
         self.assertEqual([(r["evidence_id"], r["predicate"], r["object"]) for r in rows],
                          [(mid, "uses", "postgres")])
