@@ -91,6 +91,11 @@ DEFAULTS: Dict[str, Any] = {
     "pre_compress_checkpoint": False,
     "capture_delegations": False,
     "candidate_ttl_days": 14,
+    # Per-profile embedder. Empty embed = lexical only; the ambient TERESIS_EMBED* variables are
+    # never inherited here, so one profile cannot send another profile's text to its endpoint.
+    "embed": "",               # "ollama" or "openai" (any OpenAI-compatible server)
+    "embed_model": "",         # required when embed is set, e.g. nomic-embed-text
+    "embed_url": "",           # empty = http://localhost:11434 for ollama; required for openai
     "embed_timeout": 120,
     "busy_timeout": 5,         # seconds a write waits on another writer before it fails (CLI default: 30)
     "embed_auth": "profile",
