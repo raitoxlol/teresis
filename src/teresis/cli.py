@@ -240,8 +240,8 @@ def build_parser() -> argparse.ArgumentParser:
     pk.add_argument("-s", "--scope", action="append",
                     help="read scope (repeatable). The first is the agent scope, the only one past "
                          "conversation comes from. Default: hermes/default and user")
-    pk.add_argument("--budget", type=int, default=None, help="estimated token cap (prefetch_budget_tokens, default 700)")
-    pk.add_argument("-n", "--k", type=int, default=None, help="max memories (prefetch_k, default 6)")
+    pk.add_argument("--budget", type=int, default=None, help="estimated token cap (prefetch_budget_tokens, default 1500)")
+    pk.add_argument("-n", "--k", type=int, default=None, help="max memories (prefetch_k, default 10)")
     pk.add_argument("--min-score", type=float, default=None, help="score floor (prefetch_min_score, default 0.45)")
     pk.add_argument("--linked", action="store_true", help="also try one linked fact (prefetch_linked)")
     pk.add_argument("--no-episodes", action="store_true", help="leave out past conversation (capture_turns off)")
@@ -291,9 +291,9 @@ def build_parser() -> argparse.ArgumentParser:
     hi.add_argument("--activate", action="store_true", help="select Teresis for the named Hermes profile")
     hi.add_argument("--profile", help="Hermes profile for --activate (e.g. default or work)")
     hi.add_argument("--dry-run", action="store_true", help="preflight --activate without changing Hermes config")
-    hi.add_argument("--capture-turns", action="store_true",
-                    help="with --activate: also store each conversation turn for 30 days (off by default) "
-                         "so recall and prefetch can use past conversation")
+    hi.add_argument("--capture-turns", action=argparse.BooleanOptionalAction, default=None,
+                    help="with --activate: save conversations in the local database so Hermes can recall them "
+                         "(on for a first install; an existing install keeps its setting)")
     him = hm_sub.add_parser("import", help="import built-in Hermes MEMORY.md and USER.md into teresis", parents=[common])
     him.add_argument("--home", default=None, help="Hermes home or profile dir (default $HERMES_HOME or ~/.hermes)")
     him.add_argument("--scope", default=None, help="target scope for MEMORY.md (default from config.yaml)")
@@ -432,14 +432,15 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"Check: hermes --profile {shlex.quote(res['profile'])} memory status")
                         print("Start a new Hermes session to use Teresis.")
                         if res.get("capture_turns") == "on":
-                            print("Turn capture is on: each turn is stored for 30 days "
-                                  "(plugins.teresis.capture_turns).")
+                            print(f"Conversations are saved on this computer in {res['db']}. To turn that off: "
+                                  f"hermes --profile {shlex.quote(res['profile'])} config set "
+                                  "plugins.teresis.capture_turns false")
                         elif "capture_turns" not in res and _CAPTURE_KEY not in res.get("defaults_now_off", ()):
                             print("To let recall use past conversation, turn capture on: "
                                   f"hermes --profile {shlex.quote(res['profile'])} config set "
                                   "plugins.teresis.capture_turns true")
                 return 0
-            if args.profile or args.dry_run or args.db or args.capture_turns:
+            if args.profile or args.dry_run or args.db or args.capture_turns is not None:
                 p.error("--profile, --dry-run, --db and --capture-turns apply to hermes install --activate")
             try:
                 dest = install(home, link=args.link)

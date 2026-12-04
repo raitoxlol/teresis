@@ -202,7 +202,15 @@ class PacketTests(unittest.TestCase):
         self.assertLessEqual(estimate_tokens(text), 120)
 
     # -- episodes ----------------------------------------------------------
-    def test_episodes_are_capped_at_two(self):
+    def test_short_words_find_past_conversation(self):
+        p = self.provider()
+        self.remember(p, "User: My dog is called Biscuit.\nAssistant: Noted.", kind="episode", source="hermes:cli")
+        for question in ("What's my dog's name?", "Tell me about my dog"):
+            self.assertIn("Biscuit", p.prefetch(question))
+        self.assertEqual(p.prefetch("Let me try and add that"), "")
+
+    @patch.object(E, "MAX_EPISODES", 2)
+    def test_episodes_are_capped(self):
         p = self.provider()
         for detail in ("listens on port 4400", "writes logs to stderr", "restarts every hour"):
             self.remember(p, f"User: The Kestrel worker {detail}.\nAssistant: Noted.",
@@ -268,7 +276,7 @@ class PacketTests(unittest.TestCase):
         for key in ("prefetch_k", "prefetch_budget_tokens", "prefetch_linked", "prefetch_min_score"):
             self.assertIn(key, keys)
         self.assertIs(p._config["prefetch_linked"], False)
-        self.assertEqual(p._config["prefetch_budget_tokens"], 700)
+        self.assertEqual(p._config["prefetch_budget_tokens"], 1500)
 
 
 if __name__ == "__main__":

@@ -27,7 +27,8 @@ from .text import estimate_tokens, tokens
 
 ITEM_CHARS = 1200  # per memory in the injected block, so one legacy row cannot crowd out the rest
 MAX_ITEMS = 30     # hard cap on memories per packet, whatever the caller asks for
-MAX_EPISODES = 2   # past-conversation excerpts per packet
+MAX_EPISODES = 6   # past-conversation excerpts per packet
+EPISODE_SCAN = 16   # past-conversation candidates considered
 MAX_CORE = 6       # standing rows per packet: pinned + keyed user facts present without a query match
 CORE_SCAN = 24     # standing rows inspected per packet before the cap is applied
 RELATION_SCAN = 24 # typed-relation evidence rows inspected per packet
@@ -158,7 +159,8 @@ PREFETCH_WEAK = frozenset(
     for t in """like want need order get make use have take give please help really just more some also
     thing things stuff good bad new one user call write read file run set put see look time day
     way work said first later check about would could should done yeah yes okay thanks something
-    anything remotely table place can""".split()
+    anything remotely table place can got let lot yet try say ask add
+    ago hey big man guy bit put""".split()
     for suffix in ("", "s", "es", "ed", "ing")
 )
 
@@ -177,7 +179,7 @@ def term_covers(query_tok: str, memory_tok: str) -> bool:
 
 
 def distinctive_terms(query: str) -> list[str]:
-    return [t for t in tokens(query) if len(t) >= 4 and t not in PREFETCH_WEAK]
+    return [t for t in tokens(query) if len(t) >= 3 and t not in PREFETCH_WEAK]
 
 
 @lru_cache(maxsize=64)
@@ -372,7 +374,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     estimated tokens of rendered text.
 
     ``scopes[0]`` is the agent scope: past conversation comes only from it. Order: direct facts,
-    at most one linked fact (``options.linked``), then at most two episodes, with the turn after
+    at most one linked fact (``options.linked``), then at most ``MAX_EPISODES`` episodes, with the turn after
     a past question directly behind its question.
     Every row passes the trust gate; recall supplies only active rows in readable scopes.
     With ``inherit=False`` only the listed scopes are read, not their parents: the caller passes
@@ -453,7 +455,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     elif not opts.episodes:
         episode_stage = EPISODES_OFF
     else:
-        episodes = store.recall(q, scope=[scopes[0]], inherit=False, kinds=["episode"], k=8,
+        episodes = store.recall(q, scope=[scopes[0]], inherit=False, kinds=["episode"], k=EPISODE_SCAN,
                                 touch=False, expand_entities=False)
         # A reply (recall's ``_context_of`` marker) is emitted right after its question; a reply
         # whose question is not in the results keeps its place and is judged on its own words.
