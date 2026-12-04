@@ -609,7 +609,10 @@ Repeat `--scope` as needed: writes go to the first scope, and recall searches al
 
 Tools: `memory_remember`, `memory_recall`, `memory_context`, `memory_update`, `memory_forget`,
 `memory_history`, `memory_why`, `memory_feedback`, `memory_conflicts`, `memory_stats`. The server
-sends usage instructions in `initialize`.
+sends usage instructions in `initialize`. `memory_recall` takes an optional `as_of` (a unix
+timestamp or an ISO 8601 date/datetime, naive means UTC) for time-travel queries: what was
+believed at that moment, including versions superseded since — the CLI's `recall --as-of` over
+MCP. Numeric tool arguments are clamped to the ranges declared in the tool schemas.
 
 ### HTTP (anything else)
 
