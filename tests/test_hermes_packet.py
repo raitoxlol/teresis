@@ -245,6 +245,22 @@ class PacketTests(unittest.TestCase):
         self.assertEqual(text.count("- [episode]"), 0)
         self.assertNotIn("## Related past conversation", text)
 
+    # -- failure visibility --------------------------------------------------
+    def test_prefetch_failure_is_redacted_and_clears_on_success(self):
+        p = self.provider()
+        owner = self.remember(p, "Priya owns the billing service.")
+        detail = "/home/alice/private/memory.db sk-abcdefghijklmnopqrstuvwxyz0123456789"
+        with patch.object(p._store, "recall", side_effect=RuntimeError(detail)):
+            failed = p.prefetch(ASK)
+        self.assertEqual(failed, "")  # no synthetic prompt line for sync_turn to recapture
+        self.assertEqual(p._last_error, "recall_failed")
+        self.assertNotIn("/home/alice", p._last_error)
+        self.assertNotIn("sk-", p._last_error)
+
+        text = p.prefetch(ASK)
+        self.assertIn(owner, text)
+        self.assertEqual(p._last_error, "")
+
     # -- config schema ------------------------------------------------------
     def test_config_schema_exposes_prefetch_fields(self):
         p = self.provider()
