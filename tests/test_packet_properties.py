@@ -5,7 +5,8 @@ Random stores and random settings with fixed seeds, standard library only. For e
 1. at most ``limit`` memories, and the rendered text is within ``budget`` estimated tokens;
 2. every included memory passes the disclosure gate at the build clock: readable scope (episodes:
    the agent scope only), not forgotten, not superseded, not expired, not a candidate, trust gate ok;
-3. ordering: direct facts (rank order), at most one linked fact, at most two episodes;
+3. ordering: direct facts (rank order), at most one co-mentioned linked fact plus any
+   intent-matched typed-relation rows, at most two episodes;
 4. rendering is deterministic, and the explain pass does not change what is injected;
 5. building performs no writes (no access_count or accessed_at change, no row change at all);
 6. every included item has an inclusion reason code, every dropped row a known reason code, and an
@@ -50,6 +51,16 @@ QUERIES_PER_STORE = 18
 
 
 def sentence(rng):
+    if rng.random() < 0.16:  # some rows exercise typed-relation extraction and admission
+        name = rng.choice(("Kestrel", "Billing", "Priya"))
+        return rng.choice((
+            f"My editor is {rng.choice(('Neovim', 'Emacs', 'VSCode'))}.",
+            f"The {name} project uses postgres.",
+            f"The {name} service is on port {rng.randint(4000, 4999)}.",
+            f"I live in {rng.choice(('Tokyo', 'Lisbon'))}.",
+            f"The {name} service can deploy on {rng.choice(('Mondays', 'Fridays'))}.",
+            f"The {name} standup is at {rng.choice(('9am', '10am', 'noon'))}.",
+        ))
     words = [rng.choice(WORDS) for _ in range(rng.randint(2, 7))]
     if rng.random() < 0.6:
         words.insert(0, rng.choice(NAMES))
@@ -156,7 +167,7 @@ class PacketPropertyTests(unittest.TestCase):
         order = [E.ROLE_ORDER.index(it.role) for it in packet.items]
         self.assertEqual(order, sorted(order))
         roles = [it.role for it in packet.items]
-        self.assertLessEqual(roles.count(E.ROLE_LINKED), 1)
+        self.assertLessEqual(sum(it.reason == E.LINKED_PEER for it in packet.items), 1)
         self.assertLessEqual(roles.count(E.ROLE_EPISODE), E.MAX_EPISODES)
         self.assertLessEqual(roles.count(E.ROLE_CORE), E.MAX_CORE)
         if not opts.core:
@@ -167,7 +178,7 @@ class PacketPropertyTests(unittest.TestCase):
                 self.assertTrue(row.pinned or (row.scope == "user" and row.key), it)
                 self.assertNotEqual(row.kind, "episode", it)
         if not opts.linked:
-            self.assertNotIn(E.ROLE_LINKED, roles)
+            self.assertNotIn(E.LINKED_PEER, [it.reason for it in packet.items])
         if not opts.episodes:
             self.assertNotIn(E.ROLE_EPISODE, roles)
         direct = [it for it in packet.items if it.role == E.ROLE_DIRECT]
@@ -175,7 +186,7 @@ class PacketPropertyTests(unittest.TestCase):
             scores = [it.score for it in group]
             self.assertEqual(scores, sorted(scores, reverse=True))
         for i, it in enumerate(packet.items):
-            if it.role == E.ROLE_LINKED:
+            if it.reason == E.LINKED_PEER:
                 self.assertIn(it.via, [d.id for d in direct])
                 self.assertEqual(by_id[it.id].scope, by_id[it.via].scope)
             elif it.reason == E.REPLY:
@@ -190,7 +201,7 @@ class PacketPropertyTests(unittest.TestCase):
 
         # 6. reason codes
         role_reason = {E.ROLE_CORE: {E.PINNED, E.USER_KEY}, E.ROLE_DIRECT: {E.DIRECT_HIT},
-                       E.ROLE_LINKED: {E.LINKED_PEER}, E.ROLE_EPISODE: {E.EPISODE, E.REPLY}}
+                       E.ROLE_LINKED: {E.LINKED_PEER, E.LINKED_RELATION}, E.ROLE_EPISODE: {E.EPISODE, E.REPLY}}
         for it in packet.items:
             self.assertIn(it.reason, role_reason[it.role])
         included = set(packet.ids)
@@ -229,7 +240,7 @@ class PacketPropertyTests(unittest.TestCase):
 
     def test_random_stores(self):
         started = time.monotonic()
-        packets = nonempty = linked = episodes = 0
+        packets = nonempty = linked = relation_linked = episodes = 0
         reasons = set()
         for seed in range(STORES):
             rng = random.Random(seed)
@@ -253,6 +264,7 @@ class PacketPropertyTests(unittest.TestCase):
                     nonempty += bool(packet.memories)
                     roles = [it.role for it in packet.items]
                     linked += E.ROLE_LINKED in roles
+                    relation_linked += any(it.reason == E.LINKED_RELATION for it in packet.items)
                     episodes += E.ROLE_EPISODE in roles
                     reasons |= {d.reason for d in packet.dropped} | {packet.empty_reason}
             finally:
@@ -261,6 +273,7 @@ class PacketPropertyTests(unittest.TestCase):
         self.assertEqual(packets, STORES * QUERIES_PER_STORE)
         self.assertGreater(nonempty, packets // 4)
         self.assertGreaterEqual(linked, 5)  # the fixed injection frame costs budget before any linked row
+        self.assertGreater(relation_linked, 0)
         self.assertGreater(episodes, 20)
         for code in (E.BELOW_FLOOR, E.NO_ANCHOR, E.OVER_BUDGET, E.PACKET_FULL, E.CANDIDATE, E.SUPERSEDED,
                      E.FORGOTTEN, E.EXPIRED, E.OUT_OF_SCOPE, E.TRIVIAL, E.BUDGET_ZERO, E.LIMIT_ZERO,

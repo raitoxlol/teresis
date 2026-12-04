@@ -2,9 +2,10 @@
 
 ``legacy_prefetch`` below is a frozen copy of the prefetch assembly as it was before the packet
 builder (commit 18d3cc9: numbered review retired, so no review note; reads only the authorized
-scope chain with ``inherit=False``), updated for two deliberate behavior changes since: the dated
--evidence rendering and the standing-memory stage (pinned rows and keyed ``user`` facts are present
-without a query match). The parity tests pin the injected text to it byte for byte.
+scope chain with ``inherit=False``), updated for three deliberate behavior changes since: the dated
+-evidence rendering, the standing-memory stage (pinned rows and keyed ``user`` facts are present
+without a query match), and typed-relation evidence admission. The parity tests pin the injected
+text to it byte for byte.
 """
 
 import contextlib
@@ -146,6 +147,13 @@ def legacy_prefetch(p, query):
                         break
                 if linked:
                     break
+        predicates = E.intent_predicates(query)
+        if not packet.full and predicates:
+            for peer, _relation in p._store.relation_evidence(read_scopes, predicates, inherit=False,
+                                                              limit=E.RELATION_SCAN):
+                if (_prov.injectable(peer.kind, peer.content, peer.meta, peer.source)[0]
+                        and packet.add(peer, "Related facts (shared entity)")):
+                    anchors.append(peer)
         if not packet.full and _l_truthy(p._config["capture_turns"]):
             episodes = p._store.recall(query, scope=[p._scope], inherit=False, kinds=["episode"],
                                        k=8, touch=False, expand_entities=False)
