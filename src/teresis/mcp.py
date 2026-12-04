@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
+import math
 import sys
 from typing import Any, Callable, TextIO
 
@@ -37,6 +39,13 @@ _EXPECTED = {"type": "string", "description": "The `revision` you last read (fro
              "If the memory changed since, the call is refused and nothing changes."}
 _SCOPE = {"type": "string", "description": "Scope path, e.g. 'global', 'user', 'project/acme'. Default 'global'."}
 
+# Numeric tool arguments are clamped into these ranges the way the HTTP/UI layer clamps its list
+# limits: a negative count is meaningless and an oversized one is a reply the model cannot use.
+MAX_K = 100               # memory_recall results; the same cap the UI search uses
+MAX_LIMIT = 100           # memory_conflicts pairs, each carrying two full memories
+MAX_BUDGET_TOKENS = 4000  # generous headroom over the 1200 memory_context default, and within the
+                          # MAX_TOOL_OUTPUT_CHARS (~5000-token) envelope tool replies are sized for
+
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "memory_remember",
@@ -64,7 +73,8 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "memory_recall",
         "description": "Search memories by relevance (keyword + fuzzy + semantic when configured), "
-        "weighted by recency and importance.",
+        "weighted by recency and importance. Pass `as_of` for a time-travel query: what was "
+        "believed at that moment, including versions superseded since.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -73,8 +83,13 @@ TOOLS: list[dict[str, Any]] = [
                 "inherit": {"type": "boolean", "default": True, "description": "Include parent scopes."},
                 "kinds": {"type": "array", "items": {"type": "string"}},
                 "tags": {"type": "array", "items": {"type": "string"}},
-                "k": {"type": "integer", "default": 8, "minimum": 1, "maximum": 100},
-                "budget_tokens": {"type": "integer", "description": "Pack results to fit this many tokens."},
+                "k": {"type": "integer", "default": 8, "minimum": 1, "maximum": MAX_K},
+                "budget_tokens": {"type": "integer", "minimum": 1, "maximum": MAX_BUDGET_TOKENS,
+                                  "description": "Pack results to fit this many tokens."},
+                "as_of": {"type": ["number", "string"],
+                          "description": "Time-travel query: the answer as it was at this moment, including "
+                          "versions superseded since. A unix timestamp or an ISO 8601 date/datetime "
+                          "('2026-03-01' or '2026-03-01T12:30:00Z'; a naive time is UTC)."},
             },
             "required": ["query"],
         },
@@ -87,7 +102,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "scope": _SCOPE,
                 "query": {"type": "string", "description": "Current task, to bias toward relevant memories."},
-                "budget_tokens": {"type": "integer", "default": 1200},
+                "budget_tokens": {"type": "integer", "default": 1200, "minimum": 1, "maximum": MAX_BUDGET_TOKENS},
             },
         },
     },
@@ -99,7 +114,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "id": {"type": "string"},
                 "content": {"type": "string"},
-                "importance": {"type": "number"},
+                "importance": {"type": "number", "minimum": 0, "maximum": 1},
                 "pinned": {"type": "boolean"},
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "expected_revision": _EXPECTED,
@@ -160,7 +175,8 @@ TOOLS: list[dict[str, Any]] = [
         "(resolve with memory_update, memory_forget, or by re-saving with a key).",
         "inputSchema": {
             "type": "object",
-            "properties": {"scope": _SCOPE, "limit": {"type": "integer", "default": 20}},
+            "properties": {"scope": _SCOPE,
+                           "limit": {"type": "integer", "default": 20, "minimum": 1, "maximum": MAX_LIMIT}},
         },
     },
     {
@@ -270,6 +286,63 @@ def _day_of(ts: float) -> str:
 
 def _opt_str(value: Any) -> str | None:
     return None if value is None or value == "" else str(value)
+
+
+def _finite(value: Any) -> float:
+    """float(value), except that NaN and the infinities are not valid tool input."""
+    f = float(value)
+    if not math.isfinite(f):
+        raise ValueError(f"not a finite number: {value!r}")
+    return f
+
+
+def _clamp_int(value: Any, lo: int, hi: int) -> int:
+    """An integer argument clamped into [lo, hi], the way the HTTP/UI layer clamps list limits.
+    Non-numeric input raises (TypeError/ValueError), which the caller reports as a tool error."""
+    return max(lo, min(int(_finite(value)), hi))
+
+
+def _budget(value: Any) -> int | None:
+    return None if value is None else _clamp_int(value, 1, MAX_BUDGET_TOKENS)
+
+
+def _importance(value: Any) -> float:
+    return min(1.0, max(0.0, _finite(value)))
+
+
+def _ttl_days(value: Any) -> float | None:
+    """``ttl_days`` range is meaningful as passed (a negative one is born expired), but a NaN
+    would silently store as no-expiry and infinity is not a duration: both are rejected."""
+    return None if value is None else _finite(value)
+
+
+def parse_as_of(value: Any) -> float | None:
+    """Unix time for a time-travel query, or None.
+
+    A number (or numeric string) is a unix timestamp, exactly what the CLI's ``--as-of`` takes;
+    any other string is read as an ISO 8601 date or datetime, a naive one being UTC. Anything
+    else raises, which the caller reports as a tool error.
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            number = float(text)
+        except ValueError:
+            number = None
+        if number is not None:
+            return _finite(number)
+        try:  # python 3.10 fromisoformat knows neither "Z" nor lowercase "z"
+            when = dt.datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text)
+        except ValueError:
+            raise ValueError(f"as_of must be a unix time or an ISO 8601 date/datetime, got {value!r}") from None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=dt.timezone.utc)
+        return when.timestamp()
+    return _finite(value)
 
 
 MAX_AGENT_CHARS = 64
@@ -476,8 +549,8 @@ class Server:
                 meta["agent"] = agent
             r = s.remember(
                 a["content"], scope=self._scope(a), kind=a.get("kind", "fact"), key=a.get("key"),
-                tags=a.get("tags") or (), importance=a.get("importance", 0.5), pinned=bool(a.get("pinned")),
-                ttl_days=a.get("ttl_days"), source=a.get("source"), meta=meta,
+                tags=a.get("tags") or (), importance=_importance(a.get("importance", 0.5)), pinned=bool(a.get("pinned")),
+                ttl_days=_ttl_days(a.get("ttl_days")), source=a.get("source"), meta=meta,
             )
             msg = f"{r.status}: {r.id}" + (f" (replaced {', '.join(r.replaced)})" if r.replaced else "")
             if r.correction:
@@ -487,18 +560,22 @@ class Server:
             scope, inherit = self._guarded_read(a)
             mems = s.recall(
                 a.get("query", ""), scope=scope, inherit=inherit, kinds=a.get("kinds"),
-                tags=a.get("tags"), k=int(a.get("k", 8)), budget_tokens=a.get("budget_tokens"),
+                tags=a.get("tags"), k=_clamp_int(a.get("k", 8), 1, MAX_K), budget_tokens=_budget(a.get("budget_tokens")),
+                as_of=parse_as_of(a.get("as_of")),
                 touch=self.touch,
             )
             mems = s.abstain_weak(a.get("query", ""), mems, scope=scope, inherit=inherit)
             return _fmt(mems), {"memories": _clip_dicts(mems)}
         if name == "memory_context":
             scope, inherit = self._guarded_read({"scope": a.get("scope")})
-            block = s.context(scope, query=a.get("query", ""), budget_tokens=int(a.get("budget_tokens", 1200)),
+            block = s.context(scope, query=a.get("query", ""),
+                              budget_tokens=_clamp_int(a.get("budget_tokens", 1200), 1, MAX_BUDGET_TOKENS),
                               inherit=inherit, touch=self.touch)
             return block or "No memories in this scope yet.", {"context": block}
         if name == "memory_update":
             changes = {k: a[k] for k in ("importance", "pinned", "tags") if k in a}
+            if "importance" in changes:
+                changes["importance"] = _importance(changes["importance"])
             cur = s.get(a["id"]) if a.get("content") else None
             same_text = cur is not None and str(a["content"]).strip() == cur.content
             if a.get("content") and not same_text:  # the new version is written by this agent
@@ -529,7 +606,7 @@ class Server:
             r = s.feedback(a["id"], bool(a["helpful"]))
             return f"importance now {r['importance']}" + (" (flagged for review)" if r["flagged"] else ""), r
         if name == "memory_conflicts":
-            limit = int(a.get("limit", 20))
+            limit = _clamp_int(a.get("limit", 20), 1, MAX_LIMIT)
             if a.get("scope"):
                 self._require_scopes(a["scope"])
                 pairs = s.conflicts(a["scope"], limit=limit)
