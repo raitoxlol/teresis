@@ -4,8 +4,8 @@
 
 ## Product pages
 
-- [Teresis overview](https://www.raitox.tech/teresis/): product overview, guided terminal, method, integrations, benchmarks with caveats, and installation.
-- [Teresis vs Mem0, Zep and Letta](https://www.raitox.tech/teresis/compare/): honest comparison of operating models, trade-offs, and when another memory system fits better.
+- [Teresis overview](https://www.raitox.tech/teresis): product overview, guided terminal, method, integrations, benchmarks with caveats, and installation.
+- [Teresis vs Mem0, Zep and Letta](https://www.raitox.tech/teresis/compare): honest comparison of operating models, trade-offs, and when another memory system fits better.
 
 ## Primary documentation
 
