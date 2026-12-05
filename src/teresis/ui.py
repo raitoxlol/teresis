@@ -104,7 +104,8 @@ _INDEX = r"""<!doctype html>
   .chip.explicit { border-color: var(--ochre); color: var(--ink-ochre); }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
   .row .actions { margin-top: 8px; }
-  .row .actions button { padding: 4px 8px; font-size: 12px; }
+  .row .actions button, .conflict-card .actions button { padding: 4px 8px; font-size: 12px; }
+  .conflict-card .actions { margin-top: 9px; }
   .history { display: flex; flex-direction: column; gap: 8px; }
   .ver { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; }
   .ver.current { border-color: var(--ochre); }
@@ -291,7 +292,35 @@ function conflictRowHtml(pair) {
   return `<div class="conflict-card">
     <div class="conflict-head"><span>likely conflict</span><span>${Number(pair.similarity || 0).toFixed(3)} overlap</span></div>
     <div class="conflict-pair">${memoryHtml(newer, "newer")}${memoryHtml(older, "older")}</div>
+    <div class="actions" data-newer="${esc(newer.id)}" data-older="${esc(older.id)}">
+      <button class="primary" data-conflict-action="newer">Keep newer</button>
+      <button data-conflict-action="older">Keep older</button>
+      <button data-conflict-action="dismiss">Not a conflict</button>
+    </div>
   </div>`;
+}
+
+async function conflictAction(btn) {
+  const box = btn.closest(".actions");
+  const action = btn.dataset.conflictAction;
+  const [keep, other] = action === "older" ? [box.dataset.older, box.dataset.newer] : [box.dataset.newer, box.dataset.older];
+  const buttons = box.querySelectorAll("button");
+  buttons.forEach((b) => { b.disabled = true; });
+  try {
+    await api("/api/conflicts/" + (action === "dismiss" ? "dismiss" : "keep"),
+      {method: "POST", body: JSON.stringify({keep, other})});
+  } catch (e) {
+    toast(e.message);
+    buttons.forEach((b) => { b.disabled = false; });
+    return;
+  }
+  if (action !== "dismiss" && selected === other) {
+    selected = null;
+    $("#detail").innerHTML = '<div class="empty">Select a memory to inspect it.</div>';
+  }
+  toast(action === "dismiss" ? "Marked not a conflict" : action === "older" ? "Kept older" : "Kept newer");
+  loadStats().catch((e) => toast(e.message));
+  loadConflicts().catch((e) => toast(e.message));
 }
 
 function filteredReview(rows) {
@@ -371,6 +400,8 @@ async function loadConflicts() {
     : `<div class="empty">${rows.length ? "No conflicts match the current filters." : "No likely conflicts. Teresis is keeping the file straight."}</div>`;
   document.querySelectorAll(".conflict-memory").forEach((el) =>
     el.addEventListener("click", (ev) => { ev.stopPropagation(); openMemory(el.dataset.id); }));
+  document.querySelectorAll("#rows [data-conflict-action]").forEach((el) =>
+    el.addEventListener("click", (ev) => { ev.stopPropagation(); conflictAction(el); }));
 }
 
 async function loadList() {
@@ -648,6 +679,18 @@ def make_handler(store: MemoryStore, token: str | None = None):
                     if promoted is None:
                         return self._error(404, "no active memory")
                     return self._json(promoted.to_dict(compact=True))
+                if path in ("/api/conflicts/keep", "/api/conflicts/dismiss"):
+                    keep, other = str(body.get("keep") or ""), str(body.get("other") or "")
+                    mems = [store.get(keep), store.get(other)]
+                    if keep == other or any(m is None or m.deleted_at or m.superseded_by for m in mems):
+                        return self._error(404, "both memories must be active and different")
+                    if mems[0].scope != mems[1].scope:
+                        return self._error(409, "memories are in different scopes")
+                    if path.endswith("/dismiss"):
+                        return self._json({"dismissed": store.dismiss_conflict(keep, other)})
+                    if not store.supersede(other, keep):
+                        return self._error(409, "memory changed; reload conflicts")
+                    return self._json({"kept": keep, "superseded": other})
                 if path.startswith("/api/memories/") and path.endswith("/pin"):
                     mid = unquote(path[len("/api/memories/"):-len("/pin")])
                     res = store.update(mid, pinned=bool(body.get("pinned", True)))

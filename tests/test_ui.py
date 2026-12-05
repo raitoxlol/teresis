@@ -58,6 +58,7 @@ class UiTests(unittest.TestCase):
         self.assertIn("memory inspector", body)
         self.assertIn("tabReview", body)
         self.assertIn("tabConflicts", body)
+        self.assertIn('data-conflict-action="dismiss"', body)
         self.assertIn("esc(r.content)", body)
         self.assertIn('"Content-Type": "application/json"', body)
 
@@ -67,6 +68,8 @@ class UiTests(unittest.TestCase):
             "/api/memories",
             f"/api/memories/{self.mem.id}/promote",
             f"/api/memories/{self.mem.id}/forget",
+            "/api/conflicts/keep",
+            "/api/conflicts/dismiss",
         ]
         for path in paths:
             for headers in (
@@ -126,6 +129,59 @@ class UiTests(unittest.TestCase):
         self.assertEqual(none, [])
         _, clamped = self.get("/api/conflicts?limit=999")
         self.assertTrue(clamped)
+
+    def conflict_pair(self):
+        older = self.store.remember("Atlas deployment uses PostgreSQL in production", scope="project/conflict")
+        newer = self.store.remember("Atlas deployment uses SQLite in production", scope="project/conflict")
+        return older, newer
+
+    def test_conflict_keep_newer_supersedes_older_with_history(self):
+        older, newer = self.conflict_pair()
+        _, res = self.post("/api/conflicts/keep", {"keep": newer.id, "other": older.id})
+        self.assertEqual(res, {"kept": newer.id, "superseded": older.id})
+        self.assertEqual(self.store.get(older.id).superseded_by, newer.id)
+        self.assertIsNone(self.store.get(newer.id).superseded_by)
+        _, rows = self.get("/api/conflicts?scope=project/conflict")
+        self.assertEqual(rows, [])
+        _, detail = self.get(f"/api/memories/{newer.id}")
+        self.assertIn(older.id, [h["id"] for h in detail["history"]])
+        with self.assertRaises(urllib.error.HTTPError) as caught:  # second click: already resolved
+            self.post("/api/conflicts/keep", {"keep": newer.id, "other": older.id})
+        with caught.exception as err:
+            self.assertEqual(err.code, 404)
+
+    def test_conflict_keep_older_supersedes_newer(self):
+        older, newer = self.conflict_pair()
+        self.post("/api/conflicts/keep", {"keep": older.id, "other": newer.id})
+        self.assertEqual(self.store.get(newer.id).superseded_by, older.id)
+        self.assertIsNone(self.store.get(older.id).superseded_by)
+
+    def test_conflict_dismiss_hides_pair_but_not_memories(self):
+        older, newer = self.conflict_pair()
+        _, res = self.post("/api/conflicts/dismiss", {"keep": newer.id, "other": older.id})
+        self.assertEqual(res, {"dismissed": True})
+        _, rows = self.get("/api/conflicts?scope=project/conflict")
+        self.assertEqual(rows, [])
+        _, hits = self.get("/api/recall?q=atlas+deployment+production&scope=project/conflict")
+        self.assertEqual({h["id"] for h in hits}, {older.id, newer.id})
+
+    def test_conflict_actions_need_token_and_valid_pair(self):
+        older, newer = self.conflict_pair()
+        other_scope = self.mem.id
+        for path, body, token, code in (
+            ("/api/conflicts/keep", {"keep": newer.id, "other": older.id}, "bad", 401),
+            ("/api/conflicts/dismiss", {"keep": newer.id, "other": older.id}, "bad", 401),
+            ("/api/conflicts/keep", {"keep": newer.id, "other": newer.id}, "tok", 404),
+            ("/api/conflicts/keep", {"keep": newer.id, "other": "nope"}, "tok", 404),
+            ("/api/conflicts/dismiss", {"keep": newer.id, "other": other_scope}, "tok", 409),
+        ):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                self.post(path, body, token=token)
+            with caught.exception as err:
+                self.assertEqual(err.code, code, (path, body))
+        self.assertIsNone(self.store.get(older.id).superseded_by)
+        _, rows = self.get("/api/conflicts?scope=project/conflict")
+        self.assertEqual(len(rows), 1)
 
     def test_review_endpoint_lists_candidates_with_expiry(self):
         mid = self.candidate(

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- The Conflicts lane in `teresis ui` can now fix a pair: **Keep newer**, **Keep older** (the other is superseded, history kept), or **Not a conflict** (the pair stays hidden after restart; both memories still recall).
+
 ## v0.5.1
 
 ### Fixed

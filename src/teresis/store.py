@@ -284,6 +284,11 @@ def _record_matches_revisions(rec: dict[str, Any], revs: frozenset[str],
     return any(h in revs and upd <= rbounds.get(h, fallback_bound) for h in mem.legacy_revisions)
 
 
+def _pair(id_a: str, id_b: str) -> tuple[str, str]:
+    """An unordered memory id pair in one stable order."""
+    return (id_a, id_b) if id_a <= id_b else (id_b, id_a)
+
+
 def _read_user_version(conn: sqlite3.Connection) -> int:
     return int(conn.execute("PRAGMA user_version").fetchone()[0])
 
@@ -1313,6 +1318,10 @@ class MemoryStore:
         for i in range(0, len(doomed), 500):
             chunk = doomed[i:i + 500]
             n += c.execute(f"DELETE FROM memories WHERE id IN ({','.join('?' * len(chunk))})", chunk).rowcount
+        if doomed and c.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='conflict_dismissals'").fetchone():
+            c.execute("DELETE FROM conflict_dismissals WHERE a NOT IN (SELECT id FROM memories)"
+                      " OR b NOT IN (SELECT id FROM memories)")
         c.execute("DELETE FROM entities WHERE NOT EXISTS (SELECT 1 FROM memory_entities me WHERE me.entity_key=entities.key)")
         self._term_cache.clear()  # forgotten words do not stay behind in memory
         T.porter_stem.cache_clear()
@@ -2259,9 +2268,35 @@ class MemoryStore:
                     j = n / (len(terms[i]) + len(terms[k]) - n)  # == T.jaccard: n shared terms
                     if low <= j < high:
                         hits.append((round(j, 3), i, k))
+        if hits:
+            dismissed = self._dismissed_conflicts()
+            if dismissed:
+                hits = [h for h in hits if _pair(rows[h[1]]["id"], rows[h[2]]["id"]) not in dismissed]
         hits.sort(key=lambda h: (-h[0], h[1], h[2]))
         return [{"similarity": sim, "newer": Memory.from_row(rows[i]).to_dict(compact=True),
                  "older": Memory.from_row(rows[k]).to_dict(compact=True)} for sim, i, k in hits[:limit]]
+
+    # A person can mark a likely conflict as "not a conflict". Only the id pair is kept, in a table
+    # created on first use (like ``tombstones``), so the schema version is unaffected. Neither memory
+    # changes: a dismissal only hides the pair from ``conflicts``.
+    _DISMISSALS_DDL = ("CREATE TABLE IF NOT EXISTS conflict_dismissals"
+                       " (a TEXT NOT NULL, b TEXT NOT NULL, dismissed_at REAL NOT NULL, PRIMARY KEY (a, b))")
+
+    def dismiss_conflict(self, id_a: str, id_b: str) -> bool:
+        """Record that two memories do not conflict. False when the pair was already dismissed."""
+        a, b = _pair(id_a, id_b)
+        if a == b:
+            raise ValueError("a conflict needs two different memories")
+        with self._write() as c:
+            c.execute(self._DISMISSALS_DDL)
+            n = c.execute("INSERT OR IGNORE INTO conflict_dismissals(a, b, dismissed_at) VALUES (?,?,?)",
+                          [a, b, self.clock()]).rowcount
+        return bool(n)
+
+    def _dismissed_conflicts(self) -> set[tuple[str, str]]:
+        if not self._q("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conflict_dismissals'"):
+            return set()
+        return {(r[0], r[1]) for r in self._q("SELECT a, b FROM conflict_dismissals")}
 
     # ------------------------------------------------------------------ admin
     # --------------------------------------------------------------- entities

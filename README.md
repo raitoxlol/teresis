@@ -359,6 +359,8 @@ entities, then pin, edit (new version) or forget it. Writes need
 The **Review** lane lists quarantined auto-captured memories with their origin, trust,
 corroboration and time to expiry. The **Conflicts** lane pairs likely contradictions side by side
 with their overlap score, scope and timestamps so you can open either memory and inspect its history.
+**Keep newer** or **Keep older** supersedes the other one (its history stays visible), and
+**Not a conflict** hides that pair for good without touching either memory.
 **Promote** makes one a standing memory and **Reject** soft-deletes it; candidates are never injected into agent prompts before that review. When the
 server starts with rows waiting, `teresis ui` prints the count in the terminal.
 
