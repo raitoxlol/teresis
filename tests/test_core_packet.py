@@ -6,6 +6,7 @@ The packet path is the only automatic injection surface, so these tests pin down
 """
 
 import unittest
+from pathlib import Path
 
 from teresis import evidence as E
 from teresis.hermes import TeresisMemoryProvider
@@ -189,9 +190,9 @@ class UserCommandTests(unittest.TestCase):
     def test_read_only(self):
         import hashlib
         import os
-        before = hashlib.sha256(open(self.db, "rb").read()).hexdigest()
+        before = hashlib.sha256(Path(self.db).read_bytes()).hexdigest()
         self.run_cli("user", "--db", self.db)
-        self.assertEqual(hashlib.sha256(open(self.db, "rb").read()).hexdigest(), before)
+        self.assertEqual(hashlib.sha256(Path(self.db).read_bytes()).hexdigest(), before)
 
 
 if __name__ == "__main__":

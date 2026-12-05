@@ -68,6 +68,7 @@ _NO_WRITE_CONTEXTS = {"subagent", "cron", "flush"}
 _WRITE_TOOLS = {"memory_remember", "memory_update", "memory_forget", "memory_feedback"}
 _QUERY_TIMEOUT = 4.0   # seconds a search waits for the embedding service
 _QUERY_RETRY = 60.0    # seconds searches skip a service that failed
+INDEXER_JOIN_SECONDS = 5.0  # shutdown waits this long for an in-flight capture-indexing pass
 _PREFETCH_ERROR = "recall_failed"  # fixed category: exception text can contain paths or secrets
 
 DEFAULTS: Dict[str, Any] = {
@@ -182,9 +183,12 @@ class _CaptureIndexer:
         self.thread.start()
         self.wake.set()  # Resume unfinished work from an earlier session.
 
-    def stop(self) -> None:
+    def stop(self, wait: float = 0.0) -> None:
+        """Ask the thread to finish; with ``wait``, block up to that many seconds until it has."""
         self.stopped.set()
         self.wake.set()
+        if wait > 0 and self.thread is not threading.current_thread():
+            self.thread.join(wait)
 
     def _run(self, store: MemoryStore, embedder: _embed.Embedder) -> None:
         while True:
@@ -387,7 +391,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 
     def shutdown(self) -> None:
         if self._capture_indexer is not None:
-            self._capture_indexer.stop()
+            # Join before closing the store: a pass still running would otherwise touch it after close.
+            self._capture_indexer.stop(wait=INDEXER_JOIN_SECONDS)
             self._capture_indexer = None
         if self._store is not None:
             try:

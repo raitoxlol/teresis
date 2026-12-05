@@ -272,6 +272,7 @@ class MemoryStore:
             T.porter_stem.cache_clear()
             self._stats_cache.clear()
             self._conn.close()
+            self._ident = None  # closed for good: a late caller must not reopen (or recreate) the file
 
     def __enter__(self) -> "MemoryStore":
         return self
