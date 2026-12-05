@@ -2,13 +2,24 @@
 
 ## Unreleased
 
+## v0.6.0
+
+Teresis now proves it keeps facts straight. A new integrity benchmark runs it next to other memory systems, and on it Teresis now passes every check.
+
 ### Added
+- **Memory integrity benchmark.** `python bench/integrity.py --system teresis|holographic|mem0|all` scores 8 checks with exact string matching and no model judge: stale values, forget honored, scope leaks, injected instructions, abstention, model calls per write, tokens per correct answer and stale conversation excerpts. Two runs give identical output. Results are in `bench/results/` and the README.
 - The Conflicts lane in `teresis ui` can now fix a pair: **Keep newer**, **Keep older** (the other is superseded, history kept), or **Not a conflict** (the pair stays hidden after restart; both memories still recall).
 - **Index-first recall with visible token cost.** `memory_recall` takes `detail="index"`: one short line per hit with its token count (characters ÷ 4, the same count `budget_tokens` uses). The new `memory_get(ids)` tool returns the full memories you pick. Every recall reply has a `cost` field (tokens shown, matches not shown and what they would cost); index replies end with a one-line summary of it. Default recall text is unchanged. CLI: `recall --index` and `get`.
 
 ### Fixed
+- A correction with no cue word ("runs Postgres 15", later "runs Postgres 17 now") now replaces the old value.
+- A question about something never stored no longer gets a look-alike fact about a different named thing (the Kestrel port for a question about Falcon).
+- Hermes shutdown waits for the capture indexer, and a closed store never reopens its file. This removes an "unclosed database" warning on Python 3.14. CI now tests Python 3.14.
 - Hermes no longer shows an old conversation turn as current when a keyed fact has replaced its value (for example "port 4400" after `kestrel.port` became 6600). The turn, or just that sentence, is left out of the packet; `teresis packet --explain` and `teresis why` say which fact replaced it. Nothing is deleted.
 - That check now also catches the assistant's echo of the old value in the same turn ("Noted, port 4400.") and values that are not numbers, when the newer keyed fact repeats the sentence with one value swapped ("Our primary cloud region is us-east-1." → "... is eu-west-1 now."). Plain word changes ("tea" → "coffee") are never treated as a replaced value.
+
+### Changed
+- `store.py` is split into `schema.py`, `scopes.py`, `memory.py` and `ranking.py`. Everything still imports from `teresis.store`.
 
 ## v0.5.1
 
