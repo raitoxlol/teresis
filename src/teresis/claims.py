@@ -187,6 +187,8 @@ def _terminal_version_number(text: str) -> str | None:
 def _number_swap(old_text: str, new_text: str) -> bool:
     if _negative(old_text) != _negative(new_text):
         return False
+    # A trailing cue ("runs Postgres 17 now") is not part of the claim; compare without it.
+    old_text, new_text = _without_cues(old_text).rstrip(), _without_cues(new_text).rstrip()
     old_base, old_digits = _digit_split(old_text)
     new_base, new_digits = _digit_split(new_text)
     if len(old_base) < 2 or old_base != new_base or old_digits == new_digits:
