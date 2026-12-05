@@ -4,7 +4,14 @@ Teresis adds a local SQLite memory store to one Hermes profile, alongside Hermes
 built-in memory. It can share a database with other local agents using Teresis MCP.
 No account or API key is required for local lexical search.
 
-To install it in one command (needs [uv](https://docs.astral.sh/uv/)):
+Install the Teresis CLI with Homebrew, then activate it for a profile:
+
+```sh
+brew install raitoxlol/tap/teresis
+teresis hermes install --activate --profile default
+```
+
+Without Homebrew, one [uv](https://docs.astral.sh/uv/) command does the same with no persistent install:
 
 ```sh
 uvx --from git+https://github.com/raitoxlol/teresis teresis hermes install --activate --profile default

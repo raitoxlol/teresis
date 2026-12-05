@@ -13,18 +13,39 @@ keyword search plus typo-tolerant trigram matching. Point `TERESIS_EMBED` at Oll
 OpenAI-compatible embedding server to add a vector channel for paraphrases. Writes make zero LLM
 calls either way.
 
+## Install
+
+On macOS or Linux with [Homebrew](https://brew.sh), install the `teresis` CLI from the tap:
+
+```bash
+brew install raitoxlol/tap/teresis
+```
+
+Without Homebrew, run it straight from GitHub with [uv](https://docs.astral.sh/uv/). Nothing is
+installed persistently; put the subcommand after `teresis`:
+
+```bash
+uvx --from git+https://github.com/raitoxlol/teresis teresis --help
+```
+
+Every example below uses the installed `teresis` command. With uvx, replace `teresis` with
+`uvx --from git+https://github.com/raitoxlol/teresis teresis`.
+
 ## Start with Hermes
 
-With Hermes and [uv](https://docs.astral.sh/uv/) installed, one command adds Teresis to your
-default profile:
+With Hermes installed, one command adds Teresis to your default profile:
+
+```bash
+teresis hermes install --activate --profile default
+```
+
+Without a persistent install, the uvx form does the same thing:
 
 ```bash
 uvx --from git+https://github.com/raitoxlol/teresis teresis hermes install --activate --profile default
 ```
 
-Check it with `hermes --profile default memory status`. To keep the `teresis` CLI around instead,
-run `pipx install git+https://github.com/raitoxlol/teresis.git`, then
-`teresis hermes install --activate --profile default`.
+Check it with `hermes --profile default memory status`.
 
 Look for `Provider:  teresis` and `Status:    available`. Start a new session. To check memory
 across sessions, ask Hermes to use `memory_remember` to save a test fact, then use `memory_recall`
@@ -393,16 +414,17 @@ numbers as regression guards and relative comparisons, not as a public leaderboa
 
 ## Use
 
-```bash
-# from a checkout (no install needed)
-PYTHONPATH=src python3 -m teresis remember "Atlas uses PostgreSQL 16" -s project/atlas --key atlas.database
-PYTHONPATH=src python3 -m teresis recall "atlas db" -s project/atlas --explain
-PYTHONPATH=src python3 -m teresis context -s project/atlas -q "fix the migration" --budget 800
-PYTHONPATH=src python3 -m teresis history -s project/atlas --key atlas.database
+After `brew install raitoxlol/tap/teresis` (or with the uvx prefix from [Install](#install)):
 
-# install from GitHub:
-pip install git+https://github.com/raitoxlol/teresis.git
+```bash
+teresis remember "Atlas uses PostgreSQL 16" -s project/atlas --key atlas.database
+teresis recall "atlas db" -s project/atlas --explain
+teresis context -s project/atlas -q "fix the migration" --budget 800
+teresis history -s project/atlas --key atlas.database
 ```
+
+Development, from a checkout with no install: run `PYTHONPATH=src python3 -m teresis ...` in place
+of `teresis ...`.
 
 The database defaults to `$TERESIS_DB`, else `~/.local/share/teresis/memory.db`.
 
@@ -547,11 +569,16 @@ Teresis path for a new pin. Start a new Hermes session after this change. No bui
 are moved, and Hermes's built-in memory remains active. Keep other Hermes settings edits closed
 while running activation.
 
-For file-only installation or development:
+For file-only installation:
 
 ```bash
-PYTHONPATH=/path/to/teresis/src python3 -m teresis hermes install          # copies to $HERMES_HOME/plugins/teresis
-PYTHONPATH=/path/to/teresis/src python3 -m teresis hermes install --link   # dev: symlink this checkout
+teresis hermes install          # copies to $HERMES_HOME/plugins/teresis
+```
+
+Development, from a checkout:
+
+```bash
+PYTHONPATH=/path/to/teresis/src python3 -m teresis hermes install --link   # symlink this checkout
 ```
 
 Select the provider and DB using `hermes --profile <name> memory setup` for a file-only or
@@ -697,14 +724,24 @@ the destination explicitly. Import does not automatically move old stray databas
 
 ### MCP (Claude Code, Codex, Cursor, OMP, …)
 
+With `teresis` installed (see [Install](#install)):
+
 ```bash
-claude mcp add teresis -- env PYTHONPATH=/path/to/teresis/src python3 -m teresis serve --scope project/atlas --scope user
+claude mcp add teresis -- teresis serve --scope project/atlas --scope user
 ```
 
 ```json
 { "mcpServers": { "teresis": {
-    "command": "python3", "args": ["-m", "teresis", "serve", "--scope", "global"],
-    "env": { "PYTHONPATH": "/path/to/teresis/src" } } } }
+    "command": "teresis", "args": ["serve", "--scope", "global"] } } }
+```
+
+Without a persistent install, use `"command": "uvx"` with
+`"args": ["--from", "git+https://github.com/raitoxlol/teresis", "teresis", "serve", "--scope", "global"]`.
+
+Development, from a checkout:
+
+```bash
+claude mcp add teresis -- env PYTHONPATH=/path/to/teresis/src python3 -m teresis serve --scope project/atlas --scope user
 ```
 
 Repeat `--scope` as needed: writes go to the first scope, and recall searches all of them plus their parents.
@@ -729,7 +766,7 @@ unchanged. On the CLI: `teresis recall QUERY --index`, then `teresis get ID...`.
 
 ```bash
 export TERESIS_HTTP_TOKEN="$(openssl rand -hex 16)"
-python3 -m teresis http --port 7077 --scope global &
+teresis http --port 7077 --scope global &
 curl -s localhost:7077/tools/memory_recall -H "Authorization: Bearer $TERESIS_HTTP_TOKEN" -d '{"query":"deploy"}'
 ```
 
