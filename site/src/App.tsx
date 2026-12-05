@@ -83,28 +83,29 @@ function Replay() {
   return <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.7-4M2.5 2.5v3h3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>;
 }
 
+function IdButton({id, label, onHot}: {id: string; label?: string; onHot: (on: boolean) => void}) {
+  return (
+    <button
+      type="button"
+      className="mem-id mem-id--new"
+      aria-label={`Memory ${id}, the current value. Highlight it everywhere.`}
+      onMouseEnter={() => onHot(true)}
+      onMouseLeave={() => onHot(false)}
+      onFocus={() => onHot(true)}
+      onBlur={() => onHot(false)}
+    >
+      {label ?? id}
+    </button>
+  );
+}
+
 /** Splits a tool result so each memory id becomes a highlightable control. */
 function Ids({text, onHot}: {text: string; onHot: (on: boolean) => void}) {
   const parts = text.split(new RegExp(`(${SESSION.newId}|${SESSION.oldId})`));
   return (
     <>
       {parts.map((part, i) => {
-        if (part === SESSION.newId) {
-          return (
-            <button
-              key={i}
-              type="button"
-              className="mem-id mem-id--new"
-              aria-label={`Memory ${part}, the current value. Highlight it everywhere.`}
-              onMouseEnter={() => onHot(true)}
-              onMouseLeave={() => onHot(false)}
-              onFocus={() => onHot(true)}
-              onBlur={() => onHot(false)}
-            >
-              {part}
-            </button>
-          );
-        }
+        if (part === SESSION.newId) return <IdButton key={i} id={part} onHot={onHot} />;
         if (part === SESSION.oldId) return <span key={i} className="mem-id mem-id--old">{part}</span>;
         return <span key={i}>{part}</span>;
       })}
@@ -124,7 +125,7 @@ function HeroStage() {
   return (
     <div className={`stage${hot ? ' is-hot' : ''}`} role="region" aria-label="Replay of two agent sessions sharing one memory file">
       <div className="stage-bar">
-        <span className="rec"><i aria-hidden="true" />Two sessions, one memory.db</span>
+        <span className="rec"><i aria-hidden="true" />Illustrative replay: two sessions, one memory.db</span>
         <span className="path">{SESSION.file}</span>
         <button className="copy" type="button" onClick={() => setRun((n) => n + 1)}><Replay />Replay</button>
       </div>
@@ -158,7 +159,7 @@ function HeroStage() {
               <div className="row-fact">Atlas uses PostgreSQL 15</div>
             </div>
             <div className="row row--new is-read" data-t style={{'--t': T.add, '--tr': T.br} as CSSProperties}>
-              <div className="row-top"><span className="r">{SESSION.newId.slice(0, 8)}</span><span>atlas.database</span><span className="state"><span className="st-cur">current</span></span></div>
+              <div className="row-top"><IdButton id={SESSION.newId} label={SESSION.newId.slice(0, 8)} onHot={setHot} /><span>atlas.database</span><span className="state"><span className="st-cur">current</span></span></div>
               <div className="row-fact">Atlas moved to PostgreSQL 16</div>
             </div>
           </div>

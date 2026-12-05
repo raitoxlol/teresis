@@ -297,6 +297,7 @@ h3 { font-family: var(--font-text); font-size: 19px; line-height: 1.3; font-weig
 .row-top { display: flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 12px; color: var(--ink-3); }
 .row-top .state { margin-left: auto; position: relative; display: inline-grid; font-family: var(--font-text); font-weight: 600; font-size: 11.5px; letter-spacing: .02em; }
 .row-top .state > * { grid-area: 1 / 1; text-align: right; }
+.row-top .mem-id { font-size: 12px; }
 .row-fact { position: relative; color: var(--ink); width: fit-content; }
 .row--old .row-fact { color: var(--ink-3); }
 .row--old .row-fact::after { content: ''; position: absolute; left: 0; right: 0; top: 55%; height: 1px; background: var(--ink-3); transform-origin: left; }
@@ -328,8 +329,8 @@ h3 { font-family: var(--font-text); font-size: 19px; line-height: 1.3; font-weig
 .play [data-t] { animation: step-in .6s var(--ease) both; animation-delay: calc(var(--t) * 1s); }
 .play .beam i { animation: beam 0.9s var(--ease) both; animation-delay: calc(var(--t) * 1s); }
 .play .beam::after { animation: dot-in .3s var(--ease) both; animation-delay: calc(var(--t) * 1s + .75s); }
-.play .row--old .st-cur { animation: fade-out .3s linear both; animation-delay: calc(var(--t) * 1s); opacity: 1; }
-.play .row--old .st-sup { animation: fade-in .3s linear both; animation-delay: calc(var(--t) * 1s); }
+.play .row--old .st-cur { animation: fade-out .14s linear both; animation-delay: calc(var(--t) * 1s); opacity: 1; }
+.play .row--old .st-sup { animation: fade-in .25s linear both; animation-delay: calc(var(--t) * 1s + .16s); }
 .play .row--old .row-fact { animation: dim .4s linear both; animation-delay: calc(var(--t) * 1s); }
 .play .row--old .row-fact::after { animation: strike .5s var(--ease) both; animation-delay: calc(var(--t) * 1s); }
 .play .row--new.is-read { animation: flash 1.2s var(--ease) both; animation-delay: calc(var(--tr) * 1s); }
@@ -685,12 +686,11 @@ h3 { font-family: var(--font-text); font-size: 19px; line-height: 1.3; font-weig
 .cmp-hero h1 span { color: var(--cyan); }
 .cmp-hero .lead { margin-top: 26px; max-width: 62ch; }
 .cmp-hero .lead + .lead { margin-top: 14px; font-size: 16px; color: var(--ink-3); }
-.cmp-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--line); border-left: 1px solid var(--line); }
-.cmp-fact { padding: 24px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); display: grid; gap: 10px; align-content: start; }
-.cmp-fact h3 { font-size: 18px; }
-.cmp-fact h3::before { content: ''; display: block; width: 28px; height: 3px; margin-bottom: 16px; background: var(--violet); }
-.cmp-fact:nth-child(3n) h3::before { background: var(--cyan); }
-.cmp-fact p { color: var(--ink-2); font-size: 15px; }
+.cmp-facts { border-top: 1px solid var(--line); }
+.cmp-fact { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: 8px 48px; padding: 22px 0; border-bottom: 1px solid var(--line); }
+.cmp-fact dt { font: 600 clamp(20px, 1.8vw, 24px)/1.15 var(--font-display); letter-spacing: -0.02em; color: var(--ink); }
+.cmp-fact:first-child dt, .cmp-fact:nth-child(2) dt { color: var(--cyan); }
+.cmp-fact dd { color: var(--ink-2); font-size: 16px; max-width: 64ch; }
 .cmp-table { min-width: 960px; }
 .cmp-table thead th:nth-child(2) { color: var(--cyan); }
 .cmp-table td:nth-child(2) { color: var(--ink); background: rgba(59, 232, 255, .06); box-shadow: inset 2px 0 0 rgba(59, 232, 255, .45); }
@@ -713,13 +713,13 @@ h3 { font-family: var(--font-text); font-size: 19px; line-height: 1.3; font-weig
 .cmp-source { margin-top: 28px; color: var(--ink-3); font-size: 14px; }
 .cmp-source a { color: var(--ink-2); text-underline-offset: 4px; text-decoration-color: var(--line-2); }
 .cmp-source a:hover { color: var(--cyan); }
-@media (max-width: 980px) { .cmp-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 760px) {
-  .cmp-facts, .cmp-choices, .cmp-evidence, .cmp-notes { grid-template-columns: 1fr; }
+  .cmp-fact, .cmp-choices, .cmp-evidence, .cmp-notes { grid-template-columns: 1fr; }
 }
 
 /* Entrance: the hero copy arrives once. Nothing else waits on scroll. */
-.enter { animation: step-in .8s var(--ease) both; animation-delay: var(--d, 0s); }
+.enter { animation: rise .8s var(--ease) both; animation-delay: var(--d, 0s); }
+@keyframes rise { from { transform: translateY(14px); } to { transform: none; } }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }

@@ -121,14 +121,14 @@ export function ComparePage() {
               <h2 id="facts-title">What Teresis is</h2>
               <p className="lead">Concrete properties, not a leaderboard.</p>
             </div>
-            <div className="cmp-facts">
+            <dl className="cmp-facts">
               {facts.map((fact) => (
-                <article className="cmp-fact" key={fact.title}>
-                  <h3>{fact.title}</h3>
-                  <p>{fact.body}</p>
-                </article>
+                <div className="cmp-fact" key={fact.title}>
+                  <dt>{fact.title}</dt>
+                  <dd>{fact.body}</dd>
+                </div>
               ))}
-            </div>
+            </dl>
           </div>
         </section>
 
