@@ -368,7 +368,7 @@ export function ComparePage() {
               </article>
               <article>
                 <h3>Shared with Everett</h3>
-                <p>Everett, the coordination layer for coding-agent sessions, saves every fact learned with everett learn to the same Teresis memory.db, so those facts are recallable from any MCP client wired to Teresis.</p>
+                <p>Everett, the coordination layer for coding-agent sessions, is built to save every fact learned with everett learn to the Teresis memory.db. Everett 2.6.0 writes only the older schema 1, so with Teresis v0.4.0 or later it currently skips that copy with a warning.</p>
                 <a className="link" href={`${BASE}#everett`}>Everett + Teresis</a>
               </article>
             </div>

@@ -770,8 +770,8 @@ Re-scores the top first-stage candidates with a local ONNX cross-encoder (no clo
 
 ## Everett + Teresis
 
-[Everett](https://www.raitox.tech/everett) coordinates coding-agent sessions. Every fact learned
-with `everett learn` (or the `everett_learn` MCP tool) is also saved to the Teresis `memory.db`,
+[Everett](https://www.raitox.tech/everett) coordinates coding-agent sessions. It is built to save
+every fact learned with `everett learn` (or the `everett_learn` MCP tool) to the Teresis `memory.db`,
 by default `~/.local/share/teresis/memory.db`, under scope `global` or `project/<name>`. Hermes,
 the Teresis CLI and the Teresis MCP server read the same file, so those facts are recallable from
 any MCP client wired to Teresis, and `everett recall` finds facts Teresis clients saved in the
@@ -779,6 +779,11 @@ same scopes. Everett's compact 300-word core itself stays in its own files under
 `~/.everett/core/`. Everett writes with a Rust port of the store (keyword and fuzzy matching, no
 vectors); `EVERETT_MEMORY_DB` picks another path or `off`. See Everett's
 [memory docs](https://github.com/raitoxlol/everett/blob/main/docs/memory.md).
+
+Current status (checked 2026-12-06): Everett 2.6.0 writes only to a schema-version-1 `memory.db`.
+Teresis v0.4.0 and later migrate the file to schema 4, and Everett then skips the copy and prints a
+warning; `everett learn` itself still succeeds. Until Everett supports the current schema, facts
+learned through Everett do not reach a `memory.db` that a current Teresis has opened.
 
 ## Maintenance
 

@@ -31,4 +31,4 @@
 - There is no hosted Teresis service or managed cloud sync service.
 - Like-for-like retrieval: on LoCoMo (1,536 questions, same harness, retrieval only) Teresis with no model scored 0.684 recall_any@5; mem0 OSS hybrid with infer=False scored 0.564.
 - LoCoMo answer accuracy: Teresis with no model 71.36 in one run of the mem0 paper method, against Mem0 66.88 (vs Mem0 paper, 2025; Mem0 now self-reports 92.5). Not a like-for-like ranking.
-- Everett, a coordination layer for coding-agent sessions (https://www.raitox.tech/everett), saves every fact learned with `everett learn` to the same Teresis memory.db, so those facts are recallable from any MCP client wired to Teresis.
+- Everett, a coordination layer for coding-agent sessions (https://www.raitox.tech/everett), is built to save every fact learned with `everett learn` to the Teresis memory.db. As of Everett 2.6.0 it writes only schema version 1; Teresis v0.4.0 and later use schema 4, so Everett currently skips that copy with a warning.

@@ -624,12 +624,13 @@ function EverettSection() {
       <div className="wrap">
         <div className="section-heading">
           <h2 id="everett-title">Everett + Teresis</h2>
-          <p>Everett coordinates Claude Code, Codex and other coding-agent sessions. Every fact it learns is also saved to the Teresis memory.db, so it is recallable from any MCP client wired to Teresis.</p>
+          <p>Everett coordinates Claude Code, Codex and other coding-agent sessions. It is built to save every fact it learns to the Teresis memory.db, so the fact is recallable from any MCP client wired to Teresis.</p>
         </div>
         <div className="everett-body">
           <div className="everett-copy">
             <p>everett learn and the everett_learn tool write each fact to ~/.local/share/teresis/memory.db under scope global or project/&lt;name&gt;. Hermes, the Teresis CLI and the Teresis MCP server read the same file, and everett recall finds facts they saved in the same scopes.</p>
             <p>Everett's compact 300-word core stays in its own files. Everett writes with a Rust port of the store: keyword and fuzzy matching, no vectors.</p>
+            <p>Current status: Everett 2.6.0 writes only to the older schema-1 file. Teresis v0.4.0 and later upgrade memory.db to schema 4, and Everett then skips the copy with a warning. The link works again once Everett supports the current schema.</p>
             <a className="link" href="https://www.raitox.tech/everett">Everett: coordination for coding agents</a>
           </div>
           <div className="code-window" data-ui="code" aria-label="What each side reads and writes">
@@ -644,11 +645,12 @@ function EverettSection() {
 }
 
 const EVERETT_ROWS = [
-  ['everett learn', 'writes memory.db'],
+  ['everett learn', 'writes memory.db (schema 1)'],
   ['memory_recall (any MCP client)', 'reads memory.db'],
   ['everett recall', 'reads memory.db'],
   ['Everett core (300 words)', '~/.everett/core/'],
   ['EVERETT_MEMORY_DB', 'another path, or off'],
+  ['Everett 2.6.0 accepts', 'schema 1 only'],
 ] as const;
 
 function Statement() {
