@@ -1,0 +1,136 @@
+"""The SQLite schema of a memory store, and the helpers that create or locate it."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from pathlib import Path
+
+SCHEMA_VERSION = 4
+_PORTER_TOKENIZER = "tokenize='porter unicode61 remove_diacritics 2'"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS memories (
+    id            TEXT PRIMARY KEY,
+    scope         TEXT NOT NULL,
+    kind          TEXT NOT NULL DEFAULT 'fact',
+    key           TEXT,
+    content       TEXT NOT NULL,
+    tags          TEXT NOT NULL DEFAULT '',
+    meta          TEXT NOT NULL DEFAULT '{}',
+    source        TEXT,
+    importance    REAL NOT NULL DEFAULT 0.5,
+    pinned        INTEGER NOT NULL DEFAULT 0,
+    content_hash  TEXT NOT NULL,
+    created_at    REAL NOT NULL,
+    updated_at    REAL NOT NULL,
+    accessed_at   REAL,
+    access_count  INTEGER NOT NULL DEFAULT 0,
+    expires_at    REAL,
+    superseded_by TEXT,
+    superseded_at REAL,
+    deleted_at    REAL
+);
+CREATE INDEX IF NOT EXISTS ix_mem_scope_active ON memories(scope) WHERE superseded_by IS NULL AND deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_mem_key ON memories(scope, key) WHERE key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_mem_hash ON memories(scope, content_hash);
+CREATE INDEX IF NOT EXISTS ix_mem_superseded ON memories(superseded_by, created_at) WHERE superseded_by IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_mem_episode_time ON memories(scope, created_at) WHERE kind='episode';
+
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+    content, tags, key, content='memories', content_rowid='rowid',
+    """ + _PORTER_TOKENIZER + """
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_tri USING fts5(
+    content, content='memories', content_rowid='rowid', tokenize='trigram'
+);
+
+CREATE TRIGGER IF NOT EXISTS mem_ai AFTER INSERT ON memories BEGIN
+    INSERT INTO memories_fts(rowid, content, tags, key) VALUES (new.rowid, new.content, new.tags, coalesce(new.key, ''));
+    INSERT INTO memories_tri(rowid, content) VALUES (new.rowid, new.content);
+END;
+CREATE TRIGGER IF NOT EXISTS mem_ad AFTER DELETE ON memories BEGIN
+    INSERT INTO memories_fts(memories_fts, rowid, content, tags, key) VALUES ('delete', old.rowid, old.content, old.tags, coalesce(old.key, ''));
+    INSERT INTO memories_tri(memories_tri, rowid, content) VALUES ('delete', old.rowid, old.content);
+END;
+CREATE TRIGGER IF NOT EXISTS mem_au AFTER UPDATE OF content, tags, key ON memories BEGIN
+    INSERT INTO memories_fts(memories_fts, rowid, content, tags, key) VALUES ('delete', old.rowid, old.content, old.tags, coalesce(old.key, ''));
+    INSERT INTO memories_tri(memories_tri, rowid, content) VALUES ('delete', old.rowid, old.content);
+    INSERT INTO memories_fts(rowid, content, tags, key) VALUES (new.rowid, new.content, new.tags, coalesce(new.key, ''));
+    INSERT INTO memories_tri(rowid, content) VALUES (new.rowid, new.content);
+END;
+
+CREATE TABLE IF NOT EXISTS vectors (
+    memory_id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+    model     TEXT NOT NULL,
+    vec       BLOB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pending_embeddings (
+    memory_id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+    owner     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pending_embeddings_owner_memory ON pending_embeddings(owner, memory_id);
+DROP INDEX IF EXISTS pending_embeddings_owner;
+
+CREATE TABLE IF NOT EXISTS entities (
+    key        TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    kind       TEXT NOT NULL DEFAULT 'concept',
+    explicit   INTEGER NOT NULL DEFAULT 0,
+    mentions   INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS memory_entities (
+    memory_id  TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    entity_key TEXT NOT NULL REFERENCES entities(key) ON DELETE CASCADE,
+    weight     REAL NOT NULL DEFAULT 1.0,
+    explicit   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (memory_id, entity_key)
+);
+CREATE INDEX IF NOT EXISTS ix_me_entity ON memory_entities(entity_key);
+
+CREATE TABLE IF NOT EXISTS relations (
+    id          TEXT PRIMARY KEY,
+    scope       TEXT NOT NULL,
+    subject     TEXT NOT NULL,
+    predicate   TEXT NOT NULL,
+    object      TEXT NOT NULL,
+    evidence_id TEXT NOT NULL,
+    origin      TEXT NOT NULL DEFAULT 'rule-extract',
+    created_at  REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS relations_unique ON relations(evidence_id, predicate, subject, object);
+CREATE INDEX IF NOT EXISTS relations_scope_pred ON relations(scope, predicate);
+"""
+
+
+def _add_link_explicit(conn: sqlite3.Connection) -> bool:
+    """Give a database created before ``memory_entities.explicit`` that column (no schema version
+    bump: older builds ignore it). False when it cannot be added now (read-only or busy)."""
+    try:
+        conn.execute("ALTER TABLE memory_entities ADD COLUMN explicit INTEGER NOT NULL DEFAULT 0")
+    except sqlite3.OperationalError as exc:
+        return "duplicate column" in str(exc).lower()
+    return True
+
+
+def _execute_schema(conn: sqlite3.Connection, schema: str) -> None:
+    """Run a multi-statement schema, splitting only on complete statements so
+    trigger bodies (which contain their own semicolons) stay intact."""
+    buf = ""
+    for line in schema.splitlines():
+        buf += line + "\n"
+        if sqlite3.complete_statement(buf):
+            conn.execute(buf)
+            buf = ""
+    if buf.strip():
+        conn.execute(buf)
+
+
+def default_db_path() -> Path:
+    if env := os.environ.get("TERESIS_DB"):
+        return Path(env).expanduser()
+    base = os.environ.get("XDG_DATA_HOME") or os.path.join(Path.home(), ".local", "share")
+    return Path(base) / "teresis" / "memory.db"
