@@ -8,28 +8,28 @@ const BASIC_MEMORY_NOTES = `${GITHUB}/blob/main/docs/minimal-hermes-candidate.md
 
 const facts = [
   {
-    title: 'One local SQLite file',
-    body: "Facts, preferences, decisions and history live in one SQLite database on the operator's machine. There is no required server, account, dependency or cloud service.",
+    title: 'One file on your computer',
+    body: 'Facts, preferences, decisions and their history live in one SQLite file on your machine. No server, account, extra software or cloud needed.',
   },
   {
-    title: 'Zero LLM calls on write',
-    body: 'Writes are deterministic. Rules catch explicit preferences, corrections and decisions; embeddings are optional retrieval indexing, not a requirement for saving memory.',
+    title: 'Saving never calls an AI',
+    body: 'Plain rules decide what gets saved, so the same input always gives the same result. They catch preferences, corrections and decisions. Embeddings only help search, and they are optional.',
   },
   {
-    title: 'Current value plus history',
-    body: 'Keyed facts supersede older values without deleting them. Recall returns the current value, while history and as_of queries expose the timeline.',
+    title: 'The latest value, plus its history',
+    body: 'A new value under the same name replaces the old one without deleting it. Look-ups give the latest value; history and as_of show what it used to be.',
   },
   {
-    title: 'Scope paths, not shared soup',
-    body: 'Scopes are paths such as global, user and project/atlas. Recall reads the selected scope and its parents, never its siblings. Separate database files remain the hard isolation boundary.',
+    title: 'Folders, not one big pile',
+    body: "Memories go in folders like global, user and project/atlas. An agent reads its own folder and the ones above it, never a neighbour's. For a hard wall between projects, use separate files.",
   },
   {
-    title: 'Built for existing agents',
-    body: 'The same store is available through a native Hermes memory provider, an MCP stdio server, a local HTTP API, a CLI and a Python API.',
+    title: 'Works with the agents you have',
+    body: 'The same memory is reachable from Hermes (built in), an MCP server, a local web API, a command line tool and a Python library.',
   },
   {
     title: 'No managed cloud sync',
-    body: "Teresis has no hosted sync service. Its optional sync command moves encrypted bundles under the operator's control; nothing synchronizes to a vendor account by default.",
+    body: 'Teresis has no hosted sync service. An optional sync command moves encrypted bundles that you control. Nothing goes to a company account by default.',
   },
 ];
 
@@ -73,19 +73,19 @@ const matrix = [
 
 const choices = [
   {
-    name: 'Choose Teresis when memory must stay local, inspectable and deterministic',
-    body: "Teresis fits when several agents share scoped memory, write-time model calls are unacceptable, or corrections need visible history. It is deliberately narrow: no hosted memory service, no vendor account, and no automatic LLM extraction in the write loop.",
+    name: 'Pick Teresis if memory must stay on your computer, readable and predictable',
+    body: "It fits when several agents share memory split into folders, when you don't want an AI call on every save, or when you need to see how facts changed. It does one thing: no hosted service, no account, and no AI pulling facts out when you save.",
   },
   {
-    name: 'Choose Mem0 when write-time LLM extraction is the point',
+    name: 'Pick Mem0 if you want an AI to pull facts out as you save',
     body: "Mem0's infer=True mode extracts structured memories with a model; infer=False stores raw messages. If you want a hosted platform or model-mediated extraction on writes, Mem0 is the closer fit. In this repo's 200-fact end-to-end run, mem0 OSS with infer=True matched Teresis's clean accuracy, at the cost of 88 write-time LLM calls and 321 seconds of ingest versus zero calls and 23 seconds for no-model Teresis. That was one run with one answer model.",
   },
   {
-    name: 'Choose Zep or Graphiti when the memory itself should be a temporal knowledge graph',
+    name: 'Pick Zep or Graphiti if memory should be a knowledge graph that tracks time',
     body: "The repo's design notes describe Graphiti as entity and edge extraction with a bi-temporal model, fact invalidation and hybrid retrieval. Teresis borrows the usefulness of validity intervals, but it is not a graph database or a hosted graph platform. Its typed relations are deterministic, local and tied back to evidence rows.",
   },
   {
-    name: 'Choose Letta when an always-in-context core/archive split is the model you want',
+    name: 'Pick Letta if you want core memory always in the prompt, with an archive behind it',
     body: 'Teresis borrows that distinction as pinned/context() versus recall(). The repository has no same-harness Letta benchmark and no deployment comparison, so choose Letta for architectural fit rather than on evidence from this page.',
   },
 ];
@@ -110,8 +110,8 @@ export function ComparePage() {
         <section className="cmp-hero" aria-labelledby="compare-title">
           <div className="wrap">
             <h1 id="compare-title" className="enter">Teresis vs <span>Mem0, Zep and Letta</span></h1>
-            <p className="lead enter" style={{'--d': '.1s'} as React.CSSProperties}>Teresis is the local, deterministic choice: one SQLite file, zero LLM calls on write, keyed history and strict scope paths. It is not a hosted memory service, a graph platform or a write-time extraction pipeline.</p>
-            <p className="lead enter" style={{'--d': '.16s'} as React.CSSProperties}>Mem0, Zep/Graphiti and Letta are not versions of the same product with different polish. They optimize for different memory models. Pick them when model extraction, a temporal knowledge graph, or always-in-context core memory is the requirement.</p>
+            <p className="lead enter" style={{'--d': '.1s'} as React.CSSProperties}>Teresis keeps memory on your computer, in one file, and never calls an AI to save. It keeps the history of every change and keeps projects apart. It is not a hosted service, a graph database, or a tool that runs an AI over everything you save.</p>
+            <p className="lead enter" style={{'--d': '.16s'} as React.CSSProperties}>Mem0, Zep/Graphiti and Letta are built for different jobs. Pick one of them if you want an AI to pull facts out of chats, a knowledge graph that tracks time, or core memory that always sits in the prompt.</p>
           </div>
         </section>
 
@@ -119,7 +119,7 @@ export function ComparePage() {
           <div className="wrap">
             <div className="section-head">
               <h2 id="facts-title">What Teresis is</h2>
-              <p className="lead">Concrete properties, not a leaderboard.</p>
+              <p className="lead">Plain facts, not a leaderboard.</p>
             </div>
             <dl className="cmp-facts">
               {facts.map((fact) => (
@@ -135,8 +135,8 @@ export function ComparePage() {
         <section className="section section--plate" id="matrix" aria-labelledby="matrix-title">
           <div className="wrap">
             <div className="section-head">
-              <h2 id="matrix-title">The comparison matrix</h2>
-              <p className="lead">Cells say “not evaluated” where this repository does not contain evidence, rather than filling gaps with marketing claims.</p>
+              <h2 id="matrix-title">Side by side</h2>
+              <p className="lead">Where this repo has no evidence, the cell says so instead of guessing.</p>
             </div>
             <div className="table-wrap">
               <table className="table cmp-table">
@@ -161,8 +161,8 @@ export function ComparePage() {
         <section className="section" id="choose" aria-labelledby="choose-title">
           <div className="wrap">
             <div className="section-head">
-              <h2 id="choose-title">When another system fits better</h2>
-              <p className="lead">Teresis is deliberately narrow. These are the trade-offs documented in the repository.</p>
+              <h2 id="choose-title">When to pick something else</h2>
+              <p className="lead">Teresis does one thing on purpose. Here is when another tool is the better fit.</p>
             </div>
             <div className="cmp-choices">
               {choices.map((choice) => (
@@ -179,7 +179,7 @@ export function ComparePage() {
           <div className="wrap">
             <div className="section-head">
               <h2 id="evidence-title">What the repository's own numbers say</h2>
-              <p className="lead">Retrieval and end-to-end tests measure different things. Neither row is a blanket win.</p>
+              <p className="lead">Search tests and full answer tests measure different things. Neither one is a clean win.</p>
             </div>
             <div className="cmp-evidence">
               <article className="cmp-panel">
@@ -197,7 +197,7 @@ export function ComparePage() {
             <div className="cmp-notes">
               <article>
                 <h3>Local does not mean isolated forever</h3>
-                <p>Teresis is local by default. Optional embeddings can come from Ollama or any OpenAI-compatible server chosen by the operator. A hosted embedding endpoint can send redacted-best-effort text off the machine; writes still succeed if the embedder is down.</p>
+                <p>Teresis is local by default. Optional embeddings can come from Ollama or any OpenAI-compatible server you choose. A hosted embedding endpoint can send redacted-best-effort text off the machine; writes still succeed if the embedder is down.</p>
               </article>
               <article>
                 <h3>No graph database does not mean no links</h3>

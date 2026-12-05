@@ -152,22 +152,22 @@ export function SiteFooter({home, children}: {home: string; children?: ReactNode
         <div className="foot-cols">
           <div className="news">
             <Brand href={home} />
-            <p>Release notes for Teresis, nothing else.</p>
+            <p>Get an email when there's a new version. Nothing else.</p>
             <NewsForm />
           </div>
           <div className="foot-col">
             <h3>Page</h3>
-            <a href={`${BASE}#write-path`}>Write path</a>
-            <a href={`${BASE}#rows`}>Rows</a>
+            <a href={`${BASE}#write-path`}>How it works</a>
+            <a href={`${BASE}#rows`}>Demo</a>
             <a href={`${BASE}#clients`}>Works with</a>
-            <a href={`${BASE}#benchmarks`}>Benchmarks</a>
+            <a href={`${BASE}#benchmarks`}>Results</a>
             <a href={`${BASE}compare/`}>Compare</a>
           </div>
           <div className="foot-col">
             <h3>Source</h3>
             <a href={GITHUB} target="_blank" rel="noopener noreferrer">GitHub</a>
             <a href={LICENSE_URL} target="_blank" rel="noopener noreferrer">Apache 2.0</a>
-            <a href={`${GITHUB}/tree/main/bench/results`} target="_blank" rel="noopener noreferrer">Benchmark results</a>
+            <a href={`${GITHUB}/tree/main/bench/results`} target="_blank" rel="noopener noreferrer">Test result files</a>
           </div>
         </div>
         <div className="legal">

@@ -55,7 +55,7 @@ mkdirSync(dirname(comparePath), {recursive: true});
 writeFileSync(comparePath, compare);
 
 for (const [file, needle] of [
-  [templatePath, 'memory for <em>AI agents</em>'],
+  [templatePath, 'Memory for your <em>AI'],
   [comparePath, 'Teresis vs Mem0, Zep and Letta'],
 ]) {
   const html = readFileSync(file, 'utf8');

@@ -350,7 +350,7 @@ h3 { font-family: var(--font-text); font-size: 19px; line-height: 1.3; font-weig
 .section--plate .lead { color: var(--ink-2); }
 .path-head { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 32px 56px; align-items: center; margin-bottom: clamp(32px, 4vw, 56px); }
 .path-copy { display: grid; gap: 22px; align-content: center; }
-.path-copy h2 { max-width: 15ch; }
+.path-copy h2 { max-width: 18ch; }
 .path-plate { justify-self: end; display: grid; gap: 14px; width: min(100%, 380px); margin: 0; }
 .path-plate figcaption { display: flex; align-items: baseline; gap: 12px; min-height: 1.6em; color: var(--ink-2); font-size: 15px; }
 .path-plate figcaption b { font: 400 26px/1 var(--font-display); color: var(--ochre); font-variant-numeric: lining-nums; }
@@ -526,6 +526,7 @@ h3 { font-family: var(--font-text); font-size: 19px; line-height: 1.3; font-weig
 .lme { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 32px 56px; align-items: start; }
 .lme-copy { display: grid; gap: 18px; position: sticky; top: 96px; }
 .lme-copy h2 { max-width: 12ch; }
+.lme-plain { font: 400 clamp(22px, 2vw, 28px)/1.3 var(--font-display); color: var(--ink); max-width: 30ch; }
 .lme-proof { font-size: 17px; line-height: 1.55; color: var(--ink-2); }
 .lme-proof strong { color: var(--ochre); font-weight: 600; font-variant-numeric: tabular-nums; }
 .lme-note { color: var(--ink-3); font-size: 14px; }

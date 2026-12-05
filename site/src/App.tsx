@@ -125,20 +125,20 @@ function HeroStage() {
   return (
     <div className={`stage${hot ? ' is-hot' : ''}`} role="region" aria-label="Replay of two agent sessions sharing one memory file">
       <div className="stage-bar">
-        <span className="rec"><i aria-hidden="true" />Illustrative replay: two sessions, one memory.db</span>
+        <span className="rec"><i aria-hidden="true" />Example: two chats, one memory file</span>
         <span className="path">{SESSION.file}</span>
         <button className="copy" type="button" onClick={() => setRun((n) => n + 1)}><Replay />Replay</button>
       </div>
       <div className="stage-grid play" key={run}>
-        <article className="pane pane--write" aria-label={`Session 1, ${w.agent}`}>
+        <article className="pane pane--write" aria-label={`Chat 1, ${w.agent}`}>
           <header className="pane-head" data-t style={t(T.s1)}>
             <img src={`${BASE}logos/claude-code.svg`} alt="" width="20" height="20" />
-            <strong>{w.agent}</strong><span>Session 1 · {w.when}</span>
+            <strong>{w.agent}</strong><span>Chat 1 · {w.when}</span>
           </header>
           <div className="pane-body">
             <div className="turn" data-t style={t(T.u1)}><span className="turn-who">You</span><p>{w.user}</p></div>
             <div className="call call--w" data-t style={t(T.c1)}>
-              <div className="call-head"><ToolIcon kind="w" /><b>memory_remember</b><span className="tag">write</span></div>
+              <div className="call-head"><ToolIcon kind="w" /><b>memory_remember</b><span className="tag">save</span></div>
               <div className="call-args">{w.args}</div>
               <div className="call-out" data-t style={t(T.o1)}><Ids text={w.result} onHot={setHot} /></div>
             </div>
@@ -146,7 +146,7 @@ function HeroStage() {
           </div>
         </article>
 
-        <div className="beam beam--w" aria-hidden="true" style={t(T.bw)}><i /><b>write</b></div>
+        <div className="beam beam--w" aria-hidden="true" style={t(T.bw)}><i /><b>save</b></div>
 
         <section className="pane pane--file" aria-label="memory.db">
           <header className="pane-head">
@@ -155,7 +155,7 @@ function HeroStage() {
           </header>
           <div className="rows">
             <div className="row row--old" style={t(T.sup)}>
-              <div className="row-top"><span>{SESSION.oldId.slice(0, 8)}</span><span>atlas.database</span><span className="state"><span className="st-cur">current</span><span className="st-sup">superseded</span></span></div>
+              <div className="row-top"><span>{SESSION.oldId.slice(0, 8)}</span><span>atlas.database</span><span className="state"><span className="st-cur">current</span><span className="st-sup">replaced</span></span></div>
               <div className="row-fact">Atlas uses PostgreSQL 15</div>
             </div>
             <div className="row row--new is-read" data-t style={{'--t': T.add, '--tr': T.br} as CSSProperties}>
@@ -163,20 +163,20 @@ function HeroStage() {
               <div className="row-fact">Atlas moved to PostgreSQL 16</div>
             </div>
           </div>
-          <div className="row-meta"><span>1 file</span><span>0 LLM calls on write</span><span>history kept</span></div>
+          <div className="row-meta"><span>1 file</span><span>no AI calls</span><span>old value kept</span></div>
         </section>
 
-        <div className="beam beam--r" aria-hidden="true" style={t(T.br)}><i /><b>recall</b></div>
+        <div className="beam beam--r" aria-hidden="true" style={t(T.br)}><i /><b>look up</b></div>
 
-        <article className="pane pane--read" aria-label={`Session 2, ${r.agent}`}>
+        <article className="pane pane--read" aria-label={`Chat 2, ${r.agent}`}>
           <header className="pane-head" data-t style={t(T.s2)}>
             <img src={`${BASE}logos/codex.svg`} alt="" width="20" height="20" />
-            <strong>{r.agent}</strong><span>Session 2 · {r.when}</span>
+            <strong>{r.agent}</strong><span>Chat 2 · {r.when}</span>
           </header>
           <div className="pane-body">
             <div className="turn" data-t style={t(T.u2)}><span className="turn-who">You</span><p>{r.user}</p></div>
             <div className="call call--r" data-t style={t(T.c2)}>
-              <div className="call-head"><ToolIcon kind="r" /><b>memory_recall</b><span className="tag">read</span></div>
+              <div className="call-head"><ToolIcon kind="r" /><b>memory_recall</b><span className="tag">look up</span></div>
               <div className="call-args">{r.args}</div>
               <div className="call-out" data-t style={t(T.o2)}><Ids text={r.result} onHot={setHot} /></div>
             </div>
@@ -193,22 +193,22 @@ function Hero() {
     <section className="hero" id="top" aria-labelledby="hero-title">
       <div className="wrap">
         <div className="hero-top">
-          <h1 id="hero-title" className="enter">Local <span className="nw">long-term</span> memory for <em>AI agents</em></h1>
+          <h1 id="hero-title" className="enter">Memory for your <em>AI&nbsp;agents</em></h1>
           <div className="hero-side enter" style={{'--d': '.12s'} as CSSProperties}>
-            <p className="lead">Agents save facts with <code className="w">memory_remember</code> and pull them back with <code className="r">memory_recall</code> in any later session. One SQLite file on your machine, shared by Hermes, Claude Code, Codex and any MCP client.</p>
+            <p className="lead">Tell an agent something once, and every agent can look it up later, even in a brand-new chat. It all lives in one file on your computer. Works with Hermes, Claude Code, Codex and anything that speaks MCP.</p>
             <div className="hero-cmd">
               <code><b>$ </b>pipx install git+https://<wbr />github.com/<wbr />raitoxlol/<wbr />teresis.git</code>
               <CopyButton text={PIPX} label="Copy the pipx install command" />
             </div>
             <div className="hero-actions">
               <a className="btn btn--primary" href="#install">Install Teresis</a>
-              <a className="link" href="#benchmarks">See the benchmarks <Arrow /></a>
+              <a className="link" href="#benchmarks">See the test results <Arrow /></a>
             </div>
             <ul className="hero-facts" aria-label="Requirements">
               <li>No API key</li>
-              <li>No embedding model required</li>
-              <li>0 LLM calls on write</li>
-              <li>Apache 2.0</li>
+              <li>No AI model needed</li>
+              <li>Saving never calls an AI</li>
+              <li>Free and open source</li>
             </ul>
           </div>
         </div>
@@ -248,13 +248,13 @@ function WritePath() {
       <div className="wrap">
         <div className="path-head">
           <div className="path-copy">
-            <h2 id="write-title">The write path, in five steps</h2>
-            <p className="lead">Every memory_remember runs the same deterministic rules. No model reads the text, so the same write always lands the same way.</p>
+            <h2 id="write-title">What happens when an agent saves</h2>
+            <p className="lead">No AI reads it. Five simple rules run every time, so the same thing always gets saved the same way.</p>
           </div>
           <figure className="path-plate" ref={plate}>
             <Lotus step={shown} grid pad={0.18} className="path-lotus" />
             <figcaption aria-live="off">
-              {current ? <><b>{shown}</b>{current.title}</> : <><b>5</b>Five steps, the lotus complete</>}
+              {current ? <><b>{shown}</b>{current.title}</> : <><b>5</b>All five steps done</>}
             </figcaption>
           </figure>
         </div>
@@ -336,7 +336,7 @@ function GuidedRun() {
           <div className="run-bar">
             <strong>teresis</strong><span>zsh</span>
             {selected < last ? (
-              <button className="btn btn--ghost btn--small" type="button" onClick={() => runStep(selected + 1)}>Run next command</button>
+              <button className="btn btn--ghost btn--small" type="button" onClick={() => runStep(selected + 1)}>Next command</button>
             ) : (
               <button className="btn btn--ghost btn--small" type="button" onClick={restart}>Start over</button>
             )}
@@ -366,7 +366,7 @@ function GuidedRun() {
                     <td>{row.scope}</td>
                     <td>{row.fact}</td>
                     <td>{row.key ?? '—'}</td>
-                    <td>{row.state}</td>
+                    <td>{row.state === 'superseded' ? 'replaced' : 'current'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -427,7 +427,7 @@ function ScopeExplorer() {
           onKeyDown={(event) => keys(event, path)}
         >
           <code>{path}</code>
-          <span className="st">{read ? 'read' : 'never read'}</span>
+          <span className="st">{read ? 'can see' : "can't see"}</span>
         </button>
         {children[path] && <div className="scope-children">{children[path].map(node)}</div>}
       </div>
@@ -437,8 +437,8 @@ function ScopeExplorer() {
   return (
     <div className="scopes">
       <div>
-        <h3>Scopes are paths</h3>
-        <p className="lead">Recall reads a scope and its parents, never a sibling. Pick where an agent starts; user is a sibling of every project. Subagents and crons can run read-only.</p>
+        <h3>Keep projects apart</h3>
+        <p className="lead">Memories go in folders, like project/atlas. An agent sees its own folder and the ones above it, never a neighbour's. Your personal notes (user) sit next to your projects. Helpers like subagents can be read-only. Click a folder to see what it can read.</p>
       </div>
       <div className="scope-tree" role="radiogroup" aria-label="Choose the scope recall starts from">
         {children.root.map(node)}
@@ -452,8 +452,8 @@ function Rows() {
     <section className="section" id="rows" aria-labelledby="rows-title">
       <div className="wrap">
         <div className="section-head">
-          <h2 id="rows-title">Every memory is a row you can read</h2>
-          <p className="lead">A real CLI session against an empty store, ten commands long. Step through it and watch memory.db change.</p>
+          <h2 id="rows-title">See exactly what gets saved</h2>
+          <p className="lead">A real terminal session, starting from an empty memory. Click through the ten commands and watch the memory file change.</p>
         </div>
         <GuidedRun />
         <ScopeExplorer />
@@ -466,15 +466,15 @@ function Rows() {
 
 const MCP_TOOLS: {name: string; does: string; tone?: 'w' | 'r'}[] = [
   {name: 'memory_remember', does: 'Save one fact, preference or decision', tone: 'w'},
-  {name: 'memory_recall', does: 'Search the scope and its parents; as_of for a past moment', tone: 'r'},
-  {name: 'memory_context', does: 'A ready-to-inject block within a token budget', tone: 'r'},
-  {name: 'memory_update', does: 'Write a new version of a memory', tone: 'w'},
-  {name: 'memory_history', does: 'Every version of a keyed fact'},
-  {name: 'memory_forget', does: 'Remove a memory'},
-  {name: 'memory_why', does: 'Explain why a memory was returned'},
-  {name: 'memory_feedback', does: 'Rate a memory; trust rises and falls'},
-  {name: 'memory_conflicts', does: 'Surface likely contradictions'},
-  {name: 'memory_stats', does: 'Counts for the store'},
+  {name: 'memory_recall', does: 'Look something up, or see what was true at a past time', tone: 'r'},
+  {name: 'memory_context', does: 'A short block of memories, ready to drop into a prompt', tone: 'r'},
+  {name: 'memory_update', does: 'Save a new version of a memory', tone: 'w'},
+  {name: 'memory_history', does: 'Every version of a named fact'},
+  {name: 'memory_forget', does: 'Delete a memory'},
+  {name: 'memory_why', does: 'Explain why a memory came back'},
+  {name: 'memory_feedback', does: 'Rate a memory so it is trusted more or less'},
+  {name: 'memory_conflicts', does: 'Find memories that may contradict each other'},
+  {name: 'memory_stats', does: 'Counts for the memory file'},
 ];
 
 function McpGlyph() {
@@ -490,40 +490,40 @@ function Clients() {
     <section className="section" id="clients" aria-labelledby="clients-title">
       <div className="wrap">
         <div className="section-head">
-          <h2 id="clients-title">Works with Hermes, Claude Code, Codex and any MCP client</h2>
-          <p className="lead">Hermes gets a native memory provider. Everything else connects over MCP. A CLI, a local HTTP API and a Python API open the same file.</p>
+          <h2 id="clients-title">Works with the agents you already use</h2>
+          <p className="lead">Hermes has it built in. Claude Code, Codex and others plug in through MCP. There's also a command line tool, a local web API and a Python library. They all share the same memory file.</p>
         </div>
         <div className="clients">
           <div className="client client--native">
-            <div className="client-head"><span className="client-icon"><img src={`${BASE}logos/hermes-agent.svg`} alt="" width="30" height="30" loading="lazy" /></span><span className="via">native provider</span></div>
+            <div className="client-head"><span className="client-icon"><img src={`${BASE}logos/hermes-agent.svg`} alt="" width="30" height="30" loading="lazy" /></span><span className="via">built in</span></div>
             <strong>Hermes Agent</strong>
-            <p>Recalls over the profile, user and global scopes before each turn, and mirrors Hermes' built-in memory tool.</p>
+            <p>Before each reply it pulls up what's relevant, and it keeps Hermes' own memory tool in sync.</p>
           </div>
           <div className="client">
             <div className="client-head"><span className="client-icon"><img src={`${BASE}logos/claude-code.svg`} alt="" width="30" height="30" loading="lazy" /></span><span className="via">MCP</span></div>
             <strong>Claude Code</strong>
-            <p>One claude mcp add line runs the server on stdio with the scopes you name.</p>
+            <p>Add it with one claude mcp add command.</p>
           </div>
           <div className="client">
             <div className="client-head"><span className="client-icon"><img src={`${BASE}logos/codex.svg`} alt="" width="30" height="30" loading="lazy" /></span><span className="via">MCP</span></div>
             <strong>Codex</strong>
-            <p>teresis setup pins Codex to the same absolute database path as your other agents.</p>
+            <p>Run teresis setup and Codex uses the same memory file as your other agents.</p>
           </div>
           <div className="client">
             <div className="client-head"><span className="client-icon"><McpGlyph /></span><span className="via">MCP</span></div>
             <strong>Any MCP client</strong>
-            <p>Any client that launches an MCP server over stdio gets the same ten tools.</p>
+            <p>If it can start an MCP server, it gets the same ten tools.</p>
           </div>
         </div>
         <div className="interfaces">
           <div className="panel">
-            <div className="panel-head"><h3>Hermes hooks</h3><span>native provider</span></div>
+            <div className="panel-head"><h3>What Hermes does with it</h3><span>built in</span></div>
             <ul className="kv">
               {HERMES_HOOKS.map((hook) => <li key={hook.hook}><code>{hook.hook}</code><span>{hook.does}</span></li>)}
             </ul>
           </div>
           <div className="panel">
-            <div className="panel-head"><h3>MCP tools</h3><span>same names over HTTP</span></div>
+            <div className="panel-head"><h3>The ten tools</h3><span>also on the local web API</span></div>
             <ul className="kv">
               {MCP_TOOLS.map((tool) => <li key={tool.name} className={tool.tone ?? ''}><code>{tool.name}</code><span>{tool.does}</span></li>)}
             </ul>
@@ -610,17 +610,17 @@ function MoreResults() {
   const [active, setActive] = useState(0);
   const tabs = [
     {id: 'live', label: 'Live in Hermes'},
-    {id: 'e2e', label: '200-fact run'},
+    {id: 'e2e', label: '200 facts'},
     {id: 'qa', label: 'LoCoMo answers'},
-    {id: 'locomo', label: 'LoCoMo retrieval'},
+    {id: 'locomo', label: 'LoCoMo search'},
     {id: 'corrections', label: 'Corrections'},
-    {id: 'reported', label: 'Provider claims'},
+    {id: 'reported', label: "Other tools' own claims"},
   ];
   const panel = (i: number) => ({role: 'tabpanel', id: `bench-panel-${i}`, 'aria-labelledby': `bench-tab-${i}`, hidden: active !== i, className: 'tabpanel', tabIndex: 0});
 
   return (
     <div className="more">
-      <h3>More results from the repo</h3>
+      <h3>More tests</h3>
       <Tabs items={tabs} active={active} select={setActive} prefix="bench" label="Benchmark results" />
       <div {...panel(0)}>
         <div className="totals">
@@ -633,7 +633,7 @@ function MoreResults() {
       <div {...panel(1)}>
         <div className="table-wrap">
           <table className="table">
-            <thead><tr><th scope="col">System</th><th scope="col">Right / answered</th><th scope="col">Updates /20</th><th scope="col">Paraphrase /20</th><th scope="col">Write LLM calls</th><th scope="col">Ingest time</th></tr></thead>
+            <thead><tr><th scope="col">System</th><th scope="col">Right / answered</th><th scope="col">Changed facts /20</th><th scope="col">Reworded questions /20</th><th scope="col">AI calls to save</th><th scope="col">Time to save all</th></tr></thead>
             <tbody>{E2E.rows.map((row) => (
               <tr key={row.label} className={row.teresis ? 'is-teresis' : ''}>
                 <th scope="row">{row.label}</th><td>{row.right}/{row.answered}</td><td>{row.updates}/20</td><td>{row.paraphrase}/20</td><td>{row.writeLlmCalls}</td><td>{row.ingest}</td>
@@ -679,10 +679,11 @@ function Benchmarks() {
       <div className="wrap">
         <div className="lme">
           <div className="lme-copy">
-            <h2 id="bench-title">LongMemEval retrieval, same test file for every system</h2>
+            <h2 id="bench-title">Same test, same questions, every system</h2>
+            <p className="lme-plain">Short version: with no AI model at all, Teresis finds the right memory about as often as mem0 does.</p>
             <p className="lme-proof">In this repo's LongMemEval_s retrieval test, Teresis with no embedding model scores recall_any@5 <strong>0.98</strong>, within 0.01 of mem0 OSS (<strong>0.98</strong> vector-only, <strong>0.97</strong> hybrid). All systems used the same test file; the test is retrieval-only and makes no LLM calls.</p>
-            <p className="lme-note">The stricter metrics are where systems differ. Switch the metric to see recall_all@10 and NDCG@10, or sort by query time.</p>
-            <a className="link" href={README_BENCH_URL} target="_blank" rel="noopener noreferrer">Read the method and caveats <Arrow /></a>
+            <p className="lme-note">Stricter scores show bigger gaps. Switch the score above, or sort by speed.</p>
+            <a className="link" href={README_BENCH_URL} target="_blank" rel="noopener noreferrer">How the test works, and its limits <Arrow /></a>
           </div>
           <Board rows={LONGMEMEVAL_ROWS} metrics={[LONGMEMEVAL_METRICS[2], LONGMEMEVAL_METRICS[1], LONGMEMEVAL_METRICS[0]]} note={LONGMEMEVAL_NOTE} label="LongMemEval" />
         </div>
@@ -715,12 +716,12 @@ function Install() {
     <section className="section section--plate" id="install" aria-labelledby="install-title">
       <div className="wrap install">
         <div className="install-copy">
-          <h2 id="install-title">Install Teresis with pipx</h2>
-          <p className="lead">It installs from GitHub; Teresis is not on PyPI. Pick the agent that should remember, then run the lines below.</p>
+          <h2 id="install-title">Install Teresis</h2>
+          <p className="lead">One pipx command, straight from GitHub (it's not on PyPI). Then pick your agent and run its lines.</p>
           <dl className="specs">
-            <div><dt>File</dt><dd><code>~/.local/share/teresis/memory.db</code></dd></div>
-            <div><dt>Required dependencies</dt><dd>none</dd></div>
-            <div><dt>API key or embedding model</dt><dd>not required</dd></div>
+            <div><dt>Saved in</dt><dd><code>~/.local/share/teresis/memory.db</code></dd></div>
+            <div><dt>Other software needed</dt><dd>none</dd></div>
+            <div><dt>API key or AI model</dt><dd>not needed</dd></div>
             <div><dt>License</dt><dd>Apache 2.0</dd></div>
           </dl>
         </div>
@@ -747,7 +748,7 @@ function Questions() {
   return (
     <section className="section" id="questions" aria-labelledby="questions-title">
       <div className="wrap faq-wrap">
-        <h2 id="questions-title">Questions about Teresis</h2>
+        <h2 id="questions-title">Common questions</h2>
         <div className="faq">
           {FAQ.map((item, i) => <details key={item.q} open={i === 0}><summary>{item.q}</summary><p>{item.a}</p></details>)}
         </div>
@@ -757,10 +758,10 @@ function Questions() {
 }
 
 const NAV: NavLink[] = [
-  {href: '#write-path', label: 'Write path'},
-  {href: '#rows', label: 'Rows'},
+  {href: '#write-path', label: 'How it works'},
+  {href: '#rows', label: 'Demo'},
   {href: '#clients', label: 'Works with'},
-  {href: '#benchmarks', label: 'Benchmarks'},
+  {href: '#benchmarks', label: 'Results'},
   {href: `${BASE}compare/`, label: 'Compare'},
   {href: GITHUB, label: 'GitHub', external: true},
 ];
