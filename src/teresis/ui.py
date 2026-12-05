@@ -123,6 +123,24 @@ _INDEX = r"""<!doctype html>
     background: var(--ochre); color: #131210; font-family: var(--mono); font-size: 10px; font-weight: 750;
   }
   .tabcount[hidden] { display: none; }
+  .conflict-card {
+    padding: 12px; border: 1px solid var(--line); border-radius: 8px;
+    margin-bottom: 10px; background: var(--parchment);
+  }
+  .conflict-card:hover { border-color: var(--ochre); }
+  .conflict-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-bottom: 9px; color: var(--muted); font-family: var(--mono); font-size: 11px;
+  }
+  .conflict-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .conflict-memory {
+    min-width: 0; padding: 9px 10px; border: 1px solid var(--line); border-radius: 7px;
+    background: var(--vellum); cursor: pointer;
+  }
+  .conflict-memory:hover, .conflict-memory.sel { border-color: var(--ochre); }
+  .conflict-memory .content { font-size: 13px; }
+  .conflict-memory .meta { margin-top: 5px; color: var(--muted); font-family: var(--mono); font-size: 10.5px; }
+  @media (max-width: 600px) { .conflict-pair { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
@@ -133,6 +151,7 @@ _INDEX = r"""<!doctype html>
     <button id="tabBrowse" class="on">Browse</button>
     <button id="tabSearch">Recall</button>
     <button id="tabReview">Review <span class="tabcount" id="reviewCount" hidden>0</span></button>
+    <button id="tabConflicts">Conflicts <span class="tabcount" id="conflictCount" hidden>0</span></button>
   </div>
   <input id="q" type="search" placeholder="Search memories…" />
   <select id="scope"><option value="">all scopes</option></select>
@@ -154,7 +173,7 @@ _INDEX = r"""<!doctype html>
 <div class="toast" id="toast"></div>
 <script>
 const $ = (s) => document.querySelector(s);
-let mode = "browse", selected = null, reviewCount = 0;
+let mode = "browse", selected = null, reviewCount = 0, conflictCount = 0;
 const reviewEmpty = "Auto-captured memories wait here for a person to promote or reject them before they can ever be injected.";
 
 function toast(msg) {
@@ -187,6 +206,7 @@ function setMode(next) {
   $("#tabBrowse").classList.toggle("on", mode === "browse");
   $("#tabSearch").classList.toggle("on", mode === "search");
   $("#tabReview").classList.toggle("on", mode === "review");
+  $("#tabConflicts").classList.toggle("on", mode === "conflicts");
 }
 
 function updateReviewCount(n) {
@@ -194,6 +214,13 @@ function updateReviewCount(n) {
   const el = $("#reviewCount");
   el.textContent = reviewCount > 99 ? "99+" : String(reviewCount);
   el.hidden = reviewCount === 0;
+}
+
+function updateConflictCount(n) {
+  conflictCount = Math.max(0, Number(n) || 0);
+  const el = $("#conflictCount");
+  el.textContent = conflictCount > 99 ? "99+" : String(conflictCount);
+  el.hidden = conflictCount === 0;
 }
 
 async function loadStats() {
@@ -253,6 +280,20 @@ function reviewRowHtml(r) {
     <div>${pills}</div></div>`;
 }
 
+function conflictRowHtml(pair) {
+  const newer = pair.newer || {};
+  const older = pair.older || {};
+  const memoryHtml = (memory, label) => `
+    <div class="conflict-memory${selected === memory.id ? " sel" : ""}" data-id="${esc(memory.id)}">
+      <div class="content">${esc(memory.content)}</div>
+      <div class="meta">${esc(label)} · ${esc(memory.scope || "")} · ${fmt(memory.updated_at)}</div>
+    </div>`;
+  return `<div class="conflict-card">
+    <div class="conflict-head"><span>likely conflict</span><span>${Number(pair.similarity || 0).toFixed(3)} overlap</span></div>
+    <div class="conflict-pair">${memoryHtml(newer, "newer")}${memoryHtml(older, "older")}</div>
+  </div>`;
+}
+
 function filteredReview(rows) {
   const q = $("#q").value.trim().toLowerCase();
   const scope = $("#scope").value;
@@ -306,8 +347,35 @@ async function loadReview() {
     el.addEventListener("click", (ev) => { ev.stopPropagation(); reviewAction(el); }));
 }
 
+function filteredConflicts(rows) {
+  const q = $("#q").value.trim().toLowerCase();
+  const scope = $("#scope").value;
+  const kind = $("#kind").value;
+  return rows.filter((pair) => {
+    const memories = [pair.newer, pair.older].filter(Boolean);
+    return memories.some((m) =>
+      (!q || String(m.content || "").toLowerCase().includes(q)) &&
+      (!scope || m.scope === scope) &&
+      (!kind || m.kind === kind));
+  });
+}
+
+async function loadConflicts() {
+  const limit = 500;
+  const rows = await api("/api/conflicts?limit=" + limit);
+  updateConflictCount(rows.length);
+  const shown = filteredConflicts(rows);
+  $("#entities").innerHTML = "";
+  $("#rows").innerHTML = shown.length
+    ? shown.map(conflictRowHtml).join("")
+    : `<div class="empty">${rows.length ? "No conflicts match the current filters." : "No likely conflicts. Teresis is keeping the file straight."}</div>`;
+  document.querySelectorAll(".conflict-memory").forEach((el) =>
+    el.addEventListener("click", (ev) => { ev.stopPropagation(); openMemory(el.dataset.id); }));
+}
+
 async function loadList() {
   if (mode === "review") return loadReview();
+  if (mode === "conflicts") return loadConflicts();
   const q = $("#q").value.trim();
   const scope = $("#scope").value;
   const kind = $("#kind").value;
@@ -385,7 +453,7 @@ async function openMemory(id) {
 }
 
 $("#q").addEventListener("input", () => {
-  if (mode !== "review") setMode($("#q").value.trim() ? "search" : "browse");
+  if (mode !== "review" && mode !== "conflicts") setMode($("#q").value.trim() ? "search" : "browse");
   loadList();
 });
 $("#scope").addEventListener("change", loadList);
@@ -393,6 +461,7 @@ $("#kind").addEventListener("change", loadList);
 $("#tabBrowse").onclick = () => { setMode("browse"); $("#q").value = ""; loadList(); };
 $("#tabSearch").onclick = () => { setMode("search"); $("#q").focus(); loadList(); };
 $("#tabReview").onclick = () => { setMode("review"); loadList(); };
+$("#tabConflicts").onclick = () => { setMode("conflicts"); loadList(); };
 loadStats().then(loadList).catch((e) => toast(e.message));
 </script>
 </body>
@@ -482,6 +551,11 @@ def make_handler(store: MemoryStore, token: str | None = None):
                     qs = parse_qs(urlparse(self.path).query)
                     limit = max(0, min(int((qs.get("limit") or ["500"])[0]), 500))
                     self._json(_review.queue(store)[:limit])
+                elif path == "/api/conflicts":
+                    qs = parse_qs(urlparse(self.path).query)
+                    scope = (qs.get("scope") or [None])[0]
+                    limit = max(0, min(int((qs.get("limit") or ["500"])[0]), 500))
+                    self._json(store.conflicts(scope or None, limit=limit))
                 elif path == "/api/scopes":
                     rows = store._q(
                         "SELECT scope, count(*) AS n FROM memories WHERE deleted_at IS NULL"

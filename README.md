@@ -355,8 +355,9 @@ entities, then pin, edit (new version) or forget it. Writes need
 `Authorization: Bearer $TERESIS_UI_TOKEN` when that variable is set.
 
 The **Review** lane lists quarantined auto-captured memories with their origin, trust,
-corroboration and time to expiry. **Promote** makes one a standing memory and **Reject**
-soft-deletes it; candidates are never injected into agent prompts before that review. When the
+corroboration and time to expiry. The **Conflicts** lane pairs likely contradictions side by side
+with their overlap score, scope and timestamps so you can open either memory and inspect its history.
+**Promote** makes one a standing memory and **Reject** soft-deletes it; candidates are never injected into agent prompts before that review. When the
 server starts with rows waiting, `teresis ui` prints the count in the terminal.
 
 ### Wire every agent at once: `teresis setup` + `teresis doctor`

@@ -294,17 +294,29 @@ function Hero() {
         <div className="hero-text">
           <div className="hero-copy">
             {returning && told && <p className="hero-welcome">Welcome back. Your agents still know “{told.fact}”</p>}
-            <h1 id="hero-title">Tell your agents once</h1>
-            <p className="hero-lead">Teresis is local long-term memory for AI agents. Your facts, preferences and decisions live in one SQLite file shared by Hermes, Claude Code, Codex and other MCP clients. Writes make zero LLM calls.</p>
+            <p className="hero-kicker"><span className="status-dot" aria-hidden="true" /> Local memory for agents</p>
+            <h1 id="hero-title">Tell your agents once.<br /><em>Keep the thread.</em></h1>
+            <p className="hero-lead">Teresis gives every agent a shared, inspectable memory. Facts, preferences and decisions live in one SQLite file, with history when they change and zero LLM calls on write.</p>
             <div className="btn-row hero-actions">
-              <a className="btn btn--primary" href="#install">Install Teresis</a>
-              <a className="btn btn--secondary" href="#benchmarks">See the benchmarks</a>
+              <a className="btn btn--primary" href="#try">Open Memory Studio</a>
+              <a className="btn btn--secondary" href="#install">Install locally</a>
+            </div>
+            <div className="hero-signals" aria-label="Teresis properties">
+              <span><strong>1</strong> SQLite file</span>
+              <span><strong>0</strong> LLM calls on write</span>
+              <span><strong>6.6 ms</strong> median lookup</span>
             </div>
             <p className="hero-proof">In this repo's LongMemEval_s retrieval test, Teresis with no embedding model scores recall_any@5 <strong>0.98</strong>, within 0.01 of mem0 OSS (<strong>0.98</strong> vector-only, <strong>0.97</strong> hybrid). All systems used the same test file; the test is retrieval-only and makes no LLM calls.</p>
           </div>
           <div className="hero-visual">
+            <div className="hero-visual-label"><span>Memory Studio</span><span>your browser · local demo</span></div>
             <YouTerminal key={told?.id ?? 'empty'} told={told} returning={returning} onTell={tell} onForget={forget} />
             <div className="hero-lotus-mark" aria-hidden="true"><Lotus intro grid /></div>
+            <div className="hero-lifecycle" aria-hidden="true">
+              <span className="is-active">remember</span><i />
+              <span>retrieve</span><i />
+              <span>keep history</span>
+            </div>
           </div>
         </div>
       </div>
@@ -371,8 +383,9 @@ function GuidedTerminal() {
     <section className="section try-section" id="try" aria-labelledby="try-title" style={{'--h': 1, '--hm': 2} as CSSProperties}>
       <div className="wrap">
         <div className="section-heading">
-          <h2 id="try-title">Run Teresis in a guided terminal</h2>
-          <p>Run a real sequence. The table follows the file after each command.</p>
+          <h2 id="try-title">Memory Studio</h2>
+          <p className="section-kicker">The core loop</p>
+          <p>Run the lifecycle once. Watch the same fact become current, change, and stay explainable.</p>
         </div>
         <div className="try-app ui ui-panel app fill frame" aria-label="Guided terminal and memory database" data-ui-pause-host data-visual>
           <div className="try-app-header">
@@ -886,6 +899,7 @@ function Closing() {
 
 export function App() {
   const [activeNav, setActiveNav] = useState('');
+  const [menuOpen, setMenuOpen] = useState(false);
 
   useEffect(() => {
     window.dispatchEvent(new Event('teresis:hydrated'));
@@ -898,6 +912,15 @@ export function App() {
     return () => observer.disconnect();
   }, []);
 
+  useEffect(() => {
+    if (!menuOpen) return;
+    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('keydown', closeOnEscape);
+    return () => document.removeEventListener('keydown', closeOnEscape);
+  }, [menuOpen]);
+
   const navItems = [
     ['try', 'Try it'],
     ['how', 'Method'],
@@ -909,15 +932,15 @@ export function App() {
   return (
     <>
       <a className="skip-link" href="#top">Skip to content</a>
-      <header className="nav nav--centre">
+      <header className={`nav nav--centre${menuOpen ? ' is-open' : ''}`}>
         <div className="wrap nav__bar">
           <LogoLink />
-          <nav className="nav__links" aria-label="Sections">
-            {navItems.map(([id, label]) => <div className="nav__item" key={id}><a className="nav__link" href={`#${id}`} aria-current={activeNav === id ? 'page' : undefined}>{label}</a></div>)}
-            <div className="nav__item"><a className="nav__link" href={GITHUB} target="_blank" rel="noopener noreferrer">GitHub</a></div>
+          <nav className="nav__links" id="site-navigation" aria-label="Sections">
+            {navItems.map(([id, label]) => <div className="nav__item" key={id}><a className="nav__link" href={`#${id}`} aria-current={activeNav === id ? 'page' : undefined} onClick={() => setMenuOpen(false)}>{label}</a></div>)}
+            <div className="nav__item"><a className="nav__link" href={GITHUB} target="_blank" rel="noopener noreferrer" onClick={() => setMenuOpen(false)}>GitHub</a></div>
           </nav>
-          <div className="nav__actions"><a className="btn btn--primary" href="#install">Install Teresis</a></div>
-          <button className="nav__toggle btn btn--secondary" type="button" aria-expanded="false" aria-label="Open menu"><span aria-hidden="true">Menu</span></button>
+          <div className="nav__actions"><a className="btn btn--primary" href="#install" onClick={() => setMenuOpen(false)}>Install Teresis</a></div>
+          <button className="nav__toggle btn btn--secondary" type="button" aria-expanded={menuOpen} aria-controls="site-navigation" aria-label={menuOpen ? 'Close menu' : 'Open menu'} onClick={() => setMenuOpen((open) => !open)}><span aria-hidden="true">{menuOpen ? 'Close' : 'Menu'}</span></button>
         </div>
       </header>
       <main id="main">
