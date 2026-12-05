@@ -13,6 +13,19 @@ CUE = re.compile(
     re.I,
 )
 
+
+# An explicit correction: a correction word plus the thing it rejects ("..., not Vim").
+_CORRECTION_MARK = re.compile(
+    r"\b(?:actually|correction|corrected|update[ds]?|now|no longer|instead|switched|changed|moved|migrated)\b",
+    re.I)
+_REJECTS = re.compile(r"\b(?:not|instead of|rather than|no longer(?: uses?| on| in)?)\s+((?:[\w.+#-]+\s?){1,2})",
+                      re.I)
+
+# "We moved the deploy from Fly to Hetzner": a move verb, then the old value after "from".
+_MOVED_FROM = re.compile(
+    r"\b(?:moved|migrated|switched|changed|swapped|replaced|went)\b[^.;]{0,60}?\bfrom\s+((?:[\w.:+#-]+\s?){1,2}?)\s*"
+    r"(?:to|for|with)\b", re.I)
+
 _CITY_WORD = r"[A-ZÀ-ÖØ-Þ][\w-]*"
 _CITY_VALUE = rf"{_CITY_WORD}(?:\s+{_CITY_WORD})*"
 

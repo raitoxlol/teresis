@@ -36,7 +36,6 @@ from .store import (
     _parse_rev_bounds,
     _parse_scope_cutoffs,
     _record_matches_revisions,
-    _record_revision,
     _revision_set,
     _scope_field,
     _tomb_scopes,
