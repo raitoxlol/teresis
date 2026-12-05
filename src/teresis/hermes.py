@@ -6,7 +6,7 @@ Install into a Hermes home with ``teresis hermes install`` (copies this package 
 
 Behavior, per Hermes' MemoryProvider contract:
 - prefetch: hybrid recall over the agent scope + ``user`` scope, injected before each turn.
-- sync_turn: stores the turn as a short-lived ``episode`` and extracts durable preferences/decisions.
+- sync_turn: when enabled, stores the turn as an ``episode`` and extracts durable preferences/decisions.
 - on_memory_write: mirrors Hermes' built-in memory tool (add / replace / remove) into teresis.
 - on_pre_compress / on_delegation: saves what would otherwise be lost to compression or a subagent.
 - Subagent, cron and flush contexts never write (they only read).
@@ -830,7 +830,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             {"key": "rerank", "description": "Cross-encoder reranker: fastembed. Empty = off. "
              "Needs `pip install fastembed`; falls back gracefully if missing.", "default": ""},
             {"key": "rerank_model", "description": "Reranker model name.", "default": "Xenova/ms-marco-MiniLM-L-6-v2"},
-            {"key": "capture_turns", "description": "Store each turn as a short-lived episode.", "type": "boolean",
+            {"key": "capture_turns", "description": "Store each turn as a searchable episode.", "type": "boolean",
              "default": False},
             {"key": "pre_compress_checkpoint", "description": "Store metadata-only compaction checkpoints.", "type": "boolean", "default": False},
             {"key": "capture_delegations", "description": "Store delegation task and result episodes.", "type": "boolean", "default": False},

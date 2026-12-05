@@ -22,8 +22,10 @@ boundaries.
 
 - Teresis reads the Hermes profile settings via Hermes and opens the selected
   SQLite file (including WAL sidecars). It can mirror native memory-tool writes,
-  capture dialogue as searchable episodes with a 30-day default TTL, and extract
-  durable preferences and decisions. Turn capture and extraction are configurable.
+  capture dialogue as searchable episodes, and extract durable preferences and
+  decisions. Turn capture and extraction are off by default in the provider
+  (`teresis hermes install` turns capture on). Saved episodes stay until deleted
+  unless `episode_ttl_days` is set.
   Setup never imports existing Hermes memory files. The separately invoked
   `teresis hermes import` CLI command reads the profile's `MEMORY.md` and `USER.md`.
   Use `--dry-run --json` to see the resolved database before writing; import does not
@@ -40,6 +42,8 @@ boundaries.
   runs inference locally. These settings are per-profile; standalone environment
   switches do not enable remote embedding or reranking inside Hermes.
 - Activating the native plugin starts no background service or self-updater.
+  With embeddings configured, the provider runs one in-process daemon thread
+  (`teresis-index`) that embeds saved turns; it stops with the session.
   Separate standalone commands can invoke the Hermes CLI to configure a profile,
   run SSH to transfer an encrypted sync bundle, or start a foreground HTTP API
   or inspector. Both listeners default to loopback; the optional UI token protects
