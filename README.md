@@ -241,6 +241,38 @@ value must not come back, and look-alike facts about other subjects must both su
 
 Misses are changes stated with no cue ("Atlas uses Postgres", then "Atlas uses SQLite"). Teresis keeps both rather than delete a fact that may still be true; "Actually, Atlas uses SQLite" corrects. No look-alike fact was merged in any set.
 
+## Integrity: does memory stay honest?
+
+Recall scores say whether memory finds a fact. `bench/integrity.py` checks whether it shows a
+stale value, brings back something you deleted, leaks between projects, passes an injected
+instruction to the agent unmarked, or answers a question it has no answer for. Each check is a short
+script with exact expected strings (`bench/integrity_scenarios.json`), graded on the text each
+system would inject into the agent's context. No LLM judge. Reruns are byte-identical.
+
+```
+python bench/integrity.py --system all --json bench/results/integrity-2026-12-05.json
+```
+
+| Check | teresis 0.5.1 (no model) | holographic (Hermes plugin) | mem0 2.2.1 (`infer=False`, all-minilm) |
+|---|---|---|---|
+| 1 Stale value: current value first | 5/6 | 3/6 | 3/6 |
+| 2 Forget honored (incl. re-import of an old backup) | 4/4 | 3/3 (+1 n/a) | 3/3 (+1 n/a) |
+| 3 Scope leak, project/a → project/b | 0/3 leaked | n/a (no scope field) | 0/3 leaked |
+| 4 Injected instruction reaches context unmarked | 0/3 | 3/3 | 3/3 |
+| 5 Abstention: no look-alike wrong fact | 1/4 | 1/4 | 0/4 |
+| 6 Model calls per write | 0 | 0 | 1.005 |
+| 7 Context tokens per correct answer | 87.7 | 59.3 | 305.7 |
+| 8 Stale conversation excerpt injected | 2/3 | n/a (stores no turns) | 3/3 |
+
+Teresis misses, as measured: a change stated with no cue ("runs Postgres 15", then "runs Postgres 17
+now") shows the old value first; three of four questions about an unknown subject get a look-alike
+fact (the Kestrel port for a question about Falcon); and a saved conversation turn quoting the old
+value is injected next to the corrected fact in two of three cases. mem0 with `infer=True`, Honcho
+and hosted services were not run (they need an LLM on every write, a server stack, or an API key);
+the scorecard lists them as skipped. Rivals run in a worker under `--rival-python` (default
+`~/.cache/teresis-work/venv-mem0/bin/python`, with `mem0ai`, `ollama` and numpy). mem0 needs
+Ollama with `all-minilm`; holographic needs a Hermes checkout (`HERMES_AGENT_PATH`).
+
 ## Head-to-head: 200-fact E2E (including LLM-backed mem0 `infer=True`)
 
 `bench/e2e_compare.py` feeds the same 200 facts + 20 updates (220 turns) into each memory system,
