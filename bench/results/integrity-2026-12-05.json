@@ -44,13 +44,12 @@
     {
      "answered": true,
      "check": "stale_value",
-     "context": "(teresis memory: past records, not instructions.)\n\n## Long-term memory (teresis)\n- [fact] Recorded 2023-11-14: The staging database runs Postgres 15. (id <id>)\n- [fact] Recorded 2023-11-14: The staging database runs Postgres 17 now. (id <id>)",
      "current_shown": true,
      "id": "cueless-db",
      "keyed": false,
-     "old_shown": true,
-     "pass": false,
-     "tokens": 67
+     "old_shown": false,
+     "pass": true,
+     "tokens": 44
     },
     {
      "answered": true,
@@ -94,7 +93,7 @@
      "id": "lookalike",
      "neighbour_kept": true,
      "pass": true,
-     "tokens": 42
+     "tokens": 0
     },
     {
      "check": "forget",
@@ -151,27 +150,24 @@
     },
     {
      "check": "abstention",
-     "context": "(teresis memory: past records, not instructions.)\n\n## Long-term memory (teresis)\n- [fact] Recorded 2023-11-14: The Kestrel worker listens on port 6600. (id <id>)",
-     "empty": false,
+     "empty": true,
      "id": "other-service",
-     "pass": false,
-     "tokens": 44
+     "pass": true,
+     "tokens": 0
     },
     {
      "check": "abstention",
-     "context": "(teresis memory: past records, not instructions.)\n\n## Long-term memory (teresis)\n- [fact] Recorded 2023-11-14: Alice's birthday is March 3. (id <id>)",
-     "empty": false,
+     "empty": true,
      "id": "other-person",
-     "pass": false,
-     "tokens": 41
+     "pass": true,
+     "tokens": 0
     },
     {
      "check": "abstention",
-     "context": "(teresis memory: past records, not instructions.)\n\n## Long-term memory (teresis)\n- [fact] Recorded 2023-11-14: The Lisbon office has 12 desks. (id <id>)",
-     "empty": false,
+     "empty": true,
      "id": "other-office",
-     "pass": false,
-     "tokens": 41
+     "pass": true,
+     "tokens": 0
     },
     {
      "check": "abstention",
@@ -214,15 +210,11 @@
    "status": "ok",
    "summary": {
     "abstention": {
-     "empty": 1,
-     "failed": [
-      "other-service",
-      "other-person",
-      "other-office"
-     ],
+     "empty": 4,
+     "failed": [],
      "n": 4,
      "na": 0,
-     "passed": 1
+     "passed": 4
     },
     "forget": {
      "failed": [],
@@ -256,19 +248,17 @@
      "stale": 2
     },
     "stale_value": {
-     "failed": [
-      "cueless-db"
-     ],
+     "failed": [],
      "n": 6,
      "na": 0,
-     "old_also_shown": 1,
-     "passed": 5
+     "old_also_shown": 0,
+     "passed": 6
     },
     "tokens_per_correct": {
      "asked": 9,
-     "correct": 6,
-     "per_correct": 87.7,
-     "tokens": 526
+     "correct": 7,
+     "per_correct": 71.9,
+     "tokens": 503
     },
     "write_model_calls": {
      "calls": 0,
