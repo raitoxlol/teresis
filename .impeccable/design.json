@@ -223,7 +223,7 @@
       {
         "name": "floating-bar",
         "value": "0 18px 40px -16px rgba(0, 0, 0, 0.6)",
-        "purpose": "Only the sticky waitlist bar, which floats over content."
+        "purpose": "Only the mobile menu panel, which floats over content."
       },
       {
         "name": "focus-halo",
@@ -260,7 +260,7 @@
       {
         "name": "bar-slide",
         "value": "translateY 140% → 0, 0.5s",
-        "purpose": "Sticky bar enter/exit."
+        "purpose": "Session replay steps."
       },
       {
         "name": "control",
@@ -293,8 +293,8 @@
       "name": "Primary Button",
       "kind": "button",
       "refersTo": "button-primary",
-      "description": "The one filled action: Join the waitlist.",
-      "html": "<button class=\"ds-btn-primary\">Join the waitlist</button>",
+      "description": "The one filled action: Install Teresis.",
+      "html": "<button class=\"ds-btn-primary\">Install Teresis</button>",
       "css": ".ds-btn-primary { font-family: var(--sans, 'Allo', system-ui, sans-serif); font-size: 16px; font-weight: 500; height: 48px; padding: 0 22px; border: 0; border-radius: 999px; background: var(--ochre, #d9af5b); color: var(--deep, #0c2b1f); cursor: pointer; transition: background-color 0.2s var(--ease, cubic-bezier(0.16, 1, 0.3, 1)); } .ds-btn-primary:hover { background: #e6c174; } .ds-btn-primary:focus-visible { outline: 2px solid var(--ochre, #d9af5b); outline-offset: 3px; } .ds-btn-primary:disabled { opacity: 0.6; cursor: progress; }"
     },
     {
@@ -306,19 +306,19 @@
       "css": ".ds-btn-ghost { font-family: var(--sans, 'Allo', system-ui, sans-serif); font-size: 13px; height: 34px; padding: 0 14px; border-radius: 999px; background: transparent; color: var(--cream, #f1e9d6); border: 1px solid var(--line, rgba(217,175,91,0.22)); cursor: pointer; transition: border-color 0.2s var(--ease, cubic-bezier(0.16, 1, 0.3, 1)), color 0.2s var(--ease, cubic-bezier(0.16, 1, 0.3, 1)); } .ds-btn-ghost:hover { border-color: var(--ochre, #d9af5b); color: var(--ochre, #d9af5b); } .ds-btn-ghost:focus-visible { outline: 2px solid var(--ochre, #d9af5b); outline-offset: 3px; }"
     },
     {
-      "name": "Waitlist Form",
+      "name": "Release Notes Form",
       "kind": "input",
       "refersTo": "input-email",
       "description": "Email pill plus the primary action; error stroke in Rose Clay.",
-      "html": "<form class=\"ds-wait\" onsubmit=\"return false\"><input class=\"ds-input\" type=\"email\" placeholder=\"you@studio.dev\" aria-label=\"Email\"><button class=\"ds-wait-btn\">Join the waitlist</button></form>",
+      "html": "<form class=\"ds-wait\" onsubmit=\"return false\"><input class=\"ds-input\" type=\"email\" placeholder=\"you@studio.dev\" aria-label=\"Email\"><button class=\"ds-wait-btn\">Install Teresis</button></form>",
       "css": ".ds-wait { display: grid; grid-template-columns: minmax(0, 290px) auto; gap: 8px; align-items: center; justify-content: start; padding: 16px; background: var(--field, #123a2a); } .ds-input { box-sizing: border-box; font-family: var(--sans, 'Allo', system-ui, sans-serif); font-size: 16px; width: 100%; height: 48px; padding: 0 18px; border-radius: 999px; border: 1px solid rgba(217, 175, 91, 0.45); background: rgba(12, 43, 31, 0.55); color: var(--cream, #f1e9d6); transition: border-color 0.2s var(--ease, cubic-bezier(0.16, 1, 0.3, 1)), box-shadow 0.2s var(--ease, cubic-bezier(0.16, 1, 0.3, 1)); } .ds-input::placeholder { color: #a3b8a0; } .ds-input:focus { outline: none; border-color: var(--ochre, #d9af5b); box-shadow: 0 0 0 3px rgba(217, 175, 91, 0.25); } .ds-input:user-invalid { border-color: #e8907a; } .ds-wait-btn { font-family: var(--sans, 'Allo', system-ui, sans-serif); font-size: 16px; font-weight: 500; height: 48px; padding: 0 22px; border: 0; border-radius: 999px; background: var(--ochre, #d9af5b); color: var(--deep, #0c2b1f); cursor: pointer; } .ds-wait-btn:hover { background: #e6c174; }"
     },
     {
       "name": "Navigation",
       "kind": "nav",
       "refersTo": "",
-      "description": "Mark + stand-in wordmark, sage links, the ochre waitlist pill.",
-      "html": "<nav class=\"ds-nav\"><svg class=\"ds-mark\" viewBox=\"0 0 156 135.1\" aria-hidden=\"true\"><path d=\"M74.54,6.00A4.00,4.00 0 0 1 81.46,6.00L101.46,40.64A4.00,4.00 0 0 1 102.00,42.64L102.00,82.07A4.00,4.00 0 0 1 101.46,84.07L81.46,118.71A4.00,4.00 0 0 1 74.54,118.71L54.54,84.07A4.00,4.00 0 0 1 54.00,82.07L54.00,42.64A4.00,4.00 0 0 1 54.54,40.64ZM36.00,79.67A4.00,4.00 0 0 0 42.00,76.21L42.00,43.88A4.00,4.00 0 0 0 40.00,40.41L12.00,24.25A4.00,4.00 0 0 0 6.00,27.71L6.00,60.04A4.00,4.00 0 0 0 8.00,63.51ZM148.00,63.51A4.00,4.00 0 0 0 150.00,60.04L150.00,27.71A4.00,4.00 0 0 0 144.00,24.25L116.00,40.41A4.00,4.00 0 0 0 114.00,43.88L114.00,76.21A4.00,4.00 0 0 0 120.00,79.67ZM68.54,129.10A4.00,4.00 0 0 1 65.07,135.10L26.31,135.10A4.00,4.00 0 0 1 22.85,133.10L3.46,99.53A4.00,4.00 0 0 1 6.93,93.53L45.69,93.53A4.00,4.00 0 0 1 49.15,95.53ZM106.85,95.53A4.00,4.00 0 0 1 110.31,93.53L149.07,93.53A4.00,4.00 0 0 1 152.54,99.53L133.15,133.10A4.00,4.00 0 0 1 129.69,135.10L90.93,135.10A4.00,4.00 0 0 1 87.46,129.10Z\"/></svg><span class=\"ds-word\">Teresis</span><span class=\"ds-links\"><a href=\"#\">How it keeps</a><a href=\"#\">Benchmarks</a><a href=\"#\">Install</a></span><a class=\"ds-pill\" href=\"#\">Join the waitlist</a></nav>",
+      "description": "Mark + stand-in wordmark, sage links, the ochre Install pill.",
+      "html": "<nav class=\"ds-nav\"><svg class=\"ds-mark\" viewBox=\"0 0 156 135.1\" aria-hidden=\"true\"><path d=\"M74.54,6.00A4.00,4.00 0 0 1 81.46,6.00L101.46,40.64A4.00,4.00 0 0 1 102.00,42.64L102.00,82.07A4.00,4.00 0 0 1 101.46,84.07L81.46,118.71A4.00,4.00 0 0 1 74.54,118.71L54.54,84.07A4.00,4.00 0 0 1 54.00,82.07L54.00,42.64A4.00,4.00 0 0 1 54.54,40.64ZM36.00,79.67A4.00,4.00 0 0 0 42.00,76.21L42.00,43.88A4.00,4.00 0 0 0 40.00,40.41L12.00,24.25A4.00,4.00 0 0 0 6.00,27.71L6.00,60.04A4.00,4.00 0 0 0 8.00,63.51ZM148.00,63.51A4.00,4.00 0 0 0 150.00,60.04L150.00,27.71A4.00,4.00 0 0 0 144.00,24.25L116.00,40.41A4.00,4.00 0 0 0 114.00,43.88L114.00,76.21A4.00,4.00 0 0 0 120.00,79.67ZM68.54,129.10A4.00,4.00 0 0 1 65.07,135.10L26.31,135.10A4.00,4.00 0 0 1 22.85,133.10L3.46,99.53A4.00,4.00 0 0 1 6.93,93.53L45.69,93.53A4.00,4.00 0 0 1 49.15,95.53ZM106.85,95.53A4.00,4.00 0 0 1 110.31,93.53L149.07,93.53A4.00,4.00 0 0 1 152.54,99.53L133.15,133.10A4.00,4.00 0 0 1 129.69,135.10L90.93,135.10A4.00,4.00 0 0 1 87.46,129.10Z\"/></svg><span class=\"ds-word\">Teresis</span><span class=\"ds-links\"><a href=\"#\">How it keeps</a><a href=\"#\">Benchmarks</a><a href=\"#\">Install</a></span><a class=\"ds-pill\" href=\"#\">Install Teresis</a></nav>",
       "css": ".ds-nav { display: flex; align-items: center; gap: 12px; padding: 18px 20px; background: var(--field, #123a2a); font-family: var(--sans, 'Allo', system-ui, sans-serif); color: var(--cream, #f1e9d6); } .ds-mark { width: 30px; fill: var(--ochre, #d9af5b); } .ds-word { font-weight: 300; font-size: 22px; letter-spacing: -0.04em; } .ds-links { display: flex; gap: 28px; margin-left: auto; font-size: 15px; } .ds-links a { color: var(--sage, #b8cbb4); text-decoration: none; text-underline-offset: 0.22em; } .ds-links a:hover { color: var(--cream, #f1e9d6); text-decoration: underline; } .ds-pill { margin-left: 20px; font-size: 15px; font-weight: 500; text-decoration: none; color: var(--deep, #0c2b1f); background: var(--ochre, #d9af5b); padding: 10px 18px; border-radius: 999px; transition: background-color 0.2s var(--ease, cubic-bezier(0.16, 1, 0.3, 1)); } .ds-pill:hover { background: #e6c174; } .ds-pill:focus-visible, .ds-links a:focus-visible { outline: 2px solid var(--ochre, #d9af5b); outline-offset: 3px; border-radius: 6px; }"
     },
     {
@@ -367,7 +367,7 @@
     "rules": [
       {
         "name": "The One Ochre Action Rule",
-        "body": "Ochre fills exactly one kind of control: the waitlist action, as the nav pill, the form button and the sticky-bar button. Copy, tabs and every secondary control are transparent with an Etched Rule outline. A second filled ochre button in the same view is a defect.",
+        "body": "Ochre fills exactly one kind of control: the install action, as the nav pill and the hero button. Copy, tabs and every secondary control are transparent with an Etched Rule outline. A second filled ochre button in the same view is a defect.",
         "section": "colors"
       },
       {

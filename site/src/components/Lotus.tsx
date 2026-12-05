@@ -47,7 +47,7 @@ export function Lotus({step = 6, intro = false, grid = false, pad = 0.12, classN
 export function Mark({className = ''}: {className?: string}) {
   return (
     <svg className={`lotus-mark ${className}`} viewBox={`0 0 ${MARK.w} ${MARK.h}`} aria-hidden="true">
-      <path d={PETALS.join('')} />
+      {PETALS.map((d, i) => <path key={i} d={d} className={`mk mk${i}`} />)}
     </svg>
   );
 }

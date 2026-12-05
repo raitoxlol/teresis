@@ -38,7 +38,7 @@ export const LONGMEMEVAL_ROWS: BenchRow[] = [
 ];
 
 export const LONGMEMEVAL_NOTE =
-  'LongMemEval_s (Wu et al., ICLR 2025), 100-question test split, scored per session. All systems used the same test file. Retrieval only, no LLM calls.';
+  'LongMemEval_s (Wu et al., ICLR 2025), 100 test questions, scored per session. Every system used the same test file. Search only, no AI calls.';
 
 export const LOCOMO_METRICS: Metric[] = [
   {id: 'any5', label: 'recall_any@5', hint: 'Any evidence turn in the top 5'},
@@ -64,7 +64,7 @@ export const LOCOMO_ROWS: BenchRow[] = [
 ];
 
 export const LOCOMO_NOTE =
-  'LoCoMo (Maharana et al., ACL 2024), 10 conversations, 1,536 questions, scored on the exact evidence turns. Same weights as LongMemEval, except the reply-after-a-question setting, chosen on conversations 0-4. Retrieval only.';
+  'LoCoMo (Maharana et al., ACL 2024): 10 conversations, 1,536 questions, scored on the exact messages that hold the answer. Same settings as LongMemEval except one (the reply-after-a-question setting), tuned on conversations 0-4. Search only.';
 
 // LoCoMo answer accuracy, mem0 paper protocol: gpt-4o-mini answers, gpt-4o-mini judges, categories 1-4,
 // 1,540 questions. Teresis rows: bench/results/locomo-qa-teresis*.json. Other rows quoted from the mem0
@@ -84,7 +84,7 @@ export const QA_ROWS: BenchRow[] = [
 ];
 
 export const QA_NOTE =
-  'LoCoMo answer accuracy with the mem0 paper method: gpt-4o-mini answers from the top 20 results, gpt-4o-mini judges, 1,540 questions. One run per Teresis row, at v0.3.0. Rows marked (paper) are quoted from the mem0 paper, not re-run. Teresis search time is the median per query. v0.2.0 with no model scores 67.14 in the same pipeline.';
+  'LoCoMo answer accuracy, scored the way the mem0 paper does it: gpt-4o-mini answers from the top 20 results and gpt-4o-mini grades, 1,540 questions. One run per Teresis row, at v0.3.0. Rows marked (paper) are copied from the mem0 paper, not re-run. Teresis search time is the median per question. v0.2.0 with no model scores 67.14 the same way.';
 
 // Scores each provider published about itself on LoCoMo (categories 1-4). Different answer models,
 // judges and harnesses, so these are not a ranking. Sources: Zep blog (6 May 2025, corrected figure),
@@ -105,7 +105,7 @@ export const REPORTED_ROWS: ReportedRow[] = [
 ];
 
 export const REPORTED_NOTE =
-  'Each provider ran its own test. Answer models, judges and question sets differ, and newer answer models score much higher on the same memory. Only the gpt-4o-mini rows are close to comparable with Teresis.';
+  "Each company ran its own test, with different answer models, graders and questions. Newer answer models score much higher on the same memory, so this is not a fair ranking. Only the gpt-4o-mini rows are roughly comparable to Teresis.";
 
 // Corrections: bench/corrections.py. "X", then a change or "not X", then a question; the old value must
 // not come back. Holdout 2 was written before results and scored once.
@@ -119,40 +119,40 @@ export const CORRECTION_ROWS: BenchRow[] = [
 ];
 
 export const CORRECTION_NOTE =
-  'Value changes, "not X" after "X", "no, it is Y", keyed updates, and look-alike facts that must both survive. No model on save: rules parse the claim. Misses are changes stated with no cue ("uses Postgres", then "uses SQLite"): Teresis keeps both rather than delete a fact that may still be true. No look-alike was merged in any set.';
+  'Tests changed values, "not X" after "X", "no, it is Y", named updates, and look-alike facts that must both be kept. No AI on save: plain rules read the claim. It misses changes said with no hint ("uses Postgres", then "uses SQLite"): Teresis keeps both rather than delete a fact that may still be true. No look-alikes were wrongly merged in any set.';
 
 // Live in Hermes: a real Hermes agent, 200 facts told in earlier sessions, 100 questions in fresh sessions.
 export const LIVE = {
   teresis: {label: 'Hermes + Teresis', right: 100, asked: 100},
-  stock: {label: 'Stock Hermes (built-in memory)', right: 60, asked: 100},
+  stock: {label: 'Hermes on its own (built-in memory)', right: 60, asked: 100},
   byKind: [
     {kind: 'Direct facts', asked: 40, teresis: 40, stock: 21},
-    {kind: 'Paraphrased questions', asked: 20, teresis: 20, stock: 13},
+    {kind: 'Reworded questions', asked: 20, teresis: 20, stock: 13},
     {kind: 'Preferences', asked: 10, teresis: 10, stock: 3},
-    {kind: 'Changed values (newest wins)', asked: 20, teresis: 20, stock: 13},
+    {kind: 'Changed facts (newest wins)', asked: 20, teresis: 20, stock: 13},
     {kind: 'Never told (must say so)', asked: 10, teresis: 10, stock: 10},
   ],
   method:
-    'A real Hermes agent was told 200 facts across earlier sessions, then asked 100 questions in fresh sessions with nothing restated. Graded by string match, no AI judge.',
+    'A real Hermes agent was told 200 facts over earlier chats, then asked 100 questions in new chats, without repeating anything. Checked by exact text match, no AI grader.',
   // README caveats, kept on the page so the claim stays honest.
   caveats: [
-    'One run per arm, seed 42.',
-    'A 30-fact version of the same run was a tie, 29 of 30 each: the gap appears once memory outgrows the built-in 3,200-character file.',
+    'One run each, seed 42.',
+    "With only 30 facts it was a tie, 29 of 30 each. The gap shows up once memory outgrows Hermes' built-in 3,200-character file.",
   ],
-  lookup: 'Lookup in the Teresis store took a median of 6.6 ms (p95 8.5 ms).',
+  lookup: 'A look-up in Teresis took 6.6 ms (median), and 95% took under 8.5 ms.',
 };
 
 // 200-fact end-to-end run: same 220 turns in, same 100 questions, same answer model, string-match grading.
 export const E2E = {
   method:
-    'The same 200 facts and 20 updates go into each system, then 100 questions with the same answer model at temperature 0. Graded by exact string match.',
+    'Each system gets the same 200 facts and 20 changes, then the same 100 questions, answered by the same model at temperature 0. Checked by exact text match.',
   rows: [
     {label: 'Teresis + all-minilm', teresis: true, right: 100, answered: 100, updates: 20, paraphrase: 20, writeLlmCalls: 0, ingest: '56 s', ingestS: 56},
     {label: 'Teresis, no model', teresis: true, right: 99, answered: 99, updates: 20, paraphrase: 20, writeLlmCalls: 0, ingest: '23 s', ingestS: 23},
     {label: 'mem0 OSS (infer=True, LLM on write)', right: 93, answered: 93, updates: 20, paraphrase: 19, writeLlmCalls: 88, ingest: '321 s', ingestS: 321},
     {label: 'holographic (Hermes plugin)', right: 64, answered: 98, updates: 0, paraphrase: 5, writeLlmCalls: 0, ingest: '7 s', ingestS: 7},
   ],
-  note: 'Answered excludes questions lost to transient HTTP 429 errors from the answer model (1 for Teresis no model, 7 for mem0, 2 for holographic).',
+  note: '"Answered" leaves out questions lost to temporary rate-limit errors from the answer model (1 for Teresis no model, 7 for mem0, 2 for holographic).',
 };
 
 export const RESULTS_URL = 'https://github.com/raitoxlol/teresis/tree/main/bench/results';
@@ -179,7 +179,7 @@ export const DEMO_STEPS: DemoStep[] = [
   {
     id: 'create',
     label: 'Remember a fact',
-    point: 'A keyed fact becomes one row.',
+    point: 'A named fact becomes one line in the memory file.',
     cmd: 'teresis remember "Editor is VS Code" -s user --key user.editor',
     out: ['created 992df7e44c554cc9'],
     touched: ['992df7e44c554cc9'],
@@ -187,7 +187,7 @@ export const DEMO_STEPS: DemoStep[] = [
   {
     id: 'supersede',
     label: 'Change it',
-    point: 'The same key takes a new value. The old one moves to history.',
+    point: 'Same name, new value. The old value moves to the history.',
     cmd: 'teresis remember "Editor is Neovim" -s user --key user.editor',
     out: ['superseded 1e02937788b74b12 (replaced 992df7e44c554cc9)'],
     touched: ['1e02937788b74b12', '992df7e44c554cc9'],
@@ -195,7 +195,7 @@ export const DEMO_STEPS: DemoStep[] = [
   {
     id: 'duplicate',
     label: 'Say it again',
-    point: 'A repeated fact reinforces the same row. No new row.',
+    point: "Saying it again doesn't add a copy. The same line just gets stronger.",
     cmd: 'teresis remember "Editor is Neovim" -s user --key user.editor',
     out: ['duplicate 1e02937788b74b12'],
     touched: ['1e02937788b74b12'],
@@ -203,7 +203,7 @@ export const DEMO_STEPS: DemoStep[] = [
   {
     id: 'recall',
     label: 'Recall it',
-    point: 'Recall returns the current value only.',
+    point: 'Looking it up gives only the latest value.',
     cmd: 'teresis recall "which editor" -s user',
     out: ['1e02937788b74b12  [fact · user · key=user.editor · 1.014]', '    Editor is Neovim'],
     touched: ['1e02937788b74b12'],
@@ -211,7 +211,7 @@ export const DEMO_STEPS: DemoStep[] = [
   {
     id: 'history',
     label: 'Read its history',
-    point: 'The old value is still there, marked superseded.',
+    point: 'The old value is still there, marked as replaced.',
     cmd: 'teresis history -s user --key user.editor',
     out: [
       '992df7e44c554cc9  [fact · user · key=user.editor · SUPERSEDED]',
@@ -224,7 +224,7 @@ export const DEMO_STEPS: DemoStep[] = [
   {
     id: 'project',
     label: 'Add a project fact',
-    point: 'Scopes are paths. This one belongs to project/atlas.',
+    point: 'Memories go in folders. This one goes in project/atlas.',
     cmd: 'teresis remember "Atlas uses PostgreSQL 16" -s project/atlas --key atlas.database',
     out: ['created 41204422ca6a4eda'],
     touched: ['41204422ca6a4eda'],
@@ -232,7 +232,7 @@ export const DEMO_STEPS: DemoStep[] = [
   {
     id: 'typo',
     label: 'Misspell the query',
-    point: 'The trigram index catches the typo.',
+    point: 'It still finds the answer through the typo.',
     cmd: 'teresis recall "postgress" -s project/atlas --explain',
     out: [
       '41204422ca6a4eda  [fact · project/atlas · key=atlas.database · 1.000]',
@@ -244,7 +244,7 @@ export const DEMO_STEPS: DemoStep[] = [
   {
     id: 'sibling',
     label: 'Add a sibling project',
-    point: 'Helios is a sibling of Atlas.',
+    point: 'Helios is a separate project, next to Atlas.',
     cmd: 'teresis remember "Helios runs on MySQL 8" -s project/helios --key helios.database',
     out: ['created a665c5b0ce5d428d'],
     touched: ['a665c5b0ce5d428d'],
@@ -252,7 +252,7 @@ export const DEMO_STEPS: DemoStep[] = [
   {
     id: 'isolate',
     label: 'Ask from Atlas',
-    point: 'Atlas never reads Helios. Only its own database comes back.',
+    point: "Atlas can't see Helios. Only the Atlas database fact comes back.",
     cmd: 'teresis recall "which database" -s project/atlas',
     out: ['41204422ca6a4eda  [fact · project/atlas · key=atlas.database · 1.014]', '    Atlas uses PostgreSQL 16'],
     touched: ['41204422ca6a4eda'],
@@ -260,7 +260,7 @@ export const DEMO_STEPS: DemoStep[] = [
   {
     id: 'redact',
     label: 'Paste a secret',
-    point: 'The key is redacted before it is stored.',
+    point: "The secret key is blanked out before it's saved.",
     cmd: 'teresis remember "Deploy key is sk-proj-abc123def456ghi789jkl012mno345pqr678" -s project/atlas',
     out: ['memory content contained openai_key; stored redacted', 'created 09370dc64487445d'],
     touched: ['09370dc64487445d'],
@@ -294,47 +294,80 @@ export function scopeChain(scope: string): string[] {
 // Works with. Hermes is the native integration; the others connect over MCP.
 
 export const HERMES_HOOKS = [
-  {hook: 'prefetch', does: 'Recalls over hermes/<profile>, user and global before each turn.'},
-  {hook: 'sync_turn', does: 'Saves the turn as an episode and extracts stated preferences, rules and decisions.'},
-  {hook: 'on_memory_write', does: "Mirrors Hermes' built-in memory tool: add, replace, remove."},
-  {hook: 'on_pre_compress', does: 'Extracts durable facts from messages about to be compressed.'},
-  {hook: 'on_delegation', does: 'Records the subagent task and its result.'},
-  {hook: 'subagent · cron · flush', does: 'Read-only. Nothing is written.'},
+  {hook: 'prefetch', does: 'Before each reply, looks things up in the Hermes profile, your user notes and global notes.'},
+  {hook: 'sync_turn', does: 'Saves each turn, but only if you turn that on. Pulling rules out of turns is a separate opt-in.'},
+  {hook: 'on_memory_write', does: "Keeps Hermes' own memory tool in sync: add, replace, remove."},
+  {hook: 'on_pre_compress', does: 'Saves the lasting facts from old messages before Hermes compresses them.'},
+  {hook: 'on_delegation', does: 'Saves what a subagent was asked to do and what it did.'},
+  {hook: 'subagent · cron · flush', does: 'Read-only. Nothing gets saved.'},
 ];
 
+export const PIPX = 'pipx install git+https://github.com/raitoxlol/teresis.git';
+
 export const INSTALL = {
-  brew: 'brew install raitoxlol/tap/teresis',
   tabs: [
     {
       id: 'hermes',
-      label: 'Hermes Agent',
-      text: 'Copies the provider plugin into the Hermes home, then sets Teresis as the memory provider. Start a new session.',
-      code: 'brew install raitoxlol/tap/teresis\nteresis hermes install && hermes config set memory.provider teresis',
+      label: 'Hermes',
+      text: 'Adds Teresis to one Hermes profile and turns it on. Check that it says Provider: teresis, then start a new chat.',
+      code: `${PIPX}\nteresis hermes install --activate --profile default\nhermes --profile default memory status`,
     },
     {
-      id: 'all',
-      label: 'Every agent',
-      // setup and doctor landed after the v0.1.0 tag the Homebrew formula builds, so this tab installs from main.
-      text: 'Wires Claude Code, Cursor, Codex and Hermes to one memory.db, then proves the round trip. Setup only touches its own entry.',
-      code: 'pip install git+https://github.com/raitoxlol/teresis.git\nteresis setup\nteresis doctor',
+      id: 'claude',
+      label: 'Claude Code',
+      text: 'Starts the MCP server. New memories go in the first scope; look-ups search every scope you list, plus the ones above them.',
+      code: `${PIPX}\nclaude mcp add teresis -- teresis serve --scope project/atlas --scope user`,
+    },
+    {
+      id: 'codex',
+      label: 'Codex',
+      text: 'Points Codex at one memory file, then tests a save, a look-up and a delete. It only changes its own entry.',
+      code: `${PIPX}\nteresis setup --only codex\nteresis doctor`,
     },
     {
       id: 'mcp',
-      label: 'MCP',
-      text: 'Runs the MCP server on stdio. Writes go to the first scope; recall searches every scope given and their parents.',
-      code: 'brew install raitoxlol/tap/teresis\nclaude mcp add teresis -- teresis serve --scope project/atlas --scope user',
+      label: 'Any MCP client',
+      text: 'Any app that speaks MCP can start the same server. Add more --scope flags if you need them.',
+      code: `${PIPX}\n{ "mcpServers": { "teresis": {\n    "command": "teresis", "args": ["serve", "--scope", "global"] } } }`,
     },
     {
-      id: 'http',
-      label: 'HTTP',
-      text: 'The same tool names and arguments as MCP, over a local HTTP API. It binds to 127.0.0.1 by default.',
-      code: 'teresis http --port 7077 --scope global &\ncurl -s localhost:7077/tools/memory_recall \\\n  -H "Authorization: Bearer $TERESIS_HTTP_TOKEN" -d \'{"query":"deploy"}\'',
+      id: 'cli',
+      label: 'CLI',
+      text: 'The command line tool uses the same file. Saving under the same name replaces the old value and keeps it in the history.',
+      code: `${PIPX}\nteresis remember "Atlas uses PostgreSQL 16" -s project/atlas --key atlas.database\nteresis recall "atlas db" -s project/atlas`,
     },
     {
       id: 'python',
       label: 'Python',
-      text: 'MemoryStore opens the same file the other interfaces use. A keyed write supersedes the older value.',
+      text: 'MemoryStore opens the same file as everything else.',
       code: 'from teresis import MemoryStore\nm = MemoryStore()\nm.remember("Editor is Neovim", scope="user", key="user.editor")\nm.recall("which editor?", scope=["project/atlas", "user"])',
     },
   ],
+};
+
+// ---------------------------------------------------------------------------------------------
+// Hero replay. Two agent sessions on one memory.db. Tool names, arguments and result text use the
+// exact MCP output format (captured from `teresis serve` against an empty store: memory_remember
+// returns "<status>: <id> (replaced <id>)", memory_recall returns "[id] (kind, scope, key=…, agent · day) text").
+
+export const SESSION = {
+  oldId: 'f493f599f3744745',
+  newId: '15f0b5a3300f4cbb',
+  file: '~/.local/share/teresis/memory.db',
+  write: {
+    agent: 'Claude Code',
+    when: 'Wed 18 Nov',
+    user: 'Atlas is on PostgreSQL 16 now. The upgrade from 15 is done.',
+    args: '{"content": "Atlas moved to PostgreSQL 16", "key": "atlas.database"}',
+    result: 'superseded: 15f0b5a3300f4cbb (replaced f493f599f3744745)',
+    reply: 'Saved. The PostgreSQL 15 entry stays in history.',
+  },
+  read: {
+    agent: 'Codex',
+    when: 'Sat 21 Nov · new chat',
+    user: 'Write the migration for the new users table in Atlas.',
+    args: '{"query": "atlas database"}',
+    result: '[15f0b5a3300f4cbb] (fact, project/atlas, key=atlas.database, claude-code · 2026-11-18) Atlas moved to PostgreSQL 16',
+    reply: 'Atlas runs PostgreSQL 16, saved by Claude Code on 18 Nov. Writing the migration for 16.',
+  },
 };

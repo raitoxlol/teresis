@@ -145,7 +145,7 @@ The palette is a deep green plate with a single warm metal and a ladder of sage 
 
 ### Neutral
 - **Lotus-Leaf Field** (`field`): the page ground, the hero and the footer.
-- **Pond Deep** (`deep`): the recessed tone for the proof section, the hero slip, the sticky bar, code and demo panels (at 55–92% alpha over the field), and text on ochre.
+- **Pond Deep** (`deep`): the recessed tone for the write-path, install and footer bands, the session replay, code and demo panels (at 55–92% alpha over the field), and text on ochre.
 - **Vellum Cream** (`cream`): primary text, headings and values.
 - **Sage** (`sage`): secondary text such as ledes, captions, nav links, step bodies and the footer.
 - **Pale Sage** (`pale-sage`): input placeholders and the smallest notes, where Sage is too dim at 12–13px.
@@ -156,7 +156,7 @@ The palette is a deep green plate with a single warm metal and a ladder of sage 
 - **Rose Clay** (`error-text`, `error-stroke`): the form error message and the stroke of an invalid email field. This is the only off-palette hue, used only when something went wrong.
 
 ### Named Rules
-**The One Ochre Action Rule.** Ochre fills exactly one kind of control: the waitlist action, as the nav pill, the form button and the sticky-bar button. Copy, tabs and every secondary control are transparent with an Etched Rule outline. A second filled ochre button in the same view is a defect.
+**The One Ochre Action Rule.** Ochre fills exactly one kind of control: the install action, as the nav pill and the hero button. Copy, tabs and every secondary control are transparent with an Etched Rule outline. A second filled ochre button in the same view is a defect.
 
 **The Gold-Leaf Rule.** Ochre carries meaning: something kept, the answer, the thing to do. Highlight a benchmark bar in ochre only when it is Teresis; competitors stay Lichen.
 
@@ -171,15 +171,15 @@ The palette is a deep green plate with a single warm metal and a ladder of sage 
 Allo is self-hosted and instanced at optical size 14 with full roundness (ROND 100), with weight left variable. Cormorant is re-cut with lining (`lnum`) and tabular (`tnum`) figures. All three faces are OFL fonts, self-hosted and subset to woff2.
 
 ### Hierarchy
-- **Display** (400, clamp 54–96px, line height 0.95, −0.02em): the hero headline only, on two lines, with the second sentence in ochre.
+- **Display** (400, clamp 54–96px, line height 0.95, −0.02em): the hero headline only, up to three lines, with "AI agents" in ochre.
 - **Headline** (400, clamp 40–72px, line height 1, −0.015em, max 18ch): section heads.
-- **Title** (400, clamp 30–46px, line height 1.05, −0.01em): story steps and sub-heads.
+- **Title** (400, clamp 30–46px, line height 1.05, −0.01em): sub-heads such as Scopes and More results.
 - **Body** (Allo 400, 17px, line height 1.55): running text, with step bodies capped at 46ch.
 - **Body Large** (Allo 400, clamp 17–19px): section ledes in Sage, max 62ch.
 - **Label** (Allo 400, 13–15px): captions, tabs, nav links, table heads and the proof line; sentence case, never tracked uppercase.
 - **Wordmark** (Allo 300, 22px, −0.04em): "Teresis" beside the mark. This is a stand-in until the custom grid wordmark is drawn.
 - **Code** (Fragment Mono 400, 13.5–14.5px, line height 1.6): install commands and demo output.
-- **Step Numeral** (Cormorant 400, 64px, or 44px on mobile, in ochre): the 1–5 assembly numbers in the story.
+- **Step Numeral** (Cormorant 400, 64px, or 44px on mobile, in ochre): the 1–5 write-path numbers.
 
 ### Named Rules
 **The Lining Figures Rule.** Every numeral set in Cormorant uses lining figures (`font-variant-numeric: lining-nums`), and every data column uses tabular figures. Old-style figures make "100 out of 100" read as text.
@@ -188,21 +188,21 @@ Allo is self-hosted and instanced at optical size 14 with full roundness (ROND 1
 
 ## Layout
 
-The page is a full-bleed construction plate. The hero fills at least the viewport (minimum 760px) as a two-column grid: copy on the left, the lotus on the right (up to 620px). Under them, a full-width ruled slip in Pond Deep holds the email form, the install preview and the proof line. After the hero, the grid tile repeats under every section, about 38 × 67px per kisrhombille cell.
+The page is a full-bleed construction plate: the kisrhombille tile (38.4 × 66.512px) repeats under every band at 9% stroke, and at 13% in the hero behind a radial mask. Bands alternate between Lotus-Leaf Field and Pond Deep; Pond Deep carries the write path, the install section and the footer.
+
+Order on the home page: hero (headline, lede, install command, the session replay), write path, rows (guided CLI run and scopes), works with, benchmarks, install, questions, close and footer. `/compare/` uses the same chrome and plates.
 
 - **Gutter:** `gutter` on both sides of every band.
-- **Section rhythm:** `section` padding top and bottom. Text sections center in a 1080px wrap; the story uses 1280px.
-- **Story:** two columns with a sticky lotus plate (80vh tall) on the left and steps on the right. Each step is about 78vh, so one idea crosses the middle of the screen at a time. A final empty step returns the lotus to complete.
-- **Breakpoints:** at 1080px the slip and benchmark pair go to two and one columns. At 860px the hero stacks (copy, lotus, slip), nav links hide, and the story plate becomes a slim sticky header: a 96px lotus beside its caption. At 420px the waitlist form stacks.
-
-The build caps the display at 96px on two lines. The direction contract had sketched about 128px on three lines; the build wins.
+- **Section rhythm:** `section` padding top and bottom inside a 1280px wrap. Section heads are a 7/5 split: headline left, Sage lede right.
+- **Hero:** a two-column top (headline left; lede, install command and actions right) over the full-width session replay.
+- **Breakpoints:** at 1100px the write path goes to two columns and the client tiles to two. At 980px the hero, replay, guided run and install stack. At 860px section heads stack. At 600px the write path is one column with the numeral beside the step.
 
 ## Elevation & Depth
 
 The system is flat. Depth comes from two tonal layers, Lotus-Leaf Field and Pond Deep (often translucent over the grid), separated by Etched Rule hairlines. Panels never cast shadows.
 
 ### Shadow Vocabulary
-- **Floating bar** (`box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.6)`): only the sticky waitlist bar, because it actually floats over content.
+- **Menu panel** (`box-shadow: 0 24px 48px -20px rgba(0, 0, 0, 0.7)`): only the mobile nav disclosure, because it floats over content.
 - **Focus halo** (`box-shadow: 0 0 0 3px rgba(217, 175, 91, 0.25)`): the email field on focus.
 
 ### Named Rules
@@ -222,7 +222,7 @@ Interface shapes have two radii. Controls are pills (`pill`), and panels (code a
 ### Buttons
 Soft and decisive: one filled metal action, everything else is a drawn outline.
 - **Shape:** full pill (999px).
-- **Primary:** Manuscript Ochre fill, Pond Deep text, Allo 500 at 16px, 48px tall with 22px side padding. The compact variant, used in the bar and the hero slip, is 42px tall with 18px padding.
+- **Primary:** Manuscript Ochre fill, Pond Deep text, Allo 500 at 16px, 48px tall with 22px side padding. The compact variant, used in the nav, is 40px tall with 16px padding.
 - **Hover / Focus:** the fill steps to Burnished Ochre over 0.2s; focus shows a 2px ochre outline at a 3px offset. While a request is sending, the button drops to 60% opacity with a progress cursor.
 - **Ghost (Copy):** transparent with an Etched Rule outline and cream text, 34px tall. On hover, the border and text turn ochre.
 - **Nav pill:** the primary treatment at nav scale (15px, 10px × 18px padding).
@@ -239,34 +239,36 @@ Soft and decisive: one filled metal action, everything else is a drawn outline.
 - **Style:** a 12px panel in translucent Pond Deep with an Etched Rule stroke and Fragment Mono in cream. Each command line is its own block with a 2ch hanging indent, so wrapped lines stay under their command on narrow screens. On desktop the Copy ghost sits top right; at 860px and below it sits under the panel.
 
 ### Navigation
-- **Style:** the mark plus the Allo-300 wordmark on the left; three Sage links (15px) pushed right; the ochre waitlist pill last. Links turn cream and underline on hover. At 860px and below, the links hide, leaving the mark and the pill.
+- **Style:** the mark plus the Allo-300 wordmark on the left; the section links in Sage (15px) pushed right; the ochre Install pill last. The current section gets an ochre underline. Links turn cream and underline on hover. At 1020px and below the links move into a Menu disclosure next to the pill.
+
+### Session Replay (signature)
+Three flat panels on a Pond Deep plate: a Claude Code session that calls `memory_remember`, the `memory.db` rows between them, and a later Codex session that calls `memory_recall` and gets the fact back. The write is drawn in Sage, the recalled answer and the current row in ochre, the superseded row in Lichen with a strike. Thin hairline beams join the panels; there is no glow. The replay plays once on load with CSS only, has a Replay ghost button, and shows the finished state with no JS and under reduced motion. The memory id is a button in all three places: hovering or focusing it fills every copy in ochre. The bar labels it an illustrative replay.
 
 ### Lotus Plate (signature)
-The lotus is drawn in code from generated paths on the 30-60-90 grid. Each petal has four states: off, new (full ochre), ghost (36% opacity) and on. In the hero, the grid draws on with a circular reveal from the lotus center (1.6s). The petals then assemble center, mid pair, outer pair; earlier petals ghost and then return to full. In the story, the pinned plate tracks the scroll: each step brings in its petal bright and ghosts the earlier ones, and a final sentinel returns all five to full under the caption "The lotus, complete". Under reduced motion, the grid and petals appear complete and still.
+The write path's five steps are the lotus's five petals, in order: centre, mid pair, outer pair. The plate sits beside the section head: the generated lotus on its own 30-60-90 grid (20% stroke) in a Field-coloured 12px panel, with a caption naming the step. When the plate first scrolls into view the petals land one at a time; the newest is full ochre, earlier ones ghost to 36%, later ones are hairline outlines, and the lotus ends complete. Hovering a step shows its petal and dims the other steps. Without JS and under reduced motion the lotus is complete and still. The closing section repeats the mark, solid and without the grid.
 
-### Story Step
-- **Style:** an ochre Cormorant numeral in a 64px column, then a title, a Sage body (46ch) and a demo panel. Inactive steps rest at 42% opacity and come to full as they cross the middle of the screen.
-- **Demo rows:** machine facts render as Fragment Mono rows, label left in Sage and value right in ochre with tabular figures. They are never a big-number stat trio.
+### Write Path Step
+- **Style:** five columns on Pond Deep: an ochre Cormorant numeral, a title, a Sage body and a Fragment Mono output panel with the real CLI string. Column rules are Etched Rule; the active step's top rule and the last step's output are ochre.
+
+### Guided Run
+- **Style:** a CLI panel beside a live `memory.db` table. Ten numbered step pills under it; the current step has an ochre outline and wash. Current rows read ochre, superseded rows Lichen with a strike. "Run next command" is a ghost control, not a second ochre fill.
 
 ### Benchmark Bars
 - **Style:** direct-labelled rows: label, a 10px track, the value, then the query time. Teresis rows fill ochre with a 500-weight label; competitors fill Lichen. Each chart has a caption above it in Sage. At 860px and below, the label moves above the bar.
 
-### Sticky Bar
-- **Style:** a floating Pond Deep pill (94% alpha) with an Etched Rule stroke and the floating-bar shadow. It holds the mark, one line of Sage text and the compact waitlist form. It slides up from below once the hero slip leaves the viewport and hides again at the closing section. When hidden it is inert and aria-hidden.
-
 ## Do's and Don'ts
 
 ### Do:
-- **Do** run the etched kisrhombille grid under every section in Manuscript Ochre at low stroke opacity, aligned to the lotus lattice. Stroke opacity is 9% under sections, 20% in the hero and 40% inside the lotus plate.
+- **Do** run the etched kisrhombille grid under every section in Manuscript Ochre at low stroke opacity, aligned to the lotus lattice. Stroke opacity is 9% under sections, 13% in the hero and 40% inside the lotus plate.
 - **Do** keep exactly one filled ochre action per view, and draw every other control as a hairline pill.
 - **Do** set every Cormorant numeral with lining figures and every data column with tabular figures.
 - **Do** build new marks, icons and illustrations on the 30-60-90 lattice, with corners filleted at radius 4 in mark units.
 - **Do** separate depth with Lotus-Leaf Field and Pond Deep plus Etched Rule hairlines, not shadows.
 - **Do** let motion assemble (grid first, then solid) with `cubic-bezier(0.16, 1, 0.3, 1)`, and show the finished state under reduced motion.
-- **Do** keep the enchantment sweep on two elements only: the ochre hero line ("Teresis keeps.") and the ochre action (nav pill and waitlist buttons). It is a slow purple band over the existing ochre, CSS gradients clipped to the glyphs or painted in the button background. `prefers-reduced-motion` removes the sweep and leaves a static lavender tint. It is not a third brand color.
+- **Do** keep the page glow-free: the session replay is flat panels and hairline beams, never a terminal window with neon light. (The old enchantment sweep is not used in this build.)
 
 ### Don't:
-- **Don't** use a dark dev-tool hero (terminal window, neon glow, gradient mesh), and don't use the cream editorial page. The enchantment sweep above is the only glow, and it stays inside the hero line and the ochre action.
+- **Don't** use a dark dev-tool hero (terminal window, neon glow, gradient mesh), and don't use the cream editorial page. Nothing on the page glows.
 - **Don't** use Fragment Mono for labels, captions, buttons or headings.
 - **Don't** present facts as a big-number stat trio; use direct-labelled bars or mono rows.
 - **Don't** add a second filled ochre button, a third interface radius or a shadow on a panel.
