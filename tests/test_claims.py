@@ -66,6 +66,9 @@ class ClaimRelationTests(unittest.TestCase):
 
     def test_number_swap(self):
         self.assertEqual(relation("The renderer uses WebGL 1", "The renderer uses WebGL 2"), "correct")
+        # A trailing cue is not part of the claim.
+        self.assertEqual(relation("The staging database runs Postgres 15", "The staging database runs Postgres 17 now"),
+                         "correct")
 
     def test_copula_subjects_must_match(self):
         self.assertIsNone(relation("Alice is a designer", "Bob is a designer"))
