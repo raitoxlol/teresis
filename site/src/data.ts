@@ -155,6 +155,9 @@ export const E2E = {
   note: 'Answered excludes questions lost to transient HTTP 429 errors from the answer model (1 for Teresis no model, 7 for mem0, 2 for holographic).',
 };
 
+// The latest GitHub release. Update with each release (gh release list).
+export const RELEASE = {version: 'v0.5.1', date: '2026-12-04', url: 'https://github.com/raitoxlol/teresis/releases/tag/v0.5.1'};
+
 export const RESULTS_URL = 'https://github.com/raitoxlol/teresis/tree/main/bench/results';
 export const README_BENCH_URL = 'https://github.com/raitoxlol/teresis#head-to-head-longmemeval';
 

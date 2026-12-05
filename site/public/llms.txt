@@ -1,23 +1,34 @@
 # Teresis
 
-> Teresis is local long-term memory for AI agents: one SQLite file shared by Hermes, Claude Code, Codex and other MCP clients, with deterministic writes that make zero LLM calls.
+> Teresis is local long-term memory for AI agents: one SQLite file shared by Hermes, Claude Code, Codex and other MCP clients, with deterministic writes that make zero LLM calls. Latest release: v0.5.1 (2026-12-04). Free, Apache 2.0, no hosted tier.
 
 ## Product pages
 
 - [Teresis overview](https://www.raitox.tech/teresis): product overview, guided terminal, method, integrations, benchmarks with caveats, and installation.
-- [Teresis vs Mem0, Zep and Letta](https://www.raitox.tech/teresis/compare): honest comparison of operating models, trade-offs, and when another memory system fits better.
+- [Teresis vs Mem0, Zep, Letta and others](https://www.raitox.tech/teresis/compare): honest comparison with Mem0, Zep, Letta, Basic Memory, the official MCP memory server, Engram, and the Hermes Holographic and Mnemosyne providers, with when another system fits better.
+
+## Questions answered
+
+- [Make Claude Code and Codex remember the same project facts](https://www.raitox.tech/teresis/claude-code-codex-shared-memory): `teresis setup` points both at one local memory file through MCP.
+- [Stop an agent using a fact you already changed](https://www.raitox.tech/teresis/stop-stale-facts): keys and cue-based corrections supersede the old value; history keeps it.
+- [Agent memory with no LLM call on write, no GPU, no API key](https://www.raitox.tech/teresis/memory-without-llm): deterministic writes, BM25 and typo-tolerant recall, embeddings optional.
 
 ## Primary documentation
 
 - [Teresis README](https://github.com/raitoxlol/teresis#readme): installation, architecture, scopes, sync, Hermes provider, MCP server, HTTP API, Python API, and benchmark methodology.
+- [Benchmarks at a glance](https://github.com/raitoxlol/teresis#benchmarks-at-a-glance): like-for-like retrieval results first, then answer accuracy with its caveats.
 - [Head-to-head LongMemEval retrieval benchmark](https://github.com/raitoxlol/teresis#head-to-head-longmemeval): retrieval-only comparison with exact caveats; do not treat it as answer-generation accuracy.
 - [Benchmark result files](https://github.com/raitoxlol/teresis/tree/main/bench/results): raw published result artifacts behind the site's benchmark figures.
+- [Releases](https://github.com/raitoxlol/teresis/releases): tagged releases with wheel, sdist and teresis.pyz.
 
 ## Key facts
 
-- Local-first: memory is stored in one SQLite file on the operator's machine.
-- Writes make zero LLM calls; optional embeddings affect retrieval only.
+- Local-first: memory is stored in one SQLite file on the operator's machine, by default ~/.local/share/teresis/memory.db.
+- Works with no model; optional embeddings (Ollama or any OpenAI-compatible server) add semantic recall. Writes make zero LLM calls either way.
 - Keyed supersession keeps replaced facts in history instead of deleting them.
 - Scopes are paths: recall reads a scope and its parents, never siblings.
 - Interfaces include a native Hermes memory provider, MCP stdio server, local HTTP API, CLI, and Python API.
 - There is no hosted Teresis service or managed cloud sync service.
+- Like-for-like retrieval: on LoCoMo (1,536 questions, same harness, retrieval only) Teresis with no model scored 0.684 recall_any@5; mem0 OSS hybrid with infer=False scored 0.564.
+- LoCoMo answer accuracy: Teresis with no model 71.36 in one run of the mem0 paper method, against Mem0 66.88 (vs Mem0 paper, 2025; Mem0 now self-reports 92.5). Not a like-for-like ranking.
+- Everett, a coordination layer for coding-agent sessions (https://www.raitox.tech/everett), saves every fact learned with `everett learn` to the same Teresis memory.db, so those facts are recallable from any MCP client wired to Teresis.

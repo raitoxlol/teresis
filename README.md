@@ -4,7 +4,12 @@
 SQLite file and has no dependencies. It ships a Hermes memory provider, an MCP server, a local HTTP
 API, a CLI and a Python API, and all of them share the same store.
 
-Website: https://www.raitox.tech/teresis · Comparison: https://www.raitox.tech/teresis/compare/ · License: Apache 2.0 (`LICENSE`).
+Latest release: [v0.5.1](https://github.com/raitoxlol/teresis/releases/tag/v0.5.1) (2026-12-04) · Website: https://www.raitox.tech/teresis · Comparison: https://www.raitox.tech/teresis/compare · License: Apache 2.0 (`LICENSE`).
+
+Works with no model; optional embeddings add semantic recall. With no model, recall uses BM25
+keyword search plus typo-tolerant trigram matching. Point `TERESIS_EMBED` at Ollama or any
+OpenAI-compatible embedding server to add a vector channel for paraphrases. Writes make zero LLM
+calls either way.
 
 ## Start with Hermes
 
@@ -78,6 +83,26 @@ that work locally without an LLM:
 Deliberately not borrowed: LLM-based extraction on every turn (mem0, honcho). It costs a model call per
 turn, is non-deterministic, and needs a network or a large local model. Teresis stays deterministic.
 The agent saves what matters through tools, and rules catch explicit preferences and decisions.
+
+## Benchmarks at a glance
+
+Like-for-like first: in the two retrieval tests below, every system was run in this repository,
+in the same harness, on the same data, with no LLM calls. Details and caveats follow in each section.
+
+| Test | Teresis, no model | mem0 OSS 2.2.1 hybrid (`infer=False`) | mem0 OSS 2.2.1 vector only (`infer=False`) |
+| --- | --- | --- | --- |
+| [LoCoMo retrieval](#head-to-head-locomo), recall_any@5, 1,536 questions | **0.684** | 0.564 | 0.449 |
+| [LongMemEval_s retrieval](#head-to-head-longmemeval), recall_any@5, 100 questions | 0.98 | 0.97 | 0.98 |
+| [LongMemEval_s retrieval](#head-to-head-longmemeval), recall_all@10, 100 questions | 0.89 | 0.93 | **0.96** |
+
+LongMemEval_s is close to saturated at recall_any@5; on its stricter recall_all@10, no-model Teresis
+trails mem0 (0.95 with the `all-minilm` embedding model).
+
+Not like-for-like: on [LoCoMo answer accuracy](#locomo-answer-accuracy-mem0-paper-method), Teresis
+with no model scored 71.36 in one run of the mem0 paper's method, against 66.88 for Mem0 (vs Mem0
+paper, 2025; Mem0 now self-reports 92.5). The 66.88 is quoted from the paper, not re-run here. The
+92.5 is Mem0's own figure for its 2026 platform, from its own harness with an answer model it does
+not state.
 
 ## Head-to-head: LongMemEval
 
@@ -217,6 +242,10 @@ gpt-4o-mini answers from the top 20 results and gpt-4o-mini judges, on LoCoMo ca
 | Zep (paper) | 65.99 | |
 | LangMem (paper) | 58.10 | |
 | OpenAI memory (paper) | 52.90 | |
+
+The Mem0 rows are from the mem0 paper (2025). Mem0 now self-reports 92.5 on LoCoMo for its 2026
+platform, measured in its own harness with an answer model it does not state, so it is not
+comparable with the rows above.
 
 The three Teresis rows are within noise of each other: on this benchmark the embedding model and
 the reranker no longer change the answers. v0.2.0 with no model scores 67.14 in the same pipeline,
@@ -738,6 +767,18 @@ export TERESIS_RERANK=fastembed TERESIS_RERANK_MODEL=Xenova/ms-marco-MiniLM-L-6-
 ```
 
 Re-scores the top first-stage candidates with a local ONNX cross-encoder (no cloud API).
+
+## Everett + Teresis
+
+[Everett](https://www.raitox.tech/everett) coordinates coding-agent sessions. Every fact learned
+with `everett learn` (or the `everett_learn` MCP tool) is also saved to the Teresis `memory.db`,
+by default `~/.local/share/teresis/memory.db`, under scope `global` or `project/<name>`. Hermes,
+the Teresis CLI and the Teresis MCP server read the same file, so those facts are recallable from
+any MCP client wired to Teresis, and `everett recall` finds facts Teresis clients saved in the
+same scopes. Everett's compact 300-word core itself stays in its own files under
+`~/.everett/core/`. Everett writes with a Rust port of the store (keyword and fuzzy matching, no
+vectors); `EVERETT_MEMORY_DB` picks another path or `off`. See Everett's
+[memory docs](https://github.com/raitoxlol/everett/blob/main/docs/memory.md).
 
 ## Maintenance
 
