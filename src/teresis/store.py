@@ -1109,6 +1109,7 @@ class MemoryStore:
         explain: bool = False,
         lexical_only: bool = False,
         expand_entities: bool = True,
+        rest: list[Memory] | None = None,
     ) -> list[Memory]:
         """Hybrid retrieval: BM25 (Porter) + trigram fuzzy + optional vectors, fused by per-channel normalized scores,
         then re-weighted by recency, importance, reinforcement and pinning.
@@ -1117,6 +1118,8 @@ class MemoryStore:
         ``budget_tokens`` packs the best memories that fit, instead of a fixed ``k``.
         ``as_of`` (unix time) answers "what did I believe then?" including superseded versions.
         ``expand_entities=False`` disables one-hop entity expansion.
+        ``rest`` (a list) receives the ranked matches that were not returned, best first, from the
+        same ranking pass, so a caller can say what else matched without searching twice.
         """
         w = self.w
         active, aparams = self._active_sql("m", as_of)
@@ -1137,7 +1140,7 @@ class MemoryStore:
 
         query = (query or "").strip()
         if not query:
-            return self._browse(base_where, base_params, k, budget_tokens, touch)
+            return self._browse(base_where, base_params, k, budget_tokens, touch, rest)
 
         now = as_of or self.clock()
         tw = _temporal.parse_time_window(query, now) if w.temporal > 0 else None
@@ -1200,6 +1203,9 @@ class MemoryStore:
                 out.sort(key=lambda m: m.score or 0, reverse=True)
         if touch and as_of is None:
             self._touch([m.id for m in out])
+        if rest is not None:
+            ids = {m.id for m in out}
+            rest.extend(m for m in scored if m.id not in ids)
         return out
 
     @staticmethod
@@ -1535,12 +1541,19 @@ class MemoryStore:
                     max_sim[i] = s
         return [head[i] for i in picked] + tail
 
-    def _browse(self, where, params, k, budget_tokens, touch) -> list[Memory]:
+    def _browse(self, where, params, k, budget_tokens, touch, rest=None) -> list[Memory]:
+        limit = max(k, 200 if budget_tokens else k)
+        if rest is not None:
+            limit = max(limit, k * 3, 60)  # the same pool size a ranked search considers
         rows = self._q(f"SELECT * FROM memories m WHERE {where} ORDER BY pinned DESC, importance DESC, "
-                       f"updated_at DESC LIMIT ?", [*params, max(k, 200 if budget_tokens else k)])
-        out = self._pack([Memory.from_row(r) for r in rows], k, budget_tokens)
+                       f"updated_at DESC LIMIT ?", [*params, limit])
+        mems = [Memory.from_row(r) for r in rows]
+        out = self._pack(mems if budget_tokens else mems[:k], k, budget_tokens)
         if touch:
             self._touch([m.id for m in out])
+        if rest is not None:
+            ids = {m.id for m in out}
+            rest.extend(m for m in mems if m.id not in ids)
         return out
 
     @staticmethod

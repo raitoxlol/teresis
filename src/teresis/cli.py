@@ -207,6 +207,11 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--budget", type=int, help="token budget")
     q.add_argument("--as-of", type=float, help="unix time for time-travel queries")
     q.add_argument("--explain", action="store_true")
+    q.add_argument("--index", action="store_true",
+                   help="one short line per hit with its token cost; read the ones you want with `get`")
+
+    g = sub.add_parser("get", help="full text of memories by id", parents=[common])
+    g.add_argument("ids", nargs="+")
 
     c = sub.add_parser("context", help="prompt-ready memory block", parents=[common])
     c.add_argument("-s", "--scope", default="global")
@@ -516,11 +521,31 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(r.to_dict()) if args.json else f"{r.status} {r.id}" +
                   (f" (replaced {', '.join(r.replaced)})" if r.replaced else ""))
         elif args.cmd == "recall":
+            more: list = []
             mems = store.recall(
                 args.query, scope=args.scope, inherit=not args.no_inherit, k=args.k, kinds=args.kind,
-                tags=args.tag, budget_tokens=args.budget, as_of=args.as_of, explain=args.explain,
+                tags=args.tag, budget_tokens=args.budget, as_of=args.as_of, explain=args.explain, rest=more,
             )
-            _print_mems(mems, args.json)
+            if args.index:
+                from . import mcp as _mcp
+
+                text = _mcp._fmt_index(mems)
+                cost = _mcp.recall_cost(text, mems, more)
+                if args.json:
+                    print(json.dumps({"index": [{"id": m.id, "kind": m.kind, "scope": m.scope,
+                                                 "summary": _mcp._summary(m.content),
+                                                 "tokens": _mcp.full_tokens(m)} for m in mems],
+                                      "cost": cost}, indent=2))
+                else:
+                    print(f"{text}\n{_mcp.cost_footer(cost)}")
+            else:
+                _print_mems(mems, args.json)
+        elif args.cmd == "get":
+            found = [m for m in (store.get(i) for i in dict.fromkeys(args.ids)) if m and not m.deleted_at]
+            missing = [i for i in dict.fromkeys(args.ids) if i not in {m.id for m in found}]
+            _print_mems(found, args.json)
+            if missing:
+                print(f"not found: {', '.join(missing)}", file=sys.stderr)
         elif args.cmd == "context":
             print(store.context(args.scope, query=args.query, budget_tokens=args.budget))
         elif args.cmd == "update":

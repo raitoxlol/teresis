@@ -677,12 +677,21 @@ claude mcp add teresis -- env PYTHONPATH=/path/to/teresis/src python3 -m teresis
 
 Repeat `--scope` as needed: writes go to the first scope, and recall searches all of them plus their parents.
 
-Tools: `memory_remember`, `memory_recall`, `memory_context`, `memory_update`, `memory_forget`,
+Tools: `memory_remember`, `memory_recall`, `memory_get`, `memory_context`, `memory_update`, `memory_forget`,
 `memory_history`, `memory_why`, `memory_feedback`, `memory_conflicts`, `memory_stats`. The server
 sends usage instructions in `initialize`. `memory_recall` takes an optional `as_of` (a unix
 timestamp or an ISO 8601 date/datetime, naive means UTC) for time-travel queries: what was
 believed at that moment, including versions superseded since — the CLI's `recall --as-of` over
 MCP. Numeric tool arguments are clamped to the ranges declared in the tool schemas.
+
+Recall index first to see the cost before you pay it. `memory_recall` with `detail="index"` returns
+one line per hit: id, kind, scope, the first 80 characters, and the token count of its full text.
+Fetch the ones you need with `memory_get(ids)`. Every recall reply carries a `cost` field
+(`shown_tokens`, `more`, `more_tokens`); index replies also end with a line like
+`~180 tokens shown; 7 more matches (~1,400 tokens)`. "More" counts the other candidates the same
+search ranked, not every row that shares a word. Counts use the same deterministic counter as
+`budget_tokens` (characters / 4), so the same memory always costs the same. The default reply text is
+unchanged. On the CLI: `teresis recall QUERY --index`, then `teresis get ID...`.
 
 ### HTTP (anything else)
 

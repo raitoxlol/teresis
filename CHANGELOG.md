@@ -4,6 +4,7 @@
 
 ### Added
 - The Conflicts lane in `teresis ui` can now fix a pair: **Keep newer**, **Keep older** (the other is superseded, history kept), or **Not a conflict** (the pair stays hidden after restart; both memories still recall).
+- **Index-first recall with visible token cost.** `memory_recall` takes `detail="index"`: one short line per hit with its token count (characters ÷ 4, the same count `budget_tokens` uses). The new `memory_get(ids)` tool returns the full memories you pick. Every recall reply has a `cost` field (tokens shown, matches not shown and what they would cost); index replies end with a one-line summary of it. Default recall text is unchanged. CLI: `recall --index` and `get`.
 
 ### Fixed
 - Hermes no longer shows an old conversation turn as current when a keyed fact has replaced its value (for example "port 4400" after `kestrel.port` became 6600). The turn, or just that sentence, is left out of the packet; `teresis packet --explain` and `teresis why` say which fact replaced it. Nothing is deleted.
