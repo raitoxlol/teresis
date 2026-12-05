@@ -1,5 +1,7 @@
 # Teresis
 
+<!-- mcp-name: io.github.raitoxlol/teresis -->
+
 *τήρησις* ("faithful keeping") — local long-term memory for AI agents. It stores everything in one
 SQLite file and has no dependencies. It ships a Hermes memory provider, an MCP server, a local HTTP
 API, a CLI and a Python API, and all of them share the same store.
