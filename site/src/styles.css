@@ -689,7 +689,6 @@ h3 { font-family: var(--font-text); font-size: 19px; line-height: 1.3; font-weig
 .cmp-facts { border-top: 1px solid var(--line); }
 .cmp-fact { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: 8px 48px; padding: 22px 0; border-bottom: 1px solid var(--line); }
 .cmp-fact dt { font: 600 clamp(20px, 1.8vw, 24px)/1.15 var(--font-display); letter-spacing: -0.02em; color: var(--ink); }
-.cmp-fact:first-child dt, .cmp-fact:nth-child(2) dt { color: var(--cyan); }
 .cmp-fact dd { color: var(--ink-2); font-size: 16px; max-width: 64ch; }
 .cmp-table { min-width: 960px; }
 .cmp-table thead th:nth-child(2) { color: var(--cyan); }
