@@ -241,8 +241,9 @@ class HermesEmbeddingTransportTests(unittest.TestCase):
     def test_redirects_are_never_followed(self):
         request = urllib.request.Request("https://origin.invalid/embeddings",
                                          headers={"Authorization": "Bearer synthetic"})
-        with self.assertRaises(urllib.error.HTTPError):
+        with self.assertRaises(urllib.error.HTTPError) as caught:
             embed._NoRedirect().redirect_request(request, None, 302, "", {}, "https://target.invalid")
+        caught.exception.close()
 
     def test_loopback_ignores_ambient_proxy_without_touching_env(self):
         with patch("urllib.request.build_opener") as build:

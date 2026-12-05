@@ -10,8 +10,10 @@ tests pin the two failure contracts the provider must keep:
 
 import json
 import os
+import sqlite3
 import sys
 import tempfile
+import threading
 import types
 import unittest
 import urllib.error
@@ -246,6 +248,61 @@ class EmbedConfigDegradationTests(unittest.TestCase):
         for url, body in calls:
             self.assertEqual(url, "http://localhost:11434/api/embed")
             self.assertEqual(body["model"], "synthetic")
+
+
+class ShutdownLeavesNothingOpenTests(unittest.TestCase):
+    """Shutdown must not leave a thread or connection that outlives the profile directory.
+
+    Before the fix the capture indexer was signalled but not joined, so a pass still running
+    after ``shutdown`` could reach the closed store while the directory was being removed; the
+    store saw its file gone, reopened (recreating it) and the new connection was never closed.
+    """
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.home = Path(d.name)
+
+    def test_closed_store_never_reopens_its_file(self):
+        path = self.home / "m.db"
+        store = MemoryStore(path, embedder=None, reranker=None)
+        store.remember("The juniper archive is on the shelf.", scope="user")
+        store.close()
+        for name in os.listdir(self.home):
+            os.unlink(self.home / name)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            store.remember("A late write after close.", scope="user")
+        with self.assertRaises(sqlite3.ProgrammingError):
+            store.pending_embeddings("owner")
+        self.assertEqual(os.listdir(self.home), [])
+
+    def test_shutdown_waits_for_the_capture_indexer(self):
+        constants = types.ModuleType("hermes_constants")
+        constants.get_hermes_home = lambda: self.home
+        secrets = types.ModuleType("agent.secret_scope")
+        secrets.get_secret = lambda name: None
+        mods = patch.dict(sys.modules, {"hermes_constants": constants, "agent.secret_scope": secrets})
+        mods.start()
+        self.addCleanup(mods.stop)
+        entered, release = threading.Event(), threading.Event()
+
+        def slow(engine, texts):
+            entered.set()
+            release.wait(2)
+            return [[1.0, 0.0] for _ in texts]
+
+        emb = patch("teresis.embed.OllamaEmbedder.embed", slow)
+        emb.start()
+        self.addCleanup(emb.stop)
+        p = TeresisMemoryProvider(config={"db_path": str(self.home / "s.db"), "capture_turns": True,
+                                          "embed": "ollama", "embed_model": "m"})
+        p.initialize("sess", hermes_home=str(self.home), agent_identity="atlas", platform="cli")
+        p.sync_turn("For future reference, we always label backups with juniper.", "Got it.")
+        thread = p._capture_indexer.thread
+        self.assertTrue(entered.wait(5), "the indexer never started a pass")
+        threading.Timer(0.2, release.set).start()
+        p.shutdown()
+        self.assertFalse(thread.is_alive())
 
 
 class RecallQueryRedactionTests(unittest.TestCase):
