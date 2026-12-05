@@ -5,7 +5,6 @@ const GITHUB = 'https://github.com/raitoxlol/teresis';
 const RESULTS = `${GITHUB}/tree/main/bench/results`;
 const LONGMEMEVAL = `${GITHUB}#head-to-head-longmemeval`;
 const BORROWED = `${GITHUB}#what-it-borrows-from-other-memory-providers`;
-const BASIC_MEMORY_NOTES = `${GITHUB}/blob/main/docs/minimal-hermes-candidate.md`;
 
 const facts = [
   {
@@ -91,6 +90,106 @@ const choices = [
   },
 ];
 
+// Local and MCP-first alternatives buyers are pointed to. Facts come from each project's own README or
+// docs (linked below), read on 2026-12-06; "not stated" means the source does not say. Numbers come
+// only from this repository's bench/results files.
+const LOCAL_SOURCES = [
+  {name: 'Basic Memory', href: 'https://github.com/basicmachines-co/basic-memory'},
+  {name: 'MCP memory server', href: 'https://github.com/modelcontextprotocol/servers/tree/main/src/memory'},
+  {name: 'Engram', href: 'https://github.com/HBarefoot/engram'},
+  {name: 'Holographic', href: 'https://hermes-agent.nousresearch.com/docs/user-guide/features/memory-providers'},
+  {name: 'Mnemosyne', href: 'https://github.com/mnemosyne-oss/mnemosyne'},
+];
+
+const localMatrix = [
+  {
+    question: 'Storage',
+    teresis: 'One SQLite file (FTS5, optional vectors)',
+    basic: 'Markdown files plus a local SQLite index; Postgres optional',
+    official: 'One JSONL file holding a knowledge graph of entities, relations and observations',
+    engram: 'One SQLite file with embeddings and an FTS5 index',
+    holographic: 'Local SQLite fact store with FTS5 and trust scores',
+    mnemosyne: 'One SQLite file with sqlite-vec and FTS5',
+  },
+  {
+    question: 'Write path',
+    teresis: 'Deterministic rules; zero LLM calls on write',
+    basic: 'The connected agent writes and edits notes through MCP tools',
+    official: 'Direct tool calls that add entities, relations and observations',
+    engram: 'Rule-based extraction with no LLM calls by default; an optional local LLM is off by default',
+    holographic: 'Tool calls; optional auto-extract at session end, off by default',
+    mnemosyne: 'Direct writes; optional LLM fact extraction per write',
+  },
+  {
+    question: 'Retrieval',
+    teresis: 'BM25 + trigram typo matching; embeddings optional',
+    basic: 'Full-text plus vector (FastEmbed); follows wiki links',
+    official: 'search_nodes over names, types and observations; no vectors stated',
+    engram: 'Hybrid semantic (all-MiniLM-L6-v2) + FTS5',
+    holographic: 'FTS5 keyword search plus HRR probe and reason queries',
+    mnemosyne: 'Weighted vector + FTS5 + importance; temporal triple queries',
+  },
+  {
+    question: 'Changed facts',
+    teresis: 'Keys and cue-based corrections supersede; history and as_of kept',
+    basic: 'Edit the note; local history is up to you (the paid cloud has restore)',
+    official: 'Delete and re-add observations; no version history stated',
+    engram: 'Contradictions are flagged for keep-one, keep-both or dismiss; history not stated',
+    holographic: 'Contradiction detection; history not stated in the Hermes docs',
+    mnemosyne: 'Version chains on triples; conflict resolution is off by default',
+  },
+  {
+    question: 'Projects',
+    teresis: 'Scope paths: a scope and its parents, never siblings',
+    basic: 'Projects',
+    official: 'None; one graph per file',
+    engram: 'Namespaces',
+    holographic: 'Not stated (one store per Hermes home)',
+    mnemosyne: 'Memory banks',
+  },
+  {
+    question: 'Runtime and licence',
+    teresis: 'Python 3.10+, no dependencies; Apache 2.0',
+    basic: 'Python 3.12+; AGPL-3.0',
+    official: 'Node.js; Apache 2.0 for new contributions, MIT for older ones',
+    engram: 'Node.js 20+ (npm); MIT',
+    holographic: 'Hermes plugin, maintained outside Hermes',
+    mnemosyne: 'Python 3.10+; MIT',
+  },
+  {
+    question: 'Measured in this repo',
+    teresis: 'LoCoMo retrieval recall_any@5 0.684 with no model',
+    basic: 'Index-only adapter: 0.521 LoCoMo recall_any@5; the note workflow was not exercised',
+    official: 'Not evaluated',
+    engram: 'Not evaluated (the engram-search rows in the benchmarks are a different Python project)',
+    holographic: '0.562 LoCoMo recall_any@5; 0/20 changed values in the 200-fact run',
+    mnemosyne: 'Not evaluated',
+  },
+];
+
+const localChoices = [
+  {
+    name: 'Choose Basic Memory when you want notes you can read and edit',
+    body: 'Basic Memory keeps knowledge as Markdown files that you, Obsidian and the agent all edit, with links between notes. That suits long-form notes and documentation better than short facts. Teresis stores short facts as rows, with keys and history, and is not a note editor. Basic Memory is AGPL-3.0; Teresis is Apache 2.0.',
+  },
+  {
+    name: 'Choose the official MCP memory server for the smallest possible start',
+    body: 'It is the reference server from the MCP project: one npx command, one JSONL file, and an explicit graph of entities and relations. If a handful of facts and a Node.js runtime are all you need, it is the shortest path. Its README warns that cost grows with file size, and it has no scopes or version history; Teresis adds those.',
+  },
+  {
+    name: 'Choose Engram when you want an npm install with embeddings on by default',
+    body: 'Engram is a Node.js package with a local embedding model, rule-based writes with no LLM by default, an MCP server and a REST API in one process. Teresis is Python, keeps embeddings optional, and adds keyed supersession with history. Neither has been benchmarked against the other here.',
+  },
+  {
+    name: 'Choose Holographic when you want trust scores and HRR queries in Hermes',
+    body: 'Holographic rates facts helpful or unhelpful to train trust scores, and answers compositional probe and reason queries with holographic reduced representations. Teresis borrowed its feedback and conflict tools. In this repo, Holographic kept old values in the 200-fact run (0 of 20 changed values) and showed the current value first in 3 of 6 integrity cases, against 6 of 6 for Teresis.',
+  },
+  {
+    name: 'Choose Mnemosyne when you want vector-first recall and a temporal triple store',
+    body: 'Mnemosyne weights vector similarity first, then FTS5 rank and importance, keeps temporal triples with as_of queries, and can extract facts with an LLM on write. Per its README, remote embeddings send memory text to the configured endpoint. Teresis is lexical first, needs no embedding service, and makes no model call on write. Mnemosyne is not benchmarked here.',
+  },
+];
+
 export function ComparePage() {
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -114,6 +213,7 @@ export function ComparePage() {
           <nav className="nav__links" id="compare-navigation" aria-label="Comparison sections">
             <div className="nav__item"><a className="nav__link" href="#facts" onClick={() => setMenuOpen(false)}>Facts</a></div>
             <div className="nav__item"><a className="nav__link" href="#matrix" onClick={() => setMenuOpen(false)}>Matrix</a></div>
+            <div className="nav__item"><a className="nav__link" href="#local" onClick={() => setMenuOpen(false)}>Local and MCP</a></div>
             <div className="nav__item"><a className="nav__link" href="#choose" onClick={() => setMenuOpen(false)}>When to choose</a></div>
             <div className="nav__item"><a className="nav__link" href="#evidence" onClick={() => setMenuOpen(false)}>Evidence</a></div>
             <div className="nav__item"><a className="nav__link" href={GITHUB} target="_blank" rel="noopener noreferrer" onClick={() => setMenuOpen(false)}>GitHub</a></div>
@@ -126,9 +226,9 @@ export function ComparePage() {
         <section className="compare-hero" aria-labelledby="compare-title">
           <div className="wrap">
             <p className="compare-kicker">Honest comparison</p>
-            <h1 id="compare-title">Teresis vs Mem0, Zep and Letta</h1>
+            <h1 id="compare-title">Teresis vs Mem0, Zep, Letta and others</h1>
             <p className="compare-lead">Teresis is the local, deterministic choice: one SQLite file, zero LLM calls on write, keyed history and strict scope paths. It is not a hosted memory service, a graph platform or a write-time extraction pipeline.</p>
-            <p className="compare-lead compare-lead--small">Mem0, Zep/Graphiti and Letta are not versions of the same product with different polish. They optimize for different memory models. Pick them when model extraction, a temporal knowledge graph, or always-in-context core memory is the requirement.</p>
+            <p className="compare-lead compare-lead--small">Mem0, Zep/Graphiti and Letta are not versions of the same product with different polish. They optimize for different memory models. Pick them when model extraction, a temporal knowledge graph, or always-in-context core memory is the requirement. Further down: Basic Memory, the official MCP memory server, Engram, and the Hermes Holographic and Mnemosyne providers.</p>
           </div>
         </section>
 
@@ -176,7 +276,47 @@ export function ComparePage() {
           </div>
         </section>
 
-        <section className="compare-section" id="choose" aria-labelledby="choose-title">
+        <section className="compare-section" id="local" aria-labelledby="local-title">
+          <div className="wrap">
+            <div className="compare-heading">
+              <h2 id="local-title">Local and MCP-first alternatives</h2>
+              <p>Smaller tools that also run on your machine. Facts come from each project's own README or docs; “not stated” means the source does not say.</p>
+            </div>
+            <div className="compare-table-wrap">
+              <table className="compare-table compare-table--wide">
+                <thead>
+                  <tr><th scope="col">Question</th><th scope="col">Teresis</th><th scope="col">Basic Memory</th><th scope="col">Official MCP memory server</th><th scope="col">Engram</th><th scope="col">Holographic (Hermes)</th><th scope="col">Mnemosyne (Hermes)</th></tr>
+                </thead>
+                <tbody>
+                  {localMatrix.map((row) => (
+                    <tr key={row.question}>
+                      <th scope="row">{row.question}</th>
+                      <td>{row.teresis}</td>
+                      <td>{row.basic}</td>
+                      <td>{row.official}</td>
+                      <td>{row.engram}</td>
+                      <td>{row.holographic}</td>
+                      <td>{row.mnemosyne}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="compare-choices compare-choices--local">
+              {localChoices.map((choice) => (
+                <article className="compare-choice" key={choice.name}>
+                  <h3>{choice.name}</h3>
+                  <p>{choice.body}</p>
+                </article>
+              ))}
+            </div>
+            <p className="compare-source-note">Sources, read on 2026-12-06: {LOCAL_SOURCES.map((source, index) => (
+              <span key={source.name}>{index > 0 && ', '}<a href={source.href} target="_blank" rel="noopener noreferrer">{source.name}</a></span>
+            ))}. Engram here is the npm package @hbarefoot/engram; the engram-search rows in this repository's benchmark tables are a different Python project.</p>
+          </div>
+        </section>
+
+        <section className="compare-section compare-section--alt" id="choose" aria-labelledby="choose-title">
           <div className="wrap">
             <div className="compare-heading">
               <h2 id="choose-title">When another system fits better</h2>
@@ -193,7 +333,7 @@ export function ComparePage() {
           </div>
         </section>
 
-        <section className="compare-section compare-section--alt" id="evidence" aria-labelledby="evidence-title">
+        <section className="compare-section" id="evidence" aria-labelledby="evidence-title">
           <div className="wrap">
             <div className="compare-heading">
               <h2 id="evidence-title">What the repository's own numbers say</h2>
@@ -201,14 +341,15 @@ export function ComparePage() {
             </div>
             <div className="compare-evidence">
               <article className="compare-evidence-panel">
-                <h3>LongMemEval_s retrieval</h3>
+                <h3>Like-for-like retrieval</h3>
+                <p>On LoCoMo retrieval (1,536 questions, every system run in this repository's harness, no LLM calls), Teresis with no model scored <strong>0.684 recall_any@5</strong>. Mem0 OSS hybrid scored <strong>0.564</strong> and mem0 OSS vector-only <strong>0.449</strong>, both with infer=False.</p>
                 <p>In the repository's 100-question LongMemEval_s retrieval test, Teresis with no embedding model scored <strong>0.98 recall_any@5</strong>. Mem0 OSS vector-only scored <strong>0.98</strong>, and mem0 OSS hybrid scored <strong>0.97</strong>. Teresis is therefore within 0.01 of mem0 OSS at recall_any@5 on the same test file.</p>
                 <p>The stricter metrics are less flattering and matter: no-model Teresis scored <strong>0.89 recall_all@10</strong> and <strong>0.888 NDCG@10</strong>, while mem0 OSS vector-only scored <strong>0.96</strong> and <strong>0.903</strong>, and mem0 OSS hybrid scored <strong>0.93</strong> and <strong>0.932</strong>. The test was retrieval-only, used no LLM calls, and mem0 ran with infer=False.</p>
                 <a className="link" href={LONGMEMEVAL} target="_blank" rel="noopener noreferrer">Read the full benchmark caveats</a>
               </article>
               <article className="compare-evidence-panel">
                 <h3>LoCoMo answer accuracy, carefully</h3>
-                <p>Teresis, no model scored <strong>71.36</strong> in one run of the mem0 paper's LoCoMo answer-accuracy method. The often-compared Mem0 figure of <strong>66.88</strong> is quoted from the mem0 paper and was not re-run in this repository. Zep's <strong>65.99</strong> is also quoted from that paper. Newer self-reported provider figures use different models, judges or harnesses, so they are not a ranking.</p>
+                <p>Teresis, no model scored <strong>71.36</strong> in one run of the mem0 paper's LoCoMo answer-accuracy method, against <strong>66.88</strong> for Mem0 (vs Mem0 paper, 2025; Mem0 now self-reports <strong>92.5</strong>). The 66.88 is quoted from the paper and was not re-run here; Zep's <strong>65.99</strong> comes from the same paper. The 92.5 is Mem0's own figure from its own harness with an answer model it does not state. None of these is a like-for-like ranking; the retrieval test on the left is.</p>
                 <a className="link" href={RESULTS} target="_blank" rel="noopener noreferrer">Inspect the result files</a>
               </article>
             </div>
@@ -226,9 +367,9 @@ export function ComparePage() {
                 <p>Teresis has encrypted, user-operated sync bundles and merge commands. It has no managed cloud sync service.</p>
               </article>
               <article>
-                <h3>What about Basic Memory?</h3>
-                <p>Repository notes describe Basic Memory as AGPL-3.0-or-later, built around Markdown notes with a searchable index and MCP note operations, and say it was not demonstrated as a native Hermes memory provider. Its index-only adapter scored <strong>0.5208 recall_any@5</strong> on LoCoMo retrieval; the complete note workflow was not what that adapter exercised.</p>
-                <a className="link" href={BASIC_MEMORY_NOTES} target="_blank" rel="noopener noreferrer">Read the repository notes</a>
+                <h3>Shared with Everett</h3>
+                <p>Everett, the coordination layer for coding-agent sessions, is built to save every fact learned with everett learn to the Teresis memory.db. Everett 2.6.0 writes only the older schema 1, so with Teresis v0.4.0 or later it currently skips that copy with a warning.</p>
+                <a className="link" href={`${BASE}#everett`}>Everett + Teresis</a>
               </article>
             </div>
             <p className="compare-source-note">Sources inside this repository: <a href={BORROWED} target="_blank" rel="noopener noreferrer">borrowed design ideas</a>, <a href={LONGMEMEVAL} target="_blank" rel="noopener noreferrer">benchmark methodology</a>, and <a href={RESULTS} target="_blank" rel="noopener noreferrer">result files</a>.</p>

@@ -108,7 +108,7 @@ export const FAQ = [
   },
   {
     q: 'Does Teresis need a GPU or a model?',
-    a: 'No. Without embeddings it runs on keyword and fuzzy search alone, in milliseconds on a laptop CPU. Embeddings add paraphrase matching.',
+    a: 'No. It works with no model; optional embeddings add semantic recall. Without them it runs on keyword and fuzzy search alone, in milliseconds on a laptop CPU, and writes never call a model either way.',
   },
   {
     q: 'Which agents does Teresis work with?',

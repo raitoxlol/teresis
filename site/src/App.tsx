@@ -22,12 +22,14 @@ import {
   LONGMEMEVAL_METRICS,
   LONGMEMEVAL_NOTE,
   LONGMEMEVAL_ROWS,
+  RELEASE,
   RESULTS_URL,
   SCOPES,
   demoRows,
   scopeChain,
 } from './data';
 import {Lotus} from './components/Lotus';
+import {ANSWERS} from './answers';
 
 const GITHUB = 'https://github.com/raitoxlol/teresis';
 const LICENSE = `${GITHUB}/blob/main/LICENSE`;
@@ -616,6 +618,41 @@ function WorksWith() {
   );
 }
 
+function EverettSection() {
+  return (
+    <section className="section everett-section" id="everett" aria-labelledby="everett-title" style={{'--h': 1, '--hm': 2} as CSSProperties}>
+      <div className="wrap">
+        <div className="section-heading">
+          <h2 id="everett-title">Everett + Teresis</h2>
+          <p>Everett coordinates Claude Code, Codex and other coding-agent sessions. It is built to save every fact it learns to the Teresis memory.db, so the fact is recallable from any MCP client wired to Teresis.</p>
+        </div>
+        <div className="everett-body">
+          <div className="everett-copy">
+            <p>everett learn and the everett_learn tool write each fact to ~/.local/share/teresis/memory.db under scope global or project/&lt;name&gt;. Hermes, the Teresis CLI and the Teresis MCP server read the same file, and everett recall finds facts they saved in the same scopes.</p>
+            <p>Everett's compact 300-word core stays in its own files. Everett writes with a Rust port of the store: keyword and fuzzy matching, no vectors.</p>
+            <p>Current status: Everett 2.6.0 writes only to the older schema-1 file. Teresis v0.4.0 and later upgrade memory.db to schema 4, and Everett then skips the copy with a warning. The link works again once Everett supports the current schema.</p>
+            <a className="link" href="https://www.raitox.tech/everett">Everett: coordination for coding agents</a>
+          </div>
+          <div className="code-window" data-ui="code" aria-label="What each side reads and writes">
+            <dl className="everett-rows">
+              {EVERETT_ROWS.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+            </dl>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+const EVERETT_ROWS = [
+  ['everett learn', 'writes memory.db (schema 1)'],
+  ['memory_recall (any MCP client)', 'reads memory.db'],
+  ['everett recall', 'reads memory.db'],
+  ['Everett core (300 words)', '~/.everett/core/'],
+  ['EVERETT_MEMORY_DB', 'another path, or off'],
+  ['Everett 2.6.0 accepts', 'schema 1 only'],
+] as const;
+
 function Statement() {
   return (
     <section className="section section--keeps statement-section ground-surface" id="keeps" aria-labelledby="keeps-title" data-statement style={{'--h': 1, '--hm': 1} as CSSProperties}>
@@ -735,10 +772,10 @@ function MetricRows({rows, metrics, note, label}: {rows: BenchRow[]; metrics: Me
 function BenchmarkExplorer() {
   const [active, setActive] = useState(0);
   const tabs = [
+    {id: 'locomo', label: 'LoCoMo retrieval'},
+    {id: 'longmemeval', label: 'LongMemEval'},
     {id: 'qa', label: 'LoCoMo answers'},
     {id: 'e2e', label: '200-fact run'},
-    {id: 'longmemeval', label: 'LongMemEval'},
-    {id: 'locomo', label: 'LoCoMo'},
     {id: 'reported', label: 'Provider claims'},
     {id: 'corrections', label: 'Corrections'},
     {id: 'live', label: 'Live in Hermes'},
@@ -749,24 +786,28 @@ function BenchmarkExplorer() {
       <div className="wrap">
         <div className="section-heading">
           <h2 id="bench-title">Teresis benchmark results</h2>
-          <p>Answer accuracy on LoCoMo, corrections, retrieval, and a live Hermes test.</p>
+          <p>Like-for-like first: in the two retrieval tabs, every system was run here, in the same harness, on the same data. Then answer accuracy, corrections and a live Hermes test.</p>
         </div>
         <div className="bench-interface ui ui-panel" data-visual>
         <TabButtons items={tabs} active={active} select={setActive} prefix="bench" />
         <div className="bench-panel" role="tabpanel" id="bench-panel-0" aria-labelledby="bench-tab-0" hidden={active !== 0}>
-        <div className="live-totals">
-            <div><strong>71.36%</strong><span>Teresis, no model, LoCoMo answers</span></div>
-            <div><strong>66.88%</strong><span>Mem0, quoted from the mem0 paper and not re-run here</span></div>
+          <div className="live-totals">
+            <div><strong>0.684</strong><span>Teresis, no model, LoCoMo recall_any@5</span></div>
+            <div><strong>0.564</strong><span>mem0 OSS hybrid, infer=False, same harness</span></div>
+          </div>
+          <MetricRows rows={LOCOMO_ROWS} metrics={LOCOMO_METRICS} note={LOCOMO_NOTE} label="LoCoMo" />
+        </div>
+        <div className="bench-panel" role="tabpanel" id="bench-panel-1" aria-labelledby="bench-tab-1" hidden={active !== 1}>
+          <MetricRows rows={LONGMEMEVAL_ROWS} metrics={LONGMEMEVAL_METRICS} note={LONGMEMEVAL_NOTE} label="LongMemEval" />
+        </div>
+        <div className="bench-panel" role="tabpanel" id="bench-panel-2" aria-labelledby="bench-tab-2" hidden={active !== 2}>
+          <div className="live-totals">
+            <div><strong>71.36%</strong><span>Teresis, no model, LoCoMo answers, one run</span></div>
+            <div><strong>66.88%</strong><span>Mem0, vs Mem0 paper, 2025 (Mem0 now self-reports 92.5)</span></div>
           </div>
           <MetricRows rows={QA_ROWS} metrics={QA_METRICS} note={QA_NOTE} label="LoCoMo answers" />
         </div>
-        <div className="bench-panel" role="tabpanel" id="bench-panel-1" aria-labelledby="bench-tab-1" hidden={active !== 1}><E2ETable /></div>
-        <div className="bench-panel" role="tabpanel" id="bench-panel-2" aria-labelledby="bench-tab-2" hidden={active !== 2}>
-          <MetricRows rows={LONGMEMEVAL_ROWS} metrics={LONGMEMEVAL_METRICS} note={LONGMEMEVAL_NOTE} label="LongMemEval" />
-        </div>
-        <div className="bench-panel" role="tabpanel" id="bench-panel-3" aria-labelledby="bench-tab-3" hidden={active !== 3}>
-          <MetricRows rows={LOCOMO_ROWS} metrics={LOCOMO_METRICS} note={LOCOMO_NOTE} label="LoCoMo" />
-        </div>
+        <div className="bench-panel" role="tabpanel" id="bench-panel-3" aria-labelledby="bench-tab-3" hidden={active !== 3}><E2ETable /></div>
         <div className="bench-panel" role="tabpanel" id="bench-panel-4" aria-labelledby="bench-tab-4" hidden={active !== 4}>
           <h3>What each provider reports about itself</h3>
           <ol className="metric-list">
@@ -825,6 +866,7 @@ function InstallSection() {
               <div><dt>File</dt><dd>~/.local/share/teresis/memory.db</dd></div>
               <div><dt>Dependencies</dt><dd>none</dd></div>
               <div><dt>Licence</dt><dd>Apache 2.0</dd></div>
+              <div><dt>Latest release</dt><dd><a href={RELEASE.url} target="_blank" rel="noopener noreferrer">{RELEASE.version} ({RELEASE.date})</a></dd></div>
             </dl>
           </div>
           <div className="install-right">
@@ -887,7 +929,8 @@ function Closing() {
                 <p className="t-small muted">Release notes only.</p>
               </form>
             </div>
-            <div className="footer-col"><h3>Page</h3><a href="#try">Try it</a><a href="#how">Method</a><a href="#works-with">Works with</a><a href="#benchmarks">Benchmarks</a><a href="#questions">Questions</a><a href={`${BASE}compare/`}>Compare</a></div>
+            <div className="footer-col"><h3>Page</h3><a href="#try">Try it</a><a href="#how">Method</a><a href="#works-with">Works with</a><a href="#benchmarks">Benchmarks</a><a href="#questions">Questions</a><a href={`${BASE}compare`}>Compare</a></div>
+            <div className="footer-col"><h3>Questions</h3>{ANSWERS.map((page) => <a href={`${BASE}${page.slug}`} key={page.slug}>{page.title}</a>)}<a href="#everett">Everett + Teresis</a></div>
             <div className="footer-col"><h3>Source</h3><a href={GITHUB} target="_blank" rel="noopener noreferrer">GitHub</a><a href={LICENSE} target="_blank" rel="noopener noreferrer">Apache 2.0</a><a href={RESULTS_URL} target="_blank" rel="noopener noreferrer">Benchmark results</a></div>
           </div>
           <div className="footer-legal"><span>Apache 2.0 · τήρησις, faithful keeping · Product names and logos are trademarks of their owners.</span></div>
@@ -948,6 +991,7 @@ export function App() {
         <GuidedTerminal />
         <HowSection />
         <WorksWith />
+        <EverettSection />
         <Statement />
         <BenchmarkExplorer />
         <InstallSection />

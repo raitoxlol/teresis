@@ -12,7 +12,7 @@ if (!template.includes(rootMarker)) {
 }
 
 const serverEntry = pathToFileURL(resolve(root, 'dist-server/entry-server.js')).href;
-const {renderHome, renderCompare} = await import(serverEntry);
+const {renderHome, renderCompare, renderAnswer, ANSWERS} = await import(serverEntry);
 
 function inject(templateHtml, appHtml) {
   const html = templateHtml.replace(rootMarker, `<div id="root">${appHtml}</div>`);
@@ -38,7 +38,7 @@ const homeDescription = 'One SQLite file shared by Hermes, Claude Code, Codex an
 
 // One graph per page: the page itself, plus the application and its source code, which keep
 // stable ids so both pages describe the same entities.
-function jsonLd({url, name, description}) {
+function jsonLd({url, name, description, faq}) {
   const graph = [
     {
       '@type': 'WebPage',
@@ -77,6 +77,15 @@ function jsonLd({url, name, description}) {
       targetProduct: {'@id': `${HOME_URL}#software`},
     },
   ];
+  if (faq) {
+    graph.push({
+      '@type': 'FAQPage',
+      '@id': `${url}#faq`,
+      url,
+      isPartOf: {'@id': `${url}#webpage`},
+      mainEntity: [{'@type': 'Question', name: faq.question, acceptedAnswer: {'@type': 'Answer', text: faq.answer}}],
+    });
+  }
   const json = JSON.stringify({'@context': 'https://schema.org', '@graph': graph}).replace(/</g, '\\u003c');
   return `<script type="application/ld+json">${json}</script>`;
 }
@@ -89,42 +98,70 @@ function addHead(html, markup) {
 const homeHtml = addHead(inject(template, renderHome()), jsonLd({url: HOME_URL, name: homeTitle, description: homeDescription}));
 writeFileSync(templatePath, homeHtml);
 
-const compareTitle = 'Teresis vs Mem0, Zep and Letta: honest comparison';
-const compareDescription = 'A factual comparison of Teresis with Mem0, Zep, Letta and Basic Memory: local SQLite memory, deterministic writes, scopes, history, trade-offs and when another system fits better.';
-let compare = inject(template, renderCompare());
-compare = replaceAllOnce(compare, [
-  [`<title>${homeTitle}</title>`, `<title>${compareTitle}</title>`],
-  [`<meta name="description" content="${homeDescription}">`, `<meta name="description" content="${compareDescription}">`],
-  [`<meta property="og:description" content="${homeDescription}">`, `<meta property="og:description" content="${compareDescription}">`],
-  [`<meta property="og:title" content="${homeTitle}">`, `<meta property="og:title" content="${compareTitle}">`],
-  [`<meta name="twitter:title" content="${homeTitle}">`, `<meta name="twitter:title" content="${compareTitle}">`],
-  [`<meta name="twitter:description" content="${homeDescription}">`, `<meta name="twitter:description" content="${compareDescription}">`],
-  [`<link rel="canonical" href="${HOME_URL}">`, `<link rel="canonical" href="${COMPARE_URL}">`],
-  [`<meta property="og:url" content="${HOME_URL}">`, `<meta property="og:url" content="${COMPARE_URL}">`],
-], 'comparison page');
-compare = addHead(compare, jsonLd({url: COMPARE_URL, name: compareTitle, description: compareDescription}));
-
-// The comparison is complete as static HTML. Drop only the React application bundle; public
-// enhancement scripts (navigation, forms and motion) remain available.
-compare = compare.replace(/\n?\s*<script type="module" crossorigin src="\/teresis\/app\/index-[^"]+\.js"><\/script>/, '');
+const escapeAttr = (text) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const analyticsChunk = readdirSync(resolve(root, 'dist/app')).find((file) => /^analytics-[\w-]+\.js$/.test(file));
 if (!analyticsChunk) throw new Error('dist/app is missing the analytics entry chunk');
-const enhancementTags = [
-  '<script type="module" src="/teresis/assets/system.js"></script>',
-  `<script type="module" src="/teresis/app/${analyticsChunk}"></script>`,
-].join('\n');
-compare = compare.replace('</body>', `${enhancementTags}\n</body>`);
 
-const comparePath = resolve(root, 'dist/compare/index.html');
-mkdirSync(dirname(comparePath), {recursive: true});
-writeFileSync(comparePath, compare);
+// Copy buttons on static pages: no React, so a few lines of plain script.
+const copyScript = `<script>document.addEventListener('click',async(e)=>{const b=e.target.closest('[data-copy]');if(!b)return;const t=b.getAttribute('data-copy');try{await navigator.clipboard.writeText(t)}catch{const a=document.createElement('textarea');a.value=t;a.style.position='fixed';a.style.opacity='0';document.body.append(a);a.select();document.execCommand('copy');a.remove()}const l=b.textContent;b.textContent='Copied';setTimeout(()=>{b.textContent=l},1600)})</script>`;
 
-for (const [file, needle] of [
+// A static page under /teresis/<slug>: its own title, description and canonical, the shared
+// JSON-LD graph, and no React bundle. Public enhancement scripts (navigation, forms) remain.
+function staticPage({slug, title, description, appHtml, faq, copy}) {
+  const url = `${SITE}/${slug}`;
+  const t = escapeAttr(title);
+  const d = escapeAttr(description);
+  let html = inject(template, appHtml);
+  html = replaceAllOnce(html, [
+    [`<title>${homeTitle}</title>`, `<title>${t}</title>`],
+    [`<meta name="description" content="${homeDescription}">`, `<meta name="description" content="${d}">`],
+    [`<meta property="og:description" content="${homeDescription}">`, `<meta property="og:description" content="${d}">`],
+    [`<meta property="og:title" content="${homeTitle}">`, `<meta property="og:title" content="${t}">`],
+    [`<meta name="twitter:title" content="${homeTitle}">`, `<meta name="twitter:title" content="${t}">`],
+    [`<meta name="twitter:description" content="${homeDescription}">`, `<meta name="twitter:description" content="${d}">`],
+    [`<link rel="canonical" href="${HOME_URL}">`, `<link rel="canonical" href="${url}">`],
+    [`<meta property="og:url" content="${HOME_URL}">`, `<meta property="og:url" content="${url}">`],
+  ], slug);
+  html = addHead(html, jsonLd({url, name: title, description, faq}));
+  const before = html;
+  html = html.replace(/\n?\s*<script type="module" crossorigin src="\/teresis\/app\/index-[^"]+\.js"><\/script>/, '');
+  if (html === before) throw new Error(`${slug}: React bundle tag not found`);
+  const tags = [
+    '<script type="module" src="/teresis/assets/system.js"></script>',
+    `<script type="module" src="/teresis/app/${analyticsChunk}"></script>`,
+  ];
+  if (copy) tags.push(copyScript);
+  html = html.replace('</body>', `${tags.join('\n')}\n</body>`);
+  const path = resolve(root, `dist/${slug}/index.html`);
+  mkdirSync(dirname(path), {recursive: true});
+  writeFileSync(path, html);
+  return path;
+}
+
+const compareTitle = 'Teresis vs Mem0, Zep, Letta, Basic Memory and others: honest comparison';
+const compareDescription = 'A factual comparison of Teresis with Mem0, Zep, Letta, Basic Memory, the official MCP memory server, Engram, and the Hermes Holographic and Mnemosyne providers: storage, write path, history, trade-offs and when another system fits better.';
+const comparePath = staticPage({slug: 'compare', title: compareTitle, description: compareDescription, appHtml: renderCompare()});
+
+const checks = [
   [templatePath, 'Tell your agents once'],
-  [comparePath, 'Teresis vs Mem0, Zep and Letta'],
-]) {
+  [comparePath, 'Teresis vs Mem0, Zep, Letta and others'],
+];
+for (const page of ANSWERS) {
+  const answer = page.answer.join(' ').replace(/`/g, '');
+  const path = staticPage({
+    slug: page.slug,
+    title: page.title,
+    description: page.description,
+    appHtml: renderAnswer(page.slug),
+    faq: {question: page.question, answer},
+    copy: true,
+  });
+  checks.push([path, page.command.code.replace(/&/g, '&amp;').replace(/"/g, '&quot;')]);
+}
+
+for (const [file, needle] of checks) {
   const html = readFileSync(file, 'utf8');
   if (!html.includes(needle)) throw new Error(`${file} is missing expected prerendered text: ${needle}`);
 }
 
-console.log('Prerendered dist/index.html and dist/compare/index.html');
+console.log(`Prerendered ${checks.length} pages: ${checks.map(([file]) => file.replace(`${root}/`, '')).join(', ')}`);
