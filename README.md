@@ -8,14 +8,16 @@ Website: https://www.raitox.tech/teresis · Comparison: https://www.raitox.tech/
 
 ## Start with Hermes
 
-With Hermes already installed, install the Teresis CLI in its own environment and select it for
-your profile:
+With Hermes and [uv](https://docs.astral.sh/uv/) installed, one command adds Teresis to your
+default profile:
 
 ```bash
-pipx install git+https://github.com/raitoxlol/teresis.git
-teresis hermes install --activate --profile default
-hermes --profile default memory status
+uvx --from git+https://github.com/raitoxlol/teresis teresis hermes install --activate --profile default
 ```
+
+Check it with `hermes --profile default memory status`. To keep the `teresis` CLI around instead,
+run `pipx install git+https://github.com/raitoxlol/teresis.git`, then
+`teresis hermes install --activate --profile default`.
 
 Look for `Provider:  teresis` and `Status:    available`. Start a new session. To check memory
 across sessions, ask Hermes to use `memory_remember` to save a test fact, then use `memory_recall`
