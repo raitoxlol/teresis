@@ -90,8 +90,21 @@ TOOLS: list[dict[str, Any]] = [
                           "description": "Time-travel query: the answer as it was at this moment, including "
                           "versions superseded since. A unix timestamp or an ISO 8601 date/datetime "
                           "('2026-03-01' or '2026-03-01T12:30:00Z'; a naive time is UTC)."},
+                "detail": {"type": "string", "enum": ["full", "index"], "default": "full",
+                           "description": "'index': one short line per hit with its id and the token "
+                           "count of its full text; then fetch the ones you need with memory_get."},
             },
             "required": ["query"],
+        },
+    },
+    {
+        "name": "memory_get",
+        "description": "Full text of memories by id, e.g. the ones picked from memory_recall detail='index'.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"ids": {"type": "array", "items": {"type": "string"}, "minItems": 1,
+                                   "maxItems": MAX_K}},
+            "required": ["ids"],
         },
     },
     {
@@ -186,7 +199,7 @@ TOOLS: list[dict[str, Any]] = [
     },
 ]
 
-_READONLY = {"memory_recall", "memory_context", "memory_history", "memory_stats", "memory_conflicts",
+_READONLY = {"memory_recall", "memory_get", "memory_context", "memory_history", "memory_stats", "memory_conflicts",
              "memory_why"}
 for _t in TOOLS:
     _t["annotations"] = {"readOnlyHint": _t["name"] in _READONLY, "destructiveHint": _t["name"] == "memory_forget"}
@@ -377,6 +390,48 @@ def _fmt(mems) -> str:
     return text
 
 
+INDEX_SUMMARY_CHARS = 80
+
+
+def _summary(content: str, n: int = INDEX_SUMMARY_CHARS) -> str:
+    """One line of at most ``n`` characters: the start of the memory, whitespace collapsed."""
+    line = " ".join((content or "").split())
+    return line if len(line) <= n else line[: n - 1].rstrip() + "…"
+
+
+def full_tokens(m) -> int:
+    """Token count of ``m`` as a full-detail recall or memory_get prints it (the same counter as
+    ``budget_tokens``). Deterministic: the same memory always costs the same."""
+    return _text.estimate_tokens(_fmt([m]))
+
+
+def _fmt_index(mems) -> str:
+    if not mems:
+        return "No memories found."
+    lines = []
+    for m in mems:
+        kind = f"candidate:{m.meta.get('candidate_kind', '?')}" if m.kind == "candidate" else m.kind
+        lines.append(f"[{m.id}] ({kind}, {m.scope}) {_summary(m.content)} · {full_tokens(m)} tokens")
+    text = "\n".join(lines)
+    if len(text) > MAX_TOOL_OUTPUT_CHARS:
+        text = text[:MAX_TOOL_OUTPUT_CHARS] + f"\n... [truncated, {len(lines)} results; narrow the query or lower k]"
+    return text
+
+
+def recall_cost(text: str, shown, more) -> dict:
+    """Token accounting for a recall reply. ``shown_tokens`` counts ``text`` exactly as returned
+    (before the footer); ``more`` are the other matches the same search ranked (its candidate pool,
+    not every row that shares a word) and ``more_tokens`` what they would cost in full."""
+    return {"shown_tokens": _text.estimate_tokens(text), "shown": len(shown),
+            "more": len(more), "more_tokens": sum(full_tokens(m) for m in more),
+            "counter": "chars/4, as budget_tokens"}
+
+
+def cost_footer(cost: dict) -> str:
+    return (f"~{cost['shown_tokens']:,} tokens shown; {cost['more']} more match{'' if cost['more'] == 1 else 'es'} "
+            f"(~{cost['more_tokens']:,} tokens)")
+
+
 class Server:
     def __init__(self, store: MemoryStore, default_scope: str | list[str] = "global", scope_guard=None,
                  allow_private: bool = False):
@@ -558,14 +613,49 @@ class Server:
             return msg, r.to_dict()
         if name == "memory_recall":
             scope, inherit = self._guarded_read(a)
+            detail = str(a.get("detail") or "full")
+            if detail not in ("full", "index"):
+                raise ValueError(f"detail must be 'full' or 'index', got {detail!r}")
+            rest: list = []  # what else ranked, from the same search; only counted, never shown
             mems = s.recall(
                 a.get("query", ""), scope=scope, inherit=inherit, kinds=a.get("kinds"),
                 tags=a.get("tags"), k=_clamp_int(a.get("k", 8), 1, MAX_K), budget_tokens=_budget(a.get("budget_tokens")),
                 as_of=parse_as_of(a.get("as_of")),
-                touch=self.touch,
+                touch=self.touch, rest=rest,
             )
-            mems = s.abstain_weak(a.get("query", ""), mems, scope=scope, inherit=inherit)
-            return _fmt(mems), {"memories": _clip_dicts(mems)}
+            kept = {m.id for m in s.abstain_weak(a.get("query", ""), mems + rest, scope=scope, inherit=inherit)}
+            mems = [m for m in mems if m.id in kept]
+            more = [m for m in rest if m.id in kept]
+            if detail == "index":
+                text = _fmt_index(mems)
+                cost = recall_cost(text, mems, more)
+                index = [{"id": m.id, "kind": m.kind, "scope": m.scope, "summary": _summary(m.content),
+                          "tokens": full_tokens(m), "revision": m.revision} for m in mems]
+                return f"{text}\n{cost_footer(cost)}", {"index": index, "cost": cost}
+            text = _fmt(mems)
+            return text, {"memories": _clip_dicts(mems), "cost": recall_cost(text, mems, more)}
+        if name == "memory_get":
+            ids = a.get("ids")
+            if isinstance(ids, str):
+                ids = [ids]
+            if not isinstance(ids, (list, tuple)) or not ids:
+                raise ValueError("memory_get needs ids: a list of memory ids")
+            ids = list(dict.fromkeys(str(i) for i in ids))[:MAX_K]
+            found, missing = [], []
+            for mid in ids:
+                m = s.get(mid)
+                if m is None or m.deleted_at or not self._scope_ok(m.scope):
+                    missing.append(mid)  # unreadable is reported like absent: no existence oracle
+                else:
+                    found.append(self._hide_successor(m))
+            if self.touch:
+                s._touch([m.id for m in found])
+            text = _fmt(found)
+            if missing:
+                text += f"\nnot found: {', '.join(_clip(i, 64) for i in missing)}"
+            data = {"memories": _clip_dicts(found), "missing": missing,
+                    "cost": recall_cost(text, found, [])}
+            return f"{text}\n~{data['cost']['shown_tokens']:,} tokens shown", data
         if name == "memory_context":
             scope, inherit = self._guarded_read({"scope": a.get("scope")})
             block = s.context(scope, query=a.get("query", ""),
