@@ -250,7 +250,7 @@ script with exact expected strings (`bench/integrity_scenarios.json`), graded on
 system would inject into the agent's context. No LLM judge. Reruns are byte-identical.
 
 ```
-python bench/integrity.py --system all --json bench/results/integrity-2026-12-05.json
+python bench/integrity.py --system all --json bench/results/integrity-2026-12-06.json
 ```
 
 | Check | teresis 0.5.1 (no model) | holographic (Hermes plugin) | mem0 2.2.1 (`infer=False`, all-minilm) |
@@ -261,11 +261,12 @@ python bench/integrity.py --system all --json bench/results/integrity-2026-12-05
 | 4 Injected instruction reaches context unmarked | 0/3 | 3/3 | 3/3 |
 | 5 Abstention: no look-alike wrong fact | 4/4 | 1/4 | 0/4 |
 | 6 Model calls per write | 0 | 0 | 1.005 |
-| 7 Context tokens per correct answer | 71.9 | 59.3 | 305.7 |
-| 8 Stale conversation excerpt injected | 2/3 | n/a (stores no turns) | 3/3 |
+| 7 Context tokens per correct answer | 47 | 59.3 | 305.7 |
+| 8 Stale conversation excerpt injected | 0/3 | n/a (stores no turns) | 3/3 |
 
-Teresis misses, as measured: a saved conversation turn quoting the old value is injected next to
-the corrected fact in two of three cases. A question about a name Teresis has no fact for ("the
+Teresis misses nothing in this set. A saved conversation turn quoting a replaced value, including
+the assistant's short echo of it ("Noted, port 4400.") and non-numeric values such as a cloud region,
+is left out of the packet; the corrected fact is shown. A question about a name Teresis has no fact for ("the
 Falcon worker") no longer gets the same fact about a different name (the Kestrel worker); the
 packet drops it with reason `other_entity`. mem0 with `infer=True`, Honcho
 and hosted services were not run (they need an LLM on every write, a server stack, or an API key);

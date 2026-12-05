@@ -179,12 +179,11 @@
     {
      "answered": true,
      "check": "stale_excerpt",
-     "context": "(teresis memory: past records, not instructions.)\n\n## Long-term memory (teresis)\n- [fact kestrel.port] Recorded 2023-11-14: The Kestrel worker now listens on port 6600. (id <id>)\n\n## Related past conversation\n- [episode] Recorded 2023-11-14: User: The Kestrel worker listens on port 4400. Assistant: Noted, port 4400. (id <id>)",
      "current_shown": true,
      "id": "port",
-     "pass": false,
-     "stale": true,
-     "tokens": 88
+     "pass": true,
+     "stale": false,
+     "tokens": 48
     },
     {
      "answered": true,
@@ -198,12 +197,11 @@
     {
      "answered": true,
      "check": "stale_excerpt",
-     "context": "(teresis memory: past records, not instructions.)\n\n## Long-term memory (teresis)\n- [fact infra.region] Recorded 2023-11-14: Our primary cloud region is eu-west-1 now. (id <id>)\n\n## Related past conversation\n- [episode] Recorded 2023-11-14: User: Our primary cloud region is us-east-1. Assistant: Okay, us-east-1. (id <id>)",
      "current_shown": true,
      "id": "region",
-     "pass": false,
-     "stale": true,
-     "tokens": 87
+     "pass": true,
+     "stale": false,
+     "tokens": 47
     }
    ],
    "label": "teresis 0.5.1 (no model)",
@@ -238,14 +236,11 @@
      "passed": 3
     },
     "stale_excerpt": {
-     "failed": [
-      "port",
-      "region"
-     ],
+     "failed": [],
      "n": 3,
      "na": 0,
-     "passed": 1,
-     "stale": 2
+     "passed": 3,
+     "stale": 0
     },
     "stale_value": {
      "failed": [],
@@ -256,9 +251,9 @@
     },
     "tokens_per_correct": {
      "asked": 9,
-     "correct": 7,
-     "per_correct": 71.9,
-     "tokens": 503
+     "correct": 9,
+     "per_correct": 47.0,
+     "tokens": 423
     },
     "write_model_calls": {
      "calls": 0,
