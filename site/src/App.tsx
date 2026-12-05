@@ -30,7 +30,7 @@ import {
   type BenchRow,
   type Metric,
 } from './data';
-import {Mark} from './components/Lotus';
+import {Lotus, Mark} from './components/Lotus';
 import {Arrow, BASE, CopyButton, GITHUB, SiteFooter, SiteNav, type NavLink} from './components/Chrome';
 
 const REDUCED = '(prefers-reduced-motion: reduce)';
@@ -221,20 +221,54 @@ function Hero() {
 /* ------------------------------------------------------------------ Write path */
 
 function WritePath() {
+  // 6 = the lotus complete. 1-5 = that step's petal new, earlier ones ghosted, later ones unlit.
+  const [step, setStep] = useState(6);
+  const [hover, setHover] = useState<number | null>(null);
+  const plate = useRef<HTMLDivElement>(null);
+
+  // Assemble the lotus once, petal by petal, the first time the plate scrolls into view.
+  useEffect(() => {
+    const el = plate.current;
+    if (!el || window.matchMedia(REDUCED).matches || !('IntersectionObserver' in window)) return;
+    const timers: number[] = [];
+    const io = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      io.disconnect();
+      [1, 2, 3, 4, 5, 6].forEach((n, k) => timers.push(window.setTimeout(() => setStep(n), 120 + k * 650)));
+    }, {threshold: 0.45});
+    io.observe(el);
+    return () => { io.disconnect(); timers.forEach((id) => window.clearTimeout(id)); };
+  }, []);
+
+  const shown = hover ?? step;
+  const current = shown >= 1 && shown <= 5 ? WRITE_PATH[shown - 1] : null;
+
   return (
     <section className="section section--plate" id="write-path" aria-labelledby="write-title">
       <div className="wrap">
-        <div className="section-head">
-          <h2 id="write-title">The write path, in five steps</h2>
-          <p className="lead">Every memory_remember runs the same deterministic rules. No model reads the text, so the same write always lands the same way.</p>
+        <div className="path-head">
+          <div className="path-copy">
+            <h2 id="write-title">The write path, in five steps</h2>
+            <p className="lead">Every memory_remember runs the same deterministic rules. No model reads the text, so the same write always lands the same way.</p>
+          </div>
+          <figure className="path-plate" ref={plate}>
+            <Lotus step={shown} grid pad={0.18} className="path-lotus" />
+            <figcaption aria-live="off">
+              {current ? <><b>{shown}</b>{current.title}</> : <><b>5</b>Five steps, the lotus complete</>}
+            </figcaption>
+          </figure>
         </div>
-        <ol className="path-steps">
-          {WRITE_PATH.map((step, i) => (
-            <li className="path-step" key={step.title}>
+        <ol className="path-steps" onMouseLeave={() => setHover(null)}>
+          {WRITE_PATH.map((item, i) => (
+            <li
+              className={`path-step${shown === i + 1 ? ' is-active' : ''}`}
+              key={item.title}
+              onMouseEnter={() => setHover(i + 1)}
+            >
               <span className="path-n" aria-hidden="true">{i + 1}</span>
-              <h3><span className="sr-only">Step {i + 1}: </span>{step.title}</h3>
-              <p>{step.body}</p>
-              <code className={`path-out path-out--${step.tone}`}>{step.out}</code>
+              <h3><span className="sr-only">Step {i + 1}: </span>{item.title}</h3>
+              <p>{item.body}</p>
+              <code className={`path-out path-out--${item.tone}`}>{item.out}</code>
             </li>
           ))}
         </ol>
@@ -761,6 +795,7 @@ export function App() {
         <div className="close">
           <h2>Tell your agents once. <span>They keep it.</span></h2>
           <div className="close-side">
+            <Lotus pad={0} className="close-lotus" />
             <div className="hero-cmd">
               <code><b>$ </b>pipx install git+https://<wbr />github.com/<wbr />raitoxlol/<wbr />teresis.git</code>
               <CopyButton text={PIPX} label="Copy the pipx install command" />

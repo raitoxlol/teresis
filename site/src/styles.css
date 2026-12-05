@@ -348,6 +348,33 @@ h3 { font-family: var(--font-text); font-size: 19px; line-height: 1.3; font-weig
 /* ------------------------------------------------------------------ Write path (Pond Deep plate) */
 .section--plate { background: var(--bg-2) var(--lattice) repeat; background-size: var(--lattice-size); background-position: var(--lattice-pos); }
 .section--plate .lead { color: var(--ink-2); }
+.path-head { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 32px 56px; align-items: center; margin-bottom: clamp(32px, 4vw, 56px); }
+.path-copy { display: grid; gap: 22px; align-content: center; }
+.path-copy h2 { max-width: 15ch; }
+.path-plate { justify-self: end; display: grid; gap: 14px; width: min(100%, 380px); margin: 0; }
+.path-plate figcaption { display: flex; align-items: baseline; gap: 12px; min-height: 1.6em; color: var(--ink-2); font-size: 15px; }
+.path-plate figcaption b { font: 400 26px/1 var(--font-display); color: var(--ochre); font-variant-numeric: lining-nums; }
+
+/* The lotus plate: generated petals on the 30-60-90 grid (DESIGN.md, signature). */
+.lotus { display: block; width: 100%; height: auto; overflow: visible; }
+.lotus .tile { fill: none; stroke: var(--ochre); stroke-opacity: .2; stroke-width: .2; }
+.lotus .petal { fill: var(--ochre); stroke: var(--ochre); stroke-width: 0; transition: opacity .5s var(--ease), fill-opacity .5s var(--ease), stroke-width .3s var(--ease); }
+.lotus .petal.on, .lotus .petal.new { opacity: 1; }
+.lotus .petal.new { animation: petal-land .6s var(--ease) both; transform-box: fill-box; transform-origin: center; }
+.lotus .petal.ghost { opacity: .36; }
+.lotus .petal.off { fill-opacity: 0; stroke-width: .6; stroke-opacity: .55; }
+@keyframes petal-land { from { opacity: 0; transform: scale(.94); } to { opacity: 1; transform: none; } }
+.path-lotus { border: 1px solid var(--line); border-radius: var(--r); background: var(--bg); }
+.path-step { transition: opacity .35s var(--ease); }
+.path-steps:hover .path-step:not(.is-active) { opacity: .55; }
+.path-step.is-active::before { background: var(--ochre); }
+.close-lotus { width: 88px; margin-bottom: 12px; }
+@media (max-width: 860px) {
+  .path-head { grid-template-columns: 1fr; }
+  .path-plate { justify-self: start; width: min(100%, 240px); }
+  .close-lotus { width: 64px; }
+}
+
 .path-steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border-top: 1px solid var(--line); }
 .path-step { position: relative; display: grid; grid-template-rows: auto auto 1fr auto; gap: 14px; padding: 26px 22px 24px 0; }
 .path-step + .path-step { padding-left: 22px; border-left: 1px solid var(--line); }

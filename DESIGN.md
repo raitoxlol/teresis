@@ -244,8 +244,11 @@ Soft and decisive: one filled metal action, everything else is a drawn outline.
 ### Session Replay (signature)
 Three flat panels on a Pond Deep plate: a Claude Code session that calls `memory_remember`, the `memory.db` rows between them, and a later Codex session that calls `memory_recall` and gets the fact back. The write is drawn in Sage, the recalled answer and the current row in ochre, the superseded row in Lichen with a strike. Thin hairline beams join the panels; there is no glow. The replay plays once on load with CSS only, has a Replay ghost button, and shows the finished state with no JS and under reduced motion. The memory id is a button in all three places: hovering or focusing it fills every copy in ochre. The bar labels it an illustrative replay.
 
+### Lotus Plate (signature)
+The write path's five steps are the lotus's five petals, in order: centre, mid pair, outer pair. The plate sits beside the section head: the generated lotus on its own 30-60-90 grid (20% stroke) in a Field-coloured 12px panel, with a caption naming the step. When the plate first scrolls into view the petals land one at a time; the newest is full ochre, earlier ones ghost to 36%, later ones are hairline outlines, and the lotus ends complete. Hovering a step shows its petal and dims the other steps. Without JS and under reduced motion the lotus is complete and still. The closing section repeats the mark, solid and without the grid.
+
 ### Write Path Step
-- **Style:** five columns on Pond Deep: an ochre Cormorant numeral, a title, a Sage body and a Fragment Mono output panel with the real CLI string. Column rules are Etched Rule; the last step's output is ochre.
+- **Style:** five columns on Pond Deep: an ochre Cormorant numeral, a title, a Sage body and a Fragment Mono output panel with the real CLI string. Column rules are Etched Rule; the active step's top rule and the last step's output are ochre.
 
 ### Guided Run
 - **Style:** a CLI panel beside a live `memory.db` table. Ten numbered step pills under it; the current step has an ochre outline and wash. Current rows read ochre, superseded rows Lichen with a strike. "Run next command" is a ghost control, not a second ochre fill.
