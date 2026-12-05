@@ -57,6 +57,7 @@ class UiTests(unittest.TestCase):
         self.assertIn("teresis", body)
         self.assertIn("memory inspector", body)
         self.assertIn("tabReview", body)
+        self.assertIn("tabConflicts", body)
         self.assertIn("esc(r.content)", body)
         self.assertIn('"Content-Type": "application/json"', body)
 
@@ -80,15 +81,16 @@ class UiTests(unittest.TestCase):
                     self.assertIn(err.code, (403, 415), path)
 
     def test_review_get_rejects_browser_cross_site_shapes(self):
-        for headers in (
-            {"Authorization": "Bearer tok", "Origin": "http://evil.example"},
-            {"Authorization": "Bearer tok", "Host": "evil.example"},
-        ):
-            req = urllib.request.Request(self.base + "/api/review", headers=headers)
-            with self.assertRaises(urllib.error.HTTPError) as caught:
-                urllib.request.urlopen(req)
-            with caught.exception as err:
-                self.assertEqual(err.code, 403)
+        for path in ("/api/review", "/api/conflicts"):
+            for headers in (
+                {"Authorization": "Bearer tok", "Origin": "http://evil.example"},
+                {"Authorization": "Bearer tok", "Host": "evil.example"},
+            ):
+                req = urllib.request.Request(self.base + path, headers=headers)
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    urllib.request.urlopen(req)
+                with caught.exception as err:
+                    self.assertEqual(err.code, 403)
 
     def test_stats_scopes_and_list(self):
         _, stats = self.get("/api/stats")
@@ -108,6 +110,22 @@ class UiTests(unittest.TestCase):
     def test_recall_endpoint(self):
         _, hits = self.get("/api/recall?q=postgres&scope=project/atlas")
         self.assertEqual(hits[0]["id"], self.mem.id)
+
+    def test_conflicts_endpoint_lists_likely_contradictions(self):
+        older = self.store.remember(
+            "Atlas deployment uses PostgreSQL in production", scope="project/conflict")
+        newer = self.store.remember(
+            "Atlas deployment uses SQLite in production", scope="project/conflict")
+        _, rows = self.get("/api/conflicts?scope=project/conflict")
+        self.assertEqual(len(rows), 1)
+        pair = rows[0]
+        self.assertEqual((pair["newer"]["id"], pair["older"]["id"]), (newer.id, older.id))
+        self.assertGreaterEqual(pair["similarity"], 0.3)
+        self.assertLess(pair["similarity"], 0.9)
+        _, none = self.get("/api/conflicts?limit=0")
+        self.assertEqual(none, [])
+        _, clamped = self.get("/api/conflicts?limit=999")
+        self.assertTrue(clamped)
 
     def test_review_endpoint_lists_candidates_with_expiry(self):
         mid = self.candidate(
@@ -265,7 +283,7 @@ class UiTests(unittest.TestCase):
 
 
     def test_api_get_requires_token(self):
-        for path in ("/api/stats", "/api/scopes", "/api/memories", "/api/entities", "/api/recall?q=a", "/api/review"):
+        for path in ("/api/stats", "/api/scopes", "/api/memories", "/api/entities", "/api/recall?q=a", "/api/review", "/api/conflicts"):
             for hdr in ({}, {"Authorization": "Bearer nope"}):
                 with self.assertRaises(urllib.error.HTTPError) as cm:
                     urllib.request.urlopen(urllib.request.Request(self.base + path, headers=hdr))

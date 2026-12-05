@@ -1,3 +1,5 @@
+import {useEffect, useState} from 'react';
+
 const BASE = import.meta.env.BASE_URL;
 const GITHUB = 'https://github.com/raitoxlol/teresis';
 const RESULTS = `${GITHUB}/tree/main/bench/results`;
@@ -90,23 +92,34 @@ const choices = [
 ];
 
 export function ComparePage() {
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('keydown', closeOnEscape);
+    return () => document.removeEventListener('keydown', closeOnEscape);
+  }, [menuOpen]);
+
   return (
     <>
       <a className="skip-link" href="#compare-main">Skip to content</a>
-      <header className="nav nav--centre compare-nav">
+      <header className={`nav nav--centre compare-nav${menuOpen ? ' is-open' : ''}`}>
         <div className="wrap nav__bar">
           <a className="brand-lockup" href={BASE} aria-label="Teresis home">
             <img src={`${BASE}logos/teresis-lockup-white.svg`} alt="Teresis" />
           </a>
-          <nav className="nav__links" aria-label="Comparison sections">
-            <div className="nav__item"><a className="nav__link" href="#facts">Facts</a></div>
-            <div className="nav__item"><a className="nav__link" href="#matrix">Matrix</a></div>
-            <div className="nav__item"><a className="nav__link" href="#choose">When to choose</a></div>
-            <div className="nav__item"><a className="nav__link" href="#evidence">Evidence</a></div>
-            <div className="nav__item"><a className="nav__link" href={GITHUB} target="_blank" rel="noopener noreferrer">GitHub</a></div>
+          <nav className="nav__links" id="compare-navigation" aria-label="Comparison sections">
+            <div className="nav__item"><a className="nav__link" href="#facts" onClick={() => setMenuOpen(false)}>Facts</a></div>
+            <div className="nav__item"><a className="nav__link" href="#matrix" onClick={() => setMenuOpen(false)}>Matrix</a></div>
+            <div className="nav__item"><a className="nav__link" href="#choose" onClick={() => setMenuOpen(false)}>When to choose</a></div>
+            <div className="nav__item"><a className="nav__link" href="#evidence" onClick={() => setMenuOpen(false)}>Evidence</a></div>
+            <div className="nav__item"><a className="nav__link" href={GITHUB} target="_blank" rel="noopener noreferrer" onClick={() => setMenuOpen(false)}>GitHub</a></div>
           </nav>
-          <div className="nav__actions"><a className="btn btn--primary" href={`${BASE}#install`}>Install Teresis</a></div>
-          <button className="nav__toggle btn btn--secondary" type="button" aria-expanded="false" aria-label="Open menu"><span aria-hidden="true">Menu</span></button>
+          <div className="nav__actions"><a className="btn btn--primary" href={`${BASE}#install`} onClick={() => setMenuOpen(false)}>Install Teresis</a></div>
+          <button className="nav__toggle btn btn--secondary" type="button" aria-expanded={menuOpen} aria-controls="compare-navigation" aria-label={menuOpen ? 'Close menu' : 'Open menu'} onClick={() => setMenuOpen((open) => !open)}><span aria-hidden="true">{menuOpen ? 'Close' : 'Menu'}</span></button>
         </div>
       </header>
       <main className="compare-main" id="compare-main">
