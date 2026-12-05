@@ -547,8 +547,11 @@ fact is, and whether the trust gate would block any of them — so the always-on
 implicit. `prefetch_linked` is off because a shared name cannot tell which fact matters. If you store "Priya owns the
 billing service" and "Priya is on leave through October", the link answers "is the billing owner available?".
 If the second fact is "Priya collects vintage fountain pens", the same link adds noise. Stored conversation
-can also contradict a corrected value: after `kestrel.port` changes from 4400 to 6600, an old turn saying 4400
-may still be injected as past conversation. That gap is open; see the plan below.
+can also contradict a keyed fact: after `kestrel.port` becomes 6600, an earlier turn saying "the Kestrel worker
+listens on port 4400" is left out of the packet (a mixed turn keeps its other text, with `[stale span omitted]`
+in place of that sentence). `teresis packet --explain` and `teresis why <id>` name the fact that replaced it; the
+stored turn is unchanged and still searchable. The match is deliberately narrow (same slot, at least two shared
+terms, no other subject), so a missed stale turn is more likely than a hidden true one.
 
 The design, release protocol and open work are in [`docs/hermes-ga-plan.md`](docs/hermes-ga-plan.md).
 To see what prefetch returns on a small synthetic replay (a diagnostic, not a benchmark or accuracy result):

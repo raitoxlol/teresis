@@ -73,7 +73,7 @@ estimate.** Output on the working tree (6 of 8 pass per arm):
 | unreviewed auto-extracted evidence | pass | pass | Trust gate holds in this case. |
 | no anchor in the question | pass (empty) | pass (empty) | Abstains when nothing is lexically anchored. |
 | current value after keyed correction | pass | pass | Keyed supersession hides the old fact. |
-| current fact versus stale conversation | extra `obsolete_turn` | extra `obsolete_turn` | **Open gap** (3.2). The fixture is an unkeyed old episode plus a current fact. No supersession happens in this case. |
+| current fact versus stale conversation | pass | pass | Closed by the render-time check in 3.2 (`out=obsolete_turn:stale`). The replay now captures turns; before the check both arms had extra `obsolete_turn`. |
 | budget with headers and episode | pass (30/40) | pass (30/40) | The cap holds in this case only. |
 
 ### 2.4 Published results and what they do not show
@@ -164,6 +164,14 @@ old value. Evidence is used in this order:
 Case 7 has no supersession event to trigger this work. For a newly established keyed fact, M3 must also
 reconcile earlier episodes where a single span names the same subject and field with a different value
 (for example, Kestrel's worker port). A different number and a shared project name alone are not enough.
+
+**As built (`src/teresis/stale.py`).** Rule 2 and rule 3 run at packet-build time against active, injectable
+keyed facts readable from the packet's scopes, so nothing is persisted and the result always follows the
+current fact. Rule 2 additionally requires one term set to contain the other (so "the Kestrel API ..." never
+matches "the Kestrel worker ..."), the fact to be strictly newer than the episode, and the sentence to be neither a
+question, a negation nor past-framed. Rule 1 (linked spans) is not built: extraction records no spans yet. The
+flag reaches `explain` and `teresis why` as `{span, superseded_by, at, rule}`. Historical intent cannot yet
+re-admit a flagged span. The persisted-metadata design below is kept as the alternative.
 
 Flags are metadata (`meta.stale = [{span, superseded_by, at, rule}]`). Consequences, stated plainly:
 
