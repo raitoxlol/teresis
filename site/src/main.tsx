@@ -1,5 +1,6 @@
 import {createRoot, hydrateRoot} from 'react-dom/client';
 import './styles.css';
+import './analytics';
 import {App} from './App';
 import cormorant from './fonts/cormorant-garamond.woff2?url';
 import allo from './fonts/allo.woff2?url';

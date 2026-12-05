@@ -587,9 +587,9 @@ function WorksWith() {
           <div className="works-pair" aria-label="Teresis native memory provider for Hermes Agent">
             <p className="works-pair-label">Native memory provider</p>
             <div className="works-brands">
-              <div className="works-logo works-logo--teresis"><span className="works-icon-tile"><img src={`${BASE}logos/teresis-mark.svg`} alt="" /></span></div>
+              <div className="works-logo works-logo--teresis"><span className="works-icon-tile"><img src={`${BASE}logos/teresis-mark.svg`} alt="Teresis lotus mark" /></span></div>
               <span className="pair-divider" aria-hidden="true">+</span>
-              <div className="works-logo"><span className="works-icon-tile"><img src={`${BASE}logos/hermes-agent.svg`} alt="" /></span></div>
+              <div className="works-logo"><span className="works-icon-tile"><img src={`${BASE}logos/hermes-agent.svg`} alt="Hermes Agent logo" /></span></div>
             </div>
             <ul className="hooks-list">
               {HERMES_HOOKS.map((entry) => <li key={entry.hook}><code>{entry.hook}</code><span>{entry.does}</span></li>)}
@@ -606,7 +606,7 @@ function WorksWith() {
             ['codex', 'Codex', 'MCP'],
             ['cursor', 'Cursor', 'MCP'],
           ].map(([id, name, kind]) => (
-            <div className="tool-card" key={id}><span className="tool-icon-tile"><img src={`${BASE}assets/icons/${id}.svg`} alt="" /></span><strong>{name}</strong><span>{kind}</span></div>
+            <div className="tool-card" key={id}><span className="tool-icon-tile"><img src={`${BASE}assets/icons/${id}.svg`} alt={`${name} logo`} /></span><strong>{name}</strong><span>{kind}</span></div>
           ))}
           <div className="tool-card"><span className="tool-icon-tile tool-glyph">HTTP</span><strong>HTTP</strong><span>Local HTTP API</span></div>
           <div className="tool-card"><span className="tool-icon-tile tool-glyph">Py</span><strong>Python</strong><span>Python API</span></div>
