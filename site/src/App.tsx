@@ -265,8 +265,15 @@ function YouTerminal({told, returning, onTell, onForget}: {told: Told | null; re
 }
 
 function Hero() {
-  const [told, setTold] = useState<Told | null>(loadTold);
-  const [returning, setReturning] = useState(() => told !== null);
+  const [told, setTold] = useState<Told | null>(null);
+  const [returning, setReturning] = useState(false);
+
+  useEffect(() => {
+    const stored = loadTold();
+    if (!stored) return;
+    setTold(stored);
+    setReturning(true);
+  }, []);
 
   function tell(fact: string) {
     const next = {fact, id: memoryId(), at: Date.now()};
@@ -293,10 +300,10 @@ function Hero() {
               <a className="btn btn--primary" href="#install">Install Teresis</a>
               <a className="btn btn--secondary" href="#benchmarks">See the benchmarks</a>
             </div>
-            <p className="hero-proof">LoCoMo answers: <strong>71.4%</strong> with Teresis, <strong>66.9%</strong> with Mem0, same test, no model on save.</p>
+            <p className="hero-proof">In this repo's LongMemEval_s retrieval test, Teresis with no embedding model scores recall_any@5 <strong>0.98</strong>, within 0.01 of mem0 OSS (<strong>0.98</strong> vector-only, <strong>0.97</strong> hybrid). All systems used the same test file; the test is retrieval-only and makes no LLM calls.</p>
           </div>
           <div className="hero-visual">
-            <YouTerminal told={told} returning={returning} onTell={tell} onForget={forget} />
+            <YouTerminal key={told?.id ?? 'empty'} told={told} returning={returning} onTell={tell} onForget={forget} />
             <div className="hero-lotus-mark" aria-hidden="true"><Lotus intro grid /></div>
           </div>
         </div>
@@ -735,8 +742,8 @@ function BenchmarkExplorer() {
         <TabButtons items={tabs} active={active} select={setActive} prefix="bench" />
         <div className="bench-panel" role="tabpanel" id="bench-panel-0" aria-labelledby="bench-tab-0" hidden={active !== 0}>
         <div className="live-totals">
-            <div><strong>71.4%</strong><span>Teresis, LoCoMo answers</span></div>
-            <div><strong>66.9%</strong><span>Mem0, same test</span></div>
+            <div><strong>71.36%</strong><span>Teresis, no model, LoCoMo answers</span></div>
+            <div><strong>66.88%</strong><span>Mem0, quoted from the mem0 paper and not re-run here</span></div>
           </div>
           <MetricRows rows={QA_ROWS} metrics={QA_METRICS} note={QA_NOTE} label="LoCoMo answers" />
         </div>
@@ -867,7 +874,7 @@ function Closing() {
                 <p className="t-small muted">Release notes only.</p>
               </form>
             </div>
-            <div className="footer-col"><h3>Page</h3><a href="#try">Try it</a><a href="#how">Method</a><a href="#works-with">Works with</a><a href="#benchmarks">Benchmarks</a><a href="#questions">Questions</a></div>
+            <div className="footer-col"><h3>Page</h3><a href="#try">Try it</a><a href="#how">Method</a><a href="#works-with">Works with</a><a href="#benchmarks">Benchmarks</a><a href="#questions">Questions</a><a href={`${BASE}compare/`}>Compare</a></div>
             <div className="footer-col"><h3>Source</h3><a href={GITHUB} target="_blank" rel="noopener noreferrer">GitHub</a><a href={LICENSE} target="_blank" rel="noopener noreferrer">Apache 2.0</a><a href={RESULTS_URL} target="_blank" rel="noopener noreferrer">Benchmark results</a></div>
           </div>
           <div className="footer-legal"><span>Apache 2.0 · τήρησις, faithful keeping · Product names and logos are trademarks of their owners.</span></div>
@@ -881,6 +888,7 @@ export function App() {
   const [activeNav, setActiveNav] = useState('');
 
   useEffect(() => {
+    window.dispatchEvent(new Event('teresis:hydrated'));
     const sections = [...document.querySelectorAll<HTMLElement>('main > section[id]')];
     const observer = new IntersectionObserver((entries) => {
       const visible = entries.filter((entry) => entry.isIntersecting).sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];

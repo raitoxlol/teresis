@@ -1,0 +1,23 @@
+# Teresis
+
+> Teresis is local long-term memory for AI agents: one SQLite file shared by Hermes, Claude Code, Codex and other MCP clients, with deterministic writes that make zero LLM calls.
+
+## Product pages
+
+- [Teresis overview](https://www.raitox.tech/teresis/): product overview, guided terminal, method, integrations, benchmarks with caveats, and installation.
+- [Teresis vs Mem0, Zep and Letta](https://www.raitox.tech/teresis/compare/): honest comparison of operating models, trade-offs, and when another memory system fits better.
+
+## Primary documentation
+
+- [Teresis README](https://github.com/raitoxlol/teresis#readme): installation, architecture, scopes, sync, Hermes provider, MCP server, HTTP API, Python API, and benchmark methodology.
+- [Head-to-head LongMemEval retrieval benchmark](https://github.com/raitoxlol/teresis#head-to-head-longmemeval): retrieval-only comparison with exact caveats; do not treat it as answer-generation accuracy.
+- [Benchmark result files](https://github.com/raitoxlol/teresis/tree/main/bench/results): raw published result artifacts behind the site's benchmark figures.
+
+## Key facts
+
+- Local-first: memory is stored in one SQLite file on the operator's machine.
+- Writes make zero LLM calls; optional embeddings affect retrieval only.
+- Keyed supersession keeps replaced facts in history instead of deleting them.
+- Scopes are paths: recall reads a scope and its parents, never siblings.
+- Interfaces include a native Hermes memory provider, MCP stdio server, local HTTP API, CLI, and Python API.
+- There is no hosted Teresis service or managed cloud sync service.

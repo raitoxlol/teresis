@@ -1,5 +1,4 @@
-import {flushSync} from 'react-dom';
-import {createRoot} from 'react-dom/client';
+import {createRoot, hydrateRoot} from 'react-dom/client';
 import './styles.css';
 import {App} from './App';
 import cormorant from './fonts/cormorant-garamond.woff2?url';
@@ -22,5 +21,26 @@ document.documentElement.style.setProperty('--lattice', `url("data:image/svg+xml
 document.documentElement.style.setProperty('--lattice-x', `${-((TILE.ox % TILE.w) * scale)}px`);
 document.documentElement.style.setProperty('--lattice-y', `${-((TILE.oy % TILE.h) * scale)}px`);
 
-const root = createRoot(document.getElementById('root')!);
-flushSync(() => root.render(<App />));
+window.addEventListener('teresis:hydrated', () => {
+  window.setTimeout(() => {
+    loadEnhancements().catch((error) => console.warn('Teresis page enhancements failed to load', error));
+  }, 0);
+}, {once: true});
+
+const rootElement = document.getElementById('root')!;
+if (rootElement.hasChildNodes()) hydrateRoot(rootElement, <App />);
+else createRoot(rootElement).render(<App />);
+
+const enhancements = [
+  'assets/system.js',
+  'assets/motion/motion.js',
+  'assets/layout/layout.js',
+  'assets/diagrams/mount.js',
+  'assets/moments/moments.js',
+];
+
+async function loadEnhancements() {
+  for (const path of enhancements) {
+    await import(/* @vite-ignore */ `${import.meta.env.BASE_URL}${path}`);
+  }
+}

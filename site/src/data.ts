@@ -38,7 +38,7 @@ export const LONGMEMEVAL_ROWS: BenchRow[] = [
 ];
 
 export const LONGMEMEVAL_NOTE =
-  'LongMemEval_s (Wu et al., ICLR 2025), 100-question test split, scored per session. Retrieval only, no LLM calls. 8-core CPU, no GPU.';
+  'LongMemEval_s (Wu et al., ICLR 2025), 100-question test split, scored per session. All systems used the same test file. Retrieval only, no LLM calls.';
 
 export const LOCOMO_METRICS: Metric[] = [
   {id: 'any5', label: 'recall_any@5', hint: 'Any evidence turn in the top 5'},
