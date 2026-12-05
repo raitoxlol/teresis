@@ -23,7 +23,9 @@ from . import rendering as _rendering
 from . import secrets as _secrets
 from . import stale as _stale
 from .store import Memory, scope_chain
+from .entities import _NOISE
 from .rendering import INJECT_LEAD
+from . import text as T
 from .text import estimate_tokens, tokens
 
 ITEM_CHARS = 1200  # per memory in the injected block, so one legacy row cannot crowd out the rest
@@ -57,6 +59,7 @@ INCLUDED = frozenset({PINNED, USER_KEY, DIRECT_HIT, LINKED_PEER, LINKED_RELATION
 # with '-' turned into '_': candidate, threat, system_turn, checkpoint, injected, unreviewed_auto.
 BELOW_FLOOR = "below_floor"
 NO_ANCHOR = "no_anchor"
+OTHER_ENTITY = "other_entity"
 DUPLICATE = "duplicate"
 REPEATS_FACT = "repeats_fact"
 OVER_BUDGET = "over_budget"
@@ -91,6 +94,7 @@ REASONS = {
     REPLY: "the turn after a past question that matched",
     BELOW_FLOOR: "score below prefetch_min_score",
     NO_ANCHOR: "shares no distinctive word with the question",
+    OTHER_ENTITY: "about a different named thing than the question asks about",
     DUPLICATE: "already in the packet",
     REPEATS_FACT: "repeats a fact already in the packet",
     OVER_BUDGET: "would exceed the token budget",
@@ -201,6 +205,70 @@ def _relevance_with_terms(distinctive: tuple[str, ...], content: str, *, floor: 
     if any(term_covers(q, m) for q in distinctive for m in memory_toks):
         return ""
     return NO_ANCHOR
+
+
+_NAME_WORD = re.compile(r"[^\W\d_][\w'’-]*")
+_SENTENCE_END = frozenset(".!?:;\n")
+
+
+def _words(text: str) -> list[tuple[str, bool, bool]]:
+    """(word, sentence_initial, possessive) for each word, with a trailing 's removed."""
+    out = []
+    for m in _NAME_WORD.finditer(text):
+        w = m.group()
+        bare = w.removesuffix("'s").removesuffix("’s")
+        before = text[:m.start()].rstrip(" \t\"'“‘(*-")
+        out.append((bare, not before or before[-1] in _SENTENCE_END, bare != w))
+    return out
+
+
+def _is_name(word: str, initial: bool, possessive: bool) -> bool:
+    """A capitalised word that is not an acronym or a noise word. At a sentence start
+    capitals prove nothing ("Pager database ..."), so only a possessive counts there."""
+    if len(word) < 2 or not word[0].isupper() or word.isupper() or word.casefold() in _NOISE:
+        return False
+    return possessive or not initial
+
+
+def _name_pairs(text: str) -> list[tuple[str, str, int]]:
+    """(name, head, side) for each name directly next to a lowercase word.
+
+    "the Kestrel worker" gives ("kestrel", "worker", +1); "Alice's birthday" gives
+    ("alice", "birthday", +1)."""
+    words = _words(text)
+    names = [_is_name(*w) for w in words]
+    out = []
+    for i, (w, _, _) in enumerate(words):
+        if not names[i]:
+            continue
+        for side in (1, -1):
+            j = i + side
+            if 0 <= j < len(words) and not names[j]:
+                head = words[j][0]
+                if head.islower() and head not in T.STOPWORDS:
+                    out.append((w.casefold(), head, side))
+    return out
+
+
+def other_entity(query: str, content: str) -> bool:
+    """True when the question names X and the memory says the same thing about a different Y.
+
+    "Which port does the Falcon worker listen on?" must not be answered with "The Kestrel worker
+    listens on port 6600.": both put a name next to "worker", the names differ, and the memory
+    never mentions Falcon."""
+    asked = _name_pairs(query)
+    if not asked:
+        return False
+    content_words = {w.casefold() for w, _, _ in _words(content)}
+    query_words = {w.casefold() for w, _, _ in _words(query)}
+    stated = _name_pairs(content)
+    for name, head, side in asked:
+        if name in content_words:
+            continue
+        for other, mhead, mside in stated:
+            if mside == side and other not in query_words and term_covers(head, mhead):
+                return True
+    return False
 
 
 def relevance(query: str, content: str, *, floor: float, score: float | None) -> str:
@@ -429,6 +497,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     # reason; only rows that pass it are reported as packet_full.
     for m in direct:
         why = (trust_gate(m) or _relevance_with_terms(query_terms, m.content, floor=floor, score=m.score)
+               or (OTHER_ENTITY if other_entity(q, m.content) else "")
                or p._add(m, SECTION_DIRECT, ROLE_DIRECT, DIRECT_HIT))
         if why:
             p.dropped.append(_drop(m, ROLE_DIRECT, why))

@@ -137,6 +137,7 @@ def legacy_prefetch(p, query):
             if packet.full:
                 break
             if (_l_relevant(query, m.content, floor=floor, score=m.score)
+                    and not E.other_entity(query, m.content)
                     and _prov.injectable(m.kind, m.content, m.meta, m.source)[0]
                     and packet.add(m, "Long-term memory (teresis)")):
                 anchors.append(m)
