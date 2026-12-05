@@ -14,3 +14,4 @@ dist-check
 !.taste-skill/brand-css.txt
 .vercel
 .env*
+public/fonts

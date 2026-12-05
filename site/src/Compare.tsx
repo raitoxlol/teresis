@@ -1,5 +1,6 @@
-const BASE = import.meta.env.BASE_URL;
-const GITHUB = 'https://github.com/raitoxlol/teresis';
+import type React from 'react';
+import {Arrow, BASE, GITHUB, SiteFooter, SiteNav, type NavLink} from './components/Chrome';
+
 const RESULTS = `${GITHUB}/tree/main/bench/results`;
 const LONGMEMEVAL = `${GITHUB}#head-to-head-longmemeval`;
 const BORROWED = `${GITHUB}#what-it-borrows-from-other-memory-providers`;
@@ -89,45 +90,40 @@ const choices = [
   },
 ];
 
+const NAV: NavLink[] = [
+  {href: '#facts', label: 'Facts'},
+  {href: '#matrix', label: 'Matrix'},
+  {href: '#choose', label: 'When to choose'},
+  {href: '#evidence', label: 'Evidence'},
+  {href: BASE, label: 'Product'},
+  {href: GITHUB, label: 'GitHub', external: true},
+];
+
+const NOT_EVALUATED = 'Not evaluated in this repository';
+
 export function ComparePage() {
   return (
     <>
       <a className="skip-link" href="#compare-main">Skip to content</a>
-      <header className="nav nav--centre compare-nav">
-        <div className="wrap nav__bar">
-          <a className="brand-lockup" href={BASE} aria-label="Teresis home">
-            <img src={`${BASE}logos/teresis-lockup-white.svg`} alt="Teresis" />
-          </a>
-          <nav className="nav__links" aria-label="Comparison sections">
-            <div className="nav__item"><a className="nav__link" href="#facts">Facts</a></div>
-            <div className="nav__item"><a className="nav__link" href="#matrix">Matrix</a></div>
-            <div className="nav__item"><a className="nav__link" href="#choose">When to choose</a></div>
-            <div className="nav__item"><a className="nav__link" href="#evidence">Evidence</a></div>
-            <div className="nav__item"><a className="nav__link" href={GITHUB} target="_blank" rel="noopener noreferrer">GitHub</a></div>
-          </nav>
-          <div className="nav__actions"><a className="btn btn--primary" href={`${BASE}#install`}>Install Teresis</a></div>
-          <button className="nav__toggle btn btn--secondary" type="button" aria-expanded="false" aria-label="Open menu"><span aria-hidden="true">Menu</span></button>
-        </div>
-      </header>
-      <main className="compare-main" id="compare-main">
-        <section className="compare-hero" aria-labelledby="compare-title">
+      <SiteNav home={BASE} links={NAV} />
+      <main id="compare-main">
+        <section className="cmp-hero" aria-labelledby="compare-title">
           <div className="wrap">
-            <p className="compare-kicker">Honest comparison</p>
-            <h1 id="compare-title">Teresis vs Mem0, Zep and Letta</h1>
-            <p className="compare-lead">Teresis is the local, deterministic choice: one SQLite file, zero LLM calls on write, keyed history and strict scope paths. It is not a hosted memory service, a graph platform or a write-time extraction pipeline.</p>
-            <p className="compare-lead compare-lead--small">Mem0, Zep/Graphiti and Letta are not versions of the same product with different polish. They optimize for different memory models. Pick them when model extraction, a temporal knowledge graph, or always-in-context core memory is the requirement.</p>
+            <h1 id="compare-title" className="enter">Teresis vs <span>Mem0, Zep and Letta</span></h1>
+            <p className="lead enter" style={{'--d': '.1s'} as React.CSSProperties}>Teresis is the local, deterministic choice: one SQLite file, zero LLM calls on write, keyed history and strict scope paths. It is not a hosted memory service, a graph platform or a write-time extraction pipeline.</p>
+            <p className="lead enter" style={{'--d': '.16s'} as React.CSSProperties}>Mem0, Zep/Graphiti and Letta are not versions of the same product with different polish. They optimize for different memory models. Pick them when model extraction, a temporal knowledge graph, or always-in-context core memory is the requirement.</p>
           </div>
         </section>
 
-        <section className="compare-section" id="facts" aria-labelledby="facts-title">
+        <section className="section" id="facts" aria-labelledby="facts-title">
           <div className="wrap">
-            <div className="compare-heading">
+            <div className="section-head">
               <h2 id="facts-title">What Teresis is</h2>
-              <p>Concrete properties, not a leaderboard.</p>
+              <p className="lead">Concrete properties, not a leaderboard.</p>
             </div>
-            <div className="compare-facts">
+            <div className="cmp-facts">
               {facts.map((fact) => (
-                <article className="compare-card" key={fact.title}>
+                <article className="cmp-fact" key={fact.title}>
                   <h3>{fact.title}</h3>
                   <p>{fact.body}</p>
                 </article>
@@ -136,14 +132,14 @@ export function ComparePage() {
           </div>
         </section>
 
-        <section className="compare-section compare-section--alt" id="matrix" aria-labelledby="matrix-title">
+        <section className="section section--field" id="matrix" aria-labelledby="matrix-title">
           <div className="wrap">
-            <div className="compare-heading">
+            <div className="section-head">
               <h2 id="matrix-title">The comparison matrix</h2>
-              <p>Cells say “not evaluated” where this repository does not contain evidence, rather than filling gaps with marketing claims.</p>
+              <p className="lead">Cells say “not evaluated” where this repository does not contain evidence, rather than filling gaps with marketing claims.</p>
             </div>
-            <div className="compare-table-wrap">
-              <table className="compare-table">
+            <div className="table-wrap">
+              <table className="table cmp-table">
                 <thead>
                   <tr><th scope="col">Question</th><th scope="col">Teresis</th><th scope="col">Mem0</th><th scope="col">Zep/Graphiti</th><th scope="col">Letta</th></tr>
                 </thead>
@@ -151,10 +147,9 @@ export function ComparePage() {
                   {matrix.map((row) => (
                     <tr key={row.question}>
                       <th scope="row">{row.question}</th>
-                      <td>{row.teresis}</td>
-                      <td>{row.mem0}</td>
-                      <td>{row.zep}</td>
-                      <td>{row.letta}</td>
+                      {[row.teresis, row.mem0, row.zep, row.letta].map((cell, i) => (
+                        <td key={i} className={cell === NOT_EVALUATED ? 'na' : undefined}>{cell}</td>
+                      ))}
                     </tr>
                   ))}
                 </tbody>
@@ -163,15 +158,15 @@ export function ComparePage() {
           </div>
         </section>
 
-        <section className="compare-section" id="choose" aria-labelledby="choose-title">
+        <section className="section" id="choose" aria-labelledby="choose-title">
           <div className="wrap">
-            <div className="compare-heading">
+            <div className="section-head">
               <h2 id="choose-title">When another system fits better</h2>
-              <p>Teresis is deliberately narrow. These are the trade-offs documented in the repository.</p>
+              <p className="lead">Teresis is deliberately narrow. These are the trade-offs documented in the repository.</p>
             </div>
-            <div className="compare-choices">
+            <div className="cmp-choices">
               {choices.map((choice) => (
-                <article className="compare-choice" key={choice.name}>
+                <article className="cmp-choice" key={choice.name}>
                   <h3>{choice.name}</h3>
                   <p>{choice.body}</p>
                 </article>
@@ -180,26 +175,26 @@ export function ComparePage() {
           </div>
         </section>
 
-        <section className="compare-section compare-section--alt" id="evidence" aria-labelledby="evidence-title">
+        <section className="section" id="evidence" aria-labelledby="evidence-title">
           <div className="wrap">
-            <div className="compare-heading">
+            <div className="section-head">
               <h2 id="evidence-title">What the repository's own numbers say</h2>
-              <p>Retrieval and end-to-end tests measure different things. Neither row is a blanket win.</p>
+              <p className="lead">Retrieval and end-to-end tests measure different things. Neither row is a blanket win.</p>
             </div>
-            <div className="compare-evidence">
-              <article className="compare-evidence-panel">
+            <div className="cmp-evidence">
+              <article className="cmp-panel">
                 <h3>LongMemEval_s retrieval</h3>
                 <p>In the repository's 100-question LongMemEval_s retrieval test, Teresis with no embedding model scored <strong>0.98 recall_any@5</strong>. Mem0 OSS vector-only scored <strong>0.98</strong>, and mem0 OSS hybrid scored <strong>0.97</strong>. Teresis is therefore within 0.01 of mem0 OSS at recall_any@5 on the same test file.</p>
                 <p>The stricter metrics are less flattering and matter: no-model Teresis scored <strong>0.89 recall_all@10</strong> and <strong>0.888 NDCG@10</strong>, while mem0 OSS vector-only scored <strong>0.96</strong> and <strong>0.903</strong>, and mem0 OSS hybrid scored <strong>0.93</strong> and <strong>0.932</strong>. The test was retrieval-only, used no LLM calls, and mem0 ran with infer=False.</p>
-                <a className="link" href={LONGMEMEVAL} target="_blank" rel="noopener noreferrer">Read the full benchmark caveats</a>
+                <a className="link" href={LONGMEMEVAL} target="_blank" rel="noopener noreferrer">Read the full benchmark caveats <Arrow /></a>
               </article>
-              <article className="compare-evidence-panel">
+              <article className="cmp-panel">
                 <h3>LoCoMo answer accuracy, carefully</h3>
                 <p>Teresis, no model scored <strong>71.36</strong> in one run of the mem0 paper's LoCoMo answer-accuracy method. The often-compared Mem0 figure of <strong>66.88</strong> is quoted from the mem0 paper and was not re-run in this repository. Zep's <strong>65.99</strong> is also quoted from that paper. Newer self-reported provider figures use different models, judges or harnesses, so they are not a ranking.</p>
-                <a className="link" href={RESULTS} target="_blank" rel="noopener noreferrer">Inspect the result files</a>
+                <a className="link" href={RESULTS} target="_blank" rel="noopener noreferrer">Inspect the result files <Arrow /></a>
               </article>
             </div>
-            <div className="compare-distinctions">
+            <div className="cmp-notes">
               <article>
                 <h3>Local does not mean isolated forever</h3>
                 <p>Teresis is local by default. Optional embeddings can come from Ollama or any OpenAI-compatible server chosen by the operator. A hosted embedding endpoint can send redacted-best-effort text off the machine; writes still succeed if the embedder is down.</p>
@@ -215,26 +210,14 @@ export function ComparePage() {
               <article>
                 <h3>What about Basic Memory?</h3>
                 <p>Repository notes describe Basic Memory as AGPL-3.0-or-later, built around Markdown notes with a searchable index and MCP note operations, and say it was not demonstrated as a native Hermes memory provider. Its index-only adapter scored <strong>0.5208 recall_any@5</strong> on LoCoMo retrieval; the complete note workflow was not what that adapter exercised.</p>
-                <a className="link" href={BASIC_MEMORY_NOTES} target="_blank" rel="noopener noreferrer">Read the repository notes</a>
+                <a className="link" href={BASIC_MEMORY_NOTES} target="_blank" rel="noopener noreferrer">Read the repository notes <Arrow /></a>
               </article>
             </div>
-            <p className="compare-source-note">Sources inside this repository: <a href={BORROWED} target="_blank" rel="noopener noreferrer">borrowed design ideas</a>, <a href={LONGMEMEVAL} target="_blank" rel="noopener noreferrer">benchmark methodology</a>, and <a href={RESULTS} target="_blank" rel="noopener noreferrer">result files</a>.</p>
+            <p className="cmp-source">Sources inside this repository: <a href={BORROWED} target="_blank" rel="noopener noreferrer">borrowed design ideas</a>, <a href={LONGMEMEVAL} target="_blank" rel="noopener noreferrer">benchmark methodology</a>, and <a href={RESULTS} target="_blank" rel="noopener noreferrer">result files</a>.</p>
           </div>
         </section>
       </main>
-      <footer className="compare-footer">
-        <div className="wrap">
-          <a className="brand-lockup brand-lockup--footer" href={BASE} aria-label="Teresis home">
-            <img src={`${BASE}logos/teresis-lockup-white.svg`} alt="Teresis" />
-          </a>
-          <p>Apache 2.0 · One SQLite file · τήρησις, faithful keeping.</p>
-          <div className="compare-footer-links">
-            <a href={BASE}>Product overview</a>
-            <a href={`${BASE}#benchmarks`}>Benchmarks</a>
-            <a href={GITHUB} target="_blank" rel="noopener noreferrer">GitHub</a>
-          </div>
-        </div>
-      </footer>
+      <SiteFooter home={BASE} />
     </>
   );
 }

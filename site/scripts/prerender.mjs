@@ -44,18 +44,18 @@ compare = replaceAllOnce(compare, [
   ['<meta property="og:url" content="https://www.raitox.tech/teresis/">', '<meta property="og:url" content="https://www.raitox.tech/teresis/compare/">'],
 ], 'comparison page');
 
-// The comparison is complete as static HTML. Drop only the React application bundle; public
-// enhancement scripts (navigation, forms and motion) remain available.
-compare = compare.replace(/\n?\s*<script type="module" crossorigin src="\/teresis\/app\/index-[^"]+\.js"><\/script>/, '');
-const enhancementTags = '<script type="module" src="/teresis/assets/system.js"></script>';
-compare = compare.replace('</body>', `${enhancementTags}\n</body>`);
+// The comparison is complete as static HTML (the menu is a <details> element and the release-notes
+// form posts without JavaScript), so drop the React application bundle.
+const bundle = /\n?\s*<script type="module" crossorigin src="\/teresis\/app\/index-[^"]+\.js"><\/script>/;
+if (!bundle.test(compare)) throw new Error('comparison page: React bundle tag not found');
+compare = compare.replace(bundle, '');
 
 const comparePath = resolve(root, 'dist/compare/index.html');
 mkdirSync(dirname(comparePath), {recursive: true});
 writeFileSync(comparePath, compare);
 
 for (const [file, needle] of [
-  [templatePath, 'Tell your agents once'],
+  [templatePath, 'memory for <em>AI agents</em>'],
   [comparePath, 'Teresis vs Mem0, Zep and Letta'],
 ]) {
   const html = readFileSync(file, 'utf8');

@@ -295,46 +295,79 @@ export function scopeChain(scope: string): string[] {
 
 export const HERMES_HOOKS = [
   {hook: 'prefetch', does: 'Recalls over hermes/<profile>, user and global before each turn.'},
-  {hook: 'sync_turn', does: 'Saves the turn as an episode and extracts stated preferences, rules and decisions.'},
+  {hook: 'sync_turn', does: 'Saves the turn as an episode when turn capture is on. Rule extraction runs only if you enable it.'},
   {hook: 'on_memory_write', does: "Mirrors Hermes' built-in memory tool: add, replace, remove."},
   {hook: 'on_pre_compress', does: 'Extracts durable facts from messages about to be compressed.'},
   {hook: 'on_delegation', does: 'Records the subagent task and its result.'},
   {hook: 'subagent · cron · flush', does: 'Read-only. Nothing is written.'},
 ];
 
+export const PIPX = 'pipx install git+https://github.com/raitoxlol/teresis.git';
+
 export const INSTALL = {
-  brew: 'brew install raitoxlol/tap/teresis',
   tabs: [
     {
       id: 'hermes',
-      label: 'Hermes Agent',
-      text: 'Copies the provider plugin into the Hermes home, then sets Teresis as the memory provider. Start a new session.',
-      code: 'brew install raitoxlol/tap/teresis\nteresis hermes install && hermes config set memory.provider teresis',
+      label: 'Hermes',
+      text: 'Installs the native memory provider into one Hermes profile and selects it. Look for Provider: teresis, then start a new session.',
+      code: `${PIPX}\nteresis hermes install --activate --profile default\nhermes --profile default memory status`,
     },
     {
-      id: 'all',
-      label: 'Every agent',
-      // setup and doctor landed after the v0.1.0 tag the Homebrew formula builds, so this tab installs from main.
-      text: 'Wires Claude Code, Cursor, Codex and Hermes to one memory.db, then proves the round trip. Setup only touches its own entry.',
-      code: 'pip install git+https://github.com/raitoxlol/teresis.git\nteresis setup\nteresis doctor',
+      id: 'claude',
+      label: 'Claude Code',
+      text: 'Runs the MCP server on stdio. Writes go to the first scope; recall searches every scope given and their parents.',
+      code: `${PIPX}\nclaude mcp add teresis -- teresis serve --scope project/atlas --scope user`,
+    },
+    {
+      id: 'codex',
+      label: 'Codex',
+      text: 'Pins Codex to one absolute database path, then probes a write, recall and forget. Setup only touches its own entry.',
+      code: `${PIPX}\nteresis setup --only codex\nteresis doctor`,
     },
     {
       id: 'mcp',
-      label: 'MCP',
-      text: 'Runs the MCP server on stdio. Writes go to the first scope; recall searches every scope given and their parents.',
-      code: 'brew install raitoxlol/tap/teresis\nclaude mcp add teresis -- teresis serve --scope project/atlas --scope user',
+      label: 'Any MCP client',
+      text: 'Any client that speaks MCP over stdio can launch the same server. Repeat --scope as needed.',
+      code: `${PIPX}\n{ "mcpServers": { "teresis": {\n    "command": "teresis", "args": ["serve", "--scope", "global"] } } }`,
     },
     {
-      id: 'http',
-      label: 'HTTP',
-      text: 'The same tool names and arguments as MCP, over a local HTTP API. It binds to 127.0.0.1 by default.',
-      code: 'teresis http --port 7077 --scope global &\ncurl -s localhost:7077/tools/memory_recall \\\n  -H "Authorization: Bearer $TERESIS_HTTP_TOKEN" -d \'{"query":"deploy"}\'',
+      id: 'cli',
+      label: 'CLI',
+      text: 'The CLI writes to the same file. A keyed write supersedes the older value and keeps it in history.',
+      code: `${PIPX}\nteresis remember "Atlas uses PostgreSQL 16" -s project/atlas --key atlas.database\nteresis recall "atlas db" -s project/atlas`,
     },
     {
       id: 'python',
       label: 'Python',
-      text: 'MemoryStore opens the same file the other interfaces use. A keyed write supersedes the older value.',
+      text: 'MemoryStore opens the same file the other interfaces use.',
       code: 'from teresis import MemoryStore\nm = MemoryStore()\nm.remember("Editor is Neovim", scope="user", key="user.editor")\nm.recall("which editor?", scope=["project/atlas", "user"])',
     },
   ],
+};
+
+// ---------------------------------------------------------------------------------------------
+// Hero replay. Two agent sessions on one memory.db. Tool names, arguments and result text use the
+// exact MCP output format (captured from `teresis serve` against an empty store: memory_remember
+// returns "<status>: <id> (replaced <id>)", memory_recall returns "[id] (kind, scope, key=…, agent · day) text").
+
+export const SESSION = {
+  oldId: 'f493f599f3744745',
+  newId: '15f0b5a3300f4cbb',
+  file: '~/.local/share/teresis/memory.db',
+  write: {
+    agent: 'Claude Code',
+    when: 'Wed 18 Nov',
+    user: 'Atlas is on PostgreSQL 16 now. The upgrade from 15 is done.',
+    args: '{"content": "Atlas moved to PostgreSQL 16", "key": "atlas.database"}',
+    result: 'superseded: 15f0b5a3300f4cbb (replaced f493f599f3744745)',
+    reply: 'Saved. The PostgreSQL 15 entry stays in history.',
+  },
+  read: {
+    agent: 'Codex',
+    when: 'Sat 21 Nov · new session',
+    user: 'Write the migration for the new users table in Atlas.',
+    args: '{"query": "atlas database"}',
+    result: '[15f0b5a3300f4cbb] (fact, project/atlas, key=atlas.database, claude-code · 2026-11-18) Atlas moved to PostgreSQL 16',
+    reply: 'Atlas runs PostgreSQL 16, saved by Claude Code on 18 Nov. Writing the migration for 16.',
+  },
 };
