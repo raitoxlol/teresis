@@ -3,10 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node scripts/fonts.mjs && vite",
-    "build": "node scripts/fonts.mjs && tsc --noEmit && vite build && vite build --ssr src/entry-server.tsx --outDir dist-server && node scripts/prerender.mjs",
-    "preview": "vite preview",
-    "fonts": "node scripts/fonts.mjs"
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build && vite build --ssr src/entry-server.tsx --outDir dist-server && node scripts/prerender.mjs",
+    "preview": "vite preview"
   },
   "dependencies": {
     "react": "^19.3.1",

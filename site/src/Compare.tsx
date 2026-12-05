@@ -132,7 +132,7 @@ export function ComparePage() {
           </div>
         </section>
 
-        <section className="section section--field" id="matrix" aria-labelledby="matrix-title">
+        <section className="section section--plate" id="matrix" aria-labelledby="matrix-title">
           <div className="wrap">
             <div className="section-head">
               <h2 id="matrix-title">The comparison matrix</h2>

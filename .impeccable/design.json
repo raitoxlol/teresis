@@ -1,544 +1,289 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-05T07:47:20+00:00",
+  "generatedAt": "2026-11-22T07:32:57+00:00",
   "title": "Design System: Teresis",
   "extensions": {
     "colorMeta": {
-      "cyan": {
+      "ochre": {
         "role": "primary",
-        "displayName": "Recall Cyan",
-        "canonical": "oklch(85.6% 0.136 208.6)",
+        "displayName": "Manuscript Ochre",
+        "canonical": "oklch(77.5% 0.114 83.0)",
         "tonalRamp": [
-          "#000e11",
-          "#012b30",
-          "#024b54",
-          "#026e7b",
-          "#0193a3",
-          "#10bace",
-          "#2fe1f8",
-          "#cdf7fe"
+          "#140800",
+          "#372000",
+          "#5c3b00",
+          "#805a00",
+          "#a37b23",
+          "#c49f57",
+          "#e2c58e",
+          "#feeccc"
         ]
       },
-      "cyan-hover": {
+      "ochre-bright": {
         "role": "primary",
-        "displayName": "Bright Recall",
-        "canonical": "oklch(90.7% 0.095 205.6)",
+        "displayName": "Burnished Ochre",
+        "canonical": "oklch(82.7% 0.105 84.5)",
         "tonalRamp": [
-          "#000e10",
-          "#002b30",
-          "#044b52",
-          "#046e78",
-          "#23929e",
-          "#50b6c2",
-          "#77dbe7",
-          "#c9f9ff"
+          "#130900",
+          "#352100",
+          "#593c00",
+          "#7c5b00",
+          "#9f7d2f",
+          "#c0a05e",
+          "#dfc693",
+          "#fcedcf"
         ]
       },
-      "cyan-ink": {
+      "ochre-deep": {
         "role": "primary",
-        "displayName": "Abyss Ink",
-        "canonical": "oklch(17.3% 0.029 234.7)",
+        "displayName": "Tarnished Ochre",
+        "canonical": "oklch(60.9% 0.109 78.6)",
         "tonalRamp": [
-          "#010d16",
-          "#162731",
-          "#334550",
-          "#516470",
-          "#728692",
-          "#94a9b5",
-          "#b8cdda",
-          "#def2ff"
-        ]
-      },
-      "cyan-field-ink": {
-        "role": "primary",
-        "displayName": "Deep Teal Ink",
-        "canonical": "oklch(32.6% 0.053 223.1)",
-        "tonalRamp": [
-          "#000d13",
-          "#002a36",
-          "#1d4857",
-          "#3e6877",
-          "#5f8a9a",
-          "#81adbe",
-          "#a4d1e3",
-          "#d8f4ff"
-        ]
-      },
-      "violet": {
-        "role": "secondary",
-        "displayName": "Write Violet",
-        "canonical": "oklch(67.4% 0.188 291.7)",
-        "tonalRamp": [
-          "#0e002b",
-          "#2c0065",
-          "#4a189b",
-          "#6741c1",
-          "#8766e8",
-          "#a890fe",
-          "#c9bfff",
-          "#eeecfe"
-        ]
-      },
-      "violet-2": {
-        "role": "secondary",
-        "displayName": "Pale Violet",
-        "canonical": "oklch(81.6% 0.103 294.1)",
-        "tonalRamp": [
-          "#0f0029",
-          "#2a1551",
-          "#463472",
-          "#655495",
-          "#8676ba",
-          "#a898df",
-          "#ccbeff",
-          "#efecfe"
+          "#150800",
+          "#381f00",
+          "#5d3a00",
+          "#825800",
+          "#a57a2b",
+          "#c69e5b",
+          "#e4c491",
+          "#ffecce"
         ]
       },
       "field": {
-        "role": "secondary",
-        "displayName": "Violet Field",
-        "canonical": "oklch(22.0% 0.099 281.0)",
-        "tonalRamp": [
-          "#09002f",
-          "#1f1a53",
-          "#3a3975",
-          "#585998",
-          "#787bbc",
-          "#9a9ee2",
-          "#bfc4ff",
-          "#ebedfe"
-        ]
-      },
-      "field-ink": {
-        "role": "secondary",
-        "displayName": "Field Lavender",
-        "canonical": "oklch(87.0% 0.071 293.9)",
-        "tonalRamp": [
-          "#0e0225",
-          "#271d43",
-          "#443a64",
-          "#635986",
-          "#847aa9",
-          "#a79dce",
-          "#cbc1f3",
-          "#efecfe"
-        ]
-      },
-      "bg": {
         "role": "neutral",
-        "displayName": "Night Navy",
-        "canonical": "oklch(15.2% 0.039 270.4)",
+        "displayName": "Lotus-Leaf Field",
+        "canonical": "oklch(31.5% 0.054 163.8)",
         "tonalRamp": [
-          "#060a1b",
-          "#1e2438",
-          "#3a4157",
-          "#596078",
-          "#79829b",
-          "#9ba4be",
-          "#bfc8e4",
-          "#e8eeff"
+          "#030e09",
+          "#122b20",
+          "#284a3b",
+          "#446b59",
+          "#658d7a",
+          "#8aaf9d",
+          "#b4d1c3",
+          "#e2f3ea"
         ]
       },
-      "bg-2": {
+      "deep": {
         "role": "neutral",
-        "displayName": "Raised Navy",
-        "canonical": "oklch(18.4% 0.052 270.5)",
+        "displayName": "Pond Deep",
+        "canonical": "oklch(26.2% 0.043 164.8)",
         "tonalRamp": [
-          "#050820",
-          "#1c233e",
-          "#37415e",
-          "#56607f",
-          "#7681a2",
-          "#99a4c6",
-          "#bcc8ec",
-          "#e8eeff"
+          "#050e09",
+          "#162a21",
+          "#2e493d",
+          "#4a695b",
+          "#6b8b7c",
+          "#8fad9f",
+          "#b8d0c4",
+          "#e4f2eb"
         ]
       },
-      "bg-3": {
+      "cream": {
         "role": "neutral",
-        "displayName": "Lifted Navy",
-        "canonical": "oklch(22.1% 0.063 268.9)",
+        "displayName": "Vellum Cream",
+        "canonical": "oklch(93.5% 0.027 87.9)",
         "tonalRamp": [
-          "#030725",
-          "#182344",
-          "#344064",
-          "#526086",
-          "#7381a9",
-          "#95a4ce",
-          "#b8c8f3",
-          "#e8eeff"
+          "#0d0b06",
+          "#29251b",
+          "#474134",
+          "#676150",
+          "#898271",
+          "#aba495",
+          "#cec9bc",
+          "#f1eee6"
         ]
       },
-      "term-bg": {
+      "sage": {
         "role": "neutral",
-        "displayName": "Terminal Black",
-        "canonical": "oklch(14.0% 0.034 270.7)",
+        "displayName": "Sage",
+        "canonical": "oklch(82.1% 0.038 140.2)",
         "tonalRamp": [
-          "#060a19",
-          "#1f2436",
-          "#3b4154",
-          "#5a6175",
-          "#7a8297",
-          "#9da4bb",
-          "#c1c9e0",
-          "#e9eefe"
+          "#080d07",
+          "#1e281c",
+          "#394736",
+          "#566753",
+          "#778873",
+          "#9aab97",
+          "#c0cebe",
+          "#e9f1e7"
         ]
       },
-      "footer-bg": {
+      "pale-sage": {
         "role": "neutral",
-        "displayName": "Footer Black",
-        "canonical": "oklch(13.5% 0.035 269.5)",
+        "displayName": "Pale Sage",
+        "canonical": "oklch(76.0% 0.041 141.7)",
         "tonalRamp": [
-          "#060a1a",
-          "#1e2436",
-          "#3b4155",
-          "#596175",
-          "#7a8298",
-          "#9ca5bb",
-          "#c0c9e0",
-          "#e8eefe"
+          "#070d07",
+          "#1d291c",
+          "#374735",
+          "#556752",
+          "#758972",
+          "#99ab96",
+          "#bfcebd",
+          "#e9f1e7"
         ]
       },
-      "ink": {
+      "mute": {
         "role": "neutral",
-        "displayName": "Moon White",
-        "canonical": "oklch(96.0% 0.019 276.3)",
+        "displayName": "Lichen",
+        "canonical": "oklch(65.8% 0.046 152.3)",
         "tonalRamp": [
-          "#090a13",
-          "#22242e",
-          "#3f414c",
-          "#5e606c",
-          "#7f828e",
-          "#a1a4b1",
-          "#c5c8d6",
-          "#ebeefc"
+          "#060d07",
+          "#192a1d",
+          "#314837",
+          "#4e6955",
+          "#6e8b75",
+          "#93ad99",
+          "#bad0bf",
+          "#e6f2e8"
         ]
       },
-      "ink-2": {
-        "role": "neutral",
-        "displayName": "Mist",
-        "canonical": "oklch(80.4% 0.055 274.6)",
+      "error-text": {
+        "role": "error",
+        "displayName": "Rose Clay",
+        "canonical": "oklch(82.9% 0.070 38.6)",
         "tonalRamp": [
-          "#060722",
-          "#1d223f",
-          "#39405f",
-          "#585f81",
-          "#7880a4",
-          "#9aa3c8",
-          "#bec7ee",
-          "#eaeefe"
+          "#150704",
+          "#391c13",
+          "#5e3629",
+          "#835344",
+          "#a77464",
+          "#c89889",
+          "#e7bfb2",
+          "#ffe9e1"
         ]
       },
-      "ink-3": {
-        "role": "neutral",
-        "displayName": "Dusk",
-        "canonical": "oklch(68.8% 0.063 275.2)",
+      "error-stroke": {
+        "role": "error",
+        "displayName": "Rose Clay (stroke)",
+        "canonical": "oklch(73.9% 0.112 34.8)",
         "tonalRamp": [
-          "#060625",
-          "#1d2143",
-          "#383f63",
-          "#575e85",
-          "#7780a8",
-          "#99a2cd",
-          "#bdc7f3",
-          "#eaeefe"
-        ]
-      },
-      "slate": {
-        "role": "neutral",
-        "displayName": "Slate",
-        "canonical": "oklch(50.6% 0.068 274.4)",
-        "tonalRamp": [
-          "#050527",
-          "#1c2145",
-          "#373f66",
-          "#555e88",
-          "#7680ab",
-          "#98a2d0",
-          "#bbc7f6",
-          "#eaeefe"
-        ]
-      },
-      "error": {
-        "role": "neutral",
-        "displayName": "Soft Coral",
-        "canonical": "oklch(80.4% 0.116 8.5)",
-        "tonalRamp": [
-          "#1e0006",
-          "#4b001b",
-          "#721f36",
-          "#964154",
-          "#bc6374",
-          "#e38596",
-          "#ffb0bd",
-          "#ffe8eb"
-        ]
-      },
-      "cyan-dim": {
-        "role": "primary",
-        "displayName": "Recall Tint",
-        "tonalRamp": [
-          "#000e11",
-          "#012b30",
-          "#024b54",
-          "#026e7b",
-          "#0193a3",
-          "#10bace",
-          "#2fe1f8",
-          "#cdf7fe"
-        ]
-      },
-      "violet-dim": {
-        "role": "secondary",
-        "displayName": "Write Tint",
-        "tonalRamp": [
-          "#0e002b",
-          "#2c0065",
-          "#4a189b",
-          "#6741c1",
-          "#8766e8",
-          "#a890fe",
-          "#c9bfff",
-          "#eeecfe"
-        ]
-      },
-      "field-line": {
-        "role": "secondary",
-        "displayName": "Field Rule",
-        "tonalRamp": [
-          "#0f0029",
-          "#2a1551",
-          "#463472",
-          "#655495",
-          "#8676ba",
-          "#a898df",
-          "#ccbeff",
-          "#efecfe"
+          "#1a0401",
+          "#431307",
+          "#6d2a1a",
+          "#954733",
+          "#bb6854",
+          "#dc8e7a",
+          "#f7b7a7",
+          "#ffe4da"
         ]
       },
       "line": {
         "role": "neutral",
-        "displayName": "Blue Hairline",
+        "displayName": "Etched Rule",
+        "canonical": "rgba(217, 175, 91, 0.22)",
         "tonalRamp": [
-          "#060625",
-          "#1d2143",
-          "#383f63",
-          "#575e85",
-          "#7780a8",
-          "#99a2cd",
-          "#bdc7f3",
-          "#eaeefe"
-        ]
-      },
-      "line-2": {
-        "role": "neutral",
-        "displayName": "Strong Hairline",
-        "tonalRamp": [
-          "#060625",
-          "#1d2143",
-          "#383f63",
-          "#575e85",
-          "#7780a8",
-          "#99a2cd",
-          "#bdc7f3",
-          "#eaeefe"
+          "#140800",
+          "#372000",
+          "#5c3b00",
+          "#805a00",
+          "#a37b23",
+          "#c49f57",
+          "#e2c58e",
+          "#feeccc"
         ]
       }
     },
     "typographyMeta": {
       "display": {
         "displayName": "Display",
-        "purpose": "Hero h1 and the closing line; highlighted words in Recall Cyan."
+        "purpose": "Hero headline only; second sentence in ochre."
       },
       "headline": {
         "displayName": "Headline",
-        "purpose": "Section h2, balanced, capped near 16ch."
+        "purpose": "Section heads, max 18ch."
       },
       "title": {
         "displayName": "Title",
-        "purpose": "Sub-section heads, comparison panel heads and benchmark totals."
-      },
-      "numeral": {
-        "displayName": "Numeral",
-        "purpose": "Write-path step numbers, Pale Violet; the final recall step cyan."
-      },
-      "heading": {
-        "displayName": "Heading",
-        "purpose": "Switzer h3 on cards, panels and steps."
+        "purpose": "Story steps and sub-heads."
       },
       "body": {
         "displayName": "Body",
-        "purpose": "Running text, 17px with ss01."
+        "purpose": "Running text in Allo (opsz 14, ROND 100)."
       },
       "body-large": {
-        "displayName": "Lead",
-        "purpose": "Section leads, capped at 52ch."
-      },
-      "button": {
-        "displayName": "Button",
-        "purpose": "Button labels; 15px on small buttons and nav links."
+        "displayName": "Lede",
+        "purpose": "Section ledes in Sage, max 62ch."
       },
       "label": {
         "displayName": "Label",
-        "purpose": "Sentence-case data labels: call tags, speakers, row states, beam labels, table headers."
+        "purpose": "Captions, tabs, nav links, table heads; sentence case."
       },
       "wordmark": {
         "displayName": "Wordmark",
-        "purpose": "\"Teresis\" beside the mark; stand-in until the grid wordmark is drawn."
+        "purpose": "Stand-in wordmark beside the mark until the grid wordmark is drawn."
       },
-      "mono": {
-        "displayName": "Mono",
-        "purpose": "Machine text only: commands, tool calls, ids, keys, paths, rows, data figures."
+      "code": {
+        "displayName": "Code",
+        "purpose": "Install commands and machine-output rows only."
       }
     },
     "shadows": [
       {
-        "name": "beam-glow-write",
-        "value": "0 0 14px var(--violet)",
-        "purpose": "Travelling fill of the write beam."
-      },
-      {
-        "name": "beam-glow-read",
-        "value": "0 0 14px var(--cyan)",
-        "purpose": "Travelling fill of the recall beam."
-      },
-      {
-        "name": "stage-aura",
-        "value": "0 40px 120px -40px rgba(59, 232, 255, .18), 0 30px 80px -50px rgba(155, 123, 255, .45)",
-        "purpose": "The hero stage only."
-      },
-      {
-        "name": "bar-glow",
-        "value": "0 0 12px rgba(59, 232, 255, .5)",
-        "purpose": "The Teresis bar in a benchmark chart."
-      },
-      {
-        "name": "memory-id-ring",
-        "value": "0 0 0 3px rgba(59, 232, 255, .25)",
-        "purpose": "A lit memory id during the cross-pane highlight."
-      },
-      {
-        "name": "recall-flash",
-        "value": "0 0 0 4px rgba(59, 232, 255, .35)",
-        "purpose": "Peak of the 1.2s pulse on the current row when it is read."
+        "name": "floating-bar",
+        "value": "0 18px 40px -16px rgba(0, 0, 0, 0.6)",
+        "purpose": "Only the mobile menu panel, which floats over content."
       },
       {
         "name": "focus-halo",
-        "value": "0 0 0 3px var(--cyan-dim)",
-        "purpose": "Focused input."
-      },
-      {
-        "name": "active-underline",
-        "value": "inset 0 -2px 0 var(--cyan)",
-        "purpose": "Current nav link and selected tab."
-      },
-      {
-        "name": "menu-lift",
-        "value": "0 24px 48px -20px rgba(0, 0, 0, .7)",
-        "purpose": "Mobile menu dropdown only."
-      },
-      {
-        "name": "field-lift",
-        "value": "0 40px 80px -40px rgba(3, 18, 27, .7)",
-        "purpose": "The install terminal resting on the cyan field."
+        "value": "0 0 0 3px rgba(217, 175, 91, 0.25)",
+        "purpose": "Email field on focus."
       }
     ],
     "motion": [
       {
-        "name": "ease",
+        "name": "ease-assemble",
         "value": "cubic-bezier(0.16, 1, 0.3, 1)",
-        "purpose": "All transitions and animations."
+        "purpose": "Every transition and keyframe."
       },
       {
-        "name": "state",
-        "value": "0.2s",
-        "purpose": "Hover, border and colour changes on controls."
+        "name": "grid-draw",
+        "value": "clip-path circle 0 → farthest corner, 1.6s, from the lotus centre",
+        "purpose": "Hero grid draws on before petals land; story plate grid reveals on first view."
       },
       {
-        "name": "id-highlight",
-        "value": "0.25s",
-        "purpose": "Memory-id fill when lit."
+        "name": "petal-assemble",
+        "value": "5.6s keyframes, 0.5s delay: centre, mid pair, outer pair; earlier petals ghost to 0.36 then return",
+        "purpose": "Hero lotus intro."
       },
       {
-        "name": "step-in",
-        "value": "0.6s; translateY(8px) + blur(4px) to rest",
-        "purpose": "Each replay step arriving."
+        "name": "petal-state",
+        "value": "opacity + translateY(8%) scale(0.94), 0.6s",
+        "purpose": "Story petal off/new/ghost/on changes."
       },
       {
-        "name": "beam-fill",
-        "value": "0.9s scaleX 0 to 1",
-        "purpose": "Write and recall beam fills (scaleY when stacked)."
+        "name": "step-focus",
+        "value": "opacity 0.42 → 1, 0.5s",
+        "purpose": "Story step crossing mid-screen."
       },
       {
-        "name": "strike",
-        "value": "0.5s scaleX 0 to 1",
-        "purpose": "Strike drawn through a superseded value."
+        "name": "bar-slide",
+        "value": "translateY 140% → 0, 0.5s",
+        "purpose": "Session replay steps."
       },
       {
-        "name": "replay-length",
-        "value": "about 7.2s, plays once, Replay control restarts",
-        "purpose": "Hero stage timeline."
-      },
-      {
-        "name": "hero-rise",
-        "value": "0.8s translateY(14px) to rest, staggered 0.1-0.16s",
-        "purpose": "Hero copy entrance, once."
-      },
-      {
-        "name": "bar-grow",
-        "value": "0.7s scaleX 0 to 1",
-        "purpose": "Benchmark bars."
-      },
-      {
-        "name": "row-touched",
-        "value": "1.4s violet wash fading out",
-        "purpose": "Guided-run row just written."
+        "name": "control",
+        "value": "0.2s colour/border",
+        "purpose": "Button, link and input states."
       },
       {
         "name": "reduced-motion",
-        "value": "durations 0.01ms, final state shown",
+        "value": "no animation; grid and lotus shown complete",
         "purpose": "prefers-reduced-motion: reduce."
       }
     ],
     "breakpoints": [
       {
-        "name": "wide-steps",
-        "value": "1100px"
-      },
-      {
-        "name": "nav-fold",
-        "value": "1020px"
+        "name": "wide",
+        "value": "1080px"
       },
       {
         "name": "stack",
-        "value": "980px"
-      },
-      {
-        "name": "section-head",
         "value": "860px"
       },
       {
-        "name": "compare",
-        "value": "760px"
-      },
-      {
-        "name": "board",
-        "value": "640px"
-      },
-      {
-        "name": "steps-single",
-        "value": "600px"
-      },
-      {
-        "name": "stage-bleed",
-        "value": "560px"
-      },
-      {
         "name": "narrow",
-        "value": "520px"
-      },
-      {
-        "name": "tiny",
         "value": "420px"
       }
     ]
@@ -548,149 +293,123 @@
       "name": "Primary Button",
       "kind": "button",
       "refersTo": "button-primary",
-      "description": "The one filled action per view: Install Teresis.",
-      "html": "<a class=\"ds-btn-primary\" href=\"#\">Install Teresis</a>",
-      "css": ".ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 0 22px; border: 1px solid transparent; border-radius: 4px; background: var(--cyan, #3be8ff); color: var(--cyan-ink, #03121b); font: 600 16px/1 'Switzer', system-ui, sans-serif; letter-spacing: -0.005em; text-decoration: none; transition: background-color .2s cubic-bezier(0.16,1,0.3,1), transform .2s cubic-bezier(0.16,1,0.3,1); } .ds-btn-primary:hover { background: #8ff3ff; } .ds-btn-primary:active { transform: translateY(1px); } .ds-btn-primary:focus-visible { outline: 2px solid var(--cyan, #3be8ff); outline-offset: 3px; }"
+      "description": "The one filled action: Install Teresis.",
+      "html": "<button class=\"ds-btn-primary\">Install Teresis</button>",
+      "css": ".ds-btn-primary { font-family: var(--sans, 'Allo', system-ui, sans-serif); font-size: 16px; font-weight: 500; height: 48px; padding: 0 22px; border: 0; border-radius: 999px; background: var(--ochre, #d9af5b); color: var(--deep, #0c2b1f); cursor: pointer; transition: background-color 0.2s var(--ease, cubic-bezier(0.16, 1, 0.3, 1)); } .ds-btn-primary:hover { background: #e6c174; } .ds-btn-primary:focus-visible { outline: 2px solid var(--ochre, #d9af5b); outline-offset: 3px; } .ds-btn-primary:disabled { opacity: 0.6; cursor: progress; }"
     },
     {
-      "name": "Ghost Button",
+      "name": "Ghost Button (Copy)",
       "kind": "button",
       "refersTo": "button-ghost",
-      "description": "Secondary action: hairline outline that turns cyan on hover.",
-      "html": "<button class=\"ds-btn-ghost\" type=\"button\">Subscribe</button>",
-      "css": ".ds-btn-ghost { display: inline-flex; align-items: center; min-height: 48px; padding: 0 22px; border: 1px solid var(--line-2, rgba(133,153,255,.3)); border-radius: 4px; background: transparent; color: var(--ink, #eef1ff); font: 600 16px/1 'Switzer', system-ui, sans-serif; cursor: pointer; transition: border-color .2s cubic-bezier(0.16,1,0.3,1), color .2s cubic-bezier(0.16,1,0.3,1); } .ds-btn-ghost:hover { border-color: var(--cyan, #3be8ff); color: var(--cyan, #3be8ff); } .ds-btn-ghost:focus-visible { outline: 2px solid var(--cyan, #3be8ff); outline-offset: 3px; }"
+      "description": "Every secondary control: a hairline pill.",
+      "html": "<button class=\"ds-btn-ghost\">Copy</button>",
+      "css": ".ds-btn-ghost { font-family: var(--sans, 'Allo', system-ui, sans-serif); font-size: 13px; height: 34px; padding: 0 14px; border-radius: 999px; background: transparent; color: var(--cream, #f1e9d6); border: 1px solid var(--line, rgba(217,175,91,0.22)); cursor: pointer; transition: border-color 0.2s var(--ease, cubic-bezier(0.16, 1, 0.3, 1)), color 0.2s var(--ease, cubic-bezier(0.16, 1, 0.3, 1)); } .ds-btn-ghost:hover { border-color: var(--ochre, #d9af5b); color: var(--ochre, #d9af5b); } .ds-btn-ghost:focus-visible { outline: 2px solid var(--ochre, #d9af5b); outline-offset: 3px; }"
     },
     {
-      "name": "Command Field",
-      "kind": "custom",
-      "refersTo": "command-field",
-      "description": "The pipx install command with a Copy button.",
-      "html": "<div class=\"ds-cmd\"><code><b>$ </b>pipx install git+https://github.com/raitoxlol/teresis.git</code><button class=\"ds-copy\" type=\"button\">Copy</button></div>",
-      "css": ".ds-cmd { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 8px 8px 16px; border: 1px solid var(--line-2, rgba(133,153,255,.3)); border-radius: 8px; background: rgba(10,16,41,.8); } .ds-cmd code { flex: 1 1 auto; min-width: 0; overflow-x: auto; white-space: nowrap; font: 12.5px/1.55 'Fragment Mono', ui-monospace, monospace; color: var(--ink, #eef1ff); } .ds-cmd code b { color: var(--ink-3, #8f98c2); font-weight: 400; user-select: none; } .ds-copy { min-width: 72px; min-height: 36px; padding: 0 12px; border: 1px solid var(--line-2, rgba(133,153,255,.3)); border-radius: 4px; background: transparent; color: var(--ink, #eef1ff); font: 500 14px/1 'Switzer', system-ui, sans-serif; cursor: pointer; transition: border-color .2s, color .2s, background-color .2s; } .ds-copy:hover { border-color: var(--cyan, #3be8ff); color: var(--cyan, #3be8ff); } .ds-copy:focus { border-color: var(--cyan, #3be8ff); background: rgba(59,232,255,.13); color: var(--cyan, #3be8ff); outline: none; }"
+      "name": "Release Notes Form",
+      "kind": "input",
+      "refersTo": "input-email",
+      "description": "Email pill plus the primary action; error stroke in Rose Clay.",
+      "html": "<form class=\"ds-wait\" onsubmit=\"return false\"><input class=\"ds-input\" type=\"email\" placeholder=\"you@studio.dev\" aria-label=\"Email\"><button class=\"ds-wait-btn\">Install Teresis</button></form>",
+      "css": ".ds-wait { display: grid; grid-template-columns: minmax(0, 290px) auto; gap: 8px; align-items: center; justify-content: start; padding: 16px; background: var(--field, #123a2a); } .ds-input { box-sizing: border-box; font-family: var(--sans, 'Allo', system-ui, sans-serif); font-size: 16px; width: 100%; height: 48px; padding: 0 18px; border-radius: 999px; border: 1px solid rgba(217, 175, 91, 0.45); background: rgba(12, 43, 31, 0.55); color: var(--cream, #f1e9d6); transition: border-color 0.2s var(--ease, cubic-bezier(0.16, 1, 0.3, 1)), box-shadow 0.2s var(--ease, cubic-bezier(0.16, 1, 0.3, 1)); } .ds-input::placeholder { color: #a3b8a0; } .ds-input:focus { outline: none; border-color: var(--ochre, #d9af5b); box-shadow: 0 0 0 3px rgba(217, 175, 91, 0.25); } .ds-input:user-invalid { border-color: #e8907a; } .ds-wait-btn { font-family: var(--sans, 'Allo', system-ui, sans-serif); font-size: 16px; font-weight: 500; height: 48px; padding: 0 22px; border: 0; border-radius: 999px; background: var(--ochre, #d9af5b); color: var(--deep, #0c2b1f); cursor: pointer; } .ds-wait-btn:hover { background: #e6c174; }"
     },
     {
       "name": "Navigation",
       "kind": "nav",
-      "refersTo": "nav-link",
-      "description": "Sticky blurred bar: lotus mark and wordmark, links, small cyan Install button.",
-      "html": "<header class=\"ds-nav\"><a class=\"ds-brand\" href=\"#\"><svg viewBox=\"0 0 156 135.1\" width=\"30\" aria-hidden=\"true\"><path fill=\"#3be8ff\" d=\"M74.54,6A4,4 0 0 1 81.46,6L101.46,40.64A4,4 0 0 1 102,42.64L102,82.07A4,4 0 0 1 101.46,84.07L81.46,118.71A4,4 0 0 1 74.54,118.71L54.54,84.07A4,4 0 0 1 54,82.07L54,42.64A4,4 0 0 1 54.54,40.64Z\"/><path fill=\"#c6b6ff\" d=\"M36,79.67A4,4 0 0 0 42,76.21L42,43.88A4,4 0 0 0 40,40.41L12,24.25A4,4 0 0 0 6,27.71L6,60.04A4,4 0 0 0 8,63.51Z\"/><path fill=\"#c6b6ff\" d=\"M148,63.51A4,4 0 0 0 150,60.04L150,27.71A4,4 0 0 0 144,24.25L116,40.41A4,4 0 0 0 114,43.88L114,76.21A4,4 0 0 0 120,79.67Z\"/><path fill=\"#9b7bff\" d=\"M68.54,129.1A4,4 0 0 1 65.07,135.1L26.31,135.1A4,4 0 0 1 22.85,133.1L3.46,99.53A4,4 0 0 1 6.93,93.53L45.69,93.53A4,4 0 0 1 49.15,95.53Z\"/><path fill=\"#9b7bff\" d=\"M106.85,95.53A4,4 0 0 1 110.31,93.53L149.07,93.53A4,4 0 0 1 152.54,99.53L133.15,133.1A4,4 0 0 1 129.69,135.1L90.93,135.1A4,4 0 0 1 87.46,129.1Z\"/></svg><span>Teresis</span></a><nav><a href=\"#\" aria-current=\"true\">Write path</a><a href=\"#\">Rows</a><a href=\"#\">Benchmarks</a></nav><a class=\"ds-nav-cta\" href=\"#\">Install Teresis</a></header>",
-      "css": ".ds-nav { display: flex; align-items: center; gap: 28px; min-height: 64px; padding: 0 24px; background: rgba(6,10,28,.82); backdrop-filter: saturate(1.4) blur(14px); border-bottom: 1px solid var(--line, rgba(133,153,255,.16)); } .ds-brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink, #eef1ff); text-decoration: none; } .ds-brand span { font: 600 22px/1 'Clash Grotesk', 'Switzer', sans-serif; letter-spacing: -0.03em; } .ds-nav nav { display: flex; gap: 4px; margin-left: auto; } .ds-nav nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; color: var(--ink-2, #b4bde3); font: 500 15px 'Switzer', system-ui, sans-serif; text-decoration: none; transition: color .2s; } .ds-nav nav a:hover { color: var(--ink, #eef1ff); } .ds-nav nav a[aria-current] { color: var(--ink, #eef1ff); box-shadow: inset 0 -2px 0 var(--cyan, #3be8ff); } .ds-nav nav a:focus-visible, .ds-nav-cta:focus-visible { outline: 2px solid var(--cyan, #3be8ff); outline-offset: 3px; } .ds-nav-cta { display: inline-flex; align-items: center; min-height: 40px; padding: 0 16px; border-radius: 4px; background: var(--cyan, #3be8ff); color: var(--cyan-ink, #03121b); font: 600 15px/1 'Switzer', system-ui, sans-serif; text-decoration: none; } .ds-nav-cta:hover { background: #8ff3ff; }"
+      "refersTo": "",
+      "description": "Mark + stand-in wordmark, sage links, the ochre Install pill.",
+      "html": "<nav class=\"ds-nav\"><svg class=\"ds-mark\" viewBox=\"0 0 156 135.1\" aria-hidden=\"true\"><path d=\"M74.54,6.00A4.00,4.00 0 0 1 81.46,6.00L101.46,40.64A4.00,4.00 0 0 1 102.00,42.64L102.00,82.07A4.00,4.00 0 0 1 101.46,84.07L81.46,118.71A4.00,4.00 0 0 1 74.54,118.71L54.54,84.07A4.00,4.00 0 0 1 54.00,82.07L54.00,42.64A4.00,4.00 0 0 1 54.54,40.64ZM36.00,79.67A4.00,4.00 0 0 0 42.00,76.21L42.00,43.88A4.00,4.00 0 0 0 40.00,40.41L12.00,24.25A4.00,4.00 0 0 0 6.00,27.71L6.00,60.04A4.00,4.00 0 0 0 8.00,63.51ZM148.00,63.51A4.00,4.00 0 0 0 150.00,60.04L150.00,27.71A4.00,4.00 0 0 0 144.00,24.25L116.00,40.41A4.00,4.00 0 0 0 114.00,43.88L114.00,76.21A4.00,4.00 0 0 0 120.00,79.67ZM68.54,129.10A4.00,4.00 0 0 1 65.07,135.10L26.31,135.10A4.00,4.00 0 0 1 22.85,133.10L3.46,99.53A4.00,4.00 0 0 1 6.93,93.53L45.69,93.53A4.00,4.00 0 0 1 49.15,95.53ZM106.85,95.53A4.00,4.00 0 0 1 110.31,93.53L149.07,93.53A4.00,4.00 0 0 1 152.54,99.53L133.15,133.10A4.00,4.00 0 0 1 129.69,135.10L90.93,135.10A4.00,4.00 0 0 1 87.46,129.10Z\"/></svg><span class=\"ds-word\">Teresis</span><span class=\"ds-links\"><a href=\"#\">How it keeps</a><a href=\"#\">Benchmarks</a><a href=\"#\">Install</a></span><a class=\"ds-pill\" href=\"#\">Install Teresis</a></nav>",
+      "css": ".ds-nav { display: flex; align-items: center; gap: 12px; padding: 18px 20px; background: var(--field, #123a2a); font-family: var(--sans, 'Allo', system-ui, sans-serif); color: var(--cream, #f1e9d6); } .ds-mark { width: 30px; fill: var(--ochre, #d9af5b); } .ds-word { font-weight: 300; font-size: 22px; letter-spacing: -0.04em; } .ds-links { display: flex; gap: 28px; margin-left: auto; font-size: 15px; } .ds-links a { color: var(--sage, #b8cbb4); text-decoration: none; text-underline-offset: 0.22em; } .ds-links a:hover { color: var(--cream, #f1e9d6); text-decoration: underline; } .ds-pill { margin-left: 20px; font-size: 15px; font-weight: 500; text-decoration: none; color: var(--deep, #0c2b1f); background: var(--ochre, #d9af5b); padding: 10px 18px; border-radius: 999px; transition: background-color 0.2s var(--ease, cubic-bezier(0.16, 1, 0.3, 1)); } .ds-pill:hover { background: #e6c174; } .ds-pill:focus-visible, .ds-links a:focus-visible { outline: 2px solid var(--ochre, #d9af5b); outline-offset: 3px; border-radius: 6px; }"
     },
     {
-      "name": "Email Input",
-      "kind": "input",
-      "refersTo": "input",
-      "description": "Raised navy field with cyan caret and cyan focus halo.",
-      "html": "<input class=\"ds-input\" type=\"email\" placeholder=\"you@domain.dev\" aria-label=\"Email\">",
-      "css": ".ds-input { min-height: 48px; width: 280px; padding: 0 14px; border: 1px solid var(--line-2, rgba(133,153,255,.3)); border-radius: 4px; background: var(--bg-2, #0a1029); color: var(--ink, #eef1ff); caret-color: var(--cyan, #3be8ff); font: 400 16px 'Switzer', system-ui, sans-serif; } .ds-input::placeholder { color: var(--ink-3, #8f98c2); } .ds-input:focus { outline: none; border-color: var(--cyan, #3be8ff); box-shadow: 0 0 0 3px rgba(59,232,255,.13); } .ds-input[aria-invalid='true'] { border-color: var(--error, #ff9fb0); }"
-    },
-    {
-      "name": "Tool Call: Write",
-      "kind": "card",
-      "refersTo": "call-write",
-      "description": "A memory_remember call in a session pane: violet header, args, dashed rule, result.",
-      "html": "<div class=\"ds-call ds-call--w\"><div class=\"ds-call-head\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" aria-hidden=\"true\"><path d=\"M8 2v8m0 0 3-3m-3 3L5 7M3 13h10\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg><b>memory_remember</b><span>write</span></div><div class=\"ds-call-args\">{\"content\": \"Atlas moved to PostgreSQL 16\", \"key\": \"atlas.database\"}</div><div class=\"ds-call-out\">superseded: <button class=\"ds-id\" type=\"button\">15f0b5a3300f4cbb</button></div></div>",
-      "css": ".ds-call { max-width: 380px; border: 1px solid; border-radius: 4px; overflow: hidden; font: 12.5px/1.55 'Fragment Mono', ui-monospace, monospace; } .ds-call--w { border-color: rgba(155,123,255,.45); } .ds-call--w .ds-call-head { background: rgba(155,123,255,.16); color: var(--violet-2, #c6b6ff); } .ds-call-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; } .ds-call-head b { font-weight: 400; } .ds-call-head span { margin-left: auto; font: 600 11.5px 'Switzer', system-ui, sans-serif; letter-spacing: .02em; } .ds-call-args { padding: 8px 10px; color: var(--ink-2, #b4bde3); border-top: 1px solid var(--line, rgba(133,153,255,.16)); } .ds-call-out { padding: 8px 10px; color: var(--ink, #eef1ff); border-top: 1px dashed var(--line-2, rgba(133,153,255,.3)); } .ds-id { padding: 0 3px; border: 0; border-radius: 3px; background: transparent; color: var(--cyan, #3be8ff); font: inherit; cursor: pointer; box-shadow: inset 0 -1px 0 currentColor; transition: background-color .25s, color .25s, box-shadow .25s; } .ds-id:hover, .ds-id:focus-visible { outline: none; background: var(--cyan, #3be8ff); color: var(--cyan-ink, #03121b); box-shadow: 0 0 0 3px rgba(59,232,255,.25); }"
-    },
-    {
-      "name": "Tool Call: Read",
-      "kind": "card",
-      "refersTo": "call-read",
-      "description": "A memory_recall call: cyan header and border.",
-      "html": "<div class=\"ds-call ds-call--r\"><div class=\"ds-call-head\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" aria-hidden=\"true\"><path d=\"M8 14V6m0 0 3 3M8 6 5 9M3 3h10\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg><b>memory_recall</b><span>read</span></div><div class=\"ds-call-args\">{\"query\": \"atlas database\"}</div><div class=\"ds-call-out\">[15f0b5a3] Atlas moved to PostgreSQL 16</div></div>",
-      "css": ".ds-call { max-width: 380px; border: 1px solid; border-radius: 4px; overflow: hidden; font: 12.5px/1.55 'Fragment Mono', ui-monospace, monospace; } .ds-call--r { border-color: rgba(59,232,255,.4); } .ds-call--r .ds-call-head { background: rgba(59,232,255,.13); color: var(--cyan, #3be8ff); } .ds-call-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; } .ds-call-head b { font-weight: 400; } .ds-call-head span { margin-left: auto; font: 600 11.5px 'Switzer', system-ui, sans-serif; letter-spacing: .02em; } .ds-call-args { padding: 8px 10px; color: var(--ink-2, #b4bde3); border-top: 1px solid var(--line, rgba(133,153,255,.16)); } .ds-call-out { padding: 8px 10px; color: var(--ink, #eef1ff); border-top: 1px dashed var(--line-2, rgba(133,153,255,.3)); } .ds-call:hover { box-shadow: 0 0 0 4px rgba(59,232,255,.12); }"
-    },
-    {
-      "name": "Memory Rows",
+      "name": "Install Tabs + Code Panel",
       "kind": "custom",
-      "refersTo": "row",
-      "description": "The file pane: a superseded row with strike above the current row in cyan.",
-      "html": "<div class=\"ds-rows\"><div class=\"ds-row ds-row--old\"><div class=\"ds-row-top\"><span>f493f599</span><span>atlas.database</span><em>superseded</em></div><div class=\"ds-fact\">Atlas uses PostgreSQL 15</div></div><div class=\"ds-row ds-row--new\" tabindex=\"0\"><div class=\"ds-row-top\"><span class=\"ds-cur-id\">15f0b5a3</span><span>atlas.database</span><em>current</em></div><div class=\"ds-fact\">Atlas moved to PostgreSQL 16</div></div></div>",
-      "css": ".ds-rows { display: grid; gap: 8px; max-width: 320px; padding: 14px; border: 1px solid var(--line-2, rgba(133,153,255,.3)); border-radius: 8px; background: rgba(10,16,41,.9); } .ds-row { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--line, rgba(133,153,255,.16)); border-radius: 4px; background: var(--bg-2, #0a1029); font: 13.5px/1.45 'Switzer', system-ui, sans-serif; color: var(--ink, #eef1ff); transition: box-shadow .3s cubic-bezier(0.16,1,0.3,1); } .ds-row-top { display: flex; gap: 8px; font: 12px 'Fragment Mono', ui-monospace, monospace; color: var(--ink-3, #8f98c2); } .ds-row-top em { margin-left: auto; font: normal 600 11.5px 'Switzer', system-ui, sans-serif; letter-spacing: .02em; } .ds-row--old .ds-fact { color: var(--ink-3, #8f98c2); text-decoration: line-through; text-decoration-color: var(--ink-3, #8f98c2); } .ds-row--new { border-color: rgba(59,232,255,.45); background: linear-gradient(90deg, rgba(59,232,255,.13), transparent 80%); } .ds-row--new em, .ds-cur-id { color: var(--cyan, #3be8ff); } .ds-row--new:hover, .ds-row--new:focus-visible { outline: none; box-shadow: 0 0 0 4px rgba(59,232,255,.35); }"
+      "refersTo": "code-panel",
+      "description": "Tab pills over a 12px mono panel; wrapped lines hang 2ch.",
+      "html": "<div class=\"ds-install\"><div class=\"ds-tabs\"><button class=\"ds-tab on\">Hermes</button><button class=\"ds-tab\">MCP</button><button class=\"ds-tab\">HTTP</button><button class=\"ds-tab\">Python</button></div><pre class=\"ds-code\"><code><span>python3 -m teresis hermes install</span><span>hermes config set memory.provider teresis</span></code></pre></div>",
+      "css": ".ds-install { padding: 16px; background: var(--field, #123a2a); font-family: var(--sans, 'Allo', system-ui, sans-serif); } .ds-tabs { display: flex; gap: 6px; margin-bottom: 10px; } .ds-tab { font-family: var(--sans, 'Allo', system-ui, sans-serif); font-size: 13px; color: var(--sage, #b8cbb4); background: none; border: 1px solid transparent; padding: 4px 10px; border-radius: 999px; cursor: pointer; } .ds-tab:hover { color: var(--cream, #f1e9d6); } .ds-tab.on { color: var(--cream, #f1e9d6); border-color: var(--line, rgba(217,175,91,0.22)); background: rgba(217, 175, 91, 0.08); } .ds-tab:focus-visible { outline: 2px solid var(--ochre, #d9af5b); outline-offset: 3px; } .ds-code { margin: 0; font-family: var(--mono, 'Fragment Mono', ui-monospace, monospace); font-size: 14.5px; line-height: 1.6; color: var(--cream, #f1e9d6); background: rgba(12, 43, 31, 0.6); border: 1px solid var(--line, rgba(217,175,91,0.22)); border-radius: 12px; padding: 20px; white-space: pre-wrap; } .ds-code span { display: block; padding-left: 2ch; text-indent: -2ch; }"
     },
     {
-      "name": "Beams",
+      "name": "Story Step",
       "kind": "custom",
-      "refersTo": "stage",
-      "description": "The write and recall beams joining the stage panes, each with a glowing fill and endpoint dot.",
-      "html": "<div class=\"ds-beams\"><div class=\"ds-beam ds-beam--w\"><i></i><b>write</b></div><div class=\"ds-beam ds-beam--r\"><i></i><b>recall</b></div></div>",
-      "css": ".ds-beams { display: flex; gap: 40px; padding: 32px 16px 16px; } .ds-beam { position: relative; width: 120px; height: 2px; background: var(--line-2, rgba(133,153,255,.3)); border-radius: 2px; } .ds-beam::after { content: ''; position: absolute; left: 100%; top: 50%; width: 7px; height: 7px; border-radius: 50%; transform: translate(-50%,-50%); } .ds-beam i { position: absolute; inset: 0; border-radius: 2px; transform-origin: left; transition: transform .9s cubic-bezier(0.16,1,0.3,1); } .ds-beam:hover i { transform: scaleX(0.3); } .ds-beam b { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); font: 600 11px/1 'Switzer', system-ui, sans-serif; letter-spacing: .03em; } .ds-beam--w i { background: linear-gradient(90deg, rgba(155,123,255,.1), #9b7bff); box-shadow: 0 0 14px #9b7bff; } .ds-beam--w::after { background: #9b7bff; } .ds-beam--w b { color: #c6b6ff; } .ds-beam--r i { background: linear-gradient(90deg, rgba(59,232,255,.1), #3be8ff); box-shadow: 0 0 14px #3be8ff; } .ds-beam--r::after { background: #3be8ff; } .ds-beam--r b { color: #3be8ff; }"
+      "refersTo": "",
+      "description": "Ochre numeral, serif title, sage body, mono fact rows.",
+      "html": "<article class=\"ds-step\"><span class=\"ds-num\">5</span><h3 class=\"ds-title\">Local and deterministic.</h3><p class=\"ds-body\">No model call per turn, so writes are exact and repeatable.</p><ul class=\"ds-rows\"><li><span>recall p50 · no model (LoCoMo)</span><b>17 ms</b></li><li><span>network calls by default</span><b>0</b></li></ul></article>",
+      "css": ".ds-step { display: grid; grid-template-columns: 64px minmax(0, 1fr); column-gap: 8px; row-gap: 18px; padding: 24px; background: var(--field, #123a2a); color: var(--cream, #f1e9d6); font-family: var(--sans, 'Allo', system-ui, sans-serif); } .ds-num { grid-row: 1 / span 3; font-family: var(--serif, 'Cormorant', Georgia, serif); font-size: 64px; line-height: 0.9; color: var(--ochre, #d9af5b); font-variant-numeric: lining-nums; } .ds-title { grid-column: 2; margin: 0; font-family: var(--serif, 'Cormorant', Georgia, serif); font-weight: 400; font-size: 40px; line-height: 1.05; letter-spacing: -0.01em; } .ds-body { grid-column: 2; margin: 0; color: var(--sage, #b8cbb4); max-width: 46ch; } .ds-rows { grid-column: 2; list-style: none; margin: 0; padding: 18px 20px; display: grid; gap: 10px; font-family: var(--mono, 'Fragment Mono', ui-monospace, monospace); font-size: 13.5px; background: rgba(12, 43, 31, 0.6); border: 1px solid var(--line, rgba(217,175,91,0.22)); border-radius: 12px; } .ds-rows li { display: flex; justify-content: space-between; gap: 16px; color: var(--sage, #b8cbb4); } .ds-rows b { font-weight: 400; color: var(--ochre, #d9af5b); font-variant-numeric: tabular-nums; }"
     },
     {
-      "name": "Segmented Control",
-      "kind": "chip",
-      "refersTo": "segment-pressed",
-      "description": "Benchmark filter: mono options, pressed in cyan tint.",
-      "html": "<div class=\"ds-seg\" role=\"group\" aria-label=\"Metric\"><span>Metric</span><button type=\"button\" aria-pressed=\"true\">NDCG@10</button><button type=\"button\" aria-pressed=\"false\">recall_all@10</button><button type=\"button\" aria-pressed=\"false\">recall_any@5</button></div>",
-      "css": ".ds-seg { display: inline-flex; align-items: center; gap: 4px; } .ds-seg span { margin-right: 6px; color: var(--ink-3, #8f98c2); font: 13px 'Switzer', system-ui, sans-serif; } .ds-seg button { min-height: 36px; padding: 0 12px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--ink-2, #b4bde3); font: 500 13px/1 'Fragment Mono', ui-monospace, monospace; cursor: pointer; transition: color .2s, border-color .2s, background-color .2s; } .ds-seg button:hover { color: var(--ink, #eef1ff); border-color: var(--line, rgba(133,153,255,.16)); } .ds-seg button[aria-pressed='true'] { color: var(--cyan, #3be8ff); border-color: rgba(59,232,255,.45); background: rgba(59,232,255,.13); } .ds-seg button:focus-visible { outline: 2px solid var(--cyan, #3be8ff); outline-offset: 3px; }"
+      "name": "Benchmark Bars",
+      "kind": "custom",
+      "refersTo": "",
+      "description": "Direct-labelled rows; Teresis in ochre, competitors in Lichen.",
+      "html": "<figure class=\"ds-bars\"><figcaption>LongMemEval · NDCG@10 · median query time</figcaption><ul><li class=\"hi\"><span>Teresis + all-minilm</span><i><b style=\"width:93.6%\"></b></i><em>0.936</em><small>26 ms</small></li><li><span>mem0 OSS</span><i><b style=\"width:90.3%\"></b></i><em>0.903</em><small>366 ms</small></li></ul></figure>",
+      "css": ".ds-bars { margin: 0; padding: 20px; background: var(--deep, #0c2b1f); color: var(--cream, #f1e9d6); font-family: var(--sans, 'Allo', system-ui, sans-serif); } .ds-bars figcaption { font-size: 14px; color: var(--sage, #b8cbb4); margin-bottom: 14px; } .ds-bars ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; } .ds-bars li { display: grid; grid-template-columns: minmax(0, 11rem) minmax(0, 1fr) 3.4rem 3.6rem; align-items: center; gap: 14px; font-size: 14px; } .ds-bars i { height: 10px; border-radius: 0 4px 4px 0; background: rgba(184, 203, 180, 0.08); } .ds-bars b { display: block; height: 100%; border-radius: 0 4px 4px 0; background: #7d9a84; } .ds-bars li.hi b { background: var(--ochre, #d9af5b); } .ds-bars li.hi span { font-weight: 500; } .ds-bars em { font-style: normal; text-align: right; font-variant-numeric: tabular-nums; } .ds-bars small { text-align: right; font-size: 13px; color: var(--sage, #b8cbb4); font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Lotus Mark",
+      "kind": "custom",
+      "refersTo": "",
+      "description": "Five filleted petals on the 30-60-90 lattice; the only solid in the drawing.",
+      "html": "<div class=\"ds-lotus\"><svg class=\"ds-mark\" viewBox=\"0 0 156 135.1\" aria-hidden=\"true\"><path d=\"M74.54,6.00A4.00,4.00 0 0 1 81.46,6.00L101.46,40.64A4.00,4.00 0 0 1 102.00,42.64L102.00,82.07A4.00,4.00 0 0 1 101.46,84.07L81.46,118.71A4.00,4.00 0 0 1 74.54,118.71L54.54,84.07A4.00,4.00 0 0 1 54.00,82.07L54.00,42.64A4.00,4.00 0 0 1 54.54,40.64ZM36.00,79.67A4.00,4.00 0 0 0 42.00,76.21L42.00,43.88A4.00,4.00 0 0 0 40.00,40.41L12.00,24.25A4.00,4.00 0 0 0 6.00,27.71L6.00,60.04A4.00,4.00 0 0 0 8.00,63.51ZM148.00,63.51A4.00,4.00 0 0 0 150.00,60.04L150.00,27.71A4.00,4.00 0 0 0 144.00,24.25L116.00,40.41A4.00,4.00 0 0 0 114.00,43.88L114.00,76.21A4.00,4.00 0 0 0 120.00,79.67ZM68.54,129.10A4.00,4.00 0 0 1 65.07,135.10L26.31,135.10A4.00,4.00 0 0 1 22.85,133.10L3.46,99.53A4.00,4.00 0 0 1 6.93,93.53L45.69,93.53A4.00,4.00 0 0 1 49.15,95.53ZM106.85,95.53A4.00,4.00 0 0 1 110.31,93.53L149.07,93.53A4.00,4.00 0 0 1 152.54,99.53L133.15,133.10A4.00,4.00 0 0 1 129.69,135.10L90.93,135.10A4.00,4.00 0 0 1 87.46,129.10Z\"/></svg></div>",
+      "css": ".ds-lotus { padding: 24px; background: var(--field, #123a2a); } .ds-lotus .ds-mark { width: 120px; fill: var(--ochre, #d9af5b); }"
     }
   ],
   "narrative": {
-    "northStar": "The Recall Trace",
-    "overview": "Every Teresis surface is a trace of one fact travelling between agents. It is written in one session, lands as a row in a single file, and is read back in another session days later. Colour encodes the direction of travel: violet is the write path, cyan is the read path. The page tells that story in the order it happens. First the replay of the two sessions, then the numbered write path, the rows themselves, the clients it plugs into, the LongMemEval evidence and the install command.\n\nThe ground is night navy, lit from inside. Raised navy panels sit on it with blue-tinted hairlines. Violet and cyan are light sources, not paint: they glow along the beams, tint the tool calls and bloom faintly behind the hero, violet from the write side (left) and cyan from the read side (right). Headlines are Clash Grotesk set tight and heavy. The interface is Switzer. Fragment Mono appears only where the reader is looking at machine text: sessions, rows, keys, ids and commands. Density is moderate and technical, closer to a well-made developer tool than to a marketing page.\n\nThe system rejects the category default of a headline beside a terminal screenshot over a row of feature cards. The proof is shown working, not described.",
+    "northStar": "The Construction Drawing of Keeping",
+    "overview": "Every Teresis surface is a construction drawing. A 30-60-90 grid (kisrhombille) is etched across the whole page in faint ochre hairlines. The lotus mark is built on that grid, one petal per idea, and it is the only solid shape in the drawing. The grid runs under every section, so the page reads as a single plate rather than a stack of cards. The content belongs to the drawing: a fact kept, a value replaced, a scope fenced off.\n\nThe ground is dark lotus-leaf green with a cool, still, botanical feel. Manuscript Ochre is the gold leaf on that plate. It marks the petals, the grid lines, key figures and the one action. Headlines are engraved Cormorant Garamond, the interface is Allo, a soft rounded sans, and Fragment Mono appears only where the reader is looking at code. Density is low and paced for scrolling. Long sections give each idea room, and the motion is slow assembly, never decoration.\n\nThe world rejects two things outright. One is the dark dev-tool hero: a terminal window, neon glow, a gradient mesh. The other is the cream editorial page. Teresis is dark and green, but it is botanical rather than technical.",
     "keyCharacteristics": [
-      "Violet means write (`memory_remember`), cyan means read (`memory_recall`), the current value and the one filled action.",
-      "Superseded values stay visible: dimmed to cool grey with a 1px strike, never deleted.",
-      "Night-navy ground with three tonal panel layers and blue-tinted 1px hairlines.",
-      "Two drenched fields only: violet for the write path (and the comparison matrix), cyan for install.",
-      "Crisp small corners (4px controls, 8px panels, 12px stages), no drop shadows on panels, glow only from the two path colours.",
-      "The lotus mark carries the same code: cyan centre petal, violet pairs."
+      "A full-bleed kisrhombille grid on every section, aligned to the lotus lattice.",
+      "One code-drawn lotus that assembles petal by petal: the grid draws first, then the solid lands.",
+      "One ochre-filled action per view; every other control is a hairline.",
+      "Engraved serif display with lining figures; a soft sans for UI; mono only for code.",
+      "Flat tonal layers (field and deep) separated by ochre hairlines; no surface shadows."
     ],
     "rules": [
       {
-        "name": "The Direction Rule",
-        "body": "Violet is the write path and cyan is the read path. A tool call, beam, step or label that writes is violet; one that reads, or shows the value that is current now, is cyan. Never swap them, and never use either as plain decoration where it could be read as a direction.",
+        "name": "The One Ochre Action Rule",
+        "body": "Ochre fills exactly one kind of control: the install action, as the nav pill and the hero button. Copy, tabs and every secondary control are transparent with an Etched Rule outline. A second filled ochre button in the same view is a defect.",
         "section": "colors"
       },
       {
-        "name": "The One Filled Action Rule",
-        "body": "Solid cyan fill with Abyss Ink text belongs to the primary action (\"Install Teresis\") and the skip link. Every other control is a hairline outline or a translucent tint.",
+        "name": "The Gold-Leaf Rule",
+        "body": "Ochre carries meaning: something kept, the answer, the thing to do. Highlight a benchmark bar in ochre only when it is Teresis; competitors stay Lichen.",
         "section": "colors"
       },
       {
-        "name": "The Two Fields Rule",
-        "body": "Only two sections are drenched: the violet field (write path, comparison matrix) and the cyan field (install). Everything else sits on night navy, separated by hairlines.",
-        "section": "colors"
-      },
-      {
-        "name": "The Kept History Rule",
-        "body": "A superseded value is never hidden. It drops to Dusk with a 1px strike (Slate in tables) and keeps its row.",
-        "section": "colors"
-      },
-      {
-        "name": "The Machine Text Rule",
-        "body": "Fragment Mono is for text a machine wrote or will read: ids, keys, commands, rows, paths and data figures. Prose, headings and labels are never mono.",
+        "name": "The Lining Figures Rule",
+        "body": "Every numeral set in Cormorant uses lining figures (`font-variant-numeric: lining-nums`), and every data column uses tabular figures. Old-style figures make \"100 out of 100\" read as text.",
         "section": "typography"
       },
       {
-        "name": "The Tight Display Rule",
-        "body": "Clash Grotesk is always 600 with negative tracking (−0.03em to −0.04em) and line-height under 1.1. It never sets body text.",
+        "name": "The Mono Is Code Rule",
+        "body": "Fragment Mono appears only inside code panels and machine-output rows. Labels, captions and buttons are always Allo.",
         "section": "typography"
       },
       {
-        "name": "The Light, Not Shadow Rule",
-        "body": "Glow is always cyan or violet and always means a path or the current value. Panels on the navy ground are flat; lift them with a lighter navy and a stronger hairline, never a drop shadow.",
+        "name": "The Flat Plate Rule",
+        "body": "Surfaces sit on the plate; they don't hover over it. The only object allowed a shadow is the one that moves over content.",
         "section": "elevation"
+      },
+      {
+        "name": "The Pill and Panel Rule",
+        "body": "Controls are pills and containers are 12px panels. There is no third radius for interface shapes.",
+        "section": "shapes"
       }
     ],
     "dos": [
-      "Do colour by direction: violet (`#9b7bff`, text `#c6b6ff`) for anything that writes, cyan (`#3be8ff`) for anything that reads or shows the current value.",
-      "Do keep superseded values visible in Dusk with a 1px strike, beside the value that replaced them.",
-      "Do reserve the solid cyan fill for the one primary action per view; use hairline outlines or translucent tints for everything else.",
-      "Do separate surfaces with the three navy layers and 1px blue-tinted hairlines (`rgba(133, 153, 255, 0.16)`, strong `0.3`).",
-      "Do keep corners on the 4px / 8px / 12px scale.",
-      "Do set every headline in Clash Grotesk 600 with tracking between −0.03em and −0.04em.",
-      "Do use `cubic-bezier(0.16, 1, 0.3, 1)` for motion, play sequences once with a way to replay, and show the final state under reduced motion.",
-      "Do render the lotus mark with a cyan centre petal and violet pairs, on its 30-60-90 grid with radius-4 corners."
+      "Do run the etched kisrhombille grid under every section in Manuscript Ochre at low stroke opacity, aligned to the lotus lattice. Stroke opacity is 9% under sections, 20% in the hero and 40% inside the lotus plate.",
+      "Do keep exactly one filled ochre action per view, and draw every other control as a hairline pill.",
+      "Do set every Cormorant numeral with lining figures and every data column with tabular figures.",
+      "Do build new marks, icons and illustrations on the 30-60-90 lattice, with corners filleted at radius 4 in mark units.",
+      "Do separate depth with Lotus-Leaf Field and Pond Deep plus Etched Rule hairlines, not shadows.",
+      "Do let motion assemble (grid first, then solid) with `cubic-bezier(0.16, 1, 0.3, 1)`, and show the finished state under reduced motion."
     ],
     "donts": [
-      "Don't compose a headline beside a terminal screenshot over a row of feature cards; show the trace working instead.",
-      "Don't use cyan for a write or violet for a read, and don't add a third accent hue.",
-      "Don't put drop shadows under panels on the navy ground; the only neutral shadows are the menu dropdown and the terminal lifted off the cyan field.",
-      "Don't drench any section other than the violet write-path and matrix fields and the cyan install field.",
-      "Don't set prose, headings or labels in Fragment Mono.",
-      "Don't use pill-shaped buttons or corners above 12px.",
-      "Don't delete or hide a superseded value to tidy a view."
+      "Don't use a dark dev-tool hero (terminal window, neon glow, gradient mesh), and don't use the cream editorial page.",
+      "Don't use Fragment Mono for labels, captions, buttons or headings.",
+      "Don't present facts as a big-number stat trio; use direct-labelled bars or mono rows.",
+      "Don't add a second filled ochre button, a third interface radius or a shadow on a panel.",
+      "Don't fill a competitor's bar in ochre."
     ]
   }
 }

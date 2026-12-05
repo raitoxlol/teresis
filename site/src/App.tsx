@@ -197,7 +197,7 @@ function Hero() {
           <div className="hero-side enter" style={{'--d': '.12s'} as CSSProperties}>
             <p className="lead">Agents save facts with <code className="w">memory_remember</code> and pull them back with <code className="r">memory_recall</code> in any later session. One SQLite file on your machine, shared by Hermes, Claude Code, Codex and any MCP client.</p>
             <div className="hero-cmd">
-              <code><b>$ </b>{PIPX}</code>
+              <code><b>$ </b>pipx install git+https://<wbr />github.com/<wbr />raitoxlol/<wbr />teresis.git</code>
               <CopyButton text={PIPX} label="Copy the pipx install command" />
             </div>
             <div className="hero-actions">
@@ -222,7 +222,7 @@ function Hero() {
 
 function WritePath() {
   return (
-    <section className="section section--field" id="write-path" aria-labelledby="write-title">
+    <section className="section section--plate" id="write-path" aria-labelledby="write-title">
       <div className="wrap">
         <div className="section-head">
           <h2 id="write-title">The write path, in five steps</h2>
@@ -302,7 +302,7 @@ function GuidedRun() {
           <div className="run-bar">
             <strong>teresis</strong><span>zsh</span>
             {selected < last ? (
-              <button className="btn btn--primary btn--small" type="button" onClick={() => runStep(selected + 1)}>Run next command</button>
+              <button className="btn btn--ghost btn--small" type="button" onClick={() => runStep(selected + 1)}>Run next command</button>
             ) : (
               <button className="btn btn--ghost btn--small" type="button" onClick={restart}>Start over</button>
             )}
@@ -678,7 +678,7 @@ function Code({code}: {code: string}) {
 function Install() {
   const [active, setActive] = useState(0);
   return (
-    <section className="section section--cyan" id="install" aria-labelledby="install-title">
+    <section className="section section--plate" id="install" aria-labelledby="install-title">
       <div className="wrap install">
         <div className="install-copy">
           <h2 id="install-title">Install Teresis with pipx</h2>
@@ -762,7 +762,7 @@ export function App() {
           <h2>Tell your agents once. <span>They keep it.</span></h2>
           <div className="close-side">
             <div className="hero-cmd">
-              <code><b>$ </b>{PIPX}</code>
+              <code><b>$ </b>pipx install git+https://<wbr />github.com/<wbr />raitoxlol/<wbr />teresis.git</code>
               <CopyButton text={PIPX} label="Copy the pipx install command" />
             </div>
             <a className="link" href={GITHUB} target="_blank" rel="noopener noreferrer">Read the source on GitHub <Arrow /></a>
