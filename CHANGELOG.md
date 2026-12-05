@@ -8,6 +8,7 @@
 
 ### Fixed
 - Hermes no longer shows an old conversation turn as current when a keyed fact has replaced its value (for example "port 4400" after `kestrel.port` became 6600). The turn, or just that sentence, is left out of the packet; `teresis packet --explain` and `teresis why` say which fact replaced it. Nothing is deleted.
+- That check now also catches the assistant's echo of the old value in the same turn ("Noted, port 4400.") and values that are not numbers, when the newer keyed fact repeats the sentence with one value swapped ("Our primary cloud region is us-east-1." → "... is eu-west-1 now."). Plain word changes ("tea" → "coffee") are never treated as a replaced value.
 
 ## v0.5.1
 

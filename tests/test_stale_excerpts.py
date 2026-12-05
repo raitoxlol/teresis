@@ -85,6 +85,80 @@ class StaleExcerptTests(unittest.TestCase):
         self.assertIn("kestrel.port is 6600", item.detail)
         self.assertIn("kestrel.port is 6600", E.injected_note(item))
 
+    # -- echoes and non-numeric swaps (integrity check 8) -----------------------------------
+    def verdict(self, turn, fact, key):
+        old = self.episode(turn)
+        self.remember(fact, key=key)
+        return S.check(self.store, self.store.get(old), [SCOPE])
+
+    def test_assistant_echo_of_the_old_value_is_flagged_too(self):
+        old = self.episode("User: The Kestrel worker listens on port 4400.\nAssistant: Noted, port 4400.")
+        cur = self.remember("The Kestrel worker now listens on port 6600.", key="kestrel.port")
+        pk = self.packet()
+        self.assertNotIn("4400", pk.text)
+        dropped = next(d for d in pk.dropped if d.id == old)
+        self.assertEqual((dropped.reason, dropped.via), (E.STALE, cur))
+        v = S.check(self.store, self.store.get(old), [SCOPE])
+        self.assertTrue(v.whole)
+        self.assertEqual([s.rule for s in v.spans], [S.RULE_KEYED, S.RULE_ECHO])
+
+    def test_non_numeric_value_swap_is_flagged(self):
+        old = self.episode("User: Our primary cloud region is us-east-1.\nAssistant: Okay, us-east-1.")
+        cur = self.remember("Our primary cloud region is eu-west-1 now.", key="infra.region")
+        pk = self.packet("What is our primary cloud region?")
+        self.assertNotIn("us-east-1", pk.text)
+        self.assertIn("eu-west-1", pk.text)
+        v = S.check(self.store, self.store.get(old), [SCOPE])
+        self.assertTrue(v.whole)
+        self.assertEqual([s.rule for s in v.spans], [S.RULE_SWAP, S.RULE_ECHO])
+        self.assertEqual((v.spans[0].old_value, v.spans[0].value, v.spans[0].fact_id), ("us-east-1", "eu-west-1", cur))
+
+    def test_echo_in_a_different_turn_is_kept(self):
+        self.episode(OLD_TURN)
+        echo = self.episode("Assistant: Noted, port 4400.")
+        self.remember("The Kestrel worker now listens on port 6600.", key="kestrel.port")
+        self.assertIsNone(S.check(self.store, self.store.get(echo), [SCOPE]))
+
+    def test_echo_with_another_value_is_kept(self):
+        v = self.verdict("User: Our primary cloud region is us-east-1.\nAssistant: Okay, us-east-1 and eu-west-2.",
+                         "Our primary cloud region is eu-west-1 now.", "infra.region")
+        self.assertEqual([s.rule for s in v.spans], [S.RULE_SWAP])
+        self.assertFalse(v.whole)
+        self.assertIn("eu-west-2", v.redacted)
+
+    def test_long_sentence_or_question_repeating_the_value_is_kept(self):
+        v = self.verdict("User: The Kestrel worker listens on port 4400.\n"
+                         "Assistant: I will also point the Falcon proxy at port 4400 tonight. Port 4400?",
+                         "The Kestrel worker now listens on port 6600.", "kestrel.port")
+        self.assertEqual([s.rule for s in v.spans], [S.RULE_KEYED])
+        self.assertIn("Falcon proxy at port 4400", v.redacted)
+        self.assertIn("Port 4400?", v.redacted)
+
+    def test_plain_word_swap_is_not_a_value_change(self):
+        self.assertIsNone(self.verdict("User: I like tea with breakfast.\nAssistant: Okay, tea.",
+                                       "I like coffee with breakfast now.", "user.drink"))
+
+    def test_swap_needs_every_other_word_to_match(self):
+        self.assertIsNone(self.verdict("User: Our backup cloud region is us-east-1.",
+                                       "Our primary cloud region is eu-west-1 now.", "infra.region"))
+        self.setUp()
+        self.assertIsNone(self.verdict("User: Region is us-east-1.", "Region is eu-west-1 now.", "infra.region"))
+
+    def test_swap_needs_a_keyed_later_fact(self):
+        turn = "User: Our primary cloud region is us-east-1."
+        self.assertIsNone(self.verdict(turn, "Our primary cloud region is eu-west-1 now.", None))
+        self.setUp()
+        self.remember("Our primary cloud region is eu-west-1 now.", key="infra.region")
+        old = self.episode(turn)
+        self.assertIsNone(S.check(self.store, self.store.get(old), [SCOPE]))
+
+    def test_negated_or_past_swap_is_kept(self):
+        for turn in ("User: Our primary cloud region is not us-east-1.",
+                     "User: Our primary cloud region was us-east-1."):
+            with self.subTest(turn=turn):
+                self.setUp()
+                self.assertIsNone(self.verdict(turn, "Our primary cloud region is eu-west-1 now.", "infra.region"))
+
     # -- the false-flag guard: anything doubtful stays -------------------------------------
     def assert_kept(self, turn, fact="The Kestrel worker now listens on port 6600.", key="kestrel.port",
                     question=ASK, fact_first=False):
