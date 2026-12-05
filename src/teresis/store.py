@@ -1596,6 +1596,20 @@ class MemoryStore:
         )
         return [Memory.from_row(r) for r in rows]
 
+    def keyed_facts(self, scope: str | Sequence[str], *, inherit: bool = True, limit: int = 200) -> list["Memory"]:
+        """Active keyed rows (not episodes or candidates) readable from ``scope``, newest first.
+        Read-only: the packet builder checks past conversation against them (see ``stale``)."""
+        active, aparams = self._active_sql("m")
+        scope_sql, sparams = self._scope_filter(scope, inherit)
+        rows = self._q(
+            "SELECT * FROM memories m WHERE m.kind NOT IN ('episode', 'candidate')"
+            " AND m.key IS NOT NULL AND m.key != ''"
+            f" AND {active} AND {scope_sql}"
+            " ORDER BY m.created_at DESC, m.id LIMIT ?",
+            [*aparams, *sparams, int(limit)],
+        )
+        return [Memory.from_row(r) for r in rows]
+
     def context(self, scope: str | Sequence[str] = "global", *, query: str = "", budget_tokens: int = 1200, inherit: bool = True,
                 exclude_kinds: Sequence[str] = ("episode", "candidate"), touch: bool = True) -> str:
         """A ready-to-inject prompt block: pinned + relevant + important memories within a token budget."""

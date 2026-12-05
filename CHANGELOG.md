@@ -5,6 +5,9 @@
 ### Added
 - The Conflicts lane in `teresis ui` can now fix a pair: **Keep newer**, **Keep older** (the other is superseded, history kept), or **Not a conflict** (the pair stays hidden after restart; both memories still recall).
 
+### Fixed
+- Hermes no longer shows an old conversation turn as current when a keyed fact has replaced its value (for example "port 4400" after `kestrel.port` became 6600). The turn, or just that sentence, is left out of the packet; `teresis packet --explain` and `teresis why` say which fact replaced it. Nothing is deleted.
+
 ## v0.5.1
 
 ### Fixed

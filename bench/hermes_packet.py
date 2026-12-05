@@ -71,16 +71,18 @@ CASES = (
 
 def run(case: Case, linked: bool) -> dict:
     provider = TeresisMemoryProvider({"db_path": ":memory:", "scope": SCOPE, "extra_scopes": "",
-                                     "embed": "", "rerank": "", "prefetch_linked": linked,
+                                     "embed": "", "rerank": "", "prefetch_linked": linked, "capture_turns": True,
                                      "prefetch_k": case.k, "prefetch_budget_tokens": case.budget})
     provider.initialize("synthetic", platform="cli")
     try:
         store = provider._store
         assert store is not None
         store.w = Weights()  # Do not tune this replay via the caller's TERESIS_WEIGHTS.
-        store.clock = lambda: 1_700_000_000.0
+        now = [1_700_000_000.0]
+        store.clock = lambda: now[0]
         labels = {}
         for row in case.rows:
+            now[0] += 60  # rows are written in fixture order, a minute apart
             mid = store.remember(row.content, scope=row.scope, kind=row.kind,
                                  key=row.key, source=row.source).id
             if mid in labels:

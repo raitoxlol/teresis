@@ -51,6 +51,19 @@ def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
     earlier = [v for v in chain[:pos] if v.id != m.id][-3:]
     replaced = [{"id": v.id, "content": v.content, "created": day_of(v.created_at),
                  "until": day_of(v.superseded_at) if v.superseded_at else None} for v in earlier]
+    stale: list[dict[str, Any]] = []
+    stale_whole = False
+    if m.kind == "episode" and status == "current":
+        # Past conversation checked the way the packet builder checks it, against the keyed facts
+        # this caller may read from the episode's scope chain and the user scope.
+        from . import stale as _stale
+        from .store import scope_chain
+
+        scopes = [s for s in dict.fromkeys([*scope_chain(m.scope), "user"]) if allowed is None or allowed(s)]
+        verdict = _stale.check(store, m, scopes, inherit=False)
+        if verdict:
+            stale = [s.to_dict() for s in verdict.spans]
+            stale_whole = verdict.whole
     return {
         "id": m.id,
         "content": m.content,
@@ -74,6 +87,8 @@ def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
         "superseded_by": succ_id,
         "kept_via": meta.get("promoted_by") or None,
         "replaced": replaced,
+        "stale": stale,
+        "stale_whole": stale_whole,
     }
 
 
@@ -115,6 +130,10 @@ def _lines(r: dict[str, Any], injected: str = "") -> list[str]:
         lines.append(f"- kept via: {r['kept_via']}")
     for v in r.get("replaced") or []:
         lines.append(f'- replaced: "{v["content"]}" ({v["created"]} to {v["until"]})')
+    for s in r.get("stale") or []:
+        effect = "packets leave this excerpt out" if r.get("stale_whole") else "packets omit this sentence"
+        lines.append(f'- stale: "{s["span"]}": {s["key"]} is {s["value"]} since {s["at"]} '
+                     f'(id {s["superseded_by"]}, {s["rule"]}); {effect}, the stored text is unchanged')
     return lines
 
 

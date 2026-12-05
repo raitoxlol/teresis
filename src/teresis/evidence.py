@@ -13,7 +13,7 @@ expansion, and the optional explain pass only reads.
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from functools import lru_cache
 from typing import Any, Callable, Iterable, Optional, Sequence
 
@@ -21,6 +21,7 @@ from . import provenance as _prov
 from . import relations as _relations
 from . import rendering as _rendering
 from . import secrets as _secrets
+from . import stale as _stale
 from .store import Memory, scope_chain
 from .rendering import INJECT_LEAD
 from .text import estimate_tokens, tokens
@@ -71,6 +72,9 @@ CANDIDATE = "candidate"
 SUPERSEDED = "superseded"
 FORGOTTEN = "forgotten"
 EXPIRED = "expired"
+# Past conversation whose only statement is a value a keyed fact has since replaced. A mixed excerpt
+# is kept with the stale sentence replaced by ``stale.OMITTED``; the item's ``detail`` says why.
+STALE = "stale"
 # Why a packet holds no memories (besides NO_ANCHOR, BELOW_FLOOR and the drop reasons above).
 BUDGET_ZERO = "budget_zero"
 LIMIT_ZERO = "limit_zero"
@@ -106,6 +110,7 @@ REASONS = {
     SUPERSEDED: "replaced by a newer version",
     FORGOTTEN: "forgotten",
     EXPIRED: "expired",
+    STALE: "states a value a keyed fact has since replaced",
     BUDGET_ZERO: "the token budget is 0",
     LIMIT_ZERO: "the memory limit is 0",
     TRIVIAL: "trivial message, nothing is looked up",
@@ -272,6 +277,7 @@ class PacketItem:
     trust: Optional[str] = None
     created_at: Optional[float] = None
     expires_at: Optional[float] = None
+    detail: str = ""     # e.g. which stale sentence was omitted, and the fact that replaced it
 
 
 @dataclass(frozen=True)
@@ -285,6 +291,7 @@ class Dropped:
     score: Optional[float] = None
     via: Optional[str] = None
     preview: str = ""    # empty for forgotten or out-of-scope rows
+    detail: str = ""     # e.g. the keyed fact that made an excerpt stale
 
 
 @dataclass(frozen=True)
@@ -337,7 +344,7 @@ class Packet:
 
     # -- building (build_packet only) --
     def _add(self, m: Memory, section: str, role: str, reason: str, via: str | None = None,
-             *, cite_via: bool = True) -> str:
+             *, cite_via: bool = True, detail: str = "") -> str:
         """Append ``m`` if it fits; '' on success, else the reason it was left out."""
         if self.full:
             return PACKET_FULL
@@ -353,7 +360,8 @@ class Packet:
         self.items.append(PacketItem(
             m.id, m.kind, m.key, m.scope, role, reason, section, line,
             total - before, via=via, score=m.score,
-            origin=origin, trust=_prov.trust_of(origin), created_at=m.created_at, expires_at=m.expires_at))
+            origin=origin, trust=_prov.trust_of(origin), created_at=m.created_at, expires_at=m.expires_at,
+            detail=detail))
         self.text += fragment
         self._ids.add(m.id)
         self._section = section
@@ -364,8 +372,9 @@ def _preview(m: Memory) -> str:
     return _trim(" ".join((m.content or "").split()), 100)
 
 
-def _drop(m: Memory, stage: str, reason: str, *, via: str | None = None, preview: bool = True) -> Dropped:
-    return Dropped(m.id, m.kind, m.scope, stage, reason, m.score, via, _preview(m) if preview else "")
+def _drop(m: Memory, stage: str, reason: str, *, via: str | None = None, preview: bool = True,
+          detail: str = "") -> Dropped:
+    return Dropped(m.id, m.kind, m.scope, stage, reason, m.score, via, _preview(m) if preview else "", detail)
 
 
 def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget: int,
@@ -475,26 +484,39 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
         ordered = [e for m in ordinary for e in (m, *replies.get(m.id, ()))]
         # Deduplicate against all accepted facts, including a linked fact.
         known = [" ".join(m.content.casefold().split()).removeprefix("user: ") for m in anchors]
+        stale_check = _stale.Checker(store, scopes, inherit=p.inherit)
         accepted = 0
         for m in ordered:
             via = getattr(m, "_context_of", None)
-            body = " ".join(m.content.casefold().split())
+            # A sentence stating a value a keyed fact has since replaced is never shown as
+            # current: the excerpt is left out when nothing else in it matters, otherwise
+            # rendered with that sentence omitted. The stored row is unchanged.
+            gate = trust_gate(m)
+            verdict = None if gate else stale_check(m)
+            detail = verdict.note() if verdict else ""
+            if verdict and verdict.whole:
+                p.dropped.append(_drop(m, ROLE_EPISODE, STALE, via=verdict.spans[0].fact_id, preview=False,
+                                       detail=detail))
+                continue
+            shown = replace(m, content=verdict.redacted) if verdict else m
+            body = " ".join(shown.content.casefold().split())
             if via is not None and via in p._ids:
-                why = (trust_gate(m)
+                why = (gate
                        or (REPEATS_FACT if any(k and k in body for k in known) else "")
                        or (EPISODE_CAP if accepted >= MAX_EPISODES else "")
-                       or p._add(m, SECTION_EPISODE, ROLE_EPISODE, REPLY, via=via, cite_via=False))
+                       or p._add(shown, SECTION_EPISODE, ROLE_EPISODE, REPLY, via=via, cite_via=False,
+                                 detail=detail))
                 if why:
-                    p.dropped.append(_drop(m, ROLE_EPISODE, why, via=via))
+                    p.dropped.append(_drop(shown, ROLE_EPISODE, why, via=via, detail=detail))
                 else:
                     accepted += 1
             else:
-                why = (trust_gate(m) or _relevance_with_terms(query_terms, m.content, floor=max(0.3, floor), score=m.score)
+                why = (gate or _relevance_with_terms(query_terms, shown.content, floor=max(0.3, floor), score=m.score)
                        or (REPEATS_FACT if any(k and k in body for k in known) else "")
                        or (EPISODE_CAP if accepted >= MAX_EPISODES else "")
-                       or p._add(m, SECTION_EPISODE, ROLE_EPISODE, EPISODE))
+                       or p._add(shown, SECTION_EPISODE, ROLE_EPISODE, EPISODE, detail=detail))
                 if why:
-                    p.dropped.append(_drop(m, ROLE_EPISODE, why))
+                    p.dropped.append(_drop(shown, ROLE_EPISODE, why, detail=detail))
                 else:
                     accepted += 1
 
@@ -552,6 +574,8 @@ def injected_note(item: PacketItem) -> str:
     note = describe(item.reason)
     if item.via:
         note += f" (reply to {item.via})" if item.reason == REPLY else f" (linked from {item.via})"
+    if item.detail:
+        note += f"; {item.detail}"
     return note
 
 
@@ -570,6 +594,8 @@ def explain_text(p: Packet) -> str:
         if it.via:
             bits.append(f"via {it.via}")
         lines.append(f"  {n}. {it.reason:<12} {it.id}  " + " · ".join(bits))
+        if it.detail:
+            lines.append(f"      {it.detail}")
     if p.dropped:
         lines.append("left out:")
         for d in p.dropped:
@@ -581,6 +607,8 @@ def explain_text(p: Packet) -> str:
             lines.append(f"  - {d.reason:<12} {d.id}  " + " · ".join(bits))
             if d.preview:
                 lines.append(f"      {d.preview}")
+            if d.detail:
+                lines.append(f"      {d.detail}")
     if p.empty_reason:
         lines.append(f"no memories: {p.empty_reason} ({describe(p.empty_reason)})")
     lines.append("")
