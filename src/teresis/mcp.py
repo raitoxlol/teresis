@@ -636,6 +636,10 @@ class Server:
             hit = _threats.first_threat(str(a["content"]))
             if hit:
                 raise ValueError(_threats.rejection_message(hit))
+        if name == "memory_remember" and a.get("source"):
+            hit = _threats.first_threat(str(a["source"]))
+            if hit:
+                raise ValueError(_threats.rejection_message(hit))
         if name == "memory_remember":
             self._require_scopes(self._scope(a))
             meta = {"origin": "assistant-tool", "trust": "assistant"}
@@ -683,7 +687,7 @@ class Server:
             found, missing = [], []
             default_sc = self._scope({}) if not self._restricted() else None
             for mid in ids:
-                m = s.resolve_uri(mid, default_scope=default_sc)
+                m = s.resolve_uri(mid, default_scope=default_sc, allowed=self._scope_ok)
                 if m is None or m.deleted_at or not self._scope_ok(m.scope):
                     missing.append(mid)  # unreadable is reported like absent: no existence oracle
                 else:
@@ -702,7 +706,7 @@ class Server:
                 raise ValueError("memory_timeline needs an id or memory:// URI")
             before = _clamp_int(a.get("before", 3), 0, 20)
             after = _clamp_int(a.get("after", 3), 0, 20)
-            anchor = s.resolve_uri(ref)
+            anchor = s.resolve_uri(ref, allowed=self._scope_ok)
             if anchor is None or anchor.deleted_at or not self._scope_ok(anchor.scope):
                 return "No matching memory in scope.", {"memories": [], "anchor_id": None}
             mems = s.timeline(anchor.id, before=before, after=after, allowed=self._scope_ok)
@@ -725,10 +729,10 @@ class Server:
             bname = str(a.get("name") or "").strip()
             if not bname:
                 raise ValueError(f"memory_blocks action={action!r} needs name")
-            sc = self._scope(a) if a.get("scope") else ("user" if self._scope_ok("user") else self._scope({}))
+            sc = self._scope(a)
             if action == "get":
                 self._require_scopes(sc)
-                m = s.resolve_uri(f"memory://{sc}/block.{s._clean_block_name(bname)}")
+                m = s.resolve_uri(f"memory://{sc}/block.{s._clean_block_name(bname)}", allowed=self._scope_ok)
                 if m is None or m.deleted_at or not self._scope_ok(m.scope):
                     return f"Block '{bname}' not found.", {"block": None}
                 b = s._block_dict(m)
@@ -738,19 +742,22 @@ class Server:
                 content = str(a.get("content") or "")
                 combined = content
                 if action == "append":
-                    cur = s.resolve_uri(f"memory://{sc}/block.{s._clean_block_name(bname)}")
+                    cur = s.resolve_uri(f"memory://{sc}/block.{s._clean_block_name(bname)}", allowed=self._scope_ok)
                     if cur is not None and cur.content:
                         combined = f"{cur.content}\n{content.strip()}" if content.strip() else cur.content
                 hit = _threats.first_threat(content) or _threats.first_threat(combined)
                 if hit:
                     raise ValueError(_threats.rejection_message(hit))
                 meta = {"origin": "assistant-tool", "trust": "assistant"}
-                if agent := self._agent(a):
+                agent = self._agent(a)
+                if agent:
                     meta["agent"] = agent
                 b = s.set_block(
                     bname, content, scope=sc,
                     max_chars=_clamp_int(a.get("max_chars", 1200), 64, MAX_MEMORY_CHARS),
-                    append=(action == "append"), meta=meta,
+                    append=(action == "append"),
+                    source=f"agent:{agent}" if agent else "assistant:block",
+                    meta=meta,
                 )
                 return f"{b['status']} block '{b['name']}' ({b['chars']}/{b['max_chars']} chars, ~{b['tokens']} tok)", {"block": b}
             if action == "delete":
@@ -764,36 +771,29 @@ class Server:
             q = (a.get("query") or "").strip().lower()
             scope_sql, sparams = s._scope_filter(scope, inherit)
             active, aparams = s._active_sql("m")
+            explicit_expr = "max(me.explicit)" if s._link_explicit else "0"
             if q:
+                like = f"%{q}%"
                 ent_rows = s._q(
-                    "SELECT e.key, e.name, e.kind, e.explicit, count(me.memory_id) AS memories,"
-                    " group_concat(lower(m.content), ' ') AS sample_text"
+                    f"SELECT e.key, e.name, e.kind, {explicit_expr} AS explicit, count(me.memory_id) AS memories"
                     " FROM entities e JOIN memory_entities me ON me.entity_key=e.key"
                     f" JOIN memories m ON m.id=me.memory_id WHERE {active} AND {scope_sql}"
+                    " AND (lower(e.name) LIKE ? OR lower(e.key) LIKE ? OR lower(m.content) LIKE ?)"
                     " GROUP BY e.key ORDER BY memories DESC, e.key LIMIT ?",
-                    [*aparams, *sparams, limit * 4],
+                    [*aparams, *sparams, like, like, like, limit],
                 )
-                entities = []
-                for r in ent_rows:
-                    row_d = dict(r)
-                    sample = row_d.pop("sample_text", "") or ""
-                    if q in (row_d["name"] or "").lower() or q in (row_d["key"] or "").lower() or q in sample:
-                        entities.append(row_d)
-                        if len(entities) >= limit:
-                            break
             else:
                 ent_rows = s._q(
-                    "SELECT e.key, e.name, e.kind, e.explicit, count(me.memory_id) AS memories"
+                    f"SELECT e.key, e.name, e.kind, {explicit_expr} AS explicit, count(me.memory_id) AS memories"
                     " FROM entities e JOIN memory_entities me ON me.entity_key=e.key"
                     f" JOIN memories m ON m.id=me.memory_id WHERE {active} AND {scope_sql}"
                     " GROUP BY e.key ORDER BY memories DESC, e.key LIMIT ?",
                     [*aparams, *sparams, limit],
                 )
-                entities = [dict(r) for r in ent_rows]
-            rels = s.relations(scope, inherit=inherit, limit=limit * 4)
+            entities = [dict(r) for r in ent_rows]
+            rels = s.relations(scope, inherit=inherit, limit=500 if q else limit)
             if q:
-                rels = [r for r in rels if q in f"{r['subject']} {r['predicate']} {r['object']}".lower()]
-            rels = rels[:limit]
+                rels = [r for r in rels if q in f"{r['subject']} {r['predicate']} {r['object']}".lower()][:limit]
             lines = []
             if entities:
                 lines.append("Entities: " + ", ".join(f"{e['name']} ({e['memories']})" for e in entities[:15]))

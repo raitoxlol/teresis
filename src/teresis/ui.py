@@ -680,24 +680,32 @@ def make_handler(store: MemoryStore, token: str | None = None):
                     scope = (qs.get("scope") or [None])[0]
                     q = (qs.get("q") or [""])[0].strip().lower()
                     limit = max(1, min(int((qs.get("limit") or ["50"])[0]), 200))
-                    if scope:
+                    active, aparams = store._active_sql("m")
+                    scope_sql, sparams = store._scope_filter(scope or None, bool(scope))
+                    explicit_expr = "max(me.explicit)" if store._link_explicit else "0"
+                    if q:
+                        like = f"%{q}%"
                         ent_rows = store._q(
-                            "SELECT e.key, e.name, e.kind, e.explicit, count(me.memory_id) AS mentions, count(me.memory_id) AS memories"
+                            f"SELECT e.key, e.name, e.kind, {explicit_expr} AS explicit, count(me.memory_id) AS mentions, count(me.memory_id) AS memories"
                             " FROM entities e JOIN memory_entities me ON me.entity_key=e.key"
-                            " JOIN memories m ON m.id=me.memory_id"
-                            " WHERE m.scope = ? AND m.deleted_at IS NULL"
+                            f" JOIN memories m ON m.id=me.memory_id WHERE {active} AND {scope_sql}"
+                            " AND (lower(e.name) LIKE ? OR lower(e.key) LIKE ? OR lower(m.content) LIKE ?)"
                             " GROUP BY e.key ORDER BY memories DESC, e.key LIMIT ?",
-                            [scope, limit * 2],
+                            [*aparams, *sparams, like, like, like, limit],
                         )
-                        ents = [dict(r) for r in ent_rows]
                     else:
-                        ents = store.top_entities(limit=limit * 2)
+                        ent_rows = store._q(
+                            f"SELECT e.key, e.name, e.kind, {explicit_expr} AS explicit, count(me.memory_id) AS mentions, count(me.memory_id) AS memories"
+                            " FROM entities e JOIN memory_entities me ON me.entity_key=e.key"
+                            f" JOIN memories m ON m.id=me.memory_id WHERE {active} AND {scope_sql}"
+                            " GROUP BY e.key ORDER BY memories DESC, e.key LIMIT ?",
+                            [*aparams, *sparams, limit],
+                        )
+                    ents = [dict(r) for r in ent_rows]
+                    rels = store.relations(scope or None, inherit=bool(scope), limit=500 if q else limit)
                     if q:
-                        ents = [e for e in ents if q in (e.get("name") or "").lower() or q in (e.get("key") or "").lower()]
-                    rels = store.relations(scope or None, inherit=bool(scope), limit=limit * 2)
-                    if q:
-                        rels = [r for r in rels if q in f"{r['subject']} {r['predicate']} {r['object']}".lower()]
-                    self._json({"entities": ents[:limit], "relations": rels[:limit]})
+                        rels = [r for r in rels if q in f"{r['subject']} {r['predicate']} {r['object']}".lower()][:limit]
+                    self._json({"entities": ents, "relations": rels})
                 elif path == "/api/scopes":
                     rows = store._q(
                         "SELECT scope, count(*) AS n FROM memories WHERE deleted_at IS NULL"
@@ -792,14 +800,17 @@ def make_handler(store: MemoryStore, token: str | None = None):
                     return self._json(promoted.to_dict(compact=True))
                 if path in ("/api/conflicts/keep", "/api/conflicts/dismiss"):
                     keep, other = str(body.get("keep") or ""), str(body.get("other") or "")
-                    mems = [store.get(keep), store.get(other)]
-                    if keep == other or any(m is None or m.deleted_at or m.superseded_by for m in mems):
-                        return self._error(404, "both memories must be active and different")
-                    if mems[0].scope != mems[1].scope:
-                        return self._error(409, "memories are in different scopes")
-                    if path.endswith("/dismiss"):
-                        return self._json({"dismissed": store.dismiss_conflict(keep, other)})
-                    if not store.supersede(other, keep):
+                    action = "dismiss" if path.endswith("/dismiss") else "keep"
+                    try:
+                        res = store.resolve_conflict(keep, other, action=action)
+                    except KeyError as exc:
+                        return self._error(404, str(exc).strip("'\""))
+                    except ValueError as exc:
+                        msg = str(exc)
+                        return self._error(409 if "different scopes" in msg else 404, msg)
+                    if action == "dismiss":
+                        return self._json({"dismissed": res["dismissed"]})
+                    if not res["changed"]:
                         return self._error(409, "memory changed; reload conflicts")
                     return self._json({"kept": keep, "superseded": other})
                 if path.startswith("/api/memories/") and path.endswith("/pin"):

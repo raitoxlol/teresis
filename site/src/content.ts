@@ -29,7 +29,7 @@ export const LIVE_METHOD =
 export const LOCOMO: BarRow[] = [
   {label: 'Teresis + all-minilm + reranker', value: 0.73, display: '0.730', note: '274 ms', highlight: true},
   {label: 'Teresis + all-minilm', value: 0.689, display: '0.689', note: '56 ms', highlight: true},
-  {label: 'Teresis, no model', value: 0.694, display: '0.694', note: '16 ms', highlight: true},
+  {label: 'Teresis, no model', value: 0.693, display: '0.693', note: '14 ms', highlight: true},
   {label: 'total-agent-memory (no reranker)', value: 0.612, display: '0.612', note: '45 ms'},
   {label: 'SQLite FTS5 (BM25)', value: 0.606, display: '0.606', note: '0.5 ms'},
   {label: 'LanceDB hybrid', value: 0.589, display: '0.589', note: '19 ms'},

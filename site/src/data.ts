@@ -50,7 +50,7 @@ export const LOCOMO_METRICS: Metric[] = [
 export const LOCOMO_ROWS: BenchRow[] = [
   {label: 'Teresis + all-minilm + reranker', teresis: true, scores: {any5: 0.73, any10: 0.772, all10: 0.632, ndcg10: 0.595}, p50: '274 ms', p50ms: 274},
   {label: 'Teresis + all-minilm', teresis: true, scores: {any5: 0.689, any10: 0.76, all10: 0.624, ndcg10: 0.536}, p50: '56 ms', p50ms: 56},
-  {label: 'Teresis, no model', teresis: true, scores: {any5: 0.694, any10: 0.772, all10: 0.639, ndcg10: 0.549}, p50: '16 ms', p50ms: 16},
+  {label: 'Teresis, no model', teresis: true, scores: {any5: 0.693, any10: 0.77, all10: 0.639, ndcg10: 0.547}, p50: '14 ms', p50ms: 14},
   {label: 'total-agent-memory (no reranker)', scores: {any5: 0.612, any10: 0.696, all10: 0.572, ndcg10: 0.488}, p50: '45 ms', p50ms: 45},
   {label: 'SQLite FTS5 (BM25)', scores: {any5: 0.606, any10: 0.689, all10: 0.566, ndcg10: 0.485}, p50: '0.5 ms', p50ms: 0.5},
   {label: 'LanceDB hybrid', scores: {any5: 0.589, any10: 0.686, all10: 0.555, ndcg10: 0.457}, p50: '19 ms', p50ms: 19},
@@ -64,7 +64,7 @@ export const LOCOMO_ROWS: BenchRow[] = [
 ];
 
 export const LOCOMO_NOTE =
-  'LoCoMo (Maharana et al., ACL 2024), 10 conversations, 1,536 questions, scored on the exact evidence turns. Same weights as LongMemEval, except the reply-after-a-question setting, chosen on conversations 0-4. Retrieval only.';
+  'LoCoMo (Maharana et al., ACL 2024), 10 conversations, 1,536 questions, scored on the exact evidence turns. Teresis (no model) was re-measured on the current build; the + all-minilm, + reranker, and rival rows are from the v0.3.0 run in bench/results/locomo-*.json. Retrieval only.';
 
 // LoCoMo answer accuracy, mem0 paper protocol: gpt-4o-mini answers, gpt-4o-mini judges, categories 1-4,
 // 1,540 questions. Teresis rows: bench/results/locomo-qa-teresis*.json. Other rows quoted from the mem0

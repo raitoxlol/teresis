@@ -21,8 +21,9 @@ brew install raitoxlol/tap/teresis
 teresis setup && teresis doctor --proof
 ```
 
-`teresis setup` wires Claude Code, Codex, Cursor, and Hermes to one shared memory file, and
-`teresis doctor --proof` confirms remember → recall → cleanup in milliseconds.
+`teresis setup` wires Claude Code, Codex, and Cursor to one shared memory file (use
+`teresis hermes install --activate` for Hermes), and `teresis doctor --proof` confirms
+remember → recall → cleanup in milliseconds.
 
 Without Homebrew, run directly from GitHub with [uv](https://docs.astral.sh/uv/):
 
@@ -53,16 +54,17 @@ We studied the best ideas from every major agent memory tool and built them clea
 - **Automatic updates with full history**: changing a port, preference, or schedule swaps in the latest value while keeping the timeline inspectable.
 - **Entities, relations & local Memory Studio** (`teresis ui`, `memory_graph`): browse **Blocks**, **Timeline**, **Graph**, **Conflicts**, and **Review** right in your browser.
 
-## Open 10-provider scorecard
+## Open multi-provider scorecard
 
-`bench/scorecard.py --all` evaluates every locally runnable memory provider on the same machine
-across **Integrity** (fresh values, true delete, scope isolation, injection safety, abstention,
-no-match honesty, provenance), **UX ergonomics** (10 concrete agent-UX checks), and **Retrieval**
-(LoCoMo turn-level composite, 1,536 questions):
+`bench/scorecard.py --all` compares Teresis against 9 other local memory providers across 3 axes
+(300 points total):
+- **Integrity (/100):** live runs of all 10 deterministic integrity checks on this machine.
+- **UX (/100):** 10 behavioral agent-UX checks run live on Teresis, compared against a verified native capability checklist for rivals.
+- **Retrieval (/100):** LoCoMo turn-level composite (1,536 questions), re-run live on Teresis with rival rows from `bench/results/locomo-*.json` (MCP Memory has no LoCoMo run, so 9 providers have total scores).
 
 | System | Integrity (/100) | UX (/100) | Retrieval (/100) | Total (/300) |
 | --- | --- | --- | --- | --- |
-| **Teresis (no model)** | **100.0** | **100.0** | **65.3** | **265.3** |
+| **Teresis (upgraded, no model)** | **100.0** | **100.0** | **65.2** | **265.2** |
 | Teresis v0.6.0 (baseline, no model) | 80.0 | 10.0 | 64.8 | 154.8 |
 | Basic Memory 1.0 | 55.0 | 20.0 | 49.8 | 124.8 |
 | SQLite FTS5 (BM25) | 46.5 | 0.0 | 58.0 | 104.6 |
@@ -74,9 +76,10 @@ no-match honesty, provenance), **UX ergonomics** (10 concrete agent-UX checks), 
 | engram-search 0.1.7 | 20.9 | 0.0 | 47.9 | 68.8 |
 | MCP Memory (JSONL graph) | 49.5 | 10.0 | — | — |
 
-On the untouched LongMemEval_s holdout (80 questions), no-model Teresis rose from `2.7487` to
-**`2.7748`** (`recall_any@10 0.988`, `recall_all@10 0.900`, `NDCG@10 0.887`). Results:
-`bench/results/scorecard-upgraded.json`.
+On the untouched 80-question LongMemEval_s holdout (`bench/results/lme80-holdout-after.json`),
+no-model Teresis rose from `2.7487` (`bench/results/lme80-holdout-before.json`) to **`2.7807`**
+(`recall_any@10 0.988`, `recall_all@10 0.900`, `NDCG@10 0.893`). Full scorecard files:
+`bench/results/scorecard-baseline-v060.json` and `bench/results/scorecard-upgraded.json`.
 
 ## Why it is built this way
 

@@ -33,7 +33,7 @@ export const ANSWERS: AnswerPageData[] = [
       'Point Claude Code and Codex at one local Teresis memory file: teresis setup registers the same MCP server in both, so a fact either agent saves can be recalled by the other.',
     question: 'How do I make Claude Code and Codex remember the same project facts?',
     answer: [
-      'Point both agents at one local Teresis file. Run `teresis setup` once and Claude Code, Codex, Hermes, and Cursor all read and write the same shared memory.',
+      'Point your agents at one local Teresis file. Run `teresis setup` once for Claude Code, Codex, and Cursor (or `teresis hermes install --activate` for Hermes) so they all read and write the same shared memory.',
       'Everything lives in `~/.local/share/teresis/memory.db` on your machine — no cloud account, server, or vendor sync required.',
     ],
     command: {
@@ -183,7 +183,7 @@ export const ANSWERS: AnswerPageData[] = [
         {label: 'Model calls per write, mem0 2.2.1 infer=False (embedding)', value: '1.005'},
         {label: '200-fact run: write LLM calls, Teresis / mem0 infer=True', value: '0 · 88'},
         {label: '200-fact run: ingest time, Teresis no model / mem0 infer=True', value: '23 s · 321 s'},
-        {label: 'LoCoMo retrieval top-5 recall, Teresis no model', value: '0.694'},
+        {label: 'LoCoMo retrieval top-5 recall, Teresis no model', value: '0.693'},
         {label: 'LoCoMo retrieval recall_any@5, mem0 OSS hybrid infer=False', value: '0.564'},
       ],
       note: 'In the 200-fact run, mem0 with infer=True matched Teresis on clean accuracy; the difference is the write cost. One run with one answer model. LoCoMo retrieval: 1,536 questions, every system run in the same harness, retrieval only.',

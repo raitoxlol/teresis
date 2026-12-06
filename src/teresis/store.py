@@ -1051,42 +1051,53 @@ class MemoryStore:
         rows = self._q("SELECT * FROM memories WHERE id=?", [memory_id])
         return Memory.from_row(rows[0]) if rows else None
 
-    def resolve_uri(self, ref: str, *, default_scope: str | None = None) -> Memory | None:
+    def resolve_uri(self, ref: str, *, default_scope: str | None = None,
+                    allowed: Callable[[str], bool] | None = None) -> Memory | None:
         """Resolve a memory id or ``memory://<scope>/<key>`` URI to its active memory."""
         raw = (ref or "").strip()
         if not raw:
             return None
+        ok = (lambda m: m is not None and not m.deleted_at and (allowed is None or allowed(m.scope)))
         if not raw.startswith("memory://"):
-            return self.get(raw)
+            m = self.get(raw)
+            return m if ok(m) else None
         path = raw[len("memory://"):].strip("/")
         if not path:
             return None
         if path.startswith("id/"):
-            return self.get(path[3:])
+            m = self.get(path[3:])
+            return m if ok(m) else None
         active, aparams = self._active_sql("m")
-        rows = self._q(
-            f"SELECT * FROM memories m WHERE (m.scope || '/' || m.key) = ? AND {active} ORDER BY m.updated_at DESC LIMIT 1",
-            [path, *aparams],
-        )
-        if rows:
-            return Memory.from_row(rows[0])
-        if "/" not in path and default_scope:
-            sc = default_scope.strip("/") or "global"
+        parts = path.split("/")
+        # Walk right-to-left (longest scope first) using indexed (scope, key) lookups so an
+        # out-of-scope row with an ambiguous split can never shadow an allowed row.
+        for i in range(len(parts) - 1, 0, -1):
+            sc = "/".join(parts[:i])
+            key = "/".join(parts[i:])
+            if allowed is not None and not allowed(sc):
+                continue
             rows = self._q(
                 f"SELECT * FROM memories m WHERE m.scope=? AND m.key=? AND {active} ORDER BY m.updated_at DESC LIMIT 1",
-                [sc, path, *aparams],
+                [sc, key, *aparams],
             )
             if rows:
                 return Memory.from_row(rows[0])
+        if len(parts) == 1 and default_scope:
+            sc = default_scope.strip("/") or "global"
+            if allowed is None or allowed(sc):
+                rows = self._q(
+                    f"SELECT * FROM memories m WHERE m.scope=? AND m.key=? AND {active} ORDER BY m.updated_at DESC LIMIT 1",
+                    [sc, path, *aparams],
+                )
+                if rows:
+                    return Memory.from_row(rows[0])
         return None
 
     def timeline(self, memory_id: str, *, before: int = 3, after: int = 3,
                  allowed: Callable[[str], bool] | None = None) -> list[Memory]:
         """Chronological window of active memories around ``memory_id`` in the same scope."""
-        anchor = self.resolve_uri(memory_id)
+        anchor = self.resolve_uri(memory_id, allowed=allowed)
         if anchor is None or anchor.deleted_at:
-            return []
-        if allowed is not None and not allowed(anchor.scope):
             return []
         before = max(0, min(50, int(before)))
         after = max(0, min(50, int(after)))
@@ -1108,7 +1119,7 @@ class MemoryStore:
     # ------------------------------------------------------------ core blocks
     @staticmethod
     def _clean_block_name(name: str) -> str:
-        clean = re.sub(r"[^a-zA-Z0-9_.-]+", "-", (name or "").strip().lower()).strip("-.")
+        clean = re.sub(r"[^\w.-]+", "-", (name or "").strip().lower(), flags=re.UNICODE).strip("-.")
         if not clean:
             raise ValueError("block name must be non-empty")
         return clean
@@ -1116,7 +1127,10 @@ class MemoryStore:
     def _block_dict(self, m: Memory) -> dict[str, Any]:
         meta = m.meta or {}
         name = str(meta.get("block") or (m.key[len("block."):] if (m.key or "").startswith("block.") else (m.key or m.id)))
-        max_chars = int(meta.get("max_chars") or 1200)
+        try:
+            max_chars = max(64, min(4000, int(meta.get("max_chars") or 1200)))
+        except (TypeError, ValueError):
+            max_chars = 1200
         return {
             "name": name,
             "scope": m.scope,
@@ -1162,7 +1176,10 @@ class MemoryStore:
             cur = self.resolve_uri(f"memory://{sc}/{key}")
             if cur is not None and cur.content:
                 text = f"{cur.content}\n{text}" if text else cur.content
-                limit = int((cur.meta or {}).get("max_chars") or limit)
+                try:
+                    limit = max(64, min(4000, int((cur.meta or {}).get("max_chars") or limit)))
+                except (TypeError, ValueError):
+                    pass
         if not text:
             raise ValueError("block content must be non-empty")
         if len(text) > limit:
@@ -1170,7 +1187,7 @@ class MemoryStore:
         merged_meta = dict(meta or {})
         merged_meta.update({"block": bname, "max_chars": limit})
         res = self.remember(text, scope=sc, kind="fact", key=key, importance=1.0, pinned=True,
-                            source=source or "user:block", meta=merged_meta)
+                            source=source, meta=merged_meta)
         m = self.get(res.id)
         out = self._block_dict(m) if m is not None else {"name": bname, "scope": sc, "key": key, "id": res.id}
         out["status"] = res.status
@@ -1529,7 +1546,7 @@ class MemoryStore:
 
     def _visible_bm25(self, fq: str, rows: list[sqlite3.Row], base_where: str,
                       base_params: list[Any]) -> dict[str, float]:
-        """BM25 (k1=1.2, b=0.75; content 1.0, tags 0.6, key 1.5) of ``rows`` for the OR-query
+        """BM25 (k1=1.2, b=0.35; content 1.0, tags 0.6, key 1.5) of ``rows`` for the OR-query
         ``fq``, with document counts and lengths taken only from rows matching ``base_where``."""
         terms = [t[1:-1].replace('""', '"') for t in fq.split(" OR ") if len(t) >= 2]
         tokenize = _LazyIndexTokenizer()
@@ -1858,7 +1875,8 @@ class MemoryStore:
         rows = self._q(sql + " ORDER BY updated_at DESC LIMIT 1", params)
         return Memory.from_row(rows[0]) if rows else None
 
-    def feedback(self, memory_id: str, helpful: bool, *, step: float = 0.1, by: str | None = None) -> dict[str, Any]:
+    def feedback(self, memory_id: str, helpful: bool, *, step: float = 0.1, by: str | None = None,
+                 verified: bool = False) -> dict[str, Any]:
         """Agent rates a recalled memory: helpful ones rise, unhelpful ones sink (and are flagged at <= 0.1)."""
         delta = step if helpful else -step
         now = self.clock()
@@ -1875,9 +1893,10 @@ class MemoryStore:
             meta["last_feedback_at"] = now
             if helpful:
                 meta["helpful_count"] = int(meta.get("helpful_count") or 0) + 1
-                meta["verified_at"] = now
-                if by:
-                    meta["verified_by"] = by
+                if verified or by == "human":
+                    meta["verified_at"] = now
+                    if by:
+                        meta["verified_by"] = by
             else:
                 meta["unhelpful_count"] = int(meta.get("unhelpful_count") or 0) + 1
             c.execute(
@@ -1893,13 +1912,17 @@ class MemoryStore:
             "verified_at": (m.meta or {}).get("verified_at"),
         }
 
-    def resolve_conflict(self, keep_id: str, other_id: str, *, action: str = "keep") -> dict[str, Any]:
+    def resolve_conflict(self, keep_id: str, other_id: str, *, action: str = "keep",
+                         allowed: Callable[[str], bool] | None = None) -> dict[str, Any]:
         """Resolve a conflict pair by keeping one memory (superseding the other) or dismissing the pair."""
         if keep_id == other_id:
             raise ValueError("conflict resolution needs two different memories")
         m_keep, m_other = self.get(keep_id), self.get(other_id)
-        if m_keep is None or m_other is None or m_keep.deleted_at or m_other.deleted_at:
-            raise KeyError("both memories must exist and be active")
+        if (m_keep is None or m_other is None or m_keep.deleted_at or m_other.deleted_at
+                or m_keep.superseded_by or m_other.superseded_by):
+            raise KeyError("both memories must be active and different")
+        if allowed is not None and not (allowed(m_keep.scope) and allowed(m_other.scope)):
+            raise KeyError("both memories must be active and different")
         if m_keep.scope != m_other.scope:
             raise ValueError("memories are in different scopes")
         if action == "dismiss":

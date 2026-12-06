@@ -53,7 +53,7 @@ const matrix = [
     teresis: 'Keys and corrections replace old values automatically while keeping full history',
     mem0: 'Reconciles updates in infer=True mode',
     zep: 'Validity intervals and fact invalidation',
-    letta: 'Agent edits core blocks directly',
+    letta: '—',
   },
   {
     question: 'Project separation',
@@ -228,7 +228,7 @@ export function ComparePage() {
             <p className="compare-kicker">Open comparison</p>
             <h1 id="compare-title">How Teresis compares to Mem0, Zep, Letta and others</h1>
             <p className="compare-lead">Teresis brings together the best ideas from modern agent memory — core blocks, version history, clean scopes, entity links, and a local studio — in one fast local file with no cloud account needed.</p>
-            <p className="compare-lead compare-lead--small">Every memory tool takes a different approach, and we respect what each one does well. Below is a clear, honest breakdown so you can see where Teresis leads (265.3/300 across 10 providers on our open scorecard) and when another tool might suit your workflow.</p>
+            <p className="compare-lead compare-lead--small">Every memory tool takes a different approach, and we respect what each one does well. Below is a clear, honest breakdown so you can see where Teresis leads (#1 of 9 ranked providers, 10 tested on our open scorecard) and when another tool might suit your workflow.</p>
           </div>
         </section>
 
@@ -337,13 +337,13 @@ export function ComparePage() {
           <div className="wrap">
             <div className="compare-heading">
               <h2 id="evidence-title">Real numbers you can re-run</h2>
-              <p>Every score below comes from scripts in this repository — no hidden runs, no cherry-picking.</p>
+              <p>Every score below comes from tracked scripts and result files in this repository.</p>
             </div>
             <div className="compare-evidence">
               <article className="compare-evidence-panel">
-                <h3>Open 10-provider scorecard</h3>
-                <p>Across integrity (fresh facts, true delete, scope safety, prompt-injection defense), UX ergonomics, and LoCoMo retrieval, Teresis scores <strong>265.3 / 300</strong> with no model — ahead of Basic Memory (<strong>124.8</strong>), SQLite FTS5 (<strong>104.6</strong>), Holographic (<strong>103.9</strong>), and mem0 OSS (<strong>103.7</strong>).</p>
-                <p>On LoCoMo retrieval (1,536 questions, same harness), Teresis with no model scores <strong>0.694</strong> top-5 recall vs <strong>0.564</strong> for mem0 OSS hybrid. On the LongMemEval_s holdout, Teresis reaches <strong>0.988</strong> top-10 recall without a model and <strong>0.99</strong> top-5 with local embeddings.</p>
+                <h3>Open multi-provider scorecard</h3>
+                <p>Across live integrity checks, agent-UX checks (live on Teresis, capability checklist for rivals), and LoCoMo retrieval, Teresis ranks <strong>#1 of 9 ranked providers</strong> (10 tested) without a model — ahead of Basic Memory, SQLite FTS5, Holographic, and mem0 OSS.</p>
+                <p>On LoCoMo retrieval (1,536 questions, same harness), no-model Teresis leads mem0 OSS hybrid (<strong>0.564</strong>). On LongMemEval_s (100-question test split), Teresis + all-minilm reaches <strong>0.99</strong> top-5 recall.</p>
                 <a className="link" href={LONGMEMEVAL} target="_blank" rel="noopener noreferrer">See full benchmark details</a>
               </article>
               <article className="compare-evidence-panel">

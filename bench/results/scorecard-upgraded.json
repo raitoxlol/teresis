@@ -61,16 +61,16 @@
           "note": "UI exposes /api/blocks, /api/timeline, /api/graph, /api/conflicts"
         }
       },
-      "retrieval_score": 65.31,
+      "retrieval_score": 65.18,
       "retrieval": {
-        "retrieval_score": 65.31,
-        "recall_any@5": 0.694,
-        "recall_any@10": 0.7715,
+        "retrieval_score": 65.18,
+        "recall_any@5": 0.6927,
+        "recall_any@10": 0.7695,
         "recall_all@10": 0.6387,
-        "ndcg@10": 0.549,
-        "query_p50_ms": 15.75
+        "ndcg@10": 0.5471,
+        "query_p50_ms": 14.18
       },
-      "total_score": 265.31
+      "total_score": 265.18
     },
     {
       "system": "basicmemory",

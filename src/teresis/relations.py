@@ -27,6 +27,15 @@ _OWNS_RE = re.compile(
     r"^\s*([A-Z][A-Za-z0-9_.-]{1,40}(?:\s+[A-Z][A-Za-z0-9_.-]{1,40})?)\s+"
     r"(?:owns|maintains|leads)\s+([A-Za-z0-9][A-Za-z0-9 _./-]{1,80}?)(?:[.!?,;]|$)"
 )
+_OWNS_BAD_FIRST = frozenset({
+    "this", "that", "these", "those", "it", "they", "we", "you", "nobody", "no", "none",
+    "nothing", "someone", "anyone", "everyone", "if", "when", "while", "because", "although",
+    "whether", "unless", "here", "there", "what", "who", "which", "since", "after", "before",
+})
+_OWNS_BAD_SECOND = frozenset({
+    "barely", "usually", "always", "never", "mostly", "rarely", "only", "still", "also", "just",
+})
+_OWNS_BAD_OBJ_HEAD = frozenset({"to", "into", "from", "with", "by", "in", "at", "on", "out", "up", "off", "back"})
 
 # claim slot -> (subject, predicate). python and floor intentionally abstain.
 _SLOT_RELATIONS = {
@@ -64,9 +73,15 @@ def extract(content: str) -> RelationTuple | None:
         m = _OWNS_RE.match(text)
         if m:
             subj = m.group(1).strip()
-            obj = re.sub(r"^(?:the|a|an)\s+", "", m.group(2).strip(), flags=re.I)
-            if subj and obj:
-                return RelationTuple(subj, OWNS, obj)
+            subj_words = subj.lower().split()
+            raw_obj = m.group(2).strip()
+            first_obj = raw_obj.lower().split()[0] if raw_obj else ""
+            if (subj_words[0] not in _OWNS_BAD_FIRST
+                    and (len(subj_words) == 1 or subj_words[1] not in _OWNS_BAD_SECOND)
+                    and first_obj not in _OWNS_BAD_OBJ_HEAD):
+                obj = re.sub(r"^(?:the|a|an)\s+", "", raw_obj, flags=re.I)
+                if subj and obj and len(obj.split()) <= 6:
+                    return RelationTuple(subj, OWNS, obj)
     return None
 
 
