@@ -702,13 +702,14 @@ class Server:
                 raise ValueError("memory_timeline needs an id or memory:// URI")
             before = _clamp_int(a.get("before", 3), 0, 20)
             after = _clamp_int(a.get("after", 3), 0, 20)
-            mems = s.timeline(ref, before=before, after=after, allowed=self._scope_ok)
+            anchor = s.resolve_uri(ref)
+            if anchor is None or anchor.deleted_at or not self._scope_ok(anchor.scope):
+                return "No matching memory in scope.", {"memories": [], "anchor_id": None}
+            mems = s.timeline(anchor.id, before=before, after=after, allowed=self._scope_ok)
             if not mems:
                 return "No matching memory in scope.", {"memories": [], "anchor_id": None}
-            anchor = s.resolve_uri(ref)
-            anchor_id = anchor.id if anchor else None
             mems = [self._hide_successor(m) for m in mems]
-            return _fmt(mems), {"memories": _clip_dicts(mems), "anchor_id": anchor_id}
+            return _fmt(mems), {"memories": _clip_dicts(mems), "anchor_id": anchor.id}
         if name == "memory_blocks":
             action = str(a.get("action") or "list")
             if action == "list":
@@ -735,7 +736,12 @@ class Server:
             if action in ("set", "append"):
                 self._require_scopes(sc)
                 content = str(a.get("content") or "")
-                hit = _threats.first_threat(content)
+                combined = content
+                if action == "append":
+                    cur = s.resolve_uri(f"memory://{sc}/block.{s._clean_block_name(bname)}")
+                    if cur is not None and cur.content:
+                        combined = f"{cur.content}\n{content.strip()}" if content.strip() else cur.content
+                hit = _threats.first_threat(content) or _threats.first_threat(combined)
                 if hit:
                     raise ValueError(_threats.rejection_message(hit))
                 meta = {"origin": "assistant-tool", "trust": "assistant"}
@@ -758,22 +764,32 @@ class Server:
             q = (a.get("query") or "").strip().lower()
             scope_sql, sparams = s._scope_filter(scope, inherit)
             active, aparams = s._active_sql("m")
-            ent_rows = s._q(
-                "SELECT e.key, e.name, e.kind, e.explicit, count(me.memory_id) AS memories,"
-                " group_concat(lower(m.content), ' ') AS sample_text"
-                " FROM entities e JOIN memory_entities me ON me.entity_key=e.key"
-                f" JOIN memories m ON m.id=me.memory_id WHERE {active} AND {scope_sql}"
-                " GROUP BY e.key ORDER BY memories DESC, e.key LIMIT ?",
-                [*aparams, *sparams, limit * 4],
-            )
-            entities = []
-            for r in ent_rows:
-                row_d = dict(r)
-                sample = row_d.pop("sample_text", "") or ""
-                if not q or q in (row_d["name"] or "").lower() or q in (row_d["key"] or "").lower() or q in sample:
-                    entities.append(row_d)
-                    if len(entities) >= limit:
-                        break
+            if q:
+                ent_rows = s._q(
+                    "SELECT e.key, e.name, e.kind, e.explicit, count(me.memory_id) AS memories,"
+                    " group_concat(lower(m.content), ' ') AS sample_text"
+                    " FROM entities e JOIN memory_entities me ON me.entity_key=e.key"
+                    f" JOIN memories m ON m.id=me.memory_id WHERE {active} AND {scope_sql}"
+                    " GROUP BY e.key ORDER BY memories DESC, e.key LIMIT ?",
+                    [*aparams, *sparams, limit * 4],
+                )
+                entities = []
+                for r in ent_rows:
+                    row_d = dict(r)
+                    sample = row_d.pop("sample_text", "") or ""
+                    if q in (row_d["name"] or "").lower() or q in (row_d["key"] or "").lower() or q in sample:
+                        entities.append(row_d)
+                        if len(entities) >= limit:
+                            break
+            else:
+                ent_rows = s._q(
+                    "SELECT e.key, e.name, e.kind, e.explicit, count(me.memory_id) AS memories"
+                    " FROM entities e JOIN memory_entities me ON me.entity_key=e.key"
+                    f" JOIN memories m ON m.id=me.memory_id WHERE {active} AND {scope_sql}"
+                    " GROUP BY e.key ORDER BY memories DESC, e.key LIMIT ?",
+                    [*aparams, *sparams, limit],
+                )
+                entities = [dict(r) for r in ent_rows]
             rels = s.relations(scope, inherit=inherit, limit=limit * 4)
             if q:
                 rels = [r for r in rels if q in f"{r['subject']} {r['predicate']} {r['object']}".lower()]

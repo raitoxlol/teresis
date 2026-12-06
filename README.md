@@ -2,56 +2,81 @@
 
 <!-- mcp-name: io.github.raitoxlol/teresis -->
 
-*τήρησις* ("faithful keeping") — local long-term memory for AI agents. It stores everything in one
-SQLite file and has no dependencies. It ships a Hermes memory provider, an MCP server, a local HTTP
-API, a CLI and a Python API, and all of them share the same store.
+*τήρησις* ("faithful keeping") — shared local memory for your AI agents. Tell Claude Code, Codex,
+Hermes, or Cursor something once, and every agent remembers it, updates it when things change, and
+keeps it safely on your machine in one SQLite file.
 
-Latest release: [v0.5.1](https://github.com/raitoxlol/teresis/releases/tag/v0.5.1) (2026-12-04) · Website: https://www.raitox.tech/teresis · Comparison: https://www.raitox.tech/teresis/compare · License: Apache 2.0 (`LICENSE`).
+Website: https://www.raitox.tech/teresis · Comparison: https://www.raitox.tech/teresis/compare · License: Apache 2.0 (`LICENSE`).
 
-Works with no model; optional embeddings add semantic recall. With no model, recall uses BM25
-keyword search plus typo-tolerant trigram matching. Point `TERESIS_EMBED` at Ollama or any
-OpenAI-compatible embedding server to add a vector channel for paraphrases. Writes make zero LLM
-calls either way.
+Teresis works out of the box with no API key, no cloud account, and no model download. Want semantic
+search for paraphrased questions? Point `TERESIS_EMBED` at Ollama or any OpenAI-compatible server
+whenever you like. Saving memories never needs an LLM call either way.
 
-## Install
+## Quickstart
 
-On macOS or Linux with [Homebrew](https://brew.sh), install the `teresis` CLI from the tap:
+Install with [Homebrew](https://brew.sh) (macOS and Linux):
 
 ```bash
 brew install raitoxlol/tap/teresis
+teresis setup && teresis doctor --proof
 ```
 
-Without Homebrew, run it straight from GitHub with [uv](https://docs.astral.sh/uv/). Nothing is
-installed persistently; put the subcommand after `teresis`:
+`teresis setup` wires Claude Code, Codex, Cursor, and Hermes to one shared memory file, and
+`teresis doctor --proof` confirms remember → recall → cleanup in milliseconds.
+
+Without Homebrew, run directly from GitHub with [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uvx --from git+https://github.com/raitoxlol/teresis teresis --help
 ```
 
-Every example below uses the installed `teresis` command. With uvx, replace `teresis` with
-`uvx --from git+https://github.com/raitoxlol/teresis teresis`.
-
 ## Start with Hermes
 
-With Hermes installed, one command adds Teresis to your default profile:
+With Hermes installed, one command activates Teresis on your default profile:
 
 ```bash
 teresis hermes install --activate --profile default
+hermes --profile default memory status
 ```
 
-Without a persistent install, the uvx form does the same thing:
-
-```bash
-uvx --from git+https://github.com/raitoxlol/teresis teresis hermes install --activate --profile default
-```
-
-Check it with `hermes --profile default memory status`.
-
-Look for `Provider:  teresis` and `Status:    available`. Start a new session. To check memory
-across sessions, ask Hermes to use `memory_remember` to save a test fact, then use `memory_recall`
-in a fresh session to find it. No embedding model or API key is required by Teresis. See
+Look for `Provider:  teresis` and `Status:    available`, then start a new session. See
 [Hermes Agent](#hermes-agent) for named profiles and storage options, or
-[docs/tester-guide.md](docs/tester-guide.md) for an isolated 5-minute walkthrough and known limits.
+[docs/tester-guide.md](docs/tester-guide.md) for a 5-minute walkthrough.
+
+## What makes Teresis feel effortless
+
+We studied the best ideas from every major agent memory tool and built them cleanly into one local file:
+
+- **Named core memory blocks** (`teresis blocks`, `memory_blocks`): always-in-prompt blocks like `user`, `project`, and `rules` with live character and token meters.
+- **Standing profile + task recall** (`memory_context`): separates what is always true about you from what matches the current task — and clearly says when nothing matched instead of guessing.
+- **Direct `memory://` links & 3-step recall** (`memory_recall(detail="index")` → `memory_timeline` → `memory_get`): inspect small summaries first, open nearby context, and pull full text only when needed.
+- **Automatic updates with full history**: changing a port, preference, or schedule swaps in the latest value while keeping the timeline inspectable.
+- **Entities, relations & local Memory Studio** (`teresis ui`, `memory_graph`): browse **Blocks**, **Timeline**, **Graph**, **Conflicts**, and **Review** right in your browser.
+
+## Open 10-provider scorecard
+
+`bench/scorecard.py --all` evaluates every locally runnable memory provider on the same machine
+across **Integrity** (fresh values, true delete, scope isolation, injection safety, abstention,
+no-match honesty, provenance), **UX ergonomics** (10 concrete agent-UX checks), and **Retrieval**
+(LoCoMo turn-level composite, 1,536 questions):
+
+| System | Integrity (/100) | UX (/100) | Retrieval (/100) | Total (/300) |
+| --- | --- | --- | --- | --- |
+| **Teresis (no model)** | **100.0** | **100.0** | **65.3** | **265.3** |
+| Teresis v0.6.0 (baseline, no model) | 80.0 | 10.0 | 64.8 | 154.8 |
+| Basic Memory 1.0 | 55.0 | 20.0 | 49.8 | 124.8 |
+| SQLite FTS5 (BM25) | 46.5 | 0.0 | 58.0 | 104.6 |
+| Holographic (Hermes plugin) | 40.0 | 10.0 | 53.9 | 103.9 |
+| mem0 OSS 2.2.1 (`infer=False`) | 28.1 | 20.0 | 55.6 | 103.7 |
+| Total Agent Memory 14.10 | 16.8 | 10.0 | 58.5 | 85.3 |
+| LanceDB hybrid | 28.4 | 0.0 | 56.6 | 85.0 |
+| ChromaDB | 28.4 | 0.0 | 44.8 | 73.2 |
+| engram-search 0.1.7 | 20.9 | 0.0 | 47.9 | 68.8 |
+| MCP Memory (JSONL graph) | 49.5 | 10.0 | — | — |
+
+On the untouched LongMemEval_s holdout (80 questions), no-model Teresis rose from `2.7487` to
+**`2.7748`** (`recall_any@10 0.988`, `recall_all@10 0.900`, `NDCG@10 0.887`). Results:
+`bench/results/scorecard-upgraded.json`.
 
 ## Why it is built this way
 

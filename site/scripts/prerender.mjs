@@ -138,13 +138,13 @@ function staticPage({slug, title, description, appHtml, faq, copy}) {
   return path;
 }
 
-const compareTitle = 'Teresis vs Mem0, Zep, Letta, Basic Memory and others: honest comparison';
-const compareDescription = 'A factual comparison of Teresis with Mem0, Zep, Letta, Basic Memory, the official MCP memory server, Engram, and the Hermes Holographic and Mnemosyne providers: storage, write path, history, trade-offs and when another system fits better.';
+const compareTitle = 'How Teresis compares to Mem0, Zep, Letta, Basic Memory and others';
+const compareDescription = 'A simple, open comparison of Teresis with Mem0, Zep, Letta, Basic Memory, the official MCP memory server, Engram, and Holographic across integrity, UX, and retrieval.';
 const comparePath = staticPage({slug: 'compare', title: compareTitle, description: compareDescription, appHtml: renderCompare()});
 
 const checks = [
   [templatePath, 'Tell your agents once'],
-  [comparePath, 'Teresis vs Mem0, Zep, Letta and others'],
+  [comparePath, 'How Teresis compares to Mem0, Zep, Letta and others'],
 ];
 for (const page of ANSWERS) {
   const answer = page.answer.join(' ').replace(/`/g, '');

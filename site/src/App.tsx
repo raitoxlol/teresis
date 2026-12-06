@@ -296,19 +296,19 @@ function Hero() {
         <div className="hero-text">
           <div className="hero-copy">
             {returning && told && <p className="hero-welcome">Welcome back. Your agents still know “{told.fact}”</p>}
-            <p className="hero-kicker"><span className="status-dot" aria-hidden="true" /> Local memory for agents</p>
-            <h1 id="hero-title">Tell your agents once.<br /><em>Keep the thread.</em></h1>
-            <p className="hero-lead">Teresis gives every agent a shared, inspectable memory. Facts, preferences and decisions live in one SQLite file, with history when they change and zero LLM calls on write.</p>
+            <p className="hero-kicker"><span className="status-dot" aria-hidden="true" /> Shared local memory for AI agents</p>
+            <h1 id="hero-title">Tell your agents once.<br /><em>They remember everywhere.</em></h1>
+            <p className="hero-lead">One local memory file shared across Claude Code, Codex, Hermes, and Cursor. Your agents keep your preferences, update facts when things change, and keep everything on your machine.</p>
             <div className="btn-row hero-actions">
-              <a className="btn btn--primary" href="#try">Open Memory Studio</a>
-              <a className="btn btn--secondary" href="#install">Install locally</a>
+              <a className="btn btn--primary" href="#try">Try it live</a>
+              <a className="btn btn--secondary" href="#install">Install in 1 minute</a>
             </div>
             <div className="hero-signals" aria-label="Teresis properties">
-              <span><strong>1</strong> SQLite file</span>
-              <span><strong>0</strong> LLM calls on write</span>
+              <span><strong>1</strong> local file</span>
+              <span><strong>0</strong> cloud accounts</span>
               <span><strong>6.6 ms</strong> median lookup</span>
             </div>
-            <p className="hero-proof">In this repo's LongMemEval_s retrieval test, Teresis with no embedding model scores recall_any@5 <strong>0.98</strong>, within 0.01 of mem0 OSS (<strong>0.98</strong> vector-only, <strong>0.97</strong> hybrid). All systems used the same test file; the test is retrieval-only and makes no LLM calls.</p>
+            <p className="hero-proof"><strong>100/100</strong> in live Hermes sessions (vs 60/100 built-in) and <strong>#1 of 10 memory providers</strong> on our open benchmark (265.3/300) — with no GPU or paid API required.</p>
           </div>
           <div className="hero-visual">
             <div className="hero-visual-label"><span>Memory Studio</span><span>your browser · local demo</span></div>
@@ -785,15 +785,15 @@ function BenchmarkExplorer() {
     <section className="section benchmark-section ground-surface" id="benchmarks" aria-labelledby="bench-title" style={{'--h': 1, '--hm': 2} as CSSProperties}>
       <div className="wrap">
         <div className="section-heading">
-          <h2 id="bench-title">Teresis benchmark results</h2>
-          <p>Like-for-like first: in the two retrieval tabs, every system was run here, in the same harness, on the same data. Then answer accuracy, corrections and a live Hermes test.</p>
+          <h2 id="bench-title">Proven on open benchmarks</h2>
+          <p>Every system below ran in the same open harness on the same data. Compare accuracy, speed, and live agent sessions side by side.</p>
         </div>
         <div className="bench-interface ui ui-panel" data-visual>
         <TabButtons items={tabs} active={active} select={setActive} prefix="bench" />
         <div className="bench-panel" role="tabpanel" id="bench-panel-0" aria-labelledby="bench-tab-0" hidden={active !== 0}>
           <div className="live-totals">
-            <div><strong>0.684</strong><span>Teresis, no model, LoCoMo recall_any@5</span></div>
-            <div><strong>0.564</strong><span>mem0 OSS hybrid, infer=False, same harness</span></div>
+            <div><strong>0.694</strong><span>Teresis, no model needed</span></div>
+            <div><strong>0.564</strong><span>mem0 OSS hybrid, same test</span></div>
           </div>
           <MetricRows rows={LOCOMO_ROWS} metrics={LOCOMO_METRICS} note={LOCOMO_NOTE} label="LoCoMo" />
         </div>

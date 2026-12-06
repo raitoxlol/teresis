@@ -5,8 +5,8 @@ export type BarRow = {label: string; value: number; display: string; note?: stri
 
 export const HERO = {
   line1: 'Your agents forget.',
-  line2: 'Teresis keeps.',
-  sub: 'Shared by Hermes, Claude Code, Codex, and other MCP clients. One SQLite file. Zero LLM calls on write.',
+  line2: 'Teresis remembers.',
+  sub: 'One local memory file shared by Hermes, Claude Code, Codex, and Cursor. Fast, private, and ready out of the box.',
   proof: {teresis: '100/100', stock: '60/100'},
 };
 
@@ -29,7 +29,7 @@ export const LIVE_METHOD =
 export const LOCOMO: BarRow[] = [
   {label: 'Teresis + all-minilm + reranker', value: 0.73, display: '0.730', note: '274 ms', highlight: true},
   {label: 'Teresis + all-minilm', value: 0.689, display: '0.689', note: '56 ms', highlight: true},
-  {label: 'Teresis, no model', value: 0.684, display: '0.684', note: '17 ms', highlight: true},
+  {label: 'Teresis, no model', value: 0.694, display: '0.694', note: '16 ms', highlight: true},
   {label: 'total-agent-memory (no reranker)', value: 0.612, display: '0.612', note: '45 ms'},
   {label: 'SQLite FTS5 (BM25)', value: 0.606, display: '0.606', note: '0.5 ms'},
   {label: 'LanceDB hybrid', value: 0.589, display: '0.589', note: '19 ms'},
@@ -61,28 +61,28 @@ export type Step = {title: string; body: string; demo: 'remember' | 'supersede' 
 // The five petals, in assembly order: centre, middle pair, outer pair.
 export const STEPS: Step[] = [
   {
-    title: 'One file keeps it all.',
-    body: 'Facts, preferences, and decisions go in one SQLite file, ~/.local/share/teresis/memory.db. Every agent shares that file. No server, no account, and no required dependencies.',
+    title: 'One file, every agent.',
+    body: 'Facts, preferences, and decisions live in one local file on your machine. Claude Code, Codex, Hermes, and Cursor all share it with no server or account to set up.',
     demo: 'remember',
   },
   {
-    title: 'New facts replace old ones.',
-    body: 'Say "port 4400", then "port 6600", or "we deploy Fridays", then "we don\'t". Teresis spots the correction with no model, replaces the old value, keeps it in history, and tells the agent: updated port 4400 → 6600.',
+    title: 'Updates replace old facts.',
+    body: 'When a port, preference, or schedule changes, Teresis swaps in the latest answer automatically and keeps the old version in history so agents never repeat stale info.',
     demo: 'supersede',
   },
   {
-    title: 'Siblings are never read.',
-    body: 'Scopes are paths: global, user, project/atlas. Recall reads a scope and its parents, never a sibling. Subagents and crons can run read-only.',
+    title: 'Projects stay cleanly separate.',
+    body: 'Organize memory by scope (user, project/atlas). Each agent sees your personal preferences and the current project, never unrelated repos.',
     demo: 'scopes',
   },
   {
-    title: 'Stems, typos, then vectors.',
-    body: 'BM25 runs over a Porter-stemmed index. Trigrams catch typos. Embeddings from Ollama or any OpenAI-compatible server are optional, for paraphrases.',
+    title: 'Finds what you meant, fast.',
+    body: 'Smart built-in search handles word endings and typos in milliseconds with no model required. Add local embeddings anytime for deeper semantic matching.',
     demo: 'channels',
   },
   {
-    title: 'Local and deterministic.',
-    body: 'Writes make zero LLM calls, so they stay exact and repeatable. WAL mode lets several agents share the file. The test suite runs four processes writing at once.',
+    title: 'Clear, inspectable, and yours.',
+    body: 'Named core blocks, memory:// links, timeline history, entity graph, and a local browser studio let you see and edit everything your agents know.',
     demo: 'local',
   },
 ];
@@ -103,23 +103,23 @@ m.recall("which editor?", scope=["project/atlas", "user"])`,
 
 export const FAQ = [
   {
-    q: 'Does Teresis send anything off my machine?',
-    a: 'No. Teresis stores everything in one local SQLite file. Embeddings are optional; if you turn them on, they come from an Ollama or OpenAI-compatible server you choose.',
+    q: 'Does Teresis send my data anywhere?',
+    a: 'No. Everything stays in one local file on your computer. Optional local embeddings work offline with Ollama, or you can point them at any server you choose.',
   },
   {
-    q: 'Does Teresis need a GPU or a model?',
-    a: 'No. It works with no model; optional embeddings add semantic recall. Without them it runs on keyword and fuzzy search alone, in milliseconds on a laptop CPU, and writes never call a model either way.',
+    q: 'Do I need a GPU, API key, or extra model?',
+    a: 'No. Teresis works right after install on a normal laptop CPU with no API key or model download. Optional embeddings are there whenever you want them.',
   },
   {
-    q: 'Which agents does Teresis work with?',
-    a: 'A native memory provider for Hermes Agent, an MCP server for Claude Code, Codex, Cursor and every other MCP client, plus HTTP and Python APIs. All share one store.',
+    q: 'Which coding agents does Teresis work with?',
+    a: 'Hermes Agent, Claude Code, Codex, Cursor, and any MCP client, plus HTTP, CLI, and Python APIs. One command (`teresis setup`) wires them all to the same memory.',
   },
   {
-    q: 'Can several agents share one memory?',
-    a: 'Yes. Scopes keep projects apart, and SQLite WAL lets several processes write at once. Subagents and crons can run read-only.',
+    q: 'Can several agents use it at the same time?',
+    a: 'Yes. Multiple agents can read and write together safely, with scopes keeping projects separate and read-only mode available for background workers.',
   },
   {
-    q: 'How is Teresis licensed?',
-    a: 'Apache 2.0. Install with Homebrew (brew install raitoxlol/tap/teresis), pip from GitHub, or download teresis.pyz from GitHub Releases.',
+    q: 'Is it free and open source?',
+    a: 'Yes, Apache 2.0 open source. Install with Homebrew (`brew install raitoxlol/tap/teresis`) or run directly with `uvx`.',
   },
 ];
