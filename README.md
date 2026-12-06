@@ -54,32 +54,49 @@ We studied the best ideas from every major agent memory tool and built them clea
 - **Automatic updates with full history**: changing a port, preference, or schedule swaps in the latest value while keeping the timeline inspectable.
 - **Entities, relations & local Memory Studio** (`teresis ui`, `memory_graph`): browse **Blocks**, **Timeline**, **Graph**, **Conflicts**, and **Review** right in your browser.
 
-## Open multi-provider scorecard
+## Fair multi-provider benchmark
 
-`bench/scorecard.py --all` compares Teresis against 9 other local memory providers across 3 axes
-(300 points total):
-- **Integrity (/100):** live runs of all 10 deterministic integrity checks on this machine.
-- **UX (/100):** 10 behavioral agent-UX checks run live on Teresis, compared against a verified native capability checklist for rivals.
-- **Retrieval (/100):** LoCoMo turn-level composite (1,536 questions), re-run live on Teresis with rival rows from `bench/results/locomo-*.json` (MCP Memory has no LoCoMo run, so 9 providers have total scores).
+We do not score UX with points — UX is a plain feature comparison below. The numbers below come
+only from **outside public retrieval benchmarks** (LoCoMo, ACL 2024, 1,536 questions; LongMemEval_s,
+ICLR 2025) and our **8 vendor-neutral live integrity checks** (`bench/scorecard.py --all`,
+`bench/results/scorecard-fair.json`), where every locally runnable system runs through its own
+`context()` path:
 
-| System | Integrity (/100) | UX (/100) | Retrieval (/100) | Total (/300) |
-| --- | --- | --- | --- | --- |
-| **Teresis (upgraded, no model)** | **100.0** | **100.0** | **65.2** | **265.2** |
-| Teresis v0.6.0 (baseline, no model) | 80.0 | 10.0 | 64.8 | 154.8 |
-| Basic Memory 1.0 | 55.0 | 20.0 | 49.8 | 124.8 |
-| SQLite FTS5 (BM25) | 46.5 | 0.0 | 58.0 | 104.6 |
-| Holographic (Hermes plugin) | 40.0 | 10.0 | 53.9 | 103.9 |
-| mem0 OSS 2.2.1 (`infer=False`) | 28.1 | 20.0 | 55.6 | 103.7 |
-| Total Agent Memory 14.10 | 16.8 | 10.0 | 58.5 | 85.3 |
-| LanceDB hybrid | 28.4 | 0.0 | 56.6 | 85.0 |
-| ChromaDB | 28.4 | 0.0 | 44.8 | 73.2 |
-| engram-search 0.1.7 | 20.9 | 0.0 | 47.9 | 68.8 |
-| MCP Memory (JSONL graph) | 49.5 | 10.0 | — | — |
+| System | Live Integrity (/100) | LoCoMo top-5 | LoCoMo composite | Query p50 | Notes |
+| --- | --- | --- | --- | --- | --- |
+| **Teresis (no model)** | **100.0** | **0.693** | **65.2** | **14 ms** | Live run on this build |
+| Basic Memory 1.0 | 56.2 | 0.521 | 49.8 | 123 ms | Local FTS5 + sqlite-vec |
+| SQLite FTS5 (BM25) | 45.7 | 0.606 | 58.0 | 0.5 ms | Raw SQLite baseline |
+| LanceDB hybrid | 35.6 | 0.589 | 56.6 | 19 ms | BM25 + `all-minilm` |
+| Holographic (Hermes plugin) | 37.5 | 0.562 | 53.9 | 10 ms | Local fact store + HRR |
+| mem0 OSS 2.2.1 (`infer=False`) | 35.2 | 0.564 | 55.6 | 221 ms | Local Qdrant + `all-minilm` |
+| ChromaDB | 35.6 | 0.448 | 44.8 | 11 ms | Vector-only `all-minilm` |
+| Total Agent Memory 14.10 | 21.0 | 0.612 | 58.5 | 45 ms | FastEmbed + FTS + RRF |
+| engram-search 0.1.7 | 26.2 | 0.484 | 47.9 | 71 ms | BM25 + `all-minilm` + RRF |
+| MCP Memory (JSONL graph) | 49.4 | — | — | — | Official reference server |
+| Honcho v3 (`all-minilm`) | skipped* | 0.449 | 44.9 | 422 ms | LoCoMo measured locally; integrity skipped (search API 500 without deriver) |
+| Supermemory | skipped* | — | — | — | Hosted cloud (`SUPERMEMORY_API_KEY` required; not run locally) |
 
 On the untouched 80-question LongMemEval_s holdout (`bench/results/lme80-holdout-after.json`),
 no-model Teresis rose from `2.7487` (`bench/results/lme80-holdout-before.json`) to **`2.7807`**
-(`recall_any@10 0.988`, `recall_all@10 0.900`, `NDCG@10 0.893`). Full scorecard files:
-`bench/results/scorecard-baseline-v060.json` and `bench/results/scorecard-upgraded.json`.
+(`recall_any@10 0.988`, `recall_all@10 0.900`, `NDCG@10 0.893`).
+
+### Feature & UX comparison (no point totals)
+
+Different memory systems shine at different workflows. Here is what each offers side by side:
+
+| Capability | Teresis | Honcho | Supermemory | Mem0 | Basic Memory | Holographic |
+| --- | --- | --- | --- | --- | --- | --- |
+| Runs 100% locally, zero API keys | ✓ | Self-host (Postgres+Redis+LLM) | — (cloud) | OSS (needs embedder) | ✓ | ✓ |
+| Named core blocks w/ token meter | ✓ | — | — | — | — | — |
+| Standing profile + task recall | ✓ | ✓ (LLM dialectic) | ✓ (static/dynamic) | — | — | — |
+| `memory://` URI addressing | ✓ | — | — | — | ✓ | — |
+| 3-step recall (`index`→`timeline`→`get`) | ✓ | — | — | — | — | — |
+| Keyed history & time-travel (`as_of`) | ✓ | — | — | Partial | — | — |
+| Entities & relations via MCP | ✓ | — | — | Graph tier | ✓ | — |
+| Local browser studio UI | ✓ | Dashboard | Cloud UI | Cloud UI | Obsidian | — |
+| Native Markdown note editing | Export/import | — | — | — | ✓ | — |
+| LLM extraction / user modeling | — (deterministic) | ✓ | ✓ | ✓ (`infer=True`) | — | Optional |
 
 ## Why it is built this way
 

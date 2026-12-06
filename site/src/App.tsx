@@ -308,7 +308,7 @@ function Hero() {
               <span><strong>0</strong> cloud accounts</span>
               <span><strong>6.6 ms</strong> median lookup</span>
             </div>
-            <p className="hero-proof"><strong>100/100</strong> in live Hermes sessions (vs 60/100 built-in) and <strong>#1 of 9 ranked memory providers</strong> (10 tested) on our open scorecard — with no GPU or paid API required.</p>
+            <p className="hero-proof"><strong>100/100</strong> in live Hermes sessions (vs 60/100 built-in) and <strong>#1 on public LoCoMo retrieval</strong> (0.693 vs 0.564 mem0, 0.449 Honcho) plus <strong>100/100 live integrity</strong> — with no GPU or API key required.</p>
           </div>
           <div className="hero-visual">
             <div className="hero-visual-label"><span>Memory Studio</span><span>your browser · local demo</span></div>

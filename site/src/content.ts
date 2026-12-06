@@ -37,6 +37,7 @@ export const LOCOMO: BarRow[] = [
   {label: 'holographic (Hermes plugin)', value: 0.562, display: '0.562', note: '10 ms'},
   {label: 'bm25s (pure BM25)', value: 0.513, display: '0.513', note: '0.4 ms'},
   {label: 'engram-search (no reranker)', value: 0.484, display: '0.484', note: '71 ms'},
+  {label: 'Honcho v3 (all-minilm)', value: 0.449, display: '0.449', note: '422 ms'},
   {label: 'ChromaDB', value: 0.448, display: '0.448', note: '11 ms'},
   {label: 'Naive LIKE, newest first', value: 0.025, display: '0.025', note: '0.8 ms'},
 ];

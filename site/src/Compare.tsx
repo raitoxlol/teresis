@@ -85,8 +85,12 @@ const choices = [
     body: "The repo's design notes describe Graphiti as entity and edge extraction with a bi-temporal model, fact invalidation and hybrid retrieval. Teresis borrows the usefulness of validity intervals, but it is not a graph database or a hosted graph platform. Its typed relations are deterministic, local and tied back to evidence rows.",
   },
   {
-    name: 'Choose Letta when an always-in-context core/archive split is the model you want',
-    body: 'Teresis borrows that distinction as pinned/context() versus recall(). The repository has no same-harness Letta benchmark and no deployment comparison, so choose Letta for architectural fit rather than on evidence from this page.',
+    name: 'Choose Honcho when you want LLM-driven user modeling across conversations',
+    body: 'Honcho runs an AI deriver over chat history to build dialectic user profiles and cross-session conclusions. It needs Postgres, Redis, and an LLM deriver (or their hosted cloud). In our local LoCoMo retrieval test with all-minilm, Honcho v3 scored 0.449 top-5 (422 ms) vs 0.693 (14 ms) for no-model Teresis.',
+  },
+  {
+    name: 'Choose Supermemory when you want managed cloud sync and automatic profile extraction',
+    body: 'Supermemory is a hosted cloud memory platform with automatic static and dynamic user profiles and read-only subagent support. Teresis keeps that standing-profile vs task-recall split locally with zero cloud account; Supermemory was not run locally because it requires a hosted API key.',
   },
 ];
 
@@ -228,7 +232,7 @@ export function ComparePage() {
             <p className="compare-kicker">Open comparison</p>
             <h1 id="compare-title">How Teresis compares to Mem0, Zep, Letta and others</h1>
             <p className="compare-lead">Teresis brings together the best ideas from modern agent memory — core blocks, version history, clean scopes, entity links, and a local studio — in one fast local file with no cloud account needed.</p>
-            <p className="compare-lead compare-lead--small">Every memory tool takes a different approach, and we respect what each one does well. Below is a clear, honest breakdown so you can see where Teresis leads (#1 of 9 ranked providers, 10 tested on our open scorecard) and when another tool might suit your workflow.</p>
+            <p className="compare-lead compare-lead--small">Every memory tool takes a different approach, and we respect what each one does well. Below is a fair, side-by-side comparison — including Mem0, Honcho, Supermemory, Zep, Letta, Basic Memory, and Holographic — backed by outside public retrieval tests and live integrity checks.</p>
           </div>
         </section>
 
@@ -341,9 +345,9 @@ export function ComparePage() {
             </div>
             <div className="compare-evidence">
               <article className="compare-evidence-panel">
-                <h3>Open multi-provider scorecard</h3>
-                <p>Across live integrity checks, agent-UX checks (live on Teresis, capability checklist for rivals), and LoCoMo retrieval, Teresis ranks <strong>#1 of 9 ranked providers</strong> (10 tested) without a model — ahead of Basic Memory, SQLite FTS5, Holographic, and mem0 OSS.</p>
-                <p>On LoCoMo retrieval (1,536 questions, same harness), no-model Teresis leads mem0 OSS hybrid (<strong>0.564</strong>). On LongMemEval_s (100-question test split), Teresis + all-minilm reaches <strong>0.99</strong> top-5 recall.</p>
+                <h3>Public retrieval + live integrity</h3>
+                <p>On public LoCoMo retrieval (1,536 questions, same harness), no-model Teresis leads every local rival at <strong>0.693</strong> top-5 (14 ms) vs Total Agent Memory (<strong>0.612</strong>), LanceDB (<strong>0.589</strong>), mem0 OSS hybrid (<strong>0.564</strong>), Holographic (<strong>0.562</strong>), Basic Memory (<strong>0.521</strong>), and Honcho v3 (<strong>0.449</strong>).</p>
+                <p>Across 8 vendor-neutral live integrity checks (stale updates, true deletes, scope leaks, injection safety, abstention, stale excerpts, write cost, token efficiency), Teresis scores <strong>100/100</strong> vs Basic Memory (<strong>56.2</strong>), MCP Memory (<strong>49.4</strong>), Holographic (<strong>37.5</strong>), and mem0 OSS (<strong>35.2</strong>). Supermemory is hosted cloud only and was not run locally.</p>
                 <a className="link" href={LONGMEMEVAL} target="_blank" rel="noopener noreferrer">See full benchmark details</a>
               </article>
               <article className="compare-evidence-panel">
