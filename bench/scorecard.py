@@ -946,8 +946,8 @@ def eval_teresis_ux() -> dict[str, Any]:
 
             # 8. conflict_trust_loop (Holographic + Cognition)
             try:
-                c1 = store.remember("Staging uses Postgres 15.", scope="project/atlas")
-                c2 = store.remember("Staging uses Postgres 16.", scope="project/atlas")
+                c1 = store.remember("Release reviews need approval from the backend lead before shipping.", scope="project/atlas")
+                c2 = store.remember("Release reviews need approval from the platform team before shipping.", scope="project/atlas")
                 _, cres = mcp.call_tool("memory_conflicts", {"scope": "project/atlas"})
                 has_conf = isinstance(cres, dict) and bool(cres.get("conflicts"))
                 fb = store.feedback(c2.id, helpful=True)
