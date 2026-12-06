@@ -1626,11 +1626,11 @@ class MemoryStore:
 
     def context(self, scope: str | Sequence[str] = "global", *, query: str = "", budget_tokens: int = 1200, inherit: bool = True,
                 exclude_kinds: Sequence[str] = ("episode", "candidate"), touch: bool = True) -> str:
-        """A ready-to-inject prompt block: pinned + relevant + important memories within a token budget."""
+        """A ready-to-inject prompt block: standing profile + task-relevant + background memories within a token budget."""
         active, aparams = self._active_sql("m")
         scope_sql, sparams = self._scope_filter(scope, inherit)
         label_scope = scope if isinstance(scope, str) else ",".join(scope)
-        pinned = self._q(
+        pinned_rows = self._q(
             f"SELECT * FROM memories m WHERE m.pinned=1 AND {active} AND {scope_sql} ORDER BY importance DESC",
             [*aparams, *sparams],
         )
@@ -1638,36 +1638,74 @@ class MemoryStore:
         def injectable(m: Memory) -> bool:
             return _prov.injectable(m.kind, m.content, m.meta, m.source)[0]
 
-        chosen = {}
-        for r in pinned:
+        standing: dict[str, Memory] = {}
+        for r in pinned_rows:
             m = Memory.from_row(r)
             if injectable(m):
-                chosen[m.id] = m
+                standing[m.id] = m
+
+        relevant: dict[str, Memory] = {}
+        background: dict[str, Memory] = {}
+        query_str = (query or "").strip()
+        no_match = False
+
+        if query_str:
+            raw_hits = self.recall(query_str, scope=scope, inherit=inherit, k=50, exclude_kinds=exclude_kinds, touch=touch)
+            kept_hits = [m for m in self.abstain_weak(query_str, raw_hits, scope=scope, inherit=inherit) if injectable(m)]
+            if not kept_hits:
+                no_match = True
+        else:
+            kept_hits = []
 
         def line_cost(m: Memory) -> int:
-            return T.estimate_tokens(_rendering.recorded_line(m, max_chars=1200)) + 1
+            return T.estimate_tokens(_rendering.recorded_line(m, max_chars=1200, show_source=True)) + 1
 
+        note_cost = (T.estimate_tokens(_rendering.NO_MATCH_NOTE) + 1) if no_match else 0
         fixed_cost = T.estimate_tokens(
-            f"<memory scope=\"{label_scope}\">\n{_rendering.INJECT_LEAD}\n</memory>") + 1
+            f"<memory scope=\"{label_scope}\">\n{_rendering.INJECT_LEAD}\nStanding profile:\nRelevant to task:\n</memory>"
+        ) + 1 + note_cost
 
-        def fill(mems: list[Memory]) -> None:
-            used = fixed_cost + sum(line_cost(m) for m in chosen.values())
+        def all_chosen() -> set[str]:
+            return set(standing) | set(relevant) | set(background)
+
+        def used_tokens() -> int:
+            return fixed_cost + sum(line_cost(m) for grp in (standing, relevant, background) for m in grp.values())
+
+        def fill(target: dict[str, Memory], mems: list[Memory]) -> None:
+            used = used_tokens()
+            seen = all_chosen()
             for m in mems:
-                if not injectable(m) or (m.meta or {}).get("corrected_by") in chosen:
+                if not injectable(m) or (m.meta or {}).get("corrected_by") in seen:
                     continue  # its correction is already in the block: the old statement would contradict it
                 cost = line_cost(m)
-                if m.id not in chosen and used + cost <= budget_tokens:
-                    chosen[m.id] = m
+                if m.id not in seen and used + cost <= budget_tokens:
+                    target[m.id] = m
+                    seen.add(m.id)
                     used += cost
 
-        if query:  # task-relevant first, then important/recent background
-            fill(self.recall(query, scope=scope, inherit=inherit, k=50, exclude_kinds=exclude_kinds, touch=touch))
-        fill(self.recall("", scope=scope, inherit=inherit, k=200, exclude_kinds=exclude_kinds, touch=touch))
-        if not chosen:
+        if kept_hits:
+            fill(relevant, kept_hits)
+        fill(background, self.recall("", scope=scope, inherit=inherit, k=200, exclude_kinds=exclude_kinds, touch=touch))
+
+        if not (standing or relevant or background):
             return ""
+
         lines = [f"<memory scope=\"{label_scope}\">", _rendering.INJECT_LEAD]
-        for m in chosen.values():
-            lines.append(_rendering.recorded_line(m, max_chars=1200))
+        if no_match:
+            lines.append(_rendering.NO_MATCH_NOTE)
+        if standing:
+            lines.append("Standing profile:")
+            for m in standing.values():
+                lines.append(_rendering.recorded_line(m, max_chars=1200, show_source=True))
+        if relevant:
+            lines.append("Relevant to task:")
+            for m in relevant.values():
+                lines.append(_rendering.recorded_line(m, max_chars=1200, show_source=True))
+        if background:
+            if standing or relevant:
+                lines.append("Background:")
+            for m in background.values():
+                lines.append(_rendering.recorded_line(m, max_chars=1200, show_source=True))
         lines.append("</memory>")
         return "\n".join(lines)
 
