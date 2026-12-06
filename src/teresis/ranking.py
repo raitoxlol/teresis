@@ -34,6 +34,16 @@ _INDEX_TERM_MAX_CHARS = 128
 # Visible rows from which document counts say how common a word really is (see ``_idf``).
 _ROBERTSON_MIN_ROWS = 100
 
+# Conversational query-framing stems (Porter-stemmed) that frequently appear in questions
+# ("what activities did X participate in recently?") but rarely carry document identity;
+# attenuated when content words are also present so rare meta-words do not drown real topics.
+_FRAME_STEMS = frozenset({
+    "recent", "late", "mention", "talk", "said", "told", "say", "tell", "ask",
+    "happen", "wai", "activ", "particip", "partak", "event", "thing", "type",
+    "kind", "exampl", "detail", "info", "inform", "specif", "particular", "main",
+    "relat", "involv", "includ", "regard", "discuss", "share", "state",
+})
+
 
 @contextmanager
 def _index_tokenizer():

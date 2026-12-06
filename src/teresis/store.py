@@ -42,6 +42,7 @@ from .memory import (  # noqa: F401
 from .ranking import (  # noqa: F401
     _ASKS_TIME,
     _ENDS_WITH_QUESTION,
+    _FRAME_STEMS,
     _INDEX_TERM_MAX_CHARS,
     _INDEX_TERMS_MAX,
     _ROBERTSON_MIN_ROWS,
@@ -1551,13 +1552,19 @@ class MemoryStore:
                     if words:
                         unique.setdefault(tuple(words), term)
             total, avgdl, df = self._visible_stats(base_where, base_params, list(unique.values()))
-            query = [(words[0], words[1:], _idf(total, df[t])) for words, t in unique.items()]
+            has_content = any(len(words) > 1 or words[0] not in _FRAME_STEMS for words in unique)
+            query = []
+            for words, t in unique.items():
+                idf = _idf(total, df[t])
+                if has_content and len(words) == 1 and words[0] in _FRAME_STEMS:
+                    idf *= 0.25
+                query.append((words[0], words[1:], idf))
             return self._bm25_rows(rows, query, avgdl, tokenize)
         finally:
             tokenize.close()
 
     def _bm25_rows(self, rows, query, avgdl, tokenize):
-        k1, b = 1.2, 0.75
+        k1, b = 1.2, 0.35
         out: dict[str, float] = {}
         for r, (counts, dl) in zip(rows, self._term_cache.scan(rows, tokenize)):
             fields = ((counts[0], 1.0, 1 - b + b * (dl / avgdl)),
@@ -2228,12 +2235,14 @@ class MemoryStore:
         by_id = {m.id: m for m in scored}
         best: dict[str, tuple[float, str]] = {}
         for r in linked:
-            if r["entity_key"] not in anchors:
+            ek = r["entity_key"]
+            if ek not in anchors:
                 continue
-            cand = anchors[r["entity_key"]] * w.entity_hop * min(1.0, float(r["weight"]))
+            spec = 1.0 if r["explicit"] else 1.0 / math.log2(max(2, mentions[ek]))
+            cand = anchors[ek] * w.entity_hop * min(1.0, float(r["weight"])) * spec
             prev = best.get(r["memory_id"])
             if prev is None or cand > prev[0]:
-                best[r["memory_id"]] = (cand, r["entity_key"])
+                best[r["memory_id"]] = (cand, ek)
         hops = {mid: hit for mid, hit in best.items() if mid not in by_id and hit[0] >= top * 0.05}
         # Capped like every other channel (an entity can link thousands of rows), best first; plus any
         # linked row that corrects one already in the results, so that one is still ranked below it.
