@@ -151,6 +151,9 @@ _INDEX = r"""<!doctype html>
   <div class="tabs">
     <button id="tabBrowse" class="on">Browse</button>
     <button id="tabSearch">Recall</button>
+    <button id="tabBlocks">Blocks</button>
+    <button id="tabTimeline">Timeline</button>
+    <button id="tabGraph">Graph</button>
     <button id="tabReview">Review <span class="tabcount" id="reviewCount" hidden>0</span></button>
     <button id="tabConflicts">Conflicts <span class="tabcount" id="conflictCount" hidden>0</span></button>
   </div>
@@ -206,6 +209,9 @@ function setMode(next) {
   mode = next;
   $("#tabBrowse").classList.toggle("on", mode === "browse");
   $("#tabSearch").classList.toggle("on", mode === "search");
+  $("#tabBlocks").classList.toggle("on", mode === "blocks");
+  $("#tabTimeline").classList.toggle("on", mode === "timeline");
+  $("#tabGraph").classList.toggle("on", mode === "graph");
   $("#tabReview").classList.toggle("on", mode === "review");
   $("#tabConflicts").classList.toggle("on", mode === "conflicts");
 }
@@ -404,7 +410,66 @@ async function loadConflicts() {
     el.addEventListener("click", (ev) => { ev.stopPropagation(); conflictAction(el); }));
 }
 
+async function loadBlocks() {
+  const scope = $("#scope").value;
+  const p = new URLSearchParams();
+  if (scope) p.set("scope", scope);
+  const data = await api("/api/blocks?" + p);
+  const blocks = data.blocks || [];
+  $("#entities").innerHTML = "";
+  $("#rows").innerHTML = blocks.length
+    ? blocks.map((b) => `<div class="row${selected === b.id ? " sel" : ""}" data-id="${esc(b.id)}">
+        <div><div class="content"><b>[${esc(b.name)}]</b> ${esc(b.content)}</div>
+          <div class="meta">${esc(b.uri)} · ${b.chars}/${b.max_chars} chars · ~${b.tokens} tok · ${fmt(b.updated_at)}</div></div>
+        <div><span class="pill pinned">block</span></div></div>`).join("")
+    : `<div class="empty">No core blocks yet. Create one with <code>teresis blocks set user "..."</code>.</div>`;
+  document.querySelectorAll("#rows .row").forEach((el) =>
+    el.addEventListener("click", () => openMemory(el.dataset.id)));
+}
+
+async function loadTimeline() {
+  const scope = $("#scope").value;
+  const p = new URLSearchParams({limit: "100"});
+  if (scope) p.set("scope", scope);
+  const data = await api("/api/timeline?" + p);
+  const evs = data.events || [];
+  $("#entities").innerHTML = "";
+  $("#rows").innerHTML = evs.length
+    ? evs.map((m) => rowHtml(m)).join("")
+    : `<div class="empty">No timeline events yet.</div>`;
+  document.querySelectorAll("#rows .row").forEach((el) =>
+    el.addEventListener("click", () => openMemory(el.dataset.id)));
+}
+
+async function loadGraph() {
+  const scope = $("#scope").value;
+  const q = $("#q").value.trim();
+  const p = new URLSearchParams({limit: "50"});
+  if (scope) p.set("scope", scope);
+  if (q) p.set("q", q);
+  const data = await api("/api/graph?" + p);
+  const rels = data.relations || [];
+  const ents = data.entities || [];
+  $("#rows").innerHTML = rels.length
+    ? rels.map((r) => `<div class="row" data-id="${esc(r.evidence_id)}">
+        <div><div class="content"><b>${esc(r.subject)}</b> → <code>${esc(r.predicate)}</code> → <b>${esc(r.object)}</b></div>
+          <div class="meta">${esc(r.scope)} · evidence ${esc(r.evidence_id)} · ${fmt(r.created_at)}</div></div>
+        <div><span class="pill">${esc(r.predicate)}</span></div></div>`).join("")
+    : `<div class="empty">No typed relations yet.</div>`;
+  document.querySelectorAll("#rows .row").forEach((el) =>
+    el.addEventListener("click", () => openMemory(el.dataset.id)));
+  $("#entities").innerHTML = ents.length
+    ? `<h2>Entities (${ents.length})</h2><div class="chips">` +
+      ents.map((e) => `<span class="chip${e.explicit ? " explicit" : ""}" data-key="${esc(e.key)}">${esc(e.name)} <b>${e.memories}</b></span>`).join("") + `</div>`
+    : "";
+  document.querySelectorAll("#entities .chip").forEach((el) =>
+    el.addEventListener("click", () => { $("#q").value = el.dataset.key; setMode("search"); loadList(); }));
+}
+
 async function loadList() {
+  if (mode === "blocks") return loadBlocks();
+  if (mode === "timeline") return loadTimeline();
+  if (mode === "graph") return loadGraph();
   if (mode === "review") return loadReview();
   if (mode === "conflicts") return loadConflicts();
   const q = $("#q").value.trim();
@@ -491,6 +556,9 @@ $("#scope").addEventListener("change", loadList);
 $("#kind").addEventListener("change", loadList);
 $("#tabBrowse").onclick = () => { setMode("browse"); $("#q").value = ""; loadList(); };
 $("#tabSearch").onclick = () => { setMode("search"); $("#q").focus(); loadList(); };
+$("#tabBlocks").onclick = () => { setMode("blocks"); loadList(); };
+$("#tabTimeline").onclick = () => { setMode("timeline"); loadList(); };
+$("#tabGraph").onclick = () => { setMode("graph"); loadList(); };
 $("#tabReview").onclick = () => { setMode("review"); loadList(); };
 $("#tabConflicts").onclick = () => { setMode("conflicts"); loadList(); };
 loadStats().then(loadList).catch((e) => toast(e.message));
@@ -587,6 +655,49 @@ def make_handler(store: MemoryStore, token: str | None = None):
                     scope = (qs.get("scope") or [None])[0]
                     limit = max(0, min(int((qs.get("limit") or ["500"])[0]), 500))
                     self._json(store.conflicts(scope or None, limit=limit))
+                elif path == "/api/blocks":
+                    qs = parse_qs(urlparse(self.path).query)
+                    scope = (qs.get("scope") or [None])[0]
+                    self._json({"blocks": store.list_blocks(scope or None)})
+                elif path == "/api/timeline":
+                    qs = parse_qs(urlparse(self.path).query)
+                    scope = (qs.get("scope") or [None])[0]
+                    limit = max(1, min(int((qs.get("limit") or ["100"])[0]), 500))
+                    where = ["m.deleted_at IS NULL"]
+                    params_tl: list[Any] = []
+                    if scope:
+                        where.append("m.scope = ?")
+                        params_tl.append(scope)
+                    rows_tl = store._q(
+                        f"SELECT * FROM memories m WHERE {' AND '.join(where)}"
+                        " ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
+                        [*params_tl, limit],
+                    )
+                    from .store import Memory
+                    self._json({"events": [_json_memory(Memory.from_row(r)) for r in rows_tl]})
+                elif path == "/api/graph":
+                    qs = parse_qs(urlparse(self.path).query)
+                    scope = (qs.get("scope") or [None])[0]
+                    q = (qs.get("q") or [""])[0].strip().lower()
+                    limit = max(1, min(int((qs.get("limit") or ["50"])[0]), 200))
+                    if scope:
+                        ent_rows = store._q(
+                            "SELECT e.key, e.name, e.kind, e.explicit, count(me.memory_id) AS mentions, count(me.memory_id) AS memories"
+                            " FROM entities e JOIN memory_entities me ON me.entity_key=e.key"
+                            " JOIN memories m ON m.id=me.memory_id"
+                            " WHERE m.scope = ? AND m.deleted_at IS NULL"
+                            " GROUP BY e.key ORDER BY memories DESC, e.key LIMIT ?",
+                            [scope, limit * 2],
+                        )
+                        ents = [dict(r) for r in ent_rows]
+                    else:
+                        ents = store.top_entities(limit=limit * 2)
+                    if q:
+                        ents = [e for e in ents if q in (e.get("name") or "").lower() or q in (e.get("key") or "").lower()]
+                    rels = store.relations(scope or None, inherit=bool(scope), limit=limit * 2)
+                    if q:
+                        rels = [r for r in rels if q in f"{r['subject']} {r['predicate']} {r['object']}".lower()]
+                    self._json({"entities": ents[:limit], "relations": rels[:limit]})
                 elif path == "/api/scopes":
                     rows = store._q(
                         "SELECT scope, count(*) AS n FROM memories WHERE deleted_at IS NULL"

@@ -8,6 +8,8 @@ import re
 import shutil
 import sqlite3
 import sys
+import time
+import uuid
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -449,9 +451,46 @@ def _check_client(client: Client, db: Path) -> Check:
     return Check(name, True, f"{client.config}: saved launcher pins {db} (agent not started)")
 
 
-def run_doctor(db: str | os.PathLike | None = None, *, home: Path | None = None, embed: bool = False) -> dict[str, Any]:
+def live_proof(db: str | os.PathLike | None = None) -> dict[str, Any]:
+    """Run a clean remember -> recall -> hard-delete round trip and report measured latency."""
+    path = _db_path(db)
+    token = uuid.uuid4().hex[:12]
+    scope = "_teresis_proof"
+    fact = f"Teresis live proof check {token} succeeded."
+    store = MemoryStore(path, embedder=None)
+    try:
+        t0 = time.perf_counter()
+        saved = store.remember(fact, scope=scope, kind="fact", source="teresis:doctor-proof")
+        write_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        t1 = time.perf_counter()
+        hits = store.recall(f"live proof check {token}", scope=scope, inherit=False, k=3, touch=False)
+        recall_ms = round((time.perf_counter() - t1) * 1000.0, 2)
+        found = any(h.id == saved.id and token in h.content for h in hits)
+        store.forget(saved.id, hard=True)
+        still_present = store.get(saved.id) is not None
+        ok = bool(found and not still_present)
+        return {
+            "ok": ok,
+            "db": str(path),
+            "write_ms": write_ms,
+            "recall_ms": recall_ms,
+            "cleaned": not still_present,
+        }
+    finally:
+        store.close()
+
+
+def run_doctor(db: str | os.PathLike | None = None, *, home: Path | None = None, embed: bool = False,
+               proof: bool = False) -> dict[str, Any]:
     path = _db_path(db)
     checks: list[Check] = [_check_python(), _check_sqlite(), _check_store(path), _check_db(path)]
+    if proof:
+        try:
+            pr = live_proof(path)
+            checks.append(Check("live_proof", pr["ok"],
+                                f"remember ({pr['write_ms']} ms) -> recall ({pr['recall_ms']} ms) -> deleted cleanly"))
+        except Exception as exc:
+            checks.append(Check("live_proof", False, str(exc)))
     if embed:
         checks.append(_check_embedder())
     try:

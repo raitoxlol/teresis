@@ -1050,6 +1050,137 @@ class MemoryStore:
         rows = self._q("SELECT * FROM memories WHERE id=?", [memory_id])
         return Memory.from_row(rows[0]) if rows else None
 
+    def resolve_uri(self, ref: str, *, default_scope: str | None = None) -> Memory | None:
+        """Resolve a memory id or ``memory://<scope>/<key>`` URI to its active memory."""
+        raw = (ref or "").strip()
+        if not raw:
+            return None
+        if not raw.startswith("memory://"):
+            return self.get(raw)
+        path = raw[len("memory://"):].strip("/")
+        if not path:
+            return None
+        if path.startswith("id/"):
+            return self.get(path[3:])
+        active, aparams = self._active_sql("m")
+        rows = self._q(
+            f"SELECT * FROM memories m WHERE (m.scope || '/' || m.key) = ? AND {active} ORDER BY m.updated_at DESC LIMIT 1",
+            [path, *aparams],
+        )
+        if rows:
+            return Memory.from_row(rows[0])
+        if "/" not in path and default_scope:
+            sc = default_scope.strip("/") or "global"
+            rows = self._q(
+                f"SELECT * FROM memories m WHERE m.scope=? AND m.key=? AND {active} ORDER BY m.updated_at DESC LIMIT 1",
+                [sc, path, *aparams],
+            )
+            if rows:
+                return Memory.from_row(rows[0])
+        return None
+
+    def timeline(self, memory_id: str, *, before: int = 3, after: int = 3,
+                 allowed: Callable[[str], bool] | None = None) -> list[Memory]:
+        """Chronological window of active memories around ``memory_id`` in the same scope."""
+        anchor = self.resolve_uri(memory_id)
+        if anchor is None or anchor.deleted_at:
+            return []
+        if allowed is not None and not allowed(anchor.scope):
+            return []
+        before = max(0, min(50, int(before)))
+        after = max(0, min(50, int(after)))
+        active, aparams = self._active_sql("m")
+        prev_rows = self._q(
+            f"SELECT * FROM memories m WHERE m.scope=? AND {active}"
+            " AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))"
+            " ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
+            [anchor.scope, *aparams, anchor.created_at, anchor.created_at, anchor.id, before],
+        ) if before else []
+        next_rows = self._q(
+            f"SELECT * FROM memories m WHERE m.scope=? AND {active}"
+            " AND (m.created_at > ? OR (m.created_at = ? AND m.id > ?))"
+            " ORDER BY m.created_at ASC, m.id ASC LIMIT ?",
+            [anchor.scope, *aparams, anchor.created_at, anchor.created_at, anchor.id, after],
+        ) if after else []
+        return [Memory.from_row(r) for r in reversed(prev_rows)] + [anchor] + [Memory.from_row(r) for r in next_rows]
+
+    # ------------------------------------------------------------ core blocks
+    @staticmethod
+    def _clean_block_name(name: str) -> str:
+        clean = re.sub(r"[^a-zA-Z0-9_.-]+", "-", (name or "").strip().lower()).strip("-.")
+        if not clean:
+            raise ValueError("block name must be non-empty")
+        return clean
+
+    def _block_dict(self, m: Memory) -> dict[str, Any]:
+        meta = m.meta or {}
+        name = str(meta.get("block") or (m.key[len("block."):] if (m.key or "").startswith("block.") else (m.key or m.id)))
+        max_chars = int(meta.get("max_chars") or 1200)
+        return {
+            "name": name,
+            "scope": m.scope,
+            "key": m.key,
+            "uri": f"memory://{m.scope}/{m.key}" if m.key else f"memory://id/{m.id}",
+            "id": m.id,
+            "content": m.content,
+            "chars": len(m.content),
+            "tokens": T.estimate_tokens(m.content),
+            "max_chars": max_chars,
+            "updated_at": m.updated_at,
+            "revision": m.revision,
+        }
+
+    def list_blocks(self, scope: str | Sequence[str] | None = None, *, inherit: bool = True,
+                    allowed: Callable[[str], bool] | None = None) -> list[dict[str, Any]]:
+        """Named always-in-prompt core memory blocks with live character and token usage."""
+        active, aparams = self._active_sql("m")
+        scope_sql, sparams = self._scope_filter(scope, inherit)
+        rows = self._q(
+            f"SELECT * FROM memories m WHERE m.pinned=1 AND m.key LIKE 'block.%' AND {active} AND {scope_sql}"
+            " ORDER BY m.scope, m.key, m.updated_at DESC",
+            [*aparams, *sparams],
+        )
+        out = []
+        for r in rows:
+            m = Memory.from_row(r)
+            if allowed is not None and not allowed(m.scope):
+                continue
+            out.append(self._block_dict(m))
+        return out
+
+    def set_block(self, name: str, content: str, *, scope: str = "user", max_chars: int = 1200,
+                  append: bool = False, source: str | None = None,
+                  meta: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Create, replace, or append to a named core memory block (pinned, keyed, budget-checked)."""
+        bname = self._clean_block_name(name)
+        sc = (scope or "user").strip("/") or "user"
+        key = f"block.{bname}"
+        limit = max(64, min(4000, int(max_chars)))
+        text = (content or "").strip()
+        if append:
+            cur = self.resolve_uri(f"memory://{sc}/{key}")
+            if cur is not None and cur.content:
+                text = f"{cur.content}\n{text}" if text else cur.content
+                limit = int((cur.meta or {}).get("max_chars") or limit)
+        if not text:
+            raise ValueError("block content must be non-empty")
+        if len(text) > limit:
+            raise ValueError(f"block '{bname}' is {len(text)} chars, exceeding max_chars={limit}")
+        merged_meta = dict(meta or {})
+        merged_meta.update({"block": bname, "max_chars": limit})
+        res = self.remember(text, scope=sc, kind="fact", key=key, importance=1.0, pinned=True,
+                            source=source or "user:block", meta=merged_meta)
+        m = self.get(res.id)
+        out = self._block_dict(m) if m is not None else {"name": bname, "scope": sc, "key": key, "id": res.id}
+        out["status"] = res.status
+        return out
+
+    def delete_block(self, name: str, *, scope: str = "user", hard: bool = True,
+                     allowed: Callable[[str], bool] | None = None) -> int:
+        bname = self._clean_block_name(name)
+        sc = (scope or "user").strip("/") or "user"
+        return self.forget(scope=sc, key=f"block.{bname}", hard=hard, allowed=allowed)
+
     def history(self, memory_id: str | None = None, *, scope: str | None = None, key: str | None = None,
                 allowed: Callable[[str], bool] | None = None) -> list[Memory]:
         """All versions of a fact, oldest first.
@@ -1720,18 +1851,56 @@ class MemoryStore:
         rows = self._q(sql + " ORDER BY updated_at DESC LIMIT 1", params)
         return Memory.from_row(rows[0]) if rows else None
 
-    def feedback(self, memory_id: str, helpful: bool, *, step: float = 0.1) -> dict[str, Any]:
+    def feedback(self, memory_id: str, helpful: bool, *, step: float = 0.1, by: str | None = None) -> dict[str, Any]:
         """Agent rates a recalled memory: helpful ones rise, unhelpful ones sink (and are flagged at <= 0.1)."""
         delta = step if helpful else -step
+        now = self.clock()
         with self._write() as c:
-            n = c.execute(
-                "UPDATE memories SET importance=min(1.0, max(0.0, importance + ?)), updated_at=updated_at WHERE id=?",
-                [delta, memory_id],
-            ).rowcount
-        if not n:
-            raise KeyError(f"no memory {memory_id!r}")
+            row = c.execute("SELECT importance, meta FROM memories WHERE id=?", [memory_id]).fetchone()
+            if row is None:
+                raise KeyError(f"no memory {memory_id!r}")
+            try:
+                meta = json.loads(row["meta"] or "{}")
+                if not isinstance(meta, dict):
+                    meta = {}
+            except ValueError:
+                meta = {}
+            meta["last_feedback_at"] = now
+            if helpful:
+                meta["helpful_count"] = int(meta.get("helpful_count") or 0) + 1
+                meta["verified_at"] = now
+                if by:
+                    meta["verified_by"] = by
+            else:
+                meta["unhelpful_count"] = int(meta.get("unhelpful_count") or 0) + 1
+            c.execute(
+                "UPDATE memories SET importance=min(1.0, max(0.0, importance + ?)), meta=?, updated_at=updated_at WHERE id=?",
+                [delta, json.dumps(meta, sort_keys=True), memory_id],
+            )
         m = self.get(memory_id)
-        return {"id": memory_id, "importance": round(m.importance, 3), "flagged": m.importance <= 0.1}
+        return {
+            "id": memory_id,
+            "importance": round(m.importance, 3),
+            "flagged": m.importance <= 0.1,
+            "helpful_count": int((m.meta or {}).get("helpful_count") or 0),
+            "verified_at": (m.meta or {}).get("verified_at"),
+        }
+
+    def resolve_conflict(self, keep_id: str, other_id: str, *, action: str = "keep") -> dict[str, Any]:
+        """Resolve a conflict pair by keeping one memory (superseding the other) or dismissing the pair."""
+        if keep_id == other_id:
+            raise ValueError("conflict resolution needs two different memories")
+        m_keep, m_other = self.get(keep_id), self.get(other_id)
+        if m_keep is None or m_other is None or m_keep.deleted_at or m_other.deleted_at:
+            raise KeyError("both memories must exist and be active")
+        if m_keep.scope != m_other.scope:
+            raise ValueError("memories are in different scopes")
+        if action == "dismiss":
+            return {"action": "dismiss", "dismissed": self.dismiss_conflict(keep_id, other_id)}
+        if action != "keep":
+            raise ValueError(f"unknown conflict action {action!r}")
+        ok = self.supersede(other_id, keep_id)
+        return {"action": "keep", "kept": keep_id, "superseded": other_id, "changed": ok}
 
     def conflicts(self, scope: str | Sequence[str] | None = None, *, limit: int = 20,
                   low: float = 0.3, high: float = 0.9,

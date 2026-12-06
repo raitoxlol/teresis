@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 
 from . import claims as _claims
@@ -17,9 +18,15 @@ USES = "uses"
 LISTENS_ON = "listens_on"
 LOCATED_IN = "located_in"
 SCHEDULED_AT = "scheduled_at"
+OWNS = "owns"
 
-PREDICATES = frozenset({PREFERS, USES, LISTENS_ON, LOCATED_IN, SCHEDULED_AT})
+PREDICATES = frozenset({PREFERS, USES, LISTENS_ON, LOCATED_IN, SCHEDULED_AT, OWNS})
 ORIGIN = "rule-extract"
+
+_OWNS_RE = re.compile(
+    r"^\s*([A-Z][A-Za-z0-9_.-]{1,40}(?:\s+[A-Z][A-Za-z0-9_.-]{1,40})?)\s+"
+    r"(?:owns|maintains|leads)\s+([A-Za-z0-9][A-Za-z0-9 _./-]{1,80}?)(?:[.!?,;]|$)"
+)
 
 # claim slot -> (subject, predicate). python and floor intentionally abstain.
 _SLOT_RELATIONS = {
@@ -45,14 +52,22 @@ class RelationTuple:
 
 def extract(content: str) -> RelationTuple | None:
     """The one typed relation a claim-bearing row states, or None when the rules abstain."""
-    claim = _claims.parse(content or "")
-    if claim is None or claim.polarity & _NEGATIVE:
-        return None
-    spec = _SLOT_RELATIONS.get(claim.attribute)
-    if spec is None:
-        return None
-    subject, predicate = spec
-    return RelationTuple(subject, predicate, claim.value)
+    text = content or ""
+    claim = _claims.parse(text)
+    if claim is not None and not (claim.polarity & _NEGATIVE):
+        spec = _SLOT_RELATIONS.get(claim.attribute)
+        if spec is not None:
+            subject, predicate = spec
+            return RelationTuple(subject, predicate, claim.value)
+    low = text.lower()
+    if not any(f" {w} " in f" {low} " for w in _NEGATIVE):
+        m = _OWNS_RE.match(text)
+        if m:
+            subj = m.group(1).strip()
+            obj = re.sub(r"^(?:the|a|an)\s+", "", m.group(2).strip(), flags=re.I)
+            if subj and obj:
+                return RelationTuple(subj, OWNS, obj)
+    return None
 
 
 def relation_id(evidence_id: str, predicate: str, subject: str, object_: str) -> str:

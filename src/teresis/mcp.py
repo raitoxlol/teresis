@@ -99,12 +99,51 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "memory_get",
-        "description": "Full text of memories by id, e.g. the ones picked from memory_recall detail='index'.",
+        "description": "Full text of memories by id or memory://scope/key URI, e.g. from memory_recall detail='index'.",
         "inputSchema": {
             "type": "object",
             "properties": {"ids": {"type": "array", "items": {"type": "string"}, "minItems": 1,
                                    "maxItems": MAX_K}},
             "required": ["ids"],
+        },
+    },
+    {
+        "name": "memory_timeline",
+        "description": "Show memories saved right before and after an anchor memory id or memory:// URI in the same scope.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "description": "Anchor memory id or memory://scope/key URI."},
+                "before": {"type": "integer", "default": 3, "minimum": 0, "maximum": 20},
+                "after": {"type": "integer", "default": 3, "minimum": 0, "maximum": 20},
+            },
+            "required": ["id"],
+        },
+    },
+    {
+        "name": "memory_blocks",
+        "description": "Manage named always-in-prompt core memory blocks (e.g. 'user', 'project', 'rules') with live character and token budgets.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "get", "set", "append", "delete"], "default": "list"},
+                "name": {"type": "string", "description": "Block name such as 'user', 'project', or 'rules'."},
+                "scope": _SCOPE,
+                "content": {"type": "string", "description": "Block text for set/append."},
+                "max_chars": {"type": "integer", "default": 1200, "minimum": 64, "maximum": 4000},
+            },
+        },
+    },
+    {
+        "name": "memory_graph",
+        "description": "Inspect entities and typed relations extracted from active memories in scope.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scope": _SCOPE,
+                "query": {"type": "string", "description": "Optional filter term for entities and relations."},
+                "limit": {"type": "integer", "default": 25, "minimum": 1, "maximum": MAX_LIMIT},
+            },
         },
     },
     {
@@ -199,8 +238,8 @@ TOOLS: list[dict[str, Any]] = [
     },
 ]
 
-_READONLY = {"memory_recall", "memory_get", "memory_context", "memory_history", "memory_stats", "memory_conflicts",
-             "memory_why"}
+_READONLY = {"memory_recall", "memory_get", "memory_timeline", "memory_graph", "memory_context",
+             "memory_history", "memory_stats", "memory_conflicts", "memory_why"}
 for _t in TOOLS:
     _t["annotations"] = {"readOnlyHint": _t["name"] in _READONLY, "destructiveHint": _t["name"] == "memory_forget"}
 
@@ -642,8 +681,9 @@ class Server:
                 raise ValueError("memory_get needs ids: a list of memory ids")
             ids = list(dict.fromkeys(str(i) for i in ids))[:MAX_K]
             found, missing = [], []
+            default_sc = self._scope({}) if not self._restricted() else None
             for mid in ids:
-                m = s.get(mid)
+                m = s.resolve_uri(mid, default_scope=default_sc)
                 if m is None or m.deleted_at or not self._scope_ok(m.scope):
                     missing.append(mid)  # unreadable is reported like absent: no existence oracle
                 else:
@@ -656,6 +696,95 @@ class Server:
             data = {"memories": _clip_dicts(found), "missing": missing,
                     "cost": recall_cost(text, found, [])}
             return f"{text}\n~{data['cost']['shown_tokens']:,} tokens shown", data
+        if name == "memory_timeline":
+            ref = str(a.get("id") or "").strip()
+            if not ref:
+                raise ValueError("memory_timeline needs an id or memory:// URI")
+            before = _clamp_int(a.get("before", 3), 0, 20)
+            after = _clamp_int(a.get("after", 3), 0, 20)
+            mems = s.timeline(ref, before=before, after=after, allowed=self._scope_ok)
+            if not mems:
+                return "No matching memory in scope.", {"memories": [], "anchor_id": None}
+            anchor = s.resolve_uri(ref)
+            anchor_id = anchor.id if anchor else None
+            mems = [self._hide_successor(m) for m in mems]
+            return _fmt(mems), {"memories": _clip_dicts(mems), "anchor_id": anchor_id}
+        if name == "memory_blocks":
+            action = str(a.get("action") or "list")
+            if action == "list":
+                scope, inherit = self._guarded_read({"scope": a.get("scope")})
+                blocks = s.list_blocks(scope, inherit=inherit, allowed=self._scope_ok)
+                if not blocks:
+                    return "No core blocks set yet.", {"blocks": []}
+                text = "\n".join(
+                    f"[{b['name']}] ({b['scope']}, {b['chars']}/{b['max_chars']} chars, ~{b['tokens']} tok) {b['content']}"
+                    for b in blocks
+                )
+                return text, {"blocks": blocks}
+            bname = str(a.get("name") or "").strip()
+            if not bname:
+                raise ValueError(f"memory_blocks action={action!r} needs name")
+            sc = self._scope(a) if a.get("scope") else ("user" if self._scope_ok("user") else self._scope({}))
+            if action == "get":
+                self._require_scopes(sc)
+                m = s.resolve_uri(f"memory://{sc}/block.{s._clean_block_name(bname)}")
+                if m is None or m.deleted_at or not self._scope_ok(m.scope):
+                    return f"Block '{bname}' not found.", {"block": None}
+                b = s._block_dict(m)
+                return f"[{b['name']}] ({b['chars']}/{b['max_chars']} chars, ~{b['tokens']} tok)\n{b['content']}", {"block": b}
+            if action in ("set", "append"):
+                self._require_scopes(sc)
+                content = str(a.get("content") or "")
+                hit = _threats.first_threat(content)
+                if hit:
+                    raise ValueError(_threats.rejection_message(hit))
+                meta = {"origin": "assistant-tool", "trust": "assistant"}
+                if agent := self._agent(a):
+                    meta["agent"] = agent
+                b = s.set_block(
+                    bname, content, scope=sc,
+                    max_chars=_clamp_int(a.get("max_chars", 1200), 64, MAX_MEMORY_CHARS),
+                    append=(action == "append"), meta=meta,
+                )
+                return f"{b['status']} block '{b['name']}' ({b['chars']}/{b['max_chars']} chars, ~{b['tokens']} tok)", {"block": b}
+            if action == "delete":
+                self._require_scopes(sc)
+                n = s.delete_block(bname, scope=sc, allowed=self._scope_ok)
+                return f"deleted {n} block{'s' if n != 1 else ''}", {"deleted": n}
+            raise ValueError(f"unknown memory_blocks action {action!r}")
+        if name == "memory_graph":
+            scope, inherit = self._guarded_read({"scope": a.get("scope")})
+            limit = _clamp_int(a.get("limit", 25), 1, MAX_LIMIT)
+            q = (a.get("query") or "").strip().lower()
+            scope_sql, sparams = s._scope_filter(scope, inherit)
+            active, aparams = s._active_sql("m")
+            ent_rows = s._q(
+                "SELECT e.key, e.name, e.kind, e.explicit, count(me.memory_id) AS memories,"
+                " group_concat(lower(m.content), ' ') AS sample_text"
+                " FROM entities e JOIN memory_entities me ON me.entity_key=e.key"
+                f" JOIN memories m ON m.id=me.memory_id WHERE {active} AND {scope_sql}"
+                " GROUP BY e.key ORDER BY memories DESC, e.key LIMIT ?",
+                [*aparams, *sparams, limit * 4],
+            )
+            entities = []
+            for r in ent_rows:
+                row_d = dict(r)
+                sample = row_d.pop("sample_text", "") or ""
+                if not q or q in (row_d["name"] or "").lower() or q in (row_d["key"] or "").lower() or q in sample:
+                    entities.append(row_d)
+                    if len(entities) >= limit:
+                        break
+            rels = s.relations(scope, inherit=inherit, limit=limit * 4)
+            if q:
+                rels = [r for r in rels if q in f"{r['subject']} {r['predicate']} {r['object']}".lower()]
+            rels = rels[:limit]
+            lines = []
+            if entities:
+                lines.append("Entities: " + ", ".join(f"{e['name']} ({e['memories']})" for e in entities[:15]))
+            if rels:
+                lines.append("Relations:")
+                lines.extend(f"- {r['subject']} --{r['predicate']}--> {r['object']} (id {r['evidence_id']})" for r in rels[:15])
+            return ("\n".join(lines) or "No entities or relations in scope."), {"entities": entities, "relations": rels}
         if name == "memory_context":
             scope, inherit = self._guarded_read({"scope": a.get("scope")})
             block = s.context(scope, query=a.get("query", ""),
@@ -693,7 +822,7 @@ class Server:
                 raise ValueError("memory_why needs an id")
             return why_reply(s, [("", ids)], allowed=self._scope_ok if self._restricted() else None)
         if name == "memory_feedback":
-            r = s.feedback(a["id"], bool(a["helpful"]))
+            r = s.feedback(a["id"], bool(a["helpful"]), by=self._agent(a))
             return f"importance now {r['importance']}" + (" (flagged for review)" if r["flagged"] else ""), r
         if name == "memory_conflicts":
             limit = _clamp_int(a.get("limit", 20), 1, MAX_LIMIT)
