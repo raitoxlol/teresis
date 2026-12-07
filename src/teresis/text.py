@@ -238,12 +238,14 @@ _QUOTED = re.compile(r"['\"]([^'\"]{2,60})['\"]")
 
 
 def sub_queries(query: str) -> list[str]:
-    """Split comparison / multi-entity queries into clauses so neither side drowns the other."""
+    """Split short comparison / multi-entity queries into clauses so neither side drowns the other."""
     q = (query or "").strip()
+    if len(q) > 240:
+        return []
     for pat in (_BETWEEN, _FIRST_OR, _SINCE_WHEN, _COMPARE):
         if m := pat.search(q):
             a, b = m.group(1).strip(" ,.?!"), m.group(2).strip(" ,.?!")
-            if tokens(a) and tokens(b):
+            if len(a) <= 100 and len(b) <= 100 and tokens(a) and tokens(b):
                 return [a, b]
     quoted = [m.group(1).strip() for m in _QUOTED.finditer(q) if tokens(m.group(1))]
     quoted = list(dict.fromkeys(quoted))

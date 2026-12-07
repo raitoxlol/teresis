@@ -11,7 +11,15 @@ import stat
 import subprocess
 from pathlib import Path
 
-from .hermes_setup import PLUGIN_KEY, _PLUGIN_INIT, _profile_db_path, install, package_text, package_tree
+from .hermes_setup import (
+    PLUGIN_KEY,
+    _PLUGIN_INIT,
+    _profile_db_path,
+    import_memories,
+    install,
+    package_text,
+    package_tree,
+)
 from .store import default_db_path
 
 _BUILTIN = {"", "default", "builtin", "built-in", "none"}
@@ -107,10 +115,11 @@ def _validate_db(path: Path, dry_run: bool) -> None:
 
 
 def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool = False,
-             capture_turns: bool | None = None) -> dict[str, str]:
+             capture_turns: bool | None = None, import_existing: bool | None = None) -> dict[str, str]:
     """Install and select Teresis without switching away from another provider or pin.
 
-    ``capture_turns`` None turns conversation saving on for a first install, and leaves every existing install as it is."""
+    ``capture_turns`` None turns conversation saving on for a first install, and leaves every existing install as it is.
+    ``import_existing`` None imports existing MEMORY.md/USER.md on a first install when present."""
     hermes = shutil.which("hermes")
     if not hermes:
         raise ValueError("Hermes CLI was not found on PATH")
@@ -175,9 +184,12 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
 
     if plugin_root.is_symlink() or dest.is_symlink():
         raise ValueError("refusing to install through a symlinked Hermes plugin directory")
-    if (capture_turns is None and pinned is None and provider != PLUGIN_KEY and not dest.exists()
-            and get(_CAPTURE_KEY) is None):
+    first_install = pinned is None and provider != PLUGIN_KEY and not dest.exists()
+    if capture_turns is None and first_install and get(_CAPTURE_KEY) is None:
         capture_turns = True
+    if import_existing is None and first_install:
+        mem_dir = home / "memories"
+        import_existing = (mem_dir / "MEMORY.md").is_file() or (mem_dir / "USER.md").is_file()
     stale = False
     if dest.exists():
         wrapper = dest / "__init__.py"
@@ -240,4 +252,14 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
                 raise ValueError("Hermes did not persist plugins.teresis.capture_turns")
         else:
             result["capture_turns"] = "on"
+    if import_existing:
+        imp = import_memories(home, db_path=path, dry_run=dry_run)
+        if imp["memory_entries"] or imp["user_entries"]:
+            result["imported"] = {
+                "created": imp["created"],
+                "duplicates": imp["duplicates"],
+                "memory_entries": imp["memory_entries"],
+                "user_entries": imp["user_entries"],
+                "dry_run": imp["dry_run"],
+            }
     return result
