@@ -116,6 +116,71 @@ _LIVE_SQL = ("{a}.superseded_by IS NULL AND {a}.deleted_at IS NULL "
              "AND ({a}.expires_at IS NULL OR {a}.expires_at > ?)")
 
 
+_BAD_SCOPE = re.compile('[\x00-\x1f\x7f"<>]')
+
+
+def _import_record(d: dict) -> dict:
+    """One export record, normalised or refused before it is written.
+
+    ``import_`` restores fields verbatim, so a crafted bundle must not land a wrong type in a
+    column (e.g. markup in ``importance``, which the UI prints inside a template)."""
+    rid = d.get("id")
+
+    def err(field: str, want: str) -> ValueError:
+        return ValueError(f"import record {rid!r}: {field} must be {want}")
+
+    for field in ("id", "scope", "content"):
+        if not isinstance(d.get(field), str) or not d[field].strip():
+            raise err(field, "a non-empty string")
+    if _BAD_SCOPE.search(d["scope"]):
+        raise ValueError("scope must not contain control characters, quotes or angle brackets")
+    out = dict(d)
+    kind = d.get("kind", "fact")
+    if not isinstance(kind, str) or not kind:
+        raise err("kind", "a non-empty string")
+    out["kind"] = kind
+    for field in ("key", "source", "superseded_by"):
+        if d.get(field) is not None and not isinstance(d[field], str):
+            raise err(field, "a string or null")
+    tags = d.get("tags")
+    if tags is not None and not isinstance(tags, str) \
+            and not (isinstance(tags, list) and all(isinstance(t, str) for t in tags)):
+        raise err("tags", "a string or a list of strings")
+    if d.get("meta") is not None and not isinstance(d["meta"], dict):
+        raise err("meta", "an object or null")
+
+    def number(field: str, *, default=None, required: bool = False, integer: bool = False):
+        want = "an integer >= 0" if integer else "a finite number"
+        v = d.get(field)
+        if v is None:
+            if required:
+                raise err(field, want)
+            return default
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise err(field, want if required else want + " or null")
+        f = float(v)
+        if not math.isfinite(f):
+            raise err(field, want if required else want + " or null")
+        if integer:
+            i = int(v)
+            if i != f or i < 0:
+                raise err(field, "an integer >= 0 or null")
+            return i
+        return f
+
+    key, tags, meta, source, _ = _secrets.redact_fields(
+        key=out.get("key"), tags=out.get("tags"), meta=out.get("meta"), source=out.get("source"))
+    out["key"], out["tags"], out["meta"], out["source"] = key, tags, meta, source
+
+    out["importance"] = min(1.0, max(0.0, number("importance", default=0.5)))
+    out["access_count"] = number("access_count", default=0, integer=True)
+    out["created_at"] = number("created_at", required=True)
+    for field in ("updated_at", "accessed_at", "expires_at", "superseded_at", "deleted_at"):
+        if field in d:
+            out[field] = number(field)
+    return out
+
+
 class MemoryStore:
     def __init__(
         self,
@@ -180,6 +245,11 @@ class MemoryStore:
         A file stamped by a newer teresis is refused before any pragma, DDL or stamp touches it,
         on every path (first open, read-only fallback, reopen after a replace)."""
         memory = str(self.path) == ":memory:"
+        if not memory and not self.path.exists():
+            try:  # create owner-only: a memory file can hold private facts
+                os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            except FileExistsError:
+                pass  # another process won the create race
         c = self._connect()
         try:
             version = _ensure_openable(c)  # reject a newer schema before any write/WAL/DDL
@@ -357,8 +427,9 @@ class MemoryStore:
             return _LIVE_SQL.format(a=alias), [now]
         return (
             f"{alias}.created_at <= ? AND ({alias}.superseded_at IS NULL OR {alias}.superseded_at > ?) "
-            f"AND ({alias}.deleted_at IS NULL OR {alias}.deleted_at > ?)",
-            [as_of, as_of, as_of],
+            f"AND ({alias}.deleted_at IS NULL OR {alias}.deleted_at > ?) "
+            f"AND ({alias}.expires_at IS NULL OR {alias}.expires_at > ?)",
+            [as_of, as_of, as_of, as_of],
         )
 
     def _embed_one(self, content: str) -> bytes | None:
@@ -408,10 +479,19 @@ class MemoryStore:
         redacted: list[str] = []
         if scrub_secrets:
             content, redacted = _secrets.redact_secrets(content)
+            key, tags, meta, source, field_kinds = _secrets.redact_fields(
+                key=key, tags=list(tags), meta=meta, source=source)
+            redacted += [k for k in field_kinds if k not in redacted]
             if redacted:
                 log.warning("memory content contained %s; stored redacted", ", ".join(redacted))
         scope = scope.strip("/") or "global"
+        if _BAD_SCOPE.search(scope):
+            raise ValueError("scope must not contain control characters, quotes or angle brackets")
         importance = min(1.0, max(0.0, float(importance)))
+        if ttl_days is not None and not math.isfinite(float(ttl_days)):
+            raise ValueError("ttl_days must be a finite number")
+        if _expires_specified and _expires_at is not None and not math.isfinite(float(_expires_at)):
+            raise ValueError("expires_at must be a finite number")
         tag_str = " ".join(dict.fromkeys(t.strip().lower().replace(" ", "-") for t in tags if t.strip()))
         h = T.content_hash(content)
         now = self.clock()
@@ -645,6 +725,18 @@ class MemoryStore:
         if old is None or old.superseded_by or old.deleted_at:
             raise KeyError(f"no active memory {memory_id!r}")
         if content is None or content.strip() == old.content:
+            if "expires_at" in changes and changes["expires_at"] is not None \
+                    and not math.isfinite(float(changes["expires_at"])):
+                raise ValueError("expires_at must be a finite number")
+            if any(k in changes for k in ("tags", "meta", "source")):
+                _, tags, meta, source, _ = _secrets.redact_fields(
+                    tags=changes.get("tags"), meta=changes.get("meta"), source=changes.get("source"))
+                if "tags" in changes:
+                    changes = {**changes, "tags": tags}
+                if "meta" in changes:
+                    changes = {**changes, "meta": meta}
+                if "source" in changes:
+                    changes = {**changes, "source": source}
             if any(k in changes for k in ("importance", "pinned", "kind", "source", "expires_at", "tags", "meta")):
                 with self._write() as c:
                     _check_revision(c, memory_id, expected_revision)
@@ -1996,7 +2088,7 @@ class MemoryStore:
         """A ready-to-inject prompt block: standing profile + task-relevant + background memories within a token budget."""
         active, aparams = self._active_sql("m")
         scope_sql, sparams = self._scope_filter(scope, inherit)
-        label_scope = scope if isinstance(scope, str) else ",".join(scope)
+        label_scope = _rendering.prompt_label(scope if isinstance(scope, str) else ",".join(scope))
         pinned_rows = self._q(
             f"SELECT * FROM memories m WHERE m.pinned=1 AND {active} AND {scope_sql} ORDER BY importance DESC",
             [*aparams, *sparams],
@@ -2689,7 +2781,8 @@ class MemoryStore:
         n = 0
         records = list(records)
         tombs = [r for r in records if isinstance(r, dict) and r.get("tombstone")]
-        records = [r for r in records if isinstance(r, dict) and not r.get("tombstone")]
+        records = [_import_record(r) for r in records
+                   if isinstance(r, dict) and not r.get("tombstone")]
         claims: dict[str, str] = {}
         for t in tombs:
             if claim := claim_hash_of(t.get("claim_hash")):

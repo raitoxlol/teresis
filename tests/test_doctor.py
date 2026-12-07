@@ -368,3 +368,34 @@ class HermesDoctorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DbPermissionsCheckTests(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_world_readable_db_warns_but_does_not_fail(self):
+        import stat
+        from teresis.store import MemoryStore
+
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / "m.db"
+            MemoryStore(db, embedder=None).close()
+            os.chmod(db, 0o644)
+            res = run_doctor(db, home=Path(d) / "home")
+            (perm,) = [c for c in res["checks"] if c["name"] == "db-perms"]
+            self.assertFalse(perm["ok"])
+            self.assertTrue(perm["warning"])
+            self.assertIn("chmod 600", perm["detail"])
+            self.assertEqual(res["failed"],
+                             sum(1 for c in res["checks"] if not c["ok"] and not c.get("warning")))
+
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_private_db_is_quiet(self):
+        from teresis.store import MemoryStore
+
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / "m.db"
+            MemoryStore(db, embedder=None).close()
+            os.chmod(db, 0o600)
+            res = run_doctor(db, home=Path(d) / "home")
+            (perm,) = [c for c in res["checks"] if c["name"] == "db-perms"]
+            self.assertTrue(perm["ok"])

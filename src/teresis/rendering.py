@@ -25,12 +25,27 @@ _INVISIBLE = re.compile("[\u202d\u202e\U000e0000-\U000e007f]")
 _CONTROL = re.compile(r"[\x00-\x08\x0e-\x1f\x7f]")
 _WHITESPACE = re.compile(r"\s+")
 
+# Wrapper element names Teresis itself emits around agent-facing prompt text. A stored string
+# containing one of these as a tag (e.g. ``</memory>``, ``< memory scope=``) would break out of
+# the evidence framing, so its ``<`` is defanged to U+2039. Other markup is legitimate text.
+_WRAPPER_TAGS = ("memory",)
+_WRAPPER = re.compile(
+    r"<\s*/?\s*(?:" + "|".join(_WRAPPER_TAGS) + r")(?=[\s>/])", re.IGNORECASE)
+
 
 def prompt_text(text: str) -> str:
-    """One line of memory text with invisible overrides and control characters removed."""
+    """One line of memory text with invisible overrides, control characters removed and any
+    Teresis wrapper tag defanged."""
     text = _INVISIBLE.sub("", text or "")
     text = _CONTROL.sub(" ", text)
+    text = _WRAPPER.sub(lambda m: "\u2039" + m.group(0)[1:], text)
     return _WHITESPACE.sub(" ", text).strip()
+
+
+def prompt_label(text) -> str:
+    """One line safe inside a prompt attribute or bracket: ``prompt_text`` with no quotes or
+    angle brackets left."""
+    return prompt_text(text).replace('"', "").replace("<", "").replace(">", "")
 
 
 def trim(text: str, n: int) -> str:
@@ -48,11 +63,11 @@ def memory_content(memory, *, max_chars: int | None = None) -> str:
 def recorded_line(memory, *, max_chars: int | None = None, cite_id: bool = True, via: str | None = None,
                   show_source: bool = False) -> str:
     """One memory as a dated, attributed evidence line."""
-    label = memory.kind + (f" {memory.key}" if memory.key else "")
+    label = prompt_label(memory.kind + (f" {memory.key}" if memory.key else ""))
     when = " " + time.strftime("%Y-%m-%d", time.localtime(memory.created_at)) if memory.created_at else ""
     parts: list[str] = []
     if cite_id:
-        parts.append(f"id {memory.id}")
+        parts.append(f"id {prompt_label(memory.id)}")
     if show_source:
         src = prompt_text(memory.source or "")
         meta = memory.meta or {}
@@ -65,6 +80,6 @@ def recorded_line(memory, *, max_chars: int | None = None, cite_id: bool = True,
         if meta.get("verified_at"):
             parts.append("verified")
     if via:
-        parts.append(f"linked from {via}")
+        parts.append(f"linked from {prompt_label(via)}")
     citation = f" ({'; '.join(parts)})" if parts else ""
     return f"- [{label}] Recorded{when}: {memory_content(memory, max_chars=max_chars)}{citation}"

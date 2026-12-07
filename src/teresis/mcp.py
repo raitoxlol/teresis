@@ -9,6 +9,7 @@ import sys
 from typing import Any, Callable, TextIO
 
 from . import __version__
+from . import rendering as _rendering
 from . import temporal as _temporal
 from . import text as _text
 from . import threats as _threats
@@ -411,18 +412,19 @@ def _fmt(mems) -> str:
         return "No memories found."
     lines = []
     for m in mems:
-        bits = [m.kind, m.scope]
+        bits = [_rendering.prompt_label(m.kind), _rendering.prompt_label(m.scope)]
         if m.kind == "candidate":
-            bits = [f"candidate:{m.meta.get('candidate_kind', '?')}, unreviewed, not injected", m.scope]
+            bits = [f"candidate:{_rendering.prompt_label(m.meta.get('candidate_kind', '?'))},"
+                    " unreviewed, not injected", _rendering.prompt_label(m.scope)]
         if m.key:
-            bits.append(f"key={m.key}")
+            bits.append(f"key={_rendering.prompt_label(m.key)}")
         if m.superseded_by:
-            bits.append(f"superseded_by={m.superseded_by}")
+            bits.append(f"superseded_by={_rendering.prompt_label(m.superseded_by)}")
         if m.created_at:
             day = _day_of(m.created_at)
-            bits.append(f"{_clip(m.agent, 64)} · {day}" if m.agent else day)
+            bits.append(f"{_clip(_rendering.prompt_label(m.agent), 64)} · {day}" if m.agent else day)
         content = _temporal.with_saved_note(m.content, m.created_at, display_content=_clip(m.content))
-        lines.append(f"[{m.id}] ({', '.join(bits)}) {content}")
+        lines.append(f"[{_rendering.prompt_label(m.id)}] ({', '.join(bits)}) {content}")
     text = "\n".join(lines)
     if len(text) > MAX_TOOL_OUTPUT_CHARS:
         text = text[:MAX_TOOL_OUTPUT_CHARS] + f"\n... [truncated, {len(lines)} results; narrow the query or lower k]"
@@ -449,8 +451,10 @@ def _fmt_index(mems) -> str:
         return "No memories found."
     lines = []
     for m in mems:
-        kind = f"candidate:{m.meta.get('candidate_kind', '?')}" if m.kind == "candidate" else m.kind
-        lines.append(f"[{m.id}] ({kind}, {m.scope}) {_summary(m.content)} · {full_tokens(m)} tokens")
+        kind = (f"candidate:{_rendering.prompt_label(m.meta.get('candidate_kind', '?'))}"
+                if m.kind == "candidate" else _rendering.prompt_label(m.kind))
+        lines.append(f"[{_rendering.prompt_label(m.id)}] ({kind}, {_rendering.prompt_label(m.scope)})"
+                     f" {_summary(m.content)} · {full_tokens(m)} tokens")
     text = "\n".join(lines)
     if len(text) > MAX_TOOL_OUTPUT_CHARS:
         text = text[:MAX_TOOL_OUTPUT_CHARS] + f"\n... [truncated, {len(lines)} results; narrow the query or lower k]"
@@ -469,6 +473,24 @@ def recall_cost(text: str, shown, more) -> dict:
 def cost_footer(cost: dict) -> str:
     return (f"~{cost['shown_tokens']:,} tokens shown; {cost['more']} more match{'' if cost['more'] == 1 else 'es'} "
             f"(~{cost['more_tokens']:,} tokens)")
+
+
+_DROP = object()  # a malformed message with no reply owed (a bad notification)
+
+
+def invalid_request(msg: Any) -> dict[str, Any] | object | None:
+    """Validate one JSON-RPC message before dispatch.
+
+    Returns ``None`` when it is well-formed, ``_DROP`` when it is malformed but no reply is owed
+    (a notification, i.e. no ``id``), otherwise the ``-32600`` response to send. MCP has no
+    batching: a non-object payload — including a JSON array — is an invalid request."""
+    rid = msg.get("id") if isinstance(msg, dict) else None
+    bad = not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or not isinstance(msg.get("method"), str)
+    if not bad:
+        return None
+    if rid is None and isinstance(msg, dict):
+        return _DROP
+    return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32600, "message": "invalid request"}}
 
 
 class Server:
@@ -722,7 +744,8 @@ class Server:
                 if not blocks:
                     return "No core blocks set yet.", {"blocks": []}
                 text = "\n".join(
-                    f"[{b['name']}] ({b['scope']}, {b['chars']}/{b['max_chars']} chars, ~{b['tokens']} tok) {b['content']}"
+                    f"[{_rendering.prompt_label(b['name'])}] ({_rendering.prompt_label(b['scope'])},"
+                    f" {b['chars']}/{b['max_chars']} chars, ~{b['tokens']} tok) {b['content']}"
                     for b in blocks
                 )
                 return text, {"blocks": blocks}
@@ -736,7 +759,8 @@ class Server:
                 if m is None or m.deleted_at or not self._scope_ok(m.scope):
                     return f"Block '{bname}' not found.", {"block": None}
                 b = s._block_dict(m)
-                return f"[{b['name']}] ({b['chars']}/{b['max_chars']} chars, ~{b['tokens']} tok)\n{b['content']}", {"block": b}
+                return (f"[{_rendering.prompt_label(b['name'])}] ({b['chars']}/{b['max_chars']} chars,"
+                        f" ~{b['tokens']} tok)\n{b['content']}", {"block": b})
             if action in ("set", "append"):
                 self._require_scopes(sc)
                 content = str(a.get("content") or "")
@@ -796,10 +820,14 @@ class Server:
                 rels = [r for r in rels if q in f"{r['subject']} {r['predicate']} {r['object']}".lower()][:limit]
             lines = []
             if entities:
-                lines.append("Entities: " + ", ".join(f"{e['name']} ({e['memories']})" for e in entities[:15]))
+                lines.append("Entities: " + ", ".join(
+                    f"{_rendering.prompt_label(e['name'])} ({e['memories']})" for e in entities[:15]))
             if rels:
                 lines.append("Relations:")
-                lines.extend(f"- {r['subject']} --{r['predicate']}--> {r['object']} (id {r['evidence_id']})" for r in rels[:15])
+                lines.extend(
+                    f"- {_rendering.prompt_label(r['subject'])} --{_rendering.prompt_label(r['predicate'])}-->"
+                    f" {_rendering.prompt_label(r['object'])} (id {_rendering.prompt_label(r['evidence_id'])})"
+                    for r in rels[:15])
             return ("\n".join(lines) or "No entities or relations in scope."), {"entities": entities, "relations": rels}
         if name == "memory_context":
             scope, inherit = self._guarded_read({"scope": a.get("scope")})
@@ -922,7 +950,10 @@ class Server:
             except json.JSONDecodeError:
                 resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
             else:
-                resp = self.handle(msg) if isinstance(msg, dict) else None
+                bad = invalid_request(msg)
+                if bad is _DROP:
+                    continue
+                resp = bad if bad is not None else self.handle(msg)
             if resp is not None:
                 out.write(json.dumps(resp) + "\n")
                 out.flush()

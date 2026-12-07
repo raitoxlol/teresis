@@ -235,11 +235,11 @@ async function loadStats() {
   $("#ver").textContent = "v" + s.version;
   updateReviewCount(s.review || 0);
   $("#stats").innerHTML = ["active","total","superseded","entities","links"]
-    .map((k) => `<span><b>${s[k] ?? 0}</b> ${k}</span>`).join("");
+    .map((k) => `<span><b>${esc(s[k] ?? 0)}</b> ${k}</span>`).join("");
   const scopes = await api("/api/scopes");
   const cur = $("#scope").value;
   $("#scope").innerHTML = '<option value="">all scopes</option>' +
-    scopes.map((r) => `<option value="${esc(r.scope)}">${esc(r.scope)} (${r.n})</option>`).join("");
+    scopes.map((r) => `<option value="${esc(r.scope)}">${esc(r.scope)} (${esc(r.n)})</option>`).join("");
   $("#scope").value = cur;
 }
 
@@ -420,7 +420,7 @@ async function loadBlocks() {
   $("#rows").innerHTML = blocks.length
     ? blocks.map((b) => `<div class="row${selected === b.id ? " sel" : ""}" data-id="${esc(b.id)}">
         <div><div class="content"><b>[${esc(b.name)}]</b> ${esc(b.content)}</div>
-          <div class="meta">${esc(b.uri)} · ${b.chars}/${b.max_chars} chars · ~${b.tokens} tok · ${fmt(b.updated_at)}</div></div>
+          <div class="meta">${esc(b.uri)} · ${esc(b.chars)}/${esc(b.max_chars)} chars · ~${esc(b.tokens)} tok · ${fmt(b.updated_at)}</div></div>
         <div><span class="pill pinned">block</span></div></div>`).join("")
     : `<div class="empty">No core blocks yet. Create one with <code>teresis blocks set user "..."</code>.</div>`;
   document.querySelectorAll("#rows .row").forEach((el) =>
@@ -460,7 +460,7 @@ async function loadGraph() {
     el.addEventListener("click", () => openMemory(el.dataset.id)));
   $("#entities").innerHTML = ents.length
     ? `<h2>Entities (${ents.length})</h2><div class="chips">` +
-      ents.map((e) => `<span class="chip${e.explicit ? " explicit" : ""}" data-key="${esc(e.key)}">${esc(e.name)} <b>${e.memories}</b></span>`).join("") + `</div>`
+      ents.map((e) => `<span class="chip${e.explicit ? " explicit" : ""}" data-key="${esc(e.key)}">${esc(e.name)} <b>${esc(e.memories)}</b></span>`).join("") + `</div>`
     : "";
   document.querySelectorAll("#entities .chip").forEach((el) =>
     el.addEventListener("click", () => { $("#q").value = el.dataset.key; setMode("search"); loadList(); }));
@@ -493,7 +493,7 @@ async function loadEntities() {
   const rows = await api("/api/entities?limit=24");
   if (!rows.length) { $("#entities").innerHTML = ""; return; }
   $("#entities").innerHTML = `<h2>Entities</h2><div class="chips">` +
-    rows.map((e) => `<span class="chip${e.explicit ? " explicit" : ""}" data-key="${esc(e.key)}" title="${esc(e.kind)} · ${e.memories} memories">${esc(e.name)} <b>${e.memories}</b></span>`).join("") +
+    rows.map((e) => `<span class="chip${e.explicit ? " explicit" : ""}" data-key="${esc(e.key)}" title="${esc(e.kind)} · ${esc(e.memories)} memories">${esc(e.name)} <b>${esc(e.memories)}</b></span>`).join("") +
     `</div>`;
   document.querySelectorAll(".chip").forEach((el) =>
     el.addEventListener("click", () => { $("#q").value = el.dataset.key; setMode("search"); loadList(); }));
@@ -518,10 +518,10 @@ async function openMemory(id) {
       <dt>id</dt><dd>${esc(m.memory.id)}</dd>
       <dt>key</dt><dd>${esc(m.memory.key || "—")}</dd>
       <dt>source</dt><dd>${esc(m.memory.source || "—")}</dd>
-      <dt>importance</dt><dd>${m.memory.importance}</dd>
+      <dt>importance</dt><dd>${esc(m.memory.importance)}</dd>
       <dt>created</dt><dd>${fmt(m.memory.created_at)}</dd>
       <dt>updated</dt><dd>${fmt(m.memory.updated_at)}</dd>
-      <dt>accesses</dt><dd>${m.memory.access_count}</dd>
+      <dt>accesses</dt><dd>${esc(m.memory.access_count)}</dd>
     </dl>
     <h2>Entities</h2><div class="chips">${ents}</div>
     <div class="actions">

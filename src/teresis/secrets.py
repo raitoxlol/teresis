@@ -197,3 +197,39 @@ def redact_secrets(text: str) -> tuple[str, list[str]]:
     for rule in _RULES:
         text = rule.pattern.sub(_sub(rule), text)
     return text, kinds
+
+
+def redact_fields(*, key=None, tags=None, meta=None, source=None):
+    """``redact_secrets`` over the non-content fields a memory record carries.
+
+    ``key``/``source`` are a string or None; ``tags`` a string or list of strings; ``meta`` a
+    dict whose every string value and string key is scrubbed, recursively through nested
+    dicts/lists. Returns ``(key, tags, meta, source, kinds)`` with ``kinds`` de-duplicated in
+    first-seen order. Placeholder-looking values are left alone, as in ``redact_secrets``.
+    """
+    kinds: list[str] = []
+
+    def scrub(v):
+        if isinstance(v, str):
+            out, ks = redact_secrets(v)
+            for k in ks:
+                if k not in kinds:
+                    kinds.append(k)
+            return out
+        if isinstance(v, dict):
+            return {scrub(k2): scrub(v2) for k2, v2 in v.items()}
+        if isinstance(v, (list, tuple)):
+            return type(v)(scrub(x) for x in v)
+        return v
+
+    if isinstance(tags, str):
+        tags_out = scrub(tags)
+    elif isinstance(tags, (list, tuple)):
+        tags_out = [scrub(t) for t in tags]
+    else:
+        tags_out = tags
+    return (scrub(key) if isinstance(key, str) else key,
+            tags_out,
+            scrub(meta) if isinstance(meta, dict) else meta,
+            scrub(source) if isinstance(source, str) else source,
+            kinds)

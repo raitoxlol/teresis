@@ -657,23 +657,24 @@ def explain_text(p: Packet) -> str:
     lines.append("")
     lines.append("included:" if p.items else "included: nothing")
     for n, it in enumerate(p.items, 1):
-        bits = [f"{it.kind} · {it.scope}", f"{it.tokens} tok"]
+        bits = [f"{_rendering.prompt_label(it.kind)} · {_rendering.prompt_label(it.scope)}",
+                f"{it.tokens} tok"]
         if it.score is not None:
             bits.append(f"score {it.score:.3f}")
         if it.via:
-            bits.append(f"via {it.via}")
-        lines.append(f"  {n}. {it.reason:<12} {it.id}  " + " · ".join(bits))
+            bits.append(f"via {_rendering.prompt_label(it.via)}")
+        lines.append(f"  {n}. {it.reason:<12} {_rendering.prompt_label(it.id)}  " + " · ".join(bits))
         if it.detail:
             lines.append(f"      {it.detail}")
     if p.dropped:
         lines.append("left out:")
         for d in p.dropped:
-            bits = [f"{d.kind} · {d.scope}", d.stage]
+            bits = [f"{_rendering.prompt_label(d.kind)} · {_rendering.prompt_label(d.scope)}", d.stage]
             if d.score is not None:
                 bits.append(f"score {d.score:.3f}")
             if d.via:
-                bits.append(f"via {d.via}")
-            lines.append(f"  - {d.reason:<12} {d.id}  " + " · ".join(bits))
+                bits.append(f"via {_rendering.prompt_label(d.via)}")
+            lines.append(f"  - {d.reason:<12} {_rendering.prompt_label(d.id)}  " + " · ".join(bits))
             if d.preview:
                 lines.append(f"      {d.preview}")
             if d.detail:

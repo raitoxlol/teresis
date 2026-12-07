@@ -31,6 +31,7 @@ from . import secrets as _secrets
 from .store import (
     Memory,
     MemoryStore,
+    _BAD_SCOPE,
     _cutoff_for_scope,
     _merged_scope,
     _parse_rev_bounds,
@@ -687,12 +688,18 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             rec.setdefault("created_at", rec.get("updated_at") or store.clock())
             rec.setdefault("updated_at", rec["created_at"])
             rec["scope"] = str(rec["scope"]).strip("/") or "global"
+            if _BAD_SCOPE.search(rec["scope"]):
+                return None
             tags = rec.get("tags") or []
             rec["tags"] = " ".join(tags) if isinstance(tags, list) else str(tags)
             # A peer bundle is untrusted input. Credential-shaped spans are redacted before the
             # hash is computed, exactly as remember() does, so raw secrets never reach SQLite.
             rec["content"] = _secrets.redact_secrets(str(rec["content"]))[0]
-            rec["meta"] = json.dumps(_merge_meta(rec.get("meta")), sort_keys=True)
+            rkey, rtags, rmeta, rsource, _ = _secrets.redact_fields(
+                key=rec.get("key"), tags=rec["tags"], meta=_merge_meta(rec.get("meta")),
+                source=rec.get("source"))
+            rec["key"], rec["tags"], rec["source"] = rkey, rtags, rsource
+            rec["meta"] = json.dumps(rmeta, sort_keys=True)
             rec["content_hash"] = hashlib.sha256(
                 " ".join(str(rec["content"]).casefold().split()).encode()
             ).hexdigest()[:32]

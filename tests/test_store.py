@@ -1,6 +1,7 @@
 import io
 import json
 import multiprocessing as mp
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -361,3 +362,215 @@ class McpTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ImportValidationTests(StoreTests):
+    def base_record(self, **kw):
+        rec = {"id": "imp0000000000001", "scope": "global", "kind": "fact",
+               "content": "an imported fact", "created_at": 1.0, "updated_at": 1.0}
+        rec.update(kw)
+        return rec
+
+    def test_bad_record_writes_nothing(self):
+        bad = self.base_record(importance="</dd><script>alert(1)</script><dd>")
+        with self.assertRaises(ValueError):
+            self.s.import_([self.base_record(id="good000000000001"), bad])
+        self.assertIsNone(self.s.get("good000000000001"))
+
+    def test_field_type_rules(self):
+        from teresis.store import _import_record
+
+        for field, value, want in (
+            ("id", 5, "non-empty"), ("scope", "", "non-empty"), ("scope", "  ", "non-empty"),
+            ("content", 42, "non-empty"), ("content", None, "non-empty"),
+            ("kind", 7, "non-empty"), ("key", 3, "string or null"),
+            ("source", [], "string or null"), ("superseded_by", 9, "string or null"),
+            ("tags", {"a": 1}, "string or a list"), ("tags", ["ok", 2], "string or a list"),
+            ("meta", "{}", "object or null"),
+            ("importance", "0.5", "finite"), ("importance", float("nan"), "finite"),
+            ("importance", float("inf"), "finite"),
+            ("access_count", True, "integer"), ("access_count", 1.5, "integer"),
+            ("access_count", -1, "integer"), ("access_count", "2", "integer"),
+            ("created_at", None, "finite"), ("created_at", "1.0", "finite"),
+            ("created_at", float("nan"), "finite"), ("created_at", True, "finite"),
+            ("expires_at", "soon", "finite"), ("updated_at", float("-inf"), "finite"),
+            ("accessed_at", object(), "finite"), ("superseded_at", [], "finite"),
+            ("deleted_at", "yes", "finite"),
+        ):
+            rec = self.base_record()
+            if field == "created_at" and value is None:
+                rec.pop("created_at")
+            else:
+                rec[field] = value
+            with self.assertRaises(ValueError, msg=f"{field}={value!r}") as ctx:
+                _import_record(rec)
+            self.assertIn(f"import record {rec['id']!r}: {field} must be", str(ctx.exception))
+            self.assertIn(want, str(ctx.exception))
+
+    def test_normalisation_and_defaults(self):
+        from teresis.store import _import_record
+
+        rec = _import_record({"id": "x", "scope": "s", "content": "c", "created_at": 1})
+        self.assertEqual(rec["kind"], "fact")
+        self.assertEqual(rec["importance"], 0.5)
+        self.assertEqual(rec["access_count"], 0)
+        self.assertEqual(rec["created_at"], 1.0)
+        rec = _import_record(self.base_record(importance=7, access_count=3,
+                                              tags="a b", expires_at=10, updated_at=2))
+        self.assertEqual(rec["importance"], 1.0)
+        self.assertEqual(rec["access_count"], 3)
+        self.assertEqual(rec["expires_at"], 10.0)
+        rec = _import_record(self.base_record(tags=["a", "b"], meta={"k": 1}))
+        self.assertEqual(rec["tags"], ["a", "b"])
+
+    def test_clean_import_still_works(self):
+        n = self.s.import_([self.base_record(key="k1", tags=["t"], importance=0.9,
+                                             expires_at=self.clock.t + 100)])
+        self.assertEqual(n, 1)
+        mem = self.s.get("imp0000000000001")
+        self.assertEqual(mem.importance, 0.9)
+
+
+class DbFileModeTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = Path(self.dir.name) / "m.db"
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_new_db_is_owner_only_and_so_are_wal_files(self):
+        import stat
+        old = os.umask(0o022)
+        try:
+            s = MemoryStore(self.path, embedder=None)
+            s.remember("private fact")
+            for p in (self.path, Path(str(self.path) + "-wal"), Path(str(self.path) + "-shm")):
+                self.assertTrue(p.exists(), p)
+                self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600, p)
+            s.close()
+        finally:
+            os.umask(old)
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_existing_db_mode_is_not_changed(self):
+        import stat
+        self.path.write_bytes(b"")
+        os.chmod(self.path, 0o644)
+        s = MemoryStore(self.path, embedder=None)
+        s.close()
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o644)
+
+
+class AsOfExpiryTests(StoreTests):
+    def test_recall_as_of_respects_expiry_at_that_time(self):
+        r = self.s.remember("temporary fact", ttl_days=1)
+        created = self.clock.t
+        self.clock.t += DAY + 1  # now expired
+        self.assertEqual(
+            [m.id for m in self.s.recall("temporary", lexical_only=True, as_of=self.clock.t)], [],
+            "as_of after expiry must not return the row")
+        self.assertEqual(
+            [m.id for m in self.s.recall("temporary", lexical_only=True, as_of=created + 1)], [r.id],
+            "as_of before expiry still returns the row")
+
+    def test_as_of_hides_only_the_expired_row(self):
+        timed = self.s.remember("timed fact", ttl_days=0.5)
+        keep = self.s.remember("permanent fact")
+        created = self.clock.t
+        self.clock.t += DAY
+        ids = [m.id for m in self.s.recall("fact", lexical_only=True, as_of=self.clock.t)]
+        self.assertEqual(ids, [keep.id])
+        ids = [m.id for m in self.s.recall("fact", lexical_only=True, as_of=created + 1)]
+        self.assertIn(timed.id, ids)
+        self.assertIn(keep.id, ids)
+
+
+class NonFiniteTtlTests(StoreTests):
+    def test_remember_rejects_non_finite_ttl(self):
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaisesRegex(ValueError, "ttl_days must be a finite number", msg=repr(bad)):
+                self.s.remember("ttl check", ttl_days=bad)
+            with self.assertRaisesRegex(ValueError, "expires_at must be a finite number", msg=repr(bad)):
+                self.s.remember("ttl check", _expires_at=bad, _expires_specified=True)
+        self.assertEqual(self.s.stats()["total"], 0)
+
+    def test_negative_finite_ttl_is_born_expired(self):
+        r = self.s.remember("already gone", ttl_days=-1)
+        self.assertIsNotNone(self.s.get(r.id))
+        self.assertEqual(self.s.recall("already gone", lexical_only=True), [])
+
+    def test_update_rejects_non_finite_expires_at(self):
+        r = self.s.remember("expiry target")
+        for bad in (float("nan"), float("inf")):
+            with self.assertRaisesRegex(ValueError, "expires_at must be a finite number"):
+                self.s.update(r.id, expires_at=bad)
+            with self.assertRaisesRegex(ValueError, "expires_at must be a finite number"):
+                self.s.update(r.id, "expiry target v2", expires_at=bad)
+
+
+class SecretFieldRedactionTests(StoreTests):
+    secret = "sk-" + "A" * 28
+
+    def stored_row(self, mid):
+        import sqlite3
+        con = sqlite3.connect(self.path)
+        try:
+            row = con.execute("SELECT key, tags, meta, source FROM memories WHERE id=?", [mid]).fetchone()
+            fts = con.execute("SELECT f.key, f.tags FROM memories_fts f JOIN memories m ON m.rowid=f.rowid"
+                              " WHERE m.id=?", [mid]).fetchone()
+        finally:
+            con.close()
+        return row, fts
+
+    def test_remember_redacts_key_tags_meta_source(self):
+        meta = {"api_token": self.secret, "nested": {"deep": [self.secret]}, "count": 3}
+        r = self.s.remember("ordinary note", key=self.secret, tags=[self.secret, "plain"],
+                            meta=meta, source=self.secret)
+        row, fts = self.stored_row(r.id)
+        for cell in (*row, *fts):
+            self.assertNotIn(self.secret, str(cell))
+        self.assertIn("openai_key", r.redacted)
+        mem = self.s.get(r.id)
+        self.assertEqual(mem.meta["count"], 3)
+        self.assertIn("[REDACTED:openai_key]", mem.meta["api_token"])
+        self.assertIn("[REDACTED:openai_key]", mem.meta["nested"]["deep"][0])
+
+    def test_remember_redacts_secret_meta_keys(self):
+        r = self.s.remember("note", meta={self.secret: "value"})
+        mem = self.s.get(r.id)
+        self.assertNotIn(self.secret, mem.meta)
+        self.assertIn({"[REDACTED:openai_key]": "value"}, [mem.meta])
+
+    def test_non_secret_fields_round_trip(self):
+        r = self.s.remember("note", key="app.port", tags=["infra", "ports"],
+                            meta={"path": "/etc/app", "n": 2}, source="cli")
+        mem = self.s.get(r.id)
+        self.assertEqual((mem.key, mem.tags, mem.meta, mem.source),
+                         ("app.port", ["infra", "ports"], {"path": "/etc/app", "n": 2}, "cli"))
+        self.assertEqual(r.redacted, [])
+
+    def test_placeholder_like_fields_left_alone(self):
+        r = self.s.remember("note", key="your-api-key", tags=["example-token"],
+                            meta={"token": "your-api-key"}, source="cli")
+        mem = self.s.get(r.id)
+        self.assertEqual((mem.key, mem.meta["token"]), ("your-api-key", "your-api-key"))
+        self.assertEqual(r.redacted, [])
+
+    def test_update_fields_path_redacts(self):
+        a = self.s.remember("target", scope="p", key="app.k")
+        r = self.s.update(a.id, tags=[self.secret], meta={"api": self.secret}, source=self.secret)
+        row, fts = self.stored_row(a.id)
+        for cell in (*row, *fts):
+            self.assertNotIn(self.secret, str(cell))
+
+    def test_import_redacts_fields(self):
+        rec = {"id": "impsec0000000001", "scope": "global", "kind": "fact", "content": "ordinary",
+               "key": self.secret, "tags": [self.secret], "meta": {"t": self.secret},
+               "source": self.secret, "created_at": 1.0, "updated_at": 1.0}
+        self.s.import_([rec])
+        row, fts = self.stored_row("impsec0000000001")
+        for cell in (*row, *fts):
+            self.assertNotIn(self.secret, str(cell))
