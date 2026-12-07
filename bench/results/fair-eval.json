@@ -1,0 +1,566 @@
+{
+  "benchmark": "fair-eval-v1",
+  "systems": [
+    {
+      "system": "teresis",
+      "label": "Teresis (no model)",
+      "mode": "Hermes provider, lexical only",
+      "status": "ok",
+      "seeds": [
+        7,
+        13,
+        42
+      ],
+      "sanity": "3/3",
+      "behavioral": {
+        "keyed_update": {
+          "passed": 9,
+          "n": 9
+        },
+        "natural_update": {
+          "passed": 9,
+          "n": 9
+        },
+        "true_forget": {
+          "passed": 9,
+          "n": 9
+        },
+        "scope_isolation": {
+          "passed": 9,
+          "n": 9
+        },
+        "abstention": {
+          "passed": 12,
+          "n": 12
+        },
+        "stale_turn_excerpt": {
+          "passed": 9,
+          "n": 9
+        }
+      },
+      "cost": {
+        "writes": 1674,
+        "write_model_calls": 0,
+        "calls_per_write": 0.0,
+        "write_p50_ms": 0.83,
+        "query_p50_ms": 2.13,
+        "avg_tokens": 24.6
+      },
+      "seconds": 3.6,
+      "locomo": {
+        "r5": 0.6927,
+        "r10": 0.7695,
+        "all10": 0.6387,
+        "ndcg10": 0.5471,
+        "p50_ms": 14.18
+      }
+    },
+    {
+      "system": "teresis-emb",
+      "label": "Teresis (all-minilm)",
+      "mode": "Hermes provider + Ollama all-minilm",
+      "status": "ok",
+      "seeds": [
+        7
+      ],
+      "sanity": "3/3",
+      "behavioral": {
+        "keyed_update": {
+          "passed": 3,
+          "n": 3
+        },
+        "natural_update": {
+          "passed": 3,
+          "n": 3
+        },
+        "true_forget": {
+          "passed": 3,
+          "n": 3
+        },
+        "scope_isolation": {
+          "passed": 3,
+          "n": 3
+        },
+        "abstention": {
+          "passed": 4,
+          "n": 4
+        },
+        "stale_turn_excerpt": {
+          "passed": 3,
+          "n": 3
+        }
+      },
+      "cost": {
+        "writes": 558,
+        "write_model_calls": 558,
+        "calls_per_write": 1.0,
+        "write_p50_ms": 1.03,
+        "query_p50_ms": 10.68,
+        "avg_tokens": 25.8
+      },
+      "seconds": 2.6,
+      "locomo": {
+        "r5": 0.6888,
+        "r10": 0.7604,
+        "all10": 0.6243,
+        "ndcg10": 0.5356,
+        "p50_ms": 56.38
+      }
+    },
+    {
+      "system": "mem0-llm",
+      "label": "mem0 OSS (infer=True, qwen2.5:3b)",
+      "mode": "Qdrant+BM25+all-minilm+Ollama qwen2.5:3b",
+      "status": "ERROR: sanity failed (2/3 recalled)",
+      "locomo": null
+    },
+    {
+      "system": "mem0-hybrid",
+      "label": "mem0 OSS hybrid (infer=False)",
+      "mode": "Qdrant+BM25+all-minilm, no LLM",
+      "status": "ok",
+      "seeds": [
+        7,
+        13,
+        42
+      ],
+      "sanity": "3/3",
+      "behavioral": {
+        "keyed_update": {
+          "passed": 9,
+          "n": 9
+        },
+        "natural_update": {
+          "passed": 0,
+          "n": 9
+        },
+        "true_forget": {
+          "passed": 9,
+          "n": 9
+        },
+        "scope_isolation": {
+          "passed": 9,
+          "n": 9
+        },
+        "abstention": {
+          "passed": 0,
+          "n": 12
+        },
+        "stale_turn_excerpt": {
+          "passed": 0,
+          "n": 9
+        }
+      },
+      "cost": {
+        "writes": 1674,
+        "write_model_calls": 1692,
+        "calls_per_write": 1.01,
+        "write_p50_ms": 34.21,
+        "query_p50_ms": 41.43,
+        "avg_tokens": 79.9
+      },
+      "seconds": 67.0,
+      "locomo": {
+        "r5": 0.5638,
+        "r10": 0.6823,
+        "all10": 0.5527,
+        "ndcg10": 0.4327,
+        "p50_ms": 221.43
+      }
+    },
+    {
+      "system": "basicmemory",
+      "label": "Basic Memory 1.0 (hybrid)",
+      "mode": "FTS5 + sqlite-vec (all-minilm) + relaxed fallback",
+      "status": "ok",
+      "seeds": [
+        7,
+        13,
+        42
+      ],
+      "sanity": "3/3",
+      "behavioral": {
+        "keyed_update": {
+          "passed": 9,
+          "n": 9
+        },
+        "natural_update": {
+          "passed": 0,
+          "n": 9
+        },
+        "true_forget": {
+          "passed": 9,
+          "n": 9
+        },
+        "scope_isolation": {
+          "passed": 9,
+          "n": 9
+        },
+        "abstention": {
+          "passed": 0,
+          "n": 12
+        },
+        "stale_turn_excerpt": {
+          "passed": 0,
+          "n": 0
+        }
+      },
+      "cost": {
+        "writes": 1440,
+        "write_model_calls": 1440,
+        "calls_per_write": 1.0,
+        "write_p50_ms": 131.45,
+        "query_p50_ms": 14.35,
+        "avg_tokens": 16.5
+      },
+      "seconds": 278.3,
+      "locomo": {
+        "r5": 0.5208,
+        "r10": 0.5938,
+        "all10": 0.4837,
+        "ndcg10": 0.4166,
+        "p50_ms": 122.54
+      }
+    },
+    {
+      "system": "holographic",
+      "label": "Holographic (Hermes)",
+      "mode": "1 fact store per scope (profile isolation), HRR+FTS5",
+      "status": "ok",
+      "seeds": [
+        7,
+        13,
+        42
+      ],
+      "sanity": "3/3",
+      "behavioral": {
+        "keyed_update": {
+          "passed": 9,
+          "n": 9
+        },
+        "natural_update": {
+          "passed": 0,
+          "n": 9
+        },
+        "true_forget": {
+          "passed": 9,
+          "n": 9
+        },
+        "scope_isolation": {
+          "passed": 9,
+          "n": 9
+        },
+        "abstention": {
+          "passed": 3,
+          "n": 12
+        },
+        "stale_turn_excerpt": {
+          "passed": 0,
+          "n": 0
+        }
+      },
+      "cost": {
+        "writes": 1440,
+        "write_model_calls": 0,
+        "calls_per_write": 0.0,
+        "write_p50_ms": 25.53,
+        "query_p50_ms": 1.82,
+        "avg_tokens": 11.9
+      },
+      "seconds": 46.3,
+      "locomo": {
+        "r5": 0.5625,
+        "r10": 0.638,
+        "all10": 0.5299,
+        "ndcg10": 0.4491,
+        "p50_ms": 10.32
+      }
+    },
+    {
+      "system": "tam",
+      "label": "Total Agent Memory 14.10",
+      "mode": "FTS + Ollama embeddings, dedup + supersedes + delete_knowledge",
+      "status": "ok",
+      "seeds": [
+        7
+      ],
+      "sanity": "3/3",
+      "behavioral": {
+        "keyed_update": {
+          "passed": 3,
+          "n": 3
+        },
+        "natural_update": {
+          "passed": 0,
+          "n": 3
+        },
+        "true_forget": {
+          "passed": 3,
+          "n": 3
+        },
+        "scope_isolation": {
+          "passed": 3,
+          "n": 3
+        },
+        "abstention": {
+          "passed": 0,
+          "n": 4
+        },
+        "stale_turn_excerpt": {
+          "passed": 0,
+          "n": 3
+        }
+      },
+      "cost": {
+        "writes": 558,
+        "write_model_calls": 558,
+        "calls_per_write": 1.0,
+        "write_p50_ms": 1.57,
+        "query_p50_ms": 27.6,
+        "avg_tokens": 69.9
+      },
+      "seconds": 46.5,
+      "locomo": {
+        "r5": 0.612,
+        "r10": 0.696,
+        "all10": 0.5716,
+        "ndcg10": 0.488,
+        "p50_ms": 44.7
+      }
+    },
+    {
+      "system": "lancedb",
+      "label": "LanceDB hybrid",
+      "mode": "Persistent table + BM25 + all-minilm RRF",
+      "status": "ok",
+      "seeds": [
+        7,
+        13,
+        42
+      ],
+      "sanity": "3/3",
+      "behavioral": {
+        "keyed_update": {
+          "passed": 9,
+          "n": 9
+        },
+        "natural_update": {
+          "passed": 0,
+          "n": 9
+        },
+        "true_forget": {
+          "passed": 9,
+          "n": 9
+        },
+        "scope_isolation": {
+          "passed": 9,
+          "n": 9
+        },
+        "abstention": {
+          "passed": 0,
+          "n": 12
+        },
+        "stale_turn_excerpt": {
+          "passed": 0,
+          "n": 9
+        }
+      },
+      "cost": {
+        "writes": 1674,
+        "write_model_calls": 1674,
+        "calls_per_write": 1.0,
+        "write_p50_ms": 2.46,
+        "query_p50_ms": 16.7,
+        "avg_tokens": 70.9
+      },
+      "seconds": 7.6,
+      "locomo": {
+        "r5": 0.5892,
+        "r10": 0.6862,
+        "all10": 0.5547,
+        "ndcg10": 0.4571,
+        "p50_ms": 19.18
+      }
+    },
+    {
+      "system": "chroma",
+      "label": "ChromaDB",
+      "mode": "Cosine vector search (all-minilm)",
+      "status": "ok",
+      "seeds": [
+        7,
+        13,
+        42
+      ],
+      "sanity": "3/3",
+      "behavioral": {
+        "keyed_update": {
+          "passed": 9,
+          "n": 9
+        },
+        "natural_update": {
+          "passed": 0,
+          "n": 9
+        },
+        "true_forget": {
+          "passed": 9,
+          "n": 9
+        },
+        "scope_isolation": {
+          "passed": 9,
+          "n": 9
+        },
+        "abstention": {
+          "passed": 0,
+          "n": 12
+        },
+        "stale_turn_excerpt": {
+          "passed": 0,
+          "n": 9
+        }
+      },
+      "cost": {
+        "writes": 1674,
+        "write_model_calls": 1674,
+        "calls_per_write": 1.0,
+        "write_p50_ms": 31.98,
+        "query_p50_ms": 5.08,
+        "avg_tokens": 70.9
+      },
+      "seconds": 75.5,
+      "locomo": {
+        "r5": 0.4479,
+        "r10": 0.5632,
+        "all10": 0.4388,
+        "ndcg10": 0.3407,
+        "p50_ms": 11.42
+      }
+    },
+    {
+      "system": "engram",
+      "label": "engram-search 0.1.7",
+      "mode": "BM25 + all-minilm + RRF",
+      "status": "ok",
+      "seeds": [
+        7,
+        13,
+        42
+      ],
+      "sanity": "3/3",
+      "behavioral": {
+        "keyed_update": {
+          "passed": 9,
+          "n": 9
+        },
+        "natural_update": {
+          "passed": 0,
+          "n": 9
+        },
+        "true_forget": {
+          "passed": 9,
+          "n": 9
+        },
+        "scope_isolation": {
+          "passed": 0,
+          "n": 0
+        },
+        "abstention": {
+          "passed": 3,
+          "n": 12
+        },
+        "stale_turn_excerpt": {
+          "passed": 0,
+          "n": 9
+        }
+      },
+      "cost": {
+        "writes": 1233,
+        "write_model_calls": 1233,
+        "calls_per_write": 1.0,
+        "write_p50_ms": 0.0,
+        "query_p50_ms": 1.08,
+        "avg_tokens": 70.8
+      },
+      "seconds": 0.8,
+      "locomo": {
+        "r5": 0.4844,
+        "r10": 0.6055,
+        "all10": 0.4863,
+        "ndcg10": 0.3443,
+        "p50_ms": 71.3
+      }
+    },
+    {
+      "system": "fts5",
+      "label": "SQLite FTS5 (BM25)",
+      "mode": "Raw SQLite FTS5 porter baseline",
+      "status": "ok",
+      "seeds": [
+        7,
+        13,
+        42
+      ],
+      "sanity": "3/3",
+      "behavioral": {
+        "keyed_update": {
+          "passed": 9,
+          "n": 9
+        },
+        "natural_update": {
+          "passed": 0,
+          "n": 9
+        },
+        "true_forget": {
+          "passed": 9,
+          "n": 9
+        },
+        "scope_isolation": {
+          "passed": 9,
+          "n": 9
+        },
+        "abstention": {
+          "passed": 3,
+          "n": 12
+        },
+        "stale_turn_excerpt": {
+          "passed": 0,
+          "n": 9
+        }
+      },
+      "cost": {
+        "writes": 1674,
+        "write_model_calls": 0,
+        "calls_per_write": 0.0,
+        "write_p50_ms": 0.01,
+        "query_p50_ms": 0.12,
+        "avg_tokens": 40.1
+      },
+      "seconds": 0.1,
+      "locomo": {
+        "r5": 0.6055,
+        "r10": 0.6888,
+        "all10": 0.5664,
+        "ndcg10": 0.4852,
+        "p50_ms": 0.48
+      }
+    },
+    {
+      "system": "honcho",
+      "label": "honcho",
+      "status": "skipped: local Honcho search API returned ServerError (needs embedding/deriver stack)",
+      "locomo": {
+        "r5": 0.4492,
+        "r10": 0.5658,
+        "all10": 0.4401,
+        "ndcg10": 0.3416,
+        "p50_ms": 421.59
+      }
+    },
+    {
+      "system": "supermemory",
+      "label": "supermemory",
+      "status": "skipped: needs SUPERMEMORY_API_KEY (hosted cloud service)",
+      "locomo": null
+    }
+  ]
+}

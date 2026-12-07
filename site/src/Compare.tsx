@@ -345,9 +345,9 @@ export function ComparePage() {
             </div>
             <div className="compare-evidence">
               <article className="compare-evidence-panel">
-                <h3>Public retrieval + live integrity</h3>
+                <h3>Public retrieval + behavioral checks</h3>
                 <p>On public LoCoMo retrieval (1,536 questions, same harness), no-model Teresis leads every local rival at <strong>0.693</strong> top-5 (14 ms) vs Total Agent Memory (<strong>0.612</strong>), LanceDB (<strong>0.589</strong>), mem0 OSS hybrid (<strong>0.564</strong>), Holographic (<strong>0.562</strong>), Basic Memory (<strong>0.521</strong>), and Honcho v3 (<strong>0.449</strong>).</p>
-                <p>Across 8 vendor-neutral live integrity checks (stale updates, true deletes, scope leaks, injection safety, abstention, stale excerpts, write cost, token efficiency), Teresis scores <strong>100/100</strong> vs Basic Memory (<strong>56.2</strong>), MCP Memory (<strong>49.4</strong>), Holographic (<strong>37.5</strong>), and mem0 OSS (<strong>35.2</strong>). Supermemory is hosted cloud only and was not run locally.</p>
+                <p>In our 3-seed behavioral suite (<code>bench/fair_eval.py</code>, sanity-gated, no summed score), every non-LLM rival passes keyed updates, deletes, and scope isolation — Teresis separates itself on natural updates (<strong>9/9</strong> vs 0/9), abstention (<strong>12/12</strong> vs 0–3/12), and stale turn filtering (<strong>9/9</strong> vs 0/9) at <strong>0 write model calls</strong>.</p>
                 <a className="link" href={LONGMEMEVAL} target="_blank" rel="noopener noreferrer">See full benchmark details</a>
               </article>
               <article className="compare-evidence-panel">

@@ -56,26 +56,49 @@ We studied the best ideas from every major agent memory tool and built them clea
 
 ## Fair multi-provider benchmark
 
-We do not score UX with points — UX is a plain feature comparison below. The numbers below come
-only from **outside public retrieval benchmarks** (LoCoMo, ACL 2024, 1,536 questions; LongMemEval_s,
-ICLR 2025) and our **8 vendor-neutral live integrity checks** (`bench/scorecard.py --all`,
-`bench/results/scorecard-fair.json`), where every locally runnable system runs through its own
-`context()` path:
+We do not sum unrelated axes into a single `/100` or `/300` score, and we do not score UX with
+points. `bench/fair_eval.py` (`bench/results/fair-eval.json`) runs every locally available system
+in its real intended mode through a mandatory 3-fact positive recall sanity gate first, reports
+raw `passed / applicable` counts (with `n/a` excluded, never counted as 0) across 3 seeds, and
+keeps **Cost & Speed** and **Outside Public Retrieval** in separate tables:
 
-| System | Live Integrity (/100) | LoCoMo top-5 | LoCoMo composite | Query p50 | Notes |
-| --- | --- | --- | --- | --- | --- |
-| **Teresis (no model)** | **100.0** | **0.693** | **65.2** | **14 ms** | Live run on this build |
-| Basic Memory 1.0 | 56.2 | 0.521 | 49.8 | 123 ms | Local FTS5 + sqlite-vec |
-| SQLite FTS5 (BM25) | 45.7 | 0.606 | 58.0 | 0.5 ms | Raw SQLite baseline |
-| LanceDB hybrid | 35.6 | 0.589 | 56.6 | 19 ms | BM25 + `all-minilm` |
-| Holographic (Hermes plugin) | 37.5 | 0.562 | 53.9 | 10 ms | Local fact store + HRR |
-| mem0 OSS 2.2.1 (`infer=False`) | 35.2 | 0.564 | 55.6 | 221 ms | Local Qdrant + `all-minilm` |
-| ChromaDB | 35.6 | 0.448 | 44.8 | 11 ms | Vector-only `all-minilm` |
-| Total Agent Memory 14.10 | 21.0 | 0.612 | 58.5 | 45 ms | FastEmbed + FTS + RRF |
-| engram-search 0.1.7 | 26.2 | 0.484 | 47.9 | 71 ms | BM25 + `all-minilm` + RRF |
-| MCP Memory (JSONL graph) | 49.4 | — | — | — | Official reference server |
-| Honcho v3 (`all-minilm`) | skipped* | 0.449 | 44.9 | 422 ms | LoCoMo measured locally; integrity skipped (search API 500 without deriver) |
-| Supermemory | skipped* | — | — | — | Hosted cloud (`SUPERMEMORY_API_KEY` required; not run locally) |
+### Behavioral accuracy (raw passed/applicable, sanity-gated)
+
+| System | Keyed update | Natural update | True forget | Scope isolation | Abstention | Stale turn | Seeds / status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **Teresis (no model)** | **9/9** | **9/9** | **9/9** | **9/9** | **12/12** | **9/9** | 3 seeds |
+| **Teresis (`all-minilm`)** | **3/3** | **3/3** | **3/3** | **3/3** | **4/4** | **3/3** | 1 seed |
+| Basic Memory 1.0 (hybrid) | 9/9 | 0/9 | 9/9 | 9/9 | 0/12 | n/a | 3 seeds |
+| Holographic (Hermes, 1 DB/scope) | 9/9 | 0/9 | 9/9 | 9/9 | 3/12 | n/a | 3 seeds |
+| mem0 OSS hybrid (`infer=False`) | 9/9 | 0/9 | 9/9 | 9/9 | 0/12 | 0/9 | 3 seeds |
+| Total Agent Memory 14.10 | 3/3 | 0/3 | 3/3 | 3/3 | 0/4 | 0/3 | 1 seed |
+| LanceDB hybrid | 9/9 | 0/9 | 9/9 | 9/9 | 0/12 | 0/9 | 3 seeds |
+| ChromaDB | 9/9 | 0/9 | 9/9 | 9/9 | 0/12 | 0/9 | 3 seeds |
+| engram-search 0.1.7 | 9/9 | 0/9 | 9/9 | n/a | 3/12 | 0/9 | 3 seeds |
+| SQLite FTS5 (BM25) | 9/9 | 0/9 | 9/9 | 9/9 | 3/12 | 0/9 | 3 seeds |
+| mem0 OSS (`infer=True`, local `qwen2.5:3b`) | — | — | — | — | — | — | failed sanity (2/3; 3B LLM dropped 1 fact)* |
+| Honcho v3 | — | — | — | — | — | — | skipped (local search API 500 without deriver) |
+| Supermemory | — | — | — | — | — | — | skipped (hosted cloud; needs `SUPERMEMORY_API_KEY`) |
+
+\* With a hosted LLM (`gemini-3.5-flash-lite`, `bench/results/e2e-mem0-llm.json`), `mem0 infer=True`
+scored 20/20 on updates and 93/93 clean accuracy on our 200-fact E2E run — at the cost of 88
+write-time LLM calls and 321 s ingest vs 0 calls and 23 s for no-model Teresis.
+
+### Cost, speed, and outside public retrieval (LoCoMo 1,536 QAs)
+
+| System | Write calls/w | Write p50 | Query p50 | Avg tokens | LoCoMo top-5 | LoCoMo p50 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Teresis (no model)** | **0.00** | **0.8 ms** | **2.1 ms** | 24.6 | **0.693** | **14.2 ms** |
+| **Teresis (`all-minilm`)** | 1.00 | 1.0 ms | 10.7 ms | 25.8 | 0.689 | 56.4 ms |
+| Total Agent Memory 14.10 | 1.00 | 1.6 ms | 27.6 ms | 69.9 | 0.612 | 44.7 ms |
+| SQLite FTS5 (BM25) | 0.00 | 0.0 ms | 0.1 ms | 40.1 | 0.606 | 0.5 ms |
+| LanceDB hybrid | 1.00 | 2.5 ms | 16.7 ms | 70.9 | 0.589 | 19.2 ms |
+| mem0 OSS hybrid (`infer=False`) | 1.01 | 34.2 ms | 41.4 ms | 79.9 | 0.564 | 221.4 ms |
+| Holographic (Hermes) | 0.00 | 25.5 ms | 1.8 ms | 11.9 | 0.562 | 10.3 ms |
+| Basic Memory 1.0 (hybrid) | 1.00 | 131.4 ms | 14.3 ms | 16.5 | 0.521 | 122.5 ms |
+| engram-search 0.1.7 | 1.00 | 0.0 ms | 1.1 ms | 70.8 | 0.484 | 71.3 ms |
+| Honcho v3 (`all-minilm`) | — | — | — | — | 0.449 | 421.6 ms |
+| ChromaDB | 1.00 | 32.0 ms | 5.1 ms | 70.9 | 0.448 | 11.4 ms |
 
 On the untouched 80-question LongMemEval_s holdout (`bench/results/lme80-holdout-after.json`),
 no-model Teresis rose from `2.7487` (`bench/results/lme80-holdout-before.json`) to **`2.7807`**
