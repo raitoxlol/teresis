@@ -9,8 +9,10 @@ Configure with environment variables:
 
 from __future__ import annotations
 
+import heapq
 import json
 import math
+import operator
 import os
 import urllib.parse
 from array import array
@@ -167,24 +169,85 @@ def unpack(blob: bytes) -> array:
     return out
 
 
+class VectorIndex:
+    """Strictly scope-local in-memory unit-vector matrix for one visible snapshot."""
+
+    __slots__ = ("mids", "dim", "_mat", "_vecs")
+
+    def __init__(self, rows: Sequence[tuple[str, bytes]]) -> None:
+        mids: list[str] = []
+        blobs: list[bytes] = []
+        dim = 0
+        for mid, blob in rows:
+            if not blob or len(blob) % 4:
+                continue
+            d = len(blob) // 4
+            if dim == 0:
+                dim = d
+            elif d != dim:
+                continue
+            mids.append(mid)
+            blobs.append(blob)
+        self.mids = mids
+        self.dim = dim
+        if _np is not None and mids:
+            self._mat = _np.frombuffer(b"".join(blobs), dtype=_np.float32).reshape(len(mids), dim)
+            self._vecs: list[array] = []
+        else:
+            self._mat = None
+            vecs: list[array] = []
+            for blob in blobs:
+                v = array("f")
+                v.frombytes(blob)
+                vecs.append(v)
+            self._vecs = vecs
+
+    def top_k(self, query: Sequence[float], k: int) -> list[tuple[str, float]]:
+        if not self.mids or k <= 0:
+            return []
+        q = unpack(pack(query))
+        if len(q) != self.dim:
+            return []
+        n = len(self.mids)
+        take = min(k, n)
+        if self._mat is not None:
+            sims = self._mat @ _np.frombuffer(q.tobytes(), dtype=_np.float32)
+            if take < n:
+                part = _np.argpartition(-sims, take - 1)[:take]
+                idx = part[_np.argsort(-sims[part])]
+            else:
+                idx = _np.argsort(-sims)
+            mids = self.mids
+            return [(mids[int(i)], float(sims[int(i)])) for i in idx]
+        mul = operator.mul
+        scored = ((sum(map(mul, q, v)), mid) for mid, v in zip(self.mids, self._vecs))
+        return [(mid, sim) for sim, mid in heapq.nlargest(take, scored)]
+
+
 def top_k(query: Sequence[float], rows: list[tuple[str, bytes]], k: int) -> list[tuple[str, float]]:
     """Cosine similarity over unit vectors. Brute force: fine to ~100k memories."""
-    if not rows:
+    if not rows or k <= 0:
         return []
     q = unpack(pack(query))
+    take = min(k, len(rows))
     if _np is not None:
         mat = _np.frombuffer(b"".join(b for _, b in rows), dtype=_np.float32).reshape(len(rows), -1)
         sims = mat @ _np.frombuffer(q.tobytes(), dtype=_np.float32)
-        idx = _np.argsort(-sims)[:k]
-        return [(rows[i][0], float(sims[i])) for i in idx]
+        if take < len(rows):
+            part = _np.argpartition(-sims, take - 1)[:take]
+            idx = part[_np.argsort(-sims[part])]
+        else:
+            idx = _np.argsort(-sims)
+        return [(rows[int(i)][0], float(sims[int(i)])) for i in idx]
+    mul = operator.mul
+    qlen = len(q)
     scored = []
     for mid, blob in rows:
         v = unpack(blob)
-        if len(v) != len(q):
+        if len(v) != qlen:
             continue
-        scored.append((mid, sum(a * b for a, b in zip(q, v))))
-    scored.sort(key=lambda t: t[1], reverse=True)
-    return scored[:k]
+        scored.append((sum(map(mul, q, v)), mid))
+    return [(mid, sim) for sim, mid in heapq.nlargest(take, scored)]
 
 
 class Reranker(Protocol):

@@ -184,8 +184,9 @@ def _write_toml(config: Path, db: Path, *, dry_run: bool) -> str:
 
 
 def setup(home: Path | None = None, *, db: str | os.PathLike | None = None,
-          only: Iterable[str] | None = None, dry_run: bool = False) -> list[dict[str, str]]:
-    """Wire detected MCP clients to one absolute DB; Hermes still needs profile setup."""
+          only: Iterable[str] | None = None, dry_run: bool = False,
+          hermes_profile: str | None = None) -> list[dict[str, str]]:
+    """Wire detected MCP clients to one absolute DB; activate Hermes when ``hermes_profile`` is given."""
     path = _db_path(db)
     wanted = {s.strip() for s in only} if only else None
     rows: list[dict[str, str]] = []
@@ -200,6 +201,14 @@ def setup(home: Path | None = None, *, db: str | os.PathLike | None = None,
                 detail = _write_json(client.config, path, dry_run=dry_run)
             elif client.kind == "toml":
                 detail = _write_toml(client.config, path, dry_run=dry_run)
+            elif hermes_profile:
+                from .hermes_install import activate
+
+                res = activate(hermes_profile, path, dry_run=dry_run)
+                detail = f"{res['status']}: profile {res['profile']} -> {res['db']}"
+                status = "already" if res["status"] == "already" else "configured"
+                rows.append({"client": client.id, "name": client.name, "status": status, "detail": detail})
+                continue
             else:
                 plugin_root = client.config / "plugins"
                 dest = plugin_root / "teresis"
@@ -213,8 +222,9 @@ def setup(home: Path | None = None, *, db: str | os.PathLike | None = None,
                     from .hermes_setup import install
 
                     install_detail = f"installed {install(client.config)}"
-                detail = (f"{install_detail}; select memory.provider=teresis and set "
-                          f"plugins.teresis.db_path to {path} in the active Hermes profile")
+                detail = (f"{install_detail}; run `teresis hermes install --activate --profile default` "
+                          f"(or pass `--hermes-profile default`) to select memory.provider=teresis "
+                          f"and pin plugins.teresis.db_path to {path}")
                 rows.append({"client": client.id, "name": client.name, "status": "partial", "detail": detail})
                 continue
         except (OSError, ValueError) as exc:

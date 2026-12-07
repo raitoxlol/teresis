@@ -217,6 +217,8 @@ class MemoryStore:
         self._stats_cache: OrderedDict[tuple, tuple[tuple[int, float], dict[str, int]]] = OrderedDict()
         # (where, params, generation) -> ScopeIndex (strictly scope-local inverted index)
         self._scope_index_cache: OrderedDict[tuple, _classical.ScopeIndex] = OrderedDict()
+        # (model, where, params, generation) -> VectorIndex (strictly scope-local unit-vector cache)
+        self._vector_index_cache: OrderedDict[tuple, _embed.VectorIndex] = OrderedDict()
         self._touch_changes = 0  # access_count writes: they cannot change any cached statistic
         self._busy = max(0.0, float(busy_timeout))
         self.read_only = False
@@ -327,6 +329,7 @@ class MemoryStore:
             raise
         self._stats_cache.clear()  # change counters restart with every connection
         self._scope_index_cache.clear()
+        self._vector_index_cache.clear()
         self._touch_changes = 0
         self._ident = None if memory else self._file_ident()
 
@@ -352,6 +355,7 @@ class MemoryStore:
             self._index_terms.clear()
             self._stats_cache.clear()
             self._scope_index_cache.clear()
+            self._vector_index_cache.clear()
             self._conn.close()
             self._ident = None  # closed for good: a late caller must not reopen (or recreate) the file
 
@@ -885,6 +889,7 @@ class MemoryStore:
         self._index_terms.clear()
         self._stats_cache.clear()
         self._scope_index_cache.clear()
+        self._vector_index_cache.clear()
         return n
 
     # ------------------------------------------------------------------ tombstones
@@ -1560,12 +1565,16 @@ class MemoryStore:
                 channels["trigram"] = {mid: tri[mid][0] for mid in top}
 
             if w.vector > 0 and self.embedder and qvec is not None:
-                vrows = self._q(
-                    f"SELECT v.memory_id, v.vec FROM vectors v JOIN memories m ON m.id=v.memory_id "
-                    f"WHERE v.model=? AND {base_where}",
-                    [self.embedder.name, *base_params],
-                )
-                hits = _embed.top_k(qvec, [(r[0], r[1]) for r in vrows], n)
+                vidx = self._get_vector_index(self.embedder.name, base_where, base_params)
+                if vidx is not None:
+                    hits = vidx.top_k(qvec, n)
+                else:
+                    vrows = self._q(
+                        f"SELECT v.memory_id, v.vec FROM vectors v JOIN memories m ON m.id=v.memory_id "
+                        f"WHERE v.model=? AND {base_where}",
+                        [self.embedder.name, *base_params],
+                    )
+                    hits = _embed.top_k(qvec, [(r[0], r[1]) for r in vrows], n)
                 channels["vector"] = {mid: max(0.0, sim) for mid, sim in hits if sim >= w.min_cosine}
 
             winners = list(dict.fromkeys(mid for scores in channels.values() for mid in scores))
@@ -1688,6 +1697,31 @@ class MemoryStore:
         while len(self._scope_index_cache) > 8:
             self._scope_index_cache.popitem(last=False)
         return idx
+
+    def _get_vector_index(self, model: str, base_where: str, base_params: list[Any]) -> _embed.VectorIndex | None:
+        """Build or reuse a strictly scope-local in-memory vector matrix for ``base_where``."""
+        if self._tx_depth:
+            return None
+        params = list(base_params)
+        if base_where.startswith(_LIVE_SQL.format(a="m")):
+            params[0] = self._q("SELECT count(*) FROM memories WHERE expires_at <= ?", [params[0]])[0][0]
+        generation = (self._conn.total_changes - self._touch_changes, self._q("PRAGMA data_version")[0][0])
+        slot = (model, base_where, tuple(params), generation)
+        if (vidx := self._vector_index_cache.get(slot)) is not None:
+            self._vector_index_cache.move_to_end(slot)
+            return vidx
+        vrows = self._q(
+            f"SELECT v.memory_id, v.vec FROM vectors v JOIN memories m ON m.id=v.memory_id "
+            f"WHERE v.model=? AND {base_where}",
+            [model, *base_params],
+        )
+        if len(vrows) > _classical._INDEX_MAX_ROWS:
+            return None
+        vidx = _embed.VectorIndex([(r[0], r[1]) for r in vrows])
+        self._vector_index_cache[slot] = vidx
+        while len(self._vector_index_cache) > 4:
+            self._vector_index_cache.popitem(last=False)
+        return vidx
 
     def _rank_lexical_indexed(
         self,
