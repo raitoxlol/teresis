@@ -94,20 +94,21 @@ def _read_user_version(conn: sqlite3.Connection) -> int:
     return int(conn.execute("PRAGMA user_version").fetchone()[0])
 
 
-def _newer_schema_error(found: int) -> sqlite3.DatabaseError:
+def _newer_schema_error(found: int, path: os.PathLike | str | None = None) -> sqlite3.DatabaseError:
+    where = str(path) if path is not None else "this database"
     return sqlite3.DatabaseError(
-        f"teresis database schema version {found} is newer than this build supports "
-        f"(supported up to {SCHEMA_VERSION}); refusing to open to avoid downgrading it"
+        f"{where} was written by a newer Teresis (schema {found}; this build reads up to "
+        f"{SCHEMA_VERSION}). Upgrade teresis."
     )
 
 
-def _ensure_openable(conn: sqlite3.Connection) -> int:
+def _ensure_openable(conn: sqlite3.Connection, path: os.PathLike | str | None = None) -> int:
     """Refuse to open a store written by a newer teresis: proceeding would run
     this build's schema/DDL against it and silently relabel a newer file.
     Returns the stored schema version."""
     found = _read_user_version(conn)
     if found > SCHEMA_VERSION:
-        raise _newer_schema_error(found)
+        raise _newer_schema_error(found, path)
     return found
 
 
@@ -252,7 +253,7 @@ class MemoryStore:
                 pass  # another process won the create race
         c = self._connect()
         try:
-            version = _ensure_openable(c)  # reject a newer schema before any write/WAL/DDL
+            version = _ensure_openable(c, self.path)  # reject a newer schema before any write/WAL/DDL
             if not memory:
                 try:
                     c.execute("PRAGMA journal_mode=WAL")
@@ -266,7 +267,7 @@ class MemoryStore:
                 with self._lock:
                     c.execute("BEGIN IMMEDIATE")
                     try:
-                        _ensure_openable(c)  # re-check under the same lock/transaction as DDL and stamp
+                        _ensure_openable(c, self.path)  # re-check under the same lock/transaction as DDL and stamp
                         _execute_schema(c, SCHEMA)
                         c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                     except BaseException:
@@ -312,7 +313,7 @@ class MemoryStore:
                 raise exc
             if found > SCHEMA_VERSION:  # read-only does not make a newer file safe to read
                 ro.close()
-                raise _newer_schema_error(found)
+                raise _newer_schema_error(found, self.path)
             log.warning("teresis database %s is not writable; recall works, writes are refused", self.path)
             try:
                 self._link_explicit = any(r[1] == "explicit"

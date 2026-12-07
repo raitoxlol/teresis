@@ -792,3 +792,158 @@ class HttpBindGuardTests(unittest.TestCase):
                         serve(store, host="0.0.0.0", port=0)
             finally:
                 store.close()
+
+
+class CliErrorHandlingTests(unittest.TestCase):
+    """First-run error paths: clean `teresis: ...` messages, exit codes, no tracebacks."""
+
+    def run_cli(self, argv, env=None):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest.mock import patch
+        from teresis.cli import main as cli_main
+
+        out, err = io.StringIO(), io.StringIO()
+        ctx = patch.dict(os.environ, env) if env else __import__("contextlib").nullcontext()
+        with ctx, redirect_stdout(out), redirect_stderr(err):
+            rc = cli_main(argv)
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_unwritable_db_path_is_a_clean_error(self):
+        rc, out, err = self.run_cli(["--db", "/proc/nope/x.db", "recall", "q"])
+        self.assertEqual(rc, 1)
+        self.assertTrue(err.startswith("teresis: cannot open database"), err)
+        self.assertNotIn("Traceback", err)
+
+    def test_newer_schema_db_is_a_clean_error(self):
+        import sqlite3 as sq
+        from teresis import MemoryStore
+        from teresis.store import SCHEMA_VERSION
+
+        with tempfile.TemporaryDirectory() as d:
+            dbp = Path(d) / "m.db"
+            MemoryStore(dbp, embedder=None).close()
+            conn = sq.connect(dbp)
+            conn.execute(f"PRAGMA user_version={SCHEMA_VERSION + 10}")
+            conn.commit()
+            conn.close()
+            rc, out, err = self.run_cli(["--db", str(dbp), "stats"])
+        self.assertEqual(rc, 1)
+        self.assertIn("was written by a newer Teresis", err)
+        self.assertIn("Upgrade teresis", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_bad_embed_env_is_a_clean_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            rc, out, err = self.run_cli(
+                ["--db", str(Path(d) / "m.db"), "stats"],
+                env={"TERESIS_EMBED": "bogus", "TERESIS_EMBED_MODEL": "x"})
+        self.assertEqual(rc, 1)
+        self.assertTrue(err.startswith("teresis: "), err)
+        self.assertNotIn("Traceback", err)
+
+    def test_missing_ids_exit_nonzero(self):
+        from teresis import MemoryStore
+
+        with tempfile.TemporaryDirectory() as d:
+            dbp = str(Path(d) / "m.db")
+            MemoryStore(dbp, embedder=None).close()
+            for cmd in (["get", "deadbeef99"], ["forget", "deadbeef99"], ["history", "deadbeef99"]):
+                rc, out, err = self.run_cli(["--db", dbp, *cmd])
+                self.assertEqual(rc, 1, cmd)
+
+    def test_recall_as_of_iso_matches_unix(self):
+        import io
+        from contextlib import redirect_stdout
+        from teresis.cli import main as cli_main
+
+        with tempfile.TemporaryDirectory() as d:
+            dbp = str(Path(d) / "m.db")
+            for argv in (["remember", "old fact", "--db", dbp],
+                         ["recall", "old", "--db", dbp, "--as-of", "2030-01-01", "--json"],
+                         ["recall", "old", "--db", dbp, "--as-of", "2030-01-01T00:00:00Z", "--json"],
+                         ["recall", "old", "--db", dbp, "--as-of", "1893456000", "--json"]):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = cli_main(argv)
+                self.assertEqual(rc, 0, argv)
+            out = []
+            for argv in (["recall", "old", "--db", dbp, "--as-of", "2030-01-01", "--json"],
+                         ["recall", "old", "--db", dbp, "--as-of", "1893456000", "--json"]):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    cli_main(argv)
+                out.append(json.loads(buf.getvalue()))
+            self.assertEqual(len(out[0]), 1)
+            self.assertEqual([m["id"] for m in out[0]], [m["id"] for m in out[1]])
+
+    def test_recall_as_of_garbage_is_argparse_error(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as d:
+            result = subprocess.run(
+                [sys.executable, "-m", "teresis", "recall", "x", "--db", str(Path(d) / "m.db"),
+                 "--as-of", "nonsense"],
+                env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
+                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--as-of", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_conflicts_text_and_json(self):
+        import io
+        from contextlib import redirect_stdout
+        from teresis.cli import main as cli_main
+
+        with tempfile.TemporaryDirectory() as d:
+            dbp = str(Path(d) / "m.db")
+            def run(argv):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = cli_main(argv)
+                return rc, buf.getvalue()
+
+            run(["remember", "Atlas uses Postgres", "--db", dbp, "-s", "project/y"])
+            run(["remember", "Atlas uses SQLite", "--db", dbp, "-s", "project/y"])
+            rc, out = run(["conflicts", "--db", dbp, "-s", "project/y"])
+            self.assertEqual(rc, 0)
+            self.assertIn("vs [", out)
+            rc, out = run(["conflicts", "--db", dbp, "-s", "project/y", "--json"])
+            pairs = json.loads(out)
+            self.assertEqual(len(pairs), 1)
+            self.assertIn("newer", pairs[0])
+            rc, out = run(["conflicts", "--db", dbp, "-s", "project/empty"])
+            self.assertEqual((rc, out.strip()), (0, "No likely conflicts."))
+
+    def test_entities_json_parses(self):
+        import io
+        from contextlib import redirect_stdout
+        from teresis.cli import main as cli_main
+
+        with tempfile.TemporaryDirectory() as d:
+            dbp = str(Path(d) / "m.db")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                cli_main(["remember", "Atlas uses Postgres", "--db", dbp])
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli_main(["entities", "--db", dbp, "--json"])
+            self.assertEqual(rc, 0)
+            self.assertIsInstance(json.loads(buf.getvalue()), list)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli_main(["entities", "--db", dbp, "--rebuild", "--json"])
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertIn("rebuild", payload)
+            self.assertIn("entities", payload)
+
+
+class ErrorTextTests(unittest.TestCase):
+    def test_error_text(self):
+        from teresis.text import error_text
+
+        self.assertEqual(error_text(KeyError("no active memory 'x'")), "no active memory 'x'")
+        self.assertEqual(error_text(KeyError("content")), "content")
+        self.assertEqual(error_text(ValueError("plain message")), "plain message")
+        self.assertEqual(error_text(RuntimeError()), "")
