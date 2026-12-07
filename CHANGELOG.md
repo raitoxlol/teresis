@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Added
+- **`teresis conflicts`**: the `memory_conflicts` tool's contradiction list on the command line (`--scope`, `--limit`, `--json`).
+
+### Fixed
+- The CLI no longer shows a Python traceback for a database it cannot open, a database written by a newer Teresis, or a bad `TERESIS_EMBED` value: it prints `teresis: <what went wrong>` and exits 1. A newer-schema database now says so in words ("was written by a newer Teresis … Upgrade teresis.").
+- `teresis get`, `forget` and `history` exit 1 when nothing matched, like `why` already did.
+- `teresis recall --as-of` accepts an ISO 8601 date or datetime (naive = UTC), not only a unix timestamp.
+- `teresis entities --json` emits JSON, and `--rebuild` prints a one-line summary before the table.
+- MCP: an unknown tool is a proper `-32602` error instead of an internal one, a scope the server may not read is a normal tool error (`isError`), a missing tool `name` is refused cleanly, and error text no longer carries Python repr quotes (`error: 'content'` → `error: missing required argument: content`).
+- The UI's forget API returns 404 for an id that matches nothing.
+- `teresis export | head` and other early-closed pipes exit quietly.
+
 ## v0.6.0
 
 Teresis now proves it keeps facts straight. A new integrity benchmark runs it next to other memory systems, and on it Teresis now passes every check.

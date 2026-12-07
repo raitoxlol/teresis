@@ -6,7 +6,7 @@
 SQLite file and has no dependencies. It ships a Hermes memory provider, an MCP server, a local HTTP
 API, a CLI and a Python API, and all of them share the same store.
 
-Latest release: [v0.5.1](https://github.com/raitoxlol/teresis/releases/tag/v0.5.1) (2026-12-04) · Website: https://www.raitox.tech/teresis · Comparison: https://www.raitox.tech/teresis/compare · License: Apache 2.0 (`LICENSE`).
+Latest release: [v0.5.1](https://github.com/raitoxlol/teresis/releases/tag/v0.5.1) (2026-12-04); `main` is 0.6.0 (unreleased) · Website: https://www.raitox.tech/teresis · Comparison: https://www.raitox.tech/teresis/compare · License: Apache 2.0 (`LICENSE`).
 
 Works with no model; optional embeddings add semantic recall. With no model, recall uses BM25
 keyword search plus typo-tolerant trigram matching. Point `TERESIS_EMBED` at Ollama or any
@@ -421,6 +421,8 @@ teresis remember "Atlas uses PostgreSQL 16" -s project/atlas --key atlas.databas
 teresis recall "atlas db" -s project/atlas --explain
 teresis context -s project/atlas -q "fix the migration" --budget 800
 teresis history -s project/atlas --key atlas.database
+teresis conflicts -s project/atlas              # likely contradictions, for cleanup
+teresis recall "atlas db" --as-of 2026-03-01    # time-travel: unix time or ISO 8601 (naive = UTC)
 ```
 
 Development, from a checkout with no install: run `PYTHONPATH=src python3 -m teresis ...` in place
@@ -735,6 +737,14 @@ claude mcp add teresis -- teresis serve --scope project/atlas --scope user
     "command": "teresis", "args": ["serve", "--scope", "global"] } } }
 ```
 
+Codex reads TOML from `~/.codex/config.toml` — the same block `teresis setup` writes:
+
+```toml
+[mcp_servers.teresis]
+command = "teresis"
+args = ["serve", "--scope", "global"]
+```
+
 Without a persistent install, use `"command": "uvx"` with
 `"args": ["--from", "git+https://github.com/raitoxlol/teresis", "teresis", "serve", "--scope", "global"]`.
 
@@ -767,7 +777,8 @@ unchanged. On the CLI: `teresis recall QUERY --index`, then `teresis get ID...`.
 ```bash
 export TERESIS_HTTP_TOKEN="$(openssl rand -hex 16)"
 teresis http --port 7077 --scope global &
-curl -s localhost:7077/tools/memory_recall -H "Authorization: Bearer $TERESIS_HTTP_TOKEN" -d '{"query":"deploy"}'
+curl -s localhost:7077/tools/memory_recall -H "Authorization: Bearer $TERESIS_HTTP_TOKEN" \
+     -H 'Content-Type: application/json' -d '{"query":"deploy"}'
 ```
 
 It uses the same tool names and arguments as MCP. It binds to 127.0.0.1 by default.
