@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed
+- A new memory that reorders the words of an existing one ("Alice owes Bob" vs "Bob owes Alice") is no longer dropped as a near-duplicate; near-duplicate and refinement checks now require the shared terms to keep their order. The same guard applies to Hermes's write-time dedupe and candidate matching.
+
 ## v0.6.0
 
 Teresis now proves it keeps facts straight. A new integrity benchmark runs it next to other memory systems, and on it Teresis now passes every check.
