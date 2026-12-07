@@ -851,9 +851,25 @@ class Server:
                 pairs = s.conflicts(None, limit=limit)
             if not pairs:
                 return "No likely conflicts.", {"conflicts": []}
+            shown, used = [], 0
+            for p in pairs:
+                p = {k: ({**v, "content": _clip(v.get("content", ""))} if isinstance(v, dict) else v)
+                     for k, v in p.items()}
+                used += len(p["newer"]["content"]) + len(p["older"]["content"]) + 200
+                if used > MAX_TOOL_OUTPUT_CHARS:
+                    break
+                shown.append(p)
             text = "\n".join(f"{p['similarity']:.2f}  [{p['newer']['id']}] {p['newer']['content']}\n"
-                             f"      vs [{p['older']['id']}] {p['older']['content']}" for p in pairs)
-            return text, {"conflicts": pairs}
+                             f"      vs [{p['older']['id']}] {p['older']['content']}" for p in shown)
+            more = len(pairs) - len(shown)
+            if len(text) > MAX_TOOL_OUTPUT_CHARS:
+                text = text[:MAX_TOOL_OUTPUT_CHARS] + f"\n... [truncated, {len(pairs)} pairs; lower the limit]"
+            if more:
+                text += f"\n... [{more} more pair{'s' if more > 1 else ''} not shown; lower the limit]"
+            data: dict[str, Any] = {"conflicts": shown}
+            if more:
+                data["more"] = more
+            return text, data
         if name == "memory_stats":
             st = s.stats(self._scope_ok if self._restricted() else None)
             return json.dumps(st, indent=2), st

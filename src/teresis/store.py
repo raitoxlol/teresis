@@ -564,6 +564,10 @@ class MemoryStore:
         if not rejected:
             return []
         new_terms = T.term_set(content)
+        from . import claims as _claims
+        cue_free_new_terms = T.term_set(_claims._blank_spans(
+            content, [m.span() for m in _claims.CUE.finditer(content)]
+            + [m.span() for m in _CORRECTION_MARK.finditer(content)]))
         # "We moved the billing service from Fly to X": the subject is what precedes "from".
         verbs = {T._stem(t) for m in moves for t in T.tokens(m.group(0).split()[0])}
         subjects = [T.term_set(content[:m.start(1)]) - verbs - rejected for m in moves]
@@ -581,6 +585,10 @@ class MemoryStore:
             if subjects and not _REJECTS.search(content) and all(
                     (subj - terms) and (terms - new_terms - rejected) for subj in subjects):
                 continue  # both name something the other does not ("billing" vs "analytics"): another subject
+            new_extra = cue_free_new_terms - terms - rejected
+            old_extra = terms - new_terms - rejected
+            if len(new_extra) >= 2 and len(old_extra) >= 2:
+                continue  # the correction carries a second subject ("Bob ... Helix, not Vim")
             meta = json.loads(row["meta"] or "{}")
             meta["conflicts_with"] = list(dict.fromkeys([*(meta.get("conflicts_with") or []), new_id]))
             meta["corrected_by"] = new_id
