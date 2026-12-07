@@ -509,3 +509,68 @@ class NonFiniteTtlTests(StoreTests):
                 self.s.update(r.id, expires_at=bad)
             with self.assertRaisesRegex(ValueError, "expires_at must be a finite number"):
                 self.s.update(r.id, "expiry target v2", expires_at=bad)
+
+
+class SecretFieldRedactionTests(StoreTests):
+    secret = "sk-" + "A" * 28
+
+    def stored_row(self, mid):
+        import sqlite3
+        con = sqlite3.connect(self.path)
+        try:
+            row = con.execute("SELECT key, tags, meta, source FROM memories WHERE id=?", [mid]).fetchone()
+            fts = con.execute("SELECT f.key, f.tags FROM memories_fts f JOIN memories m ON m.rowid=f.rowid"
+                              " WHERE m.id=?", [mid]).fetchone()
+        finally:
+            con.close()
+        return row, fts
+
+    def test_remember_redacts_key_tags_meta_source(self):
+        meta = {"api_token": self.secret, "nested": {"deep": [self.secret]}, "count": 3}
+        r = self.s.remember("ordinary note", key=self.secret, tags=[self.secret, "plain"],
+                            meta=meta, source=self.secret)
+        row, fts = self.stored_row(r.id)
+        for cell in (*row, *fts):
+            self.assertNotIn(self.secret, str(cell))
+        self.assertIn("openai_key", r.redacted)
+        mem = self.s.get(r.id)
+        self.assertEqual(mem.meta["count"], 3)
+        self.assertIn("[REDACTED:openai_key]", mem.meta["api_token"])
+        self.assertIn("[REDACTED:openai_key]", mem.meta["nested"]["deep"][0])
+
+    def test_remember_redacts_secret_meta_keys(self):
+        r = self.s.remember("note", meta={self.secret: "value"})
+        mem = self.s.get(r.id)
+        self.assertNotIn(self.secret, mem.meta)
+        self.assertIn({"[REDACTED:openai_key]": "value"}, [mem.meta])
+
+    def test_non_secret_fields_round_trip(self):
+        r = self.s.remember("note", key="app.port", tags=["infra", "ports"],
+                            meta={"path": "/etc/app", "n": 2}, source="cli")
+        mem = self.s.get(r.id)
+        self.assertEqual((mem.key, mem.tags, mem.meta, mem.source),
+                         ("app.port", ["infra", "ports"], {"path": "/etc/app", "n": 2}, "cli"))
+        self.assertEqual(r.redacted, [])
+
+    def test_placeholder_like_fields_left_alone(self):
+        r = self.s.remember("note", key="your-api-key", tags=["example-token"],
+                            meta={"token": "your-api-key"}, source="cli")
+        mem = self.s.get(r.id)
+        self.assertEqual((mem.key, mem.meta["token"]), ("your-api-key", "your-api-key"))
+        self.assertEqual(r.redacted, [])
+
+    def test_update_fields_path_redacts(self):
+        a = self.s.remember("target", scope="p", key="app.k")
+        r = self.s.update(a.id, tags=[self.secret], meta={"api": self.secret}, source=self.secret)
+        row, fts = self.stored_row(a.id)
+        for cell in (*row, *fts):
+            self.assertNotIn(self.secret, str(cell))
+
+    def test_import_redacts_fields(self):
+        rec = {"id": "impsec0000000001", "scope": "global", "kind": "fact", "content": "ordinary",
+               "key": self.secret, "tags": [self.secret], "meta": {"t": self.secret},
+               "source": self.secret, "created_at": 1.0, "updated_at": 1.0}
+        self.s.import_([rec])
+        row, fts = self.stored_row("impsec0000000001")
+        for cell in (*row, *fts):
+            self.assertNotIn(self.secret, str(cell))

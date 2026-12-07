@@ -163,6 +163,10 @@ def _import_record(d: dict) -> dict:
             return i
         return f
 
+    key, tags, meta, source, _ = _secrets.redact_fields(
+        key=out.get("key"), tags=out.get("tags"), meta=out.get("meta"), source=out.get("source"))
+    out["key"], out["tags"], out["meta"], out["source"] = key, tags, meta, source
+
     out["importance"] = min(1.0, max(0.0, number("importance", default=0.5)))
     out["access_count"] = number("access_count", default=0, integer=True)
     out["created_at"] = number("created_at", required=True)
@@ -470,6 +474,9 @@ class MemoryStore:
         redacted: list[str] = []
         if scrub_secrets:
             content, redacted = _secrets.redact_secrets(content)
+            key, tags, meta, source, field_kinds = _secrets.redact_fields(
+                key=key, tags=list(tags), meta=meta, source=source)
+            redacted += [k for k in field_kinds if k not in redacted]
             if redacted:
                 log.warning("memory content contained %s; stored redacted", ", ".join(redacted))
         scope = scope.strip("/") or "global"
@@ -714,6 +721,15 @@ class MemoryStore:
             if "expires_at" in changes and changes["expires_at"] is not None \
                     and not math.isfinite(float(changes["expires_at"])):
                 raise ValueError("expires_at must be a finite number")
+            if any(k in changes for k in ("tags", "meta", "source")):
+                _, tags, meta, source, _ = _secrets.redact_fields(
+                    tags=changes.get("tags"), meta=changes.get("meta"), source=changes.get("source"))
+                if "tags" in changes:
+                    changes = {**changes, "tags": tags}
+                if "meta" in changes:
+                    changes = {**changes, "meta": meta}
+                if "source" in changes:
+                    changes = {**changes, "source": source}
             if any(k in changes for k in ("importance", "pinned", "kind", "source", "expires_at", "tags", "meta")):
                 with self._write() as c:
                     _check_revision(c, memory_id, expected_revision)

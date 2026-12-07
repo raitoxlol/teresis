@@ -692,7 +692,11 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             # A peer bundle is untrusted input. Credential-shaped spans are redacted before the
             # hash is computed, exactly as remember() does, so raw secrets never reach SQLite.
             rec["content"] = _secrets.redact_secrets(str(rec["content"]))[0]
-            rec["meta"] = json.dumps(_merge_meta(rec.get("meta")), sort_keys=True)
+            rkey, rtags, rmeta, rsource, _ = _secrets.redact_fields(
+                key=rec.get("key"), tags=rec["tags"], meta=_merge_meta(rec.get("meta")),
+                source=rec.get("source"))
+            rec["key"], rec["tags"], rec["source"] = rkey, rtags, rsource
+            rec["meta"] = json.dumps(rmeta, sort_keys=True)
             rec["content_hash"] = hashlib.sha256(
                 " ".join(str(rec["content"]).casefold().split()).encode()
             ).hexdigest()[:32]
