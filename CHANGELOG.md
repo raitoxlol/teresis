@@ -13,8 +13,6 @@
 - `recall(as_of=T)` no longer returns memories whose TTL had already expired at T; a memory still appears for an `as_of` before its expiry.
 - `remember(ttl_days=nan|inf)` and `update(expires_at=nan|inf)` raise `ValueError` instead of storing a non-finite expiry. Non-finite `candidate_ttl_days`/`episode_ttl_days` in the Hermes config fall back to their defaults with a warning instead of crashing capture.
 - The MCP stdio server answers malformed JSON-RPC correctly: non-object messages (including batch arrays) get a `-32600` reply, a request whose `jsonrpc` is not `"2.0"` or whose `method` is not a string gets `-32600` with its id, and a bad notification gets no reply.
-
-### Fixed
 - A cue'd statement about a different subject no longer supersedes an existing fact ("the analytics service uses Redis" no longer replaces "the billing service uses Postgres"), and a compound statement carrying several values for one slot is not treated as a single-value correction.
 - A "not X" correction that names a different subject ("Bob uses Helix, not Vim") no longer marks an unrelated memory as corrected or conflicting.
 - `memory_conflicts` replies now respect the tool-output cap like other tools: large conflict lists are clipped with a "more pairs not shown" note instead of returning hundreds of kilobytes.
