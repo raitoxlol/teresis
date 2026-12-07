@@ -48,7 +48,7 @@ from .hermes_setup import (  # noqa: F401
     install,
     parse_hermes_memory_file,
 )
-from .text import term_set
+from .text import same_order, term_seq, term_set
 
 log = logging.getLogger("teresis.hermes")
 
@@ -498,8 +498,9 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         except Exception:
             return None
         for m in cands:
-            relation = _review.claim_relation(mine, strip(m.content), min_overlap=0.8)
-            if relation:
+            other = strip(m.content)
+            relation = _review.claim_relation(mine, other, min_overlap=0.8)
+            if relation and same_order(term_seq(mine), term_seq(other)):
                 return ("dup" if relation == "same" else "supersede", m)
         return None
 

@@ -162,6 +162,21 @@ def term_set(text: str) -> set[str]:
     return {_stem(t) for t in tokens(text)}
 
 
+def term_seq(text: str) -> list[str]:
+    """Stemmed terms in order, repeats kept — the ordered counterpart of ``term_set``."""
+    return [_stem(t) for t in tokens(text)]
+
+
+def same_order(a: list[str], b: list[str]) -> bool:
+    """True when the terms shared by both sequences appear in the same order.
+
+    Terms present on only one side are ignored, so a refinement that adds words
+    still matches; a permutation of the same words does not.
+    """
+    shared = set(a) & set(b)
+    return [t for t in a if t in shared] == [t for t in b if t in shared]
+
+
 def jaccard(a: set[str], b: set[str]) -> float:
     if not a or not b:
         return 0.0
