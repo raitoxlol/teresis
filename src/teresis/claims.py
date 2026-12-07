@@ -59,6 +59,7 @@ class Claim:
     value: str
     frame: frozenset[str]
     polarity: frozenset[str]
+    subject: frozenset[str]
 
 
 def _blank_spans(text: str, spans: list[tuple[int, int]]) -> str:
@@ -83,9 +84,13 @@ def _claim_from_match(text: str, attribute: str, match) -> Claim:
     spans = [match.span(0)]
     spans.extend(m.span() for m in _POLARITY_SPAN.finditer(text))
     spans.extend(m.span() for m in CUE.finditer(text) if m.end() > m.start())
-    frame = frozenset(T.term_set(_blank_spans(text, spans)))
+    blanked = _blank_spans(text, spans)
+    frame = frozenset(T.term_set(blanked))
     value = _TRAILING_VALUE_PUNCT.sub("", match.group(1)).casefold()
-    return Claim(attribute, value, frame, review.polarity(text))
+    before = T.term_seq(blanked[: match.start()])
+    verb = before[-1] if before else None
+    subject = frame - {verb} if verb in frame else frame
+    return Claim(attribute, value, frame, review.polarity(text), subject)
 
 
 @lru_cache(maxsize=1024)
@@ -106,6 +111,8 @@ def _matches_for_attribute(text: str, attribute: str):
 
 
 def _frames_compatible(old: Claim, new: Claim, new_text: str, *, allow_cue_relaxation: bool = True) -> bool:
+    if (old.subject - new.subject) and (new.subject - old.subject):
+        return False  # each names something the other does not: different subjects, not a correction
     compatible = (
         old.frame <= new.frame
         or new.frame <= old.frame
@@ -240,12 +247,18 @@ def relation(old_text: str, new_text: str, *, allow_cue_relaxation: bool = True)
 
     old = parse(old_text)
     new = parse(new_text)
-    if (old is not None and new is not None
+    # A statement carrying several values for the slot ("A on port 80, B on port 443") is not a
+    # single-slot correction: one slot branch would compare only the first value. Repeating the
+    # same value ("moved to Lisbon, I live in Lisbon") stays a correction.
+    new_single_slot = new is not None and len(
+        {_TRAILING_VALUE_PUNCT.sub("", m.group(1)).casefold()
+         for m in _matches_for_attribute(new_text, new.attribute)}) <= 1
+    if (new_single_slot and old is not None
             and _slot_change_correct(old, new, old_text, new_text,
                                      allow_cue_relaxation=allow_cue_relaxation)):
         return "correct"
 
-    if new is not None and CUE.search(new_text):
+    if new_single_slot and CUE.search(new_text):
         for old_match in _matches_for_attribute(old_text, new.attribute):
             old_slot = _claim_from_match(old_text, new.attribute, old_match)
             if _slot_change_correct(old_slot, new, old_text, new_text,
