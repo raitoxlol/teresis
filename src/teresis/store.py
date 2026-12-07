@@ -474,6 +474,10 @@ class MemoryStore:
                 log.warning("memory content contained %s; stored redacted", ", ".join(redacted))
         scope = scope.strip("/") or "global"
         importance = min(1.0, max(0.0, float(importance)))
+        if ttl_days is not None and not math.isfinite(float(ttl_days)):
+            raise ValueError("ttl_days must be a finite number")
+        if _expires_specified and _expires_at is not None and not math.isfinite(float(_expires_at)):
+            raise ValueError("expires_at must be a finite number")
         tag_str = " ".join(dict.fromkeys(t.strip().lower().replace(" ", "-") for t in tags if t.strip()))
         h = T.content_hash(content)
         now = self.clock()
@@ -707,6 +711,9 @@ class MemoryStore:
         if old is None or old.superseded_by or old.deleted_at:
             raise KeyError(f"no active memory {memory_id!r}")
         if content is None or content.strip() == old.content:
+            if "expires_at" in changes and changes["expires_at"] is not None \
+                    and not math.isfinite(float(changes["expires_at"])):
+                raise ValueError("expires_at must be a finite number")
             if any(k in changes for k in ("importance", "pinned", "kind", "source", "expires_at", "tags", "meta")):
                 with self._write() as c:
                     _check_revision(c, memory_id, expected_revision)

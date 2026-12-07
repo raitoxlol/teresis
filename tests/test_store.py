@@ -486,3 +486,26 @@ class AsOfExpiryTests(StoreTests):
         ids = [m.id for m in self.s.recall("fact", lexical_only=True, as_of=created + 1)]
         self.assertIn(timed.id, ids)
         self.assertIn(keep.id, ids)
+
+
+class NonFiniteTtlTests(StoreTests):
+    def test_remember_rejects_non_finite_ttl(self):
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaisesRegex(ValueError, "ttl_days must be a finite number", msg=repr(bad)):
+                self.s.remember("ttl check", ttl_days=bad)
+            with self.assertRaisesRegex(ValueError, "expires_at must be a finite number", msg=repr(bad)):
+                self.s.remember("ttl check", _expires_at=bad, _expires_specified=True)
+        self.assertEqual(self.s.stats()["total"], 0)
+
+    def test_negative_finite_ttl_is_born_expired(self):
+        r = self.s.remember("already gone", ttl_days=-1)
+        self.assertIsNotNone(self.s.get(r.id))
+        self.assertEqual(self.s.recall("already gone", lexical_only=True), [])
+
+    def test_update_rejects_non_finite_expires_at(self):
+        r = self.s.remember("expiry target")
+        for bad in (float("nan"), float("inf")):
+            with self.assertRaisesRegex(ValueError, "expires_at must be a finite number"):
+                self.s.update(r.id, expires_at=bad)
+            with self.assertRaisesRegex(ValueError, "expires_at must be a finite number"):
+                self.s.update(r.id, "expiry target v2", expires_at=bad)

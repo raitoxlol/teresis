@@ -296,6 +296,20 @@ def authorized_read_scopes(read_scopes: List[str]) -> List[str]:
                               if scope_allowed(s, read_scopes)))
 
 
+def _ttl_config(config: Dict[str, Any], key: str, default: float) -> float | None:
+    """A ttl_days config value, or None for "no expiry".
+
+    A non-finite value in config must not crash a capture hook: warn and use the default."""
+    try:
+        v = float(config.get(key, default))
+    except (TypeError, ValueError):
+        v = float("nan")
+    if not math.isfinite(v):
+        log.warning("ignoring non-finite %s in config; using the default %s", key, default)
+        v = float(default)
+    return v or None
+
+
 def _min_score(config: Dict[str, Any], default: float = 0.45) -> float:
     try:
         return float(config.get("prefetch_min_score", default))
@@ -596,7 +610,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         }
         if hit:  # same statement, different number: promotion revises the old row
             meta["supersedes"] = hit[1].id
-        ttl = float(self._config.get("candidate_ttl_days", _prov.DEFAULT_CANDIDATE_TTL_DAYS)) or None
+        ttl = _ttl_config(self._config, "candidate_ttl_days", _prov.DEFAULT_CANDIDATE_TTL_DAYS)
         self._remember_auto(c.content, scope=scope, kind=_prov.CANDIDATE_KIND,
                             importance=_prov.CANDIDATE_IMPORTANCE, tags=["candidate"], ttl_days=ttl,
                             source=source, meta=meta)
@@ -643,7 +657,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                 self._remember_episode(
                     f"{who}: {_trim(authored, 600)}\nAssistant: {_trim(assistant_content, 900)}",
                     importance=0.2,
-                    ttl_days=float(self._config.get("episode_ttl_days", 0)) or None,
+                    ttl_days=_ttl_config(self._config, "episode_ttl_days", 0),
                     source=f"hermes:{self._platform or 'turn'}",
                     meta={**self._origin_meta(),
                           "session_id": session_id or self._session_id,
@@ -710,7 +724,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                 self._remember_episode(
                     f"Context compaction checkpoint: {len(msgs)} messages ({users} user-role) in session "
                     f"{self._session_id or 'unknown'}",
-                    importance=0.1, ttl_days=float(self._config.get("episode_ttl_days", 0)) or None,
+                    importance=0.1, ttl_days=_ttl_config(self._config, "episode_ttl_days", 0),
                     source="hermes:pre-compress",
                     meta={"session_id": self._session_id, "origin": _prov.SYSTEM_TURN, "trust": "system"},
                 )
@@ -734,7 +748,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             task, result = _secrets.redact_secrets(task)[0], _secrets.redact_secrets(result)[0]
             self._remember_episode(
                 f"Delegated: {_trim(task, 300)}\nResult: {_trim(result, 600)}",
-                importance=0.3, ttl_days=float(self._config.get("episode_ttl_days", 0)) or None,
+                importance=0.3, ttl_days=_ttl_config(self._config, "episode_ttl_days", 0),
                 source="hermes:delegation", meta={"child_session_id": child_session_id},
             )
         except Exception as exc:
