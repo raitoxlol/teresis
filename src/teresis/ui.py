@@ -152,6 +152,9 @@ _INDEX = r"""<!doctype html>
   <div class="tabs">
     <button id="tabBrowse" class="on">Browse</button>
     <button id="tabSearch">Recall</button>
+    <button id="tabBlocks">Blocks</button>
+    <button id="tabTimeline">Timeline</button>
+    <button id="tabGraph">Graph</button>
     <button id="tabReview">Review <span class="tabcount" id="reviewCount" hidden>0</span></button>
     <button id="tabConflicts">Conflicts <span class="tabcount" id="conflictCount" hidden>0</span></button>
   </div>
@@ -207,6 +210,9 @@ function setMode(next) {
   mode = next;
   $("#tabBrowse").classList.toggle("on", mode === "browse");
   $("#tabSearch").classList.toggle("on", mode === "search");
+  $("#tabBlocks").classList.toggle("on", mode === "blocks");
+  $("#tabTimeline").classList.toggle("on", mode === "timeline");
+  $("#tabGraph").classList.toggle("on", mode === "graph");
   $("#tabReview").classList.toggle("on", mode === "review");
   $("#tabConflicts").classList.toggle("on", mode === "conflicts");
 }
@@ -405,7 +411,66 @@ async function loadConflicts() {
     el.addEventListener("click", (ev) => { ev.stopPropagation(); conflictAction(el); }));
 }
 
+async function loadBlocks() {
+  const scope = $("#scope").value;
+  const p = new URLSearchParams();
+  if (scope) p.set("scope", scope);
+  const data = await api("/api/blocks?" + p);
+  const blocks = data.blocks || [];
+  $("#entities").innerHTML = "";
+  $("#rows").innerHTML = blocks.length
+    ? blocks.map((b) => `<div class="row${selected === b.id ? " sel" : ""}" data-id="${esc(b.id)}">
+        <div><div class="content"><b>[${esc(b.name)}]</b> ${esc(b.content)}</div>
+          <div class="meta">${esc(b.uri)} · ${b.chars}/${b.max_chars} chars · ~${b.tokens} tok · ${fmt(b.updated_at)}</div></div>
+        <div><span class="pill pinned">block</span></div></div>`).join("")
+    : `<div class="empty">No core blocks yet. Create one with <code>teresis blocks set user "..."</code>.</div>`;
+  document.querySelectorAll("#rows .row").forEach((el) =>
+    el.addEventListener("click", () => openMemory(el.dataset.id)));
+}
+
+async function loadTimeline() {
+  const scope = $("#scope").value;
+  const p = new URLSearchParams({limit: "100"});
+  if (scope) p.set("scope", scope);
+  const data = await api("/api/timeline?" + p);
+  const evs = data.events || [];
+  $("#entities").innerHTML = "";
+  $("#rows").innerHTML = evs.length
+    ? evs.map((m) => rowHtml(m)).join("")
+    : `<div class="empty">No timeline events yet.</div>`;
+  document.querySelectorAll("#rows .row").forEach((el) =>
+    el.addEventListener("click", () => openMemory(el.dataset.id)));
+}
+
+async function loadGraph() {
+  const scope = $("#scope").value;
+  const q = $("#q").value.trim();
+  const p = new URLSearchParams({limit: "50"});
+  if (scope) p.set("scope", scope);
+  if (q) p.set("q", q);
+  const data = await api("/api/graph?" + p);
+  const rels = data.relations || [];
+  const ents = data.entities || [];
+  $("#rows").innerHTML = rels.length
+    ? rels.map((r) => `<div class="row" data-id="${esc(r.evidence_id)}">
+        <div><div class="content"><b>${esc(r.subject)}</b> → <code>${esc(r.predicate)}</code> → <b>${esc(r.object)}</b></div>
+          <div class="meta">${esc(r.scope)} · evidence ${esc(r.evidence_id)} · ${fmt(r.created_at)}</div></div>
+        <div><span class="pill">${esc(r.predicate)}</span></div></div>`).join("")
+    : `<div class="empty">No typed relations yet.</div>`;
+  document.querySelectorAll("#rows .row").forEach((el) =>
+    el.addEventListener("click", () => openMemory(el.dataset.id)));
+  $("#entities").innerHTML = ents.length
+    ? `<h2>Entities (${ents.length})</h2><div class="chips">` +
+      ents.map((e) => `<span class="chip${e.explicit ? " explicit" : ""}" data-key="${esc(e.key)}">${esc(e.name)} <b>${e.memories}</b></span>`).join("") + `</div>`
+    : "";
+  document.querySelectorAll("#entities .chip").forEach((el) =>
+    el.addEventListener("click", () => { $("#q").value = el.dataset.key; setMode("search"); loadList(); }));
+}
+
 async function loadList() {
+  if (mode === "blocks") return loadBlocks();
+  if (mode === "timeline") return loadTimeline();
+  if (mode === "graph") return loadGraph();
   if (mode === "review") return loadReview();
   if (mode === "conflicts") return loadConflicts();
   const q = $("#q").value.trim();
@@ -492,6 +557,9 @@ $("#scope").addEventListener("change", loadList);
 $("#kind").addEventListener("change", loadList);
 $("#tabBrowse").onclick = () => { setMode("browse"); $("#q").value = ""; loadList(); };
 $("#tabSearch").onclick = () => { setMode("search"); $("#q").focus(); loadList(); };
+$("#tabBlocks").onclick = () => { setMode("blocks"); loadList(); };
+$("#tabTimeline").onclick = () => { setMode("timeline"); loadList(); };
+$("#tabGraph").onclick = () => { setMode("graph"); loadList(); };
 $("#tabReview").onclick = () => { setMode("review"); loadList(); };
 $("#tabConflicts").onclick = () => { setMode("conflicts"); loadList(); };
 loadStats().then(loadList).catch((e) => toast(e.message));
@@ -588,6 +656,57 @@ def make_handler(store: MemoryStore, token: str | None = None):
                     scope = (qs.get("scope") or [None])[0]
                     limit = max(0, min(int((qs.get("limit") or ["500"])[0]), 500))
                     self._json(store.conflicts(scope or None, limit=limit))
+                elif path == "/api/blocks":
+                    qs = parse_qs(urlparse(self.path).query)
+                    scope = (qs.get("scope") or [None])[0]
+                    self._json({"blocks": store.list_blocks(scope or None)})
+                elif path == "/api/timeline":
+                    qs = parse_qs(urlparse(self.path).query)
+                    scope = (qs.get("scope") or [None])[0]
+                    limit = max(1, min(int((qs.get("limit") or ["100"])[0]), 500))
+                    where = ["m.deleted_at IS NULL"]
+                    params_tl: list[Any] = []
+                    if scope:
+                        where.append("m.scope = ?")
+                        params_tl.append(scope)
+                    rows_tl = store._q(
+                        f"SELECT * FROM memories m WHERE {' AND '.join(where)}"
+                        " ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
+                        [*params_tl, limit],
+                    )
+                    from .store import Memory
+                    self._json({"events": [_json_memory(Memory.from_row(r)) for r in rows_tl]})
+                elif path == "/api/graph":
+                    qs = parse_qs(urlparse(self.path).query)
+                    scope = (qs.get("scope") or [None])[0]
+                    q = (qs.get("q") or [""])[0].strip().lower()
+                    limit = max(1, min(int((qs.get("limit") or ["50"])[0]), 200))
+                    active, aparams = store._active_sql("m")
+                    scope_sql, sparams = store._scope_filter(scope or None, bool(scope))
+                    explicit_expr = "max(me.explicit)" if store._link_explicit else "0"
+                    if q:
+                        like = f"%{q}%"
+                        ent_rows = store._q(
+                            f"SELECT e.key, e.name, e.kind, {explicit_expr} AS explicit, count(me.memory_id) AS mentions, count(me.memory_id) AS memories"
+                            " FROM entities e JOIN memory_entities me ON me.entity_key=e.key"
+                            f" JOIN memories m ON m.id=me.memory_id WHERE {active} AND {scope_sql}"
+                            " AND (lower(e.name) LIKE ? OR lower(e.key) LIKE ? OR lower(m.content) LIKE ?)"
+                            " GROUP BY e.key ORDER BY memories DESC, e.key LIMIT ?",
+                            [*aparams, *sparams, like, like, like, limit],
+                        )
+                    else:
+                        ent_rows = store._q(
+                            f"SELECT e.key, e.name, e.kind, {explicit_expr} AS explicit, count(me.memory_id) AS mentions, count(me.memory_id) AS memories"
+                            " FROM entities e JOIN memory_entities me ON me.entity_key=e.key"
+                            f" JOIN memories m ON m.id=me.memory_id WHERE {active} AND {scope_sql}"
+                            " GROUP BY e.key ORDER BY memories DESC, e.key LIMIT ?",
+                            [*aparams, *sparams, limit],
+                        )
+                    ents = [dict(r) for r in ent_rows]
+                    rels = store.relations(scope or None, inherit=bool(scope), limit=500 if q else limit)
+                    if q:
+                        rels = [r for r in rels if q in f"{r['subject']} {r['predicate']} {r['object']}".lower()][:limit]
+                    self._json({"entities": ents, "relations": rels})
                 elif path == "/api/scopes":
                     rows = store._q(
                         "SELECT scope, count(*) AS n FROM memories WHERE deleted_at IS NULL"
@@ -682,14 +801,17 @@ def make_handler(store: MemoryStore, token: str | None = None):
                     return self._json(promoted.to_dict(compact=True))
                 if path in ("/api/conflicts/keep", "/api/conflicts/dismiss"):
                     keep, other = str(body.get("keep") or ""), str(body.get("other") or "")
-                    mems = [store.get(keep), store.get(other)]
-                    if keep == other or any(m is None or m.deleted_at or m.superseded_by for m in mems):
-                        return self._error(404, "both memories must be active and different")
-                    if mems[0].scope != mems[1].scope:
-                        return self._error(409, "memories are in different scopes")
-                    if path.endswith("/dismiss"):
-                        return self._json({"dismissed": store.dismiss_conflict(keep, other)})
-                    if not store.supersede(other, keep):
+                    action = "dismiss" if path.endswith("/dismiss") else "keep"
+                    try:
+                        res = store.resolve_conflict(keep, other, action=action)
+                    except KeyError as exc:
+                        return self._error(404, str(exc).strip("'\""))
+                    except ValueError as exc:
+                        msg = str(exc)
+                        return self._error(409 if "different scopes" in msg else 404, msg)
+                    if action == "dismiss":
+                        return self._json({"dismissed": res["dismissed"]})
+                    if not res["changed"]:
                         return self._error(409, "memory changed; reload conflicts")
                     return self._json({"kept": keep, "superseded": other})
                 if path.startswith("/api/memories/") and path.endswith("/pin"):

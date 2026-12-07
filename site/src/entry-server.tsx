@@ -5,6 +5,8 @@ import {AnswerPage} from './Answer';
 import {ANSWERS} from './answers';
 
 export {ANSWERS};
+export {FAQ} from './content';
+export {RELEASE} from './data';
 
 export function renderHome() {
   return renderToString(<App />);

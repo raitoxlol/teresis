@@ -224,8 +224,18 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--index", action="store_true",
                    help="one short line per hit with its token cost; read the ones you want with `get`")
 
-    g = sub.add_parser("get", help="full text of memories by id", parents=[common])
-    g.add_argument("ids", nargs="+")
+    g = sub.add_parser("get", help="full text of memories by id or memory:// URI", parents=[common])
+    g.add_argument("ids", nargs="+", help="memory ids or memory://scope/key URIs")
+    tl = sub.add_parser("timeline", help="memories saved right before and after an id or memory:// URI", parents=[common])
+    tl.add_argument("id")
+    tl.add_argument("--before", type=int, default=3)
+    tl.add_argument("--after", type=int, default=3)
+    bl = sub.add_parser("blocks", help="named always-in-prompt core memory blocks", parents=[common])
+    bl.add_argument("action", nargs="?", default="list", choices=["list", "get", "set", "append", "delete"])
+    bl.add_argument("name", nargs="?")
+    bl.add_argument("content", nargs="?")
+    bl.add_argument("-s", "--scope", default="user")
+    bl.add_argument("--max-chars", type=int, default=1200)
 
     c = sub.add_parser("context", help="prompt-ready memory block", parents=[common])
     c.add_argument("-s", "--scope", default="global")
@@ -344,6 +354,7 @@ def build_parser() -> argparse.ArgumentParser:
     dr = sub.add_parser("doctor", help="probe the DB and check saved launcher configuration", parents=[common])
     dr.add_argument("--home", default=None)
     dr.add_argument("--embed", action="store_true", help="also ping the configured embedder")
+    dr.add_argument("--proof", action="store_true", help="run a live remember -> recall -> cleanup latency check")
 
     sy = sub.add_parser("sync", help="encrypted multi-machine sync")
     sy_sub = sy.add_subparsers(dest="sync_cmd", required=True)
@@ -504,7 +515,7 @@ def main(argv: list[str] | None = None) -> int:
 
         from .doctor import run_doctor
 
-        res = run_doctor(args.db, home=None if not args.home else Path(args.home), embed=args.embed)
+        res = run_doctor(args.db, home=None if not args.home else Path(args.home), embed=args.embed, proof=args.proof)
         if args.json:
             print(json.dumps(res, indent=2))
         else:
@@ -562,12 +573,50 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 _print_mems(mems, args.json)
         elif args.cmd == "get":
-            found = [m for m in (store.get(i) for i in dict.fromkeys(args.ids)) if m and not m.deleted_at]
-            missing = [i for i in dict.fromkeys(args.ids) if i not in {m.id for m in found}]
+            found, missing = [], []
+            for ref in dict.fromkeys(args.ids):
+                m = store.resolve_uri(ref)
+                if m and not m.deleted_at:
+                    found.append(m)
+                else:
+                    missing.append(ref)
             _print_mems(found, args.json)
             if missing:
                 print(f"not found: {', '.join(missing)}", file=sys.stderr)
                 return 1
+        elif args.cmd == "timeline":
+            mems = store.timeline(args.id, before=args.before, after=args.after)
+            _print_mems(mems, args.json)
+        elif args.cmd == "blocks":
+            if args.action == "list":
+                blocks = store.list_blocks(args.scope if args.scope else None)
+                if args.json:
+                    print(json.dumps(blocks, indent=2))
+                elif not blocks:
+                    print("no core blocks")
+                else:
+                    for b in blocks:
+                        print(f"[{b['name']}] ({b['scope']} · {b['chars']}/{b['max_chars']} chars · ~{b['tokens']} tok)\n  {b['content']}")
+            elif args.action == "get":
+                if not args.name:
+                    p.error("blocks get needs a block name")
+                m = store.resolve_uri(f"memory://{args.scope}/block.{store._clean_block_name(args.name)}")
+                if m is None or m.deleted_at:
+                    print(f"not found: {args.name}", file=sys.stderr)
+                    return 1
+                b = store._block_dict(m)
+                print(json.dumps(b, indent=2) if args.json else f"[{b['name']}] ({b['chars']}/{b['max_chars']} chars)\n{b['content']}")
+            elif args.action in ("set", "append"):
+                if not args.name or args.content is None:
+                    p.error(f"blocks {args.action} needs name and content")
+                b = store.set_block(args.name, args.content, scope=args.scope, max_chars=args.max_chars,
+                                    append=(args.action == "append"),
+                                    meta={"origin": "user-explicit-tool", "trust": "human"})
+                print(json.dumps(b, indent=2) if args.json else f"{b['status']} block {b['name']} ({b['chars']}/{b['max_chars']} chars)")
+            elif args.action == "delete":
+                if not args.name:
+                    p.error("blocks delete needs a block name")
+                print(store.delete_block(args.name, scope=args.scope))
         elif args.cmd == "context":
             print(store.context(args.scope, query=args.query, budget_tokens=args.budget))
         elif args.cmd == "update":

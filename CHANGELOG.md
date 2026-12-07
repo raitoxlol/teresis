@@ -13,8 +13,28 @@
 - MCP: an unknown tool is a proper `-32602` error instead of an internal one, a scope the server may not read is a normal tool error (`isError`), a missing tool `name` is refused cleanly, and error text no longer carries Python repr quotes (`error: 'content'` → `error: missing required argument: content`).
 - The UI's forget API returns 404 for an id that matches nothing.
 - `teresis export | head` and other early-closed pipes exit quietly.
+## v0.6.1
+
+Search got stronger without a neural model, the memory UI and MCP tools show more of what they are doing, and Homebrew is the default install.
+
+### Added
+- **Classical search with no neural model.** Recall now uses a scope-local index with TF-IDF, phrase proximity, and related-term expansion. No schema change. Hard-forget and close clear the text caches.
+- **Named core blocks** with token and character counts: `memory_blocks` and `teresis blocks`.
+- **Standing profile vs task-relevant context.** `memory_context` splits them, says when nothing matched, and shows where a fact came from.
+- **`memory://scope/key` URIs**, a three-step recall path (`index` → `memory_timeline` → `memory_get`), `memory_graph` plus `owns` relations, and metadata for conflict resolution and verified feedback.
+- **`teresis doctor --proof`**, and Memory Studio tabs for **Blocks**, **Timeline**, and **Graph**.
+- **Objective multi-provider benchmarks** on public BEIR sets (SciFact, NFCorpus, ArguAna), a zero-overlap paraphrase set, LoCoMo, and a LongMemEval_s holdout. Scripts: `bench/objective_bench.py` and `bench/fair_eval.py`.
+
+### Changed
+- **Homebrew is the default install:** `brew install raitoxlol/tap/teresis`. Without Homebrew, use `uvx --from git+https://github.com/raitoxlol/teresis teresis`. Docs no longer lead with pip.
+
+### Benchmarks
+- BEIR mean nDCG@10: 50.80 with no model (BM25 48.72, ChromaDB 48.73); 53.18 with local `all-minilm` (SciFact 72.28, NFCorpus 35.49).
+- LoCoMo (1,536 questions, no model): top-5 recall 0.684 → 0.703, p50 15.8 ms.
+- LongMemEval_s (80-question holdout, no model): 2.7487 → 2.7990 (80/80 recall@10, 0.975 recall@5).
 
 ## v0.6.0
+
 
 Teresis now proves it keeps facts straight. A new integrity benchmark runs it next to other memory systems, and on it Teresis now passes every check.
 

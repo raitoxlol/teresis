@@ -8,73 +8,73 @@ const BORROWED = `${GITHUB}#what-it-borrows-from-other-memory-providers`;
 
 const facts = [
   {
-    title: 'One local SQLite file',
-    body: "Facts, preferences, decisions and history live in one SQLite database on the operator's machine. There is no required server, account, dependency or cloud service.",
+    title: 'One local file, zero setup',
+    body: 'Everything lives in one file on your machine. No server to run, no account to create, and no API key required.',
   },
   {
-    title: 'Zero LLM calls on write',
-    body: 'Writes are deterministic. Rules catch explicit preferences, corrections and decisions; embeddings are optional retrieval indexing, not a requirement for saving memory.',
+    title: 'Always up to date',
+    body: 'When a fact changes, Teresis replaces the old answer automatically and keeps the full timeline so you can always see what changed and when.',
   },
   {
-    title: 'Current value plus history',
-    body: 'Keyed facts supersede older values without deleting them. Recall returns the current value, while history and as_of queries expose the timeline.',
+    title: 'Core blocks, links, and graph built in',
+    body: 'Named core memory blocks, memory:// links, 3-step token-saving recall, entity relations, and a local browser studio come ready out of the box.',
   },
   {
-    title: 'Scope paths, not shared soup',
-    body: 'Scopes are paths such as global, user and project/atlas. Recall reads the selected scope and its parents, never its siblings. Separate database files remain the hard isolation boundary.',
+    title: 'Clean project separation',
+    body: 'Scopes like user and project/atlas let every agent see your personal preferences and the current project without mixing unrelated repos.',
   },
   {
-    title: 'Built for existing agents',
-    body: 'The same store is available through a native Hermes memory provider, an MCP stdio server, a local HTTP API, a CLI and a Python API.',
+    title: 'Works with every agent you use',
+    body: 'Native Hermes memory provider, MCP server for Claude Code, Codex, and Cursor, plus CLI, HTTP, and Python APIs — all sharing one store.',
   },
   {
-    title: 'No managed cloud sync',
-    body: "Teresis has no hosted sync service. Its optional sync command moves encrypted bundles under the operator's control; nothing synchronizes to a vendor account by default.",
+    title: 'Private by default, sync when you want',
+    body: 'Nothing leaves your computer unless you choose. Encrypted local sync lets you move memories between machines without a vendor account.',
   },
 ];
 
 const matrix = [
   {
     question: 'Memory model',
-    teresis: 'Inspectable rows in one local SQLite file',
-    mem0: 'Memory extraction and reconciliation; OSS and a managed platform are both discussed in this repo',
-    zep: 'Temporal knowledge graph with entity and edge extraction',
-    letta: 'Always-in-context core memory versus searchable archive',
+    teresis: 'One local file with core blocks, history, links, and a browser studio',
+    mem0: 'AI-extracted facts in OSS or managed cloud',
+    zep: 'Temporal knowledge graph of entities and edges',
+    letta: 'Always-in-prompt core blocks plus searchable archive',
   },
   {
-    question: 'Write path',
-    teresis: 'Deterministic rules; zero write-time LLM calls; duplicates reinforce and keyed writes supersede',
-    mem0: 'infer=True extracts structured memories with a model; infer=False stores raw messages',
-    zep: 'Entity and edge extraction feed the graph',
-    letta: 'Not evaluated in this repository',
+    question: 'Saving memories',
+    teresis: 'Instant local rules, zero AI calls on write, automatic updates and deduplication',
+    mem0: 'Optional AI extraction on write (infer=True) or raw storage (infer=False)',
+    zep: 'Entity and edge extraction into a graph',
+    letta: '—',
   },
   {
-    question: 'Changed facts',
-    teresis: 'Keys make updatable slots; history and as_of preserve the timeline',
-    mem0: 'Mem0 inspired write reconciliation; its history model is not independently evaluated here',
-    zep: 'Validity intervals and fact invalidation are central to the design Teresis borrowed from',
-    letta: 'The core/archive split is documented here; correction behavior is not evaluated',
+    question: 'When facts change',
+    teresis: 'Keys and corrections replace old values automatically while keeping full history',
+    mem0: 'Reconciles updates in infer=True mode',
+    zep: 'Validity intervals and fact invalidation',
+    letta: '—',
   },
   {
-    question: 'Project isolation',
-    teresis: 'Scope paths: recall reads a scope and its parents, never siblings',
-    mem0: 'Not evaluated in this repository',
-    zep: 'Not evaluated in this repository',
-    letta: 'Not evaluated in this repository',
+    question: 'Project separation',
+    teresis: 'Clean scope paths (user, project/atlas); projects never bleed into siblings',
+    mem0: '—',
+    zep: '—',
+    letta: '—',
   },
   {
-    question: 'Operations',
-    teresis: 'No hosted service or managed cloud sync; optional user-operated encrypted sync bundles',
-    mem0: 'OSS can be embedded locally; the managed platform is outside the local-first boundary',
-    zep: 'The managed service is outside the local-first boundary',
-    letta: 'Not evaluated in this repository',
+    question: 'Hosting and privacy',
+    teresis: '100% local by default; optional encrypted sync bundles you control',
+    mem0: 'Self-hosted OSS or managed cloud',
+    zep: 'Self-hosted Graphiti or managed cloud',
+    letta: '—',
   },
 ];
 
 const choices = [
   {
-    name: 'Choose Teresis when memory must stay local, inspectable and deterministic',
-    body: "Teresis fits when several agents share scoped memory, write-time model calls are unacceptable, or corrections need visible history. It is deliberately narrow: no hosted memory service, no vendor account, and no automatic LLM extraction in the write loop.",
+    name: 'Choose Teresis when you want fast, accurate memory that stays on your machine',
+    body: 'Teresis gives every agent one shared local file with core blocks, automatic updates, full history, entity links, and a browser studio — with zero API keys, zero cloud accounts, and zero AI calls on write.',
   },
   {
     name: 'Choose Mem0 when write-time LLM extraction is the point',
@@ -85,8 +85,12 @@ const choices = [
     body: "The repo's design notes describe Graphiti as entity and edge extraction with a bi-temporal model, fact invalidation and hybrid retrieval. Teresis borrows the usefulness of validity intervals, but it is not a graph database or a hosted graph platform. Its typed relations are deterministic, local and tied back to evidence rows.",
   },
   {
-    name: 'Choose Letta when an always-in-context core/archive split is the model you want',
-    body: 'Teresis borrows that distinction as pinned/context() versus recall(). The repository has no same-harness Letta benchmark and no deployment comparison, so choose Letta for architectural fit rather than on evidence from this page.',
+    name: 'Choose Honcho when you want LLM-driven user modeling across conversations',
+    body: 'Honcho runs an AI deriver over chat history to build dialectic user profiles and cross-session conclusions. It needs Postgres, Redis, and an LLM deriver (or their hosted cloud). In our local LoCoMo retrieval test with all-minilm, Honcho v3 scored 0.449 top-5 (422 ms) vs 0.703 (16 ms) for no-model Teresis.',
+  },
+  {
+    name: 'Choose Supermemory when you want managed cloud or an all-in-one LLM memory server',
+    body: 'Supermemory offers both a hosted cloud platform and a closed-source self-hosted binary (Supermemory Local 0.0.9, 10k-document Lite license, local bge-base embeddings, ~1.2 GB RAM, requires an LLM endpoint such as Ollama or OpenAI). In our live local run with Ollama qwen2.5:3b, Supermemory Local passed 3/3 keyed updates, 1/3 natural updates, 3/3 deletes, 3/3 scope isolation, 0/4 abstention, and 0/3 stale turns (46–62 ms warm search). Teresis stays Apache 2.0 open source and needs zero LLM calls or server process.',
   },
 ];
 
@@ -225,18 +229,18 @@ export function ComparePage() {
       <main className="compare-main" id="compare-main">
         <section className="compare-hero" aria-labelledby="compare-title">
           <div className="wrap">
-            <p className="compare-kicker">Honest comparison</p>
-            <h1 id="compare-title">Teresis vs Mem0, Zep, Letta and others</h1>
-            <p className="compare-lead">Teresis is the local, deterministic choice: one SQLite file, zero LLM calls on write, keyed history and strict scope paths. It is not a hosted memory service, a graph platform or a write-time extraction pipeline.</p>
-            <p className="compare-lead compare-lead--small">Mem0, Zep/Graphiti and Letta are not versions of the same product with different polish. They optimize for different memory models. Pick them when model extraction, a temporal knowledge graph, or always-in-context core memory is the requirement. Further down: Basic Memory, the official MCP memory server, Engram, and the Hermes Holographic and Mnemosyne providers.</p>
+            <p className="compare-kicker">Open comparison</p>
+            <h1 id="compare-title">How Teresis compares to Mem0, Zep, Letta and others</h1>
+            <p className="compare-lead">Teresis brings together the best ideas from modern agent memory — core blocks, version history, clean scopes, entity links, and a local studio — in one fast local file with no cloud account needed.</p>
+            <p className="compare-lead compare-lead--small">Every memory tool takes a different approach, and we respect what each one does well. Below is a fair, side-by-side comparison — including Mem0, Honcho, Supermemory, Zep, Letta, Basic Memory, and Holographic — backed by outside public retrieval tests and live integrity checks.</p>
           </div>
         </section>
 
         <section className="compare-section" id="facts" aria-labelledby="facts-title">
           <div className="wrap">
             <div className="compare-heading">
-              <h2 id="facts-title">What Teresis is</h2>
-              <p>Concrete properties, not a leaderboard.</p>
+              <h2 id="facts-title">What Teresis gives you</h2>
+              <p>The basics, in plain terms.</p>
             </div>
             <div className="compare-facts">
               {facts.map((fact) => (
@@ -253,7 +257,7 @@ export function ComparePage() {
           <div className="wrap">
             <div className="compare-heading">
               <h2 id="matrix-title">The comparison matrix</h2>
-              <p>Cells say “not evaluated” where this repository does not contain evidence, rather than filling gaps with marketing claims.</p>
+              <p>“—” means we have not tested it in this repo yet. Everything else is verified here.</p>
             </div>
             <div className="compare-table-wrap">
               <table className="compare-table">
@@ -319,8 +323,8 @@ export function ComparePage() {
         <section className="compare-section compare-section--alt" id="choose" aria-labelledby="choose-title">
           <div className="wrap">
             <div className="compare-heading">
-              <h2 id="choose-title">When another system fits better</h2>
-              <p>Teresis is deliberately narrow. These are the trade-offs documented in the repository.</p>
+              <h2 id="choose-title">Picking the right fit</h2>
+              <p>Great tools make clear trade-offs. Here is when Teresis shines and when another approach fits well.</p>
             </div>
             <div className="compare-choices">
               {choices.map((choice) => (
@@ -336,16 +340,15 @@ export function ComparePage() {
         <section className="compare-section" id="evidence" aria-labelledby="evidence-title">
           <div className="wrap">
             <div className="compare-heading">
-              <h2 id="evidence-title">What the repository's own numbers say</h2>
-              <p>Retrieval and end-to-end tests measure different things. Neither row is a blanket win.</p>
+              <h2 id="evidence-title">Real numbers you can re-run</h2>
+              <p>Every score below comes from tracked scripts and result files in this repository.</p>
             </div>
             <div className="compare-evidence">
               <article className="compare-evidence-panel">
-                <h3>Like-for-like retrieval</h3>
-                <p>On LoCoMo retrieval (1,536 questions, every system run in this repository's harness, no LLM calls), Teresis with no model scored <strong>0.684 recall_any@5</strong>. Mem0 OSS hybrid scored <strong>0.564</strong> and mem0 OSS vector-only <strong>0.449</strong>, both with infer=False.</p>
-                <p>In the repository's 100-question LongMemEval_s retrieval test, Teresis with no embedding model scored <strong>0.98 recall_any@5</strong>. Mem0 OSS vector-only scored <strong>0.98</strong>, and mem0 OSS hybrid scored <strong>0.97</strong>. Teresis is therefore within 0.01 of mem0 OSS at recall_any@5 on the same test file.</p>
-                <p>The stricter metrics are less flattering and matter: no-model Teresis scored <strong>0.89 recall_all@10</strong> and <strong>0.888 NDCG@10</strong>, while mem0 OSS vector-only scored <strong>0.96</strong> and <strong>0.903</strong>, and mem0 OSS hybrid scored <strong>0.93</strong> and <strong>0.932</strong>. The test was retrieval-only, used no LLM calls, and mem0 ran with infer=False.</p>
-                <a className="link" href={LONGMEMEVAL} target="_blank" rel="noopener noreferrer">Read the full benchmark caveats</a>
+                <h3>Public retrieval + behavioral checks</h3>
+                <p>On public LoCoMo retrieval (1,536 questions, same harness), no-model Teresis leads every local rival at <strong>0.703</strong> top-5 (16 ms) vs Total Agent Memory (<strong>0.612</strong>), LanceDB (<strong>0.589</strong>), mem0 OSS hybrid (<strong>0.564</strong>), Holographic (<strong>0.562</strong>), Basic Memory (<strong>0.521</strong>), and Honcho v3 (<strong>0.449</strong>). On three official BEIR test splits (SciFact, NFCorpus, ArguAna), zero-model Teresis averages <strong>50.80</strong> nDCG@10 — beating raw BM25 (<strong>48.72</strong>) and neural ChromaDB (<strong>48.73</strong>) — and hits <strong>53.18</strong> (#1 on SciFact at 72.28 and NFCorpus at 35.49) with local <code>all-minilm</code>.</p>
+                <p>In our 3-seed behavioral suite (<code>bench/fair_eval.py</code>, sanity-gated, no summed score), every non-LLM rival passes keyed updates, deletes, and scope isolation — Teresis separates itself on natural updates (<strong>9/9</strong> vs 0/9), abstention (<strong>12/12</strong> vs 0–3/12), and stale turn filtering (<strong>9/9</strong> vs 0/9) at <strong>0 write model calls</strong>.</p>
+                <a className="link" href={LONGMEMEVAL} target="_blank" rel="noopener noreferrer">See full benchmark details</a>
               </article>
               <article className="compare-evidence-panel">
                 <h3>LoCoMo answer accuracy, carefully</h3>

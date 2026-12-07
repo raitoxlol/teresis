@@ -12,7 +12,7 @@ if (!template.includes(rootMarker)) {
 }
 
 const serverEntry = pathToFileURL(resolve(root, 'dist-server/entry-server.js')).href;
-const {renderHome, renderCompare, renderAnswer, ANSWERS} = await import(serverEntry);
+const {renderHome, renderCompare, renderAnswer, ANSWERS, FAQ, RELEASE} = await import(serverEntry);
 
 function inject(templateHtml, appHtml) {
   const html = templateHtml.replace(rootMarker, `<div id="root">${appHtml}</div>`);
@@ -62,7 +62,11 @@ function jsonLd({url, name, description, faq}) {
       isAccessibleForFree: true,
       offers: {'@type': 'Offer', price: '0', priceCurrency: 'USD'},
       image: `${SITE}/og-card.png`,
-      sameAs: [GITHUB, 'https://pypi.org/project/teresis/'],
+      softwareVersion: RELEASE.version.replace(/^v/, ''),
+      dateModified: RELEASE.date,
+      downloadUrl: `${GITHUB}/releases/latest`,
+      installUrl: `${HOME_URL}#install`,
+      sameAs: [GITHUB],
     },
     {
       '@type': 'SoftwareSourceCode',
@@ -83,7 +87,7 @@ function jsonLd({url, name, description, faq}) {
       '@id': `${url}#faq`,
       url,
       isPartOf: {'@id': `${url}#webpage`},
-      mainEntity: [{'@type': 'Question', name: faq.question, acceptedAnswer: {'@type': 'Answer', text: faq.answer}}],
+      mainEntity: (Array.isArray(faq) ? faq : [faq]).map((item) => ({'@type': 'Question', name: item.question, acceptedAnswer: {'@type': 'Answer', text: item.answer}})),
     });
   }
   const json = JSON.stringify({'@context': 'https://schema.org', '@graph': graph}).replace(/</g, '\\u003c');
@@ -95,7 +99,7 @@ function addHead(html, markup) {
   return html.replace('</head>', `${markup}\n</head>`);
 }
 
-const homeHtml = addHead(inject(template, renderHome()), jsonLd({url: HOME_URL, name: homeTitle, description: homeDescription}));
+const homeHtml = addHead(inject(template, renderHome()), jsonLd({url: HOME_URL, name: homeTitle, description: homeDescription, faq: FAQ.map(({q, a}) => ({question: q, answer: a.replace(/`/g, '')}))}));
 writeFileSync(templatePath, homeHtml);
 
 const escapeAttr = (text) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -138,13 +142,13 @@ function staticPage({slug, title, description, appHtml, faq, copy}) {
   return path;
 }
 
-const compareTitle = 'Teresis vs Mem0, Zep, Letta, Basic Memory and others: honest comparison';
-const compareDescription = 'A factual comparison of Teresis with Mem0, Zep, Letta, Basic Memory, the official MCP memory server, Engram, and the Hermes Holographic and Mnemosyne providers: storage, write path, history, trade-offs and when another system fits better.';
+const compareTitle = 'How Teresis compares to Mem0, Zep, Letta, Basic Memory and others';
+const compareDescription = 'A simple, open comparison of Teresis with Mem0, Zep, Letta, Basic Memory, the official MCP memory server, Engram, and Holographic across integrity, UX, and retrieval.';
 const comparePath = staticPage({slug: 'compare', title: compareTitle, description: compareDescription, appHtml: renderCompare()});
 
 const checks = [
   [templatePath, 'Tell your agents once'],
-  [comparePath, 'Teresis vs Mem0, Zep, Letta and others'],
+  [comparePath, 'How Teresis compares to Mem0, Zep, Letta and others'],
 ];
 for (const page of ANSWERS) {
   const answer = page.answer.join(' ').replace(/`/g, '');
