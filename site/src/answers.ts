@@ -33,8 +33,8 @@ export const ANSWERS: AnswerPageData[] = [
       'Point Claude Code and Codex at one local Teresis memory file: teresis setup registers the same MCP server in both, so a fact either agent saves can be recalled by the other.',
     question: 'How do I make Claude Code and Codex remember the same project facts?',
     answer: [
-      'Point both agents at one Teresis memory file: `teresis setup` adds the same MCP server entry to Claude Code, Codex and Cursor, pinned to one absolute SQLite path, so a fact either agent saves with memory_remember is returned by memory_recall in the other.',
-      'The file is ~/.local/share/teresis/memory.db on your machine; there is no account, hosted service or vendor sync in between.',
+      'Point your agents at one local Teresis file. Run `teresis setup` once for Claude Code, Codex, and Cursor (or `teresis hermes install --activate` for Hermes) so they all read and write the same shared memory.',
+      'Everything lives in `~/.local/share/teresis/memory.db` on your machine — no cloud account, server, or vendor sync required.',
     ],
     command: {
       label: 'Install, wire every client, then check',
@@ -129,7 +129,7 @@ export const ANSWERS: AnswerPageData[] = [
         {label: 'Corrections, main set', value: '29/30'},
         {label: 'Corrections, holdout 1', value: '17/20'},
         {label: 'Corrections, holdout 2 (written before results)', value: '13/17'},
-        {label: 'Integrity: current value shown first, Teresis 0.5.1', value: '6/6'},
+        {label: 'Integrity: current value shown first, Teresis', value: '6/6'},
         {label: 'Integrity: current value shown first, holographic / mem0 infer=False', value: '3/6 · 3/6'},
         {label: 'Integrity: stale conversation excerpt injected, Teresis / mem0', value: '0/3 · 3/3'},
       ],
@@ -154,8 +154,8 @@ export const ANSWERS: AnswerPageData[] = [
       'Teresis writes agent memory with deterministic rules and zero LLM calls, and recalls with BM25 and typo-tolerant search over one local SQLite file: no GPU, model or API key needed.',
     question: 'Is there agent memory with no LLM call on write, no GPU and no API key?',
     answer: [
-      'Teresis writes memory with deterministic rules and makes zero LLM calls on write, and recall runs BM25 keyword and typo-tolerant search over one local SQLite file, so it needs no GPU, no model and no API key.',
-      'It works with no model; optional embeddings from Ollama or any OpenAI-compatible server add semantic recall, and are off unless you set TERESIS_EMBED.',
+      'Yes. Teresis saves and searches memory right on your laptop CPU using one local file — no GPU, no model download, and no API key needed.',
+      'If you later want semantic search for paraphrased questions, you can point `TERESIS_EMBED` at Ollama or any OpenAI-compatible server anytime.',
     ],
     command: {
       label: 'Save a fact with no model, no key and no install',
@@ -183,7 +183,7 @@ export const ANSWERS: AnswerPageData[] = [
         {label: 'Model calls per write, mem0 2.2.1 infer=False (embedding)', value: '1.005'},
         {label: '200-fact run: write LLM calls, Teresis / mem0 infer=True', value: '0 · 88'},
         {label: '200-fact run: ingest time, Teresis no model / mem0 infer=True', value: '23 s · 321 s'},
-        {label: 'LoCoMo retrieval recall_any@5, Teresis no model', value: '0.684'},
+        {label: 'LoCoMo retrieval top-5 recall, Teresis no model', value: '0.703'},
         {label: 'LoCoMo retrieval recall_any@5, mem0 OSS hybrid infer=False', value: '0.564'},
       ],
       note: 'In the 200-fact run, mem0 with infer=True matched Teresis on clean accuracy; the difference is the write cost. One run with one answer model. LoCoMo retrieval: 1,536 questions, every system run in the same harness, retrieval only.',

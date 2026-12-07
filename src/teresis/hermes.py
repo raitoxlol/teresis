@@ -796,14 +796,16 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if (tool_name == "memory_why" and isinstance(args, dict)
                 and not args.get("id") and not args.get("ids")):
             return self._why_packets()
-        if tool_name in _WRITE_TOOLS and not self._write_enabled:
+        is_block_write = (tool_name == "memory_blocks"
+                          and str((args or {}).get("action") or "list") not in ("list", "get"))
+        if (tool_name in _WRITE_TOOLS or is_block_write) and not self._write_enabled:
             return json.dumps({"error": "memory writes are disabled in this agent context (subagent/cron/flush)"})
         try:
             args = dict(args or {})
             denied = self._tool_scope_error(tool_name, args)
             if denied:
                 return json.dumps({"error": denied})
-            if tool_name in ("memory_remember", "memory_update"):
+            if tool_name in ("memory_remember", "memory_update") or is_block_write:
                 # The provider, not the model, says who wrote it: this Hermes profile.
                 args["agent"] = f"hermes/{self._identity}"
             # Server's unscoped conflict query otherwise searches every profile in the DB.

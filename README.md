@@ -2,56 +2,154 @@
 
 <!-- mcp-name: io.github.raitoxlol/teresis -->
 
-*τήρησις* ("faithful keeping") — local long-term memory for AI agents. It stores everything in one
-SQLite file and has no dependencies. It ships a Hermes memory provider, an MCP server, a local HTTP
-API, a CLI and a Python API, and all of them share the same store.
+*τήρησις* ("faithful keeping") — shared local memory for your AI agents. Tell Claude Code, Codex,
+Hermes, or Cursor something once, and every agent remembers it, updates it when things change, and
+keeps it safely on your machine in one SQLite file.
 
-Latest release: [v0.5.1](https://github.com/raitoxlol/teresis/releases/tag/v0.5.1) (2026-12-04) · Website: https://www.raitox.tech/teresis · Comparison: https://www.raitox.tech/teresis/compare · License: Apache 2.0 (`LICENSE`).
+Website: https://www.raitox.tech/teresis · Comparison: https://www.raitox.tech/teresis/compare · License: Apache 2.0 (`LICENSE`).
 
-Works with no model; optional embeddings add semantic recall. With no model, recall uses BM25
-keyword search plus typo-tolerant trigram matching. Point `TERESIS_EMBED` at Ollama or any
-OpenAI-compatible embedding server to add a vector channel for paraphrases. Writes make zero LLM
-calls either way.
+Teresis works out of the box with no API key, no cloud account, and no model download. Want semantic
+search for paraphrased questions? Point `TERESIS_EMBED` at Ollama or any OpenAI-compatible server
+whenever you like. Saving memories never needs an LLM call either way.
 
-## Install
+## Quickstart
 
-On macOS or Linux with [Homebrew](https://brew.sh), install the `teresis` CLI from the tap:
+Install with [Homebrew](https://brew.sh) (macOS and Linux):
 
 ```bash
 brew install raitoxlol/tap/teresis
+teresis setup && teresis doctor --proof
 ```
 
-Without Homebrew, run it straight from GitHub with [uv](https://docs.astral.sh/uv/). Nothing is
-installed persistently; put the subcommand after `teresis`:
+`teresis setup` wires Claude Code, Codex, and Cursor to one shared memory file (use
+`teresis hermes install --activate` for Hermes), and `teresis doctor --proof` confirms
+remember → recall → cleanup in milliseconds.
+
+Without Homebrew, run directly from GitHub with [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uvx --from git+https://github.com/raitoxlol/teresis teresis --help
 ```
 
-Every example below uses the installed `teresis` command. With uvx, replace `teresis` with
-`uvx --from git+https://github.com/raitoxlol/teresis teresis`.
-
 ## Start with Hermes
 
-With Hermes installed, one command adds Teresis to your default profile:
+With Hermes installed, one command activates Teresis on your default profile:
 
 ```bash
 teresis hermes install --activate --profile default
+hermes --profile default memory status
 ```
 
-Without a persistent install, the uvx form does the same thing:
-
-```bash
-uvx --from git+https://github.com/raitoxlol/teresis teresis hermes install --activate --profile default
-```
-
-Check it with `hermes --profile default memory status`.
-
-Look for `Provider:  teresis` and `Status:    available`. Start a new session. To check memory
-across sessions, ask Hermes to use `memory_remember` to save a test fact, then use `memory_recall`
-in a fresh session to find it. No embedding model or API key is required by Teresis. See
+Look for `Provider:  teresis` and `Status:    available`, then start a new session. See
 [Hermes Agent](#hermes-agent) for named profiles and storage options, or
-[docs/tester-guide.md](docs/tester-guide.md) for an isolated 5-minute walkthrough and known limits.
+[docs/tester-guide.md](docs/tester-guide.md) for a 5-minute walkthrough.
+
+## What makes Teresis feel effortless
+
+We studied the best ideas from every major agent memory tool and built them cleanly into one local file:
+
+- **Named core memory blocks** (`teresis blocks`, `memory_blocks`): always-in-prompt blocks like `user`, `project`, and `rules` with live character and token meters.
+- **Standing profile + task recall** (`memory_context`): separates what is always true about you from what matches the current task — and clearly says when nothing matched instead of guessing.
+- **Direct `memory://` links & 3-step recall** (`memory_recall(detail="index")` → `memory_timeline` → `memory_get`): inspect small summaries first, open nearby context, and pull full text only when needed.
+- **Automatic updates with full history**: changing a port, preference, or schedule swaps in the latest value while keeping the timeline inspectable.
+- **Entities, relations & local Memory Studio** (`teresis ui`, `memory_graph`): browse **Blocks**, **Timeline**, **Graph**, **Conflicts**, and **Review** right in your browser.
+
+## Fair multi-provider benchmark
+
+We do not sum unrelated axes into a single `/100` or `/300` score, and we do not score UX with
+points. `bench/fair_eval.py` (`bench/results/fair-eval.json`) runs every locally available system
+in its real intended mode through a mandatory 3-fact positive recall sanity gate first, reports
+raw `passed / applicable` counts (with `n/a` excluded, never counted as 0) across 3 seeds, and
+keeps **Cost & Speed** and **Outside Public Retrieval** in separate tables:
+
+### Behavioral accuracy (raw passed/applicable, sanity-gated)
+
+| System | Keyed update | Natural update | True forget | Scope isolation | Abstention | Stale turn | Seeds / status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **Teresis (no model)** | **9/9** | **9/9** | **9/9** | **9/9** | **12/12** | **9/9** | 3 seeds |
+| **Teresis (`all-minilm`)** | **3/3** | **3/3** | **3/3** | **3/3** | **4/4** | **3/3** | 1 seed |
+| Basic Memory 1.0 (hybrid) | 9/9 | 0/9 | 9/9 | 9/9 | 0/12 | n/a | 3 seeds |
+| Holographic (Hermes, 1 DB/scope) | 9/9 | 0/9 | 9/9 | 9/9 | 3/12 | n/a | 3 seeds |
+| mem0 OSS hybrid (`infer=False`) | 9/9 | 0/9 | 9/9 | 9/9 | 0/12 | 0/9 | 3 seeds |
+| Total Agent Memory 14.10 | 3/3 | 0/3 | 3/3 | 3/3 | 0/4 | 0/3 | 1 seed |
+| LanceDB hybrid | 9/9 | 0/9 | 9/9 | 9/9 | 0/12 | 0/9 | 3 seeds |
+| ChromaDB | 9/9 | 0/9 | 9/9 | 9/9 | 0/12 | 0/9 | 3 seeds |
+| engram-search 0.1.7 | 9/9 | 0/9 | 9/9 | n/a | 3/12 | 0/9 | 3 seeds |
+| SQLite FTS5 (BM25) | 9/9 | 0/9 | 9/9 | 9/9 | 3/12 | 0/9 | 3 seeds |
+| Supermemory Local 0.0.9 (`qwen2.5:3b`) | 3/3 | 1/3 | 3/3 | 3/3 | 0/4 | 0/3 | 1 seed (closed-source binary, local `bge-base` + Ollama) |
+| mem0 OSS (`infer=True`, local `qwen2.5:3b`) | — | — | — | — | — | — | failed sanity (2/3; 3B LLM dropped 1 fact)* |
+| Honcho v3 | — | — | — | — | — | — | skipped (local search API 500 without deriver) |
+
+\* With a hosted LLM (`gemini-3.5-flash-lite`, `bench/results/e2e-mem0-llm.json`), `mem0 infer=True`
+scored 20/20 on updates and 93/93 clean accuracy on our 200-fact E2E run — at the cost of 88
+write-time LLM calls and 321 s ingest vs 0 calls and 23 s for no-model Teresis.
+
+### Cost, speed, and outside public retrieval (LoCoMo 1,536 QAs)
+
+| System | Write calls/w | Write p50 | Query p50 | Avg tokens | LoCoMo top-5 | LoCoMo p50 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Teresis (no model)** | **0.00** | **0.8 ms** | **2.1 ms** | 24.6 | **0.703** | **15.8 ms** |
+| **Teresis (`all-minilm`)** | 1.00 | 1.0 ms | 10.7 ms | 25.8 | 0.689 | 56.4 ms |
+| Total Agent Memory 14.10 | 1.00 | 1.6 ms | 27.6 ms | 69.9 | 0.612 | 44.7 ms |
+| SQLite FTS5 (BM25) | 0.00 | 0.0 ms | 0.1 ms | 40.1 | 0.606 | 0.5 ms |
+| LanceDB hybrid | 1.00 | 2.5 ms | 16.7 ms | 70.9 | 0.589 | 19.2 ms |
+| mem0 OSS hybrid (`infer=False`) | 1.01 | 34.2 ms | 41.4 ms | 79.9 | 0.564 | 221.4 ms |
+| Holographic (Hermes) | 0.00 | 25.5 ms | 1.8 ms | 11.9 | 0.562 | 10.3 ms |
+| Basic Memory 1.0 (hybrid) | 1.00 | 131.4 ms | 14.3 ms | 16.5 | 0.521 | 122.5 ms |
+| engram-search 0.1.7 | 1.00 | 0.0 ms | 1.1 ms | 70.8 | 0.484 | 71.3 ms |
+| Honcho v3 (`all-minilm`) | — | — | — | — | 0.449 | 421.6 ms |
+| Supermemory Local 0.0.9 (`qwen2.5:3b`) | 2.00 | 63.3 ms | 54 ms warm† | 69.7 | — | — |
+| ChromaDB | 1.00 | 32.0 ms | 5.1 ms | 70.9 | 0.448 | 11.4 ms |
+
+† Supermemory Local queues writes asynchronously (`POST /ns/{ns}/document` returns in ~63 ms); warm `POST /ns/{ns}/search` after queue drain measured 46–62 ms (5,030 ms when including drain wait). Baseline server RAM is ~1.2 GB.
+
+On the untouched 80-question LongMemEval_s holdout (`bench/results/lme80-holdout-after.json`),
+no-model Teresis rose from `2.7487` (`bench/results/lme80-holdout-before.json`) to **`2.7990`**
+(`recall_any@10 1.000` [80/80], `recall_any@5 0.975`, `recall_all@10 0.900`, `NDCG@10 0.899`).
+
+### Objective public IR benchmark: BEIR + zero-overlap paraphrase (`bench/objective_bench.py`)
+
+To test general retrieval with zero home-field advantage, `bench/objective_bench.py`
+(`bench/results/beir-objective.json`) evaluates systems on three official public BEIR test splits
+(**SciFact**, **NFCorpus**, **ArguAna** — exact TREC `nDCG@10` on a 0–100 scale, ArguAna self-doc
+excluded) plus a 20-case zero-keyword-overlap paraphrase stress test (deliberately showing where
+lexical-only retrieval loses to embeddings):
+
+| System | SciFact | NFCorpus | ArguAna | BEIR Mean | Paraphrase (0-overlap) | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Teresis (`all-minilm` + classical IR)** | **72.28** | **35.49** | 51.77 | 53.18 | **98.15** | #1 on SciFact & NFCorpus |
+| LanceDB hybrid (`BM25 + all-minilm`) | 71.46 | 35.22 | **54.14** | **53.61** | 96.31 | Strongest neural hybrid mean |
+| **Teresis (no model, classical IR)** | **68.69** | **33.60** | **50.10** | **50.80** | 25.00 | Zero neural model; beats BM25 & ChromaDB |
+| ChromaDB (`all-minilm`) | 64.41 | 31.47 | 50.32 | 48.73 | **100.00** | Pure dense embeddings |
+| SQLite FTS5 (BM25) | 68.74 | 32.62 | 44.81 | 48.72 | 25.00 | Raw BM25 baseline |
+| Teresis (no model, before classical IR) | 65.48 | 32.00 | *(>600s)* | — | 25.00 | Pre-upgrade baseline (SciFact 395–609 ms) |
+| engram-search 0.1.7 | 63.85 | 32.04 | *(timeout)* | — | 64.30 | ArguAna >600s; SciFact 1055 ms p50 |
+| mem0 OSS hybrid (`infer=False`) | *(timeout)* | 34.54 | *(timeout)* | — | 96.31 | SciFact/ArguAna >600s |
+| TAM / Basic Memory / Holographic | *(timeout)* | *(timeout)* | *(timeout)* | — | 98.15 / 44.46 / 25.00 | Exceeded 600s budget on BEIR corpora |
+| Honcho v3 / Supermemory Local | skipped | skipped | skipped | — | skipped | Honcho API 500 without deriver; Supermemory needs LLM/doc across 17k docs |
+
+**Limits of these benchmarks:** We wrote the 19 behavioral scenarios in `fair_eval.py`, so an outside
+suite heavy on implied facts or paraphrases would favor frontier-LLM systems; Supermemory Local and
+local `mem0 infer=True` ran on a 3B Ollama model rather than hosted frontier models; and without
+embeddings enabled, Teresis scores 25.0 on zero-keyword-overlap paraphrases (turn on local
+`all-minilm` for 98.15).
+
+### Feature & UX comparison (no point totals)
+
+Different memory systems shine at different workflows. Here is what each offers side by side:
+
+| Capability | Teresis | Honcho | Supermemory | Mem0 | Basic Memory | Holographic |
+| --- | --- | --- | --- | --- | --- | --- |
+| Runs 100% locally, zero API keys | ✓ | Self-host (Postgres+Redis+LLM) | Local binary (needs LLM, 10k-doc Lite) | OSS (needs embedder) | ✓ | ✓ |
+| Named core blocks w/ token meter | ✓ | — | — | — | — | — |
+| Standing profile + task recall | ✓ | ✓ (LLM dialectic) | ✓ (static/dynamic) | — | — | — |
+| `memory://` URI addressing | ✓ | — | — | — | ✓ | — |
+| 3-step recall (`index`→`timeline`→`get`) | ✓ | — | — | — | — | — |
+| Keyed history & time-travel (`as_of`) | ✓ | — | — | Partial | — | — |
+| Entities & relations via MCP | ✓ | — | — | Graph tier | ✓ | — |
+| Local browser studio UI | ✓ | Dashboard | Cloud UI | Cloud UI | Obsidian | — |
+| Native Markdown note editing | Export/import | — | — | — | ✓ | — |
+| LLM extraction / user modeling | — (deterministic) | ✓ | ✓ | ✓ (`infer=True`) | — | Optional |
 
 ## Why it is built this way
 

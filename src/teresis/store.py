@@ -18,6 +18,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
+from . import classical as _classical
 from . import embed as _embed
 from . import entities as _entities
 from . import provenance as _prov
@@ -42,6 +43,7 @@ from .memory import (  # noqa: F401
 from .ranking import (  # noqa: F401
     _ASKS_TIME,
     _ENDS_WITH_QUESTION,
+    _FRAME_STEMS,
     _INDEX_TERM_MAX_CHARS,
     _INDEX_TERMS_MAX,
     _ROBERTSON_MIN_ROWS,
@@ -52,6 +54,8 @@ from .ranking import (  # noqa: F401
     _TERMS_MAX_ROWS,
     _TERMS_MAX_TERMS,
     Weights,
+    _ascii_fts_terms,
+    _cached_stem,
     _idf,
     _index_tokenizer,
     _LazyIndexTokenizer,
@@ -145,6 +149,8 @@ class MemoryStore:
         self._term_cache = _TermCache()
         # (where, params, generation) -> ((visible rows, average length), {term: document count})
         self._stats_cache: OrderedDict[tuple, tuple[tuple[int, float], dict[str, int]]] = OrderedDict()
+        # (where, params, generation) -> ScopeIndex (strictly scope-local inverted index)
+        self._scope_index_cache: OrderedDict[tuple, _classical.ScopeIndex] = OrderedDict()
         self._touch_changes = 0  # access_count writes: they cannot change any cached statistic
         self._busy = max(0.0, float(busy_timeout))
         self.read_only = False
@@ -249,6 +255,7 @@ class MemoryStore:
             c.close()
             raise
         self._stats_cache.clear()  # change counters restart with every connection
+        self._scope_index_cache.clear()
         self._touch_changes = 0
         self._ident = None if memory else self._file_ident()
 
@@ -270,7 +277,10 @@ class MemoryStore:
                 self._checkpoint_truncate()
             self._term_cache.clear()
             T.porter_stem.cache_clear()
+            _cached_stem.cache_clear()
+            self._index_terms.clear()
             self._stats_cache.clear()
+            self._scope_index_cache.clear()
             self._conn.close()
             self._ident = None  # closed for good: a late caller must not reopen (or recreate) the file
 
@@ -766,7 +776,10 @@ class MemoryStore:
         c.execute("DELETE FROM entities WHERE NOT EXISTS (SELECT 1 FROM memory_entities me WHERE me.entity_key=entities.key)")
         self._term_cache.clear()  # forgotten words do not stay behind in memory
         T.porter_stem.cache_clear()
+        _cached_stem.cache_clear()
+        self._index_terms.clear()
         self._stats_cache.clear()
+        self._scope_index_cache.clear()
         return n
 
     # ------------------------------------------------------------------ tombstones
@@ -1050,6 +1063,154 @@ class MemoryStore:
         rows = self._q("SELECT * FROM memories WHERE id=?", [memory_id])
         return Memory.from_row(rows[0]) if rows else None
 
+    def resolve_uri(self, ref: str, *, default_scope: str | None = None,
+                    allowed: Callable[[str], bool] | None = None) -> Memory | None:
+        """Resolve a memory id or ``memory://<scope>/<key>`` URI to its active memory."""
+        raw = (ref or "").strip()
+        if not raw:
+            return None
+        ok = (lambda m: m is not None and not m.deleted_at and (allowed is None or allowed(m.scope)))
+        if not raw.startswith("memory://"):
+            m = self.get(raw)
+            return m if ok(m) else None
+        path = raw[len("memory://"):].strip("/")
+        if not path:
+            return None
+        if path.startswith("id/"):
+            m = self.get(path[3:])
+            return m if ok(m) else None
+        active, aparams = self._active_sql("m")
+        parts = path.split("/")
+        # Walk right-to-left (longest scope first) using indexed (scope, key) lookups so an
+        # out-of-scope row with an ambiguous split can never shadow an allowed row.
+        for i in range(len(parts) - 1, 0, -1):
+            sc = "/".join(parts[:i])
+            key = "/".join(parts[i:])
+            if allowed is not None and not allowed(sc):
+                continue
+            rows = self._q(
+                f"SELECT * FROM memories m WHERE m.scope=? AND m.key=? AND {active} ORDER BY m.updated_at DESC LIMIT 1",
+                [sc, key, *aparams],
+            )
+            if rows:
+                return Memory.from_row(rows[0])
+        if len(parts) == 1 and default_scope:
+            sc = default_scope.strip("/") or "global"
+            if allowed is None or allowed(sc):
+                rows = self._q(
+                    f"SELECT * FROM memories m WHERE m.scope=? AND m.key=? AND {active} ORDER BY m.updated_at DESC LIMIT 1",
+                    [sc, path, *aparams],
+                )
+                if rows:
+                    return Memory.from_row(rows[0])
+        return None
+
+    def timeline(self, memory_id: str, *, before: int = 3, after: int = 3,
+                 allowed: Callable[[str], bool] | None = None) -> list[Memory]:
+        """Chronological window of active memories around ``memory_id`` in the same scope."""
+        anchor = self.resolve_uri(memory_id, allowed=allowed)
+        if anchor is None or anchor.deleted_at:
+            return []
+        before = max(0, min(50, int(before)))
+        after = max(0, min(50, int(after)))
+        active, aparams = self._active_sql("m")
+        prev_rows = self._q(
+            f"SELECT * FROM memories m WHERE m.scope=? AND {active}"
+            " AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))"
+            " ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
+            [anchor.scope, *aparams, anchor.created_at, anchor.created_at, anchor.id, before],
+        ) if before else []
+        next_rows = self._q(
+            f"SELECT * FROM memories m WHERE m.scope=? AND {active}"
+            " AND (m.created_at > ? OR (m.created_at = ? AND m.id > ?))"
+            " ORDER BY m.created_at ASC, m.id ASC LIMIT ?",
+            [anchor.scope, *aparams, anchor.created_at, anchor.created_at, anchor.id, after],
+        ) if after else []
+        return [Memory.from_row(r) for r in reversed(prev_rows)] + [anchor] + [Memory.from_row(r) for r in next_rows]
+
+    # ------------------------------------------------------------ core blocks
+    @staticmethod
+    def _clean_block_name(name: str) -> str:
+        clean = re.sub(r"[^\w.-]+", "-", (name or "").strip().lower(), flags=re.UNICODE).strip("-.")
+        if not clean:
+            raise ValueError("block name must be non-empty")
+        return clean
+
+    def _block_dict(self, m: Memory) -> dict[str, Any]:
+        meta = m.meta or {}
+        name = str(meta.get("block") or (m.key[len("block."):] if (m.key or "").startswith("block.") else (m.key or m.id)))
+        try:
+            max_chars = max(64, min(4000, int(meta.get("max_chars") or 1200)))
+        except (TypeError, ValueError):
+            max_chars = 1200
+        return {
+            "name": name,
+            "scope": m.scope,
+            "key": m.key,
+            "uri": f"memory://{m.scope}/{m.key}" if m.key else f"memory://id/{m.id}",
+            "id": m.id,
+            "content": m.content,
+            "chars": len(m.content),
+            "tokens": T.estimate_tokens(m.content),
+            "max_chars": max_chars,
+            "updated_at": m.updated_at,
+            "revision": m.revision,
+        }
+
+    def list_blocks(self, scope: str | Sequence[str] | None = None, *, inherit: bool = True,
+                    allowed: Callable[[str], bool] | None = None) -> list[dict[str, Any]]:
+        """Named always-in-prompt core memory blocks with live character and token usage."""
+        active, aparams = self._active_sql("m")
+        scope_sql, sparams = self._scope_filter(scope, inherit)
+        rows = self._q(
+            f"SELECT * FROM memories m WHERE m.pinned=1 AND m.key LIKE 'block.%' AND {active} AND {scope_sql}"
+            " ORDER BY m.scope, m.key, m.updated_at DESC",
+            [*aparams, *sparams],
+        )
+        out = []
+        for r in rows:
+            m = Memory.from_row(r)
+            if allowed is not None and not allowed(m.scope):
+                continue
+            out.append(self._block_dict(m))
+        return out
+
+    def set_block(self, name: str, content: str, *, scope: str = "user", max_chars: int = 1200,
+                  append: bool = False, source: str | None = None,
+                  meta: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Create, replace, or append to a named core memory block (pinned, keyed, budget-checked)."""
+        bname = self._clean_block_name(name)
+        sc = (scope or "user").strip("/") or "user"
+        key = f"block.{bname}"
+        limit = max(64, min(4000, int(max_chars)))
+        text = (content or "").strip()
+        if append:
+            cur = self.resolve_uri(f"memory://{sc}/{key}")
+            if cur is not None and cur.content:
+                text = f"{cur.content}\n{text}" if text else cur.content
+                try:
+                    limit = max(64, min(4000, int((cur.meta or {}).get("max_chars") or limit)))
+                except (TypeError, ValueError):
+                    pass
+        if not text:
+            raise ValueError("block content must be non-empty")
+        if len(text) > limit:
+            raise ValueError(f"block '{bname}' is {len(text)} chars, exceeding max_chars={limit}")
+        merged_meta = dict(meta or {})
+        merged_meta.update({"block": bname, "max_chars": limit})
+        res = self.remember(text, scope=sc, kind="fact", key=key, importance=1.0, pinned=True,
+                            source=source, meta=merged_meta)
+        m = self.get(res.id)
+        out = self._block_dict(m) if m is not None else {"name": bname, "scope": sc, "key": key, "id": res.id}
+        out["status"] = res.status
+        return out
+
+    def delete_block(self, name: str, *, scope: str = "user", hard: bool = True,
+                     allowed: Callable[[str], bool] | None = None) -> int:
+        bname = self._clean_block_name(name)
+        sc = (scope or "user").strip("/") or "user"
+        return self.forget(scope=sc, key=f"block.{bname}", hard=hard, allowed=allowed)
+
     def history(self, memory_id: str | None = None, *, scope: str | None = None, key: str | None = None,
                 allowed: Callable[[str], bool] | None = None) -> list[Memory]:
         """All versions of a fact, oldest first.
@@ -1244,24 +1405,38 @@ class MemoryStore:
         # One snapshot: the candidates are scored from a few columns and only the winners are then
         # read whole, so both reads must see the same rows.
         with self._snapshot():
+            idx = None
             if w.fts > 0 and (fq := T.fts_query(query)):
-                # FTS5's bm25() takes its statistics from every row in the index, so rows in scopes the
-                # caller cannot see would shift this caller's ranking. FTS finds the candidates; they
-                # are scored with BM25 statistics from the rows the caller can see (``base_where``).
-                # Every visible match is scored (no FTS5-ordered cutoff), so the result cannot depend
-                # on rows in other scopes.
-                rows = self._q(
-                    f"SELECT m.id, m.rowid, m.content, m.tags, m.key FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
-                    f"WHERE memories_fts MATCH ? AND {base_where} ORDER BY m.rowid",
-                    [fq, *base_params],
-                )
-                if rows:
-                    local = self._visible_bm25(fq, rows, base_where, base_params)
-                    rowid = {r["id"]: r["rowid"] for r in rows}
-                    top_ids = sorted(local, key=lambda mid: (-local[mid], rowid[mid]))[:n]
-                    channels["fts"] = {mid: local[mid] for mid in top_ids}
+                idx = self._get_scope_index(base_where, base_params)
+                if idx is not None:
+                    fts_ch, cos_ch, phrase_ch, rm3_ch = self._rank_lexical_indexed(fq, query, idx, n)
+                    if fts_ch:
+                        channels["fts"] = fts_ch
+                    if cos_ch:
+                        channels["tfidf_cos"] = cos_ch
+                    if phrase_ch:
+                        channels["phrase"] = phrase_ch
+                    if rm3_ch:
+                        channels["rm3"] = rm3_ch
+                else:
+                    # Fallback for active write transactions or huge (>25k visible row) scopes.
+                    rows = self._q(
+                        f"SELECT m.id, m.rowid, m.content, m.tags, m.key FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
+                        f"WHERE memories_fts MATCH ? AND {base_where} ORDER BY m.rowid",
+                        [fq, *base_params],
+                    )
+                    if rows:
+                        local = self._visible_bm25(fq, rows, base_where, base_params, raw_query=query)
+                        rowid = {r["id"]: r["rowid"] for r in rows}
+                        top_ids = sorted(local, key=lambda mid: (-local[mid], rowid[mid]))[:n]
+                        channels["fts"] = {mid: local[mid] for mid in top_ids}
 
-            if w.trigram > 0 and (tq := T.trigram_query(query)):
+            # Keep trigram active for typo fallback and short conversational queries (where partial
+            # word variants like paint/painter matter), but avoid diluting long technical queries
+            # when exact lexical retrieval already has rich matches.
+            q_unique_len = len(dict.fromkeys(T.tokens(query or "")))
+            run_trigram = w.trigram > 0 and (len(channels.get("fts", ())) < 8 or q_unique_len <= 6)
+            if run_trigram and (tq := T.trigram_query(query, max_grams=24)):
                 grams = list(dict.fromkeys(tq.split(" OR ")))  # the quoted grams as trigram_query built them
                 need = max(1, math.ceil(w.min_trigram_overlap * len(grams) - 1e-9))
                 sub = " UNION ALL ".join("SELECT rowid FROM memories_tri WHERE memories_tri MATCH ?"
@@ -1294,7 +1469,19 @@ class MemoryStore:
                 for r in self._q(f"SELECT * FROM memories WHERE id IN ({','.join('?' * len(chunk))})", chunk):
                     rows_by_id[r["id"]] = r
 
-        weights = {"fts": w.fts, "trigram": w.trigram, "vector": w.vector}
+        # Adaptive classical channel weights: sparse TF-IDF cosine shines strongest on longer docs,
+        # while short conversational memories keep primary emphasis on BM25 + RM3 + phrase + trigram.
+        avgdl = idx.avgdl if idx is not None else 20.0
+        cos_w = w.fts * (0.15 if avgdl <= 50.0 else min(0.45, 0.15 + 0.30 * ((avgdl - 50.0) / 100.0)))
+        tri_w = w.trigram if not channels.get("fts") else (w.trigram * 0.55 if q_unique_len <= 6 else w.trigram * 0.10)
+        weights = {
+            "fts": w.fts,
+            "tfidf_cos": cos_w,
+            "phrase": w.fts * 0.14,
+            "rm3": w.fts * 0.20,
+            "trigram": tri_w,
+            "vector": w.vector,
+        }
         live = {ch: s for ch, s in channels.items() if s}
         if not live:
             return []
@@ -1354,6 +1541,150 @@ class MemoryStore:
             local = self._visible_bm25(fq, rows, base_where, base_params)
         return [Memory.from_row(r) for r in sorted(rows, key=lambda r: (-local[r["id"]], r["_rowid"]))]
 
+    def _get_scope_index(self, base_where: str, base_params: list[Any]) -> _classical.ScopeIndex | None:
+        """Build or reuse a strictly scope-local in-memory posting index for ``base_where``."""
+        if self._tx_depth:
+            return None
+        params = list(base_params)
+        if base_where.startswith(_LIVE_SQL.format(a="m")):
+            params[0] = self._q("SELECT count(*) FROM memories WHERE expires_at <= ?", [params[0]])[0][0]
+        generation = (self._conn.total_changes - self._touch_changes, self._q("PRAGMA data_version")[0][0])
+        slot = (base_where, tuple(params), generation)
+        if (idx := self._scope_index_cache.get(slot)) is not None:
+            self._scope_index_cache.move_to_end(slot)
+            return idx
+        if (sc := self._stats_cache.get(slot)) is not None and (sc[0][0] < 20 or sc[0][0] > _classical._INDEX_MAX_ROWS):
+            self._stats_cache.move_to_end(slot)
+            return None
+        stat = self._q(
+            "SELECT count(*), avg(length(m.content) - length(replace(replace(m.content, ' ', ''),"
+            f" char(10), '')) + 1) FROM memories m WHERE {base_where}",
+            base_params,
+        )[0]
+        total = int(stat[0] or 0)
+        avgdl = float(stat[1] or 1.0) or 1.0
+        # Populate _stats_cache before returning even when total < 20 so _visible_stats never re-runs the aggregate.
+        if slot not in self._stats_cache:
+            self._stats_cache[slot] = ((total, avgdl), {})
+            while len(self._stats_cache) > _STATS_MAX:
+                self._stats_cache.popitem(last=False)
+        if total < 20 or total > _classical._INDEX_MAX_ROWS:
+            return None
+        rows = self._q(
+            f"SELECT m.id, m.rowid, m.content, m.tags, m.key FROM memories m WHERE {base_where} ORDER BY m.rowid",
+            base_params,
+        )
+        tokenize = _LazyIndexTokenizer()
+        try:
+            idx = _classical.ScopeIndex(rows, tokenize)
+        finally:
+            tokenize.close()
+        self._scope_index_cache[slot] = idx
+        while len(self._scope_index_cache) > 8:
+            self._scope_index_cache.popitem(last=False)
+        return idx
+
+    def _rank_lexical_indexed(
+        self,
+        fq: str,
+        raw_query: str,
+        idx: _classical.ScopeIndex,
+        n: int,
+    ) -> tuple[dict[str, float], dict[str, float], dict[str, float], dict[str, float]]:
+        """Score BM25, sparse TF-IDF cosine, phrase proximity, and scope-local RM3 PRF using ``idx``."""
+        terms = [t[1:-1].replace('""', '"') for t in fq.split(" OR ") if len(t) >= 2]
+        unique: dict[tuple[str, ...], str] = {}
+        missing = []
+        for term in terms:
+            if (words := self._index_terms.get(term)) is not None:
+                self._index_terms.move_to_end(term)
+                if words:
+                    unique.setdefault(tuple(words), term)
+            elif term.isascii():
+                words = tuple(_ascii_fts_terms(term))
+                if len(term) <= _INDEX_TERM_MAX_CHARS:
+                    while len(self._index_terms) >= _INDEX_TERMS_MAX:
+                        self._index_terms.popitem(last=False)
+                    self._index_terms[term] = words
+                if words:
+                    unique.setdefault(words, term)
+            else:
+                missing.append(term)
+        if missing:
+            tokenize = _LazyIndexTokenizer()
+            try:
+                for term, words in zip(missing, tokenize(missing)):
+                    if len(term) <= _INDEX_TERM_MAX_CHARS:
+                        while len(self._index_terms) >= _INDEX_TERMS_MAX:
+                            self._index_terms.popitem(last=False)
+                        self._index_terms[term] = tuple(words)
+                    if words:
+                        unique.setdefault(tuple(words), term)
+            finally:
+                tokenize.close()
+
+        has_content = any(len(words) > 1 or words[0] not in _FRAME_STEMS for words in unique)
+        q_toks = T.tokens(raw_query) or T.tokens(raw_query, keep_stopwords=True) if raw_query else []
+        raw_qtf = Counter(q_toks)
+        qtf_counts: Counter[str] | None = raw_qtf if (raw_query and len(unique) >= 8) else None
+        total = idx.total
+        q_spec: list[tuple[str, tuple[str, ...], float]] = []
+        q_stems: set[str] = set()
+        cos_qtf: dict[str, float] = {}
+        for words, t in unique.items():
+            q_stems.update(words)
+            cnt = max(1, raw_qtf.get(t, 1))
+            q_sub = 1.0 + math.log(cnt)
+            for w in words:
+                if not (has_content and len(words) == 1 and w in _FRAME_STEMS):
+                    cos_qtf[w] = cos_qtf.get(w, 0.0) + q_sub
+            if len(words) == 1:
+                df = idx.df(words[0])
+            else:
+                df = min((idx.df(w) for w in words), default=0)
+            idf = _idf(total, df)
+            if has_content and len(words) == 1 and words[0] in _FRAME_STEMS:
+                idf *= 0.25
+            if qtf_counts is not None:
+                qtf = min(3, qtf_counts.get(t, 1))
+                if qtf > 1:
+                    idf *= (8.0 * qtf) / (7.0 + qtf)
+            q_spec.append((words[0], words[1:], idf))
+
+        # Adaptive length normalization: short-document corpora (chat memories, avgdl <= 50)
+        # benefit from gentler length penalty (b=0.35), while longer-document corpora benefit
+        # from standard Okapi BM25 normalization (up to b=0.70).
+        b = 0.35 if idx.avgdl <= 50.0 else min(0.70, 0.35 + 0.35 * ((idx.avgdl - 50.0) / 100.0))
+        raw_bm25 = idx.bm25_score(q_spec, k1=1.2, b=b)
+        if not raw_bm25:
+            return {}, {}, {}, {}
+
+        mids = idx.mids
+        rowids = idx.rowids
+        top_idx = sorted(raw_bm25, key=lambda i: (-raw_bm25[i], rowids[i]))[: max(n, 48)]
+        fts_ch = {mids[i]: raw_bm25[i] for i in top_idx[:n]}
+
+        # Scope-local L2-normalized sublinear TF-IDF cosine (pure unigram sparse vector geometry).
+        cos_raw = idx.tfidf_cosine(cos_qtf)
+        if cos_raw:
+            top_cos = sorted(cos_raw, key=lambda i: (-cos_raw[i], rowids[i]))[:n]
+            cos_ch = {mids[i]: cos_raw[i] for i in top_cos}
+        else:
+            cos_ch = {}
+
+        # IDF-weighted phrase proximity over top 40 BM25 hits (strictly scope-local, < 2 ms).
+        p_raw = _classical.phrase_scores(raw_query, top_idx[:40], idx)
+        phrase_ch = {mids[i]: s for i, s in p_raw.items()}
+
+        # Scope-local RM3 pseudo-relevance feedback scored via Okapi BM25 over idx.
+        rm3_raw = _classical.rm3_scores(q_stems, raw_bm25, idx, k_docs=8, k_terms=10, k1=1.2, b=b)
+        if rm3_raw:
+            top_rm3 = sorted(rm3_raw, key=lambda i: (-rm3_raw[i], rowids[i]))[:n]
+            rm3_ch = {mids[i]: rm3_raw[i] for i in top_rm3}
+        else:
+            rm3_ch = {}
+        return fts_ch, cos_ch, phrase_ch, rm3_ch
+
     def _visible_stats(self, base_where: str, base_params: list[Any],
                        terms: list[str]) -> tuple[int, float, dict[str, int]]:
         """Rows matching ``base_where``: how many, their average length in words, and how many hold
@@ -1396,8 +1727,8 @@ class MemoryStore:
         return total, avgdl, df
 
     def _visible_bm25(self, fq: str, rows: list[sqlite3.Row], base_where: str,
-                      base_params: list[Any]) -> dict[str, float]:
-        """BM25 (k1=1.2, b=0.75; content 1.0, tags 0.6, key 1.5) of ``rows`` for the OR-query
+                      base_params: list[Any], *, raw_query: str | None = None) -> dict[str, float]:
+        """BM25 (k1=1.2, b=0.35; content 1.0, tags 0.6, key 1.5) of ``rows`` for the OR-query
         ``fq``, with document counts and lengths taken only from rows matching ``base_where``."""
         terms = [t[1:-1].replace('""', '"') for t in fq.split(" OR ") if len(t) >= 2]
         tokenize = _LazyIndexTokenizer()
@@ -1409,6 +1740,14 @@ class MemoryStore:
                     self._index_terms.move_to_end(term)
                     if words:
                         unique.setdefault(tuple(words), term)
+                elif term.isascii():
+                    words = tuple(_ascii_fts_terms(term))
+                    if len(term) <= _INDEX_TERM_MAX_CHARS:
+                        while len(self._index_terms) >= _INDEX_TERMS_MAX:
+                            self._index_terms.popitem(last=False)
+                        self._index_terms[term] = words
+                    if words:
+                        unique.setdefault(words, term)
                 else:
                     missing.append(term)
             if missing:
@@ -1420,13 +1759,29 @@ class MemoryStore:
                     if words:
                         unique.setdefault(tuple(words), term)
             total, avgdl, df = self._visible_stats(base_where, base_params, list(unique.values()))
-            query = [(words[0], words[1:], _idf(total, df[t])) for words, t in unique.items()]
+            has_content = any(len(words) > 1 or words[0] not in _FRAME_STEMS for words in unique)
+            # Okapi BM25 query-term TF (k3=7, capped at 3) activates only on long queries (>=8 unique terms)
+            # so short conversational queries and BM25 additivity remain unchanged.
+            qtf_counts: Counter[str] | None = None
+            if raw_query and len(unique) >= 8:
+                q_toks = T.tokens(raw_query) or T.tokens(raw_query, keep_stopwords=True)
+                qtf_counts = Counter(q_toks)
+            query = []
+            for words, t in unique.items():
+                idf = _idf(total, df[t])
+                if has_content and len(words) == 1 and words[0] in _FRAME_STEMS:
+                    idf *= 0.25
+                if qtf_counts is not None:
+                    qtf = min(3, qtf_counts.get(t, 1))
+                    if qtf > 1:
+                        idf *= (8.0 * qtf) / (7.0 + qtf)
+                query.append((words[0], words[1:], idf))
             return self._bm25_rows(rows, query, avgdl, tokenize)
         finally:
             tokenize.close()
 
     def _bm25_rows(self, rows, query, avgdl, tokenize):
-        k1, b = 1.2, 0.75
+        k1, b = 1.2, 0.35
         out: dict[str, float] = {}
         for r, (counts, dl) in zip(rows, self._term_cache.scan(rows, tokenize)):
             fields = ((counts[0], 1.0, 1 - b + b * (dl / avgdl)),
@@ -1626,11 +1981,11 @@ class MemoryStore:
 
     def context(self, scope: str | Sequence[str] = "global", *, query: str = "", budget_tokens: int = 1200, inherit: bool = True,
                 exclude_kinds: Sequence[str] = ("episode", "candidate"), touch: bool = True) -> str:
-        """A ready-to-inject prompt block: pinned + relevant + important memories within a token budget."""
+        """A ready-to-inject prompt block: standing profile + task-relevant + background memories within a token budget."""
         active, aparams = self._active_sql("m")
         scope_sql, sparams = self._scope_filter(scope, inherit)
         label_scope = scope if isinstance(scope, str) else ",".join(scope)
-        pinned = self._q(
+        pinned_rows = self._q(
             f"SELECT * FROM memories m WHERE m.pinned=1 AND {active} AND {scope_sql} ORDER BY importance DESC",
             [*aparams, *sparams],
         )
@@ -1638,36 +1993,74 @@ class MemoryStore:
         def injectable(m: Memory) -> bool:
             return _prov.injectable(m.kind, m.content, m.meta, m.source)[0]
 
-        chosen = {}
-        for r in pinned:
+        standing: dict[str, Memory] = {}
+        for r in pinned_rows:
             m = Memory.from_row(r)
             if injectable(m):
-                chosen[m.id] = m
+                standing[m.id] = m
+
+        relevant: dict[str, Memory] = {}
+        background: dict[str, Memory] = {}
+        query_str = (query or "").strip()
+        no_match = False
+
+        if query_str:
+            raw_hits = self.recall(query_str, scope=scope, inherit=inherit, k=50, exclude_kinds=exclude_kinds, touch=touch)
+            kept_hits = [m for m in self.abstain_weak(query_str, raw_hits, scope=scope, inherit=inherit) if injectable(m)]
+            if not kept_hits:
+                no_match = True
+        else:
+            kept_hits = []
 
         def line_cost(m: Memory) -> int:
-            return T.estimate_tokens(_rendering.recorded_line(m, max_chars=1200)) + 1
+            return T.estimate_tokens(_rendering.recorded_line(m, max_chars=1200, show_source=True)) + 1
 
+        note_cost = (T.estimate_tokens(_rendering.NO_MATCH_NOTE) + 1) if no_match else 0
         fixed_cost = T.estimate_tokens(
-            f"<memory scope=\"{label_scope}\">\n{_rendering.INJECT_LEAD}\n</memory>") + 1
+            f"<memory scope=\"{label_scope}\">\n{_rendering.INJECT_LEAD}\nStanding profile:\nRelevant to task:\n</memory>"
+        ) + 1 + note_cost
 
-        def fill(mems: list[Memory]) -> None:
-            used = fixed_cost + sum(line_cost(m) for m in chosen.values())
+        def all_chosen() -> set[str]:
+            return set(standing) | set(relevant) | set(background)
+
+        def used_tokens() -> int:
+            return fixed_cost + sum(line_cost(m) for grp in (standing, relevant, background) for m in grp.values())
+
+        def fill(target: dict[str, Memory], mems: list[Memory]) -> None:
+            used = used_tokens()
+            seen = all_chosen()
             for m in mems:
-                if not injectable(m) or (m.meta or {}).get("corrected_by") in chosen:
+                if not injectable(m) or (m.meta or {}).get("corrected_by") in seen:
                     continue  # its correction is already in the block: the old statement would contradict it
                 cost = line_cost(m)
-                if m.id not in chosen and used + cost <= budget_tokens:
-                    chosen[m.id] = m
+                if m.id not in seen and used + cost <= budget_tokens:
+                    target[m.id] = m
+                    seen.add(m.id)
                     used += cost
 
-        if query:  # task-relevant first, then important/recent background
-            fill(self.recall(query, scope=scope, inherit=inherit, k=50, exclude_kinds=exclude_kinds, touch=touch))
-        fill(self.recall("", scope=scope, inherit=inherit, k=200, exclude_kinds=exclude_kinds, touch=touch))
-        if not chosen:
+        if kept_hits:
+            fill(relevant, kept_hits)
+        fill(background, self.recall("", scope=scope, inherit=inherit, k=200, exclude_kinds=exclude_kinds, touch=touch))
+
+        if not (standing or relevant or background):
             return ""
+
         lines = [f"<memory scope=\"{label_scope}\">", _rendering.INJECT_LEAD]
-        for m in chosen.values():
-            lines.append(_rendering.recorded_line(m, max_chars=1200))
+        if no_match:
+            lines.append(_rendering.NO_MATCH_NOTE)
+        if standing:
+            lines.append("Standing profile:")
+            for m in standing.values():
+                lines.append(_rendering.recorded_line(m, max_chars=1200, show_source=True))
+        if relevant:
+            lines.append("Relevant to task:")
+            for m in relevant.values():
+                lines.append(_rendering.recorded_line(m, max_chars=1200, show_source=True))
+        if background:
+            if standing or relevant:
+                lines.append("Background:")
+            for m in background.values():
+                lines.append(_rendering.recorded_line(m, max_chars=1200, show_source=True))
         lines.append("</memory>")
         return "\n".join(lines)
 
@@ -1682,18 +2075,62 @@ class MemoryStore:
         rows = self._q(sql + " ORDER BY updated_at DESC LIMIT 1", params)
         return Memory.from_row(rows[0]) if rows else None
 
-    def feedback(self, memory_id: str, helpful: bool, *, step: float = 0.1) -> dict[str, Any]:
+    def feedback(self, memory_id: str, helpful: bool, *, step: float = 0.1, by: str | None = None,
+                 verified: bool = False) -> dict[str, Any]:
         """Agent rates a recalled memory: helpful ones rise, unhelpful ones sink (and are flagged at <= 0.1)."""
         delta = step if helpful else -step
+        now = self.clock()
         with self._write() as c:
-            n = c.execute(
-                "UPDATE memories SET importance=min(1.0, max(0.0, importance + ?)), updated_at=updated_at WHERE id=?",
-                [delta, memory_id],
-            ).rowcount
-        if not n:
-            raise KeyError(f"no memory {memory_id!r}")
+            row = c.execute("SELECT importance, meta FROM memories WHERE id=?", [memory_id]).fetchone()
+            if row is None:
+                raise KeyError(f"no memory {memory_id!r}")
+            try:
+                meta = json.loads(row["meta"] or "{}")
+                if not isinstance(meta, dict):
+                    meta = {}
+            except ValueError:
+                meta = {}
+            meta["last_feedback_at"] = now
+            if helpful:
+                meta["helpful_count"] = int(meta.get("helpful_count") or 0) + 1
+                if verified or by == "human":
+                    meta["verified_at"] = now
+                    if by:
+                        meta["verified_by"] = by
+            else:
+                meta["unhelpful_count"] = int(meta.get("unhelpful_count") or 0) + 1
+            c.execute(
+                "UPDATE memories SET importance=min(1.0, max(0.0, importance + ?)), meta=?, updated_at=updated_at WHERE id=?",
+                [delta, json.dumps(meta, sort_keys=True), memory_id],
+            )
         m = self.get(memory_id)
-        return {"id": memory_id, "importance": round(m.importance, 3), "flagged": m.importance <= 0.1}
+        return {
+            "id": memory_id,
+            "importance": round(m.importance, 3),
+            "flagged": m.importance <= 0.1,
+            "helpful_count": int((m.meta or {}).get("helpful_count") or 0),
+            "verified_at": (m.meta or {}).get("verified_at"),
+        }
+
+    def resolve_conflict(self, keep_id: str, other_id: str, *, action: str = "keep",
+                         allowed: Callable[[str], bool] | None = None) -> dict[str, Any]:
+        """Resolve a conflict pair by keeping one memory (superseding the other) or dismissing the pair."""
+        if keep_id == other_id:
+            raise ValueError("conflict resolution needs two different memories")
+        m_keep, m_other = self.get(keep_id), self.get(other_id)
+        if (m_keep is None or m_other is None or m_keep.deleted_at or m_other.deleted_at
+                or m_keep.superseded_by or m_other.superseded_by):
+            raise KeyError("both memories must be active and different")
+        if allowed is not None and not (allowed(m_keep.scope) and allowed(m_other.scope)):
+            raise KeyError("both memories must be active and different")
+        if m_keep.scope != m_other.scope:
+            raise ValueError("memories are in different scopes")
+        if action == "dismiss":
+            return {"action": "dismiss", "dismissed": self.dismiss_conflict(keep_id, other_id)}
+        if action != "keep":
+            raise ValueError(f"unknown conflict action {action!r}")
+        ok = self.supersede(other_id, keep_id)
+        return {"action": "keep", "kept": keep_id, "superseded": other_id, "changed": ok}
 
     def conflicts(self, scope: str | Sequence[str] | None = None, *, limit: int = 20,
                   low: float = 0.3, high: float = 0.9,
@@ -2021,12 +2458,14 @@ class MemoryStore:
         by_id = {m.id: m for m in scored}
         best: dict[str, tuple[float, str]] = {}
         for r in linked:
-            if r["entity_key"] not in anchors:
+            ek = r["entity_key"]
+            if ek not in anchors:
                 continue
-            cand = anchors[r["entity_key"]] * w.entity_hop * min(1.0, float(r["weight"]))
+            spec = 1.0 if r["explicit"] else 1.0 / math.log2(max(2, mentions[ek]))
+            cand = anchors[ek] * w.entity_hop * min(1.0, float(r["weight"])) * spec
             prev = best.get(r["memory_id"])
             if prev is None or cand > prev[0]:
-                best[r["memory_id"]] = (cand, r["entity_key"])
+                best[r["memory_id"]] = (cand, ek)
         hops = {mid: hit for mid, hit in best.items() if mid not in by_id and hit[0] >= top * 0.05}
         # Capped like every other channel (an entity can link thousands of rows), best first; plus any
         # linked row that corrects one already in the results, so that one is still ranked below it.
