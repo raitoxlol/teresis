@@ -304,3 +304,43 @@ class ToolOutputLabelTests(HardeningCase):
         text, _ = self.server.call_tool("memory_recall", {"query": "otter", "detail": "full"})
         for line in text.splitlines():
             self.assertFalse(line.startswith("INJECT"), line)
+
+
+class ErrorShapeTests(HardeningCase):
+    def tool_call(self, name, arguments=None):
+        return self.server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                   "params": {"name": name, "arguments": arguments or {}}})
+
+    def test_unknown_tool_is_invalid_params(self):
+        resp = self.tool_call("bogus_tool")
+        err = resp["error"]
+        self.assertEqual(err["code"], -32602)
+        self.assertEqual(err["message"], "unknown tool: bogus_tool")
+
+    def test_missing_tool_name_is_invalid_params(self):
+        resp = self.server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                   "params": {"arguments": {}}})
+        self.assertEqual(resp["error"]["code"], -32602)
+        self.assertEqual(resp["error"]["message"], "tools/call needs a tool name")
+
+    def test_missing_required_argument_names_it(self):
+        resp = self.tool_call("memory_remember", {})
+        self.assertTrue(resp["result"]["isError"])
+        self.assertIn("missing required argument: content",
+                      resp["result"]["content"][0]["text"])
+
+    def test_out_of_scope_is_a_tool_error_not_a_protocol_error(self):
+        resp = self.tool_call("memory_recall", {"query": "x", "scope": "hermes/other-profile"})
+        self.assertNotIn("error", resp)
+        self.assertTrue(resp["result"]["isError"])
+        self.assertIn("scope", resp["result"]["content"][0]["text"])
+
+        resp = self.tool_call("memory_update", {"id": "project/y/aaaaaaaaaaaa", "content": "x"})
+        self.assertNotIn("error", resp)
+        self.assertTrue(resp["result"]["isError"])
+
+    def test_bad_id_message_has_no_repr_quotes(self):
+        resp = self.tool_call("memory_update", {"id": "ghost", "content": "x"})
+        text = resp["result"]["content"][0]["text"]
+        self.assertIn("no active memory 'ghost'", text)
+        self.assertNotIn('"no active memory', text)
