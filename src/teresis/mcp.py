@@ -471,6 +471,24 @@ def cost_footer(cost: dict) -> str:
             f"(~{cost['more_tokens']:,} tokens)")
 
 
+_DROP = object()  # a malformed message with no reply owed (a bad notification)
+
+
+def invalid_request(msg: Any) -> dict[str, Any] | object | None:
+    """Validate one JSON-RPC message before dispatch.
+
+    Returns ``None`` when it is well-formed, ``_DROP`` when it is malformed but no reply is owed
+    (a notification, i.e. no ``id``), otherwise the ``-32600`` response to send. MCP has no
+    batching: a non-object payload — including a JSON array — is an invalid request."""
+    rid = msg.get("id") if isinstance(msg, dict) else None
+    bad = not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or not isinstance(msg.get("method"), str)
+    if not bad:
+        return None
+    if rid is None and isinstance(msg, dict):
+        return _DROP
+    return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32600, "message": "invalid request"}}
+
+
 class Server:
     def __init__(self, store: MemoryStore, default_scope: str | list[str] = "global", scope_guard=None,
                  allow_private: bool = False):
@@ -922,7 +940,10 @@ class Server:
             except json.JSONDecodeError:
                 resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
             else:
-                resp = self.handle(msg) if isinstance(msg, dict) else None
+                bad = invalid_request(msg)
+                if bad is _DROP:
+                    continue
+                resp = bad if bad is not None else self.handle(msg)
             if resp is not None:
                 out.write(json.dumps(resp) + "\n")
                 out.flush()

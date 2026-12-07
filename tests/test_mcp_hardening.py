@@ -244,3 +244,48 @@ class ClampedLimitTests(HardeningCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MalformedRequestTests(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        self.addCleanup(self.d.cleanup)
+        self.store = MemoryStore(Path(self.d.name) / "m.db", embedder=None)
+        self.addCleanup(self.store.close)
+        self.server = Server(self.store, default_scope="global")
+
+    def replies(self, payload):
+        import io
+        out = io.StringIO()
+        self.server.serve(io.StringIO(payload + "\n"), out)
+        return [json.loads(line) for line in out.getvalue().splitlines()]
+
+    def test_non_object_messages_get_invalid_request(self):
+        for payload in ("[]", "null", "5", '"x"'):
+            (resp,) = self.replies(payload)
+            self.assertEqual(resp["id"], None, payload)
+            self.assertEqual(resp["error"]["code"], -32600, payload)
+            self.assertEqual(resp["error"]["message"], "invalid request")
+
+    def test_wrong_jsonrpc_version_is_invalid_request(self):
+        (resp,) = self.replies('{"jsonrpc":"1.0","method":"ping","id":1}')
+        self.assertEqual(resp["id"], 1)
+        self.assertEqual(resp["error"]["code"], -32600)
+        self.assertEqual(resp["error"]["message"], "invalid request")
+
+    def test_bad_notification_without_id_gets_no_reply(self):
+        self.assertEqual(self.replies('{"jsonrpc":"1.0","method":"ping"}'), [])
+
+    def test_non_string_method_is_invalid_request(self):
+        for payload in ('{"jsonrpc":"2.0","method":5,"id":2}', '{"jsonrpc":"2.0","id":3}'):
+            (resp,) = self.replies(payload)
+            self.assertEqual(resp["error"]["code"], -32600, payload)
+            self.assertEqual(resp["error"]["message"], "invalid request", payload)
+
+    def test_valid_request_and_notification_unchanged(self):
+        (resp,) = self.replies('{"jsonrpc":"2.0","method":"ping","id":1}')
+        self.assertEqual(resp["id"], 1)
+        self.assertEqual(resp["result"], {})
+        self.assertEqual(self.replies('{"jsonrpc":"2.0","method":"ping"}'), [])
+        (resp,) = self.replies('{"jsonrpc":"2.0","method":"initialize","id":9,"params":{}}')
+        self.assertIn("protocolVersion", resp["result"])
