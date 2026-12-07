@@ -917,10 +917,10 @@ same scopes. Everett's compact 300-word core itself stays in its own files under
 vectors); `EVERETT_MEMORY_DB` picks another path or `off`. See Everett's
 [memory docs](https://github.com/raitoxlol/everett/blob/main/docs/memory.md).
 
-Current status (checked 2026-12-06): Everett 2.6.0 writes only to a schema-version-1 `memory.db`.
-Teresis v0.4.0 and later migrate the file to schema 4, and Everett then skips the copy and prints a
-warning; `everett learn` itself still succeeds. Until Everett supports the current schema, facts
-learned through Everett do not reach a `memory.db` that a current Teresis has opened.
+Everett 2.6.1 and later read and write the current schema-4 `memory.db` in place. They open
+files at schema 1 to 4 without migrating them and refuse newer, unknown versions without touching
+the file. Everett 2.6.0 and earlier wrote only schema 1 and skipped a file a current Teresis had
+opened, so upgrade Everett if `everett learn` prints a schema warning.
 
 ## Maintenance
 
