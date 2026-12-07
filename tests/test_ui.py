@@ -383,3 +383,23 @@ class UiLoopbackNoTokenTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UiForgetNotFoundTests(unittest.TestCase):
+    def test_forget_unknown_id_is_404(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        store = MemoryStore(Path(d.name) / "ui.db", embedder=None)
+        self.addCleanup(store.close)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(store, "tok"))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        req = urllib.request.Request(
+            base + "/api/memories/ghost/forget", data=b"{}", method="POST",
+            headers={"Authorization": "Bearer tok", "Content-Type": "application/json"})
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req)
+        self.assertEqual(ctx.exception.code, 404)
+        self.assertIn("no memory", json.loads(ctx.exception.read())["error"])
