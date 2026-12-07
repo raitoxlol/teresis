@@ -2,14 +2,17 @@
 
 ## Unreleased
 
-### Security
-- `import_` validates every record before writing (a bad bundle writes nothing): field types are checked, `importance` is clamped to [0,1] and `access_count` must be an integer >= 0. This closes a stored-XSS path where a crafted bundle put markup in a numeric column the web UI printed unescaped.
-- The web UI now escapes every server value it interpolates (`importance`, `access_count`, entity counts, block sizes, scope counts, stats values).
-- New databases are created mode 0600 (owner-only) instead of inheriting the umask, and so are their `-wal`/`-shm` files. `teresis doctor` warns — without failing — when an existing database is group/other readable, with a `chmod 600` hint. Existing files' modes are never changed.
-- Secret redaction now covers `key`, `tags`, `meta` (nested strings and dict keys) and `source`, not just `content` — on `remember`, `update`, `import_` and sync merge. Rows stored before this change keep what they contain.
-- Prompt injection through the `<memory>` wrapper is closed: stored text can no longer close or open the wrapper, scope/kind/key/id labels are flattened to one line with quotes and angle brackets removed, and `remember`/`import_` reject scopes containing control characters, quotes or angle brackets (pre-existing rows still recall).
+### Added
+- **`teresis conflicts`**: the `memory_conflicts` tool's contradiction list on the command line (`--scope`, `--limit`, `--json`).
 
 ### Fixed
+- The CLI no longer shows a Python traceback for a database it cannot open, a database written by a newer Teresis, or a bad `TERESIS_EMBED` value: it prints `teresis: <what went wrong>` and exits 1. A newer-schema database now says so in words ("was written by a newer Teresis … Upgrade teresis.").
+- `teresis get`, `forget` and `history` exit 1 when nothing matched, like `why` already did.
+- `teresis recall --as-of` accepts an ISO 8601 date or datetime (naive = UTC), not only a unix timestamp.
+- `teresis entities --json` emits JSON, and `--rebuild` prints a one-line summary before the table.
+- MCP: an unknown tool is a proper `-32602` error instead of an internal one, a scope the server may not read is a normal tool error (`isError`), a missing tool `name` is refused cleanly, and error text no longer carries Python repr quotes (`error: 'content'` → `error: missing required argument: content`).
+- The UI's forget API returns 404 for an id that matches nothing.
+- `teresis export | head` and other early-closed pipes exit quietly.
 - `recall(as_of=T)` no longer returns memories whose TTL had already expired at T; a memory still appears for an `as_of` before its expiry.
 - `remember(ttl_days=nan|inf)` and `update(expires_at=nan|inf)` raise `ValueError` instead of storing a non-finite expiry. Non-finite `candidate_ttl_days`/`episode_ttl_days` in the Hermes config fall back to their defaults with a warning instead of crashing capture.
 - The MCP stdio server answers malformed JSON-RPC correctly: non-object messages (including batch arrays) get a `-32600` reply, a request whose `jsonrpc` is not `"2.0"` or whose `method` is not a string gets `-32600` with its id, and a bad notification gets no reply.
@@ -17,6 +20,13 @@
 - A "not X" correction that names a different subject ("Bob uses Helix, not Vim") no longer marks an unrelated memory as corrected or conflicting.
 - `memory_conflicts` replies now respect the tool-output cap like other tools: large conflict lists are clipped with a "more pairs not shown" note instead of returning hundreds of kilobytes.
 - A new memory that reorders the words of an existing one ("Alice owes Bob" vs "Bob owes Alice") is no longer dropped as a near-duplicate; near-duplicate and refinement checks now require the shared terms to keep their order. The same guard applies to Hermes's write-time dedupe and candidate matching.
+
+### Security
+- `import_` validates every record before writing (a bad bundle writes nothing): field types are checked, `importance` is clamped to [0,1] and `access_count` must be an integer >= 0. This closes a stored-XSS path where a crafted bundle put markup in a numeric column the web UI printed unescaped.
+- The web UI now escapes every server value it interpolates (`importance`, `access_count`, entity counts, block sizes, scope counts, stats values).
+- New databases are created mode 0600 (owner-only) instead of inheriting the umask, and so are their `-wal`/`-shm` files. `teresis doctor` warns — without failing — when an existing database is group/other readable, with a `chmod 600` hint. Existing files' modes are never changed.
+- Secret redaction now covers `key`, `tags`, `meta` (nested strings and dict keys) and `source`, not just `content` — on `remember`, `update`, `import_` and sync merge. Rows stored before this change keep what they contain.
+- Prompt injection through the `<memory>` wrapper is closed: stored text can no longer close or open the wrapper, scope/kind/key/id labels are flattened to one line with quotes and angle brackets removed, and `remember`/`import_` reject scopes containing control characters, quotes or angle brackets (pre-existing rows still recall).
 
 ## v0.6.1
 
