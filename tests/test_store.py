@@ -361,3 +361,70 @@ class McpTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ImportValidationTests(StoreTests):
+    def base_record(self, **kw):
+        rec = {"id": "imp0000000000001", "scope": "global", "kind": "fact",
+               "content": "an imported fact", "created_at": 1.0, "updated_at": 1.0}
+        rec.update(kw)
+        return rec
+
+    def test_bad_record_writes_nothing(self):
+        bad = self.base_record(importance="</dd><script>alert(1)</script><dd>")
+        with self.assertRaises(ValueError):
+            self.s.import_([self.base_record(id="good000000000001"), bad])
+        self.assertIsNone(self.s.get("good000000000001"))
+
+    def test_field_type_rules(self):
+        from teresis.store import _import_record
+
+        for field, value, want in (
+            ("id", 5, "non-empty"), ("scope", "", "non-empty"), ("scope", "  ", "non-empty"),
+            ("content", 42, "non-empty"), ("content", None, "non-empty"),
+            ("kind", 7, "non-empty"), ("key", 3, "string or null"),
+            ("source", [], "string or null"), ("superseded_by", 9, "string or null"),
+            ("tags", {"a": 1}, "string or a list"), ("tags", ["ok", 2], "string or a list"),
+            ("meta", "{}", "object or null"),
+            ("importance", "0.5", "finite"), ("importance", float("nan"), "finite"),
+            ("importance", float("inf"), "finite"),
+            ("access_count", True, "integer"), ("access_count", 1.5, "integer"),
+            ("access_count", -1, "integer"), ("access_count", "2", "integer"),
+            ("created_at", None, "finite"), ("created_at", "1.0", "finite"),
+            ("created_at", float("nan"), "finite"), ("created_at", True, "finite"),
+            ("expires_at", "soon", "finite"), ("updated_at", float("-inf"), "finite"),
+            ("accessed_at", object(), "finite"), ("superseded_at", [], "finite"),
+            ("deleted_at", "yes", "finite"),
+        ):
+            rec = self.base_record()
+            if field == "created_at" and value is None:
+                rec.pop("created_at")
+            else:
+                rec[field] = value
+            with self.assertRaises(ValueError, msg=f"{field}={value!r}") as ctx:
+                _import_record(rec)
+            self.assertIn(f"import record {rec['id']!r}: {field} must be", str(ctx.exception))
+            self.assertIn(want, str(ctx.exception))
+
+    def test_normalisation_and_defaults(self):
+        from teresis.store import _import_record
+
+        rec = _import_record({"id": "x", "scope": "s", "content": "c", "created_at": 1})
+        self.assertEqual(rec["kind"], "fact")
+        self.assertEqual(rec["importance"], 0.5)
+        self.assertEqual(rec["access_count"], 0)
+        self.assertEqual(rec["created_at"], 1.0)
+        rec = _import_record(self.base_record(importance=7, access_count=3,
+                                              tags="a b", expires_at=10, updated_at=2))
+        self.assertEqual(rec["importance"], 1.0)
+        self.assertEqual(rec["access_count"], 3)
+        self.assertEqual(rec["expires_at"], 10.0)
+        rec = _import_record(self.base_record(tags=["a", "b"], meta={"k": 1}))
+        self.assertEqual(rec["tags"], ["a", "b"])
+
+    def test_clean_import_still_works(self):
+        n = self.s.import_([self.base_record(key="k1", tags=["t"], importance=0.9,
+                                             expires_at=self.clock.t + 100)])
+        self.assertEqual(n, 1)
+        mem = self.s.get("imp0000000000001")
+        self.assertEqual(mem.importance, 0.9)

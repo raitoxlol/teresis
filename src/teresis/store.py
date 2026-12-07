@@ -116,6 +116,62 @@ _LIVE_SQL = ("{a}.superseded_by IS NULL AND {a}.deleted_at IS NULL "
              "AND ({a}.expires_at IS NULL OR {a}.expires_at > ?)")
 
 
+def _import_record(d: dict) -> dict:
+    """One export record, normalised or refused before it is written.
+
+    ``import_`` restores fields verbatim, so a crafted bundle must not land a wrong type in a
+    column (e.g. markup in ``importance``, which the UI prints inside a template)."""
+    rid = d.get("id")
+
+    def err(field: str, want: str) -> ValueError:
+        return ValueError(f"import record {rid!r}: {field} must be {want}")
+
+    for field in ("id", "scope", "content"):
+        if not isinstance(d.get(field), str) or not d[field].strip():
+            raise err(field, "a non-empty string")
+    out = dict(d)
+    kind = d.get("kind", "fact")
+    if not isinstance(kind, str) or not kind:
+        raise err("kind", "a non-empty string")
+    out["kind"] = kind
+    for field in ("key", "source", "superseded_by"):
+        if d.get(field) is not None and not isinstance(d[field], str):
+            raise err(field, "a string or null")
+    tags = d.get("tags")
+    if tags is not None and not isinstance(tags, str) \
+            and not (isinstance(tags, list) and all(isinstance(t, str) for t in tags)):
+        raise err("tags", "a string or a list of strings")
+    if d.get("meta") is not None and not isinstance(d["meta"], dict):
+        raise err("meta", "an object or null")
+
+    def number(field: str, *, default=None, required: bool = False, integer: bool = False):
+        want = "an integer >= 0" if integer else "a finite number"
+        v = d.get(field)
+        if v is None:
+            if required:
+                raise err(field, want)
+            return default
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise err(field, want if required else want + " or null")
+        f = float(v)
+        if not math.isfinite(f):
+            raise err(field, want if required else want + " or null")
+        if integer:
+            i = int(v)
+            if i != f or i < 0:
+                raise err(field, "an integer >= 0 or null")
+            return i
+        return f
+
+    out["importance"] = min(1.0, max(0.0, number("importance", default=0.5)))
+    out["access_count"] = number("access_count", default=0, integer=True)
+    out["created_at"] = number("created_at", required=True)
+    for field in ("updated_at", "accessed_at", "expires_at", "superseded_at", "deleted_at"):
+        if field in d:
+            out[field] = number(field)
+    return out
+
+
 class MemoryStore:
     def __init__(
         self,
@@ -2689,7 +2745,8 @@ class MemoryStore:
         n = 0
         records = list(records)
         tombs = [r for r in records if isinstance(r, dict) and r.get("tombstone")]
-        records = [r for r in records if isinstance(r, dict) and not r.get("tombstone")]
+        records = [_import_record(r) for r in records
+                   if isinstance(r, dict) and not r.get("tombstone")]
         claims: dict[str, str] = {}
         for t in tombs:
             if claim := claim_hash_of(t.get("claim_hash")):

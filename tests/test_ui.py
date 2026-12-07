@@ -383,3 +383,23 @@ class UiLoopbackNoTokenTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ImportEscapingTests(unittest.TestCase):
+    def test_imported_record_with_html_in_numeric_field_is_rejected(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        store = MemoryStore(Path(d.name) / "ui.db", embedder=None)
+        self.addCleanup(store.close)
+        rec = {"id": "xss0000000000001", "scope": "global", "kind": "fact", "content": "ordinary",
+               "importance": '</dd><img src=x onerror="window.XSS=1"><dd>', "created_at": 1.0, "updated_at": 1.0}
+        with self.assertRaises(ValueError):
+            store.import_([rec])
+        self.assertIsNone(store.get("xss0000000000001"))
+
+    def test_index_has_no_raw_numeric_interpolations(self):
+        from teresis import ui
+
+        for sink in ("${m.memory.importance}", "${m.memory.access_count}", "${e.memories}",
+                     "${s[k] ?? 0}", "(${r.n})"):
+            self.assertNotIn(sink, ui._INDEX)
