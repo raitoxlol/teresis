@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed
+- A new memory that reorders the words of an existing one ("Alice owes Bob" vs "Bob owes Alice") is no longer dropped as a near-duplicate; near-duplicate and refinement checks now require the shared terms to keep their order. The same guard applies to Hermes's write-time dedupe and candidate matching.
+
 ## v0.6.1
 
 Search got stronger without a neural model, the memory UI and MCP tools show more of what they are doing, and Homebrew is the default install.
