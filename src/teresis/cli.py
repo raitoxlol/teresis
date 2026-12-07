@@ -349,6 +349,8 @@ def build_parser() -> argparse.ArgumentParser:
     st = sub.add_parser("setup", help="pin supported desktop MCP launchers to this store", parents=[common])
     st.add_argument("--home", default=None, help="home directory to configure (default ~)")
     st.add_argument("--only", default=None, help="comma-separated client ids")
+    st.add_argument("--hermes-profile", default=None,
+                    help="also activate Teresis for this Hermes profile (e.g. default)")
     st.add_argument("--dry-run", action="store_true")
 
     dr = sub.add_parser("doctor", help="probe the DB and check saved launcher configuration", parents=[common])
@@ -435,10 +437,11 @@ def main(argv: list[str] | None = None) -> int:
             if args.activate:
                 from .hermes_install import _CAPTURE_KEY, activate
 
-                if not args.profile or args.home is not None or args.link:
-                    p.error("hermes install --activate needs --profile, without --home or --link")
+                if args.home is not None or args.link:
+                    p.error("hermes install --activate cannot be combined with --home or --link")
+                profile = args.profile or "default"
                 try:
-                    res = activate(args.profile, args.db, dry_run=args.dry_run,
+                    res = activate(profile, args.db, dry_run=args.dry_run,
                                    capture_turns=args.capture_turns)
                 except (OSError, ValueError) as exc:
                     print(f"Teresis Hermes setup stopped: {exc}", file=sys.stderr)
@@ -503,7 +506,8 @@ def main(argv: list[str] | None = None) -> int:
         from .doctor import setup
 
         rows = setup(None if not args.home else Path(args.home), db=args.db,
-                     only=(args.only.split(",") if args.only else None), dry_run=args.dry_run)
+                     only=(args.only.split(",") if args.only else None), dry_run=args.dry_run,
+                     hermes_profile=args.hermes_profile)
         if args.json:
             print(json.dumps(rows, indent=2))
         else:
