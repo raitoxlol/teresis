@@ -209,3 +209,39 @@ def with_saved_note(content: str, created_at: float, *, display_content: str | N
     """Detect relative dates in the original content and annotate the displayed text."""
     shown = content if display_content is None else display_content
     return f"{shown} {saved_note(created_at)}" if has_relative_date(content) else shown
+
+
+def parse_as_of(value) -> float | None:
+    """Unix time for a time-travel query, or None.
+
+    A number (or numeric string) is a unix timestamp; any other string is read as an
+    ISO 8601 date or datetime, a naive one being UTC. Anything else raises ValueError.
+    """
+    import math
+
+    def finite(v) -> float:
+        f = float(v)
+        if not math.isfinite(f):
+            raise ValueError(f"not a finite number: {v!r}")
+        return f
+
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            number = float(text)
+        except ValueError:
+            number = None
+        if number is not None:
+            return finite(number)
+        try:  # python 3.10 fromisoformat knows neither "Z" nor lowercase "z"
+            when = dt.datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text)
+        except ValueError:
+            raise ValueError(f"as_of must be a unix time or an ISO 8601 date/datetime, got {value!r}") from None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=dt.timezone.utc)
+        return when.timestamp()
+    return finite(value)

@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__
 from .mcp import TOOLS, Server
+from .text import error_text
 from .store import MemoryStore
 
 _NAMES = {t["name"] for t in TOOLS}
@@ -115,11 +116,11 @@ def make_handler(server: Server, token: str | None):
                 text, data = server.call_tool(name, args)
                 self._send(200, {"result": text, **(data if isinstance(data, dict) else {"data": data})})
             except (KeyError, ValueError, TypeError) as exc:
-                self._send(400, {"error": str(exc)})
+                self._send(400, {"error": error_text(exc)})
             except PermissionError as exc:
-                self._send(403, {"error": str(exc)})
+                self._send(403, {"error": error_text(exc)})
             except Exception as exc:  # pragma: no cover
-                self._send(500, {"error": str(exc)})
+                self._send(500, {"error": error_text(exc)})
 
     return Handler
 
