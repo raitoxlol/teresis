@@ -187,6 +187,26 @@ class ClampedLimitTests(HardeningCase):
         _, data = self.server.call_tool("memory_conflicts", {"scope": "user", "limit": -1})
         self.assertEqual(len(data["conflicts"]), 1)
 
+    def test_conflicts_reply_respects_output_cap(self):
+        from teresis.mcp import MAX_TOOL_OUTPUT_CHARS
+        for i in range(240):
+            v = "alpha" if i % 2 == 0 else "beta"
+            self.store.remember(f"service config region {v} item{i} " + ("x " * 1900),
+                                scope="global", key=f"k{i}")
+        text, data = self.server.call_tool("memory_conflicts", {"limit": 100})
+        self.assertLessEqual(len(text), MAX_TOOL_OUTPUT_CHARS + 150)
+        self.assertLessEqual(len(json.dumps(data)), MAX_TOOL_OUTPUT_CHARS + 150)
+        self.assertTrue(data.get("more") or "truncated" in text)
+        self.assertLess(len(data["conflicts"]), 100)
+
+    def test_conflicts_small_list_unchanged(self):
+        self.store.remember("The team uses Postgres for the main datastore", scope="user")
+        self.store.remember("The team uses SQLite for the main datastore", scope="user")
+        text, data = self.server.call_tool("memory_conflicts", {"scope": "user"})
+        self.assertEqual(len(data["conflicts"]), 1)
+        self.assertNotIn("more", data)
+        self.assertNotIn("truncated", text)
+
     def test_update_importance_is_clamped_into_unit_interval(self):
         r = self.store.remember("small fact")
         self.server.call_tool("memory_update", {"id": r.id, "importance": 42.0})

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+- A cue'd statement about a different subject no longer supersedes an existing fact ("the analytics service uses Redis" no longer replaces "the billing service uses Postgres"), and a compound statement carrying several values for one slot is not treated as a single-value correction.
+- A "not X" correction that names a different subject ("Bob uses Helix, not Vim") no longer marks an unrelated memory as corrected or conflicting.
+- `memory_conflicts` replies now respect the tool-output cap like other tools: large conflict lists are clipped with a "more pairs not shown" note instead of returning hundreds of kilobytes.
+- A new memory that reorders the words of an existing one ("Alice owes Bob" vs "Bob owes Alice") is no longer dropped as a near-duplicate; near-duplicate and refinement checks now require the shared terms to keep their order. The same guard applies to Hermes's write-time dedupe and candidate matching.
+
 ## v0.6.1
 
 Search got stronger without a neural model, the memory UI and MCP tools show more of what they are doing, and Homebrew is the default install.
