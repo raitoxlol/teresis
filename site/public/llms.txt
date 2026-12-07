@@ -1,6 +1,6 @@
 # Teresis
 
-> Teresis is local long-term memory for AI agents: one SQLite file shared by Hermes, Claude Code, Codex and other MCP clients, with deterministic writes that make zero LLM calls. Latest release: v0.5.1 (2026-12-04). Free, Apache 2.0, no hosted tier.
+> Teresis is local long-term memory for AI agents: one SQLite file shared by Hermes, Claude Code, Codex and other MCP clients, with deterministic writes that make zero LLM calls. Latest release: v0.6.1 (2026-12-07). Free, Apache 2.0, no hosted tier.
 
 ## Product pages
 
@@ -21,6 +21,13 @@
 - [Benchmark result files](https://github.com/raitoxlol/teresis/tree/main/bench/results): raw published result artifacts behind the site's benchmark figures.
 - [Releases](https://github.com/raitoxlol/teresis/releases): tagged releases with wheel, sdist and teresis.pyz.
 
+## Install
+
+- Homebrew (macOS and Linux): `brew install raitoxlol/tap/teresis`
+- Without Homebrew: `uvx --from git+https://github.com/raitoxlol/teresis teresis --help`
+- Wire agents to the shared memory: `teresis setup`
+- Teresis is not on PyPI. Install with Homebrew or uvx.
+
 ## Key facts
 
 - Local-first: memory is stored in one SQLite file on the operator's machine, by default ~/.local/share/teresis/memory.db.
@@ -31,4 +38,6 @@
 - There is no hosted Teresis service or managed cloud sync service.
 - Like-for-like retrieval: on LoCoMo (1,536 questions, same harness, retrieval only) Teresis with no model scored 0.684 recall_any@5; mem0 OSS hybrid with infer=False scored 0.564.
 - LoCoMo answer accuracy: Teresis with no model 71.36 in one run of the mem0 paper method, against Mem0 66.88 (vs Mem0 paper, 2025; Mem0 now self-reports 92.5). Not a like-for-like ranking.
-- Everett, a coordination layer for coding-agent sessions (https://www.raitox.tech/everett), is built to save every fact learned with `everett learn` to the Teresis memory.db. As of Everett 2.6.0 it writes only schema version 1; Teresis v0.4.0 and later use schema 4, so Everett currently skips that copy with a warning.
+- Everett, a coordination layer for coding-agent sessions (https://www.raitox.tech/everett), saves every fact learned with `everett learn` to the Teresis memory.db. Since Everett 2.6.1 it reads and writes the current schema-4 file in place and refuses newer, unknown schema versions without touching the file.
+- v0.6.0 adds a memory integrity benchmark (`bench/integrity.py`): 8 checks graded by exact string match with no model judge (stale values, forget honored, scope leaks, injected instructions, abstention, model calls per write, tokens per correct answer, stale conversation excerpts). Teresis misses none of them; results are in `bench/results/`.
+- v0.6.0 recall can answer index-first (`detail="index"`): one line per hit with its token cost, then `memory_get(ids)` fetches the full memories.
