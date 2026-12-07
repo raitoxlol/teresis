@@ -50,26 +50,26 @@
       "label": "Teresis (no model, classical IR)",
       "scifact": 68.69,
       "nfcorpus": 33.6,
-      "arguana": 50.1,
-      "beir_mean": 50.8,
+      "arguana": 55.57,
+      "beir_mean": 52.62,
       "paraphrase": 25.0,
       "p50_ms": {
-        "scifact": 30.32,
-        "nfcorpus": 31.91,
-        "arguana": 82.5
+        "scifact": 25.43,
+        "nfcorpus": 24.21,
+        "arguana": 69.6
       }
     },
     "teresis-emb": {
       "label": "Teresis (all-minilm + classical IR)",
       "scifact": 72.28,
       "nfcorpus": 35.49,
-      "arguana": 51.77,
-      "beir_mean": 53.18,
+      "arguana": 57.54,
+      "beir_mean": 55.1,
       "paraphrase": 98.15,
       "p50_ms": {
-        "scifact": 223.44,
-        "nfcorpus": 144.66,
-        "arguana": 421.62
+        "scifact": 123.3,
+        "nfcorpus": 91.0,
+        "arguana": 217.01
       }
     },
     "lancedb": {

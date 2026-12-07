@@ -84,7 +84,63 @@ class HermesSetupUXTests(unittest.TestCase):
         }) as act:
             rc = cli.main(["hermes", "install", "--activate"])
         self.assertEqual(rc, 0)
-        act.assert_called_once_with("default", None, dry_run=False, capture_turns=None)
+        act.assert_called_once_with("default", None, dry_run=False, capture_turns=None, import_existing=None)
+
+    def test_sub_queries_skips_long_paragraphs(self) -> None:
+        from teresis import text as T
+
+        self.assertEqual(T.sub_queries("Compare Postgres and SQLite?"), ["Postgres", "SQLite"])
+        long_para = (
+            "In a long multi-sentence discussion about policy and engineering trade-offs, "
+            "someone wrote between humans and China in the middle of a paragraph with "
+            "extra context about databases, deployments, security, and budgets that "
+            "exceeds a short comparison question by far."
+        )
+        self.assertEqual(T.sub_queries(long_para), [])
+
+    def test_activate_auto_imports_existing_hermes_memories_on_first_install(self) -> None:
+        from teresis.hermes_install import activate
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "hermes-home"
+            (home / "memories").mkdir(parents=True)
+            (home / "config.yaml").write_text("memory:\n  provider: builtin\n", encoding="utf-8")
+            (home / "memories" / "MEMORY.md").write_text("- Staging database listens on port 5432\n", encoding="utf-8")
+            (home / "memories" / "USER.md").write_text("- Prefer pnpm over npm\n", encoding="utf-8")
+            db = root / "memory.db"
+            cfg_state: dict[str, object] = {}
+
+            def fake_run(cmd, capture_output=True, text=True, timeout=30):
+                sub = cmd[4]
+                res = mock.Mock(returncode=0, stdout="", stderr="")
+                if sub == "path":
+                    res.stdout = str(home / "config.yaml")
+                elif sub == "get":
+                    key = cmd[5]
+                    if key not in cfg_state:
+                        res.returncode = 1
+                        res.stderr = f"Config key not set: {key}"
+                    else:
+                        import json
+                        res.stdout = json.dumps(cfg_state[key])
+                elif sub == "set":
+                    cfg_state[cmd[5]] = cmd[6]
+                return res
+
+            with mock.patch("shutil.which", return_value="/usr/bin/hermes"), \
+                 mock.patch("subprocess.run", side_effect=fake_run):
+                out = activate("default", db)
+
+            self.assertEqual(out["status"], "configured")
+            self.assertEqual(out["imported"]["created"], 2)
+            self.assertEqual(out["imported"]["memory_entries"], 1)
+            self.assertEqual(out["imported"]["user_entries"], 1)
+            with MemoryStore(db, embedder=None) as store:
+                hits = store.recall("staging database port", scope="hermes/default", inherit=False, touch=False)
+                self.assertTrue(any("5432" in m.content for m in hits))
+                uhits = store.recall("pnpm", scope="user", inherit=False, touch=False)
+                self.assertTrue(any("pnpm" in m.content for m in uhits))
 
 
 if __name__ == "__main__":

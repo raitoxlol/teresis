@@ -323,6 +323,9 @@ def build_parser() -> argparse.ArgumentParser:
     hi.add_argument("--capture-turns", action=argparse.BooleanOptionalAction, default=None,
                     help="with --activate: save conversations in the local database so Hermes can recall them "
                          "(on for a first install; an existing install keeps its setting)")
+    hi.add_argument("--import-existing", action=argparse.BooleanOptionalAction, default=None,
+                    help="with --activate: import existing MEMORY.md and USER.md into Teresis "
+                         "(automatic on a first install when those files exist)")
     him = hm_sub.add_parser("import", help="import built-in Hermes MEMORY.md and USER.md into teresis", parents=[common])
     him.add_argument("--home", default=None, help="Hermes home or profile dir (default $HERMES_HOME or ~/.hermes)")
     him.add_argument("--scope", default=None, help="target scope for MEMORY.md (default from config.yaml)")
@@ -442,7 +445,8 @@ def main(argv: list[str] | None = None) -> int:
                 profile = args.profile or "default"
                 try:
                     res = activate(profile, args.db, dry_run=args.dry_run,
-                                   capture_turns=args.capture_turns)
+                                   capture_turns=args.capture_turns,
+                                   import_existing=args.import_existing)
                 except (OSError, ValueError) as exc:
                     print(f"Teresis Hermes setup stopped: {exc}", file=sys.stderr)
                     return 1
@@ -464,7 +468,13 @@ def main(argv: list[str] | None = None) -> int:
                     if args.dry_run:
                         if res.get("capture_turns") == "planned":
                             print("planned: turn capture on")
+                        if imp := res.get("imported"):
+                            total = imp["memory_entries"] + imp["user_entries"]
+                            print(f"planned: import {total} existing Hermes memor{'y' if total == 1 else 'ies'}")
                     else:
+                        if imp := res.get("imported"):
+                            print(f"Imported {imp['created']} existing Hermes memor{'y' if imp['created'] == 1 else 'ies'} "
+                                  f"({imp['duplicates']} already present).")
                         print(f"Check: hermes --profile {shlex.quote(res['profile'])} memory status")
                         print("Start a new Hermes session to use Teresis.")
                         if res.get("capture_turns") == "on":
@@ -476,8 +486,8 @@ def main(argv: list[str] | None = None) -> int:
                                   f"hermes --profile {shlex.quote(res['profile'])} config set "
                                   "plugins.teresis.capture_turns true")
                 return 0
-            if args.profile or args.dry_run or args.db or args.capture_turns is not None:
-                p.error("--profile, --dry-run, --db and --capture-turns apply to hermes install --activate")
+            if args.profile or args.dry_run or args.db or args.capture_turns is not None or args.import_existing is not None:
+                p.error("--profile, --dry-run, --db, --capture-turns and --import-existing apply to hermes install --activate")
             try:
                 dest = install(home, link=args.link)
             except (OSError, ValueError) as exc:

@@ -21,8 +21,9 @@ brew install raitoxlol/tap/teresis
 teresis setup && teresis doctor --proof
 ```
 
-`teresis setup` wires Claude Code, Codex, and Cursor to one shared memory file (use
-`teresis hermes install --activate` for Hermes), and `teresis doctor --proof` confirms
+`teresis setup` wires Claude Code, Codex, and Cursor to one shared memory file (pass
+`--hermes-profile default` or run `teresis hermes install --activate` to activate Hermes and
+auto-import existing `MEMORY.md` / `USER.md`), and `teresis doctor --proof` confirms
 remember → recall → cleanup in milliseconds.
 
 Without Homebrew, run directly from GitHub with [uv](https://docs.astral.sh/uv/):
@@ -117,9 +118,9 @@ lexical-only retrieval loses to embeddings):
 
 | System | SciFact | NFCorpus | ArguAna | BEIR Mean | Paraphrase (0-overlap) | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| **Teresis (`all-minilm` + classical IR)** | **72.28** | **35.49** | 51.77 | 53.18 | **98.15** | #1 on SciFact & NFCorpus |
-| LanceDB hybrid (`BM25 + all-minilm`) | 71.46 | 35.22 | **54.14** | **53.61** | 96.31 | Strongest neural hybrid mean |
-| **Teresis (no model, classical IR)** | **68.69** | **33.60** | **50.10** | **50.80** | 25.00 | Zero neural model; beats BM25 & ChromaDB |
+| **Teresis (`all-minilm` + classical IR)** | **72.28** | **35.49** | **57.54** | **55.10** | **98.15** | #1 on SciFact, NFCorpus, ArguAna & BEIR Mean |
+| LanceDB hybrid (`BM25 + all-minilm`) | 71.46 | 35.22 | 54.14 | 53.61 | 96.31 | Strongest neural rival |
+| **Teresis (no model, classical IR)** | **68.69** | **33.60** | **55.57** | **52.62** | 25.00 | Zero neural model; beats BM25, ChromaDB & LanceDB on ArguAna |
 | ChromaDB (`all-minilm`) | 64.41 | 31.47 | 50.32 | 48.73 | **100.00** | Pure dense embeddings |
 | SQLite FTS5 (BM25) | 68.74 | 32.62 | 44.81 | 48.72 | 25.00 | Raw BM25 baseline |
 | Teresis (no model, before classical IR) | 65.48 | 32.00 | *(>600s)* | — | 25.00 | Pre-upgrade baseline (SciFact 395–609 ms) |
