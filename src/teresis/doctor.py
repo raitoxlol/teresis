@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sqlite3
 import sys
 import time
@@ -231,6 +232,7 @@ class Check:
     ok: bool
     detail: str
     fatal: bool = False
+    warning: bool = False
 
 
 def _check_python() -> Check:
@@ -273,6 +275,19 @@ def _check_db(db: Path) -> Check:
     size = db.stat().st_size
     writable = os.access(db.parent, os.W_OK)
     return Check("db-file", writable, f"{db} ({size / 1024:.0f} KB, {'writable' if writable else 'read-only'})")
+
+
+def _check_db_permissions(db: Path) -> Check:
+    """Owner-only file mode: a memory file can hold private facts, so group/other bits warn."""
+    if os.name == "nt":
+        return Check("db-perms", True, "POSIX modes not applicable")
+    if not db.exists():
+        return Check("db-perms", True, "no db file yet")
+    mode = stat.S_IMODE(db.stat().st_mode)
+    if mode & 0o077:
+        return Check("db-perms", False, f"{db} is {mode:04o} (group/other can read it) — run `chmod 600 {db}`",
+                     warning=True)
+    return Check("db-perms", True, f"{db} is {mode:04o}")
 
 
 def _check_provenance(db: Path) -> tuple[Check, dict[str, Any]]:
@@ -483,7 +498,8 @@ def live_proof(db: str | os.PathLike | None = None) -> dict[str, Any]:
 def run_doctor(db: str | os.PathLike | None = None, *, home: Path | None = None, embed: bool = False,
                proof: bool = False) -> dict[str, Any]:
     path = _db_path(db)
-    checks: list[Check] = [_check_python(), _check_sqlite(), _check_store(path), _check_db(path)]
+    checks: list[Check] = [_check_python(), _check_sqlite(), _check_store(path), _check_db(path),
+                           _check_db_permissions(path)]
     if proof:
         try:
             pr = live_proof(path)
@@ -507,12 +523,13 @@ def run_doctor(db: str | os.PathLike | None = None, *, home: Path | None = None,
             checks.extend(_check_hermes(client.config))
         else:
             checks.append(_check_client(client, path))
-    failed = [c for c in checks if not c.ok]
+    failed = [c for c in checks if not c.ok and not c.warning]
     return {
         "provenance": prov,
         "ok": not any(c.fatal for c in failed) and not failed,
         "version": __version__,
         "db": str(path),
-        "checks": [{"name": c.name, "ok": c.ok, "detail": c.detail, "fatal": c.fatal} for c in checks],
+        "checks": [{"name": c.name, "ok": c.ok, "detail": c.detail, "fatal": c.fatal,
+                    "warning": c.warning} for c in checks],
         "failed": len(failed),
     }

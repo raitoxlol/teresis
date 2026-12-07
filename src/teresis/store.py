@@ -236,6 +236,11 @@ class MemoryStore:
         A file stamped by a newer teresis is refused before any pragma, DDL or stamp touches it,
         on every path (first open, read-only fallback, reopen after a replace)."""
         memory = str(self.path) == ":memory:"
+        if not memory and not self.path.exists():
+            try:  # create owner-only: a memory file can hold private facts
+                os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            except FileExistsError:
+                pass  # another process won the create race
         c = self._connect()
         try:
             version = _ensure_openable(c)  # reject a newer schema before any write/WAL/DDL

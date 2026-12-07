@@ -1,6 +1,7 @@
 import io
 import json
 import multiprocessing as mp
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -428,3 +429,36 @@ class ImportValidationTests(StoreTests):
         self.assertEqual(n, 1)
         mem = self.s.get("imp0000000000001")
         self.assertEqual(mem.importance, 0.9)
+
+
+class DbFileModeTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = Path(self.dir.name) / "m.db"
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_new_db_is_owner_only_and_so_are_wal_files(self):
+        import stat
+        old = os.umask(0o022)
+        try:
+            s = MemoryStore(self.path, embedder=None)
+            s.remember("private fact")
+            for p in (self.path, Path(str(self.path) + "-wal"), Path(str(self.path) + "-shm")):
+                self.assertTrue(p.exists(), p)
+                self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600, p)
+            s.close()
+        finally:
+            os.umask(old)
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_existing_db_mode_is_not_changed(self):
+        import stat
+        self.path.write_bytes(b"")
+        os.chmod(self.path, 0o644)
+        s = MemoryStore(self.path, embedder=None)
+        s.close()
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o644)

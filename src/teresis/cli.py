@@ -503,7 +503,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(res, indent=2))
         else:
             for c in res["checks"]:
-                print(f"{'ok  ' if c['ok'] else 'FAIL'} {c['name']:16} {c['detail']}")
+                mark = "ok  " if c["ok"] else ("warn" if c.get("warning") else "FAIL")
+                print(f"{mark} {c['name']:16} {c['detail']}")
             queue = (res.get("provenance") or {}).get("queue") or []
             if queue:
                 print(f"\ncandidate queue ({len(queue)}):")
