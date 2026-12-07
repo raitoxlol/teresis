@@ -88,7 +88,7 @@ write-time LLM calls and 321 s ingest vs 0 calls and 23 s for no-model Teresis.
 
 | System | Write calls/w | Write p50 | Query p50 | Avg tokens | LoCoMo top-5 | LoCoMo p50 |
 | --- | --- | --- | --- | --- | --- | --- |
-| **Teresis (no model)** | **0.00** | **0.8 ms** | **2.1 ms** | 24.6 | **0.693** | **14.2 ms** |
+| **Teresis (no model)** | **0.00** | **0.8 ms** | **2.1 ms** | 24.6 | **0.703** | **15.8 ms** |
 | **Teresis (`all-minilm`)** | 1.00 | 1.0 ms | 10.7 ms | 25.8 | 0.689 | 56.4 ms |
 | Total Agent Memory 14.10 | 1.00 | 1.6 ms | 27.6 ms | 69.9 | 0.612 | 44.7 ms |
 | SQLite FTS5 (BM25) | 0.00 | 0.0 ms | 0.1 ms | 40.1 | 0.606 | 0.5 ms |
@@ -104,8 +104,35 @@ write-time LLM calls and 321 s ingest vs 0 calls and 23 s for no-model Teresis.
 † Supermemory Local queues writes asynchronously (`POST /ns/{ns}/document` returns in ~63 ms); warm `POST /ns/{ns}/search` after queue drain measured 46–62 ms (5,030 ms when including drain wait). Baseline server RAM is ~1.2 GB.
 
 On the untouched 80-question LongMemEval_s holdout (`bench/results/lme80-holdout-after.json`),
-no-model Teresis rose from `2.7487` (`bench/results/lme80-holdout-before.json`) to **`2.7807`**
-(`recall_any@10 0.988`, `recall_all@10 0.900`, `NDCG@10 0.893`).
+no-model Teresis rose from `2.7487` (`bench/results/lme80-holdout-before.json`) to **`2.7990`**
+(`recall_any@10 1.000` [80/80], `recall_any@5 0.975`, `recall_all@10 0.900`, `NDCG@10 0.899`).
+
+### Objective public IR benchmark: BEIR + zero-overlap paraphrase (`bench/objective_bench.py`)
+
+To test general retrieval with zero home-field advantage, `bench/objective_bench.py`
+(`bench/results/beir-objective.json`) evaluates systems on three official public BEIR test splits
+(**SciFact**, **NFCorpus**, **ArguAna** — exact TREC `nDCG@10` on a 0–100 scale, ArguAna self-doc
+excluded) plus a 20-case zero-keyword-overlap paraphrase stress test (deliberately showing where
+lexical-only retrieval loses to embeddings):
+
+| System | SciFact | NFCorpus | ArguAna | BEIR Mean | Paraphrase (0-overlap) | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Teresis (`all-minilm` + classical IR)** | **72.28** | **35.49** | 51.77 | 53.18 | **98.15** | #1 on SciFact & NFCorpus |
+| LanceDB hybrid (`BM25 + all-minilm`) | 71.46 | 35.22 | **54.14** | **53.61** | 96.31 | Strongest neural hybrid mean |
+| **Teresis (no model, classical IR)** | **68.69** | **33.60** | **50.10** | **50.80** | 25.00 | Zero neural model; beats BM25 & ChromaDB |
+| ChromaDB (`all-minilm`) | 64.41 | 31.47 | 50.32 | 48.73 | **100.00** | Pure dense embeddings |
+| SQLite FTS5 (BM25) | 68.74 | 32.62 | 44.81 | 48.72 | 25.00 | Raw BM25 baseline |
+| Teresis (no model, before classical IR) | 65.48 | 32.00 | *(>600s)* | — | 25.00 | Pre-upgrade baseline (SciFact 395–609 ms) |
+| engram-search 0.1.7 | 63.85 | 32.04 | *(timeout)* | — | 64.30 | ArguAna >600s; SciFact 1055 ms p50 |
+| mem0 OSS hybrid (`infer=False`) | *(timeout)* | 34.54 | *(timeout)* | — | 96.31 | SciFact/ArguAna >600s |
+| TAM / Basic Memory / Holographic | *(timeout)* | *(timeout)* | *(timeout)* | — | 98.15 / 44.46 / 25.00 | Exceeded 600s budget on BEIR corpora |
+| Honcho v3 / Supermemory Local | skipped | skipped | skipped | — | skipped | Honcho API 500 without deriver; Supermemory needs LLM/doc across 17k docs |
+
+**Limits of these benchmarks:** We wrote the 19 behavioral scenarios in `fair_eval.py`, so an outside
+suite heavy on implied facts or paraphrases would favor frontier-LLM systems; Supermemory Local and
+local `mem0 infer=True` ran on a 3B Ollama model rather than hosted frontier models; and without
+embeddings enabled, Teresis scores 25.0 on zero-keyword-overlap paraphrases (turn on local
+`all-minilm` for 98.15).
 
 ### Feature & UX comparison (no point totals)
 

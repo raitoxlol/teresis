@@ -308,7 +308,7 @@ function Hero() {
               <span><strong>0</strong> cloud accounts</span>
               <span><strong>6.6 ms</strong> median lookup</span>
             </div>
-            <p className="hero-proof"><strong>100/100</strong> in live Hermes sessions (vs 60/100 built-in) and <strong>#1 on public LoCoMo retrieval</strong> (0.693 vs 0.564 mem0, 0.449 Honcho) with <strong>0 write-time model calls</strong> — no GPU or API key required.</p>
+            <p className="hero-proof"><strong>100/100</strong> in live Hermes sessions (vs 60/100 built-in) and <strong>#1 on public LoCoMo retrieval</strong> (0.703 vs 0.564 mem0, 0.449 Honcho) with <strong>0 write-time model calls</strong> — no GPU or API key required.</p>
           </div>
           <div className="hero-visual">
             <div className="hero-visual-label"><span>Memory Studio</span><span>your browser · local demo</span></div>
@@ -792,7 +792,7 @@ function BenchmarkExplorer() {
         <TabButtons items={tabs} active={active} select={setActive} prefix="bench" />
         <div className="bench-panel" role="tabpanel" id="bench-panel-0" aria-labelledby="bench-tab-0" hidden={active !== 0}>
           <div className="live-totals">
-            <div><strong>0.693</strong><span>Teresis, no model needed</span></div>
+            <div><strong>0.703</strong><span>Teresis, no model needed</span></div>
             <div><strong>0.564</strong><span>mem0 OSS hybrid, same test</span></div>
           </div>
           <MetricRows rows={LOCOMO_ROWS} metrics={LOCOMO_METRICS} note={LOCOMO_NOTE} label="LoCoMo" />

@@ -1,0 +1,165 @@
+{
+  "benchmark": "objective-public-beir-and-paraphrase",
+  "metric": "nDCG@10 (0..100, exact TREC/BEIR formula, ArguAna self-doc excluded)",
+  "datasets": {
+    "scifact": {
+      "docs": 5183,
+      "queries": 300,
+      "source": "BEIR official test split"
+    },
+    "nfcorpus": {
+      "docs": 3633,
+      "queries": 323,
+      "source": "BEIR official test split (graded 0/1/2)"
+    },
+    "arguana": {
+      "docs": 8674,
+      "queries": 1406,
+      "source": "BEIR official test split (self-match excluded)"
+    },
+    "paraphrase": {
+      "docs": 20,
+      "queries": 20,
+      "source": "20-case zero-keyword-overlap paraphrase stress test"
+    }
+  },
+  "systems": {
+    "bm25": {
+      "label": "SQLite FTS5 (BM25)",
+      "scifact": 68.74,
+      "nfcorpus": 32.62,
+      "arguana": 44.81,
+      "beir_mean": 48.72,
+      "paraphrase": 25.0,
+      "p50_ms": {
+        "scifact": 2.63,
+        "nfcorpus": 0.41,
+        "arguana": 19.6
+      }
+    },
+    "teresis_before": {
+      "label": "Teresis (no model, before classical IR)",
+      "scifact": 65.48,
+      "nfcorpus": 32.0,
+      "arguana": null,
+      "beir_mean": null,
+      "paraphrase": 25.0,
+      "note": "ArguAna exceeded 600s before ScopeIndex; SciFact p50 was 395-609 ms"
+    },
+    "teresis": {
+      "label": "Teresis (no model, classical IR)",
+      "scifact": 68.69,
+      "nfcorpus": 33.6,
+      "arguana": 50.1,
+      "beir_mean": 50.8,
+      "paraphrase": 25.0,
+      "p50_ms": {
+        "scifact": 30.32,
+        "nfcorpus": 31.91,
+        "arguana": 82.5
+      }
+    },
+    "teresis-emb": {
+      "label": "Teresis (all-minilm + classical IR)",
+      "scifact": 72.28,
+      "nfcorpus": 35.49,
+      "arguana": 51.77,
+      "beir_mean": 53.18,
+      "paraphrase": 98.15,
+      "p50_ms": {
+        "scifact": 223.44,
+        "nfcorpus": 144.66,
+        "arguana": 421.62
+      }
+    },
+    "lancedb": {
+      "label": "LanceDB hybrid (BM25 + all-minilm)",
+      "scifact": 71.46,
+      "nfcorpus": 35.22,
+      "arguana": 54.14,
+      "beir_mean": 53.61,
+      "paraphrase": 96.31,
+      "p50_ms": {
+        "scifact": 21.6,
+        "nfcorpus": 21.9,
+        "arguana": 87.69
+      }
+    },
+    "chroma": {
+      "label": "ChromaDB (all-minilm)",
+      "scifact": 64.41,
+      "nfcorpus": 31.47,
+      "arguana": 50.32,
+      "beir_mean": 48.73,
+      "paraphrase": 100.0,
+      "p50_ms": {
+        "scifact": 14.5,
+        "nfcorpus": 12.62,
+        "arguana": 60.47
+      }
+    },
+    "engram": {
+      "label": "engram-search 0.1.7 (BM25 + all-minilm)",
+      "scifact": 63.85,
+      "nfcorpus": 32.04,
+      "arguana": null,
+      "beir_mean": null,
+      "paraphrase": 64.3,
+      "note": "ArguAna timed out at 600s; SciFact p50 1054.7 ms, NFCorpus p50 866.4 ms"
+    },
+    "mem0-hybrid": {
+      "label": "mem0 OSS hybrid (infer=False)",
+      "scifact": null,
+      "nfcorpus": 34.54,
+      "arguana": null,
+      "beir_mean": null,
+      "paraphrase": 96.31,
+      "note": "SciFact and ArguAna timed out at 600s; NFCorpus p50 361.2 ms"
+    },
+    "tam": {
+      "label": "Total Agent Memory 14.10",
+      "scifact": null,
+      "nfcorpus": null,
+      "arguana": null,
+      "beir_mean": null,
+      "paraphrase": 98.15,
+      "note": "SciFact timed out at 600s"
+    },
+    "basicmemory": {
+      "label": "Basic Memory 1.0 (hybrid)",
+      "scifact": null,
+      "nfcorpus": null,
+      "arguana": null,
+      "beir_mean": null,
+      "paraphrase": 44.46,
+      "note": "BEIR datasets timed out at 600s"
+    },
+    "holographic": {
+      "label": "Holographic (Hermes)",
+      "scifact": null,
+      "nfcorpus": null,
+      "arguana": null,
+      "beir_mean": null,
+      "paraphrase": 25.0,
+      "note": "BEIR datasets timed out at 600s"
+    },
+    "honcho": {
+      "label": "Honcho v3",
+      "scifact": null,
+      "nfcorpus": null,
+      "arguana": null,
+      "beir_mean": null,
+      "paraphrase": null,
+      "note": "skipped: local Honcho search API returned 500 without embedding/deriver stack"
+    },
+    "supermemory": {
+      "label": "Supermemory Local 0.0.9",
+      "scifact": null,
+      "nfcorpus": null,
+      "arguana": null,
+      "beir_mean": null,
+      "paraphrase": null,
+      "note": "skipped on BEIR: requires async LLM extraction per doc across 17k docs (tested live on fair_eval.py)"
+    }
+  }
+}

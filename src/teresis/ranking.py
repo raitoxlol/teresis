@@ -9,9 +9,11 @@ import sqlite3
 from collections import Counter, OrderedDict
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Sequence
 
 from .schema import _PORTER_TOKENIZER
+from . import text as T
 
 # A question that asks for a time or date, and text that states one.
 _ASKS_TIME = re.compile(r"(?:^|[.?!]\s*)(?:when|what time|what day|which day|how early|how late)\b", re.I)
@@ -24,15 +26,29 @@ _STATES_TIME = re.compile(
 _ENDS_WITH_QUESTION = re.compile(r"\?[\s\"'\u201d)]*(?:\[[^\]]*\]\s*)?$")
 
 # Bounds of the per-process recall caches.
-_TERMS_MAX_ROWS = 16_384
-_TERMS_MAX_CHARS = 16 << 20
-_TERMS_MAX_TERMS = 400_000
+_TERMS_MAX_ROWS = 32_768
+_TERMS_MAX_CHARS = 32 << 20
+_TERMS_MAX_TERMS = 2_000_000
 _STATS_MAX = 64
-_STATS_MAX_DF = 1024
-_INDEX_TERMS_MAX = 1024
+_STATS_MAX_DF = 16_384
+_INDEX_TERMS_MAX = 16_384
 _INDEX_TERM_MAX_CHARS = 128
 # Visible rows from which document counts say how common a word really is (see ``_idf``).
 _ROBERTSON_MIN_ROWS = 100
+
+_ASCII_WORD = re.compile(r"[a-z0-9]+")
+
+
+@lru_cache(maxsize=65_536)
+def _cached_stem(word: str) -> str:
+    return T.porter_stem(word)
+
+
+def _ascii_fts_terms(text: str) -> list[str]:
+    """Exact match for SQLite FTS5 ``porter unicode61`` on pure ASCII text, without scratch SQL."""
+    if not text:
+        return []
+    return [_cached_stem(w) for w in _ASCII_WORD.findall(text.lower())]
 
 # Conversational query-framing stems (Porter-stemmed) that frequently appear in questions
 # ("what activities did X participate in recently?") without carrying technical or topic identity;
@@ -125,9 +141,21 @@ class _TermCache:
                 else:
                     cold[digest] = (content, tags, key)
             if cold:
-                words = iter(tokenize([text for fields in cold.values() for text in fields]))
+                non_ascii_texts = []
+                non_ascii_slots = []
+                field_words: dict[tuple[bytes, int], list[str]] = {}
                 for digest, fields in cold.items():
-                    counts = tuple(Counter(next(words)) for _ in fields)
+                    for idx, text in enumerate(fields):
+                        if text.isascii():
+                            field_words[(digest, idx)] = _ascii_fts_terms(text)
+                        else:
+                            non_ascii_slots.append((digest, idx))
+                            non_ascii_texts.append(text)
+                if non_ascii_texts:
+                    for slot, wlist in zip(non_ascii_slots, tokenize(non_ascii_texts)):
+                        field_words[slot] = wlist
+                for digest, fields in cold.items():
+                    counts = tuple(Counter(field_words[(digest, idx)]) for idx in range(len(fields)))
                     ready[digest] = (counts, sum(counts[0].values()))
                     self._cache(digest, ready[digest], sum(map(len, fields)), sum(map(len, counts)))
             yield from (ready[d] for d in order)

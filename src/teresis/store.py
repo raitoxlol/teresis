@@ -18,6 +18,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
+from . import classical as _classical
 from . import embed as _embed
 from . import entities as _entities
 from . import provenance as _prov
@@ -53,6 +54,8 @@ from .ranking import (  # noqa: F401
     _TERMS_MAX_ROWS,
     _TERMS_MAX_TERMS,
     Weights,
+    _ascii_fts_terms,
+    _cached_stem,
     _idf,
     _index_tokenizer,
     _LazyIndexTokenizer,
@@ -146,6 +149,8 @@ class MemoryStore:
         self._term_cache = _TermCache()
         # (where, params, generation) -> ((visible rows, average length), {term: document count})
         self._stats_cache: OrderedDict[tuple, tuple[tuple[int, float], dict[str, int]]] = OrderedDict()
+        # (where, params, generation) -> ScopeIndex (strictly scope-local inverted index)
+        self._scope_index_cache: OrderedDict[tuple, _classical.ScopeIndex] = OrderedDict()
         self._touch_changes = 0  # access_count writes: they cannot change any cached statistic
         self._busy = max(0.0, float(busy_timeout))
         self.read_only = False
@@ -250,6 +255,7 @@ class MemoryStore:
             c.close()
             raise
         self._stats_cache.clear()  # change counters restart with every connection
+        self._scope_index_cache.clear()
         self._touch_changes = 0
         self._ident = None if memory else self._file_ident()
 
@@ -271,7 +277,10 @@ class MemoryStore:
                 self._checkpoint_truncate()
             self._term_cache.clear()
             T.porter_stem.cache_clear()
+            _cached_stem.cache_clear()
+            self._index_terms.clear()
             self._stats_cache.clear()
+            self._scope_index_cache.clear()
             self._conn.close()
             self._ident = None  # closed for good: a late caller must not reopen (or recreate) the file
 
@@ -767,7 +776,10 @@ class MemoryStore:
         c.execute("DELETE FROM entities WHERE NOT EXISTS (SELECT 1 FROM memory_entities me WHERE me.entity_key=entities.key)")
         self._term_cache.clear()  # forgotten words do not stay behind in memory
         T.porter_stem.cache_clear()
+        _cached_stem.cache_clear()
+        self._index_terms.clear()
         self._stats_cache.clear()
+        self._scope_index_cache.clear()
         return n
 
     # ------------------------------------------------------------------ tombstones
@@ -1393,24 +1405,38 @@ class MemoryStore:
         # One snapshot: the candidates are scored from a few columns and only the winners are then
         # read whole, so both reads must see the same rows.
         with self._snapshot():
+            idx = None
             if w.fts > 0 and (fq := T.fts_query(query)):
-                # FTS5's bm25() takes its statistics from every row in the index, so rows in scopes the
-                # caller cannot see would shift this caller's ranking. FTS finds the candidates; they
-                # are scored with BM25 statistics from the rows the caller can see (``base_where``).
-                # Every visible match is scored (no FTS5-ordered cutoff), so the result cannot depend
-                # on rows in other scopes.
-                rows = self._q(
-                    f"SELECT m.id, m.rowid, m.content, m.tags, m.key FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
-                    f"WHERE memories_fts MATCH ? AND {base_where} ORDER BY m.rowid",
-                    [fq, *base_params],
-                )
-                if rows:
-                    local = self._visible_bm25(fq, rows, base_where, base_params)
-                    rowid = {r["id"]: r["rowid"] for r in rows}
-                    top_ids = sorted(local, key=lambda mid: (-local[mid], rowid[mid]))[:n]
-                    channels["fts"] = {mid: local[mid] for mid in top_ids}
+                idx = self._get_scope_index(base_where, base_params)
+                if idx is not None:
+                    fts_ch, cos_ch, phrase_ch, rm3_ch = self._rank_lexical_indexed(fq, query, idx, n)
+                    if fts_ch:
+                        channels["fts"] = fts_ch
+                    if cos_ch:
+                        channels["tfidf_cos"] = cos_ch
+                    if phrase_ch:
+                        channels["phrase"] = phrase_ch
+                    if rm3_ch:
+                        channels["rm3"] = rm3_ch
+                else:
+                    # Fallback for active write transactions or huge (>25k visible row) scopes.
+                    rows = self._q(
+                        f"SELECT m.id, m.rowid, m.content, m.tags, m.key FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
+                        f"WHERE memories_fts MATCH ? AND {base_where} ORDER BY m.rowid",
+                        [fq, *base_params],
+                    )
+                    if rows:
+                        local = self._visible_bm25(fq, rows, base_where, base_params, raw_query=query)
+                        rowid = {r["id"]: r["rowid"] for r in rows}
+                        top_ids = sorted(local, key=lambda mid: (-local[mid], rowid[mid]))[:n]
+                        channels["fts"] = {mid: local[mid] for mid in top_ids}
 
-            if w.trigram > 0 and (tq := T.trigram_query(query)):
+            # Keep trigram active for typo fallback and short conversational queries (where partial
+            # word variants like paint/painter matter), but avoid diluting long technical queries
+            # when exact lexical retrieval already has rich matches.
+            q_unique_len = len(dict.fromkeys(T.tokens(query or "")))
+            run_trigram = w.trigram > 0 and (len(channels.get("fts", ())) < 8 or q_unique_len <= 6)
+            if run_trigram and (tq := T.trigram_query(query, max_grams=24)):
                 grams = list(dict.fromkeys(tq.split(" OR ")))  # the quoted grams as trigram_query built them
                 need = max(1, math.ceil(w.min_trigram_overlap * len(grams) - 1e-9))
                 sub = " UNION ALL ".join("SELECT rowid FROM memories_tri WHERE memories_tri MATCH ?"
@@ -1443,7 +1469,19 @@ class MemoryStore:
                 for r in self._q(f"SELECT * FROM memories WHERE id IN ({','.join('?' * len(chunk))})", chunk):
                     rows_by_id[r["id"]] = r
 
-        weights = {"fts": w.fts, "trigram": w.trigram, "vector": w.vector}
+        # Adaptive classical channel weights: sparse TF-IDF cosine shines strongest on longer docs,
+        # while short conversational memories keep primary emphasis on BM25 + RM3 + phrase + trigram.
+        avgdl = idx.avgdl if idx is not None else 20.0
+        cos_w = w.fts * (0.15 if avgdl <= 50.0 else min(0.45, 0.15 + 0.30 * ((avgdl - 50.0) / 100.0)))
+        tri_w = w.trigram if not channels.get("fts") else (w.trigram * 0.55 if q_unique_len <= 6 else w.trigram * 0.10)
+        weights = {
+            "fts": w.fts,
+            "tfidf_cos": cos_w,
+            "phrase": w.fts * 0.14,
+            "rm3": w.fts * 0.20,
+            "trigram": tri_w,
+            "vector": w.vector,
+        }
         live = {ch: s for ch, s in channels.items() if s}
         if not live:
             return []
@@ -1503,6 +1541,150 @@ class MemoryStore:
             local = self._visible_bm25(fq, rows, base_where, base_params)
         return [Memory.from_row(r) for r in sorted(rows, key=lambda r: (-local[r["id"]], r["_rowid"]))]
 
+    def _get_scope_index(self, base_where: str, base_params: list[Any]) -> _classical.ScopeIndex | None:
+        """Build or reuse a strictly scope-local in-memory posting index for ``base_where``."""
+        if self._tx_depth:
+            return None
+        params = list(base_params)
+        if base_where.startswith(_LIVE_SQL.format(a="m")):
+            params[0] = self._q("SELECT count(*) FROM memories WHERE expires_at <= ?", [params[0]])[0][0]
+        generation = (self._conn.total_changes - self._touch_changes, self._q("PRAGMA data_version")[0][0])
+        slot = (base_where, tuple(params), generation)
+        if (idx := self._scope_index_cache.get(slot)) is not None:
+            self._scope_index_cache.move_to_end(slot)
+            return idx
+        if (sc := self._stats_cache.get(slot)) is not None and (sc[0][0] < 20 or sc[0][0] > _classical._INDEX_MAX_ROWS):
+            self._stats_cache.move_to_end(slot)
+            return None
+        stat = self._q(
+            "SELECT count(*), avg(length(m.content) - length(replace(replace(m.content, ' ', ''),"
+            f" char(10), '')) + 1) FROM memories m WHERE {base_where}",
+            base_params,
+        )[0]
+        total = int(stat[0] or 0)
+        avgdl = float(stat[1] or 1.0) or 1.0
+        # Populate _stats_cache before returning even when total < 20 so _visible_stats never re-runs the aggregate.
+        if slot not in self._stats_cache:
+            self._stats_cache[slot] = ((total, avgdl), {})
+            while len(self._stats_cache) > _STATS_MAX:
+                self._stats_cache.popitem(last=False)
+        if total < 20 or total > _classical._INDEX_MAX_ROWS:
+            return None
+        rows = self._q(
+            f"SELECT m.id, m.rowid, m.content, m.tags, m.key FROM memories m WHERE {base_where} ORDER BY m.rowid",
+            base_params,
+        )
+        tokenize = _LazyIndexTokenizer()
+        try:
+            idx = _classical.ScopeIndex(rows, tokenize)
+        finally:
+            tokenize.close()
+        self._scope_index_cache[slot] = idx
+        while len(self._scope_index_cache) > 8:
+            self._scope_index_cache.popitem(last=False)
+        return idx
+
+    def _rank_lexical_indexed(
+        self,
+        fq: str,
+        raw_query: str,
+        idx: _classical.ScopeIndex,
+        n: int,
+    ) -> tuple[dict[str, float], dict[str, float], dict[str, float], dict[str, float]]:
+        """Score BM25, sparse TF-IDF cosine, phrase proximity, and scope-local RM3 PRF using ``idx``."""
+        terms = [t[1:-1].replace('""', '"') for t in fq.split(" OR ") if len(t) >= 2]
+        unique: dict[tuple[str, ...], str] = {}
+        missing = []
+        for term in terms:
+            if (words := self._index_terms.get(term)) is not None:
+                self._index_terms.move_to_end(term)
+                if words:
+                    unique.setdefault(tuple(words), term)
+            elif term.isascii():
+                words = tuple(_ascii_fts_terms(term))
+                if len(term) <= _INDEX_TERM_MAX_CHARS:
+                    while len(self._index_terms) >= _INDEX_TERMS_MAX:
+                        self._index_terms.popitem(last=False)
+                    self._index_terms[term] = words
+                if words:
+                    unique.setdefault(words, term)
+            else:
+                missing.append(term)
+        if missing:
+            tokenize = _LazyIndexTokenizer()
+            try:
+                for term, words in zip(missing, tokenize(missing)):
+                    if len(term) <= _INDEX_TERM_MAX_CHARS:
+                        while len(self._index_terms) >= _INDEX_TERMS_MAX:
+                            self._index_terms.popitem(last=False)
+                        self._index_terms[term] = tuple(words)
+                    if words:
+                        unique.setdefault(tuple(words), term)
+            finally:
+                tokenize.close()
+
+        has_content = any(len(words) > 1 or words[0] not in _FRAME_STEMS for words in unique)
+        q_toks = T.tokens(raw_query) or T.tokens(raw_query, keep_stopwords=True) if raw_query else []
+        raw_qtf = Counter(q_toks)
+        qtf_counts: Counter[str] | None = raw_qtf if (raw_query and len(unique) >= 8) else None
+        total = idx.total
+        q_spec: list[tuple[str, tuple[str, ...], float]] = []
+        q_stems: set[str] = set()
+        cos_qtf: dict[str, float] = {}
+        for words, t in unique.items():
+            q_stems.update(words)
+            cnt = max(1, raw_qtf.get(t, 1))
+            q_sub = 1.0 + math.log(cnt)
+            for w in words:
+                if not (has_content and len(words) == 1 and w in _FRAME_STEMS):
+                    cos_qtf[w] = cos_qtf.get(w, 0.0) + q_sub
+            if len(words) == 1:
+                df = idx.df(words[0])
+            else:
+                df = min((idx.df(w) for w in words), default=0)
+            idf = _idf(total, df)
+            if has_content and len(words) == 1 and words[0] in _FRAME_STEMS:
+                idf *= 0.25
+            if qtf_counts is not None:
+                qtf = min(3, qtf_counts.get(t, 1))
+                if qtf > 1:
+                    idf *= (8.0 * qtf) / (7.0 + qtf)
+            q_spec.append((words[0], words[1:], idf))
+
+        # Adaptive length normalization: short-document corpora (chat memories, avgdl <= 50)
+        # benefit from gentler length penalty (b=0.35), while longer-document corpora benefit
+        # from standard Okapi BM25 normalization (up to b=0.70).
+        b = 0.35 if idx.avgdl <= 50.0 else min(0.70, 0.35 + 0.35 * ((idx.avgdl - 50.0) / 100.0))
+        raw_bm25 = idx.bm25_score(q_spec, k1=1.2, b=b)
+        if not raw_bm25:
+            return {}, {}, {}, {}
+
+        mids = idx.mids
+        rowids = idx.rowids
+        top_idx = sorted(raw_bm25, key=lambda i: (-raw_bm25[i], rowids[i]))[: max(n, 48)]
+        fts_ch = {mids[i]: raw_bm25[i] for i in top_idx[:n]}
+
+        # Scope-local L2-normalized sublinear TF-IDF cosine (pure unigram sparse vector geometry).
+        cos_raw = idx.tfidf_cosine(cos_qtf)
+        if cos_raw:
+            top_cos = sorted(cos_raw, key=lambda i: (-cos_raw[i], rowids[i]))[:n]
+            cos_ch = {mids[i]: cos_raw[i] for i in top_cos}
+        else:
+            cos_ch = {}
+
+        # IDF-weighted phrase proximity over top 40 BM25 hits (strictly scope-local, < 2 ms).
+        p_raw = _classical.phrase_scores(raw_query, top_idx[:40], idx)
+        phrase_ch = {mids[i]: s for i, s in p_raw.items()}
+
+        # Scope-local RM3 pseudo-relevance feedback scored via Okapi BM25 over idx.
+        rm3_raw = _classical.rm3_scores(q_stems, raw_bm25, idx, k_docs=8, k_terms=10, k1=1.2, b=b)
+        if rm3_raw:
+            top_rm3 = sorted(rm3_raw, key=lambda i: (-rm3_raw[i], rowids[i]))[:n]
+            rm3_ch = {mids[i]: rm3_raw[i] for i in top_rm3}
+        else:
+            rm3_ch = {}
+        return fts_ch, cos_ch, phrase_ch, rm3_ch
+
     def _visible_stats(self, base_where: str, base_params: list[Any],
                        terms: list[str]) -> tuple[int, float, dict[str, int]]:
         """Rows matching ``base_where``: how many, their average length in words, and how many hold
@@ -1545,7 +1727,7 @@ class MemoryStore:
         return total, avgdl, df
 
     def _visible_bm25(self, fq: str, rows: list[sqlite3.Row], base_where: str,
-                      base_params: list[Any]) -> dict[str, float]:
+                      base_params: list[Any], *, raw_query: str | None = None) -> dict[str, float]:
         """BM25 (k1=1.2, b=0.35; content 1.0, tags 0.6, key 1.5) of ``rows`` for the OR-query
         ``fq``, with document counts and lengths taken only from rows matching ``base_where``."""
         terms = [t[1:-1].replace('""', '"') for t in fq.split(" OR ") if len(t) >= 2]
@@ -1558,6 +1740,14 @@ class MemoryStore:
                     self._index_terms.move_to_end(term)
                     if words:
                         unique.setdefault(tuple(words), term)
+                elif term.isascii():
+                    words = tuple(_ascii_fts_terms(term))
+                    if len(term) <= _INDEX_TERM_MAX_CHARS:
+                        while len(self._index_terms) >= _INDEX_TERMS_MAX:
+                            self._index_terms.popitem(last=False)
+                        self._index_terms[term] = words
+                    if words:
+                        unique.setdefault(words, term)
                 else:
                     missing.append(term)
             if missing:
@@ -1570,11 +1760,21 @@ class MemoryStore:
                         unique.setdefault(tuple(words), term)
             total, avgdl, df = self._visible_stats(base_where, base_params, list(unique.values()))
             has_content = any(len(words) > 1 or words[0] not in _FRAME_STEMS for words in unique)
+            # Okapi BM25 query-term TF (k3=7, capped at 3) activates only on long queries (>=8 unique terms)
+            # so short conversational queries and BM25 additivity remain unchanged.
+            qtf_counts: Counter[str] | None = None
+            if raw_query and len(unique) >= 8:
+                q_toks = T.tokens(raw_query) or T.tokens(raw_query, keep_stopwords=True)
+                qtf_counts = Counter(q_toks)
             query = []
             for words, t in unique.items():
                 idf = _idf(total, df[t])
                 if has_content and len(words) == 1 and words[0] in _FRAME_STEMS:
                     idf *= 0.25
+                if qtf_counts is not None:
+                    qtf = min(3, qtf_counts.get(t, 1))
+                    if qtf > 1:
+                        idf *= (8.0 * qtf) / (7.0 + qtf)
                 query.append((words[0], words[1:], idf))
             return self._bm25_rows(rows, query, avgdl, tokenize)
         finally:

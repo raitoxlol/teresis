@@ -296,5 +296,35 @@ class StatsCacheSurvivesTouch(_Case):
         self.assertEqual(len(third), 4)
 
 
+class ClassicalIRScopeLocalityAndPrivacy(_Case):
+    """ScopeIndex, TF-IDF cosine, phrase proximity, and RM3 must never leak across scopes or
+    retain hard-forgotten text in memory."""
+
+    def test_classical_channels_are_strictly_scope_local(self):
+        for i in range(25):
+            self.add(f"Aurora telemetry worker shard {i} processes invoice batch", scope="a")
+        self.add("Aurora telemetry primary endpoint uses port 7741 with strict TLS", scope="a")
+        self.add("Aurora telemetry backup endpoint uses port 7742 with plain TCP", scope="a")
+        before = [(m.content, m.score) for m in self.s.recall("Aurora telemetry endpoint port", scope="a", inherit=False, k=5, touch=False)]
+
+        # Flood sibling scope 'b' with strongly co-occurring decoy terms that would hijack RM3/IDF if leaked.
+        for i in range(60):
+            self.add(f"Aurora telemetry backup plain TCP decoy noise entry {i} port 7742", scope="b")
+        after = [(m.content, m.score) for m in self.s.recall("Aurora telemetry endpoint port", scope="a", inherit=False, k=5, touch=False)]
+        self.assertEqual(before, after)
+
+    def test_hard_forget_clears_scope_index_cache(self):
+        secret_id = ""
+        for i in range(25):
+            r = self.s.remember(f"Cobalt catalog item {i} stored in warehouse bay", scope="a")
+            if i == 0:
+                secret_id = r.id
+        hits = self.s.recall("Cobalt catalog warehouse", scope="a", inherit=False, k=5, touch=False)
+        self.assertTrue(hits)
+        self.assertTrue(self.s._scope_index_cache)
+        self.s.forget(secret_id, hard=True)
+        self.assertFalse(self.s._scope_index_cache)
+
+
 if __name__ == "__main__":
     unittest.main()
