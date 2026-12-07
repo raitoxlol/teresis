@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import provenance as P
+from . import rendering as _rendering
 from .review import day_of
 
 _SAID = {
@@ -93,12 +94,12 @@ def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
 
 
 def _lines(r: dict[str, Any], injected: str = "") -> list[str]:
-    lines = [f"[{r['id']}] {r['content']}"]
-    kind = r["kind"] + (f" {r['key']}" if r.get("key") else "")
+    lines = [f"[{_rendering.prompt_label(r['id'])}] {_rendering.prompt_text(r['content'])}"]
+    kind = _rendering.prompt_label(r["kind"] + (f" {r['key']}" if r.get("key") else ""))
     status = r["status"] + (f" (replaced by {r['superseded_by']})" if r.get("superseded_by") else "")
     if r["status"] == "candidate":
         status += " (unreviewed, never injected)"
-    lines.append(f"- {kind} in {r['scope']}; status: {status}")
+    lines.append(f"- {kind} in {_rendering.prompt_label(r['scope'])}; status: {status}")
     if injected:
         lines.append(f"- injected: {injected}")
     said = r["said"]
@@ -129,10 +130,13 @@ def _lines(r: dict[str, Any], injected: str = "") -> list[str]:
     if r.get("kept_via"):
         lines.append(f"- kept via: {r['kept_via']}")
     for v in r.get("replaced") or []:
-        lines.append(f'- replaced: "{v["content"]}" ({v["created"]} to {v["until"]})')
+        lines.append(f'- replaced: "{_rendering.prompt_text(v["content"])}"'
+                     f' ({v["created"]} to {v["until"]})')
     for s in r.get("stale") or []:
         effect = "packets leave this excerpt out" if r.get("stale_whole") else "packets omit this sentence"
-        lines.append(f'- stale: "{s["span"]}": {s["key"]} is {s["value"]} since {s["at"]} '
+        lines.append(f'- stale: "{_rendering.prompt_text(s["span"])}":'
+                     f' {_rendering.prompt_label(s["key"])} is {_rendering.prompt_text(s["value"])}'
+                     f' since {s["at"]} '
                      f'(id {s["superseded_by"]}, {s["rule"]}); {effect}, the stored text is unchanged')
     return lines
 

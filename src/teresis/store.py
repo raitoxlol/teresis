@@ -116,6 +116,9 @@ _LIVE_SQL = ("{a}.superseded_by IS NULL AND {a}.deleted_at IS NULL "
              "AND ({a}.expires_at IS NULL OR {a}.expires_at > ?)")
 
 
+_BAD_SCOPE = re.compile('[\x00-\x1f\x7f"<>]')
+
+
 def _import_record(d: dict) -> dict:
     """One export record, normalised or refused before it is written.
 
@@ -129,6 +132,8 @@ def _import_record(d: dict) -> dict:
     for field in ("id", "scope", "content"):
         if not isinstance(d.get(field), str) or not d[field].strip():
             raise err(field, "a non-empty string")
+    if _BAD_SCOPE.search(d["scope"]):
+        raise ValueError("scope must not contain control characters, quotes or angle brackets")
     out = dict(d)
     kind = d.get("kind", "fact")
     if not isinstance(kind, str) or not kind:
@@ -480,6 +485,8 @@ class MemoryStore:
             if redacted:
                 log.warning("memory content contained %s; stored redacted", ", ".join(redacted))
         scope = scope.strip("/") or "global"
+        if _BAD_SCOPE.search(scope):
+            raise ValueError("scope must not contain control characters, quotes or angle brackets")
         importance = min(1.0, max(0.0, float(importance)))
         if ttl_days is not None and not math.isfinite(float(ttl_days)):
             raise ValueError("ttl_days must be a finite number")
@@ -2081,7 +2088,7 @@ class MemoryStore:
         """A ready-to-inject prompt block: standing profile + task-relevant + background memories within a token budget."""
         active, aparams = self._active_sql("m")
         scope_sql, sparams = self._scope_filter(scope, inherit)
-        label_scope = scope if isinstance(scope, str) else ",".join(scope)
+        label_scope = _rendering.prompt_label(scope if isinstance(scope, str) else ",".join(scope))
         pinned_rows = self._q(
             f"SELECT * FROM memories m WHERE m.pinned=1 AND {active} AND {scope_sql} ORDER BY importance DESC",
             [*aparams, *sparams],

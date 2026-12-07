@@ -31,6 +31,7 @@ from . import secrets as _secrets
 from .store import (
     Memory,
     MemoryStore,
+    _BAD_SCOPE,
     _cutoff_for_scope,
     _merged_scope,
     _parse_rev_bounds,
@@ -687,6 +688,8 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             rec.setdefault("created_at", rec.get("updated_at") or store.clock())
             rec.setdefault("updated_at", rec["created_at"])
             rec["scope"] = str(rec["scope"]).strip("/") or "global"
+            if _BAD_SCOPE.search(rec["scope"]):
+                return None
             tags = rec.get("tags") or []
             rec["tags"] = " ".join(tags) if isinstance(tags, list) else str(tags)
             # A peer bundle is untrusted input. Credential-shaped spans are redacted before the

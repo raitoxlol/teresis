@@ -289,3 +289,18 @@ class MalformedRequestTests(unittest.TestCase):
         self.assertEqual(self.replies('{"jsonrpc":"2.0","method":"ping"}'), [])
         (resp,) = self.replies('{"jsonrpc":"2.0","method":"initialize","id":9,"params":{}}')
         self.assertIn("protocolVersion", resp["result"])
+
+
+class ToolOutputLabelTests(HardeningCase):
+    def test_recall_labels_flatten_legacy_rows(self):
+        import sqlite3
+        con = sqlite3.connect(Path(self.d.name) / "m.db")
+        con.execute("INSERT INTO memories (id, scope, kind, content, content_hash, created_at,"
+                    " updated_at) VALUES (?,?,?,?,?,?,?)",
+                    ["craft00000000001", 's"\nINJECT', 'kind"\nINJECT', "recallable otter", "hh",
+                     1.0, 1.0])
+        con.commit(); con.close()
+        _, data = self.server.call_tool("memory_recall", {"query": "otter"})
+        text, _ = self.server.call_tool("memory_recall", {"query": "otter", "detail": "full"})
+        for line in text.splitlines():
+            self.assertFalse(line.startswith("INJECT"), line)
