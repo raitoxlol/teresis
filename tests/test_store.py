@@ -462,3 +462,27 @@ class DbFileModeTests(unittest.TestCase):
         s = MemoryStore(self.path, embedder=None)
         s.close()
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o644)
+
+
+class AsOfExpiryTests(StoreTests):
+    def test_recall_as_of_respects_expiry_at_that_time(self):
+        r = self.s.remember("temporary fact", ttl_days=1)
+        created = self.clock.t
+        self.clock.t += DAY + 1  # now expired
+        self.assertEqual(
+            [m.id for m in self.s.recall("temporary", lexical_only=True, as_of=self.clock.t)], [],
+            "as_of after expiry must not return the row")
+        self.assertEqual(
+            [m.id for m in self.s.recall("temporary", lexical_only=True, as_of=created + 1)], [r.id],
+            "as_of before expiry still returns the row")
+
+    def test_as_of_hides_only_the_expired_row(self):
+        timed = self.s.remember("timed fact", ttl_days=0.5)
+        keep = self.s.remember("permanent fact")
+        created = self.clock.t
+        self.clock.t += DAY
+        ids = [m.id for m in self.s.recall("fact", lexical_only=True, as_of=self.clock.t)]
+        self.assertEqual(ids, [keep.id])
+        ids = [m.id for m in self.s.recall("fact", lexical_only=True, as_of=created + 1)]
+        self.assertIn(timed.id, ids)
+        self.assertIn(keep.id, ids)

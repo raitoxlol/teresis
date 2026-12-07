@@ -418,8 +418,9 @@ class MemoryStore:
             return _LIVE_SQL.format(a=alias), [now]
         return (
             f"{alias}.created_at <= ? AND ({alias}.superseded_at IS NULL OR {alias}.superseded_at > ?) "
-            f"AND ({alias}.deleted_at IS NULL OR {alias}.deleted_at > ?)",
-            [as_of, as_of, as_of],
+            f"AND ({alias}.deleted_at IS NULL OR {alias}.deleted_at > ?) "
+            f"AND ({alias}.expires_at IS NULL OR {alias}.expires_at > ?)",
+            [as_of, as_of, as_of, as_of],
         )
 
     def _embed_one(self, content: str) -> bytes | None:
