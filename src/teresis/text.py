@@ -223,6 +223,13 @@ def estimate_tokens(text: str) -> int:
     return max(1, (len(text) + 3) // 4)
 
 
+def error_text(exc: BaseException) -> str:
+    """Message text fit to show a user: a KeyError's arg is the missing name, not a repr."""
+    if isinstance(exc, KeyError) and exc.args:
+        return str(exc.args[0])
+    return str(exc)
+
+
 _BETWEEN = re.compile(r"\bbetween\s+(.+?)\s+and\s+(.+?)(?:\?|$)", re.I)
 _FIRST_OR = re.compile(r"(?:first|earlier|before|longer|more recently)[,:]\s+(.+?)\s+or\s+(.+?)(?:\?|$)", re.I)
 _SINCE_WHEN = re.compile(r"\bsince\s+(.+?)\s+when\s+(.+?)(?:\?|$)", re.I)

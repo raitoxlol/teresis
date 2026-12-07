@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
+import sqlite3
 import sys
 import tempfile
 
 from . import __version__
-from .store import MemoryStore
+from .store import MemoryStore, default_db_path
+from .temporal import parse_as_of
+from .text import error_text
 
 
 def _print_mems(mems, as_json: bool) -> None:
@@ -27,20 +31,31 @@ def _print_mems(mems, as_json: bool) -> None:
             print(f"    why: {m.why}")
 
 
+def _open_store(args):
+    """MemoryStore for ``args.db``, or raise a user-readable error (never a traceback)."""
+    try:
+        return MemoryStore(args.db)
+    except OSError as exc:
+        raise ValueError(f"cannot open database {args.db or default_db_path()}: {error_text(exc)}") from None
+
+
 def _user_model(args) -> int:
     """`teresis user`: the standing memory every non-trivial packet opens with, in injection order."""
     from pathlib import Path
 
     from . import evidence as _evidence
     from . import provenance as _prov
-    from .store import default_db_path
 
     path = Path(args.db) if args.db else default_db_path()
     if str(path) != ":memory:" and not path.exists():
         print(f"teresis: no database at {path}", file=sys.stderr)
         return 1
     scopes = list(dict.fromkeys(s2.strip("/ ") for s2 in (args.scope or ["hermes/default", "user"]) if s2.strip("/ ")))
-    store = MemoryStore(path)
+    try:
+        store = _open_store(args)
+    except (KeyError, ValueError, RuntimeError, sqlite3.Error) as exc:
+        print(f"teresis: {error_text(exc)}", file=sys.stderr)
+        return 1
     try:
         rows = store.standing(scopes, inherit=True, limit=200)
         cap = _evidence.MAX_CORE
@@ -67,7 +82,6 @@ def _packet(args) -> int:
 
     from . import evidence as _evidence
     from .hermes import DEFAULTS, _is_trivial, authorized_read_scopes
-    from .store import default_db_path
 
     path = Path(args.db) if args.db else default_db_path()
     if str(path) != ":memory:" and not path.exists():
@@ -80,19 +94,21 @@ def _packet(args) -> int:
     opts = _evidence.PacketOptions(
         min_score=DEFAULTS["prefetch_min_score"] if args.min_score is None else args.min_score,
         linked=args.linked, episodes=not args.no_episodes, explain=args.explain)
-    store = MemoryStore(path)
+    store = None
     try:
         # Same reads as Hermes prefetch: the authorized chain only, no inheritance.
+        store = _open_store(args)
         packet = _evidence.build_packet(
             store, args.query, authorized_read_scopes(scopes),
             limit=DEFAULTS["prefetch_k"] if args.k is None else args.k,
             budget=DEFAULTS["prefetch_budget_tokens"] if args.budget is None else args.budget,
             options=opts, inherit=False, trivial=_is_trivial)
-    except (KeyError, ValueError, RuntimeError) as exc:
-        print(f"teresis: {exc}", file=sys.stderr)
+    except (KeyError, ValueError, RuntimeError, sqlite3.Error) as exc:
+        print(f"teresis: {error_text(exc)}", file=sys.stderr)
         return 1
     finally:
-        store.close()
+        if store is not None:
+            store.close()
     if args.json:
         print(json.dumps(packet.to_dict(), indent=2, default=str))
     elif args.explain:
@@ -108,10 +124,7 @@ def _backup(args) -> int:
     """`teresis backup`: a consistent snapshot of the whole SQLite file (vectors, links, history),
     taken with the online backup API so agents can keep writing while it runs."""
     import os
-    import sqlite3
     from pathlib import Path
-
-    from .store import default_db_path
 
     path = Path(args.db) if args.db else default_db_path()
     if not path.exists():
@@ -166,7 +179,7 @@ def _backup(args) -> int:
                 Path(f"{tmp}{suffix}").unlink(missing_ok=True)
             raise
     except (OSError, ValueError, sqlite3.Error) as exc:
-        print(f"teresis: backup failed: {exc}", file=sys.stderr)
+        print(f"teresis: backup failed: {error_text(exc)}", file=sys.stderr)
         return 1
     size = out.stat().st_size
     payload = {"path": str(out), "bytes": size, "quick_check": "ok"}
@@ -205,7 +218,8 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--kind", action="append")
     q.add_argument("-t", "--tag", action="append")
     q.add_argument("--budget", type=int, help="token budget")
-    q.add_argument("--as-of", type=float, help="unix time for time-travel queries")
+    q.add_argument("--as-of", type=parse_as_of,
+                   help="unix time or ISO 8601 date/datetime (naive = UTC)")
     q.add_argument("--explain", action="store_true")
     q.add_argument("--index", action="store_true",
                    help="one short line per hit with its token cost; read the ones you want with `get`")
@@ -392,6 +406,9 @@ def build_parser() -> argparse.ArgumentParser:
     en.add_argument("--rebuild", action="store_true")
     li = sub.add_parser("links", help="entities attached to a memory", parents=[common])
     li.add_argument("id")
+    cf = sub.add_parser("conflicts", help="list likely contradictions for cleanup", parents=[common])
+    cf.add_argument("-s", "--scope")
+    cf.add_argument("--limit", type=int, default=20)
     return p
 
 
@@ -522,7 +539,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "backup":
         return _backup(args)
 
-    store = MemoryStore(args.db)
+    try:
+        store = _open_store(args)
+    except (KeyError, ValueError, RuntimeError, sqlite3.Error) as exc:
+        print(f"teresis: {error_text(exc)}", file=sys.stderr)
+        return 1
     try:
         if args.cmd == "remember":
             r = store.remember(
@@ -563,6 +584,7 @@ def main(argv: list[str] | None = None) -> int:
             _print_mems(found, args.json)
             if missing:
                 print(f"not found: {', '.join(missing)}", file=sys.stderr)
+                return 1
         elif args.cmd == "timeline":
             mems = store.timeline(args.id, before=args.before, after=args.after)
             _print_mems(mems, args.json)
@@ -610,9 +632,15 @@ def main(argv: list[str] | None = None) -> int:
             r = store.update(args.id, args.content, **changes)
             print(json.dumps(r.to_dict()) if args.json else f"{r.status} {r.id}")
         elif args.cmd == "forget":
-            print(store.forget(args.id, scope=args.scope, key=args.key, hard=args.hard))
+            removed = store.forget(args.id, scope=args.scope, key=args.key, hard=args.hard)
+            print(removed)
+            if not removed:
+                return 1
         elif args.cmd == "history":
-            _print_mems(store.history(args.id, scope=args.scope, key=args.key), args.json)
+            versions = store.history(args.id, scope=args.scope, key=args.key)
+            _print_mems(versions, args.json)
+            if not versions:
+                return 1
         elif args.cmd == "why":
             from . import receipt as _receipt
 
@@ -814,11 +842,28 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "unlink":
             print(store.unlink(args.id, args.entity))
         elif args.cmd == "entities":
-            if args.rebuild:
-                print(json.dumps(store.reindex_entities()))
-            for e in store.top_entities(limit=args.limit):
-                mark = " explicit" if e["explicit"] else ""
-                print(f"{e['memories']:4}  {e['name']}  [{e['kind']}{mark}]")
+            rebuilt = store.reindex_entities() if args.rebuild else None
+            ents = store.top_entities(limit=args.limit)
+            if args.json:
+                print(json.dumps({"rebuild": rebuilt, "entities": ents} if args.rebuild else ents,
+                                 indent=2))
+            else:
+                if rebuilt is not None:
+                    print(f"entities rebuild: {rebuilt['entities']} entities from "
+                          f"{rebuilt['memories']} memories")
+                for e in ents:
+                    mark = " explicit" if e["explicit"] else ""
+                    print(f"{e['memories']:4}  {e['name']}  [{e['kind']}{mark}]")
+        elif args.cmd == "conflicts":
+            pairs = store.conflicts(args.scope or None, limit=args.limit)
+            if args.json:
+                print(json.dumps(pairs, indent=2))
+            elif not pairs:
+                print("No likely conflicts.")
+            else:
+                for pair in pairs:
+                    print(f"{pair['similarity']:.2f}  [{pair['newer']['id']}] {pair['newer']['content']}\n"
+                          f"      vs [{pair['older']['id']}] {pair['older']['content']}")
         elif args.cmd == "links":
             for e in store.entities_for(args.id):
                 mark = " explicit" if e["explicit"] else ""
@@ -832,8 +877,13 @@ def main(argv: list[str] | None = None) -> int:
 
             serve(store, host=args.host, port=args.port, default_scope=args.scope or ["global"],
                   allow_private=args.all_profiles)
-    except (KeyError, ValueError, RuntimeError) as exc:
-        print(f"teresis: {exc}", file=sys.stderr)
+    except BrokenPipeError:
+        # stdout was closed early (e.g. `teresis export | head -1`): exit quietly.
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        return 0
+    except (KeyError, ValueError, RuntimeError, OSError, sqlite3.Error) as exc:
+        print(f"teresis: {error_text(exc)}", file=sys.stderr)
         return 1
     finally:
         store.close()

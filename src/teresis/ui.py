@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from . import __version__
 from . import review as _review
 from .http import _MAX_BODY, _is_loopback, browser_allowed, json_content_type
+from .text import error_text
 from .store import MemoryStore
 
 _INDEX = r"""<!doctype html>
@@ -764,7 +765,7 @@ def make_handler(store: MemoryStore, token: str | None = None):
                 else:
                     self._error(404, "not found")
             except Exception as exc:  # keep the UI alive on a bad query
-                self._error(400, str(exc))
+                self._error(400, error_text(exc))
 
         def do_POST(self) -> None:  # noqa: N802
             if not browser_allowed(self.headers):
@@ -794,7 +795,7 @@ def make_handler(store: MemoryStore, token: str | None = None):
                     try:
                         promoted = _review.promote(store, mid, by="ui-review")
                     except KeyError as exc:
-                        return self._error(404, str(exc))
+                        return self._error(404, error_text(exc))
                     if promoted is None:
                         return self._error(404, "no active memory")
                     return self._json(promoted.to_dict(compact=True))
@@ -819,7 +820,10 @@ def make_handler(store: MemoryStore, token: str | None = None):
                     return self._json(res.to_dict())
                 if path.startswith("/api/memories/") and path.endswith("/forget"):
                     mid = unquote(path[len("/api/memories/"):-len("/forget")])
-                    return self._json({"removed": store.forget(mid, hard=bool(body.get("hard")))})
+                    removed = store.forget(mid, hard=bool(body.get("hard")))
+                    if not removed:
+                        return self._error(404, f"no memory {mid!r}")
+                    return self._json({"removed": removed})
                 if path.startswith("/api/memories/"):
                     mid = unquote(path[len("/api/memories/"):])
                     content = _content(body.get("content"))
@@ -851,9 +855,9 @@ def make_handler(store: MemoryStore, token: str | None = None):
                     return self._json(res.to_dict())
                 self._error(404, "not found")
             except (KeyError, ValueError) as exc:
-                self._error(400, str(exc))
+                self._error(400, error_text(exc))
             except Exception as exc:
-                self._error(500, str(exc))
+                self._error(500, error_text(exc))
 
         def _memory_detail(self, mid: str) -> None:
             mem = store.get(mid)

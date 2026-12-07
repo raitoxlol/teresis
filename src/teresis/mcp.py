@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import datetime as dt
 import json
 import math
 import sys
@@ -244,6 +243,8 @@ _READONLY = {"memory_recall", "memory_get", "memory_timeline", "memory_graph", "
 for _t in TOOLS:
     _t["annotations"] = {"readOnlyHint": _t["name"] in _READONLY, "destructiveHint": _t["name"] == "memory_forget"}
 
+_ARG_NAMES = {t["name"]: set(t["inputSchema"].get("properties") or ()) for t in TOOLS}
+
 
 MAX_MEMORY_CHARS = 4000        # one memory is one self-contained statement, not a document
 MAX_TOOL_ITEM_CHARS = 1200     # per memory in a tool reply
@@ -369,33 +370,11 @@ def _ttl_days(value: Any) -> float | None:
     return None if value is None else _finite(value)
 
 
-def parse_as_of(value: Any) -> float | None:
-    """Unix time for a time-travel query, or None.
+parse_as_of = _temporal.parse_as_of
 
-    A number (or numeric string) is a unix timestamp, exactly what the CLI's ``--as-of`` takes;
-    any other string is read as an ISO 8601 date or datetime, a naive one being UTC. Anything
-    else raises, which the caller reports as a tool error.
-    """
-    if value is None or value == "":
-        return None
-    if isinstance(value, str):
-        text = value.strip()
-        if not text:
-            return None
-        try:
-            number = float(text)
-        except ValueError:
-            number = None
-        if number is not None:
-            return _finite(number)
-        try:  # python 3.10 fromisoformat knows neither "Z" nor lowercase "z"
-            when = dt.datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text)
-        except ValueError:
-            raise ValueError(f"as_of must be a unix time or an ISO 8601 date/datetime, got {value!r}") from None
-        if when.tzinfo is None:
-            when = when.replace(tzinfo=dt.timezone.utc)
-        return when.timestamp()
-    return _finite(value)
+
+class UnknownTool(KeyError):
+    """tools/call named a tool this server does not have: a protocol error, not a tool failure."""
 
 
 MAX_AGENT_CHARS = 64
@@ -901,7 +880,7 @@ class Server:
         if name == "memory_stats":
             st = s.stats(self._scope_ok if self._restricted() else None)
             return json.dumps(st, indent=2), st
-        raise KeyError(f"unknown tool: {name}")
+        raise UnknownTool(name)
 
     def handle(self, msg: dict[str, Any]) -> dict[str, Any] | None:
         method, mid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
@@ -924,21 +903,37 @@ class Server:
             elif method == "tools/list":
                 result = {"tools": TOOLS}
             elif method == "tools/call":
+                tool_name = params.get("name")
+                if not tool_name:
+                    return {"jsonrpc": "2.0", "id": mid,
+                            "error": {"code": -32602, "message": "tools/call needs a tool name"}}
+                args = params.get("arguments") or {}
                 try:
-                    text, data = self.call_tool(params["name"], params.get("arguments") or {})
+                    text, data = self.call_tool(tool_name, args)
                     result = {"content": [{"type": "text", "text": text}], "structuredContent": data,
                               "isError": False}
+                except UnknownTool:
+                    return {"jsonrpc": "2.0", "id": mid,
+                            "error": {"code": -32602, "message": f"unknown tool: {tool_name}"}}
+                except PermissionError as exc:
+                    result = {"content": [{"type": "text", "text": f"error: {_text.error_text(exc)}"}],
+                              "isError": True}
                 except (KeyError, ValueError, TypeError) as exc:
-                    if isinstance(exc, KeyError) and str(exc).startswith("'unknown tool"):
-                        raise
-                    result = {"content": [{"type": "text", "text": f"error: {exc}"}], "isError": True}
+                    msg = _text.error_text(exc)
+                    if (isinstance(exc, KeyError) and not isinstance(exc, UnknownTool)
+                            and isinstance(exc.args[0] if exc.args else None, str)
+                            and exc.args[0] in _ARG_NAMES.get(tool_name, ())
+                            and exc.args[0] not in args):
+                        msg = f"missing required argument: {exc.args[0]}"
+                    result = {"content": [{"type": "text", "text": f"error: {msg}"}], "isError": True}
             elif method in ("resources/list", "prompts/list"):
                 result = {method.split("/")[0]: []}
             else:
                 return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"method not found: {method}"}}
             return {"jsonrpc": "2.0", "id": mid, "result": result}
         except Exception as exc:
-            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": str(exc)}}
+            return {"jsonrpc": "2.0", "id": mid,
+                    "error": {"code": -32603, "message": _text.error_text(exc)}}
 
     def serve(self, inp: TextIO = sys.stdin, out: TextIO = sys.stdout, log: Callable[[str], None] | None = None) -> None:
         for line in inp:
