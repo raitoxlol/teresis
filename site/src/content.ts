@@ -104,6 +104,10 @@ m.recall("which editor?", scope=["project/atlas", "user"])`,
 
 export const FAQ = [
   {
+    q: 'What is Teresis?',
+    a: 'Teresis is local long-term memory for AI agents. It keeps facts, preferences, and decisions in one SQLite file on your machine that Hermes, Claude Code, Codex, and any MCP client can share. Writes make zero LLM calls, and a fact that changes keeps its history.',
+  },
+  {
     q: 'Does Teresis send my data anywhere?',
     a: 'No. Everything stays in one local file on your computer. Optional local embeddings work offline with Ollama, or you can point them at any server you choose.',
   },
@@ -122,5 +126,21 @@ export const FAQ = [
   {
     q: 'Is it free and open source?',
     a: 'Yes, Apache 2.0 open source. Install with Homebrew (`brew install raitoxlol/tap/teresis`) or run directly with `uvx`.',
+  },
+  {
+    q: "How do I install Teresis, and is it on PyPI?",
+    a: "No, Teresis is not on PyPI. Install it with Homebrew (brew install raitoxlol/tap/teresis), or run it without installing: uvx --from git+https://github.com/raitoxlol/teresis teresis --help. Then run teresis setup.",
+  },
+  {
+    q: "How is Teresis different from Mem0 or Zep?",
+    a: "Teresis writes with no LLM call, runs on your machine, and has no hosted tier. Pick Mem0 when write-time LLM extraction is the point, and Zep or Graphiti when memory should be a temporal knowledge graph. On LoCoMo retrieval (1,536 questions, same harness, retrieval only) Teresis with no model scored 0.703 recall_any@5 in v0.6.1, against 0.564 for mem0 OSS hybrid with infer=False. That measures retrieval, not answer accuracy.",
+  },
+  {
+    q: "How do I stop my agent using a fact I already changed?",
+    a: "Give a fact that changes a stable key, or state the change with a cue such as actually. The new value supersedes the old one, recall returns only the current one, and history keeps the old one.",
+  },
+  {
+    q: "Is there a hosted Teresis or cloud sync?",
+    a: "No. There is no hosted Teresis service and no managed cloud sync. Memory stays in one SQLite file on your machine, by default at ~/.local/share/teresis/memory.db.",
   },
 ];

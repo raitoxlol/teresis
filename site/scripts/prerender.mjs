@@ -33,8 +33,8 @@ const SITE = 'https://www.raitox.tech/teresis';
 const HOME_URL = SITE;
 const COMPARE_URL = `${SITE}/compare`;
 const GITHUB = 'https://github.com/raitoxlol/teresis';
-const homeTitle = 'Teresis: local long-term memory for AI agents';
-const homeDescription = 'One SQLite file shared by Hermes, Claude Code, Codex and other MCP clients. Facts keep their history, and writes make zero LLM calls.';
+const homeTitle = 'Teresis: local long-term memory for AI agents (MCP, SQLite)';
+const homeDescription = 'Teresis is local long-term memory for AI agents: one SQLite file shared by Hermes, Claude Code, Codex and other MCP clients. Facts keep their history and writes make zero LLM calls. Apache 2.0.';
 
 // One graph per page: the page itself, plus the application and its source code, which keep
 // stable ids so both pages describe the same entities.
