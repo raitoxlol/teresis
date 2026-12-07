@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Security
+- `import_` validates every record before writing (a bad bundle writes nothing): field types are checked, `importance` is clamped to [0,1] and `access_count` must be an integer >= 0. This closes a stored-XSS path where a crafted bundle put markup in a numeric column the web UI printed unescaped.
+- The web UI now escapes every server value it interpolates (`importance`, `access_count`, entity counts, block sizes, scope counts, stats values).
+- New databases are created mode 0600 (owner-only) instead of inheriting the umask, and so are their `-wal`/`-shm` files. `teresis doctor` warns — without failing — when an existing database is group/other readable, with a `chmod 600` hint. Existing files' modes are never changed.
+
+### Fixed
+- `recall(as_of=T)` no longer returns memories whose TTL had already expired at T; a memory still appears for an `as_of` before its expiry.
+- `remember(ttl_days=nan|inf)` and `update(expires_at=nan|inf)` raise `ValueError` instead of storing a non-finite expiry. Non-finite `candidate_ttl_days`/`episode_ttl_days` in the Hermes config fall back to their defaults with a warning instead of crashing capture.
+- The MCP stdio server answers malformed JSON-RPC correctly: non-object messages (including batch arrays) get a `-32600` reply, a request whose `jsonrpc` is not `"2.0"` or whose `method` is not a string gets `-32600` with its id, and a bad notification gets no reply.
+
 ### Fixed
 - A cue'd statement about a different subject no longer supersedes an existing fact ("the analytics service uses Redis" no longer replaces "the billing service uses Postgres"), and a compound statement carrying several values for one slot is not treated as a single-value correction.
 - A "not X" correction that names a different subject ("Bob uses Helix, not Vim") no longer marks an unrelated memory as corrected or conflicting.
