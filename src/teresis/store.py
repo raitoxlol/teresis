@@ -605,11 +605,15 @@ class MemoryStore:
             [q, scope, kind, *active_params],
         ).fetchall()
         new_terms = T.term_set(content)
+        new_seq = T.term_seq(content)
         new_pol = T.polarity(content)
         for row in rows:
             if T.polarity(row["content"]) != new_pol:
                 continue
             old_terms = T.term_set(row["content"])
+            old_seq = T.term_seq(row["content"])
+            if not T.same_order(new_seq, old_seq):
+                continue
             if T.jaccard(new_terms, old_terms) >= self.w.dup_jaccard:
                 return row, "dup"
             if (
