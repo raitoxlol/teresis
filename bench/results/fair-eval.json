@@ -558,8 +558,50 @@
     },
     {
       "system": "supermemory",
-      "label": "supermemory",
-      "status": "skipped: needs SUPERMEMORY_API_KEY (hosted cloud service)",
+      "label": "Supermemory Local 0.0.9 (qwen2.5:3b)",
+      "mode": "v5 /ns API + local bge-base-en-v1.5 + qwen2.5:3b",
+      "status": "ok",
+      "seeds": [
+        7
+      ],
+      "sanity": "3/3",
+      "behavioral": {
+        "keyed_update": {
+          "passed": 3,
+          "n": 3
+        },
+        "natural_update": {
+          "passed": 1,
+          "n": 3
+        },
+        "true_forget": {
+          "passed": 3,
+          "n": 3
+        },
+        "scope_isolation": {
+          "passed": 3,
+          "n": 3
+        },
+        "abstention": {
+          "passed": 0,
+          "n": 4
+        },
+        "stale_turn_excerpt": {
+          "passed": 0,
+          "n": 3
+        }
+      },
+      "cost": {
+        "writes": 558,
+        "write_model_calls": 1116,
+        "calls_per_write": 2.0,
+        "write_p50_ms": 63.33,
+        "query_p50_ms": 5029.86,
+        "warm_search_ms": 54.0,
+        "avg_tokens": 69.7,
+        "note": "query_p50_ms includes waiting for async ingest queue drain; warm POST /search after drain measured 46-62 ms."
+      },
+      "seconds": 150.6,
       "locomo": null
     }
   ]

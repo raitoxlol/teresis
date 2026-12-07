@@ -89,8 +89,8 @@ const choices = [
     body: 'Honcho runs an AI deriver over chat history to build dialectic user profiles and cross-session conclusions. It needs Postgres, Redis, and an LLM deriver (or their hosted cloud). In our local LoCoMo retrieval test with all-minilm, Honcho v3 scored 0.449 top-5 (422 ms) vs 0.693 (14 ms) for no-model Teresis.',
   },
   {
-    name: 'Choose Supermemory when you want managed cloud sync and automatic profile extraction',
-    body: 'Supermemory is a hosted cloud memory platform with automatic static and dynamic user profiles and read-only subagent support. Teresis keeps that standing-profile vs task-recall split locally with zero cloud account; Supermemory was not run locally because it requires a hosted API key.',
+    name: 'Choose Supermemory when you want managed cloud or an all-in-one LLM memory server',
+    body: 'Supermemory offers both a hosted cloud platform and a closed-source self-hosted binary (Supermemory Local 0.0.9, 10k-document Lite license, local bge-base embeddings, ~1.2 GB RAM, requires an LLM endpoint such as Ollama or OpenAI). In our live local run with Ollama qwen2.5:3b, Supermemory Local passed 3/3 keyed updates, 1/3 natural updates, 3/3 deletes, 3/3 scope isolation, 0/4 abstention, and 0/3 stale turns (46–62 ms warm search). Teresis stays Apache 2.0 open source and needs zero LLM calls or server process.',
   },
 ];
 

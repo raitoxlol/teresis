@@ -940,9 +940,109 @@ def _make_adapter(system: str) -> FairAdapter:
         raise RuntimeError("Honcho live search succeeded unexpectedly; wire full adapter")
 
     if system == "supermemory":
-        if not os.environ.get("SUPERMEMORY_API_KEY"):
-            raise RuntimeError("needs SUPERMEMORY_API_KEY (hosted cloud service)")
-        raise RuntimeError("Supermemory API key found; wire hosted SDK adapter")
+        base_url = os.environ.get("SUPERMEMORY_BASE_URL", "").rstrip("/")
+        api_key = os.environ.get("SUPERMEMORY_API_KEY", "").strip()
+        if not api_key:
+            raise RuntimeError("needs SUPERMEMORY_API_KEY (and SUPERMEMORY_BASE_URL for self-hosted v0.0.9)")
+        if not base_url:
+            base_url = "https://api.supermemory.ai"
+
+        class SupermemoryFair(FairAdapter):
+            """Supermemory Local v0.0.9 (or hosted v5 API): /ns/{ns}/document, /search, DELETE."""
+            key = "supermemory"
+            label = f"Supermemory Local 0.0.9 ({LLM_MODEL})" if "127.0.0.1" in base_url or "localhost" in base_url else "Supermemory (hosted)"
+            mode = f"v5 /ns API + local bge-base-en-v1.5 + {LLM_MODEL}"
+            default_seeds = (7,)
+
+            def __init__(self):
+                super().__init__()
+                self._base = base_url
+                self._key = api_key
+                self._case = 0
+                self._pending: dict[str, list[str]] = {}
+                with urllib.request.urlopen(f"{self._base}/v3/health", timeout=5) as r:
+                    if r.status != 200:
+                        raise RuntimeError(f"Supermemory health {r.status}")
+
+            def _req(self, method: str, path: str, body: Any = None) -> dict[str, Any]:
+                data = json.dumps(body).encode() if body is not None else None
+                req = urllib.request.Request(
+                    f"{self._base}{path}", data=data, method=method,
+                    headers={"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    raw = resp.read().decode()
+                    return json.loads(raw) if raw else {}
+
+            def _ns(self, scope: str) -> str:
+                safe = re.sub(r"[^a-zA-Z0-9_-]+", "_", scope)
+                return f"fair_c{self._case}_{safe}"
+
+            def reset(self):
+                self._case += 1
+                self._pending = {}
+
+            def _drain(self, ns: str) -> None:
+                ids = self._pending.pop(ns, [])
+                if not ids:
+                    return
+                deadline = time.perf_counter() + 45.0
+                waiting = list(ids)
+                while waiting and time.perf_counter() < deadline:
+                    still = []
+                    for did in waiting:
+                        try:
+                            doc = self._req("GET", f"/ns/{ns}/document/{did}")
+                            st = (doc.get("system") or {}).get("status")
+                            if st not in ("done", "completed", "failed", "error"):
+                                still.append(did)
+                        except Exception:
+                            pass
+                    waiting = still
+                    if waiting:
+                        time.sleep(0.25)
+
+            def write(self, text, scope, key=None):
+                self.writes += 1
+                self.write_model_calls += 2  # local bge-base embedding + LLM extraction per document
+                ns = self._ns(scope)
+                res = self._req("POST", f"/ns/{ns}/document", {"content": text})
+                did = res.get("id")
+                if did:
+                    self._pending.setdefault(ns, []).append(did)
+                return (ns, did)
+
+            def correct(self, handle, text, scope, key):
+                if key and handle:
+                    self.forget(handle)
+                return self.write(text, scope, key)
+
+            def forget(self, handle):
+                if not handle:
+                    return
+                ns, did = handle
+                if did:
+                    self._drain(ns)
+                    self._req("DELETE", f"/ns/{ns}/document", {"ids": [did]})
+
+            def capture_turn(self, user, assistant, scope):
+                self.write(f"user: {user}\nassistant: {assistant}", scope)
+
+            def context(self, query, scope):
+                ns = self._ns(scope)
+                self._drain(ns)
+                res = self._req("POST", f"/ns/{ns}/search", {"query": query, "limit": 6})
+                lines = []
+                for item in res.get("results") or []:
+                    txt = item.get("memory") or item.get("chunk") or ""
+                    if txt:
+                        lines.append(f"- {txt}")
+                return "\n".join(lines)
+
+            def close(self):
+                pass
+
+        return SupermemoryFair()
 
     raise ValueError(f"unknown system {system!r}")
 

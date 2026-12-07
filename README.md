@@ -76,9 +76,9 @@ keeps **Cost & Speed** and **Outside Public Retrieval** in separate tables:
 | ChromaDB | 9/9 | 0/9 | 9/9 | 9/9 | 0/12 | 0/9 | 3 seeds |
 | engram-search 0.1.7 | 9/9 | 0/9 | 9/9 | n/a | 3/12 | 0/9 | 3 seeds |
 | SQLite FTS5 (BM25) | 9/9 | 0/9 | 9/9 | 9/9 | 3/12 | 0/9 | 3 seeds |
+| Supermemory Local 0.0.9 (`qwen2.5:3b`) | 3/3 | 1/3 | 3/3 | 3/3 | 0/4 | 0/3 | 1 seed (closed-source binary, local `bge-base` + Ollama) |
 | mem0 OSS (`infer=True`, local `qwen2.5:3b`) | — | — | — | — | — | — | failed sanity (2/3; 3B LLM dropped 1 fact)* |
 | Honcho v3 | — | — | — | — | — | — | skipped (local search API 500 without deriver) |
-| Supermemory | — | — | — | — | — | — | skipped (hosted cloud; needs `SUPERMEMORY_API_KEY`) |
 
 \* With a hosted LLM (`gemini-3.5-flash-lite`, `bench/results/e2e-mem0-llm.json`), `mem0 infer=True`
 scored 20/20 on updates and 93/93 clean accuracy on our 200-fact E2E run — at the cost of 88
@@ -98,7 +98,10 @@ write-time LLM calls and 321 s ingest vs 0 calls and 23 s for no-model Teresis.
 | Basic Memory 1.0 (hybrid) | 1.00 | 131.4 ms | 14.3 ms | 16.5 | 0.521 | 122.5 ms |
 | engram-search 0.1.7 | 1.00 | 0.0 ms | 1.1 ms | 70.8 | 0.484 | 71.3 ms |
 | Honcho v3 (`all-minilm`) | — | — | — | — | 0.449 | 421.6 ms |
+| Supermemory Local 0.0.9 (`qwen2.5:3b`) | 2.00 | 63.3 ms | 54 ms warm† | 69.7 | — | — |
 | ChromaDB | 1.00 | 32.0 ms | 5.1 ms | 70.9 | 0.448 | 11.4 ms |
+
+† Supermemory Local queues writes asynchronously (`POST /ns/{ns}/document` returns in ~63 ms); warm `POST /ns/{ns}/search` after queue drain measured 46–62 ms (5,030 ms when including drain wait). Baseline server RAM is ~1.2 GB.
 
 On the untouched 80-question LongMemEval_s holdout (`bench/results/lme80-holdout-after.json`),
 no-model Teresis rose from `2.7487` (`bench/results/lme80-holdout-before.json`) to **`2.7807`**
@@ -110,7 +113,7 @@ Different memory systems shine at different workflows. Here is what each offers 
 
 | Capability | Teresis | Honcho | Supermemory | Mem0 | Basic Memory | Holographic |
 | --- | --- | --- | --- | --- | --- | --- |
-| Runs 100% locally, zero API keys | ✓ | Self-host (Postgres+Redis+LLM) | — (cloud) | OSS (needs embedder) | ✓ | ✓ |
+| Runs 100% locally, zero API keys | ✓ | Self-host (Postgres+Redis+LLM) | Local binary (needs LLM, 10k-doc Lite) | OSS (needs embedder) | ✓ | ✓ |
 | Named core blocks w/ token meter | ✓ | — | — | — | — | — |
 | Standing profile + task recall | ✓ | ✓ (LLM dialectic) | ✓ (static/dynamic) | — | — | — |
 | `memory://` URI addressing | ✓ | — | — | — | ✓ | — |
