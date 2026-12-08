@@ -139,7 +139,8 @@ def reject(store: MemoryStore, memory_id: str) -> int:
 
 def find_candidate(store: MemoryStore, content: str, scope: str) -> Memory | None:
     for m in store.recall("", scope=[scope], inherit=False, kinds=[P.CANDIDATE_KIND], k=200, touch=False):
-        if same_claim(content, m.content) and same_order(term_seq(content), term_seq(m.content)):
+        if (m.source != P.CORRECTION_CANDIDATE_SOURCE and same_claim(content, m.content)
+                and same_order(term_seq(content), term_seq(m.content))):
             return m
     return None
 

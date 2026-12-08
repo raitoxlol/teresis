@@ -37,6 +37,7 @@ TRUST = {
     SYSTEM_TURN: "system",
     LEGACY: "legacy",
 }
+CORRECTION_CANDIDATE_SOURCE = "hermes:session-correction"
 CANDIDATE_KIND = "candidate"
 DEFAULT_CANDIDATE_TTL_DAYS = 14.0
 CANDIDATE_IMPORTANCE = 0.2

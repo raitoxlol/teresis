@@ -1,0 +1,117 @@
+"""Learn from human turns at a Hermes session boundary."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+from typing import TYPE_CHECKING, Any
+
+from . import claims, extract, provenance, review, secrets, threats
+
+if TYPE_CHECKING:
+    from .hermes import TeresisMemoryProvider
+    from .memory import Memory
+
+log = logging.getLogger(__name__)
+SOURCE = "hermes:session-end"
+
+
+def _fingerprint(text: str) -> bytes:
+    return hashlib.sha256(text.strip().encode()).digest()
+
+
+class SessionLearn:
+    """Keep trust decisions and extraction receipts for the current session."""
+
+    def __init__(self) -> None:
+        self._session_id = ""
+        self._trust: dict[bytes, bool] = {}
+        self._extracted: set[bytes] = set()
+
+    def observe(self, session_id: str, text: str, human: bool) -> None:
+        if session_id != self._session_id:
+            self._session_id = session_id
+            self._trust.clear()
+            self._extracted.clear()
+        key = _fingerprint(text)
+        self._trust[key] = self._trust.get(key, True) and human
+
+    def mark_extracted(self, session_id: str, text: str) -> None:
+        if session_id == self._session_id:
+            self._extracted.add(_fingerprint(text))
+
+    def run(self, provider: TeresisMemoryProvider, messages: list[dict[str, Any]]) -> None:
+        sid = provider._session_id
+        if not sid:
+            return
+        prior: list[str] = []
+        for message in messages or ():
+            if not isinstance(message, dict) or message.get("role") != "user":
+                continue
+            content = message.get("content")
+            if not isinstance(content, str):
+                continue
+            text = secrets.redact_secrets(content)[0].strip()
+            # A transcript can contain the prompt as delivered to the model.
+            if not text or extract.user_authored_text(text) != text:
+                continue
+            author = message.get("turn_author")
+            origin = message.get("turn_origin")
+            fingerprint = _fingerprint(text)
+            human, _ = provider._turn_is_human(
+                author if isinstance(author, dict) else None, text, origin)
+            if sid == self._session_id and author is None and origin is None and fingerprint in self._trust:
+                human = self._trust[fingerprint]
+            if not human:
+                continue
+            try:
+                with provider._store._write():
+                    if sid != self._session_id or fingerprint not in self._extracted:
+                        provider._save_extracted(text, SOURCE, human=True, quarantine_only=True)
+                    _learn_corrections(provider, text, prior)
+            except Exception:
+                log.debug("teresis session-end learn failed")
+
+
+def _learn_corrections(provider: TeresisMemoryProvider, text: str, prior: list[str]) -> None:
+    store = provider._store
+    scope = provider._scope
+    for sentence in extract._SENT.split(text):
+        sentence = sentence.strip()
+        if (not 12 <= len(sentence) <= 300 or extract._SKIP.search(sentence)
+                or extract._SYSTEM_SENTENCE.search(sentence) or "```" in sentence or threats.first_threat(sentence)):
+            continue
+        slot = claims.parse_single_slot(sentence)
+        cued = claims.CUE.search(sentence) or claims._CORRECTION_MARK.search(sentence)
+        if slot is None and not (cued and claims.parse(sentence) is None and extract.extract(sentence)):
+            continue
+        content = "Correction observed: " + sentence
+        existing = store.find(content, scope=scope)
+        if existing and existing.source == provenance.CORRECTION_CANDIDATE_SOURCE:
+            if existing.kind == provenance.CANDIDATE_KIND:
+                _corroborate_correction(provider, existing)
+        elif existing is None and (cued or _supersedes_slot(provider, sentence, prior)):
+            provider._store_candidate(extract.Candidate(content, "fact", 0.6), scope,
+                                      provenance.CORRECTION_CANDIDATE_SOURCE, human=True, quarantine_only=True)
+        if slot is not None:
+            prior.append(sentence)
+
+
+def _supersedes_slot(provider: TeresisMemoryProvider, text: str, prior: list[str]) -> bool:
+    if any(claims.relation(old, text) == "correct" for old in prior):
+        return True
+    rows = provider._store.recall(text, scope=provider._scope, inherit=False, k=20,
+                                  touch=False, lexical_only=True, exclude_kinds=["episode", "candidate"])
+    return any(provenance.injectable(m.kind, m.content, m.meta, m.source)[0]
+               and claims.relation(m.content, text) == "correct" for m in rows)
+
+
+def _corroborate_correction(provider: TeresisMemoryProvider, existing: Memory) -> None:
+    store = provider._store
+    sid = provider._session_id
+    if any(s.get("s") == sid for s in existing.meta.get("seen", ())):
+        return
+    meta = review.add_sighting(existing.meta, sid, store.clock())
+    if review.corroborated(meta, min_days=1):
+        meta.update(candidate_kind="lesson", candidate_importance=0.7)
+    store.update(existing.id, meta=meta)

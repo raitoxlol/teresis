@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 
 from . import embed as _embed
 from . import extract as _extract
+from . import learn as _learn
 from . import provenance as _prov
 from . import review as _review
 from . import secrets as _secrets
@@ -86,6 +87,7 @@ DEFAULTS: Dict[str, Any] = {
     "capture_turns": False,
     "episode_ttl_days": 0,     # 0: a saved conversation stays until it is deleted
     "auto_extract": False,
+    "learn_on_session_end": True,
     # Trust gate. Extraction needs a turn that is provably typed by a person.
     "system_authors": "",          # extra comma-separated author names/ids treated as non-human
     "untrusted_platforms": "",     # extra platforms whose user-role turns are never human
@@ -335,6 +337,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._read_scopes: List[str] = [self._scope]
         self._write_enabled = True
         self._session_id = ""
+        self._session_learn = _learn.SessionLearn()
         self._platform = ""
         self._last_count: Optional[int] = None
         self._identity = ""
@@ -376,6 +379,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._read_scopes = list(dict.fromkeys([self._scope, *extra]))
         self._write_enabled = kwargs.get("agent_context", "primary") not in _NO_WRITE_CONTEXTS
         self._session_id = session_id
+        self._session_learn = _learn.SessionLearn()
         self._platform = kwargs.get("platform", "")
         self._identity = identity
         try:
@@ -417,7 +421,14 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 
     def on_session_switch(self, new_session_id: str, *, parent_session_id: str = "", reset: bool = False,
                           rewound: bool = False, **kwargs) -> None:
-        self._session_id = str(new_session_id or "").strip() or self._session_id
+        sid = str(new_session_id or "").strip() or self._session_id
+        if sid != self._session_id:
+            self._session_learn = _learn.SessionLearn()
+        self._session_id = sid
+
+    def on_session_end(self, messages: List[Dict[str, Any]]) -> None:
+        if self._store and self._write_enabled and _truthy(self._config.get("learn_on_session_end")):
+            self._session_learn.run(self, messages)
 
     # -- prompt ------------------------------------------------------------
     def system_prompt_block(self) -> str:
@@ -493,7 +504,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             return None
         return _RecallStatus(provider_label="teresis", count=self._last_count)
 
-    def _near_dup(self, content: str, *, lexical_only: bool = False):
+    def _near_dup(self, content: str, *, lexical_only: bool = False, touch: bool = True):
         """Compare against existing non-episode memories about the same subject.
 
         Returns ("dup", m) when an existing memory says the same thing in different words,
@@ -508,7 +519,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         try:
             cands = self._store.recall(content, scope=self._authorized_read_scopes(), inherit=False, k=5,
                                        exclude_kinds=["episode", _prov.CANDIDATE_KIND],
-                                       lexical_only=lexical_only)
+                                       lexical_only=lexical_only, touch=touch)
         except Exception:
             return None
         for m in cands:
@@ -586,20 +597,24 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         return self._write_or_skip(c.content, automatic=True, scope=scope, kind=c.kind,
                                    importance=c.importance, source=source, meta=meta)
 
-    def _store_candidate(self, c: "_extract.Candidate", scope: str, source: str, *, human: bool) -> bool:
+    def _store_candidate(self, c: "_extract.Candidate", scope: str, source: str, *, human: bool,
+                         quarantine_only: bool = False) -> bool:
         """Quarantine: stored as kind ``candidate``, never injected, expires unless promoted."""
         now = self._store.clock()
         sid = self._session_id
-        hit = self._near_dup(c.content, lexical_only=True)
+        correction = source == _prov.CORRECTION_CANDIDATE_SOURCE
+        hit = None if correction else self._near_dup(c.content, lexical_only=True, touch=not quarantine_only)
         if hit and hit[0] == "dup":
             return False  # a trusted row already says this
-        existing = _review.find_candidate(self._store, c.content, scope)
+        existing = None if correction else _review.find_candidate(self._store, c.content, scope)
         if existing is not None:
             if not human:
                 return False
+            if quarantine_only and any(s.get("s") == sid for s in existing.meta.get("seen", ())):
+                return False
             meta = _review.add_sighting(existing.meta, sid, now)
             self._store.update(existing.id, meta=meta)
-            if _review.corroborated(meta):
+            if not quarantine_only and _review.corroborated(meta):
                 _review.promote(self._store, existing.id, by="corroboration")
             return True
         meta = {
@@ -611,12 +626,15 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if hit:  # same statement, different number: promotion revises the old row
             meta["supersedes"] = hit[1].id
         ttl = _ttl_config(self._config, "candidate_ttl_days", _prov.DEFAULT_CANDIDATE_TTL_DAYS)
-        self._remember_auto(c.content, scope=scope, kind=_prov.CANDIDATE_KIND,
-                            importance=_prov.CANDIDATE_IMPORTANCE, tags=["candidate"], ttl_days=ttl,
-                            source=source, meta=meta)
+        options = dict(scope=scope, kind=_prov.CANDIDATE_KIND, importance=_prov.CANDIDATE_IMPORTANCE,
+                       tags=["candidate"], ttl_days=ttl, source=source, meta=meta)
+        if quarantine_only:
+            return self._store.remember(c.content, quarantine_only=True, **options).status == "created"
+        self._remember_auto(c.content, **options)
         return True
 
-    def _save_extracted(self, text: str, source: str, *, human: bool = False) -> List[str]:
+    def _save_extracted(self, text: str, source: str, *, human: bool = False,
+                        quarantine_only: bool = False) -> List[str]:
         """Extract claims. Explicitly marked human statements are stored; everything else is quarantined.
 
         ``human`` must come from the trust gate. Without it nothing is promoted by marker and
@@ -628,8 +646,9 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                 continue  # an instruction aimed at the agent is not a fact about the user
             scope = "user" if c.kind == "preference" else self._scope
             try:
-                ok = (self._store_explicit(c, scope, source) if (human and c.explicit)
-                      else self._store_candidate(c, scope, source, human=human))
+                ok = (self._store_explicit(c, scope, source) if (human and c.explicit and not quarantine_only)
+                      else self._store_candidate(c, scope, source, human=human,
+                                                 quarantine_only=quarantine_only))
                 if ok:
                     saved.append(c.content)
             except Exception as exc:
@@ -649,6 +668,11 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if not authored.strip():
             return
         human, reason = self._turn_is_human(turn_author, authored, turn_origin)
+        learn = _truthy(self._config.get("learn_on_session_end"))
+        sid = session_id or self._session_id
+        if learn:
+            trusted, _ = self._turn_is_human(turn_author, user_content, turn_origin)
+            self._session_learn.observe(sid, user_content, human and trusted)
         if (turn_author or {}).get("name"):
             self._turn_author = str(turn_author["name"])
         try:
@@ -668,6 +692,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                 if session_id:
                     self._session_id = session_id
                 self._save_extracted(authored, "hermes:auto-extract", human=True)
+                if learn:
+                    self._session_learn.mark_extracted(sid, authored)
         except Exception as exc:
             log.debug("teresis sync_turn failed: %s", exc)
 
@@ -859,6 +885,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             {"key": "auto_extract", "description": "Save stated preferences/decisions automatically. Claims stored from a "
              "human turn without a strong marker are quarantined as candidates.",
              "type": "boolean", "default": False},
+            {"key": "learn_on_session_end", "description": "Queue human claims and recurring corrections for "
+             "review at session end.", "type": "boolean", "default": True},
             {"key": "extract_on_pre_compress", "description": "Extract from messages about to be compressed. Off by "
              "default: compaction summaries are model-written. When on, results are candidates only.",
              "type": "boolean", "default": False},

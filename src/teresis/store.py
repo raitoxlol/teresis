@@ -467,6 +467,7 @@ class MemoryStore:
         _expires_specified: bool = False,
         _expected_revision: str | None = None,
         _any_scope: bool = False,
+        quarantine_only: bool = False,
     ) -> RememberResult:
         """Store a memory. Dedupes exact/near repeats and supersedes stale values.
 
@@ -477,7 +478,12 @@ class MemoryStore:
         * ``scrub_secrets`` (default on) rewrites credential-looking spans to
           ``[REDACTED:<kind>]`` before anything is hashed, embedded or persisted, so raw
           secrets never reach SQLite or a remote embedder.
+
+        ``quarantine_only`` inserts only unkeyed candidates and leaves exact duplicates
+        untouched. It skips embeddings, refinement and correction links.
         """
+        if quarantine_only and (kind != _prov.CANDIDATE_KIND or key or replaces or embedding_owner):
+            raise ValueError("quarantine-only writes require an unkeyed candidate")
         content = (content or "").strip()
         if not content:
             raise ValueError("content must be non-empty")
@@ -500,7 +506,7 @@ class MemoryStore:
         tag_str = " ".join(dict.fromkeys(t.strip().lower().replace(" ", "-") for t in tags if t.strip()))
         h = T.content_hash(content)
         now = self.clock()
-        vec = None if embedding_owner else self._embed_one(content)
+        vec = None if embedding_owner or quarantine_only else self._embed_one(content)
         active, active_params = self._active_sql("m")
 
         refined = False
@@ -519,7 +525,9 @@ class MemoryStore:
                     replaces = claim_hit["id"]
                     from . import claims as _claims
                     correction = _claims.describe(claim_hit["content"], content)
-            if dup is None and not key and not replaces:
+            if quarantine_only and dup is not None:
+                return RememberResult(dup["id"], "duplicate", redacted=redacted)
+            if dup is None and not key and not replaces and not quarantine_only:
                 near = self._near_duplicate(c, content, scope, kind, active, active_params)
                 if near is not None and near[1] == "refine":
                     replaces, refined = near[0]["id"], True
@@ -583,10 +591,11 @@ class MemoryStore:
                 )
             elif embedding_owner:
                 c.execute("INSERT INTO pending_embeddings VALUES (?,?)", [new_id, embedding_owner])
-            self._link_entities(c, new_id, content, now)
-            self._link_relations(c, new_id, scope, kind, content, meta or {}, source, now)
-            if not key and not replaced:
-                self._link_correction(c, new_id, content, scope, active, active_params)
+            if not quarantine_only:
+                self._link_entities(c, new_id, content, now)
+                self._link_relations(c, new_id, scope, kind, content, meta or {}, source, now)
+                if not key and not replaced:
+                    self._link_correction(c, new_id, content, scope, active, active_params)
         status = "created" if not replaced else ("refined" if refined else "superseded")
         return RememberResult(new_id, status, replaced, redacted, correction)
 

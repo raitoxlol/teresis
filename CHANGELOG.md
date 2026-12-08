@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- Hermes learns from human turns at session end. Extracted claims and recurring correction lessons go to `teresis review`.
 - **`teresis conflicts`**: the `memory_conflicts` tool's contradiction list on the command line (`--scope`, `--limit`, `--json`).
 
 ### Fixed
