@@ -1,5 +1,7 @@
 # Teresis for Hermes: architecture decision and GA plan
 
+Internal engineering plan. Benchmark notes document prior experiments.
+
 Written 2026-11-25 against `main` at `751af9d` plus an uncommitted working tree. Status words:
 
 - **code**: committed on `main`, covered by the repo's tests.
@@ -87,7 +89,7 @@ postdate them), so they say nothing about current code versus those rivals.**
 | LongMemEval_s, 100 test questions | Retrieval is competitive. No-model `recall_all@10` 0.89 vs FTS5 0.87, mem0 hybrid (`infer=False`) 0.93. | Retrieval only, session level. Weights tuned on a disjoint dev split of the same dataset. Abstention questions skipped. Mem0 ran with `infer=False`. |
 | LoCoMo, 1,536 QA | No-model 0.641 `recall_any@5` vs FTS5 0.606, mem0 hybrid 0.564. | Retrieval only. Single run; the 3.5-point gap to FTS5 has no interval. |
 | 200-fact E2E, 100 questions | Teresis 100% (99/99 clean), mem0 `infer=True` 93/93 clean, zero vs 88 write-time LLM calls. | Clean accuracy drops answer-call 429s (1 vs 7), so arms have different n. One run, one answer model, author fixture. |
-| Hermes live, 100 questions (scale mode) | 100/100 with Teresis vs 60/100 stock Hermes. 20 changed-value questions with the old value forbidden; 10 never-told questions. | All 90 answerable questions share a project cue with their fact (the 10 never-told ones have none), so it cannot show what embeddings or links add. The 30-fact version tied 29/30. Stock Hermes overflowed a 3,200-character file, a weak baseline. |
+| Hermes live, 100 questions (scale mode) | 100/100 with Teresis vs 60/100 stock Hermes. 20 changed-value questions with the old value forbidden; 10 never-told questions. | All 90 answerable questions share a project cue with their fact (the 10 never-told ones have none), so it cannot show what embeddings or links add. The 30-fact version tied 29/30. The result files do not record the character limits used for built-in memory. |
 | Built-in bench | Latency: recall p50 14 ms, p95 21 ms at 10k. | Author fixture, lexical defaults tuned on it. Measures `recall`, not full prefetch. |
 
 Measured only narrowly: old values in the final answer (the 20 live and 20 E2E update questions), abstention (10 author-

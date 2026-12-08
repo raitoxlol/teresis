@@ -7,25 +7,9 @@ export const HERO = {
   line1: 'Your agents forget.',
   line2: 'Teresis remembers.',
   sub: 'One local memory file shared by Hermes, Claude Code, Codex, and Cursor. Fast, private, and ready out of the box.',
-  proof: {teresis: '100/100', stock: '60/100'},
 };
 
-export const LIVE_TOTAL: BarRow[] = [
-  {label: 'Hermes + Teresis', value: 100, display: '100/100', highlight: true},
-  {label: 'Stock Hermes (built-in memory)', value: 60, display: '60/100'},
-];
-
-export const LIVE_BY_KIND = [
-  {kind: 'Direct facts', asked: 40, teresis: 40, stock: 21},
-  {kind: 'Paraphrased questions', asked: 20, teresis: 20, stock: 13},
-  {kind: 'Preferences', asked: 10, teresis: 10, stock: 3},
-  {kind: 'Changed values (newest wins)', asked: 20, teresis: 20, stock: 13},
-  {kind: 'Never told (must say so)', asked: 10, teresis: 10, stock: 10},
-];
-
-export const LIVE_METHOD =
-  'A real Hermes agent was told 200 facts across earlier sessions, then asked 100 questions in fresh sessions with nothing restated. Graded by string match, no AI judge.';
-
+// Standalone results from bench/results/locomo-*.json, including locomo-teresis.json for the no-model rerun.
 export const LOCOMO: BarRow[] = [
   {label: 'Teresis + all-minilm + reranker', value: 0.73, display: '0.730', note: '274 ms', highlight: true},
   {label: 'Teresis + all-minilm', value: 0.689, display: '0.689', note: '56 ms', highlight: true},
@@ -133,7 +117,7 @@ export const FAQ = [
   },
   {
     q: "How is Teresis different from Mem0 or Zep?",
-    a: "Teresis writes with no LLM call, runs on your machine, and has no hosted tier. Pick Mem0 when write-time LLM extraction is the point, and Zep or Graphiti when memory should be a temporal knowledge graph. On LoCoMo retrieval (1,536 questions, same harness, retrieval only) Teresis with no model scored 0.703 recall_any@5 in v0.6.1, against 0.564 for mem0 OSS hybrid with infer=False. That measures retrieval, not answer accuracy.",
+    a: "Teresis writes with no LLM call, runs on your machine, and has no hosted tier. Pick Mem0 when write-time LLM extraction is the point, and Zep or Graphiti when memory should be a temporal knowledge graph. In bench/results/fair-eval.json, the LoCoMo retrieval run (1,536 questions) records 0.693 recall_any@5 for no-model Teresis and 0.564 for mem0 OSS hybrid with infer=False. That measures retrieval, not answer accuracy.",
   },
   {
     q: "How do I stop my agent using a fact I already changed?",

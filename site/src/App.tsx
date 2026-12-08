@@ -5,7 +5,6 @@ import {
   E2E,
   HERMES_HOOKS,
   INSTALL,
-  LIVE,
   type BenchRow,
   type Metric,
   CORRECTION_METRICS,
@@ -306,9 +305,8 @@ function Hero() {
             <div className="hero-signals" aria-label="Teresis properties">
               <span><strong>1</strong> local file</span>
               <span><strong>0</strong> cloud accounts</span>
-              <span><strong>6.6 ms</strong> median lookup</span>
             </div>
-            <p className="hero-proof"><strong>100/100</strong> in live Hermes sessions (vs 60/100 built-in) and <strong>#1 on public LoCoMo retrieval</strong> (0.703 vs 0.564 mem0, 0.449 Honcho) with <strong>0 write-time model calls</strong> — no GPU or API key required.</p>
+            <p className="hero-proof"><strong>0.693 top-5 recall</strong> on LoCoMo with no model (0.564 mem0, 0.449 Honcho in fair-eval.json). Teresis makes <strong>0 write-time model calls</strong>.</p>
           </div>
           <div className="hero-visual">
             <div className="hero-visual-label"><span>Memory Studio</span><span>your browser · local demo</span></div>
@@ -690,22 +688,6 @@ function TabButtons({items, active, select, prefix}: {items: {id: string; label:
   );
 }
 
-function PairBars() {
-  return (
-    <div className="kind-results">
-      {LIVE.byKind.map((row) => (
-        <div className="kind-row" key={row.kind}>
-          <span className="kind-label">{row.kind}</span>
-          <div className="kind-bar-pair">
-            <div className="kind-bar"><span>Teresis</span><i><b style={{width: `${row.teresis / row.asked * 100}%`}} /></i><strong>{row.teresis}/{row.asked}</strong></div>
-            <div className="kind-bar"><span>Stock</span><i><b style={{width: `${row.stock / row.asked * 100}%`}} /></i><strong>{row.stock}/{row.asked}</strong></div>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
 function E2ETable() {
   return (
     <div className="e2e-table-wrap">
@@ -778,7 +760,6 @@ function BenchmarkExplorer() {
     {id: 'e2e', label: '200-fact run'},
     {id: 'reported', label: 'Provider claims'},
     {id: 'corrections', label: 'Corrections'},
-    {id: 'live', label: 'Live in Hermes'},
   ];
 
   return (
@@ -786,14 +767,14 @@ function BenchmarkExplorer() {
       <div className="wrap">
         <div className="section-heading">
           <h2 id="bench-title">Proven on open benchmarks</h2>
-          <p>Every system below ran in the same open harness on the same data. Compare accuracy, speed, and live agent sessions side by side.</p>
+          <p>Explore retrieval, answer accuracy, and correction tests. Each table lists its sources or test setup.</p>
         </div>
         <div className="bench-interface ui ui-panel" data-visual>
         <TabButtons items={tabs} active={active} select={setActive} prefix="bench" />
         <div className="bench-panel" role="tabpanel" id="bench-panel-0" aria-labelledby="bench-tab-0" hidden={active !== 0}>
           <div className="live-totals">
-            <div><strong>0.703</strong><span>Teresis, no model needed</span></div>
-            <div><strong>0.564</strong><span>mem0 OSS hybrid, same test</span></div>
+            <div><strong>0.703</strong><span>Teresis, no-model rerun (locomo-teresis.json)</span></div>
+            <div><strong>0.564</strong><span>mem0 OSS hybrid (locomo-mem0-hybrid.json)</span></div>
           </div>
           <MetricRows rows={LOCOMO_ROWS} metrics={LOCOMO_METRICS} note={LOCOMO_NOTE} label="LoCoMo" />
         </div>
@@ -824,17 +805,6 @@ function BenchmarkExplorer() {
         </div>
         <div className="bench-panel" role="tabpanel" id="bench-panel-5" aria-labelledby="bench-tab-5" hidden={active !== 5}>
           <MetricRows rows={CORRECTION_ROWS} metrics={CORRECTION_METRICS} note={CORRECTION_NOTE} label="Corrections" />
-        </div>
-        <div className="bench-panel" role="tabpanel" id="bench-panel-6" aria-labelledby="bench-tab-6" hidden={active !== 6}>
-        <div className="live-totals">
-            <div><strong>{LIVE.teresis.right}/{LIVE.teresis.asked}</strong><span>{LIVE.teresis.label}</span></div>
-            <div><strong>{LIVE.stock.right}/{LIVE.stock.asked}</strong><span>{LIVE.stock.label}</span></div>
-          </div>
-          <h3>By kind of question</h3>
-          <PairBars />
-          <p className="bench-note">{LIVE.method}</p>
-          <div className="caveats">{LIVE.caveats.map((caveat) => <p className="bench-note" key={caveat}>{caveat}</p>)}</div>
-          <p className="bench-note">{LIVE.lookup}</p>
         </div>
         <a className="link results-link" href={RESULTS_URL} target="_blank" rel="noopener noreferrer">Read the result files on GitHub</a>
         </div>

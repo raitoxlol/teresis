@@ -45,8 +45,6 @@ a CLI and a Python API, all sharing one store. Several agents can share it at on
 ## Evidence on Hand
 
 All approved for publication, from `README.md` and `bench/results/`:
-- Live Hermes test: Hermes + Teresis 100/100 vs stock Hermes memory 60/100, by question kind
-  (`site/src/content.ts` LIVE_BY_KIND).
 - LoCoMo: Teresis + all-minilm 0.654, Teresis no model 0.637, holographic 0.563, mem0 OSS 0.449.
 - LongMemEval: Teresis + all-minilm 0.936, mem0 OSS 0.903, Teresis no model 0.882, holographic 0.859.
 

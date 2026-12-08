@@ -1,5 +1,5 @@
 // Interactive-page data. Every number is copied from README.md (tables "Head-to-head: LongMemEval",
-// "Head-to-head: LoCoMo", "200-fact E2E", "Live in Hermes") and matches bench/results/*.json.
+// "Head-to-head: LoCoMo", "200-fact E2E") and matches bench/results/*.json.
 // Every terminal line is real CLI output captured from one session against an empty store.
 // Do not edit a value here without changing the README and the results file it comes from.
 
@@ -65,7 +65,7 @@ export const LOCOMO_ROWS: BenchRow[] = [
 ];
 
 export const LOCOMO_NOTE =
-  'LoCoMo (Maharana et al., ACL 2024), 10 conversations, 1,536 questions, scored on the exact evidence turns. Teresis (no model) was re-measured on the current build; the + all-minilm, + reranker, and rival rows are from the v0.3.0 run in bench/results/locomo-*.json. Retrieval only.';
+  'LoCoMo (Maharana et al., ACL 2024), 10 conversations, 1,536 questions, scored on the exact evidence turns. The no-model Teresis rerun is from bench/results/locomo-teresis.json. The other rows use their corresponding bench/results/locomo-*.json files from earlier runs. Retrieval only.';
 
 // LoCoMo answer accuracy, mem0 paper protocol: gpt-4o-mini answers, gpt-4o-mini judges, categories 1-4,
 // 1,540 questions. Teresis rows: bench/results/locomo-qa-teresis*.json. Other rows quoted from the mem0
@@ -121,27 +121,6 @@ export const CORRECTION_ROWS: BenchRow[] = [
 
 export const CORRECTION_NOTE =
   'Value changes, "not X" after "X", "no, it is Y", keyed updates, and look-alike facts that must both survive. No model on save: rules parse the claim. Misses are changes stated with no cue ("uses Postgres", then "uses SQLite"): Teresis keeps both rather than delete a fact that may still be true. No look-alike was merged in any set.';
-
-// Live in Hermes: a real Hermes agent, 200 facts told in earlier sessions, 100 questions in fresh sessions.
-export const LIVE = {
-  teresis: {label: 'Hermes + Teresis', right: 100, asked: 100},
-  stock: {label: 'Stock Hermes (built-in memory)', right: 60, asked: 100},
-  byKind: [
-    {kind: 'Direct facts', asked: 40, teresis: 40, stock: 21},
-    {kind: 'Paraphrased questions', asked: 20, teresis: 20, stock: 13},
-    {kind: 'Preferences', asked: 10, teresis: 10, stock: 3},
-    {kind: 'Changed values (newest wins)', asked: 20, teresis: 20, stock: 13},
-    {kind: 'Never told (must say so)', asked: 10, teresis: 10, stock: 10},
-  ],
-  method:
-    'A real Hermes agent was told 200 facts across earlier sessions, then asked 100 questions in fresh sessions with nothing restated. Graded by string match, no AI judge.',
-  // README caveats, kept on the page so the claim stays honest.
-  caveats: [
-    'One run per arm, seed 42.',
-    'A 30-fact version of the same run was a tie, 29 of 30 each: the gap appears once memory outgrows the built-in 3,200-character file.',
-  ],
-  lookup: 'Lookup in the Teresis store took a median of 6.6 ms (p95 8.5 ms).',
-};
 
 // 200-fact end-to-end run: same 220 turns in, same 100 questions, same answer model, string-match grading.
 export const E2E = {
@@ -312,7 +291,7 @@ export const INSTALL = {
     {
       id: 'hermes',
       label: 'Hermes Agent',
-      text: 'Copies the provider plugin into the Hermes home, then sets Teresis as the memory provider. Start a new session.',
+      text: 'Copies the provider plugin into the Hermes home, then sets Teresis as the memory provider. Start a new session. Hermes has separate configurable defaults of 2,200 characters for MEMORY.md and 1,375 for USER.md.',
       code: 'brew install raitoxlol/tap/teresis\nteresis hermes install && hermes config set memory.provider teresis',
     },
     {

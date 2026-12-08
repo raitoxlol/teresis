@@ -87,9 +87,11 @@ write-time LLM calls and 321 s ingest vs 0 calls and 23 s for no-model Teresis.
 
 ### Cost, speed, and outside public retrieval (LoCoMo 1,536 QAs)
 
+All rows use [bench/results/fair-eval.json](bench/results/fair-eval.json).
+
 | System | Write calls/w | Write p50 | Query p50 | Avg tokens | LoCoMo top-5 | LoCoMo p50 |
 | --- | --- | --- | --- | --- | --- | --- |
-| **Teresis (no model)** | **0.00** | **0.8 ms** | **2.1 ms** | 24.6 | **0.703** | **15.8 ms** |
+| **Teresis (no model)** | **0.00** | **0.8 ms** | **2.1 ms** | 24.6 | **0.693** | **14.2 ms** |
 | **Teresis (`all-minilm`)** | 1.00 | 1.0 ms | 10.7 ms | 25.8 | 0.689 | 56.4 ms |
 | Total Agent Memory 14.10 | 1.00 | 1.6 ms | 27.6 ms | 69.9 | 0.612 | 44.7 ms |
 | SQLite FTS5 (BM25) | 0.00 | 0.0 ms | 0.1 ms | 40.1 | 0.606 | 0.5 ms |
@@ -213,7 +215,7 @@ in the same harness, on the same data, with no LLM calls. Details and caveats fo
 
 | Test | Teresis, no model | mem0 OSS 2.2.1 hybrid (`infer=False`) | mem0 OSS 2.2.1 vector only (`infer=False`) |
 | --- | --- | --- | --- |
-| [LoCoMo retrieval](#head-to-head-locomo), recall_any@5, 1,536 questions | **0.684** | 0.564 | 0.449 |
+| [LoCoMo retrieval](#head-to-head-locomo), v0.3.0 run, recall_any@5, 1,536 questions | **0.684** | 0.564 | 0.449 |
 | [LongMemEval_s retrieval](#head-to-head-longmemeval), recall_any@5, 100 questions | 0.98 | 0.97 | 0.98 |
 | [LongMemEval_s retrieval](#head-to-head-longmemeval), recall_all@10, 100 questions | 0.89 | 0.93 | **0.96** |
 
@@ -295,7 +297,7 @@ categories. The adversarial category is excluded because it has no evidence to r
 retrieval weights are the ones from the LongMemEval dev split, with one exception: the
 reply-after-a-question setting (v0.3.0) was chosen on conversations 0-4. On conversations 5-9
 alone, held out and run once, it took no-model recall_any@10 from 0.705 to 0.753. The three
-Teresis rows were re-measured at v0.3.0; the other systems' rows are from the earlier run.
+Teresis rows were re-measured at v0.3.0. The no-model row uses [bench/results/locomo-teresis.json at v0.3.0](https://github.com/raitoxlol/teresis/blob/v0.3.0/bench/results/locomo-teresis.json). The other systems' rows are from the earlier run.
 Everything ran locally on CPU.
 
 | System | recall_any@5 | recall_any@10 | recall_all@10 | NDCG@10 | ingest turns/s | query p50 |
@@ -447,45 +449,6 @@ must win and old is forbidden, 10 abstentions) using the exact same answer model
   locally; ingesting the 220 turns queued 440 deriver work units (~440 LLM calls), exhausting the
   500-request/day Gemini free-tier quota before derivation finished (illustrating the operational
   cost of per-turn LLM derivation vs deterministic local writes).
-
-## Live in Hermes
-
-The two benchmarks above score retrieval. `bench/hermes_live.py` runs a real Hermes agent end to end
-(`gpt-6.1-terra`, medium reasoning, fast mode off) with one fresh process per session. Facts are told
-in earlier sessions, then each question is asked in a new session with nothing restated. Grading is
-string match, with no LLM judge. The comparison is Hermes with Teresis against stock Hermes with only
-its built-in memory file.
-
-200 facts were told, 5 per session: 120 direct facts (ports, IPs, versions), 40 where the question
-shares only the project name with the fact, 20 preferences and 20 that later change value. 100
-questions were asked, including all 20 changed values and 10 about things never told.
-
-| | Teresis | Stock Hermes |
-| --- | --- | --- |
-| Total | **100/100** | 60/100 |
-| Direct facts (40) | 40 | 21 |
-| Paraphrased questions (20) | 20 | 13 |
-| Preferences (10) | 10 | 3 |
-| Changed values, newest must win (20) | 20 | 13 |
-| Never told, must say so (10) | 10 | 10 |
-| Median answer time | 12.0 s | 10.4 s |
-
-With 200 facts the built-in memory file (3,200 characters) overflows. Stock Hermes answers "I don't
-know" for what it lost, or gives the old value of a changed fact. It never invented an answer.
-Lookup in the Teresis store took a median of 6.6 ms (p95 8.5 ms) over 520 KB, and the answer was in
-the injected context for all 30 questions sampled.
-
-Caveats:
-- A 30-fact version of the same run was a tie (29/30 each). The built-in memory file holds that many,
-  so the gap only appears once memory outgrows it.
-- Both arms ran the same questions with seed 42. One run per arm, so there is no variance estimate.
-- The embedding variant did not run: Hermes does not forward `TERESIS_EMBED*` env vars to
-  providers, so that arm stored no vectors. Set `embed` and `embed_model` under `plugins.teresis`
-  instead. Even without embeddings Teresis scored 100%, because every answerable question shares a
-  project name with its fact (only the 10 never-told questions have no such cue), so this run cannot show
-  what embeddings add.
-- Answers were re-graded once after fixing the grader: "4,249" now matches `4249`, and "I don't
-  remember" counts as a refusal. It applied to every arm, and the results files say so.
 
 ## Built-in benchmark
 
@@ -668,7 +631,8 @@ for other agents.
 Without `--db`, activation reuses the profile's configured database or chooses the standard shared
 Teresis path for a new pin. Start a new Hermes session after this change. No built-in memory files
 are moved, and Hermes's built-in memory remains active. Keep other Hermes settings edits closed
-while running activation.
+while running activation. Hermes defaults to 2,200 characters in `MEMORY.md` and 1,375 in
+`USER.md`. Both limits are [configurable](https://hermesagent.com/docs/user-guide/configuration#memory-configuration).
 
 For file-only installation:
 
@@ -799,7 +763,7 @@ plugins:
     embed: ollama          # or openai
     embed_model: nomic-embed-text
     embed_url: ""          # empty = http://localhost:11434 for ollama
-    rerank: fastembed      # optional; needs pip install 'teresis[rerank]'
+    rerank: fastembed      # optional, requires the rerank extra (see Optional local reranker below)
     rerank_model: Xenova/ms-marco-MiniLM-L-6-v2
 ```
 
@@ -911,7 +875,7 @@ If the embedder is down, writes still succeed without a vector, and `teresis emb
 ### Optional local reranker
 
 ```bash
-pip install "git+https://github.com/raitoxlol/teresis.git#egg=teresis[rerank]"
+pip install "teresis[rerank] @ git+https://github.com/raitoxlol/teresis.git"
 export TERESIS_RERANK=fastembed TERESIS_RERANK_MODEL=Xenova/ms-marco-MiniLM-L-6-v2
 ```
 
