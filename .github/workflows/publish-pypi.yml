@@ -23,10 +23,13 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.checkout.outputs.commit }}
     steps:
       - uses: actions/checkout@v7.0.1
+        id: checkout
         with:
-          ref: refs/tags/${{ env.TAG }}
+          ref: ${{ github.event_name == 'release' && github.sha || format('refs/tags/{0}', env.TAG) }}
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.12"
@@ -60,7 +63,7 @@ jobs:
           skip-existing: true
 
   mcp-registry:
-    needs: pypi
+    needs: [build, pypi]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -68,7 +71,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: refs/tags/${{ env.TAG }}
+          ref: ${{ needs.build.outputs.commit }}
       - name: Set server.json to the released version
         run: |
           jq --arg v "${TAG#v}" '.version = $v | .packages[0].version = $v' server.json > server.json.new
