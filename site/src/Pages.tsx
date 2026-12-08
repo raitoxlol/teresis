@@ -1,0 +1,110 @@
+// Static pages: all the questions, and the benchmark tables. Prerendered without the React bundle.
+import type {ReactNode} from 'react';
+import {FAQ} from './content';
+import {
+  CORRECTION_METRICS, CORRECTION_NOTE, CORRECTION_ROWS, E2E,
+  LOCOMO_METRICS, LOCOMO_NOTE, LOCOMO_ROWS,
+  LONGMEMEVAL_METRICS, LONGMEMEVAL_NOTE, LONGMEMEVAL_ROWS,
+  QA_METRICS, QA_NOTE, QA_ROWS, REPORTED_NOTE, REPORTED_ROWS, RESULTS_URL,
+  type BenchRow, type Metric,
+} from './data';
+import {external, FooterLinks, Inline, SiteNav} from './Shell';
+
+export function SubPage({current, children}: {current?: 'benchmarks' | 'compare' | 'questions'; children: ReactNode}) {
+  return (
+    <>
+      <SiteNav current={current} />
+      <main className="page" id="top">{children}</main>
+      <footer className="page-foot"><div className="wrap"><FooterLinks /></div></footer>
+    </>
+  );
+}
+
+export function QuestionsPage() {
+  return (
+    <SubPage current="questions">
+      <div className="page__head wrap">
+        <h1>Questions about Teresis</h1>
+        <p>What it stores, what it needs and where your data stays.</p>
+      </div>
+      <div className="wrap">
+        <div className="grid">
+          <div className="faq span-8">
+            {FAQ.map((item) => <div className="faq__item" key={item.q}><h2>{item.q}</h2><p><Inline text={item.a} /></p></div>)}
+          </div>
+        </div>
+      </div>
+    </SubPage>
+  );
+}
+
+function Table({title, rows, metrics, note, time = true}: {title: string; rows: BenchRow[]; metrics: Metric[]; note: string; time?: boolean}) {
+  return (
+    <section className="bench wrap" aria-label={title}>
+      <h2>{title}</h2>
+      <div className="table-scroll" tabIndex={0} role="region" aria-label={`${title} table`}>
+        <table>
+          <thead>
+            <tr><th scope="col">System</th>{metrics.map((m) => <th scope="col" key={m.id}>{m.label}</th>)}{time && <th scope="col">Median query</th>}</tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr className={row.teresis ? 'is-teresis' : undefined} key={row.label}>
+                <th scope="row">{row.label}</th>
+                {metrics.map((m) => <td key={m.id}>{row.scores[m.id].toFixed(3)}</td>)}
+                {time && <td>{row.p50}</td>}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="bench__note">{note}</p>
+    </section>
+  );
+}
+
+export function BenchmarksPage() {
+  return (
+    <SubPage current="benchmarks">
+      <div className="page__head wrap">
+        <h1>Teresis benchmarks</h1>
+        <p>Retrieval, answer accuracy and corrections, each with what it does and does not measure.</p>
+        <p><a className="link" href={RESULTS_URL} {...external(RESULTS_URL)}>Read the result files on GitHub</a></p>
+      </div>
+      <Table title="LoCoMo retrieval" rows={LOCOMO_ROWS} metrics={LOCOMO_METRICS} note={LOCOMO_NOTE} />
+      <Table title="LongMemEval retrieval" rows={LONGMEMEVAL_ROWS} metrics={LONGMEMEVAL_METRICS} note={LONGMEMEVAL_NOTE} />
+      <Table title="LoCoMo answer accuracy" rows={QA_ROWS} metrics={QA_METRICS} note={QA_NOTE} />
+      <section className="bench wrap" aria-label="200 facts, end to end">
+        <h2>200 facts, end to end</h2>
+        <div className="table-scroll" tabIndex={0} role="region" aria-label="200 facts table">
+          <table>
+            <thead><tr><th scope="col">System</th><th scope="col">Right / answered</th><th scope="col">Updates (20)</th><th scope="col">Paraphrased (20)</th><th scope="col">LLM calls to save</th><th scope="col">Time to save</th></tr></thead>
+            <tbody>
+              {E2E.rows.map((row) => (
+                <tr className={row.teresis ? 'is-teresis' : undefined} key={row.label}>
+                  <th scope="row">{row.label}</th><td>{row.right}/{row.answered}</td><td>{row.updates}</td><td>{row.paraphrase}</td><td>{row.writeLlmCalls}</td><td>{row.ingest}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="bench__note">{E2E.method} {E2E.note}</p>
+      </section>
+      <Table title="Corrections" rows={CORRECTION_ROWS} metrics={CORRECTION_METRICS} note={CORRECTION_NOTE} time={false} />
+      <section className="bench wrap" aria-label="What each provider reports about itself">
+        <h2>What each provider reports about itself</h2>
+        <div className="table-scroll" tabIndex={0} role="region" aria-label="Self-reported scores table">
+          <table>
+            <thead><tr><th scope="col">System</th><th scope="col">LoCoMo score</th><th scope="col">Answer model</th></tr></thead>
+            <tbody>
+              {REPORTED_ROWS.map((row) => (
+                <tr className={row.teresis ? 'is-teresis' : undefined} key={row.label}><th scope="row">{row.label}</th><td>{row.score.toFixed(1)}%</td><td>{row.model}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="bench__note">{REPORTED_NOTE}</p>
+      </section>
+    </SubPage>
+  );
+}

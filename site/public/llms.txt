@@ -5,7 +5,9 @@
 ## Product pages
 
 - [Teresis full reference](https://www.raitox.tech/teresis/llms-full.txt): one plain-text file with what Teresis is, how it works, install, MCP tools, benchmark results with caveats, limits and comparisons.
-- [Teresis overview](https://www.raitox.tech/teresis): product overview, guided terminal, method, integrations, benchmarks with caveats, and installation.
+- [Teresis overview](https://www.raitox.tech/teresis): product overview, a short live demo of agents sharing one memory, and installation.
+- [Teresis benchmarks](https://www.raitox.tech/teresis/benchmarks): LoCoMo and LongMemEval retrieval, answer accuracy, corrections and a 200-fact run, with the limits of each.
+- [Teresis questions](https://www.raitox.tech/teresis/questions): data, install, requirements, supported agents and cost.
 - [Teresis vs Mem0, Zep, Letta and others](https://www.raitox.tech/teresis/compare): honest comparison with Mem0, Zep, Letta, Basic Memory, the official MCP memory server, Engram, and the Hermes Holographic and Mnemosyne providers, with when another system fits better.
 
 ## Questions answered

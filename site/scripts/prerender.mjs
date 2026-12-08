@@ -12,7 +12,8 @@ if (!template.includes(rootMarker)) {
 }
 
 const serverEntry = pathToFileURL(resolve(root, 'dist-server/entry-server.js')).href;
-const {renderHome, renderCompare, renderAnswer, ANSWERS, FAQ, RELEASE} = await import(serverEntry);
+const {renderHome, renderCompare, renderBenchmarks, renderQuestions, renderAnswer, ANSWERS, FAQ, HOME_FAQ, RELEASE} = await import(serverEntry);
+const asFaq = (items) => items.map(({q, a}) => ({question: q, answer: a.replace(/`/g, '')}));
 
 function inject(templateHtml, appHtml) {
   const html = templateHtml.replace(rootMarker, `<div id="root">${appHtml}</div>`);
@@ -99,7 +100,7 @@ function addHead(html, markup) {
   return html.replace('</head>', `${markup}\n</head>`);
 }
 
-const homeHtml = addHead(inject(template, renderHome()), jsonLd({url: HOME_URL, name: homeTitle, description: homeDescription, faq: FAQ.map(({q, a}) => ({question: q, answer: a.replace(/`/g, '')}))}));
+const homeHtml = addHead(inject(template, renderHome()), jsonLd({url: HOME_URL, name: homeTitle, description: homeDescription, faq: asFaq(HOME_FAQ.map((question) => FAQ.find((item) => item.q === question)))}));
 writeFileSync(templatePath, homeHtml);
 
 const escapeAttr = (text) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -146,9 +147,25 @@ const compareTitle = 'How Teresis compares to Mem0, Zep, Letta, Basic Memory and
 const compareDescription = 'A simple, open comparison of Teresis with Mem0, Zep, Letta, Basic Memory, the official MCP memory server, Engram, and Holographic across integrity, UX, and retrieval.';
 const comparePath = staticPage({slug: 'compare', title: compareTitle, description: compareDescription, appHtml: renderCompare()});
 
+const benchmarksPath = staticPage({
+  slug: 'benchmarks',
+  title: 'Teresis benchmarks: retrieval, answer accuracy and corrections',
+  description: 'LoCoMo and LongMemEval retrieval, LoCoMo answer accuracy, corrections and a 200-fact end-to-end run for Teresis and other agent memory systems, with the limits of each.',
+  appHtml: renderBenchmarks(),
+});
+const questionsPath = staticPage({
+  slug: 'questions',
+  title: 'Questions about Teresis: data, install, agents and cost',
+  description: 'Short answers on what Teresis stores, whether it sends data anywhere, what it needs to run, which agents it works with and how to install it.',
+  appHtml: renderQuestions(),
+  faq: asFaq(FAQ),
+});
+
 const checks = [
   [templatePath, 'Tell your agents once'],
   [comparePath, 'How Teresis compares to Mem0, Zep, Letta and others'],
+  [benchmarksPath, 'LoCoMo retrieval'],
+  [questionsPath, 'Does Teresis send my data anywhere?'],
 ];
 for (const page of ANSWERS) {
   const answer = page.answer.join(' ').replace(/`/g, '');
