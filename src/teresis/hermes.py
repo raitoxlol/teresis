@@ -823,8 +823,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             if tool_name in ("memory_remember", "memory_update") or is_block_write:
                 # The provider, not the model, says who wrote it: this Hermes profile.
                 args["agent"] = f"hermes/{self._identity}"
-            # Server's unscoped conflict query otherwise searches every profile in the DB.
-            if tool_name == "memory_conflicts" and not args.get("scope"):
+            # Keep unscoped maintenance tools within this profile's regular read scopes.
+            if tool_name in {"memory_conflicts", "memory_dream"} and not args.get("scope"):
                 args["scope"] = list(dict.fromkeys([*self._read_scopes, "global"]))
             text, data = self._server.call_tool(tool_name, args)
             if tool_name == "memory_stats" and isinstance(data, dict) and isinstance(data.get("scopes"), dict):

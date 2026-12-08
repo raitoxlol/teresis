@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- **`teresis dream` and `memory_dream`** report pending candidates, likely duplicates, contradictions, and recently superseded keyed facts without writing to the store.
 - **`teresis conflicts`**: the `memory_conflicts` tool's contradiction list on the command line (`--scope`, `--limit`, `--json`).
 
 ### Fixed
