@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 from . import __version__
+from . import dream
 from .store import MemoryStore, default_db_path
 from .temporal import parse_as_of
 from .text import error_text
@@ -34,6 +35,8 @@ def _print_mems(mems, as_json: bool) -> None:
 def _open_store(args):
     """MemoryStore for ``args.db``, or raise a user-readable error (never a traceback)."""
     try:
+        if args.cmd == "dream":
+            return MemoryStore(args.db, read_only=True, embedder=None, reranker=None)
         return MemoryStore(args.db)
     except OSError as exc:
         raise ValueError(f"cannot open database {args.db or default_db_path()}: {error_text(exc)}") from None
@@ -414,6 +417,10 @@ def build_parser() -> argparse.ArgumentParser:
     cf = sub.add_parser("conflicts", help="list likely contradictions for cleanup", parents=[common])
     cf.add_argument("-s", "--scope")
     cf.add_argument("--limit", type=int, default=20)
+    dr = sub.add_parser("dream", help="propose memory cleanup and review (read-only)", parents=[common])
+    dr.add_argument("-s", "--scope", help="only this exact scope")
+    dr.add_argument("--days", type=int, default=dream.DEFAULT_DAYS, help="window for changed facts (default 7)")
+    dr.add_argument("--limit", type=int, default=dream.DEFAULT_LIMIT, help="proposals per section (default 20)")
     return p
 
 
@@ -868,6 +875,9 @@ def main(argv: list[str] | None = None) -> int:
                 for e in ents:
                     mark = " explicit" if e["explicit"] else ""
                     print(f"{e['memories']:4}  {e['name']}  [{e['kind']}{mark}]")
+        elif args.cmd == "dream":
+            report = dream.digest(store, scope=args.scope or None, days=args.days, limit=args.limit, db=args.db)
+            print(json.dumps(report, indent=2) if args.json else dream.format_text(report))
         elif args.cmd == "conflicts":
             pairs = store.conflicts(args.scope or None, limit=args.limit)
             if args.json:
