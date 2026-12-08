@@ -40,6 +40,7 @@ import stat
 from pathlib import Path
 from typing import Any
 
+from . import lessons as _lessons
 from . import provenance as _prov
 from . import secrets as _secrets
 from . import threats as _threats
@@ -88,7 +89,7 @@ def _split(text: str) -> tuple[str, str, bool]:
 
 
 _MANAGED_KEYS = frozenset({"teresis_id", "scope", "kind", "key", "origin", "agent", "tags", "created",
-                           "updated", "revision", "checksum"})
+                           "updated", "revision", "checksum", "teresis_lesson"})
 _TOP_KEY = re.compile(r"^([^\s#\-][^:]*?):(?:\s|$)(.*)$")
 
 
@@ -140,6 +141,8 @@ def _q(value: str) -> str:
 
 def render(m: Memory, body: str, created: float, user_fm: list[str] | None = None) -> str:
     lines = ["---", f"teresis_id: {m.id}", f"scope: {_q(m.scope)}", f"kind: {_q(m.kind)}"]
+    if lesson := _lessons.fields(m.kind, m.meta):
+        lines.append(f"teresis_lesson: {_q(json.dumps(lesson, ensure_ascii=False))}")
     if m.key:
         lines.append(f"key: {_q(m.key)}")
     lines.append(f"origin: {_prov.effective_origin(m.meta, m.source, m.kind)}")
@@ -717,10 +720,11 @@ def _redacted(m: Memory) -> tuple[Memory, bool]:
     key, scope = _red(m.key), _red(m.scope) or "global"
     tags = [_red(t) or "" for t in m.tags]
     meta = dict(m.meta or {})
+    if lesson := _lessons.fields(m.kind, meta):
+        meta["lesson"] = _secrets.redact_fields(meta=lesson)[2]
     if meta.get("agent"):
         meta["agent"] = _red(str(meta["agent"]))
-    changed = (body, key, scope, tags, meta.get("agent")) != (m.content, m.key, m.scope, m.tags,
-                                                               (m.meta or {}).get("agent"))
+    changed = (body, key, scope, tags, meta) != (m.content, m.key, m.scope, m.tags, m.meta)
     out = Memory(**{**m.__dict__, "content": body, "key": key, "scope": scope, "tags": tags, "meta": meta})
     return out, changed
 
@@ -895,6 +899,22 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
             continue
         mid = n.mem_id
         body = (n.body if n.has_fm else n.text).strip()
+        kind = (n.fm.get("kind") or "fact").strip() or "fact"
+        lesson = {}
+        if "teresis_lesson" in n.fm:
+            try:
+                lesson = _lessons.normalize(kind, json.loads(n.fm["teresis_lesson"]))
+            except ValueError:
+                out["skipped"].append({"path": rel, "reason": "invalid teresis_lesson frontmatter"})
+                continue
+            problem = next((problem for _, value in _lessons.lines(lesson)
+                            if (problem := _note_problem(value))), None)
+            if problem:
+                out["skipped"].append({"path": rel, "reason": problem})
+                continue
+        if (mid and lesson and len(copies[mid]) == 1 and store.get(mid) is None
+                and not _forgotten(store, mid)):
+            mid = None  # restore a structured lesson from a vault in a different database
         if mid:
             m = store.get(mid)
             if m is not None and not _in_scope(m.scope, scope):
@@ -994,11 +1014,13 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
             elif m is not None:
                 out["updates"].append({"id": prior, "path": rel, "content": body, "revision": m.revision})
             continue
-        if store.find(body, scope=nscope) is not None:
+        if not lesson and store.find(body, scope=nscope) is not None:
             out["unchanged"] += 1
             continue
-        out["creates"].append({"path": rel, "scope": nscope, "content": body,
-                               "kind": (n.fm.get("kind") or "fact").strip() or "fact"})
+        entry = {"path": rel, "scope": nscope, "content": body, "kind": kind}
+        if lesson:
+            entry["lesson"] = lesson
+        out["creates"].append(entry)
     # A note an unfinished export moved aside is not one the user deleted: match it by path or by id.
     aside_by_path = {note_path: copy for note_path, _, copy in leftovers}
     aside_by_id = {mem_id: copy for _, mem_id, copy in leftovers if mem_id}
@@ -1096,7 +1118,8 @@ def import_(store: MemoryStore, vault: str | os.PathLike, *, dry_run: bool = Fal
             for c in p["creates"]:
                 cur_entry = c
                 r = store.remember(c["content"], scope=c["scope"], kind=c["kind"], source="vault:import",
-                                   meta={**meta_base, "vault_path": c["path"], "source_file": str(Path(root) / c["path"]),
+                                   meta={**meta_base, **({"lesson": c["lesson"]} if "lesson" in c else {}),
+                                         "vault_path": c["path"], "source_file": str(Path(root) / c["path"]),
                                          "vault_checksum": checksum(_red(c["content"]) or "")})
                 c["id"] = r.id
             for u in p["updates"]:

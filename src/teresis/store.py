@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 from . import classical as _classical
 from . import embed as _embed
 from . import entities as _entities
+from . import lessons as _lessons
 from . import provenance as _prov
 from . import relations as _relations
 from . import rendering as _rendering
@@ -149,6 +150,8 @@ def _import_record(d: dict) -> dict:
         raise err("tags", "a string or a list of strings")
     if d.get("meta") is not None and not isinstance(d["meta"], dict):
         raise err("meta", "an object or null")
+
+    out["meta"] = _lessons.normalize_meta(kind, out.get("meta"))
 
     def number(field: str, *, default=None, required: bool = False, integer: bool = False):
         want = "an integer >= 0" if integer else "a finite number"
@@ -481,6 +484,7 @@ class MemoryStore:
         content = (content or "").strip()
         if not content:
             raise ValueError("content must be non-empty")
+        meta = _lessons.normalize_meta(kind, meta)
         redacted: list[str] = []
         if scrub_secrets:
             content, redacted = _secrets.redact_secrets(content)
@@ -498,6 +502,8 @@ class MemoryStore:
         if _expires_specified and _expires_at is not None and not math.isfinite(float(_expires_at)):
             raise ValueError("expires_at must be a finite number")
         tag_str = " ".join(dict.fromkeys(t.strip().lower().replace(" ", "-") for t in tags if t.strip()))
+        lesson = _lessons.fields(kind, meta)
+        content = _lessons.search_content(content, lesson)
         h = T.content_hash(content)
         now = self.clock()
         vec = None if embedding_owner else self._embed_one(content)
@@ -513,14 +519,26 @@ class MemoryStore:
                 f"SELECT * FROM memories m WHERE scope=? AND content_hash=? AND {active}",
                 [scope, h, *active_params],
             ).fetchone()
-            if dup is None and kind not in ("episode", _prov.CANDIDATE_KIND) and not key and not replaces:
+            if not replaces and (lesson or (dup is not None and
+                    _lessons.fields(dup["kind"], json.loads(dup["meta"] or "{}")))):
+                matches = c.execute(
+                    f"SELECT * FROM memories m WHERE scope=? AND content_hash=? AND {active}",
+                    [scope, h, *active_params],
+                )
+                dup = next((row for row in matches if row["kind"] == kind
+                            and (not key or row["key"] == key)
+                            and _lessons.fields(row["kind"], json.loads(row["meta"] or "{}")) == lesson), None)
+            if dup is None and not lesson and kind not in ("episode", _prov.CANDIDATE_KIND) and not key and not replaces:
                 claim_hit = self._claim_correction(c, content, scope, kind, active, active_params)
-                if claim_hit is not None:
+                if claim_hit is not None and not _lessons.fields(
+                        claim_hit["kind"], json.loads(claim_hit["meta"] or "{}")):
                     replaces = claim_hit["id"]
                     from . import claims as _claims
                     correction = _claims.describe(claim_hit["content"], content)
-            if dup is None and not key and not replaces:
+            if dup is None and not lesson and not key and not replaces:
                 near = self._near_duplicate(c, content, scope, kind, active, active_params)
+                if near is not None and _lessons.fields(near[0]["kind"], json.loads(near[0]["meta"] or "{}")):
+                    near = None
                 if near is not None and near[1] == "refine":
                     replaces, refined = near[0]["id"], True
                 elif near is not None:
@@ -729,7 +747,15 @@ class MemoryStore:
             raise RevisionConflict(memory_id, old.revision, str(expected_revision), old.superseded_by)
         if old is None or old.superseded_by or old.deleted_at:
             raise KeyError(f"no active memory {memory_id!r}")
-        if content is None or content.strip() == old.content:
+        if "lesson" in changes.get("meta", {}):
+            changes["meta"] = _lessons.normalize_meta(changes.get("kind", old.kind), changes["meta"])
+        old_lesson = _lessons.fields(old.kind, old.meta)
+        lesson = changes.get("meta", {}).get("lesson", old_lesson)
+        if old_lesson and changes.get("kind", old.kind) != "lesson":
+            raise ValueError("lesson fields require kind lesson")
+        if lesson != old_lesson:
+            content = _lessons.summary(content if content is not None else old.content, old_lesson)
+        if lesson == old_lesson and (content is None or content.strip() == old.content):
             if "expires_at" in changes and changes["expires_at"] is not None \
                     and not math.isfinite(float(changes["expires_at"])):
                 raise ValueError("expires_at must be a finite number")
@@ -2057,7 +2083,8 @@ class MemoryStore:
             return mems[:k]
         out, used = [], 0
         for m in mems:
-            cost = T.estimate_tokens(m.content) + 8
+            display = _rendering.memory_content(m) if _lessons.fields(m.kind, m.meta) else m.content
+            cost = T.estimate_tokens(display) + 8
             if used + cost > budget_tokens:
                 continue
             out.append(m)
@@ -2177,6 +2204,10 @@ class MemoryStore:
                     seen.add(m.id)
                     used += cost
 
+        # Standing records normally lead the block. Fit structured lessons before adding their fields.
+        pinned_lessons = [standing.pop(mid) for mid, m in list(standing.items())
+                          if _lessons.fields(m.kind, m.meta)]
+        fill(standing, pinned_lessons)
         if kept_hits:
             fill(relevant, kept_hits)
         fill(background, self.recall("", scope=scope, inherit=inherit, k=200, exclude_kinds=exclude_kinds, touch=touch))
@@ -2894,7 +2925,8 @@ class MemoryStore:
                         # Refresh cached state for any later duplicate record in this same batch.
                         t_cuts = {k: v for k, v in t_cuts.items() if k not in (rscope, "")}
                         state[str(d.get("id"))] = (t_cuts, t_scope, t_revs, t_rbounds, t_fallback)
-                d = {**d, "content": _secrets.redact_secrets(str(d["content"]))[0]}  # never restore a raw credential
+                content = _secrets.redact_secrets(d["content"])[0]
+                d = {**d, "content": _lessons.search_content(content, _lessons.fields(d["kind"], d["meta"]))}
                 local = c.execute(
                     "SELECT scope, superseded_by, superseded_at, deleted_at FROM memories WHERE id=?",
                     [d["id"]],

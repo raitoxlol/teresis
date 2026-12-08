@@ -8,6 +8,7 @@ import sys
 from typing import Any, Callable, TextIO
 
 from . import __version__
+from . import lessons as _lessons
 from . import rendering as _rendering
 from . import temporal as _temporal
 from . import text as _text
@@ -58,6 +59,7 @@ TOOLS: list[dict[str, Any]] = [
                 "scope": _SCOPE,
                 "kind": {"type": "string", "description": "fact | preference | decision | event | procedure | lesson",
                          "default": "fact"},
+                "lesson": _lessons.SCHEMA,
                 "key": {"type": "string", "description": "Stable slot id; a new value supersedes the old one."},
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "importance": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.5},
@@ -68,6 +70,8 @@ TOOLS: list[dict[str, Any]] = [
                           "Defaults to the MCP client's name."},
             },
             "required": ["content"],
+            "if": {"required": ["lesson"]},
+            "then": {"required": ["kind"], "properties": {"kind": {"const": "lesson"}}},
         },
     },
     {
@@ -273,6 +277,8 @@ def _clip_dicts(mems) -> list[dict]:
         if (m.meta or {}).get("conflicts_with"):
             d["conflicts_with"] = list(m.meta["conflicts_with"])
         used += len(d["content"]) + 200
+        if lesson := _lessons.fields(m.kind, m.meta):
+            used += len(json.dumps(lesson, ensure_ascii=False))
         if used > MAX_TOOL_OUTPUT_CHARS:
             break
         out.append(d)
@@ -403,6 +409,8 @@ def _fmt(mems) -> str:
             day = _day_of(m.created_at)
             bits.append(f"{_clip(_rendering.prompt_label(m.agent), 64)} · {day}" if m.agent else day)
         content = _temporal.with_saved_note(m.content, m.created_at, display_content=_clip(m.content))
+        if _lessons.fields(m.kind, m.meta):
+            content = _rendering.memory_content(m, max_chars=MAX_TOOL_ITEM_CHARS)
         lines.append(f"[{_rendering.prompt_label(m.id)}] ({', '.join(bits)}) {content}")
     text = "\n".join(lines)
     if len(text) > MAX_TOOL_OUTPUT_CHARS:
@@ -644,6 +652,15 @@ class Server:
         if name == "memory_remember":
             self._require_scopes(self._scope(a))
             meta = {"origin": "assistant-tool", "trust": "assistant"}
+            if "lesson" in a:
+                lesson = _lessons.normalize(a.get("kind", "fact"), a["lesson"])
+                values = [value for _, value in _lessons.lines(lesson)]
+                if len(str(a["content"])) + sum(len(value) + 2 for value in values) > MAX_MEMORY_CHARS:
+                    raise ValueError(f"memory and lesson fields exceed {MAX_MEMORY_CHARS} chars")
+                for value in values:
+                    if hit := _threats.first_threat(value):
+                        raise ValueError(_threats.rejection_message(hit))
+                meta["lesson"] = lesson
             if agent := self._agent(a):
                 meta["agent"] = agent
             r = s.remember(

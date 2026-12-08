@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- Structured lessons in CLI and MCP remember, with searchable triggers and steps and compact recall and Hermes rendering.
 - **`teresis conflicts`**: the `memory_conflicts` tool's contradiction list on the command line (`--scope`, `--limit`, `--json`).
 
 ### Fixed

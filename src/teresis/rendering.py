@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import time
 
+from . import lessons as _lessons
 from . import temporal as _temporal
 from . import threats as _threats
 
@@ -55,7 +56,10 @@ def trim(text: str, n: int) -> str:
 
 def memory_content(memory, *, max_chars: int | None = None) -> str:
     """Safe display text for one memory, preserving the relative-date saved note."""
-    safe = prompt_text(memory.content)
+    lesson = _lessons.fields(memory.kind, memory.meta)
+    safe = prompt_text(_lessons.summary(memory.content, lesson))
+    if lesson:
+        safe += "".join(f"\n  {label}: {prompt_text(value)}" for label, value in _lessons.lines(lesson))
     shown = trim(safe, max_chars) if max_chars else safe
     return _temporal.with_saved_note(memory.content, memory.created_at, display_content=shown)
 

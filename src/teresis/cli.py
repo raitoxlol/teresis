@@ -11,6 +11,8 @@ import sys
 import tempfile
 
 from . import __version__
+from . import lessons as _lessons
+from . import rendering as _rendering
 from .store import MemoryStore, default_db_path
 from .temporal import parse_as_of
 from .text import error_text
@@ -26,7 +28,10 @@ def _print_mems(mems, as_json: bool) -> None:
         meta = f"{m.kind} · {m.scope}" + (f" · key={m.key}" if m.key else "")
         score = f" · {m.score:.3f}" if m.score is not None else ""
         state = " · SUPERSEDED" if m.superseded_by else (" · DELETED" if m.deleted_at else "")
-        print(f"{m.id}  [{meta}{score}{state}]\n    {m.content}")
+        content = m.content
+        if _lessons.fields(m.kind, m.meta):
+            content = _rendering.memory_content(m).replace("\n", "\n  ")
+        print(f"{m.id}  [{meta}{score}{state}]\n    {content}")
         if m.why:
             print(f"    why: {m.why}")
 
@@ -209,6 +214,11 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--pin", action="store_true")
     r.add_argument("--ttl-days", type=float)
     r.add_argument("--source")
+    r.add_argument("--trigger", help="when a lesson applies")
+    r.add_argument("--step", dest="steps", action="append", help="lesson step, repeat in order")
+    r.add_argument("--check", dest="checks", action="append", help="lesson verification, repeat as needed")
+    r.add_argument("--why", help="reasoning behind a lesson")
+    r.add_argument("--dead-end", dest="dead_ends", action="append", help="rejected lesson approach and its reason")
 
     q = sub.add_parser("recall", help="search memories", parents=[common])
     q.add_argument("query", nargs="?", default="")
@@ -560,10 +570,15 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     try:
         if args.cmd == "remember":
+            lesson = {field: getattr(args, field) for field in ("trigger", "steps", "checks", "why", "dead_ends")
+                      if getattr(args, field) is not None}
+            meta = {"origin": "user-explicit-tool", "trust": "human"}
+            if lesson:
+                meta["lesson"] = lesson
             r = store.remember(
                 args.content, scope=args.scope, kind=args.kind, key=args.key, tags=args.tag,
                 importance=args.importance, pinned=args.pin, ttl_days=args.ttl_days, source=args.source,
-                meta={"origin": "user-explicit-tool", "trust": "human"},
+                meta=meta,
             )
             print(json.dumps(r.to_dict()) if args.json else f"{r.status} {r.id}" +
                   (f" (replaced {', '.join(r.replaced)})" if r.replaced else ""))
