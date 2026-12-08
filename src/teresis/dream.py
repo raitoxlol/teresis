@@ -52,16 +52,17 @@ def _duplicates(rows: list[dict[str, Any]], limit: int,
 
 def digest(store: MemoryStore, *, scope: str | Sequence[str] | None = None,
            allowed: Callable[[str], bool] | None = None, days: int = DEFAULT_DAYS,
-           limit: int = DEFAULT_LIMIT, db: str | None = None) -> dict[str, Any]:
+           limit: int = DEFAULT_LIMIT) -> dict[str, Any]:
     """Collect proposals across exact scopes, newest first within review and history."""
     if days < 1 or limit < 1:
         raise ValueError("days and limit must be positive integers")
 
+    db = str(store.path)
+    if db != ":memory:":
+        db = str(store.path.resolve())
+
     def command(subcommand: str, *args: str) -> str:
-        parts = ["teresis", subcommand]
-        if db is not None:
-            parts.append(f"--db={db}")
-        return shlex.join([*parts, *args])
+        return shlex.join(["teresis", subcommand, "--db", db, *args])
 
     with store._snapshot():
         now = store.clock()

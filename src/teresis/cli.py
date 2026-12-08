@@ -876,7 +876,7 @@ def main(argv: list[str] | None = None) -> int:
                     mark = " explicit" if e["explicit"] else ""
                     print(f"{e['memories']:4}  {e['name']}  [{e['kind']}{mark}]")
         elif args.cmd == "dream":
-            report = dream.digest(store, scope=args.scope or None, days=args.days, limit=args.limit, db=args.db)
+            report = dream.digest(store, scope=args.scope or None, days=args.days, limit=args.limit)
             print(json.dumps(report, indent=2) if args.json else dream.format_text(report))
         elif args.cmd == "conflicts":
             pairs = store.conflicts(args.scope or None, limit=args.limit)

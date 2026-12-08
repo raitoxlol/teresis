@@ -25,5 +25,5 @@ database read-only and never applies a proposal.
 The MCP and Hermes tool is `memory_dream`, with optional `scope`, `days`, and
 `limit` arguments. An unscoped MCP call uses the scopes the server can read.
 An unscoped Hermes call uses the profile's configured read scopes plus
-`global`, as `memory_conflicts` does. When using the tool's suggested CLI
-commands with a custom store, pass the same `--db` path.
+`global`, as `memory_conflicts` does. Suggested CLI commands include the
+`--db` path of the store that produced the digest.

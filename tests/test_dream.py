@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from teresis.cli import build_parser, main
 from teresis.hermes import TeresisMemoryProvider
@@ -104,6 +105,28 @@ class DreamTest(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(main(["dream", "--db", str(missing)]), 1)
         self.assertFalse(missing.parent.exists())
+
+    def test_hermes_promotion_command_targets_profile_database(self):
+        home = self.path.parent / "alice"
+        home.mkdir()
+        candidate = {"id": "candidate", "scope": "hermes/alice", "kind": "candidate",
+                     "content": "Prefers printed diagrams", "created_at": self.now}
+        self.store.import_([candidate])
+        default_path = self.path.parent / "default.db"
+        with MemoryStore(default_path, embedder=None, reranker=None) as default:
+            default.import_([{**candidate, "content": "Prefers handwritten notes"}])
+            with patch.dict("os.environ", {"TERESIS_DB": str(default_path)}):
+                provider = TeresisMemoryProvider(config={"db_path": str(self.path)})
+                provider.initialize("sess-alice", hermes_home=str(home), agent_identity="alice", platform="cli",
+                                    agent_context="primary")
+                self.addCleanup(provider.shutdown)
+                report = json.loads(provider.handle_tool_call("memory_dream", {}))
+                proposal, = report["candidates"]
+                command = shlex.split(proposal["next_command"])
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(command[1:]), 0)
+            self.assertEqual(self.store.get("candidate").kind, "fact")
+            self.assertEqual(default.get("candidate").kind, "candidate")
 
     def test_mcp_and_hermes_scope_authorization(self):
         _, current = self.seed("hermes/alice")
