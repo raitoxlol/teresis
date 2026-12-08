@@ -24,17 +24,27 @@ teresis hermes install --activate --profile work --db /absolute/path/memory.db
 hermes --profile work memory status
 ```
 
-Without `--db`, activation reuses the profile's configured database or chooses the standard
-shared Teresis path for a new pin. The command will not switch away from an existing external
-provider. For an install managed by Hermes, use `hermes --profile work memory setup` and select
-Teresis. Check the database path and start a new session. Use a separate database for profiles
-that should not share memory. Scopes organize retrieval within a file; they are not authorization
-boundaries.
+Without `--db`, activation reuses the profile's configured database or pins a new one inside the
+profile's own Hermes home, `$HERMES_HOME/teresis/memory.db`, so profiles do not share memory unless
+you ask. To share, pass `--db` with a common path (or set `plugins.teresis.db_path: shared` for
+the Teresis default file that your MCP agents use) and, to share USER facts too, set
+`plugins.teresis.share_user_scope: true` and list the scopes in `extra_scopes`. By default USER
+facts are written to `hermes/<profile>/user` and `extra_scopes` is empty. The command will not
+switch away from an existing external provider. For an install managed by Hermes, use
+`hermes --profile work memory setup` and select Teresis. Check the database path and start a new
+session. Scopes organize retrieval within a file; they are not authorization boundaries.
+
+Upgrading from 0.6.1 or earlier: an empty `db_path` used to mean the shared
+`~/.local/share/teresis/memory.db`. It now means the profile's own file, and the provider logs one
+warning when it creates that file while the shared one still exists. Nothing is copied. Set
+`db_path: shared` to keep using the shared database.
 
 ## Data, network and processes
 
 - Teresis reads the Hermes profile settings via Hermes and opens the selected
-  SQLite file (including WAL sidecars). It can mirror native memory-tool writes,
+  SQLite file (including WAL sidecars). By default that file is
+  `$HERMES_HOME/teresis/memory.db`, private to the profile. It is shared with other
+  profiles and the Teresis CLI/MCP server only when you set `db_path` to `shared` or to a common path. It can mirror native memory-tool writes,
   capture dialogue as searchable episodes, and extract durable preferences and
   decisions. Turn capture and extraction are off by default in the provider
   (`teresis hermes install` turns capture on). Saved episodes stay until deleted

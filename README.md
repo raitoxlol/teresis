@@ -651,7 +651,7 @@ render-time gate, because merging is itself the trust decision.
 Install and select Teresis for one existing Hermes profile:
 
 ```bash
-teresis hermes install --activate --profile default --db "$HOME/.local/share/teresis/memory.db"
+teresis hermes install --activate --profile default
 hermes --profile default memory status
 ```
 
@@ -665,8 +665,9 @@ auto-extracted rules by default, it names the settings the profile relied on and
 keep them on. It refuses to replace another external provider, a different
 Teresis DB pin, or a deliberately disabled plugin. Use the same path you gave `teresis setup --db`
 for other agents.
-Without `--db`, activation reuses the profile's configured database or chooses the standard shared
-Teresis path for a new pin. Start a new Hermes session after this change. No built-in memory files
+Without `--db`, activation reuses the profile's configured database or pins `$HERMES_HOME/teresis/memory.db`
+for a new profile, so profiles do not share memory unless you opt in (`--db` with a common path, or
+`db_path: shared`). Start a new Hermes session after this change. No built-in memory files
 are moved, and Hermes's built-in memory remains active. Keep other Hermes settings edits closed
 while running activation.
 
@@ -690,7 +691,7 @@ What the provider does on each Hermes hook:
 
 | Hook | Behavior |
 | --- | --- |
-| `prefetch` | Hybrid recall over `hermes/<profile>` + `user` + `global`, injected before each turn. Trivial prompts ("ok", "thanks", slash commands) skip recall. |
+| `prefetch` | Hybrid recall over `hermes/<profile>` + `hermes/<profile>/user` + `global` (+ `extra_scopes`), injected before each turn. Trivial prompts ("ok", "thanks", slash commands) skip recall. |
 | `sync_turn` | `capture_turns` saves episodes (on after a first `teresis hermes install --activate`, otherwise off); opt-in `auto_extract` extracts stated preferences, rules and decisions from qualifying human turns. |
 | `on_memory_write` | Mirrors Hermes' built-in `memory` tool. `add` → remember, `replace` → new version of the matching memory, `remove` → forget. |
 | `on_pre_compress` | Off by default. `pre_compress_checkpoint` opts into a metadata-only episode; extraction is separately opt-in. |
@@ -701,9 +702,10 @@ Config goes under `plugins.teresis` in `config.yaml`:
 
 | Key | Default | Notes |
 | --- | --- | --- |
-| `db_path` | `""` | Empty means the shared `~/.local/share/teresis/memory.db`, the same file your MCP agents use. Set `$HERMES_HOME/teresis.db` to isolate a profile. |
+| `db_path` | `""` | Empty means `$HERMES_HOME/teresis/memory.db`, private to the profile. `shared` selects `~/.local/share/teresis/memory.db`, the file your MCP agents and other profiles use; an absolute path or `$HERMES_HOME/...` also works. |
 | `scope` | `hermes/<profile>` | Write scope |
-| `extra_scopes` | `user` | Also searched on recall (comma-separated) |
+| `extra_scopes` | `""` | Also searched on recall (comma-separated). Add `user` to read the shared user scope. |
+| `share_user_scope` | `false` | Write USER facts and import `USER.md` into the shared `user` scope instead of `hermes/<profile>/user`. Only useful with a shared database. |
 | `embed` / `embed_model` / `embed_url` | `""` | Embedder settings are per-profile, e.g. `ollama` / `all-minilm`. |
 | `embed_auth` / `embed_timeout` | `profile` / `120` | OpenAI-compatible auth uses an optional Hermes-scoped `TERESIS_EMBED_KEY`; `none` sends no bearer. Timeout is seconds and covers indexing; a search waits at most 4 seconds, then uses words alone for a minute. |
 | `rerank` / `rerank_model` | `""` | Optional local ONNX cross-encoder (`fastembed` / `Xenova/ms-marco-MiniLM-L-6-v2`). |

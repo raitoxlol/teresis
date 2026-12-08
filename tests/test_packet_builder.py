@@ -322,7 +322,7 @@ class LegacyParityTests(ProviderMixin, unittest.TestCase):
             text = p.prefetch(query)
         args, kwargs = spy.call_args
         self.assertIs(kwargs["inherit"], False)
-        self.assertEqual(list(args[2]), [SCOPE, "global", "user"])
+        self.assertEqual(list(args[2]), [SCOPE, "global", f"{SCOPE}/user", "user"])
         self.assertIn(mine, p._last_ids)
         self.assertIn(shared, p._last_ids)
         for hidden in (parent, other):
