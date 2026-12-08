@@ -331,7 +331,7 @@ recall_any@5 by category:
 
 How to read it:
 - Turns are short and full of names and dates, which is where exact-term matching earns its keep.
-  Teresis with no model at all beats mem0 with embeddings by 25.4 points of recall_any@5 (`0.703`
+  Teresis with no model at all beats mem0 with embeddings by 25.3 points of recall_any@5 (`0.703`
   vs `0.449`). With the same embedding model it leads by 24.0 points and queries 2.2 times faster.
 - Since v0.3.0 the embedding model no longer raises recall in the top 10 (`0.760` with and
   without). It still helps multi-hop in the top 5 (`0.560 → 0.610`), and the reranker improves
