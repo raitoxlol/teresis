@@ -302,7 +302,7 @@ Everything ran locally on CPU.
 | --- | --- | --- | --- | --- | --- | --- |
 | **teresis + all-minilm + MiniLM reranker** | **0.730** | **0.772** | **0.632** | **0.595** | cached* | 274 ms** |
 | **teresis + all-minilm** | 0.689 | 0.760 | 0.624 | 0.536 | 61** | 56 ms** |
-| **teresis (no model)** | 0.703 | 0.760 | 0.625 | 0.540 | 274 | 17 ms** |
+| **teresis (no model)** | 0.703 | 0.773 | 0.644 | 0.544 | 280 | 16 ms** |
 | total-agent-memory 14.10 (FastEmbed + FTS + RRF, no reranker) | 0.612 | 0.696 | 0.572 | 0.488 | 12.5 | 45 ms |
 | SQLite FTS5 (BM25, porter) | 0.606 | 0.689 | 0.566 | 0.485 | 147,213 | 0.5 ms |
 | LanceDB hybrid (BM25 + all-minilm, RRF) | 0.589 | 0.686 | 0.555 | 0.457 | 63 | 19 ms |
@@ -320,7 +320,7 @@ recall_any@5 by category:
 | --- | --- | --- | --- | --- |
 | teresis + all-minilm + MiniLM reranker | **0.684** | **0.766** | **0.424** | **0.765** |
 | teresis + all-minilm | 0.610 | 0.726 | 0.370 | 0.736 |
-| teresis (no model) | 0.560 | 0.692 | 0.391 | 0.754 |
+| teresis (no model) | 0.589 | 0.726 | 0.370 | 0.768 |
 | total-agent-memory (no reranker) | 0.443 | 0.685 | 0.380 | 0.666 |
 | SQLite FTS5 (BM25) | 0.457 | 0.682 | 0.359 | 0.653 |
 | LanceDB hybrid | 0.560 | 0.654 | 0.348 | 0.601 |
@@ -333,9 +333,9 @@ How to read it:
 - Turns are short and full of names and dates, which is where exact-term matching earns its keep.
   Teresis with no model at all beats mem0 with embeddings by 25.3 points of recall_any@5 (`0.703`
   vs `0.449`). With the same embedding model it leads by 24.0 points and queries 2.2 times faster.
-- Since v0.3.0 the embedding model no longer raises recall in the top 10 (`0.760` with and
-  without). It still helps multi-hop in the top 5 (`0.560 → 0.610`), and the reranker improves
-  ranking quality (NDCG@10 `0.540 → 0.595`). Open-domain differences are within noise (92 questions).
+- Since v0.3.0 the no-model run leads the `all-minilm` run in the top 10 (`0.773` vs `0.760`).
+  The embedding model still helps multi-hop in the top 5 (`0.589 → 0.610`), and the reranker improves
+  ranking quality (NDCG@10 `0.544 → 0.595`). Open-domain differences are within noise (92 questions).
 - This is retrieval only. It does not test answer generation or abstention. `mem0` ran with
   `infer=False` (no LLM) in both vector-only and v3 hybrid (`fastembed` BM25 + spaCy) modes;
   `total-agent-memory` ran with its default FastEmbed MiniLM and `defer_cross_rerank=True`.
