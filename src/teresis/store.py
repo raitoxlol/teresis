@@ -27,6 +27,7 @@ from . import rendering as _rendering
 from . import secrets as _secrets
 from . import temporal as _temporal
 from . import text as T
+from .strength import add_identity, prior as strength_prior
 from .claims import _CORRECTION_MARK, _MOVED_FROM, _REJECTS
 # Everything below moved out of this module; it is re-exported so ``teresis.store`` keeps its names.
 from .memory import (  # noqa: F401
@@ -1620,6 +1621,7 @@ class MemoryStore:
                 * ((1 - w.recency) + w.recency * recency)
                 * tboost
                 * ((1 - w.importance / 2) + w.importance * mem.importance)
+                * strength_prior(mem.meta or {})
                 * (1 + w.access * math.log1p(mem.access_count))
                 * (w.pinned_boost if mem.pinned else 1.0)
                 * (1 + w.answer_type if asks_time and _STATES_TIME.search(mem.content) else 1.0)
@@ -2215,9 +2217,13 @@ class MemoryStore:
         return Memory.from_row(rows[0]) if rows else None
 
     def feedback(self, memory_id: str, helpful: bool, *, step: float = 0.1, by: str | None = None,
-                 verified: bool = False) -> dict[str, Any]:
-        """Agent rates a recalled memory: helpful ones rise, unhelpful ones sink (and are flagged at <= 0.1)."""
-        delta = step if helpful else -step
+                 verified: bool = False, outcome: str | None = None, agent: str | None = None,
+                 session: str | None = None) -> dict[str, Any]:
+        """Record backward-compatible helpful feedback plus an optional outcome and caller context."""
+        outcome = outcome or ("helped" if helpful else "stale")
+        if outcome not in {"helped", "stale", "wrong_here"}:
+            raise ValueError("outcome must be helped, stale, or wrong_here")
+        delta = step if outcome == "helped" else (-step if outcome == "stale" else 0.0)
         now = self.clock()
         with self._write() as c:
             row = c.execute("SELECT importance, meta FROM memories WHERE id=?", [memory_id]).fetchone()
@@ -2225,31 +2231,30 @@ class MemoryStore:
                 raise KeyError(f"no memory {memory_id!r}")
             try:
                 meta = json.loads(row["meta"] or "{}")
-                if not isinstance(meta, dict):
-                    meta = {}
-            except ValueError:
-                meta = {}
+                if not isinstance(meta, dict): meta = {}
+            except (ValueError, TypeError): meta = {}
             meta["last_feedback_at"] = now
-            if helpful:
+            meta["feedback_outcomes"] = meta.get("feedback_outcomes", {})
+            counts = meta["feedback_outcomes"]
+            counts[outcome] = int(counts.get(outcome) or 0) + 1
+            if outcome == "helped":
                 meta["helpful_count"] = int(meta.get("helpful_count") or 0) + 1
+                meta["last_confirmed_at"] = now
+                add_identity(meta, "helped_agents", agent or by)
+                add_identity(meta, "helped_sessions", session)
                 if verified or by == "human":
                     meta["verified_at"] = now
-                    if by:
-                        meta["verified_by"] = by
-            else:
+                    if by: meta["verified_by"] = by
+            elif outcome == "stale":
+                meta["stale_count"] = int(meta.get("stale_count") or 0) + 1
                 meta["unhelpful_count"] = int(meta.get("unhelpful_count") or 0) + 1
-            c.execute(
-                "UPDATE memories SET importance=min(1.0, max(0.0, importance + ?)), meta=?, updated_at=updated_at WHERE id=?",
-                [delta, json.dumps(meta, sort_keys=True), memory_id],
-            )
+            else:
+                meta.setdefault("wrong_here", {})[agent or by or ""] = now
+            c.execute("UPDATE memories SET importance=min(1.0,max(0.0,importance+?)), meta=? WHERE id=?", [delta, json.dumps(meta, sort_keys=True), memory_id])
         m = self.get(memory_id)
-        return {
-            "id": memory_id,
-            "importance": round(m.importance, 3),
-            "flagged": m.importance <= 0.1,
-            "helpful_count": int((m.meta or {}).get("helpful_count") or 0),
-            "verified_at": (m.meta or {}).get("verified_at"),
-        }
+        return {"id": memory_id, "importance": round(m.importance, 3), "flagged": m.importance <= 0.1,
+                "helpful_count": int((m.meta or {}).get("helpful_count") or 0), "verified_at": (m.meta or {}).get("verified_at"),
+                "outcome": outcome, "stale_count": int((m.meta or {}).get("stale_count") or 0)}
 
     def resolve_conflict(self, keep_id: str, other_id: str, *, action: str = "keep",
                          allowed: Callable[[str], bool] | None = None) -> dict[str, Any]:

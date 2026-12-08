@@ -13,6 +13,7 @@ expansion, and the optional explain pass only reads.
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import asdict, dataclass, field, replace
 from functools import lru_cache
 from typing import Any, Callable, Iterable, Optional, Sequence
@@ -419,6 +420,11 @@ class Packet:
         if m.id in self._ids:
             return DUPLICATE
         line = render_line(m, via if cite_via else None)
+        meta = m.meta or {}
+        confirmed = meta.get("last_confirmed_at")
+        old_confirmation = isinstance(confirmed, (int, float)) and time.time() - confirmed >= 90 * 86400
+        if meta.get("stale_count") or old_confirmation:
+            line += " (confirm?)"
         fragment = _fragment(bool(self.text), self._section, section, line)
         total = estimate_tokens(self.text + fragment)
         if total > self.budget:
