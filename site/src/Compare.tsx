@@ -162,7 +162,7 @@ const localMatrix = [
   },
   {
     question: 'Measured in this repo',
-    teresis: 'LoCoMo retrieval recall_any@5 0.684 with no model',
+    teresis: 'LoCoMo retrieval recall_any@5 0.703 with no model',
     basic: 'Index-only adapter: 0.521 LoCoMo recall_any@5; the note workflow was not exercised',
     official: 'Not evaluated',
     engram: 'Not evaluated (the engram-search rows in the benchmarks are a different Python project)',
