@@ -1,5 +1,5 @@
 import {useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode} from 'react';
-import {FAQ, STEPS} from './content';
+import {FAQ, STEPS, WHAT_IS} from './content';
 import {
   DEMO_STEPS,
   E2E,
@@ -320,6 +320,20 @@ function Hero() {
               <span>keep history</span>
             </div>
           </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function WhatIs() {
+  return (
+    <section className="what-is" id="what-is" aria-labelledby="what-is-title">
+      <div className="wrap">
+        <h2 id="what-is-title">{WHAT_IS.q}</h2>
+        <div className="what-is__answer">
+          <p>{WHAT_IS.a}</p>
+          <p className="what-is__install">Install with Homebrew: <code>{WHAT_IS.install}</code></p>
         </div>
       </div>
     </section>
@@ -988,6 +1002,7 @@ export function App() {
       </header>
       <main id="main">
         <Hero />
+        <WhatIs />
         <GuidedTerminal />
         <HowSection />
         <WorksWith />

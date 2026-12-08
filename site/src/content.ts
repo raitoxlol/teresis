@@ -102,11 +102,16 @@ m.remember("Editor is Neovim", scope="user", key="user.editor")
 m.recall("which editor?", scope=["project/atlas", "user"])`,
 } as const;
 
+// One plain-language definition, shown under the hero and as the first FAQ answer, so both read the same
+// when an answer engine lifts either one on its own.
+export const WHAT_IS = {
+  q: 'What is Teresis?',
+  a: 'Teresis is local long-term memory for AI agents. It keeps facts, preferences, and decisions in one SQLite file on your machine that Hermes, Claude Code, Codex, Cursor, and any MCP client can share. Writes make zero LLM calls, and a fact that changes keeps its history.',
+  install: 'brew install raitoxlol/tap/teresis',
+} as const;
+
 export const FAQ = [
-  {
-    q: 'What is Teresis?',
-    a: 'Teresis is local long-term memory for AI agents. It keeps facts, preferences, and decisions in one SQLite file on your machine that Hermes, Claude Code, Codex, and any MCP client can share. Writes make zero LLM calls, and a fact that changes keeps its history.',
-  },
+  {q: WHAT_IS.q, a: WHAT_IS.a},
   {
     q: 'Does Teresis send my data anywhere?',
     a: 'No. Everything stays in one local file on your computer. Optional local embeddings work offline with Ollama, or you can point them at any server you choose.',
