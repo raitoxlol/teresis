@@ -325,8 +325,8 @@ export const INSTALL = {
     {
       id: 'mcp',
       label: 'MCP',
-      text: 'Runs the MCP server on stdio. Writes go to the first scope; recall searches every scope given and their parents.',
-      code: 'brew install raitoxlol/tap/teresis\nclaude mcp add teresis -- teresis serve --scope project/atlas --scope user',
+      text: 'Runs the MCP server on stdio. Writes go to the first scope and recall searches the listed scopes and their parents, so give every client the same list.',
+      code: 'brew install raitoxlol/tap/teresis\nclaude mcp add -s user teresis -- teresis serve --scope global',
     },
     {
       id: 'http',

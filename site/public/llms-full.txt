@@ -33,7 +33,7 @@ People who run coding agents (Hermes, Claude Code, Codex, Cursor and other MCP c
 
 ## MCP tools
 
-`memory_remember`, `memory_recall`, `memory_get`, `memory_context`, `memory_update`, `memory_forget`, `memory_history`, `memory_why`, `memory_feedback`, `memory_conflicts`, `memory_stats`. Register with `claude mcp add teresis -- teresis serve --scope project/atlas --scope user`, or run `teresis setup`.
+`memory_remember`, `memory_recall`, `memory_get`, `memory_context`, `memory_update`, `memory_forget`, `memory_history`, `memory_why`, `memory_feedback`, `memory_conflicts`, `memory_stats`. Register with `claude mcp add -s user teresis -- teresis serve --scope global`, or run `teresis setup`. Writes go to the first `--scope` and recall searches the listed scopes and their parents, so give every client the same list.
 
 ## Evidence (with caveats)
 

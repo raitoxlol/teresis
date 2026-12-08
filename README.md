@@ -825,18 +825,23 @@ the destination explicitly. Import does not automatically move old stray databas
 
 ### MCP (Claude Code, Codex, Cursor, OMP, …)
 
-With `teresis` installed (see [Install](#install)):
+With `teresis` installed (see [Install](#install)), these entries give Claude Code, Cursor and Codex
+one shared memory. They use the `global` scope, like [`teresis setup`](#wire-every-agent-at-once-teresis-setup--teresis-doctor).
+
+Claude Code (`-s user` is Claude Code's own option: it adds the server in every folder):
 
 ```bash
-claude mcp add teresis -- teresis serve --scope project/atlas --scope user
+claude mcp add -s user teresis -- teresis serve --scope global
 ```
+
+Cursor reads JSON from `~/.cursor/mcp.json`:
 
 ```json
 { "mcpServers": { "teresis": {
     "command": "teresis", "args": ["serve", "--scope", "global"] } } }
 ```
 
-Codex reads TOML from `~/.codex/config.toml` — the same block `teresis setup` writes:
+Codex reads TOML from `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.teresis]
@@ -850,10 +855,12 @@ Without a persistent install, use `"command": "uvx"` with
 Development, from a checkout:
 
 ```bash
-claude mcp add teresis -- env PYTHONPATH=/path/to/teresis/src python3 -m teresis serve --scope project/atlas --scope user
+claude mcp add -s user teresis -- env PYTHONPATH=/path/to/teresis/src python3 -m teresis serve --scope global
 ```
 
 Repeat `--scope` as needed: writes go to the first scope, and recall searches all of them plus their parents.
+To share a project instead, give every client the same list, such as `--scope project/atlas --scope user`
+(running `teresis setup` again puts its entries back to `global`).
 
 Tools: `memory_remember`, `memory_recall`, `memory_get`, `memory_context`, `memory_update`, `memory_forget`,
 `memory_history`, `memory_why`, `memory_feedback`, `memory_conflicts`, `memory_stats`. The server

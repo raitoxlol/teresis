@@ -92,7 +92,7 @@ export const SNIPPETS = {
   Hermes: `brew install raitoxlol/tap/teresis
 teresis hermes install && hermes config set memory.provider teresis`,
   MCP: `brew install raitoxlol/tap/teresis
-claude mcp add teresis -- teresis serve --scope project/atlas --scope user`,
+claude mcp add -s user teresis -- teresis serve --scope global`,
   HTTP: `teresis http --port 7077 --scope global &
 curl -s localhost:7077/tools/memory_recall \\
   -H "Authorization: Bearer $TERESIS_HTTP_TOKEN" -d '{"query":"deploy"}'`,
