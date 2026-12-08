@@ -44,7 +44,7 @@ Search got stronger without a neural model, the memory UI and MCP tools show mor
 - **Homebrew is the default install:** `brew install raitoxlol/tap/teresis`. Without Homebrew, use `uvx --from git+https://github.com/raitoxlol/teresis teresis`. Docs no longer lead with pip.
 
 ### Benchmarks
-- BEIR mean nDCG@10: 50.80 with no model (BM25 48.72, ChromaDB 48.73); 53.18 with local `all-minilm` (SciFact 72.28, NFCorpus 35.49).
+- BEIR mean nDCG@10: 52.62 with no model (BM25 48.72, ChromaDB 48.73); 55.10 with local `all-minilm` (SciFact 72.28, NFCorpus 35.49).
 - LoCoMo (1,536 questions, no model): top-5 recall 0.684 → 0.703, p50 15.8 ms.
 - LongMemEval_s (80-question holdout, no model): 2.7487 → 2.7990 (80/80 recall@10, 0.975 recall@5).
 

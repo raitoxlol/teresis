@@ -213,7 +213,7 @@ in the same harness, on the same data, with no LLM calls. Details and caveats fo
 
 | Test | Teresis, no model | mem0 OSS 2.2.1 hybrid (`infer=False`) | mem0 OSS 2.2.1 vector only (`infer=False`) |
 | --- | --- | --- | --- |
-| [LoCoMo retrieval](#head-to-head-locomo), recall_any@5, 1,536 questions | **0.684** | 0.564 | 0.449 |
+| [LoCoMo retrieval](#head-to-head-locomo), recall_any@5, 1,536 questions | **0.703** | 0.564 | 0.449 |
 | [LongMemEval_s retrieval](#head-to-head-longmemeval), recall_any@5, 100 questions | 0.98 | 0.97 | 0.98 |
 | [LongMemEval_s retrieval](#head-to-head-longmemeval), recall_all@10, 100 questions | 0.89 | 0.93 | **0.96** |
 
@@ -302,7 +302,7 @@ Everything ran locally on CPU.
 | --- | --- | --- | --- | --- | --- | --- |
 | **teresis + all-minilm + MiniLM reranker** | **0.730** | **0.772** | **0.632** | **0.595** | cached* | 274 ms** |
 | **teresis + all-minilm** | 0.689 | 0.760 | 0.624 | 0.536 | 61** | 56 ms** |
-| **teresis (no model)** | 0.684 | 0.760 | 0.625 | 0.540 | 274 | 17 ms** |
+| **teresis (no model)** | 0.703 | 0.760 | 0.625 | 0.540 | 274 | 17 ms** |
 | total-agent-memory 14.10 (FastEmbed + FTS + RRF, no reranker) | 0.612 | 0.696 | 0.572 | 0.488 | 12.5 | 45 ms |
 | SQLite FTS5 (BM25, porter) | 0.606 | 0.689 | 0.566 | 0.485 | 147,213 | 0.5 ms |
 | LanceDB hybrid (BM25 + all-minilm, RRF) | 0.589 | 0.686 | 0.555 | 0.457 | 63 | 19 ms |
@@ -447,45 +447,6 @@ must win and old is forbidden, 10 abstentions) using the exact same answer model
   locally; ingesting the 220 turns queued 440 deriver work units (~440 LLM calls), exhausting the
   500-request/day Gemini free-tier quota before derivation finished (illustrating the operational
   cost of per-turn LLM derivation vs deterministic local writes).
-
-## Live in Hermes
-
-The two benchmarks above score retrieval. `bench/hermes_live.py` runs a real Hermes agent end to end
-(`gpt-6.1-terra`, medium reasoning, fast mode off) with one fresh process per session. Facts are told
-in earlier sessions, then each question is asked in a new session with nothing restated. Grading is
-string match, with no LLM judge. The comparison is Hermes with Teresis against stock Hermes with only
-its built-in memory file.
-
-200 facts were told, 5 per session: 120 direct facts (ports, IPs, versions), 40 where the question
-shares only the project name with the fact, 20 preferences and 20 that later change value. 100
-questions were asked, including all 20 changed values and 10 about things never told.
-
-| | Teresis | Stock Hermes |
-| --- | --- | --- |
-| Total | **100/100** | 60/100 |
-| Direct facts (40) | 40 | 21 |
-| Paraphrased questions (20) | 20 | 13 |
-| Preferences (10) | 10 | 3 |
-| Changed values, newest must win (20) | 20 | 13 |
-| Never told, must say so (10) | 10 | 10 |
-| Median answer time | 12.0 s | 10.4 s |
-
-With 200 facts the built-in memory file (3,200 characters) overflows. Stock Hermes answers "I don't
-know" for what it lost, or gives the old value of a changed fact. It never invented an answer.
-Lookup in the Teresis store took a median of 6.6 ms (p95 8.5 ms) over 520 KB, and the answer was in
-the injected context for all 30 questions sampled.
-
-Caveats:
-- A 30-fact version of the same run was a tie (29/30 each). The built-in memory file holds that many,
-  so the gap only appears once memory outgrows it.
-- Both arms ran the same questions with seed 42. One run per arm, so there is no variance estimate.
-- The embedding variant did not run: Hermes does not forward `TERESIS_EMBED*` env vars to
-  providers, so that arm stored no vectors. Set `embed` and `embed_model` under `plugins.teresis`
-  instead. Even without embeddings Teresis scored 100%, because every answerable question shares a
-  project name with its fact (only the 10 never-told questions have no such cue), so this run cannot show
-  what embeddings add.
-- Answers were re-graded once after fixing the grader: "4,249" now matches `4249`, and "I don't
-  remember" counts as a refusal. It applied to every arm, and the results files say so.
 
 ## Built-in benchmark
 
@@ -799,7 +760,7 @@ plugins:
     embed: ollama          # or openai
     embed_model: nomic-embed-text
     embed_url: ""          # empty = http://localhost:11434 for ollama
-    rerank: fastembed      # optional; needs pip install 'teresis[rerank]'
+    rerank: fastembed      # optional; needs pip install "git+https://github.com/raitoxlol/teresis.git#egg=teresis[rerank]"
     rerank_model: Xenova/ms-marco-MiniLM-L-6-v2
 ```
 
