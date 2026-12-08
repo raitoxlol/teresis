@@ -1,20 +1,21 @@
-Kind: software (developer tool). Site-kind and page type are software. Teresis is local long-term memory for AI agents; its buyers are developers running Hermes, Claude Code, Codex and MCP clients. Main action: Install Teresis → #install.
+Kind: software (developer tool). Teresis is local memory for AI agents. Main action: Install Teresis → #install.
 
-Deal: the exact `--has ui,object` call returned `product`, which requires a physical cut-out or a render the brief does not provide. Re-dealt the actual product material (`--has ui`) to `centred`; the terminal is the product and stays static. Brand colours came through `start.mjs brand` from DESIGN.md (#123a2a field, #0c2b1f surface, #f1e9d6 ink, #b8cbb4 muted, #d9af5b accent). The pairing token is `instrument`, overridden by the client's Cormorant, Allo and Fragment Mono faces. Radius `sharp`; `nav-cards` re-dealt to `nav-centre` because the brief supplies no photograph cards; footer `footer-dark`; close `close-word`, with the wordmark treatment replaced by the real lockup and code-drawn lotus; rhythm `surface-pairs`; buttons `pill`; mark `initial` replaced by the Teresis lockup. The effect deal returned `grain-gradient` for the hero's visual frame; the 30-60-90 lattice remains a separate, static CSS ground drawn from `TILE`.
+The brief (client's words): white background plus the normal Teresis identity; simple and plain; a title and an eye-catching part; blurry white clouds and bushes together; grass in ASCII with halation and grain. A painterly meadow reference was a small nod only, not something to copy.
 
-Moments: `marquee-row` in #how, carrying the product's house words; `counter-rolls` in #keeps, carrying the two live-test figures. The benchmark panels remain static because the counter moment was dealt for the statement. The optional hero cursor spotlight and the centered hero's automatic window loop are omitted: the page already carries two moments, the hero transcript is evidence, and the brief forbids autoplay loops. The hero uses the standard one-time entrance; its small Lotus assembles grid-first, then centre, middle pair and outer pair, and rests complete under reduced motion.
+Brief over deal: white ground with deep green ink and ochre; the client's Cormorant, Allo and Fragment Mono faces and the real lotus lockup; `centred` hero with the meadow as its layer; `nav-centre`; `footer-dark`; `close-type` over the same meadow; round radius; pill buttons; rhythm by space alone. The effect is the page's own WebGL meadow (clouds, ASCII bushes and grass, halation, grain, wind, pointer bend, click to plant a flower), painted from scripts/art. It pauses off screen, has a pause button and draws one still frame under reduced motion; without WebGL the painting itself stays.
 
-Voice: technical-dry; exact, not cold; the product is the subject; “you” appears only in FAQ answers; house words are file, fact, scope, key, history, recall and write; no virtue words.
+Moment: `letters-assemble` in #local.
 
-Sections (id · idea · picture · kind · screens · moment/effect)
-1. #top · category and hard proof · static terminal on the lattice, with a small Lotus mark · UI · 1
-2. #try · inspect a ten-step write and recall transcript · terminal and memory.db table in one app-frame · product UI · 2 (2 at tablet/mobile)
-3. #how · the write and scope rules · scope explorer plus four STEPS fragments in a bento · UI/diagram · 1 at desktop, 2 at tablet/mobile · marquee-row
-4. #works-with · Hermes first, then MCP, HTTP and Python · hub diagram, real tool marks and hook list · diagram/icons · 1 desktop, 2 mobile
-5. #keeps · the brand line and local-storage rule · large Lotus on the lattice · type · 1 · counter-rolls
-6. #benchmarks · compare the four evidence sets · live totals, by-kind table and metric bars · data UI · 1 desktop, 2 mobile
-7. #install · choose an interface and copy its code · kit tabs and code panel · UI · 1 desktop, 2 mobile
-8. #questions · answer the five buyer questions · open FAQ list · text · 1 desktop, 2 mobile
-9. footer.closing · end on the Homebrew command and keep the release-notes form · install code, Lotus and footer columns · type/code · 1 desktop, 2 mobile
+Voice: plain. Short sentences a non-expert can read. No virtue words.
 
-The footer retains its release-notes endpoint and submit behavior. No photography is available or needed for this software product. The large Lotus is reserved for the statement so the centered hero can keep its product terminal legible.
+Sections (id · idea · picture · screens)
+1. #hero · memory for Hermes Agent · the meadow · 1
+2. #how · Hermes remembers what you say · three windows you can type into, over the pale backdrop · 1 (2 on phone)
+3. #local · tell Hermes once · statement, then recall / imported notes / no token cost over day, dusk and night backdrops · 2
+4. #install · three commands for Hermes · terminal over the day backdrop · 1
+5. #questions · four buyer questions, two about Hermes · FAQ list · 1 (2 on phone)
+6. footer.closing · give Hermes a longer memory · the meadow and footer · 1
+
+The client asked for a Hermes-first page and for soft-focus backdrops made from the meadow's own grass and flowers (scripts/art/backdrops.js). DESIGN.md at the repo root holds the direction.
+
+Benchmarks and the full FAQ moved to their own pages (/benchmarks, /questions) so the home page stays plain.

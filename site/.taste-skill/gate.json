@@ -1,12 +1,12 @@
 {
- "start": "2026-11-23T20:39:58.564Z",
+ "start": "2026-12-08T20:51:10.720Z",
  "round": 0,
  "idle": 0,
  "errors": 0,
  "status": "pass",
  "history": [
   {
-   "at": "2026-11-23T20:42:03.061Z",
+   "at": "2026-12-08T20:55:38.244Z",
    "mode": "manual",
    "status": "pass",
    "fails": 0,
@@ -17,85 +17,60 @@
  ],
  "max": 3,
  "marker": {
-  "page": "dist-check/index.html",
-  "url": null,
-  "root": "dist-check",
+  "page": null,
+  "url": "http://localhost:4199/teresis/",
+  "root": null,
   "kind": "software",
-  "category": "local long-term memory for AI agents",
+  "category": "local memory for AI agents",
   "primary": "Install Teresis",
   "rounds": 3,
-  "start": "2026-11-23T20:39:58.564Z",
+  "start": "2026-12-08T20:51:10.720Z",
   "by": "gate.mjs --start"
  },
  "manual": true,
- "fp": "132d912033f71513",
- "page": "dist-check/index.html",
+ "fp": "e3e38a73dacb67b0",
+ "page": "http://localhost:4199/teresis/",
  "found": {
   "fails": [
    {
-    "check": "one-section",
-    "where": "div.wrap > div.hero-text > div.hero-visual > div.hero-terminal.ui \"teresis · zshmemory.db$ teresis remember\"",
-    "msg": "a band: a box 89% of the section wide on a ground of its own that holds only text: the section's own ground is the band (SR-4)",
-    "fix": "put every block of <main> in a <section>, and give a band its own section instead of a ground inside one",
+    "check": "assets",
+    "where": "(the page)",
+    "msg": "the script _vercel/speed-insights/script.js did not load (404)",
+    "fix": "fix the path, or remove the reference",
     "widths": [
      1440
     ],
     "from": "consistency",
     "ids": [
-     "one-section"
+     "assets"
     ],
     "wheres": [
-     "div.wrap > div.hero-text > div.hero-visual > div.hero-terminal.ui \"teresis · zshmemory.db$ teresis remember\""
+     "(the page)"
+    ]
+   },
+   {
+    "check": "container-edges",
+    "where": "h2#close-title \"Give Hermes a longer memory\"",
+    "msg": "1 text block starts on a left line at x 284, 204px from the container's left: text starts on the container's left, or on one split line (x 623, 732, 841) (SR-6)",
+    "fix": "start the text on the container's left, or on the one split line every split shares",
+    "widths": [
+     1440
+    ],
+    "from": "consistency",
+    "ids": [
+     "container-edges"
+    ],
+    "wheres": [
+     "h2#close-title \"Give Hermes a longer memory\""
     ]
    }
   ],
   "warns": [
    {
-    "check": "overlap-text",
-    "where": "div.dg > div.dg-nodes > div.dg-node.dg-node--core-pill > span.dg-label \"memory.db\"",
-    "msg": "inside div.hub-panel.panel, a box sits on the mock's own text and hides it mid-line (\"memory.db\")",
-    "fix": "move the box off the text (or the text off the box)",
-    "widths": [
-     1440
-    ],
-    "from": "consistency"
-   },
-   {
-    "check": "card-layout",
-    "where": "section#how > div.wrap.how-wrap > div.group.how-cards-group > div.method-cards \"One file keeps it all. One SQLite file h\"",
-    "msg": "4 cards with 1 placement of their UI (vary them: rise, corner, a low stack, right)",
-    "fix": "vary the cards of a group: at least three placements, and the ground in its own light on each",
-    "widths": [
-     1440,
-     390
-    ],
-    "from": "consistency"
-   },
-   {
-    "check": "copy-headings",
-    "where": "div.group.how-cards-group > div.method-cards > article.method-card.card:nth-of-type(1) > h3 \"One file keeps it all.\"",
-    "msg": "the card title \"One file keeps it all.\" names no product, part, place or section (3 card titles like it) (and 2 more like it: \"New facts replace old on\", \"Stems, typos, then vecto\")",
-    "fix": "name the thing in every heading: the product, a part, the place or a section noun",
-    "widths": [
-     1440
-    ],
-    "from": "consistency"
-   },
-   {
-    "check": "copy-actions",
-    "where": "(the page)",
-    "msg": "the main action \"Install Teresis\" does not read word for word the same in the closing section",
-    "fix": "few actions, one wording: at most 2 in the hero, the main action word for word in nav, hero and close",
-    "widths": [
-     1440
-    ],
-    "from": "consistency"
-   },
-   {
-    "check": "heading-scale",
-    "where": "h2#try-title \"Run Teresis in a guided terminal\"",
-    "msg": "h2 headings in 2 sizes, 49px (\"Teresis benchmark result\") to 60px (x1.22)",
-    "fix": "size headings by level: the h1 largest, one size per level, each level below the one above",
+    "check": "section-gaps",
+    "where": "section#hero / section#how",
+    "msg": "116px between these sections, -34% against the median 176px",
+    "fix": "use one gap between sections (all within 25% of each other)",
     "widths": [
      1440
     ],
@@ -104,8 +79,28 @@
    {
     "check": "section-gaps",
     "where": "section#install / section#questions",
-    "msg": "uneven space at the edge of a band: 72px outside its edge, 114px inside it (the space on either side of a change of ground reads as one gap only when the two match)",
+    "msg": "236px between these sections, +34% against the median 176px",
     "fix": "use one gap between sections (all within 25% of each other)",
+    "widths": [
+     1440
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "nav-labels",
+    "where": "div.wrap.nav__bar > nav.nav__links > div.nav__item:nth-of-type(1) > a.nav__link \"Memory\"",
+    "msg": "\"Memory\" opens a section headed \"Hermes remembers what you say\"",
+    "fix": "name each nav link after the heading of the section it opens",
+    "widths": [
+     1440
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "label-centre",
+    "where": "header.nav.nav--centre > div.wrap.nav__bar > div.nav__actions > a.btn.btn--primary \"Install Teresis\"",
+    "msg": "its label sits 18px off-centre (25px of room at the left, 43px at the right) (and 2 more like it: \"Install Teresis\", \"Install Teresis\")",
+    "fix": "centre the label in its button, or fill the empty side with an icon",
     "widths": [
      1440,
      390
@@ -113,29 +108,20 @@
     "from": "consistency"
    },
    {
-    "check": "nav-labels",
-    "where": "div.wrap.nav__bar > nav.nav__links > div.nav__item:nth-of-type(1) > a.nav__link \"Try it\"",
-    "msg": "\"Try it\" opens a section headed \"Run Teresis in a guided terminal\"",
-    "fix": "name each nav link after the heading of the section it opens",
+    "check": "fake-button",
+    "where": "div.share__row > article.agent:nth-of-type(1) > div.agent__body > p.bubble.bubble--you \"I use Neovim now\"",
+    "msg": "\"I use Neovim now\" looks like a button (round, fill #0c2b1f) but is not a link or a button",
+    "fix": "make it a real link or button, or drop its button look",
     "widths": [
-     1440
-    ],
-    "from": "consistency"
-   },
-   {
-    "check": "nav-labels",
-    "where": "div.wrap.nav__bar > nav.nav__links > div.nav__item:nth-of-type(2) > a.nav__link \"Method\"",
-    "msg": "\"Method\" opens a section headed \"How Teresis keeps facts straight\"",
-    "fix": "name each nav link after the heading of the section it opens",
-    "widths": [
-     1440
+     1440,
+     390
     ],
     "from": "consistency"
    },
    {
     "check": "copy-length",
-    "where": "section#try \"Run Teresis in a guided terminal\"",
-    "msg": "3 sections over 90 words a screen outside the UI mocks (\"Run Teresis in a guided \" 150, \"Questions about Teresis\" 150, \"Works with agents and AP\" 101); 76 words a screen across the page (604 words in 8 screens): a tech page says it in about 80 or fewer",
+    "where": "section#questions \"Questions about Teresis\"",
+    "msg": "1 section over 90 words a screen outside the UI mocks (\"Questions about Teresis\" 146); 76 words a screen across the page (453 words in 6 screens): a tech page says it in about 80 or fewer",
     "fix": "cut every section to its heading, one line and the product UI: the UI says the rest; no second paragraph, no list of feature sentences",
     "widths": [
      1440
@@ -143,20 +129,10 @@
     "from": "consistency"
    },
    {
-    "check": "visual-caption",
-    "where": "div.hero-terminal.ui > div.hero-transcript > div.transcript-command:nth-of-type(4) > div.output-line:nth-of-type(3) \"Editor is Neovim\"",
-    "msg": "a muted 14px line of 1 row sits 0px under the drawing (svg): it reads as a caption: \"Editor is Neovim\"; no caption or description under any image, render or visual (house rule)",
-    "fix": "take the line away: no caption or description under, over or on any image, render or visual; a licence credit goes in one footer line",
-    "widths": [
-     1440
-    ],
-    "from": "consistency"
-   },
-   {
-    "check": "visual-empty",
-    "where": "section#keeps > div.wrap.statement-wrap > svg.lotus.keeps-mark \"drawing (svg)\"",
-    "msg": "the drawing (svg) is nearly empty at 1440px: 5 colours in its 737x680px, 65.4% one colour (a thin line drawing or a logo can be this plain: look at it)",
-    "fix": "make the visual draw at this width: a picture that loads, an effect that renders, or its still fallback; never an empty ground or frame",
+    "check": "effect-kind",
+    "where": "(the page)",
+    "msg": "2 big scenes on a software page (data-big-scene or photo data-scene 0, data-print 0, large WebGL canvases that are no data-fx ground 2): one is allowed (house rule)",
+    "fix": "keep one big scene and turn the others into still pictures or the UI",
     "widths": [
      1440
     ],
@@ -173,124 +149,99 @@
     "from": "consistency"
    },
    {
-    "check": "section-air",
-    "where": "section#install / section#questions",
-    "msg": "507px of air between the content of these two sections: 128-480px (64-600px WARN) (SR-3)",
-    "fix": "keep 128-480px of air between the content of neighbouring sections (112-420px on a phone): the sections' padding (--padt, --padb)",
+    "check": "container-edges",
+    "where": "section#local > div.wrap > div.group.keeps__say > p.mo-la__sub \"In a new session or next month the fact \"",
+    "msg": "1 text block starts on a left line at x 504, 424px from the container's left: text starts on the container's left, or on one split line (x 623, 732, 841) (it is in a scroll scene: told as a WARN) (and 3 more like it: x 462, x 158, \"Tell Hermes once\") (SR-6)",
+    "fix": "start the text on the container's left, or on the one split line every split shares",
     "widths": [
      1440
     ],
     "from": "consistency"
    },
    {
-    "check": "tap-size",
-    "where": "div#root > header.nav.nav--centre > div.wrap.nav__bar > a.brand-lockup",
-    "msg": "a 96x35px tap target: under the 44px a phone needs",
-    "fix": "make every link and control outside running text 44px tall on a phone: display: inline-flex; align-items: center; min-height: 44px (a footer list then needs no gap), a 44px small button, or a transparent ::before laid past the box",
+    "check": "container-edges",
+    "where": "h2#keeps-title \"Tell Hermes once\"",
+    "msg": "\"Tell Hermes once\" is set centred across 1280px, over half the 1280px container: text that wide is set left (it is in a scroll scene: told as a WARN) (SR-6)",
+    "fix": "set the text left (text-align: start)",
     "widths": [
-     390,
-     320
+     1440
     ],
     "from": "consistency"
    },
    {
-    "check": "tap-size",
-    "where": "div.closing-links > div.footer-columns > div.footer-news > a.brand-lockup.brand-lockup--footer",
-    "msg": "a 96x35px tap target: under the 44px a phone needs",
-    "fix": "make every link and control outside running text 44px tall on a phone: display: inline-flex; align-items: center; min-height: 44px (a footer list then needs no gap), a 44px small button, or a transparent ::before laid past the box",
-    "widths": [
-     390,
-     320
-    ],
-    "from": "consistency"
-   },
-   {
-    "check": "tap-size",
-    "where": "div.closing-links > div.footer-columns > div.footer-col:nth-of-type(2) > a:nth-of-type(1) \"Try it\"",
-    "msg": "a 230x26px tap target (and 3 more like it on this screen): under the 44px a phone needs",
-    "fix": "make every link and control outside running text 44px tall on a phone: display: inline-flex; align-items: center; min-height: 44px (a footer list then needs no gap), a 44px small button, or a transparent ::before laid past the box",
-    "widths": [
-     390,
-     320
-    ],
-    "from": "consistency"
-   },
-   {
-    "check": "no-visual",
-    "where": "section#works-with \"Works with agents and APIs\"",
-    "msg": "pictures, effects and mocks cover 18% of this section; a feature section needs a visual (about 25% or more)",
-    "fix": "give the section a visual: a UI fragment on a ground, real icons, or a photograph that fits",
+    "check": "nav",
+    "where": "div#root > header.nav.nav--centre > div.wrap.nav__bar > button.nav__toggle",
+    "msg": "the nav is lopsided: its last item ends 13px inside the content's edge (366px), while its first starts on the other edge",
+    "fix": "start the nav's first item and end its last on the content's two edges",
     "widths": [
      390
     ],
     "from": "consistency"
    },
    {
-    "check": "cta",
-    "where": "section#works-with \"Works with agents and APIs\"",
-    "msg": "a section over 1.5 screens long with no link or button in it",
-    "fix": "add the action: a button in the hero, one on every priced item, one in the closing section",
+    "check": "button-styles",
+    "where": "div.plot.span-7 > div.terminal > div.terminal__bar > button.btn.btn--secondary \"Copy\"",
+    "msg": "on the phone 3 buttons run the full width of their column, but 3 keep their own width, like \"Copy\" is 92px of 274px: one action in two sizes",
+    "fix": "give every button the same width rule on the phone: all full width, or all at their own width",
     "widths": [
      390
     ],
     "from": "consistency"
    },
    {
-    "check": "proximity",
-    "where": "section#benchmarks > div.wrap > div.bench-interface.ui \"Teresis benchmark results Compare the li\"",
-    "msg": "stacked at this width, the visual starts 20px under the text and buttons above it (\"Teresis benchmark results Comp\"): it reads glued to them",
-    "fix": "give the stacked split the section's own gap between text and visual (40px or more on a phone)",
+    "check": "photo-weight",
+    "where": "section#how > div.wrap > div.stage.ui > img.stage__ground \"backdrop-meadow.webp\"",
+    "msg": "2 photographs are 3x or more wider than drawn on the phone, with no srcset: backdrop-meadow.webp is 2000px (457 KB) for a 342px frame; on a phone it arrives late and its frame shows only its ground until then",
+    "fix": "give each photograph srcset and sizes (a 800px and a 1600px file), or a smaller file: the frame never shows empty",
     "widths": [
      390
     ],
     "from": "consistency"
-   },
-   {
-    "check": "tab-wrap",
-    "where": "button#install-tab-4 \"Python\"",
-    "msg": "the row of 5 tabs wraps onto 2 lines and leaves \"Python\" alone on the last",
-    "fix": "fit the tabs on one line at this width (shorter labels, a scrolling row), or let them stack evenly",
-    "widths": [
-     390
-    ],
-    "from": "consistency"
-   },
-   {
-    "check": "copy-stat-strip",
-    "msg": "stat strip x1",
-    "fix": "a strip only of figures the brief gives (a price, hours, a count); otherwise put each number in the sentence it proves, or leave it out (references/copy-tells.md)",
-    "widths": [],
-    "from": "copy",
-    "where": "copy x1: \"4 / 5 / 6 / 7 / 8 / 9\"",
-    "exact": false
    }
   ],
   "crashed": [],
   "seconds": {
-   "consistency": 121,
-   "layout": 3
+   "consistency": 239,
+   "layout": 29
   }
  },
  "open": [],
  "waived": [
   {
-   "check": "one-section",
-   "where": "div.wrap > div.hero-text > div.hero-visual > div.hero-terminal.ui \"teresis · zshmemory.db$ teresis remember\"",
-   "msg": "a band: a box 89% of the section wide on a ground of its own that holds only text: the section's own ground is the band (SR-4)",
-   "fix": "put every block of <main> in a <section>, and give a band its own section instead of a ground inside one",
+   "check": "assets",
+   "where": "(the page)",
+   "msg": "the script _vercel/speed-insights/script.js did not load (404)",
+   "fix": "fix the path, or remove the reference",
    "widths": [
     1440
    ],
    "from": "consistency",
    "ids": [
-    "one-section"
+    "assets"
    ],
    "wheres": [
-    "div.wrap > div.hero-text > div.hero-visual > div.hero-terminal.ui \"teresis · zshmemory.db$ teresis remember\""
+    "(the page)"
    ],
-   "reason": "The hero's window is the product mock (a real Teresis CLI transcript with the lotus mark beside it), not a text band on a second ground; the checker reads a terminal as text only."
+   "reason": "The only failed loads are Vercel's analytics scripts (/teresis/_vercel/...), which Vercel serves in production and a local preview server cannot."
+  },
+  {
+   "check": "container-edges",
+   "where": "h2#close-title \"Give Hermes a longer memory\"",
+   "msg": "1 text block starts on a left line at x 284, 204px from the container's left: text starts on the container's left, or on one split line (x 623, 732, 841) (SR-6)",
+   "fix": "start the text on the container's left, or on the one split line every split shares",
+   "widths": [
+    1440
+   ],
+   "from": "consistency",
+   "ids": [
+    "container-edges"
+   ],
+   "wheres": [
+    "h2#close-title \"Give Hermes a longer memory\""
+   ],
+   "reason": "The close repeats the centred hero over the same two-sided meadow; set left, the words would run into the tall left bush."
   }
  ],
- "warnCount": 21,
- "at": "2026-11-23T20:42:03.061Z"
+ "warnCount": 13,
+ "at": "2026-12-08T20:55:38.245Z"
 }
