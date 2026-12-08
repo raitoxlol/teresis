@@ -834,6 +834,11 @@ Claude Code (`-s user` is Claude Code's own option: it adds the server in every 
 claude mcp add -s user teresis -- teresis serve --scope global
 ```
 
+If you used the old Claude Code command, run `claude mcp remove teresis -s local` from
+the folder where you added it after configuring the user entry. Claude Code gives the
+old local entry precedence. Existing memories stay in their original Teresis scopes.
+To keep recalling them, configure each client with the old Teresis scope list.
+
 Cursor reads JSON from `~/.cursor/mcp.json`:
 
 ```json

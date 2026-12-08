@@ -7,7 +7,7 @@
 
 ### Fixed
 - The manual MCP examples in the README and on the site now give every client the same scope (`global`, as `teresis setup` writes). Copied as they were, a fact saved from Claude Code in `project/atlas` was not recalled by a client on `global`.
-- `server.json` states the current version (it was left at 0.5.1), and a test keeps it in step with the package.
+- `server.json` states the current version and directs MCP Registry users to the website for installation. A test keeps its version in step with the package.
 - The CLI no longer shows a Python traceback for a database it cannot open, a database written by a newer Teresis, or a bad `TERESIS_EMBED` value: it prints `teresis: <what went wrong>` and exits 1. A newer-schema database now says so in words ("was written by a newer Teresis … Upgrade teresis.").
 - `teresis get`, `forget` and `history` exit 1 when nothing matched, like `why` already did.
 - `teresis recall --as-of` accepts an ISO 8601 date or datetime (naive = UTC), not only a unix timestamp.

@@ -26,7 +26,7 @@ class ReleaseVersionTest(unittest.TestCase):
             "pyproject.toml": _stated("pyproject.toml", r'^version = "([^"]+)"'),
             "src/teresis/plugin.yaml": _stated("src/teresis/plugin.yaml", r"^version: (\S+)"),
             "server.json": server["version"],
-            **{f"server.json packages[{i}]": p["version"] for i, p in enumerate(server["packages"])},
+            **{f"server.json packages[{i}]": p["version"] for i, p in enumerate(server.get("packages", ()))},
         }
         self.assertEqual(stated, dict.fromkeys(stated, __version__))
 
