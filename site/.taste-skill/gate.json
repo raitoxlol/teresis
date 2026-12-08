@@ -1,34 +1,16 @@
 {
- "start": "2026-12-08T19:23:54.832Z",
- "round": 2,
+ "start": "2026-12-08T20:51:10.720Z",
+ "round": 0,
  "idle": 0,
  "errors": 0,
  "status": "pass",
  "history": [
   {
-   "at": "2026-12-08T19:42:34.841Z",
-   "mode": "manual",
-   "status": "fail",
-   "fails": 36,
-   "round": 1,
-   "reused": false,
-   "stopHookActive": false
-  },
-  {
-   "at": "2026-12-08T19:49:03.175Z",
-   "mode": "manual",
-   "status": "fail",
-   "fails": 7,
-   "round": 2,
-   "reused": false,
-   "stopHookActive": false
-  },
-  {
-   "at": "2026-12-08T20:03:28.678Z",
+   "at": "2026-12-08T20:55:38.244Z",
    "mode": "manual",
    "status": "pass",
    "fails": 0,
-   "round": 2,
+   "round": 0,
    "reused": false,
    "stopHookActive": false
   }
@@ -42,22 +24,18 @@
   "category": "local memory for AI agents",
   "primary": "Install Teresis",
   "rounds": 3,
-  "start": "2026-12-08T19:23:54.832Z",
+  "start": "2026-12-08T20:51:10.720Z",
   "by": "gate.mjs --start"
  },
  "manual": true,
- "roundKey": "6f1108a22e4283cb:bd81db43",
- "roundFree": false,
- "idleFree": false,
- "blockKey": null,
- "fp": "62453d219b074bef",
+ "fp": "e3e38a73dacb67b0",
  "page": "http://localhost:4199/teresis/",
  "found": {
   "fails": [
    {
     "check": "assets",
     "where": "(the page)",
-    "msg": "the script _vercel/insights/script.js did not load (404)",
+    "msg": "the script _vercel/speed-insights/script.js did not load (404)",
     "fix": "fix the path, or remove the reference",
     "widths": [
      1440
@@ -72,8 +50,8 @@
    },
    {
     "check": "container-edges",
-    "where": "h2#close-title \"Give your agents a memory\"",
-    "msg": "1 text block starts on a left line at x 331, 251px from the container's left: text starts on the container's left, or on one split line (x 623, 732, 841) (SR-6)",
+    "where": "h2#close-title \"Give Hermes a longer memory\"",
+    "msg": "1 text block starts on a left line at x 284, 204px from the container's left: text starts on the container's left, or on one split line (x 623, 732, 841) (SR-6)",
     "fix": "start the text on the container's left, or on the one split line every split shares",
     "widths": [
      1440
@@ -83,21 +61,11 @@
      "container-edges"
     ],
     "wheres": [
-     "h2#close-title \"Give your agents a memory\""
+     "h2#close-title \"Give Hermes a longer memory\""
     ]
    }
   ],
   "warns": [
-   {
-    "check": "no-visual",
-    "where": "section#install \"Install Teresis\"",
-    "msg": "pictures, effects and mocks cover 18% of this section; a feature section needs a visual (about 25% or more)",
-    "fix": "give the section a visual: a UI fragment on a ground, real icons, or a photograph that fits",
-    "widths": [
-     1440
-    ],
-    "from": "consistency"
-   },
    {
     "check": "section-gaps",
     "where": "section#hero / section#how",
@@ -119,20 +87,10 @@
     "from": "consistency"
    },
    {
-    "check": "hole",
-    "where": "section#install > div.wrap > div.grid > div.terminal.span-7 \"Terminal Copy brew install raitoxlol/tap\"",
-    "msg": "an empty band 220px tall across the card (33% of its height), with content above and below it",
-    "fix": "close the empty space: move the content together, or give the space the visual it lacks",
-    "widths": [
-     1440
-    ],
-    "from": "consistency"
-   },
-   {
-    "check": "photo-set",
-    "where": "section#how > div.wrap > div.stage.ui > img.stage__ground \"still-stage.webp\"",
-    "msg": "3 photographs in more than one look: lightness from 0.39 to 0.77; the odd one out is still-stage.webp",
-    "fix": "grade the photographs to one look (light, colour, warmth), or replace the odd one out",
+    "check": "nav-labels",
+    "where": "div.wrap.nav__bar > nav.nav__links > div.nav__item:nth-of-type(1) > a.nav__link \"Memory\"",
+    "msg": "\"Memory\" opens a section headed \"Hermes remembers what you say\"",
+    "fix": "name each nav link after the heading of the section it opens",
     "widths": [
      1440
     ],
@@ -161,19 +119,9 @@
     "from": "consistency"
    },
    {
-    "check": "stranded-action",
-    "where": "div.grid > div.terminal.span-7 > div.terminal__bar > button.btn.btn--secondary \"Copy\"",
-    "msg": "stands 386px down from the nearest text of its block (\"img: still-grass.webp\")",
-    "fix": "put the button under or beside the text it belongs to",
-    "widths": [
-     1440
-    ],
-    "from": "consistency"
-   },
-   {
     "check": "copy-length",
     "where": "section#questions \"Questions about Teresis\"",
-    "msg": "1 section over 90 words a screen outside the UI mocks (\"Questions about Teresis\" 149); 71 words a screen across the page (425 words in 6 screens): a tech page says it in about 80 or fewer",
+    "msg": "1 section over 90 words a screen outside the UI mocks (\"Questions about Teresis\" 146); 76 words a screen across the page (453 words in 6 screens): a tech page says it in about 80 or fewer",
     "fix": "cut every section to its heading, one line and the product UI: the UI says the rest; no second paragraph, no list of feature sentences",
     "widths": [
      1440
@@ -202,8 +150,8 @@
    },
    {
     "check": "container-edges",
-    "where": "p#benchmarks \"In a test of 1,536 questions, Teresis wi\"",
-    "msg": "2 text blocks start on a left line at x 464, 384px from the container's left: text starts on the container's left, or on one split line (x 623, 732, 841) (also \"A new session, another agent or \") (it is in a scroll scene: told as a WARN) (and 2 more like it: x 432, \"Tell your agents once\") (SR-6)",
+    "where": "section#local > div.wrap > div.group.keeps__say > p.mo-la__sub \"In a new session or next month the fact \"",
+    "msg": "1 text block starts on a left line at x 504, 424px from the container's left: text starts on the container's left, or on one split line (x 623, 732, 841) (it is in a scroll scene: told as a WARN) (and 3 more like it: x 462, x 158, \"Tell Hermes once\") (SR-6)",
     "fix": "start the text on the container's left, or on the one split line every split shares",
     "widths": [
      1440
@@ -212,18 +160,8 @@
    },
    {
     "check": "container-edges",
-    "where": "h2#keeps-title \"Tell your agents once\"",
-    "msg": "\"Tell your agents once\" is set centred across 1280px, over half the 1280px container: text that wide is set left (it is in a scroll scene: told as a WARN) (SR-6)",
-    "fix": "set the text left (text-align: start)",
-    "widths": [
-     1440
-    ],
-    "from": "consistency"
-   },
-   {
-    "check": "container-edges",
-    "where": "section#local > div.wrap > div.group.keeps__say > p.mo-la__sub \"A new session, another agent or next mon\"",
-    "msg": "\"A new session, another agent or \" is set centred across 1280px, over half the 1280px container: text that wide is set left (it is in a scroll scene: told as a WARN) (and 1 more like it: \"In a test of 1,536 quest\") (SR-6)",
+    "where": "h2#keeps-title \"Tell Hermes once\"",
+    "msg": "\"Tell Hermes once\" is set centred across 1280px, over half the 1280px container: text that wide is set left (it is in a scroll scene: told as a WARN) (SR-6)",
     "fix": "set the text left (text-align: start)",
     "widths": [
      1440
@@ -242,9 +180,19 @@
    },
    {
     "check": "button-styles",
-    "where": "div.grid > div.terminal.span-7 > div.terminal__bar > button.btn.btn--secondary \"Copy\"",
-    "msg": "on the phone 3 buttons run the full width of their column, but 3 keep their own width, like \"Copy\" is 92px of 306px: one action in two sizes",
+    "where": "div.plot.span-7 > div.terminal > div.terminal__bar > button.btn.btn--secondary \"Copy\"",
+    "msg": "on the phone 3 buttons run the full width of their column, but 3 keep their own width, like \"Copy\" is 92px of 274px: one action in two sizes",
     "fix": "give every button the same width rule on the phone: all full width, or all at their own width",
+    "widths": [
+     390
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "photo-weight",
+    "where": "section#how > div.wrap > div.stage.ui > img.stage__ground \"backdrop-meadow.webp\"",
+    "msg": "2 photographs are 3x or more wider than drawn on the phone, with no srcset: backdrop-meadow.webp is 2000px (457 KB) for a 342px frame; on a phone it arrives late and its frame shows only its ground until then",
+    "fix": "give each photograph srcset and sizes (a 800px and a 1600px file), or a smaller file: the frame never shows empty",
     "widths": [
      390
     ],
@@ -253,8 +201,8 @@
   ],
   "crashed": [],
   "seconds": {
-   "consistency": 218,
-   "layout": 12
+   "consistency": 239,
+   "layout": 29
   }
  },
  "open": [],
@@ -262,7 +210,7 @@
   {
    "check": "assets",
    "where": "(the page)",
-   "msg": "the script _vercel/insights/script.js did not load (404)",
+   "msg": "the script _vercel/speed-insights/script.js did not load (404)",
    "fix": "fix the path, or remove the reference",
    "widths": [
     1440
@@ -278,8 +226,8 @@
   },
   {
    "check": "container-edges",
-   "where": "h2#close-title \"Give your agents a memory\"",
-   "msg": "1 text block starts on a left line at x 331, 251px from the container's left: text starts on the container's left, or on one split line (x 623, 732, 841) (SR-6)",
+   "where": "h2#close-title \"Give Hermes a longer memory\"",
+   "msg": "1 text block starts on a left line at x 284, 204px from the container's left: text starts on the container's left, or on one split line (x 623, 732, 841) (SR-6)",
    "fix": "start the text on the container's left, or on the one split line every split shares",
    "widths": [
     1440
@@ -289,11 +237,11 @@
     "container-edges"
    ],
    "wheres": [
-    "h2#close-title \"Give your agents a memory\""
+    "h2#close-title \"Give Hermes a longer memory\""
    ],
    "reason": "The close repeats the centred hero over the same two-sided meadow; set left, the words would run into the tall left bush."
   }
  ],
- "warnCount": 16,
- "at": "2026-12-08T20:03:28.722Z"
+ "warnCount": 13,
+ "at": "2026-12-08T20:55:38.245Z"
 }

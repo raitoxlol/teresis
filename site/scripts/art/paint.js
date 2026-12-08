@@ -91,13 +91,13 @@ function lotus(g, x, y, size, colour) {
   g.fill(LOTUS);
   g.restore();
 }
-function daisy(g, x, y, r) {
-  g.fillStyle = '#fff8e6';
-  for (let i = 0; i < 6; i++) {
-    const a = i / 6 * 6.2832 + .3;
-    g.beginPath(); g.ellipse(x + Math.cos(a) * r * .62, y + Math.sin(a) * r * .4, r * .52, r * .26, a, 0, 6.2832); g.fill();
+function daisy(g, x, y, r, petals = 6, petal = '#fff8e6', heart = '#e2a93f') {
+  g.fillStyle = petal;
+  for (let i = 0; i < petals; i++) {
+    const a = i / petals * 6.2832 + .3;
+    g.beginPath(); g.ellipse(x + Math.cos(a) * r * .62, y + Math.sin(a) * r * .4, r * .52, r * .26 * Math.sqrt(6 / petals), a, 0, 6.2832); g.fill();
   }
-  g.fillStyle = '#e2a93f';
+  g.fillStyle = heart;
   g.beginPath(); g.arc(x, y, r * .3, 0, 6.2832); g.fill();
 }
 
@@ -241,5 +241,7 @@ function maps(source, flowers, shapes, W, H) {
   return out;
 }
 
-window.teresisPaint = {paint, maps};
+// The pieces, for other art made from the same meadow (backdrops.js).
+const kit = {BLADE, LEAF, bush, blade, lotus, daisy, fbm, hash, hex, mix, ramp, css, clamp, rnd: () => rnd(), range, setSeed: (s) => { seed = s; }};
+window.teresisPaint = {paint, maps, kit};
 })();

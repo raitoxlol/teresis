@@ -7,6 +7,14 @@ export const FAQ = [
     a: 'Teresis is local long-term memory for AI agents. It keeps facts, preferences, and decisions in one SQLite file on your machine that Hermes, Claude Code, Codex, and any MCP client can share. Writes make zero LLM calls, and a fact that changes keeps its history.',
   },
   {
+    q: "Does Teresis replace Hermes's built-in memory?",
+    a: "No. Hermes keeps its built-in memory and no file is moved. Teresis runs beside it as the memory provider, and follows what the built-in memory tool adds, replaces or removes.",
+  },
+  {
+    q: 'Does Teresis save my Hermes conversations?',
+    a: 'On a first install with `--activate`, yes: turns are saved to your local database. Add `--no-capture-turns` to keep that off. An install you already have keeps its setting.',
+  },
+  {
     q: 'Does Teresis send my data anywhere?',
     a: 'No. Everything stays in one local file on your computer. Optional local embeddings work offline with Ollama, or you can point them at any server you choose.',
   },
@@ -46,8 +54,8 @@ export const FAQ = [
 
 // The four shown on the home page; /questions has them all.
 export const HOME_FAQ = [
+  "Does Teresis replace Hermes's built-in memory?",
+  'Does Teresis save my Hermes conversations?',
   'Does Teresis send my data anywhere?',
   'Do I need a GPU, API key, or extra model?',
-  'How do I stop my agent using a fact I already changed?',
-  'Is Teresis free and open source?',
 ];

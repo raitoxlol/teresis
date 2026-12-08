@@ -11,6 +11,7 @@
 #root{display:contents}
 h1,h2{font-variant-numeric:lining-nums}
 code,pre{font-family:var(--font-mono)}
+.nowrap{white-space:nowrap}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .nav__logo img{height:26px;width:auto}
 
@@ -43,7 +44,7 @@ html[data-buttons="pill"] .btn--secondary{border-color:color-mix(in oklab,var(--
 .share__form input,.foot input{min-width:0;flex:1;height:var(--btn-h);padding:0 20px;border:1px solid rgba(12,43,31,.2);border-radius:999px;background:#fff;color:inherit;font:400 16px var(--font-text)}
 .share__form .btn{flex:none}
 .stage{position:relative;display:flex;align-items:center;min-height:440px;padding:var(--s-6);border-radius:var(--r-lg);overflow:hidden}
-.stage__ground{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 70%}
+.stage__ground{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 100%}
 .share__row{position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--gutter);width:100%}
 .agent{display:flex;flex-direction:column;border-radius:var(--r-md);background:var(--p-surface);box-shadow:0 18px 40px -18px rgba(12,43,31,.45);overflow:hidden}
 .agent:nth-child(2){background:var(--ochre-tint)}
@@ -58,6 +59,7 @@ html[data-buttons="pill"] .btn--secondary{border-color:color-mix(in oklab,var(--
 .facts b,.scopes b{flex:none;padding:3px 10px;border-radius:999px;background:#f8e9c4;color:var(--ochre-ink);font-size:13px;font-weight:500}
 .is-old b{background:#eef1ed;color:var(--muted)}
 .is-old span,.is-old code{color:var(--muted);text-decoration:line-through}
+.facts__key{margin-top:auto;font-size:13px;color:var(--muted)}
 .share__row[data-run] .agent{animation:arrive 1s var(--ease) calc(var(--order) * .45s) both}
 @keyframes arrive{35%{translate:0 -8px;box-shadow:0 0 0 3px var(--ochre)}}
 .also{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-3) var(--s-6);margin-top:var(--s-6);color:var(--muted)}
@@ -74,13 +76,12 @@ html[data-buttons="pill"] .btn--secondary{border-color:color-mix(in oklab,var(--
 .keeps__proof{display:block;margin-top:var(--s-7);padding-inline:max(0px,50% - 31ch)}
 .keep{display:flex;flex-direction:column}
 .keep__art{height:clamp(300px,100svh - 400px,500px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--s-3);margin-bottom:var(--s-5);padding:var(--s-5);position:relative;overflow:hidden;border-radius:var(--r-lg);background:var(--p-surface)}
-.keep__art > .keep__ground{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.keep__art > .keep__ground{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 100%}
 .keep__art > :not(.keep__ground){position:relative}
 .keep h3{margin-bottom:var(--s-2)}
-.keep p{color:var(--muted)}
-.file,.zero{display:flex;flex-direction:column;align-items:center;gap:var(--s-3);border-radius:20px;background:#fff;font-size:15px;text-align:center}
-.file{padding:26px 34px 18px}
-.zero{gap:0;padding:10px 28px 18px}
+.keep > p{color:var(--muted)}
+.recall{display:flex;flex-direction:column;gap:var(--s-3);width:100%;max-width:280px}
+.zero{display:flex;flex-direction:column;align-items:center;border-radius:20px;background:#fff;font-size:15px;text-align:center;padding:10px 28px 18px}
 .zero b{font:400 64px/1.1 var(--font-display);font-variant-numeric:lining-nums}
 .scopes{max-width:280px}
 .scopes code{font-size:14px}
@@ -92,12 +93,14 @@ html[data-buttons="pill"] .btn--secondary{border-color:color-mix(in oklab,var(--
 .install__text dt:not(:first-child){margin-top:var(--s-4)}
 .install__text dd{margin:0}
 .install__text pre{margin:0;padding:12px 16px;border-radius:12px;background:var(--p-surface);font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}
-.terminal{display:flex;flex-direction:column;min-height:min(660px,100svh - 200px);border-radius:var(--r-lg);overflow:hidden;background:var(--leaf);color:var(--cream)}
-.terminal img{flex:none;width:100%;height:auto;margin-top:auto}
+.plot{position:relative;display:flex;flex-direction:column;min-height:min(660px,100svh - 200px);padding:var(--s-6);border-radius:var(--r-lg);overflow:hidden;background:var(--p-surface)}
+.plot__ground{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 100%}
+.terminal{position:relative;border-radius:var(--r-md);overflow:hidden;background:var(--leaf);color:var(--cream);box-shadow:0 18px 40px -18px rgba(12,43,31,.55)}
 .terminal__bar{display:flex;align-items:center;justify-content:space-between;padding:16px 16px 0 32px;font-size:14px;color:#b8cbb4}
-.terminal pre{margin:0;padding:36px 32px;font-size:clamp(14px,.8vw + 8px,19px);line-height:2.3;white-space:pre-wrap;overflow-wrap:anywhere}
+.terminal pre{margin:0;padding:24px 32px 28px;font-size:clamp(13px,.7vw + 6px,16px);line-height:2.3;white-space:pre-wrap;overflow-wrap:anywhere}
 .terminal pre code{display:grid}
-.terminal pre span::before{content:'$ ';color:var(--ochre)}
+.terminal pre code > span{padding-left:2ch;text-indent:-2ch}
+.terminal pre code > span::before{content:'$ ';color:var(--ochre)}
 
 /* ---------------------------------------------------------------- questions */
 .questions__head{display:flex;flex-direction:column;align-items:flex-start;gap:var(--s-5)}
@@ -133,11 +136,11 @@ footer.closing>.wrap{display:flex;flex-direction:column;justify-content:space-be
 @media (max-width:1023px){
   .share__head h2,.share__form{grid-column:1 / -1}
   .share__form{margin-top:var(--s-5)}
-  .keep,.install__text,.terminal,.questions__head,.questions .faq{grid-column:1 / -1}
+  .keep,.install__text,.plot,.questions__head,.questions .faq{grid-column:1 / -1}
   .share__row{grid-template-columns:minmax(0,1fr);gap:var(--s-4)}
   .stage{padding:var(--s-4)}
   .keep__art{height:240px}
-  .terminal{min-height:420px;margin-top:var(--s-5)}
+  .plot{min-height:420px;margin-top:var(--s-5)}
   footer.closing{--foot:520px}
   .foot__news{grid-column:1 / -1}
   .foot__col{grid-column:auto / span 4}
@@ -167,11 +170,10 @@ footer.closing>.wrap{display:flex;flex-direction:column;justify-content:space-be
   .keep{margin-bottom:var(--s-5)}
   .keep__art{height:180px;margin-bottom:var(--s-4)}
   .install__text{gap:var(--s-4)}
-  /* nobody installs from a phone: it keeps the three lines, and the grass gets the room */
+  /* nobody installs from a phone: it keeps the three lines, and the flowers get the room */
   .install__text dl{display:none}
-  .terminal img{height:270px;object-fit:cover}
-  .terminal{min-height:0;margin-top:0}
-  .terminal pre{padding:16px 20px;font-size:13px}
+  .plot{min-height:0;margin-top:0;padding:var(--s-4) var(--s-4) 190px}
+  .terminal pre{padding:12px 20px 16px;font-size:12.5px;line-height:1.9}
   .terminal__bar{padding-left:20px}
   footer.closing{--foot:0px}
   .closing__say{min-height:100svh;justify-content:flex-start}

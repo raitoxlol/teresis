@@ -14,7 +14,7 @@ export function external(target: string) {
 /** Renders `code` spans written with backticks; everything else is plain text. */
 export function Inline({text}: {text: string}) {
   const parts = text.split('`');
-  return <>{parts.map((part, index) => (index % 2 ? <code key={index}>{part}</code> : part))}</>;
+  return <>{parts.map((part, index) => (index % 2 ? <code key={index} className={part.length < 24 ? 'nowrap' : undefined}>{part}</code> : part))}</>;
 }
 
 export function CopyButton({text, label = 'Copy commands'}: {text: string; label?: string}) {

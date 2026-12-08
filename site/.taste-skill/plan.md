@@ -9,11 +9,13 @@ Moment: `letters-assemble` in #local.
 Voice: plain. Short sentences a non-expert can read. No virtue words.
 
 Sections (id · idea · picture · screens)
-1. #hero · memory for your AI agents · the meadow · 1
-2. #how · one memory for every agent · three agent windows you can type into · 1 (2 on phone)
-3. #local · tell them once; what is kept · statement, then three meadow cards · 2
-4. #install · three commands · terminal with grass · 1
-5. #questions · four buyer questions · FAQ list · 1 (2 on phone)
-6. footer.closing · give your agents a memory · the meadow and footer · 1
+1. #hero · memory for Hermes Agent · the meadow · 1
+2. #how · Hermes remembers what you say · three windows you can type into, over the pale backdrop · 1 (2 on phone)
+3. #local · tell Hermes once · statement, then recall / imported notes / no token cost over day, dusk and night backdrops · 2
+4. #install · three commands for Hermes · terminal over the day backdrop · 1
+5. #questions · four buyer questions, two about Hermes · FAQ list · 1 (2 on phone)
+6. footer.closing · give Hermes a longer memory · the meadow and footer · 1
+
+The client asked for a Hermes-first page and for soft-focus backdrops made from the meadow's own grass and flowers (scripts/art/backdrops.js). DESIGN.md at the repo root holds the direction.
 
 Benchmarks and the full FAQ moved to their own pages (/benchmarks, /questions) so the home page stays plain.

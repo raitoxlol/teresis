@@ -1,4 +1,4 @@
-// Crops of the living meadow, used as still pictures inside cards. Run with the dev server up:
+// A crop of the living meadow, used as a still picture. Run with the dev server up:
 //   PLAYWRIGHT=... CHROMIUM=... node scripts/art/stills.mjs http://localhost:5173/teresis/
 import {writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -9,7 +9,7 @@ const {chromium} = require(process.env.PLAYWRIGHT ?? 'playwright');
 const base = process.argv[2] ?? 'http://localhost:5173/teresis/';
 const out = resolve(import.meta.dirname, '../../public/art');
 // [x, y, width, height] on a 1440 x 900 rendering of the hero scene; saved at 2x
-const CROPS = {'still-left': [0, 390, 430, 480], 'still-field': [505, 420, 430, 480], 'still-right': [1010, 360, 430, 480], 'still-grass': [320, 668, 800, 232], 'still-stage': [80, 340, 1280, 560, .75], 'still-faq': [900, 560, 430, 340]};
+const CROPS = {'still-faq': [900, 560, 430, 340]};
 
 const browser = await chromium.launch({executablePath: process.env.CHROMIUM || undefined, args: ['--use-gl=angle', '--use-angle=gl', '--ignore-gpu-blocklist']});
 const page = await browser.newPage({viewport: {width: 1440, height: 900}, deviceScaleFactor: 1.75});

@@ -34,8 +34,8 @@ const SITE = 'https://www.raitox.tech/teresis';
 const HOME_URL = SITE;
 const COMPARE_URL = `${SITE}/compare`;
 const GITHUB = 'https://github.com/raitoxlol/teresis';
-const homeTitle = 'Teresis: local long-term memory for AI agents (MCP, SQLite)';
-const homeDescription = 'Teresis is local long-term memory for AI agents: one SQLite file shared by Hermes, Claude Code, Codex and other MCP clients. Facts keep their history and writes make zero LLM calls. Apache 2.0.';
+const homeTitle = 'Teresis: local long-term memory for Hermes Agent';
+const homeDescription = 'Teresis is local long-term memory for Hermes Agent: facts recalled before each reply and kept in SQLite on your machine. Writes make zero LLM calls. Also works with Claude Code and Codex.';
 
 // One graph per page: the page itself, plus the application and its source code, which keep
 // stable ids so both pages describe the same entities.
@@ -54,7 +54,7 @@ function jsonLd({url, name, description, faq}) {
       '@type': 'SoftwareApplication',
       '@id': `${HOME_URL}#software`,
       name: 'Teresis',
-      description: 'Local long-term memory for AI agents. Memory lives in one SQLite file shared by Hermes Agent, Claude Code, Codex and other MCP clients. Writes are deterministic and make zero LLM calls, and keyed facts keep their history.',
+      description: 'Local long-term memory for Hermes Agent, also usable from Claude Code, Codex and other MCP clients. Memory lives in SQLite on your machine. Writes are deterministic and make zero LLM calls, and keyed facts keep their history.',
       url: HOME_URL,
       applicationCategory: 'DeveloperApplication',
       operatingSystem: 'Linux, macOS, Windows',
@@ -162,7 +162,7 @@ const questionsPath = staticPage({
 });
 
 const checks = [
-  [templatePath, 'Tell your agents once'],
+  [templatePath, 'Tell Hermes once'],
   [comparePath, 'How Teresis compares to Mem0, Zep, Letta and others'],
   [benchmarksPath, 'LoCoMo retrieval'],
   [questionsPath, 'Does Teresis send my data anywhere?'],
