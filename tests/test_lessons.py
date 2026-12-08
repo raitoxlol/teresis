@@ -111,3 +111,21 @@ class StructuredLessons(unittest.TestCase):
         update = vault.import_(self.store, folder)
         self.assertTrue(update["applied"], update)
         self.assertEqual(self.store.recall("tachometer")[0].meta["lesson"], LESSON)
+
+    def test_vault_step_edit_replaces_search_content(self):
+        self.store.remember("Recover the pump", kind="lesson", meta={"lesson": LESSON})
+        folder = self.root / "vault"
+        vault.export(self.store, folder)
+        note, = folder.rglob("*.md")
+        text = note.read_text()
+        self.assertEqual(vault.parse(text)[1].strip(), "Recover the pump")
+        note.write_text(text.replace("Close the bypass", "Open the return valve"))
+        vault.export(self.store, folder)
+        self.assertIn("Open the return valve", note.read_text())
+        report = vault.import_(self.store, folder)
+        self.assertTrue(report["applied"], report)
+        current = self.store.recall("valve")[0]
+        self.assertEqual(current.meta["lesson"]["steps"], ["Read the tachometer", "Open the return valve"])
+        self.assertNotIn("Close the bypass", current.content)
+        vault.export(self.store, folder)
+        self.assertEqual(vault.import_(self.store, folder)["unchanged"], 1)

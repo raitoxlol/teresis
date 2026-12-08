@@ -139,10 +139,24 @@ def _q(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def _lesson_text(lesson: dict[str, Any]) -> str:
+    return json.dumps(lesson, ensure_ascii=False) if lesson else ""
+
+
+def _vault_checksum(content: str, lesson: dict[str, Any]) -> str:
+    if not lesson:
+        return checksum(content)
+    return checksum(json.dumps([content, lesson], sort_keys=True))
+
+
+def _note_body(m: Memory) -> str:
+    return _lessons.summary(m.content, _lessons.fields(m.kind, m.meta))
+
+
 def render(m: Memory, body: str, created: float, user_fm: list[str] | None = None) -> str:
     lines = ["---", f"teresis_id: {m.id}", f"scope: {_q(m.scope)}", f"kind: {_q(m.kind)}"]
     if lesson := _lessons.fields(m.kind, m.meta):
-        lines.append(f"teresis_lesson: {_q(json.dumps(lesson, ensure_ascii=False))}")
+        lines.append(f"teresis_lesson: {_q(_lesson_text(lesson))}")
     if m.key:
         lines.append(f"key: {_q(m.key)}")
     lines.append(f"origin: {_prov.effective_origin(m.meta, m.source, m.kind)}")
@@ -649,6 +663,8 @@ def _fm_edit_entry(n: Note, entry: dict[str, Any] | None, m: Memory | None) -> b
     """A pending frontmatter edit against the last export: the manifest's key/scope when it has them,
     else the memory ``m`` (which may be None for a hard-deleted one)."""
     entry = entry or {}
+    if "lesson_checksum" in entry and checksum(n.fm.get("teresis_lesson", "")) != entry["lesson_checksum"]:
+        return True
     if "key" in entry or "scope" in entry:
         if m is not None:
             key = entry["key"] if "key" in entry else _red(m.key)
@@ -667,7 +683,13 @@ def _fm_edit(n: Note, m: Memory | None) -> bool:
         return False
     fm_key = (n.fm.get("key") or "").strip() or None
     fm_scope = (n.fm.get("scope") or "").strip().strip("/") or None
-    return fm_key != _red(m.key) or (fm_scope is not None and fm_scope != _red(m.scope))
+    lesson = _secrets.redact_fields(meta=_lessons.fields(m.kind, m.meta))[2]
+    try:
+        note_lesson = _lessons.normalize(m.kind, json.loads(n.fm["teresis_lesson"])) if "teresis_lesson" in n.fm else lesson
+    except ValueError:
+        return True
+    return (fm_key != _red(m.key) or (fm_scope is not None and fm_scope != _red(m.scope))
+            or note_lesson != lesson)
 
 
 def _in_scope(scope: str | None, restrict: str | None) -> bool:
@@ -759,7 +781,7 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
         shown, changed = _redacted(m)
         if changed:
             report["redacted"] += 1
-        body = shown.content
+        body = _note_body(shown)
         note = by_id.get(m.id)
         carried_from = None
         if note is None and m.id in carried:
@@ -771,7 +793,7 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
                 note, carried_from = cn, old
         if note is None and (m.meta or {}).get("vault_root") == str(root):
             plain = claims.get(str((m.meta or {}).get("vault_path") or ""))
-            if plain is not None and checksum(plain.body if plain.has_fm else plain.text) == checksum(m.content):
+            if plain is not None and checksum(plain.body if plain.has_fm else plain.text) == checksum(_note_body(m)):
                 if plain.has_fm:  # the user's own frontmatter: leave the note exactly as it is
                     report["unchanged"] += 1
                     continue
@@ -783,7 +805,7 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
             # A vault edit not yet in the database is never overwritten; one already imported
             # (its text is this version's text) is rewritten in place with the new id.
             pending = note.mem_id and (
-                (note.edited and checksum(note.body) not in (checksum(m.content), checksum(body)))
+                (note.edited and checksum(note.body) not in (checksum(_note_body(m)), checksum(body)))
                 or (note.mem_id == m.id and _fm_edit(note, m))
                 or (note.mem_id != m.id and _fm_edit_entry(note, manifest["notes"].get(note.mem_id), carried_from)
                     and _fm_edit(note, m)))
@@ -817,6 +839,8 @@ def export(store: MemoryStore, vault: str | os.PathLike, *, scope: str | None = 
             report["unchanged"] += 1
         manifest["notes"][m.id] = {"path": path.relative_to(root).as_posix(), "key": shown.key,
                                    "scope": shown.scope}
+        if lesson := _lessons.fields(shown.kind, shown.meta):
+            manifest["notes"][m.id]["lesson_checksum"] = checksum(_lesson_text(lesson))
     # A note whose memory was forgotten goes too, unless the user edited it (then it is kept and
     # reported). Only ids this database itself forgot are pruned, never unknown ones.
     keep_ids: set[str] = set()
@@ -912,6 +936,7 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
             if problem:
                 out["skipped"].append({"path": rel, "reason": problem})
                 continue
+        body = _lessons.summary(body, lesson)
         if (mid and lesson and len(copies[mid]) == 1 and store.get(mid) is None
                 and not _forgotten(store, mid)):
             mid = None  # restore a structured lesson from a vault in a different database
@@ -931,10 +956,17 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
             fm_scope = (n.fm.get("scope") or "").strip().strip("/") or None
             key_edit = m is not None and fm_key != _red(m.key)
             scope_edit = m is not None and fm_scope is not None and fm_scope != _red(m.scope)
-            changed = n.edited or key_edit or scope_edit
+            stored_lesson = _lessons.fields(m.kind, m.meta) if m is not None else {}
+            has_lesson = "teresis_lesson" in n.fm
+            if m is not None and has_lesson and m.kind != "lesson":
+                out["skipped"].append({"path": rel, "reason": "teresis_lesson requires a lesson memory"})
+                continue
+            lesson_edit = has_lesson and lesson != stored_lesson
+            changed = n.edited or key_edit or scope_edit or lesson_edit
             if len(copies.get(mid, ())) > 1:
-                if mid not in reported and any(c.edited or c.fm.get("key") != n.fm.get("key")
-                                               or c.fm.get("scope") != n.fm.get("scope") for c in copies[mid]):
+                if mid not in reported and (lesson_edit or any(
+                        c.edited or c.fm.get("key") != n.fm.get("key") or c.fm.get("scope") != n.fm.get("scope")
+                        or c.fm.get("teresis_lesson") != n.fm.get("teresis_lesson") for c in copies[mid])):
                     reported.add(mid)
                     out["conflicts"].append({"id": mid, "path": rel,
                                              "paths": [c.rel.as_posix() for c in copies[mid]],
@@ -957,7 +989,7 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
                 entry["reason"] = f"scope changed to {fm_scope}, outside --scope {out.get('scope')}"
                 out["conflicts"].append(entry)
                 continue
-            if body == m.content and not key_edit and not scope_edit:
+            if body == _note_body(m) and not key_edit and not scope_edit and not lesson_edit:
                 out["unchanged"] += 1
                 continue
             problem = _note_problem(body)
@@ -965,6 +997,8 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
                 out["skipped"].append({**entry, "reason": problem})
                 continue
             entry["revision"] = m.revision
+            if lesson_edit or stored_lesson:
+                entry["lesson"] = lesson if has_lesson else stored_lesson
             if key_edit:
                 entry["key"] = fm_key
             if scope_edit:
@@ -984,7 +1018,8 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
         nscope = (n.fm.get("scope") or "").strip("/") or scope_of(n.rel)
         if not _in_scope(nscope, scope):
             continue
-        gone = store.vault_claim_tombstones(str(root), {body, _red(body) or ""})
+        projected = _lessons.search_content(body, lesson)
+        gone = store.vault_claim_tombstones(str(root), {projected, _red(projected) or ""})
         if gone:
             out["blocked_forgotten"].append({"id": gone[0], "path": rel,
                                              "reason": "this text was forgotten from this vault; the note is not imported"})
@@ -992,27 +1027,34 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
         prior = claimed.get(rel)
         if prior is not None:
             m = store.get(prior)
+            stored_lesson = _lessons.fields(m.kind, m.meta) if m is not None else {}
+            redacted_lesson = _secrets.redact_fields(meta=lesson)[2]
+            incoming_checksum = _vault_checksum(_red(body) or "", redacted_lesson)
             if m is not None and not _in_scope(m.scope, scope):
                 out["conflicts"].append({"id": prior, "path": rel, "content": body,
                                          "reason": f"claimed by a memory in {m.scope}, outside --scope {out.get('scope')}"})
-            elif m is not None and m.content == body:
+            elif m is not None and m.content == projected and lesson == stored_lesson:
                 out["unchanged"] += 1
             elif m is not None and (vb := (m.meta or {}).get("vault_checksum")) and \
-                    checksum(m.content) != vb:
-                if checksum(_red(body) or "") == vb:
+                    _vault_checksum(_note_body(m), stored_lesson) != vb:
+                if incoming_checksum == vb:
                     out["unchanged"] += 1  # only the database changed since the import
                 else:
                     out["conflicts"].append({"id": prior, "path": rel, "content": body,
                                              "reason": "memory changed in the database since this note was imported"})
             elif m is not None and not (m.meta or {}).get("vault_checksum") and m.source != "vault:import":
                 base = next((v for v in reversed(store.history(m.id)) if v.source == "vault:import"), None)
-                if base is not None and body_matches(base.content, body):
+                if (base is not None and body_matches(base.content, projected)
+                        and _lessons.fields(base.kind, base.meta) == redacted_lesson):
                     out["unchanged"] += 1  # only the database changed since the import
                 else:
                     out["conflicts"].append({"id": prior, "path": rel, "content": body,
                                              "reason": "memory changed in the database since this note was imported"})
             elif m is not None:
-                out["updates"].append({"id": prior, "path": rel, "content": body, "revision": m.revision})
+                entry = {"id": prior, "path": rel, "content": body, "revision": m.revision}
+                if "teresis_lesson" in n.fm and m.kind == "lesson":
+                    entry["lesson"] = lesson
+                out["updates"].append(entry)
             continue
         if not lesson and store.find(body, scope=nscope) is not None:
             out["unchanged"] += 1
@@ -1120,12 +1162,17 @@ def import_(store: MemoryStore, vault: str | os.PathLike, *, dry_run: bool = Fal
                 r = store.remember(c["content"], scope=c["scope"], kind=c["kind"], source="vault:import",
                                    meta={**meta_base, **({"lesson": c["lesson"]} if "lesson" in c else {}),
                                          "vault_path": c["path"], "source_file": str(Path(root) / c["path"]),
-                                         "vault_checksum": checksum(_red(c["content"]) or "")})
+                                         "vault_checksum": _vault_checksum(_red(c["content"]) or "",
+                                             _secrets.redact_fields(meta=c.get("lesson", {}))[2])})
                 c["id"] = r.id
             for u in p["updates"]:
                 cur_entry = u
                 meta = {**meta_base, "vault_path": u["path"], "source_file": str(Path(root) / u["path"]), "agent": None,
                         "vault_checksum": checksum(_red(u["content"]) or "")}
+                if "lesson" in u:
+                    meta["lesson"] = u["lesson"]
+                    meta["vault_checksum"] = _vault_checksum(_red(u["content"]) or "",
+                                                            _secrets.redact_fields(meta=u["lesson"])[2])
                 if "key" in u or "scope" in u:
                     # A frontmatter slot or scope edit: a new version in that slot/scope that replaces this
                     # memory (and, for a key, the slot's current value), history kept.

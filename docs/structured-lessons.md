@@ -31,4 +31,4 @@ For MCP, pass the optional `lesson` object to `memory_remember` with `kind: "les
 
 Every field is optional. Repeat `--step`, `--check`, and `--dead-end` to add entries in order. Include the reason you rejected each approach in its dead-end entry. A plain lesson needs only `content` and `kind`.
 
-Teresis stores the object in `meta.lesson` and adds the trigger and steps to searchable content. Recall, context, and Hermes prefetch show the fields alongside the summary within their existing budgets. JSON exports and vault notes retain the fields. Vault exports store the object in managed `teresis_lesson` frontmatter.
+Teresis stores the object in `meta.lesson` and adds the trigger and steps to searchable content. Recall, context, and Hermes prefetch show the fields alongside the summary within their existing budgets. JSON exports and vault notes retain the fields. In a vault note, edit the summary in the body and the lesson fields in the JSON string under `teresis_lesson`. Run `teresis vault import` to apply your edits.
