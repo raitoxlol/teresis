@@ -613,6 +613,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             if quarantine_only and any(s.get("s") == sid for s in existing.meta.get("seen", ())):
                 return False
             meta = _review.add_sighting(existing.meta, sid, now)
+            if self._capture_indexer is not None and not meta.get("embedding_owner"):
+                meta["embedding_owner"] = self._capture_indexer.owner  # learned before owners were stamped
             self._store.update(existing.id, meta=meta)
             if not quarantine_only and _review.corroborated(meta):
                 _review.promote(self._store, existing.id, by="corroboration")

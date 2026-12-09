@@ -125,15 +125,16 @@ def promote(store: MemoryStore, memory_id: str, by: str = "review") -> Memory:
         "tags": [t for t in mem.tags if t != "candidate"],
         "meta": {"promoted_by": by, "promoted_at": store.clock()},
     }
-    store.update(memory_id, **changes)
     owner = mem.meta.get("embedding_owner")
-    if isinstance(owner, str) and owner:
-        # Approval may run without the profile's embedder (standalone CLI): the owning Hermes
-        # profile embeds the row on its next start.
-        store.queue_embedding(memory_id, owner)
-    old = mem.meta.get("supersedes")
-    if old:
-        store.supersede(old, memory_id)
+    with store._write():  # promotion, its embedding job and supersession land together or not at all
+        store.update(memory_id, **changes)
+        if isinstance(owner, str) and owner:
+            # Approval may run without the profile's embedder (standalone CLI): the owning Hermes
+            # profile embeds the row on its next start.
+            store.queue_embedding(memory_id, owner)
+        old = mem.meta.get("supersedes")
+        if old:
+            store.supersede(old, memory_id)
     return store.get(memory_id)  # type: ignore[return-value]
 
 

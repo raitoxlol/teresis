@@ -2779,7 +2779,7 @@ class MemoryStore:
         rows = self._q(
             "SELECT m.id, m.content FROM pending_embeddings p JOIN memories m ON m.id=p.memory_id "
             "WHERE p.owner=? AND m.deleted_at IS NULL AND (m.expires_at IS NULL OR m.expires_at>?) "
-            "AND p.memory_id>? ORDER BY p.memory_id LIMIT ?", [owner, self.clock(), after, batch],
+            "AND m.kind!='candidate' AND p.memory_id>? ORDER BY p.memory_id LIMIT ?", [owner, self.clock(), after, batch],
         )
         return [(r["id"], r["content"]) for r in rows]
 
@@ -2796,11 +2796,13 @@ class MemoryStore:
             c.executemany(
                 "INSERT OR REPLACE INTO vectors(memory_id, model, vec) "
                 "SELECT m.id, ?, ? FROM pending_embeddings p JOIN memories m ON m.id=p.memory_id "
-                "WHERE m.id=? AND p.owner=? AND m.deleted_at IS NULL "
+                "WHERE m.id=? AND p.owner=? AND m.deleted_at IS NULL AND m.kind!='candidate' "
                 "AND (m.expires_at IS NULL OR m.expires_at>?)",
                 [(model, vec, mid, owner, self.clock()) for mid, vec in vectors],
             )
-            c.executemany("DELETE FROM pending_embeddings WHERE memory_id=? AND owner=?",
+            # A row that went back to quarantine keeps its job until it is approved again.
+            c.executemany("DELETE FROM pending_embeddings WHERE memory_id=? AND owner=? AND memory_id IN "
+                          "(SELECT id FROM memories WHERE kind!='candidate')",
                           [(mid, owner) for mid, _ in vectors])
 
     def embed_missing(self, batch: int = 32) -> int:

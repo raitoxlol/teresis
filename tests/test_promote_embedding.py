@@ -2,6 +2,7 @@
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from teresis import review
@@ -40,6 +41,25 @@ class PromoteQueuesOwnerEmbeddingTests(unittest.TestCase):
     def test_promote_without_owner_queues_nothing(self):
         review.promote(self.store, self.candidate(), by="review")
         self.assertEqual(self.pending(), [])
+
+    def test_failed_enqueue_rolls_back_promotion(self):
+        mid = self.candidate(embedding_owner="owner-a")
+        with patch.object(MemoryStore, "queue_embedding", side_effect=sqlite3.OperationalError("boom")):
+            with self.assertRaises(sqlite3.OperationalError):
+                review.promote(self.store, mid, by="review")
+        self.assertEqual(self.store.get(mid).kind, "candidate")
+        review.promote(self.store, mid, by="review")  # the retry still finds it
+        self.assertEqual(self.pending(), [(mid, "owner-a")])
+
+    def test_candidate_with_a_job_is_not_embedded_until_approved(self):
+        mid = self.candidate(embedding_owner="owner-a")
+        with sqlite3.connect(self.db) as c:
+            c.execute("INSERT INTO pending_embeddings VALUES (?, 'owner-a')", [mid])
+        self.assertEqual(self.store.pending_embeddings("owner-a"), [])
+        self.store.complete_embeddings("owner-a", "fake", [(mid, b"\0" * 4)])
+        with sqlite3.connect(self.db) as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM vectors").fetchone()[0], 0)
+        self.assertEqual(self.pending(), [(mid, "owner-a")])
 
 
 if __name__ == "__main__":
