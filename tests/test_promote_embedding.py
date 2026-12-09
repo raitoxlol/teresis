@@ -89,6 +89,20 @@ class PromoteQueuesOwnerEmbeddingTests(unittest.TestCase):
         review.promote(self.store, mid, by="review")  # waits for the lock, then sees the owner
         self.assertEqual(self.pending(), [(mid, "owner-a")])
 
+    def test_owner_start_claims_only_its_own_approved_rows(self):
+        mine = self.candidate(profile="owner")
+        theirs = self.store.remember("I prefer tea in the copper vault.", scope="user", kind="candidate",
+                                     tags=["candidate"], quarantine_only=True,
+                                     meta={"candidate_kind": "preference", "profile": "sibling"}).id
+        waiting = self.store.remember("We chose the harbor ledgers.", scope="hermes/owner", kind="candidate",
+                                      tags=["candidate"], quarantine_only=True, meta={"profile": "owner"}).id
+        review.promote(self.store, mine)
+        review.promote(self.store, theirs)
+        self.assertEqual(self.store.queue_own_approved("owner-a", "owner"), 1)
+        self.assertEqual(self.store.queue_own_approved("owner-a", "owner"), 0)
+        self.assertEqual(self.pending(), [(mine, "owner-a")])
+        self.assertNotIn(waiting, [m for m, _ in self.pending()])
+
 
 if __name__ == "__main__":
     unittest.main()

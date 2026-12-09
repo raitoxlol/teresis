@@ -38,4 +38,4 @@ Who can see what:
 - **Shared `user` scope.** Learned preferences are stored in `user` on purpose, and every profile reads `user`. Siblings see them exactly as before this change. This is sharing, not a leak; recall shows `scope=user`.
 - A row that is still a candidate is never embedded: not from a queued job, and not by the manual vector backfill.
 - **Ownership.** Each new candidate records the profile that learned it, also when that profile has no embedder yet. When a profile sees one of its own older, unowned candidates again, it records itself as the owner. It never claims a candidate another profile learned, including shared `user` ones. Ownership follows the Hermes profile name.
-- **Limit.** A candidate learned before this change and approved without being seen again has no owner, so no profile queues it. Run the vector backfill with that profile's embedder to index it.
+- **Older candidates.** When a profile with an embedder starts, it also queues approved rows it learned (`meta.profile` is its name) that have no vector, no job and no other owner. This covers candidates learned before owners were recorded, however they were approved.

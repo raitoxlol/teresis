@@ -2783,6 +2783,22 @@ class MemoryStore:
         )
         return [(r["id"], r["content"]) for r in rows]
 
+    def queue_own_approved(self, owner: str, profile: str) -> int:
+        """Queue approved rows this profile learned that have no vector and no job yet.
+
+        Covers candidates learned before owners were recorded. Rows another profile owns or
+        learned are never claimed; rows still in quarantine are never queued."""
+        with self._write() as c:
+            return c.execute(
+                "INSERT OR IGNORE INTO pending_embeddings(memory_id, owner) SELECT m.id, ? FROM memories m "
+                "WHERE m.deleted_at IS NULL AND m.superseded_by IS NULL AND m.kind!='candidate' "
+                "AND json_extract(m.meta, '$.promoted_by') IS NOT NULL "
+                "AND json_extract(m.meta, '$.profile') = ? "
+                "AND IFNULL(json_extract(m.meta, '$.embedding_owner'), ?) = ? "
+                "AND NOT EXISTS (SELECT 1 FROM vectors v WHERE v.memory_id=m.id) "
+                "AND NOT EXISTS (SELECT 1 FROM pending_embeddings p WHERE p.memory_id=m.id)",
+                [owner, profile, owner, owner]).rowcount
+
     def queue_embedding(self, memory_id: str, owner: str) -> bool:
         """Ask ``owner``'s indexer to embed a row that has no vector yet. Idempotent."""
         with self._write() as c:
@@ -2820,9 +2836,10 @@ class MemoryStore:
                 return done
             vecs = _embed.pack_batch(self.embedder.embed([r["content"] for r in rows]), len(rows))
             with self._write() as c:
-                c.executemany(
-                    "INSERT OR REPLACE INTO vectors(memory_id, model, vec) VALUES (?,?,?)",
-                    [(r["id"], self.embedder.name, v) for r, v in zip(rows, vecs)],
+                c.executemany(  # recheck: a row sent back to quarantine meanwhile gets no vector
+                    "INSERT OR REPLACE INTO vectors(memory_id, model, vec) SELECT id, ?, ? FROM memories "
+                    "WHERE id=? AND deleted_at IS NULL AND kind!='candidate'",
+                    [(self.embedder.name, v, r["id"]) for r, v in zip(rows, vecs)],
                 )
             done += len(rows)
 

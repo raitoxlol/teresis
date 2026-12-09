@@ -411,6 +411,10 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._server = Server(self._store, default_scope=self._read_scopes, scope_guard=self._scope_allowed)
         self._server.touch = self._write_enabled  # subagent/cron/flush recall writes no bookkeeping
         if embedder and self._write_enabled:
+            try:  # approved while this profile was stopped, or learned before owners were recorded
+                self._store.queue_own_approved(self._owner, identity)
+            except Exception as exc:
+                log.debug("teresis could not queue approved rows: %s", exc)
             self._capture_indexer = _CaptureIndexer(self._store, embedder, hermes_home)
 
     def shutdown(self) -> None:
