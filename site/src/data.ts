@@ -138,4 +138,4 @@ export const E2E = {
 export const RELEASE = {version: 'v0.6.1', date: '2026-12-07', url: 'https://github.com/raitoxlol/teresis/releases/tag/v0.6.1'};
 
 export const RESULTS_URL = 'https://github.com/raitoxlol/teresis/tree/main/bench/results';
-export const README_BENCH_URL = 'https://github.com/raitoxlol/teresis#head-to-head-longmemeval';
+export const README_BENCH_URL = 'https://github.com/raitoxlol/teresis/blob/main/docs/benchmarks.md#head-to-head-longmemeval';
