@@ -2813,7 +2813,7 @@ class MemoryStore:
         while True:
             rows = self._q(
                 "SELECT m.id, m.content FROM memories m LEFT JOIN vectors v ON v.memory_id=m.id AND v.model=? "
-                "WHERE v.memory_id IS NULL AND m.deleted_at IS NULL LIMIT ?",
+                "WHERE v.memory_id IS NULL AND m.deleted_at IS NULL AND m.kind!='candidate' LIMIT ?",
                 [self.embedder.name, batch],
             )
             if not rows:

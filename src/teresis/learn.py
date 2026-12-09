@@ -111,7 +111,7 @@ def _corroborate_correction(provider: TeresisMemoryProvider, existing: Memory) -
     sid = provider._session_id
     if any(s.get("s") == sid for s in existing.meta.get("seen", ())):
         return
-    meta = review.add_sighting(existing.meta, sid, store.clock())
+    meta = provider._claim_embedding(review.add_sighting(existing.meta, sid, store.clock()))
     if review.corroborated(meta, min_days=1):
         meta.update(candidate_kind="lesson", candidate_importance=0.7)
     store.update(existing.id, meta=meta)

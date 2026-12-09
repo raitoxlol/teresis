@@ -36,4 +36,6 @@ Who can see what:
 - **Queue.** Only the owning profile reads its queue. A sibling sharing the database never embeds the owner's rows.
 - **Profile rows** (`hermes/<identity>`, e.g. decisions) stay private to that profile, also after the owner has created their vector.
 - **Shared `user` scope.** Learned preferences are stored in `user` on purpose, and every profile reads `user`. Siblings see them exactly as before this change. This is sharing, not a leak; recall shows `scope=user`.
-- A row that is still a candidate is never embedded, even if it has a queued job.
+- A row that is still a candidate is never embedded: not from a queued job, and not by the manual vector backfill.
+- **Ownership.** Each new candidate records the profile that learned it, also when that profile has no embedder yet. When a profile sees one of its own older, unowned candidates again, it records itself as the owner. It never claims a candidate another profile learned, including shared `user` ones. Ownership follows the Hermes profile name.
+- **Limit.** A candidate learned before this change and approved without being seen again has no owner, so no profile queues it. Run the vector backfill with that profile's embedder to index it.

@@ -174,9 +174,14 @@ class _ProfileEmbedder:
         return delegate.embed([_secrets.redact_secrets(s)[0] for s in texts])
 
 
+def _embedding_owner(hermes_home: str) -> str:
+    """Opaque id of the profile whose indexer embeds a row (its resolved home)."""
+    return hashlib.sha256(os.fsencode(Path(hermes_home).resolve())).hexdigest()
+
+
 class _CaptureIndexer:
     def __init__(self, store: MemoryStore, embedder: _embed.Embedder, hermes_home: str):
-        self.owner = hashlib.sha256(os.fsencode(Path(hermes_home).resolve())).hexdigest()
+        self.owner = _embedding_owner(hermes_home)
         self.wake = threading.Event()
         self.stopped = threading.Event()
         context = copy_context()
@@ -382,6 +387,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._session_learn = _learn.SessionLearn()
         self._platform = kwargs.get("platform", "")
         self._identity = identity
+        self._owner = _embedding_owner(hermes_home)
         try:
             embedder = _profile_embedder(self._config, hermes_home)
         except (TypeError, ValueError):
@@ -597,6 +603,12 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         return self._write_or_skip(c.content, automatic=True, scope=scope, kind=c.kind,
                                    importance=c.importance, source=source, meta=meta)
 
+    def _claim_embedding(self, meta: Dict[str, Any]) -> Dict[str, Any]:
+        """Stamp an unowned candidate this profile learned. Never claims another profile's row."""
+        if not meta.get("embedding_owner") and meta.get("profile") == self._identity:
+            meta = {**meta, "embedding_owner": self._owner}
+        return meta
+
     def _store_candidate(self, c: "_extract.Candidate", scope: str, source: str, *, human: bool,
                          quarantine_only: bool = False) -> bool:
         """Quarantine: stored as kind ``candidate``, never injected, expires unless promoted."""
@@ -612,9 +624,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                 return False
             if quarantine_only and any(s.get("s") == sid for s in existing.meta.get("seen", ())):
                 return False
-            meta = _review.add_sighting(existing.meta, sid, now)
-            if self._capture_indexer is not None and not meta.get("embedding_owner"):
-                meta["embedding_owner"] = self._capture_indexer.owner  # learned before owners were stamped
+            meta = self._claim_embedding(_review.add_sighting(existing.meta, sid, now))
             self._store.update(existing.id, meta=meta)
             if not quarantine_only and _review.corroborated(meta):
                 _review.promote(self._store, existing.id, by="corroboration")
@@ -627,8 +637,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         }
         if hit:  # same statement, different number: promotion revises the old row
             meta["supersedes"] = hit[1].id
-        if self._capture_indexer is not None:  # approval later queues the vector for this profile only
-            meta["embedding_owner"] = self._capture_indexer.owner
+        meta["embedding_owner"] = self._owner  # approval later queues the vector for this profile only
         ttl = _ttl_config(self._config, "candidate_ttl_days", _prov.DEFAULT_CANDIDATE_TTL_DAYS)
         options = dict(scope=scope, kind=_prov.CANDIDATE_KIND, importance=_prov.CANDIDATE_IMPORTANCE,
                        tags=["candidate"], ttl_days=ttl, source=source, meta=meta)

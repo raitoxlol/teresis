@@ -1,5 +1,6 @@
 """Approving a learned candidate without an embedder queues its vector for the owning profile."""
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -23,7 +24,7 @@ class PromoteQueuesOwnerEmbeddingTests(unittest.TestCase):
                                    meta={"candidate_kind": "preference", **meta}).id
 
     def pending(self):
-        with sqlite3.connect(self.db) as c:
+        with closing(sqlite3.connect(self.db)) as c, c:
             return c.execute("SELECT memory_id, owner FROM pending_embeddings").fetchall()
 
     def test_candidate_is_not_queued_before_approval(self):
@@ -53,13 +54,25 @@ class PromoteQueuesOwnerEmbeddingTests(unittest.TestCase):
 
     def test_candidate_with_a_job_is_not_embedded_until_approved(self):
         mid = self.candidate(embedding_owner="owner-a")
-        with sqlite3.connect(self.db) as c:
+        with closing(sqlite3.connect(self.db)) as c, c:
             c.execute("INSERT INTO pending_embeddings VALUES (?, 'owner-a')", [mid])
         self.assertEqual(self.store.pending_embeddings("owner-a"), [])
         self.store.complete_embeddings("owner-a", "fake", [(mid, b"\0" * 4)])
-        with sqlite3.connect(self.db) as c:
+        with closing(sqlite3.connect(self.db)) as c, c:
             self.assertEqual(c.execute("SELECT count(*) FROM vectors").fetchone()[0], 0)
         self.assertEqual(self.pending(), [(mid, "owner-a")])
+
+    def test_backfill_skips_candidates(self):
+        class Fake:
+            name = "fake"
+            def embed(self, texts):
+                return [[1.0, 0.0] for _ in texts]
+        mid = self.candidate()
+        store = MemoryStore(self.db, embedder=Fake())
+        self.addCleanup(store.close)
+        store.embed_missing()
+        with closing(sqlite3.connect(self.db)) as c, c:
+            self.assertEqual(c.execute("SELECT count(*) FROM vectors WHERE memory_id=?", [mid]).fetchone()[0], 0)
 
 
 if __name__ == "__main__":
