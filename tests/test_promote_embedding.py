@@ -1,5 +1,7 @@
 """Approving a learned candidate without an embedder queues its vector for the owning profile."""
+import json
 import sqlite3
+import threading
 from contextlib import closing
 import tempfile
 import unittest
@@ -73,6 +75,19 @@ class PromoteQueuesOwnerEmbeddingTests(unittest.TestCase):
         store.embed_missing()
         with closing(sqlite3.connect(self.db)) as c, c:
             self.assertEqual(c.execute("SELECT count(*) FROM vectors WHERE memory_id=?", [mid]).fetchone()[0], 0)
+
+    def test_owner_stamped_while_approval_waits_is_queued(self):
+        mid = self.candidate()  # older candidate, no owner yet
+        writer = sqlite3.connect(self.db, isolation_level=None, check_same_thread=False)
+        self.addCleanup(writer.close)
+        writer.execute("BEGIN IMMEDIATE")  # the owning profile holds the write lock
+        meta = json.loads(writer.execute("SELECT meta FROM memories WHERE id=?", [mid]).fetchone()[0])
+        writer.execute("UPDATE memories SET meta=? WHERE id=?", [json.dumps({**meta, "embedding_owner": "owner-a"}), mid])
+        timer = threading.Timer(0.3, writer.execute, ["COMMIT"])
+        timer.start()
+        self.addCleanup(timer.join)
+        review.promote(self.store, mid, by="review")  # waits for the lock, then sees the owner
+        self.assertEqual(self.pending(), [(mid, "owner-a")])
 
 
 if __name__ == "__main__":

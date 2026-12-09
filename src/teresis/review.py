@@ -115,19 +115,21 @@ def add_sighting(meta: dict[str, Any], session_id: str, ts: float, *, cap: int =
 
 def promote(store: MemoryStore, memory_id: str, by: str = "review") -> Memory:
     """Turn a candidate (or unreviewed auto row) into a standing memory. Raises KeyError if not active."""
-    mem = store.get(memory_id)
-    if mem is None or mem.deleted_at or mem.superseded_by:
-        raise KeyError(f"no active memory {memory_id!r}")
-    kind = mem.meta.get("candidate_kind") or (mem.kind if not P.is_candidate(mem.kind) else "fact")
-    changes: dict[str, Any] = {
-        "kind": kind, "expires_at": None,
-        "importance": float(mem.meta.get("candidate_importance") or max(mem.importance, 0.6)),
-        "tags": [t for t in mem.tags if t != "candidate"],
-        "meta": {"promoted_by": by, "promoted_at": store.clock()},
-    }
-    owner = mem.meta.get("embedding_owner")
-    with store._write():  # promotion, its embedding job and supersession land together or not at all
+    # Read and write in one transaction: a concurrent writer (e.g. Hermes stamping the owner) cannot
+    # slip in between, and promotion, its embedding job and supersession land together or not at all.
+    with store._write():
+        mem = store.get(memory_id)
+        if mem is None or mem.deleted_at or mem.superseded_by:
+            raise KeyError(f"no active memory {memory_id!r}")
+        kind = mem.meta.get("candidate_kind") or (mem.kind if not P.is_candidate(mem.kind) else "fact")
+        changes: dict[str, Any] = {
+            "kind": kind, "expires_at": None,
+            "importance": float(mem.meta.get("candidate_importance") or max(mem.importance, 0.6)),
+            "tags": [t for t in mem.tags if t != "candidate"],
+            "meta": {"promoted_by": by, "promoted_at": store.clock()},
+        }
         store.update(memory_id, **changes)
+        owner = mem.meta.get("embedding_owner")
         if isinstance(owner, str) and owner:
             # Approval may run without the profile's embedder (standalone CLI): the owning Hermes
             # profile embeds the row on its next start.
