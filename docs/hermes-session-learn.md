@@ -26,3 +26,14 @@ To try it, say “Actually, my editor is Helix, not Vim” in two separate prima
 Hermes sessions. End each session, then run `teresis review list --db PATH`
 with the profile's Teresis database path. Use `teresis review promote ID --db PATH`
 or `teresis review reject ID --db PATH` to act on the proposal.
+
+## Approval and embeddings
+
+A learned candidate has no vector. Approving it, including with the standalone `teresis review promote ID --db PATH` and no embedder, queues it for the Hermes profile that learned it. That profile embeds it on its next start, with no manual backfill. Approval, the queue entry and any supersession are written together. Approving again adds nothing.
+
+Who can see what:
+
+- **Queue.** Only the owning profile reads its queue. A sibling sharing the database never embeds the owner's rows.
+- **Profile rows** (`hermes/<identity>`, e.g. decisions) stay private to that profile, also after the owner has created their vector.
+- **Shared `user` scope.** Learned preferences are stored in `user` on purpose, and every profile reads `user`. Siblings see them exactly as before this change. This is sharing, not a leak; recall shows `scope=user`.
+- A row that is still a candidate is never embedded, even if it has a queued job.
