@@ -625,6 +625,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         }
         if hit:  # same statement, different number: promotion revises the old row
             meta["supersedes"] = hit[1].id
+        if self._capture_indexer is not None:  # approval later queues the vector for this profile only
+            meta["embedding_owner"] = self._capture_indexer.owner
         ttl = _ttl_config(self._config, "candidate_ttl_days", _prov.DEFAULT_CANDIDATE_TTL_DAYS)
         options = dict(scope=scope, kind=_prov.CANDIDATE_KIND, importance=_prov.CANDIDATE_IMPORTANCE,
                        tags=["candidate"], ttl_days=ttl, source=source, meta=meta)

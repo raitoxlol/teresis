@@ -4,6 +4,7 @@
 
 ### Added
 - Hermes learns from human turns at session end. Extracted claims and recurring correction lessons go to `teresis review`.
+- Approving a learned candidate from the standalone `teresis review promote` queues its vector for the owning Hermes profile, which embeds it on its next start. No manual backfill.
 - **`teresis conflicts`**: the `memory_conflicts` tool's contradiction list on the command line (`--scope`, `--limit`, `--json`).
 
 ### Fixed

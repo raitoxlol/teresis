@@ -2783,6 +2783,14 @@ class MemoryStore:
         )
         return [(r["id"], r["content"]) for r in rows]
 
+    def queue_embedding(self, memory_id: str, owner: str) -> bool:
+        """Ask ``owner``'s indexer to embed a row that has no vector yet. Idempotent."""
+        with self._write() as c:
+            return bool(c.execute(
+                "INSERT OR IGNORE INTO pending_embeddings(memory_id, owner) SELECT id, ? FROM memories "
+                "WHERE id=? AND deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM vectors WHERE memory_id=?)",
+                [owner, memory_id, memory_id]).rowcount)
+
     def complete_embeddings(self, owner: str, model: str, vectors: list[tuple[str, bytes]]) -> None:
         with self._write() as c:
             c.executemany(
