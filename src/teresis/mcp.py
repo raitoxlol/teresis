@@ -870,7 +870,8 @@ class Server:
                 raise ValueError("memory_feedback needs helpful or outcome")
             agent, session = self.reporter() if self.reporter else (None, None)
             r = s.feedback(a["id"], bool(a.get("helpful", a.get("outcome") == "helped")), by=self._agent(a),
-                           outcome=a.get("outcome"), agent=agent, session=session, where=self.write_scope)
+                           outcome=a.get("outcome"), agent=agent, session=session, where=self.write_scope,
+                           trusted_by=False)
             return f"importance now {r['importance']}" + (" (flagged for review)" if r["flagged"] else ""), r
         if name == "memory_dream":
             scope = a.get("scope") or None

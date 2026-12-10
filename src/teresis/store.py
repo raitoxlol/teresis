@@ -2232,12 +2232,14 @@ class MemoryStore:
 
     def feedback(self, memory_id: str, helpful: bool, *, step: float = 0.1, by: str | None = None,
                  verified: bool = False, outcome: str | None = None, agent: str | None = None,
-                 session: str | None = None, where: str | None = None) -> dict[str, Any]:
+                 session: str | None = None, where: str | None = None,
+                 trusted_by: bool = True) -> dict[str, Any]:
         """Record backward-compatible helpful feedback plus an optional outcome.
 
         ``agent`` and ``session`` must come from trusted context (the host, not the model or an MCP
         argument); they feed the distinct-reporter counts. Without them, feedback still counts and
-        confirms, but adds no distinct-reporter strength. ``by`` is display/verification only."""
+        confirms, but adds no distinct-reporter strength. ``by`` is display/verification only;
+        pass ``trusted_by=False`` when it came from the caller, so it can never mark a memory verified."""
         outcome = outcome or ("helped" if helpful else "stale")
         # Caller-supplied identities land in meta: scrub them like any other stored text.
         # Non-strings are dropped, never stored as-is.
@@ -2268,7 +2270,7 @@ class MemoryStore:
                 meta.pop("stale_count", None)  # fresh confirmation clears the confirm? prompt
                 add_identity(meta, "helped_agents", _t(agent))
                 add_identity(meta, "helped_sessions", _t(session))
-                if verified or by == "human":
+                if verified or (trusted_by and by == "human"):  # an untrusted caller name never verifies
                     meta["verified_at"] = now
                     if by: meta["verified_by"] = by
             elif outcome == "stale":

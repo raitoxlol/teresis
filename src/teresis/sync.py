@@ -649,12 +649,17 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 rec["meta"] = json.dumps(rmeta, sort_keys=True)
             # Feedback recorded here (reporter tags, confirmation, stale reports) survives a peer
             # update of the same text, and only then.
-            kept = {k: lmeta[k] for k in _strength.OUTCOME_FIELDS if k in lmeta} if isinstance(lmeta, dict) else {}
-            if kept and str(local["content"]).strip() == str(rec["content"]).strip():
+            # Local state replaces the peer's outright, so a key cleared here (say stale_count after
+            # a fresh confirmation) is not brought back by the peer copy.
+            if str(local["content"]).strip() == str(rec["content"]).strip():
+                kept = {k: lmeta[k] for k in _strength.OUTCOME_FIELDS if k in lmeta} if isinstance(lmeta, dict) else {}
                 try:
                     rmeta = json.loads(rec["meta"])
                 except ValueError:
                     rmeta = {}
+                if not isinstance(rmeta, dict):
+                    rmeta = {}
+                rmeta = {k: v for k, v in rmeta.items() if k not in _strength.OUTCOME_FIELDS}
                 rec["meta"] = json.dumps({**rmeta, **kept}, sort_keys=True)
             if not dry_run:
                 c.execute(

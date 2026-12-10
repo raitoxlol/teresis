@@ -418,5 +418,30 @@ class PeerMergeFollowupTests(PeerMergeTests):
         self.assertEqual(after["last_confirmed_at"], before["last_confirmed_at"])
 
 
+class Round12Tests(PeerMergeTests):
+    def test_cleared_stale_not_restored_by_peer(self):
+        mid = self.src.remember(FACT, scope="global", kind="fact").id
+        self.src.feedback(mid, False, outcome="stale")
+        self.merge(self.dst, [self.record(mid)])
+        self.dst.feedback(mid, True, outcome="helped")  # confirms here: stale_count cleared
+        self.now[0] += 10
+        self.src.update(mid, pinned=True)
+        rec = self.record(mid)
+        rec = dict(rec, updated_at=max(float(rec["updated_at"]), self.now[0]))
+        self.assertEqual(self.merge(self.dst, [rec])["updated"], 1)
+        self.assertNotIn("stale_count", self.dst.get(mid).meta)
+
+    def test_mcp_caller_cannot_mark_verified(self):
+        mid = self.dst.remember(FACT, scope="global", kind="fact").id
+        srv = Server(self.dst)
+        for args in ({"helpful": True, "agent": "human"}, {"outcome": "helped", "agent": "human"}):
+            _, r = srv.call_tool("memory_feedback", {"id": mid, **args})
+            self.assertIsNone(r["verified_at"])
+        srv.client_name = "human"
+        _, r = srv.call_tool("memory_feedback", {"id": mid, "helpful": True})
+        self.assertIsNone(r["verified_at"])
+        self.assertNotIn("verified_by", self.dst.get(mid).meta)
+
+
 if __name__ == "__main__":
     unittest.main()
