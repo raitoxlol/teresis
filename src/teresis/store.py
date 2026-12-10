@@ -2232,12 +2232,13 @@ class MemoryStore:
 
     def feedback(self, memory_id: str, helpful: bool, *, step: float = 0.1, by: str | None = None,
                  verified: bool = False, outcome: str | None = None, agent: str | None = None,
-                 session: str | None = None) -> dict[str, Any]:
+                 session: str | None = None, where: str | None = None) -> dict[str, Any]:
         """Record backward-compatible helpful feedback plus an optional outcome and caller context."""
         outcome = outcome or ("helped" if helpful else "stale")
         # Caller-supplied identities land in meta: scrub them like any other stored text.
-        by, agent, session = (_secrets.redact_secrets(v)[0] if isinstance(v, str) else v
-                              for v in (by, agent, session))
+        # Non-strings are dropped, never stored as-is.
+        by, agent, session, where = (_secrets.redact_secrets(v)[0] if isinstance(v, str) else None
+                                     for v in (by, agent, session, where))
         if outcome not in {"helped", "stale", "wrong_here"}:
             raise ValueError("outcome must be helped, stale, or wrong_here")
         delta = step if outcome == "helped" else (-step if outcome == "stale" else 0.0)
@@ -2268,8 +2269,11 @@ class MemoryStore:
                 meta["stale_count"] = _count(meta.get("stale_count")) + 1
                 meta["unhelpful_count"] = _count(meta.get("unhelpful_count")) + 1
             else:
+                # Keyed by the reporting scope, then agent: "wrong here" is local, never global.
                 if not isinstance(meta.get("wrong_here"), dict): meta["wrong_here"] = {}
-                meta["wrong_here"][agent or by or ""] = now
+                place = meta["wrong_here"].get(where or "")
+                if not isinstance(place, dict): place = meta["wrong_here"][where or ""] = {}
+                place[agent or by or ""] = now
             c.execute("UPDATE memories SET importance=min(1.0,max(0.0,importance+?)), meta=? WHERE id=?", [delta, json.dumps(meta, sort_keys=True), memory_id])
         m = self.get(memory_id)
         return {"id": memory_id, "importance": round(m.importance, 3), "flagged": m.importance <= 0.1,

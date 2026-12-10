@@ -93,7 +93,7 @@ class ReviewFollowupTests(unittest.TestCase):
         s.feedback(mid, False, outcome="wrong_here", agent="a")
         meta = s.get(mid).meta
         self.assertEqual(meta["feedback_outcomes"], {"helped": 1, "wrong_here": 1})
-        self.assertIn("a", meta["wrong_here"])
+        self.assertIn("a", meta["wrong_here"][""])
 
     def test_hermes_feedback_carries_profile_and_session(self):
         p = TeresisMemoryProvider({"db_path": ":memory:", "scope": SCOPE, "embed": "",
@@ -199,6 +199,41 @@ class Round4Tests(unittest.TestCase):
                                 meta={"last_confirmed_at": 10 ** 400}).id
         p._store.update(mid, pinned=True)
         self.assertIn(mid, p.prefetch("what time is the standup"))
+
+
+class Round5Tests(unittest.TestCase):
+    def setUp(self):
+        self.s = MemoryStore(":memory:", embedder=None, reranker=None)
+        self.addCleanup(self.s.close)
+        self.mid = self.s.remember(FACT, scope="global", kind="fact").id
+
+    def test_non_string_identities_are_dropped(self):
+        token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+        srv = Server(self.s)
+        srv.call_tool("memory_feedback", {"id": self.mid, "outcome": "helped",
+                                          "agent": {"x": token}, "session": [token]})
+        self.assertNotIn(token, str(self.s.get(self.mid).meta))
+
+    def test_wrong_here_keeps_reporting_scope(self):
+        for scope in ("project/a", "project/b"):
+            srv = Server(self.s)
+            srv.write_scope = scope
+            srv.call_tool("memory_feedback", {"id": self.mid, "outcome": "wrong_here", "agent": "same"})
+        wh = self.s.get(self.mid).meta["wrong_here"]
+        self.assertIn("same", wh["project/a"])
+        self.assertIn("same", wh["project/b"])
+
+    def test_malformed_values_do_not_prompt(self):
+        p = TeresisMemoryProvider({"db_path": ":memory:", "scope": SCOPE, "embed": "",
+                                   "rerank": "", "capture_turns": False})
+        self.addCleanup(p.shutdown)
+        p.initialize("synthetic", platform="cli")
+        for meta in ({"last_confirmed_at": float("-inf")}, {"stale_count": "0"}):
+            mid = p._store.remember(FACT + str(len(meta)) + next(iter(meta)), scope=SCOPE, kind="fact",
+                                    source="hermes:memory-tool", meta=meta).id
+            p._store.update(mid, pinned=True)
+            line = next(l for l in p.prefetch("what time is the standup").splitlines() if mid in l)
+            self.assertNotIn("(confirm?)", line)
 
 
 if __name__ == "__main__":

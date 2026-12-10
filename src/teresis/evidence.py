@@ -13,6 +13,7 @@ expansion, and the optional explain pass only reads.
 from __future__ import annotations
 
 import re
+import math
 import time
 from dataclasses import asdict, dataclass, field, replace
 from functools import lru_cache
@@ -23,6 +24,7 @@ from . import relations as _relations
 from . import rendering as _rendering
 from . import secrets as _secrets
 from . import stale as _stale
+from . import strength as _strength
 from .store import Memory, scope_chain
 from .entities import _NOISE
 from .rendering import INJECT_LEAD
@@ -425,10 +427,11 @@ class Packet:
         confirmed = meta.get("last_confirmed_at")
         try:
             old_confirmation = (isinstance(confirmed, (int, float)) and not isinstance(confirmed, bool)
+                                and math.isfinite(float(confirmed)) and float(confirmed) > 0
                                 and ((self._now if self._now is not None else time.time()) - float(confirmed)) >= 90 * 86400)
         except (OverflowError, ValueError):
             old_confirmation = False  # a malformed timestamp counts as absent
-        if meta.get("stale_count") or old_confirmation:
+        if _strength.count(meta.get("stale_count")) > 0 or old_confirmation:
             line += " (confirm?)"
         fragment = _fragment(bool(self.text), self._section, section, line)
         total = estimate_tokens(self.text + fragment)

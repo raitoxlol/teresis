@@ -861,7 +861,7 @@ class Server:
         if name == "memory_feedback":
             if "helpful" not in a and not a.get("outcome"):
                 raise ValueError("memory_feedback needs helpful or outcome")
-            r = s.feedback(a["id"], bool(a.get("helpful", a.get("outcome") == "helped")), by=self._agent(a), outcome=a.get("outcome"), agent=a.get("agent") or self._agent(a), session=a.get("session"))
+            r = s.feedback(a["id"], bool(a.get("helpful", a.get("outcome") == "helped")), by=self._agent(a), outcome=a.get("outcome"), agent=a.get("agent") or self._agent(a), session=a.get("session"), where=self.write_scope)
             return f"importance now {r['importance']}" + (" (flagged for review)" if r["flagged"] else ""), r
         if name == "memory_dream":
             scope = a.get("scope") or None
