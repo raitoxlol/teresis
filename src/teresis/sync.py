@@ -607,44 +607,36 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 except (ValueError, TypeError):
                     return {}
                 return out if isinstance(out, dict) else {}
-            copies = [(row["kind"], load(row["meta"]), row["source"], row["importance"], row["expires_at"]),
+            copies = [(row["kind"], load(row["meta"]), row["source"], row["importance"], row["expires_at"],
+                       row["updated_at"]),
                       (rec["kind"], load(rec.get("meta")), rec.get("source"), rec.get("importance"),
-                       rec.get("expires_at"))]
+                       rec.get("expires_at"), rec.get("updated_at"))]
             if before is not None:
                 copies.append((before["kind"], load(before["meta"]), before["source"], before["importance"],
-                               before["expires_at"]))
+                               before["expires_at"], before["updated_at"]))
+            if not any(m.get("review_only") or src in _review.REVIEW_SOURCES for _, m, src, *_ in copies):
+                return  # an unmarked row merges exactly as before
             cand = _prov.CANDIDATE_KIND
 
-            def approval(kind: Any, m: dict[str, Any], imp: Any) -> tuple | None:
+            def approval(kind: Any, m: dict[str, Any], imp: Any, upd: Any) -> tuple | None:
                 if kind == cand or m.get("promoted_by") not in _review.REVIEWERS:
                     return None
                 try:  # an approval whose time cannot be read is not verifiable: ignore it
-                    at = float(m.get("promoted_at"))
-                    importance = float(imp or 0)
-                except (TypeError, ValueError):
+                    at, importance, written = float(m.get("promoted_at")), float(imp or 0), float(upd or 0)
+                except (TypeError, ValueError, OverflowError):
                     return None
-                if not math.isfinite(at) or not math.isfinite(importance):
+                if not all(map(math.isfinite, (at, importance, written))):
                     return None
-                return (at, kind, m["promoted_by"], m.get("promoted_at"), importance)
-            approvals = [a for kind, m, _, imp, _ in copies if (a := approval(kind, m, imp))]
-            # Remember the latest approval on this machine; it is read only once a copy marks the row.
-            c.execute(store._REVIEW_EVIDENCE_DDL)
-            ev = c.execute("SELECT at, kind, by, raw_at, importance FROM review_evidence WHERE id=?",
-                           [rec["id"]]).fetchone()
-            if ev is not None:
-                approvals.append(tuple(ev))
-            if approvals:
-                best = max(approvals, key=lambda a: a[0])
-                if ev is None or best[0] > ev[0]:
-                    c.execute("INSERT OR REPLACE INTO review_evidence(id, at, kind, by, raw_at, importance)"
-                              " VALUES (?,?,?,?,?,?)", [rec["id"], *best])
-            if not any(m.get("review_only") or src in _review.REVIEW_SOURCES for _, m, src, _, _ in copies):
-                return  # an unmarked row merges exactly as before
+                return (at, written, kind, m["promoted_by"], m.get("promoted_at"), importance)
+            # Only the copies in hand count. An approval that an unmarked newer copy replaced before
+            # the mark arrived is gone, and the row stays a candidate (fail closed).
+            approvals = [a for kind, m, _, imp, _, upd in copies if (a := approval(kind, m, imp, upd))]
             meta = {**copies[0][1], "review_only": True}
             tags = [t for t in str(row["tags"] or "").split() if t != "candidate"]
             importance = float(row["importance"] or 0)
             if approvals:
-                at, kind, by, raw_at, imp = max(approvals, key=lambda a: a[0])
+                # Latest approval; on a tie, the copy written last (say an edit after approving).
+                _, _, kind, by, raw_at, imp = max(approvals, key=lambda a: a[:2])
                 meta.update(promoted_by=by, promoted_at=raw_at)
                 expires, importance = None, max(importance, imp)
             else:
@@ -652,7 +644,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 meta.pop("promoted_by", None)
                 meta.pop("promoted_at", None)
                 tags.append("candidate")
-                expiries = [e for *_, e in copies if e is not None]
+                expiries = [e for _, _, _, _, e, _ in copies if e is not None]
                 expires = row["expires_at"] if row["expires_at"] is not None else (min(expiries) if expiries else None)
             new = (kind, " ".join(dict.fromkeys(tags)), json.dumps(meta, sort_keys=True), expires, importance)
             old = (row["kind"], row["tags"], row["meta"], row["expires_at"], float(row["importance"] or 0))

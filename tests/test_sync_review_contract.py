@@ -281,7 +281,7 @@ class ReviewOnlySyncContract(Peers):
         after = a.get(mid)
         self.assertEqual((after.kind, after.scope, after.meta), (before.kind, before.scope, before.meta))
 
-    def test_approval_survives_any_batch_order(self):
+    def test_legacy_auto_promotion_never_wins_in_any_batch_order(self):
         import itertools
         src = self.peer("src")
         mid = src.remember(TEXT, scope="user", kind="candidate", tags=["candidate"], source="hermes:pre-compress",
@@ -305,7 +305,9 @@ class ReviewOnlySyncContract(Peers):
                 dst = self.peer(f"dst{i}")
                 sync.merge(dst, [dict(r) for r in snap0])
                 sync.merge(dst, [dict(r) for snap in order for r in snap])
-                self.assertEqual(self.state(dst, mid)[:2], ("preference", "review"))
+                # Either the reviewer's approval or, when an unmarked newer copy replaced it before
+                # the mark arrived, a candidate again (fail closed). Never the unreviewed promotion.
+                self.assertIn(self.state(dst, mid)[:2], {("preference", "review"), ("candidate", None)})
 
 
     def _ordinary_approved(self):
@@ -343,6 +345,38 @@ class ReviewOnlySyncContract(Peers):
         good = {**recs[other], "content": "The synthetic deploy runs on Mondays.", "updated_at": self.t + 5}
         b = self.peer("b")
         self.send(a, b)
+        sync.merge(b, [bad, good])
+        self.assertEqual(self.state(b, mid)[0], "candidate")
+        self.assertIn("Mondays", b.get(other).content)
+
+
+    def test_edit_after_approval_wins_in_either_order(self):
+        a = self.peer("a")
+        mid = self.learn(a)
+        snap0 = [json.loads(json.dumps(r)) for r in a.export()]
+        self.tick()
+        review.promote(a, mid, by="review")
+        snap_approved = [json.loads(json.dumps(r)) for r in a.export()]
+        self.tick()
+        a.update(mid, kind="fact")
+        snap_edit = [json.loads(json.dumps(r)) for r in a.export()]
+        for i, order in enumerate(([snap_approved, snap_edit], [snap_edit, snap_approved])):
+            with self.subTest(order=i):
+                dst = self.peer(f"dst{i}")
+                sync.merge(dst, [dict(r) for r in snap0])
+                sync.merge(dst, [dict(r) for snap in order for r in snap])
+                self.assertEqual(self.state(dst, mid)[:2], ("fact", "review"))
+
+    def test_oversized_approval_time_is_ignored_not_fatal(self):
+        a = self.peer("a")
+        mid = self.learn(a)
+        other = a.remember("The synthetic deploy runs on Fridays.", scope="user").id
+        b = self.peer("b")
+        self.send(a, b)
+        recs = {r["id"]: r for r in a.export()}
+        bad = {**recs[mid], "kind": "preference", "tags": "", "updated_at": self.t + 5,
+               "meta": json.dumps({"review_only": True, "promoted_by": "review", "promoted_at": 10 ** 400})}
+        good = {**recs[other], "content": "The synthetic deploy runs on Mondays.", "updated_at": self.t + 5}
         sync.merge(b, [bad, good])
         self.assertEqual(self.state(b, mid)[0], "candidate")
         self.assertIn("Mondays", b.get(other).content)
