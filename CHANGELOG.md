@@ -3,8 +3,11 @@
 ## Unreleased
 
 ### Added
-- Hermes learns from human turns at session end. Extracted claims and recurring correction lessons go to `teresis review`.
-- Approving a learned candidate from the standalone `teresis review promote` queues its vector for the owning Hermes profile, which embeds it on its next start. No manual backfill.
+- Hermes learns from human turns at session end. **On by default** (`learn_on_session_end: true`). It writes only to the review quarantine: candidates are never injected, never promoted automatically, expire unless approved, and get no vector until approved. Only human-typed turns count; wrapper-shaped or injected text, threats and subagent/cron/flush sessions are skipped, and secrets are redacted. Recurring corrections become lesson candidates. Review with `teresis review`; turn off with `hermes config set plugins.teresis.learn_on_session_end false`.
+- Approving a learned candidate from the standalone `teresis review promote` queues its vector for the Hermes profile that learned it, which embeds it on its next start. No manual backfill. Learned preferences go to the shared `user` scope, readable by every profile as before; profile-scoped rows stay private to their profile.
+- Vault notes and memory receipts show source citations with the date each version was added.
+- `teresis history` and the Memory Studio Versions panel show word changes between versions. Use `teresis history --no-diff` to hide them.
+- **`teresis dream` and `memory_dream`** report pending candidates, likely duplicates, contradictions, and recently superseded keyed facts without writing to the store.
 - **`teresis conflicts`**: the `memory_conflicts` tool's contradiction list on the command line (`--scope`, `--limit`, `--json`).
 
 ### Fixed

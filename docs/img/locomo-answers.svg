@@ -1,32 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="760" height="426" viewBox="0 0 760 426" font-family="Helvetica,Arial,sans-serif">
-<rect width="760" height="426" fill="#12352b"/>
-<text x="20" y="32" fill="#f3e6c8" font-size="20" font-weight="700">LoCoMo answer accuracy (J score)</text>
-<text x="20" y="54" fill="#a9bfa9" font-size="13">gpt-4o-mini answers and judges, 1,540 questions, Teresis v0.3.0. Grey rows quoted from the mem0 paper.</text>
-<text x="20" y="90" fill="#c9d6c9" font-size="14" font-weight="400">Full conversation in context</text>
-<rect x="260" y="76" width="364.5" height="20" rx="3" fill="#6f8a7c"/>
-<text x="632.5" y="91" fill="#f3e6c8" font-size="14">72.9%</text>
-<text x="20" y="124" fill="#f3e6c8" font-size="14" font-weight="700">Teresis + embeddings</text>
-<rect x="260" y="110" width="358.5" height="20" rx="3" fill="#e0a54c"/>
-<text x="626.5" y="125" fill="#f3e6c8" font-size="14">71.7%</text>
-<text x="20" y="158" fill="#f3e6c8" font-size="14" font-weight="700">Teresis, no model</text>
-<rect x="260" y="144" width="357" height="20" rx="3" fill="#e0a54c"/>
-<text x="625" y="159" fill="#f3e6c8" font-size="14">71.4%</text>
-<text x="20" y="192" fill="#f3e6c8" font-size="14" font-weight="700">Teresis + reranker</text>
-<rect x="260" y="178" width="356.5" height="20" rx="3" fill="#e0a54c"/>
-<text x="624.5" y="193" fill="#f3e6c8" font-size="14">71.3%</text>
-<text x="20" y="226" fill="#c9d6c9" font-size="14" font-weight="400">Mem0 graph</text>
-<rect x="260" y="212" width="342.2" height="20" rx="3" fill="#6f8a7c"/>
-<text x="610.2" y="227" fill="#f3e6c8" font-size="14">68.4%</text>
-<text x="20" y="260" fill="#c9d6c9" font-size="14" font-weight="400">Mem0</text>
-<rect x="260" y="246" width="334.4" height="20" rx="3" fill="#6f8a7c"/>
-<text x="602.4" y="261" fill="#f3e6c8" font-size="14">66.9%</text>
-<text x="20" y="294" fill="#c9d6c9" font-size="14" font-weight="400">Zep</text>
-<rect x="260" y="280" width="329.9" height="20" rx="3" fill="#6f8a7c"/>
-<text x="597.9" y="295" fill="#f3e6c8" font-size="14">66.0%</text>
-<text x="20" y="328" fill="#c9d6c9" font-size="14" font-weight="400">LangMem</text>
-<rect x="260" y="314" width="290.5" height="20" rx="3" fill="#6f8a7c"/>
-<text x="558.5" y="329" fill="#f3e6c8" font-size="14">58.1%</text>
-<text x="20" y="362" fill="#c9d6c9" font-size="14" font-weight="400">OpenAI memory</text>
-<rect x="260" y="348" width="264.5" height="20" rx="3" fill="#6f8a7c"/>
-<text x="532.5" y="363" fill="#f3e6c8" font-size="14">52.9%</text>
-<text x="20" y="408" fill="#a9bfa9" font-size="12">Teresis makes no model call when it saves. Results: bench/results/locomo-qa-teresis*.json</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="444" viewBox="0 0 860 444" role="img" aria-label="LoCoMo answer accuracy (J score)">
+<title>LoCoMo answer accuracy (J score)</title>
+<rect x="0.5" y="0.5" width="859" height="443" rx="16" fill="#ffffff" stroke="#dfe7dc"/>
+<text x="32" y="50" font-family="Cormorant, 'Iowan Old Style', Georgia, 'Times New Roman', serif" font-size="28" font-weight="500" fill="#0c2b1f" text-anchor="start">LoCoMo answer accuracy (J score)</text>
+<text x="32" y="76" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">gpt-4o-mini answers and judges, 1,540 questions. Grey rows are quoted from the mem0 paper (2025).</text>
+<text x="32" y="119" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#40574a" text-anchor="start">Full conversation in context (paper)</text>
+<rect x="332" y="104" width="393.7" height="20" rx="5" fill="#b8cbb4"/>
+<text x="733.6600000000001" y="119" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">72.90</text>
+<rect x="20" y="132" width="820" height="32" rx="8" fill="#fbf4e3"/>
+<text x="32" y="153" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#0c2b1f" text-anchor="start">Teresis + all-minilm</text>
+<rect x="332" y="138" width="387.1" height="20" rx="5" fill="#123a2a"/>
+<text x="727.126" y="153" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="600" fill="#6f5112" text-anchor="start">71.69</text>
+<rect x="20" y="166" width="820" height="32" rx="8" fill="#fbf4e3"/>
+<text x="32" y="187" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#0c2b1f" text-anchor="start">Teresis, no model</text>
+<rect x="332" y="172" width="385.3" height="20" rx="5" fill="#123a2a"/>
+<text x="725.344" y="187" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="600" fill="#6f5112" text-anchor="start">71.36</text>
+<rect x="20" y="200" width="820" height="32" rx="8" fill="#fbf4e3"/>
+<text x="32" y="221" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#0c2b1f" text-anchor="start">Teresis + all-minilm + reranker</text>
+<rect x="332" y="206" width="385.0" height="20" rx="5" fill="#123a2a"/>
+<text x="725.02" y="221" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="600" fill="#6f5112" text-anchor="start">71.30</text>
+<text x="32" y="255" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#40574a" text-anchor="start">Mem0 graph (paper)</text>
+<rect x="332" y="240" width="369.6" height="20" rx="5" fill="#b8cbb4"/>
+<text x="709.576" y="255" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">68.44</text>
+<text x="32" y="289" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#40574a" text-anchor="start">Mem0 (paper)</text>
+<rect x="332" y="274" width="361.2" height="20" rx="5" fill="#b8cbb4"/>
+<text x="701.1519999999999" y="289" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">66.88</text>
+<text x="32" y="323" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#40574a" text-anchor="start">Zep (paper)</text>
+<rect x="332" y="308" width="356.3" height="20" rx="5" fill="#b8cbb4"/>
+<text x="696.346" y="323" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">65.99</text>
+<text x="32" y="357" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#40574a" text-anchor="start">LangMem (paper)</text>
+<rect x="332" y="342" width="313.7" height="20" rx="5" fill="#b8cbb4"/>
+<text x="653.74" y="357" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">58.10</text>
+<text x="32" y="391" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#40574a" text-anchor="start">OpenAI memory (paper)</text>
+<rect x="332" y="376" width="285.7" height="20" rx="5" fill="#b8cbb4"/>
+<text x="625.66" y="391" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">52.90</text>
+<text x="32" y="424" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#40574a" text-anchor="start">Source: bench/locomo_qa.py, one run per Teresis row. Not like-for-like with the quoted rows.</text>
+</svg>

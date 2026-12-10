@@ -1,4 +1,4 @@
 [
-  {"check": "one-section", "target": "div.hero-terminal", "reason": "The hero's window is the product mock (a real Teresis CLI transcript with the lotus mark beside it), not a text band on a second ground; the checker reads a terminal as text only."},
-  {"check": "scroll-reveal", "target": "div.dg", "reason": "The kit's own hub diagram (assets/diagrams/diagram.js, unchanged) pulses its nodes while its card is on screen; diagrams.md Motion: 'It runs only on screen'. Not a page-written reveal."}
+  {"check": "assets", "target": "(the page)", "reason": "The only failed loads are Vercel's analytics scripts (/teresis/_vercel/...), which Vercel serves in production and a local preview server cannot."},
+  {"check": "container-edges", "target": "h2#close-title", "reason": "The close repeats the centred hero over the same two-sided meadow; set left, the words would run into the tall left bush."}
 ]
