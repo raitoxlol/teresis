@@ -53,3 +53,17 @@ def add_identity(meta: dict, key: str, value: str | None) -> None:
     if value not in values:
         values.append(value)
         del values[:-MAX_IDENTITIES]
+
+
+REPORTER_FIELDS = ("helped_agents", "helped_sessions", "wrong_here")
+
+def public_meta(meta):
+    """``meta`` with reporter tags replaced by counts (for replies to readers)."""
+    if not isinstance(meta, dict) or not any(k in meta for k in REPORTER_FIELDS):
+        return meta
+    out = {k: v for k, v in meta.items() if k not in REPORTER_FIELDS}
+    for k in REPORTER_FIELDS:
+        v = meta.get(k)
+        if isinstance(v, (list, dict)):
+            out[k + "_count"] = len(v)
+    return out

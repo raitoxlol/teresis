@@ -252,5 +252,24 @@ class Round5Tests(unittest.TestCase):
             self.assertNotIn("(confirm?)", line)
 
 
+class Round8Tests(unittest.TestCase):
+    def test_tool_replies_show_counts_not_reporter_tags(self):
+        s = MemoryStore(":memory:", embedder=None, reranker=None)
+        self.addCleanup(s.close)
+        mid = s.remember(FACT, scope="global", kind="fact").id
+        s.feedback(mid, True, outcome="helped", agent="hermes/alice", session="s1")
+        s.feedback(mid, False, outcome="wrong_here", agent="hermes/alice", where="hermes/alice")
+        _, data = Server(s).call_tool("memory_get", {"ids": [mid]})
+        (m,) = data["memories"]
+        self.assertNotIn(s.reporter_tag("hermes/alice"), str(m))
+        self.assertNotIn(s.reporter_tag("s1"), str(m))
+        self.assertEqual(m["meta"]["helped_agents_count"], 1)
+        self.assertEqual(m["meta"]["helped_sessions_count"], 1)
+        self.assertEqual(m["meta"]["wrong_here_count"], 1)
+        # Export keeps the tags so a restore into the same database stays consistent.
+        (rec,) = [r for r in s.export() if r["id"] == mid]
+        self.assertEqual(rec["meta"]["helped_agents"], [s.reporter_tag("hermes/alice")])
+
+
 if __name__ == "__main__":
     unittest.main()
