@@ -16,7 +16,7 @@ def user(content, **metadata):
 
 class SessionLearnTests(unittest.TestCase):
     def provider(self, *, session="s1", db=":memory:", platform="cli", context="primary", **config):
-        provider = TeresisMemoryProvider({"db_path": db, **config})
+        provider = TeresisMemoryProvider({"db_path": db, "learn_on_session_end": True, **config})
         provider.initialize(session, platform=platform, agent_context=context)
         self.addCleanup(provider.shutdown)
         return provider
@@ -268,3 +268,23 @@ class SessionLearnTests(unittest.TestCase):
                     "meta": json.dumps(row["meta"] | {"promoted_by": "review"})}
         sync.merge(store, [approved])
         self.assertEqual(store.get(row["id"]).kind, "preference")
+
+    def test_review_only_copy_wins_over_newer_unmarked_duplicate(self):
+        provider = self.provider()
+        store = provider._store
+        provider.on_session_end([user("I prefer amber terminals.", turn_origin="human")])
+        marked, = store.export()
+        store.clock = (lambda t: lambda: t)(store.clock() + 60)
+        store._conn.execute("INSERT INTO memories (id, scope, kind, content, tags, meta, source, importance, pinned,"
+                            " content_hash, created_at, updated_at) SELECT 'f'||substr(id,2), scope, kind, content,"
+                            " tags, '{}', 'hermes:pre-compress', importance, pinned, content_hash, created_at+60,"
+                            " updated_at+60 FROM memories WHERE id=?", [marked["id"]])
+        found = review.find_candidate(store, "I prefer amber terminals.", "user")
+        self.assertEqual(found.id, marked["id"])
+
+    def test_off_by_default(self):
+        provider = TeresisMemoryProvider({"db_path": ":memory:"})
+        provider.initialize("s1", platform="cli")
+        self.addCleanup(provider.shutdown)
+        provider.on_session_end([user("I prefer large fonts.", turn_origin="human")])
+        self.assertEqual(list(provider._store.export()), [])

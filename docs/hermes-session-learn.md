@@ -17,10 +17,17 @@ correction recurs in two distinct sessions before the candidate expires, its
 intended kind becomes `lesson`. The candidate records the session IDs in
 `meta.seen`. Review a suggestion before deciding whether to keep it.
 
-This pass is on by default. It writes only to the review queue and uses no
-embeddings. A strong marker such as “I prefer” and repeated sightings both stay
-in quarantine. To turn the pass off, set `learn_on_session_end: false` under
-`plugins.teresis` in your Hermes profile's `config.yaml`.
+This pass is off by default. Turn it on with `learn_on_session_end: true` under
+`plugins.teresis` in your Hermes profile's `config.yaml`
+(`hermes config set plugins.teresis.learn_on_session_end true`). It writes only
+to the review queue and uses no embeddings. A strong marker such as “I prefer”
+and repeated sightings both stay in quarantine.
+
+Known limit: with `teresis sync` between several machines, a peer that promoted
+a candidate automatically before it received the review-only mark can keep that
+row, and a stale peer's refused automatic promotion can hide a genuine review by
+timestamp. Both need `auto_extract` or multi-peer sync; a fix is tracked
+separately.
 
 To try it, say “Actually, my editor is Helix, not Vim” in two separate primary
 Hermes sessions. End each session, then run `teresis review list --db PATH`

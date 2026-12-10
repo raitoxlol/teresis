@@ -87,7 +87,7 @@ DEFAULTS: Dict[str, Any] = {
     "capture_turns": False,
     "episode_ttl_days": 0,     # 0: a saved conversation stays until it is deleted
     "auto_extract": False,
-    "learn_on_session_end": True,
+    "learn_on_session_end": False,  # opt-in until multi-peer sync keeps review-only rows quarantined
     # Trust gate. Extraction needs a turn that is provably typed by a person.
     "system_authors": "",          # extra comma-separated author names/ids treated as non-human
     "untrusted_platforms": "",     # extra platforms whose user-role turns are never human
@@ -917,7 +917,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
              "human turn without a strong marker are quarantined as candidates.",
              "type": "boolean", "default": False},
             {"key": "learn_on_session_end", "description": "Queue human claims and recurring corrections for "
-             "review at session end.", "type": "boolean", "default": True},
+             "review at session end. Off by default.", "type": "boolean", "default": False},
             {"key": "extract_on_pre_compress", "description": "Extract from messages about to be compressed. Off by "
              "default: compaction summaries are model-written. When on, results are candidates only.",
              "type": "boolean", "default": False},

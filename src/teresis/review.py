@@ -163,12 +163,15 @@ def find_candidate(store: MemoryStore, content: str, scope: str) -> Memory | Non
     rows = store._q("SELECT * FROM memories WHERE scope=? AND kind=? AND deleted_at IS NULL "
                     "AND superseded_by IS NULL AND (expires_at IS NULL OR expires_at>?) "
                     "ORDER BY updated_at DESC", [scope, P.CANDIDATE_KIND, store.clock()])
+    first = None
     for row in rows:
         m = Memory.from_row(row)
         if (m.source != P.CORRECTION_CANDIDATE_SOURCE and same_claim(content, m.content)
                 and same_order(term_seq(content), term_seq(m.content))):
-            return m
-    return None
+            if requires_review(m):
+                return m  # a review-only copy wins over any unmarked duplicate
+            first = first or m
+    return first
 
 
 def promote_many(store: MemoryStore, ids: Iterable[str], by: str = "review") -> list[str]:
