@@ -23,13 +23,12 @@ This pass is off by default. Turn it on with `learn_on_session_end: true` under
 to the review queue and uses no embeddings. A strong marker such as “I prefer”
 and repeated sightings both stay in quarantine.
 
-Known limit: with `teresis sync` between several machines, a peer that promoted
-a candidate automatically before it received the review-only mark can keep that
-row, and a stale peer's refused automatic promotion can hide a genuine review by
-timestamp. Also, with sync alone (no `auto_extract`), a peer that edits or pins
-its still-quarantined copy after another peer approved it can send the approved
-row back to quarantine on the next sync (newest write wins). A fix is tracked in
-issue #98.
+Across `teresis sync`, only a reviewer's approval (`promoted_by` review or
+ui-review) takes a review-only row out of quarantine, whichever peer wrote last.
+A peer that promoted such a row without review gets it back as a candidate. An
+unreviewed promotion from a peer is not applied and does not advance the row's
+timestamp, so a reviewer's earlier approval still lands. A peer's newer
+quarantined copy (pinned or edited) never undoes a review.
 
 To try it, say “Actually, my editor is Helix, not Vim” in two separate primary
 Hermes sessions. End each session, then run `teresis review list --db PATH`
@@ -55,5 +54,5 @@ Who can see what:
 - A row with neither (an empty author or blank origin counts as none) counts only if this process saw the live turn and judged it human, or the platform is a single-person local front end (`cli`, `tui`, `desktop`, `gui`). On chat platforms a resumed session's unattributed rows are skipped, since a bot's message would look the same.
 - Candidates from this pass are marked review-only (`meta.review_only`), and so is any existing candidate this pass sees again. The mark survives edits, and promotion refuses anything but a reviewer for such a row: no corroboration, no strong-marker repeat, live auto-extraction included. Only `teresis review promote` (or the UI review) approves them.
 - Editing a candidate never embeds it.
-- The mark is kept when a session-end sighting is already counted for that session, and through sync: a peer copy can't drop it, and a peer's corroboration or strong-marker promotion of such a row is not applied. Only a reviewer's approval (`promoted_by` review or ui-review) leaves quarantine.
+- The mark is kept when a session-end sighting is already counted for that session, and through sync (see above).
 - Matching a repeat against existing candidates checks every active candidate in the scope, so an old review-only candidate can't be missed.

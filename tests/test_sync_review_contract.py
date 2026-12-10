@@ -1,0 +1,133 @@
+"""Sync contract for review-only candidates (synthetic peers, explicit temp DB paths).
+
+Only a reviewer's approval (promoted_by review / ui-review) takes a review-only row out of
+quarantine. When an approval can't be verified, the row stays a candidate or is left untouched.
+"""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from teresis import review, sync
+from teresis.store import MemoryStore
+
+TEXT = "I prefer synthetic amber terminals."
+
+
+class Peers(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.root = Path(d.name)
+        self.t = 1_000_000.0
+
+    def peer(self, name):
+        s = MemoryStore(str(self.root / f"{name}.db"))
+        s.clock = lambda: self.t
+        self.addCleanup(s.close)
+        return s
+
+    def tick(self, n=1.0):
+        self.t += n
+
+    @staticmethod
+    def send(src, dst):
+        return sync.merge(dst, [json.loads(json.dumps(r)) for r in src.export()])
+
+    def learn(self, store, **meta):
+        return store.remember(TEXT, scope="user", kind="candidate", tags=["candidate"], quarantine_only=True,
+                              source="hermes:session-end",
+                              meta={"candidate_kind": "preference", "review_only": True, **meta}).id
+
+    def auto_promote(self, store, mid):
+        """What auto corroboration did before the mark existed (no reviewer)."""
+        store.update(mid, kind="preference", tags=[], expires_at=None,
+                     meta={"promoted_by": "corroboration", "promoted_at": self.t})
+
+    def state(self, store, mid):
+        m = store.get(mid)
+        return m.kind, m.meta.get("promoted_by"), bool(m.meta.get("review_only"))
+
+
+class ReviewOnlySyncContract(Peers):
+    def test_reviewer_approval_travels(self):
+        a, b = self.peer("a"), self.peer("b")
+        mid = self.learn(a)
+        self.send(a, b)
+        self.tick()
+        review.promote(a, mid, by="review")
+        self.send(a, b)
+        self.assertEqual(self.state(b, mid), ("preference", "review", True))
+
+    def test_unreviewed_promotion_is_not_applied(self):
+        a, b = self.peer("a"), self.peer("b")
+        mid = self.learn(a)
+        self.send(a, b)
+        self.tick()
+        self.auto_promote(b, mid)
+        self.send(b, a)
+        self.assertEqual(self.state(a, mid)[0], "candidate")
+
+    def test_peer_promoted_before_the_mark_goes_back_to_review(self):  # case 1 in #98
+        a, b = self.peer("a"), self.peer("b")
+        mid = a.remember(TEXT, scope="user", kind="candidate", tags=["candidate"], source="hermes:pre-compress",
+                         meta={"candidate_kind": "preference"}).id
+        self.send(a, b)
+        self.tick()
+        self.auto_promote(b, mid)  # b promotes without review
+        self.tick()
+        a.update(mid, meta={"review_only": True})  # a's session-end pass marks it
+        self.tick()
+        b.update(mid, pinned=True)  # b's copy is newer still
+        self.send(a, b)
+        self.assertEqual(self.state(b, mid), ("candidate", None, True))
+
+    def test_rejected_promotion_does_not_mask_an_earlier_review(self):  # case 2 in #98
+        a, b, c = self.peer("a"), self.peer("b"), self.peer("c")
+        mid = self.learn(a)
+        self.send(a, b)
+        self.send(a, c)
+        self.tick()
+        review.promote(b, mid, by="review")  # reviewer at T+1
+        self.tick()
+        self.auto_promote(c, mid)  # stale peer at T+2
+        self.send(c, a)
+        self.assertEqual(self.state(a, mid)[0], "candidate")
+        self.send(b, a)
+        self.assertEqual(self.state(a, mid)[:2], ("preference", "review"))
+
+    def test_newer_quarantined_copy_never_undoes_a_review(self):  # case 3 in #98
+        a, b = self.peer("a"), self.peer("b")
+        mid = self.learn(a)
+        self.send(a, b)
+        self.tick()
+        review.promote(a, mid, by="review")
+        self.tick()
+        b.update(mid, pinned=True)  # b pins its still-quarantined copy later
+        self.send(b, a)
+        self.assertEqual(self.state(a, mid)[:2], ("preference", "review"))
+        self.send(a, b)
+        self.assertEqual(self.state(b, mid)[:2], ("preference", "review"))
+
+    def test_dry_run_changes_nothing(self):
+        a, b = self.peer("a"), self.peer("b")
+        mid = self.learn(a)
+        self.send(a, b)
+        self.tick()
+        self.auto_promote(b, mid)
+        before = list(a.export())
+        sync.merge(a, list(b.export()), dry_run=True)
+        self.assertEqual(list(a.export()), before)
+
+    def test_unmarked_rows_sync_as_before(self):
+        a, b = self.peer("a"), self.peer("b")
+        mid = a.remember("The synthetic build uses Make.", scope="project/x").id
+        self.send(a, b)
+        self.tick()
+        b.update(mid, pinned=True)
+        self.send(b, a)
+        self.assertTrue(a.get(mid).pinned)
+
+
+if __name__ == "__main__":
+    unittest.main()
