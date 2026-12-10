@@ -28,6 +28,7 @@ from typing import Any, Iterable
 
 from . import provenance as _prov
 from . import secrets as _secrets
+from . import strength as _strength
 from .store import (
     Memory,
     MemoryStore,
@@ -294,7 +295,10 @@ def _merge_meta(meta: Any) -> dict[str, Any]:
     m = dict(m) if isinstance(m, dict) else {}
     origin = m.get("origin")
     trust = m.get("trust")
-    out = {k: v for k, v in m.items() if k not in ("origin", "trust", "peer_origin", "peer_trust")}
+    # Reporter tags are keyed to the database that recorded them and are not trusted identity
+    # here: a peer's never enter this database's distinct-reporter counts.
+    out = {k: v for k, v in m.items()
+           if k not in ("origin", "trust", "peer_origin", "peer_trust", *_strength.REPORTER_FIELDS)}
     if origin in _HUMAN_ORIGINS or origin not in _prov.ORIGINS:
         # A human, unknown or missing origin never survives a merge, so finding one here proves
         # the record is still in the exact form its writer produced: the claim is these very
@@ -640,6 +644,14 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 else:
                     rmeta.pop("trust", None)
                 rec["meta"] = json.dumps(rmeta, sort_keys=True)
+            # Reporter tags recorded here survive a peer update of the same text (and only then).
+            kept = {k: lmeta[k] for k in _strength.REPORTER_FIELDS if k in lmeta} if isinstance(lmeta, dict) else {}
+            if kept and str(local["content"]).strip() == str(rec["content"]).strip():
+                try:
+                    rmeta = json.loads(rec["meta"])
+                except ValueError:
+                    rmeta = {}
+                rec["meta"] = json.dumps({**rmeta, **kept}, sort_keys=True)
             if not dry_run:
                 c.execute(
                     "UPDATE memories SET kind=?, key=?, content=?, tags=?, meta=?, source=?,"

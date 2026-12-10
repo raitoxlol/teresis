@@ -339,5 +339,45 @@ class TrustedIdentityTests(unittest.TestCase):
         self.assertEqual(meta["helped_agents"], [p._store.reporter_tag(f"hermes/{p._identity}")])
 
 
+class PeerMergeTests(unittest.TestCase):
+    def setUp(self):
+        from teresis import sync
+        self.merge = sync.merge
+        self.now = [1_000_000.0]
+        self.src = MemoryStore(":memory:", embedder=None, reranker=None)
+        self.dst = MemoryStore(":memory:", embedder=None, reranker=None)
+        for st in (self.src, self.dst):
+            st.clock = lambda: self.now[0]
+            self.addCleanup(st.close)
+
+    def record(self, mid):
+        return next(r for r in self.src.export() if r["id"] == mid)
+
+    def test_peer_reporter_tags_never_enter_counts(self):
+        from teresis.strength import prior
+        mid = self.src.remember(FACT, scope="global", kind="fact").id
+        for i in range(4):
+            self.src.feedback(mid, True, outcome="helped", agent=f"a{i}", session=f"s{i}")
+        self.merge(self.dst, [self.record(mid)])
+        meta = self.dst.get(mid).meta
+        for k in ("helped_agents", "helped_sessions", "wrong_here"):
+            self.assertNotIn(k, meta)
+        self.assertEqual(prior(meta), 1.0)
+
+    def test_local_tags_kept_on_same_text_dropped_on_new_text(self):
+        mid = self.src.remember(FACT, scope="global", kind="fact").id
+        self.merge(self.dst, [self.record(mid)])
+        self.dst.feedback(mid, True, outcome="helped", agent="local", session="ls")
+        mine = self.dst.reporter_tag("local")
+        self.now[0] += 10
+        self.src.feedback(mid, True, outcome="helped", agent="peer", session="ps")
+        res = self.merge(self.dst, [dict(self.record(mid), updated_at=self.now[0])])
+        self.assertEqual(res["updated"], 1)  # the peer row really applied
+        self.assertEqual(self.dst.get(mid).meta["helped_agents"], [mine])
+        rec = dict(self.record(mid), content="Standup is always at 11:30", updated_at=self.now[0] + 20)
+        self.merge(self.dst, [rec])
+        self.assertNotIn("helped_agents", self.dst.get(mid).meta)
+
+
 if __name__ == "__main__":
     unittest.main()
