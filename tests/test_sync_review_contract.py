@@ -308,5 +308,45 @@ class ReviewOnlySyncContract(Peers):
                 self.assertEqual(self.state(dst, mid)[:2], ("preference", "review"))
 
 
+    def _ordinary_approved(self):
+        a, b = self.peer("a"), self.peer("b")
+        mid = a.remember(TEXT, scope="user", kind="candidate", tags=["candidate"], source="hermes:pre-compress",
+                         meta={"candidate_kind": "preference"}).id
+        self.send(a, b)
+        self.tick()
+        review.promote(a, mid, by="review")
+        self.send(a, b)
+        self.tick()
+        return a, b, mid
+
+    def test_newer_edit_of_an_ordinary_reviewed_row_wins(self):
+        a, b, mid = self._ordinary_approved()
+        a.update(mid, importance=0.25)
+        self.send(a, b)
+        self.assertEqual(b.get(mid).importance, 0.25)
+        self.tick()
+        a.update(mid, kind="fact", expires_at=self.t + 1000)
+        self.send(a, b)
+        self.assertEqual((b.get(mid).kind, b.get(mid).expires_at), ("fact", self.t + 1000))
+        mine = {r["id"]: r for r in b.export()}[mid]
+        theirs = {r["id"]: r for r in a.export()}[mid]
+        for k in ("kind", "importance", "expires_at", "tags"):
+            self.assertEqual(json.dumps(mine[k], sort_keys=True), json.dumps(theirs[k], sort_keys=True), k)
+
+    def test_unreadable_approval_time_is_ignored_not_fatal(self):
+        a = self.peer("a")
+        mid = self.learn(a)
+        other = a.remember("The synthetic deploy runs on Fridays.", scope="user").id
+        recs = {r["id"]: r for r in a.export()}
+        bad = {**recs[mid], "kind": "preference", "tags": "", "updated_at": self.t + 5,
+               "meta": json.dumps({"review_only": True, "promoted_by": "review", "promoted_at": "unknown"})}
+        good = {**recs[other], "content": "The synthetic deploy runs on Mondays.", "updated_at": self.t + 5}
+        b = self.peer("b")
+        self.send(a, b)
+        sync.merge(b, [bad, good])
+        self.assertEqual(self.state(b, mid)[0], "candidate")
+        self.assertIn("Mondays", b.get(other).content)
+
+
 if __name__ == "__main__":
     unittest.main()

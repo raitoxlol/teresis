@@ -908,6 +908,9 @@ class MemoryStore:
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='conflict_dismissals'").fetchone():
             c.execute("DELETE FROM conflict_dismissals WHERE a NOT IN (SELECT id FROM memories)"
                       " OR b NOT IN (SELECT id FROM memories)")
+        if doomed and c.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_evidence'").fetchone():
+            c.execute("DELETE FROM review_evidence WHERE id NOT IN (SELECT id FROM memories)")
         c.execute("DELETE FROM entities WHERE NOT EXISTS (SELECT 1 FROM memory_entities me WHERE me.entity_key=entities.key)")
         self._term_cache.clear()  # forgotten words do not stay behind in memory
         T.porter_stem.cache_clear()
@@ -2390,6 +2393,12 @@ class MemoryStore:
         """The stored tag for a reporter id (agent, session or scope) in this database."""
         with self._write() as c:
             return _tag(value, self._reporter_key(c))
+
+    # A reviewer's approval seen on any synced copy of a row, kept on this machine only. Sync
+    # consults it once the row turns out to be review-only, so an unmarked newer copy that
+    # replaced the approved one cannot erase the approval. Unmarked rows never read it.
+    _REVIEW_EVIDENCE_DDL = ("CREATE TABLE IF NOT EXISTS review_evidence (id TEXT PRIMARY KEY, at REAL NOT NULL,"
+                            " kind TEXT NOT NULL, by TEXT NOT NULL, raw_at, importance REAL NOT NULL)")
 
     _DISMISSALS_DDL = ("CREATE TABLE IF NOT EXISTS conflict_dismissals"
                        " (a TEXT NOT NULL, b TEXT NOT NULL, dismissed_at REAL NOT NULL, PRIMARY KEY (a, b))")

@@ -265,7 +265,7 @@ class SessionLearnTests(unittest.TestCase):
         self.assertNotIn("promoted_by", m.meta)
         self.assertNotIn("amber", provider.prefetch("amber terminals"))
         approved = {**peer, "updated_at": later + 10,
-                    "meta": json.dumps(row["meta"] | {"promoted_by": "review"})}
+                    "meta": json.dumps(row["meta"] | {"promoted_by": "review", "promoted_at": later + 10})}
         sync.merge(store, [approved])
         self.assertEqual(store.get(row["id"]).kind, "preference")
 
