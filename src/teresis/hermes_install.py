@@ -254,6 +254,9 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
         if (old_shared_user and get("plugins.teresis.share_user_scope") is None
                 and "user" not in [s.strip("/ ") for s in str(extra or "").split(",")]):
             result["user_scope_now_private"] = True
+            # The value to set: existing extra scopes kept, ``user`` added.
+            result["extra_scopes_with_user"] = ",".join(
+                [s.strip("/ ") for s in str(extra or "").split(",") if s.strip("/ ")] + ["user"])
 
     def capture_on() -> bool:
         value = get(_CAPTURE_KEY)

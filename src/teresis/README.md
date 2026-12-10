@@ -48,8 +48,8 @@ shared`, plus `extra_scopes: user` for USER facts saved there) to keep those mem
 $HERMES_HOME/teresis/memory.db` to start private.
 
 USER facts (native USER writes, extracted preferences, `USER.md` import) go to
-`hermes/<profile>/user` with the default `scope`, and to `hermes/<profile>/user/<scope with / as .>`
-with any other scope (for example `hermes/atlas/user/project.alpha`). Profiles that share a write
+`hermes/<profile>/user` with the default `scope`, and to `hermes/<profile>/user/<scope, percent-encoded>`
+with any other scope (for example `hermes/atlas/user/project%2Falpha`). Profiles that share a write
 scope, and same-named profiles in different Hermes homes with different scopes, keep USER facts
 apart unless `share_user_scope: true`. Another profile reads them only when it lists that exact
 scope in `extra_scopes`.

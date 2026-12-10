@@ -490,7 +490,8 @@ def main(argv: list[str] | None = None) -> int:
                         print("Note: the old plugin saved USER facts to the shared 'user' scope. This version saves them "
                               "per profile and no longer reads 'user' by default; nothing was moved. To keep reading "
                               "those facts:")
-                        print(f"  hermes --profile {profile_arg} config set plugins.teresis.extra_scopes user")
+                        value = shlex.quote(res.get("extra_scopes_with_user") or "user")
+                        print(f"  hermes --profile {profile_arg} config set plugins.teresis.extra_scopes {value}")
                     if args.dry_run:
                         if res.get("capture_turns") == "planned":
                             print("planned: turn capture on")

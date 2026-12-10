@@ -281,6 +281,9 @@ _term_covers = _evidence.term_covers
 _prefetch_relevant = _evidence.prefetch_relevant
 
 
+_LEGACY_USER_NOTED: set = set()  # databases already warned about in this process
+
+
 def scope_allowed(scope: Any, read_scopes: List[str]) -> bool:
     """Hermes and legacy USER scopes require a configured scope; other shared scopes are explicit."""
     if not isinstance(scope, str):
@@ -290,9 +293,9 @@ def scope_allowed(scope: Any, read_scopes: List[str]) -> bool:
     if parts[0] not in {"hermes", "user"}:
         return True
     if parts[0] == "hermes" and parts[2:3] == ["user"]:
-        # A profile's USER scope (hermes/<profile>/user) is never reached through its parent:
-        # configuring ``scope: hermes/work`` must not open work's USER facts to another profile.
-        return any((s == a or s.startswith(a + "/")) and a.split("/")[2:3] == ["user"] for a in read_scopes)
+        # A profile USER scope (hermes/<profile>/user[/<scope>]) opens only by exact grant: not
+        # through a parent (``scope: hermes/work``) and not from one USER scope to another.
+        return s in {a.strip("/ ") for a in read_scopes}
     return any(s == a or s.startswith(a + "/") for a in read_scopes)
 
 
@@ -405,10 +408,11 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                 "AND superseded_by IS NULL LIMIT 1").fetchone()
         except Exception:
             return
-        if row:
+        if row and str(self._store.path) not in _LEGACY_USER_NOTED:
+            _LEGACY_USER_NOTED.add(str(self._store.path))
             log.warning("teresis: this database has facts in the shared 'user' scope that this profile does not "
-                        "read (USER facts are now kept per profile). To read them, set "
-                        "plugins.teresis.extra_scopes to 'user'. Nothing was moved.")
+                        "read (USER facts are now kept per profile). To read them, add 'user' to "
+                        "plugins.teresis.extra_scopes (comma-separated). Nothing was moved.")
 
     def initialize(self, session_id: str, **kwargs) -> None:
         hermes_home = str(kwargs.get("hermes_home") or resolve_hermes_home())

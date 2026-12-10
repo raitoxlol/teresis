@@ -198,7 +198,7 @@ class ProfileDefaultsTest(unittest.TestCase):
     def test_custom_write_scope_does_not_share_user_facts(self):
         # Review blocker 4: a custom scope must not move USER facts out of the profile namespace.
         a = self.provider("atlas", db_path=str(self.shared), scope="project/alpha")
-        self.assertEqual(a._user_scope, "hermes/atlas/user/project.alpha")
+        self.assertEqual(a._user_scope, "hermes/atlas/user/project%2Falpha")
         a.on_memory_write("add", "user", "Wright keeps a private reading list of mountain novels")
         self.assertIsNone(a._store.find("Wright keeps a private reading list of mountain novels",
                                         scope="project/alpha/user"))
@@ -210,7 +210,7 @@ class ProfileDefaultsTest(unittest.TestCase):
         a = self.provider("atlas", db_path=str(self.shared), scope="hermes/team")
         a.on_memory_write("add", "user", "Synthetic: atlas keeps a private list of lighthouse maps")
         b = self.provider("birch", db_path=str(self.shared), scope="hermes/team")
-        self.assertEqual((a._user_scope, b._user_scope), ("hermes/atlas/user/hermes.team", "hermes/birch/user/hermes.team"))
+        self.assertEqual((a._user_scope, b._user_scope), ("hermes/atlas/user/hermes%2Fteam", "hermes/birch/user/hermes%2Fteam"))
         self.assertFalse(any("lighthouse" in c for c in self.recalled(b, "private list lighthouse maps")))
         self.assertNotIn("lighthouse", b.prefetch("private list of lighthouse maps") or "")
 
@@ -220,7 +220,7 @@ class ProfileDefaultsTest(unittest.TestCase):
         seed.remember("Synthetic: the preferred editor is Nano", scope="user", kind="preference", key="user.editor")
         seed.close()
         p = self.provider("atlas", db_path=str(self.shared), scope="project/alpha", extra_scopes="user")
-        p._store.remember("Synthetic: the preferred editor is Helix", scope="hermes/atlas/user/project.alpha",
+        p._store.remember("Synthetic: the preferred editor is Helix", scope="hermes/atlas/user/project%2Falpha",
                           kind="preference", key="user.editor")
         text = p.prefetch("Which editor is preferred?") or ""
         self.assertIn("Helix", text)
@@ -235,7 +235,7 @@ class ProfileDefaultsTest(unittest.TestCase):
         self.assertIsNotNone(row)
         b = self.provider("birch", db_path=str(self.shared), scope="hermes/atlas")
         self.assertFalse(b._scope_allowed("hermes/atlas/user"))
-        self.assertTrue(b._scope_allowed("hermes/birch/user/hermes.atlas"))
+        self.assertTrue(b._scope_allowed("hermes/birch/user/hermes%2Fatlas"))
         self.assertTrue(b._scope_allowed("hermes/atlas"))
         self.assertNotIn("hermes/atlas/user", b._authorized_read_scopes())
         self.assertFalse(any("lighthouse" in c for c in self.recalled(b, "private list lighthouse maps")))
@@ -267,6 +267,20 @@ class ProfileDefaultsTest(unittest.TestCase):
         self.assertNotEqual(a._user_scope, b._user_scope)
         self.assertFalse(any("lighthouse" in c for c in self.recalled(b, "private list lighthouse maps")))
 
+    def test_user_scope_encoding_is_one_to_one_and_grants_are_exact(self):
+        # Sol round 6: project/alpha vs project.alpha, and a default USER scope must not open
+        # a same-named profile's custom USER scopes by prefix.
+        from teresis.hermes import scope_allowed
+        a = self.provider("atlas", db_path=str(self.shared), scope="project/alpha")
+        a.on_memory_write("add", "user", "Synthetic: alpha root keeps a private list of lighthouse maps")
+        b = self.provider("atlas", db_path=str(self.shared), scope="project.alpha")
+        self.assertNotEqual(a._user_scope, b._user_scope)
+        self.assertFalse(any("lighthouse" in c for c in self.recalled(b, "private list lighthouse maps")))
+        c = self.provider("atlas", db_path=str(self.shared))
+        self.assertFalse(scope_allowed(a._user_scope, c._read_scopes))
+        self.assertFalse(any("lighthouse" in x for x in self.recalled(c, "private list lighthouse maps")))
+        self.assertTrue(scope_allowed(a._user_scope, ["hermes/birch", a._user_scope]))
+
     def test_unread_shared_user_facts_are_announced_not_hidden(self):
         seed = MemoryStore(str(self.shared))
         seed.remember("Synthetic: legacy USER preference for tabs", scope="user", kind="preference")
@@ -276,6 +290,8 @@ class ProfileDefaultsTest(unittest.TestCase):
         self.assertTrue(any("extra_scopes" in line for line in logs.output))
         with self.assertNoLogs("teresis", level="WARNING"):
             self.provider("birch", db_path=str(self.shared), extra_scopes="user")
+        with self.assertNoLogs("teresis", level="WARNING"):  # once per database per process
+            self.provider("atlas", db_path=str(self.shared))
 
     def test_db_path_templates_still_resolve(self):
         p = self.provider("atlas", db_path="$HERMES_HOME/custom.db")
@@ -342,9 +358,9 @@ class ImportDefaultsTest(unittest.TestCase):
             (home / "memories" / "USER.md").write_text("Prefers short answers\n", encoding="utf-8")
             (home / "config.yaml").write_text("plugins:\n  teresis:\n    scope: project/alpha\n", encoding="utf-8")
             self.assertEqual(hermes_setup.import_memories(home, dry_run=True)["user_scope"],
-                             "hermes/work/user/project.alpha")
+                             "hermes/work/user/project%2Falpha")
             self.assertEqual(hermes_setup.import_memories(home, scope="hermes/team", dry_run=True)["user_scope"],
-                             "hermes/work/user/hermes.team")
+                             "hermes/work/user/hermes%2Fteam")
 
     def test_import_from_a_relative_home_keeps_the_profile_identity(self):
         with tempfile.TemporaryDirectory() as tmp:

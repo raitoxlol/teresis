@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -161,6 +162,10 @@ class HermesActivationTests(unittest.TestCase):
         for raw, want in cases.items():
             self.assertEqual(_dotenv_value(raw), want, raw)
         from teresis.hermes_setup import _profile_db_path, _profile_env_db
+        with patch.dict(os.environ, {"TERESIS_TEST_BASE": "/p/base"}):
+            self.assertEqual(_dotenv_value('"${TERESIS_TEST_BASE}/s.db"'), "/p/base/s.db")
+            self.assertEqual(_dotenv_value("$TERESIS_TEST_BASE/s.db # c"), "/p/base/s.db")
+            self.assertEqual(_dotenv_value("'${TERESIS_TEST_BASE}/s.db'"), "${TERESIS_TEST_BASE}/s.db")
         (self.home / ".env").write_text("TERESIS_DB=/p/first.db\nTERESIS_DB=/p/last.db\n", encoding="utf-8")
         self.assertEqual(_profile_env_db(self.home), Path("/p/last.db"))  # last wins, as in Hermes
         self.assertEqual(_profile_db_path("shared", self.home), Path("/p/last.db"))
@@ -433,7 +438,12 @@ class HermesActivationTests(unittest.TestCase):
         self.assertTrue(res.get("user_scope_now_private"))
         self._make_stale_copy("0.6.1")
         (dest / "teresis" / "hermes.py").write_text("# old plugin\n", encoding="utf-8")
-        self.values["plugins.teresis.extra_scopes"] = "user"
+        self.values["plugins.teresis.extra_scopes"] = "project/alpha"
+        res = activate("work", self.db)
+        self.assertEqual(res["extra_scopes_with_user"], "project/alpha,user")  # existing scope kept
+        self._make_stale_copy("0.6.1")
+        (dest / "teresis" / "hermes.py").write_text("# old plugin\n", encoding="utf-8")
+        self.values["plugins.teresis.extra_scopes"] = "project/alpha,user"
         self.assertNotIn("user_scope_now_private", activate("work", self.db))
 
     def test_upgrade_from_0_2_or_later_has_no_defaults_note(self):

@@ -57,11 +57,12 @@ def profile_user_scope(scope: str, identity: str) -> str:
     ``hermes/<profile>/user`` for the default write scope ``hermes/<profile>``. Any other write
     scope may be shared by several profiles (``project/alpha``, ``hermes/team``), and two Hermes
     roots may both have a profile named ``work``, so the USER scope keys on both:
-    ``hermes/<profile>/user/<scope with / as .>``. Every form stays under ``hermes/<profile>/user``,
-    which scope_allowed only opens through an explicit USER read scope."""
+    ``hermes/<profile>/user/<scope, percent-encoded>`` (one-to-one: ``project/alpha`` and
+    ``project.alpha`` differ). scope_allowed opens a USER scope only by exact grant."""
+    from urllib.parse import quote
     scope = scope.strip("/ ")
     own = f"hermes/{identity}"
-    return f"{own}/user" if scope == own else f"{own}/user/{scope.replace('/', '.')}"
+    return f"{own}/user" if scope == own else f"{own}/user/{quote(scope, safe='')}"
 
 
 def _dotenv_value(raw: str) -> str:
@@ -71,12 +72,18 @@ def _dotenv_value(raw: str) -> str:
     raw = raw.strip()
     if raw[:1] == '"':
         m = re.match(r'"((?:\\.|[^"\\])*)"', raw)
-        return re.sub(r"\\(.)", r"\1", m.group(1)) if m else ""
+        return _expand(re.sub(r"\\(.)", r"\1", m.group(1))) if m else ""
     if raw[:1] == "'":
         end = raw.find("'", 1)
         return raw[1:end] if end > 0 else ""
     m = re.search(r"\s#", raw)
-    return (raw[:m.start()] if m else raw).strip()
+    return _expand((raw[:m.start()] if m else raw).strip())
+
+
+def _expand(value: str) -> str:
+    """``${VAR}`` / ``$VAR`` interpolation, as Hermes' dotenv loader does for unquoted and
+    double-quoted values (single-quoted values stay literal)."""
+    return os.path.expandvars(value)
 
 
 def _profile_env_db(home: str | os.PathLike) -> Path | None:
