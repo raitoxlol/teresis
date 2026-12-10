@@ -14,6 +14,7 @@ from typing import Any, Sequence
 
 from .schema import _PORTER_TOKENIZER
 from . import text as T
+from .strength import prior as strength_prior
 
 # A question that asks for a time or date, and text that states one.
 _ASKS_TIME = re.compile(r"(?:^|[.?!]\s*)(?:when|what time|what day|which day|how early|how late)\b", re.I)

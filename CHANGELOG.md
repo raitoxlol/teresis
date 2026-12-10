@@ -238,3 +238,7 @@ A public preview, not GA. v0.1.0 had no protection against saving system text as
 - The slow-embedding shutdown test from the GA checklist (#10) is not proven.
 
 This release was written and tested with AI assistance.
+
+## Unreleased
+
+- Add outcome-weighted memory strength from distinct helped agents and sessions (trusted host identity only; MCP agent/session arguments never count as identity), with stale confirmation notes in Hermes packets.

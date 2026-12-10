@@ -129,6 +129,10 @@ class Memory:
     def to_dict(self, compact: bool = False) -> dict[str, Any]:
         d = asdict(self)
         if compact:
+            # Reader-facing form: reporter tags become counts, so no reply can link a reporter
+            # across memories. Full form (export/restore) keeps them.
+            from .strength import public_meta
+            d["meta"] = public_meta(d.get("meta"))
             d = {k: v for k, v in d.items() if v not in (None, [], {}, False, 0) or k in ("importance",)}
         return d
 

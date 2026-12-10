@@ -409,6 +409,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             raise
         self._init_error = ""
         self._server = Server(self._store, default_scope=self._read_scopes, scope_guard=self._scope_allowed)
+        # Feedback identity comes from this provider (profile + session), never from tool arguments.
+        self._server.reporter = lambda: (f"hermes/{self._identity}", self._session_id)
         self._server.touch = self._write_enabled  # subagent/cron/flush recall writes no bookkeeping
         if embedder and self._write_enabled:
             try:  # approved while this profile was stopped, or learned before owners were recorded
