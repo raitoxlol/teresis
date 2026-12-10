@@ -27,7 +27,7 @@ from . import rendering as _rendering
 from . import secrets as _secrets
 from . import temporal as _temporal
 from . import text as T
-from .strength import add_identity, carry_outcomes, tag as _tag, count as _count, prior as strength_prior
+from .strength import add_identity, bound_reports as _bound_reports, carry_outcomes, tag as _tag, count as _count, prior as strength_prior
 from .claims import _CORRECTION_MARK, _MOVED_FROM, _REJECTS
 # Everything below moved out of this module; it is re-exported so ``teresis.store`` keeps its names.
 from .memory import (  # noqa: F401
@@ -2277,6 +2277,7 @@ class MemoryStore:
                 place = meta["wrong_here"].get(_t(where))
                 if not isinstance(place, dict): place = meta["wrong_here"][_t(where)] = {}
                 place[_t(agent or by)] = now
+                _bound_reports(meta["wrong_here"])
             c.execute("UPDATE memories SET importance=min(1.0,max(0.0,importance+?)), meta=? WHERE id=?", [delta, json.dumps(meta, sort_keys=True), memory_id])
         m = self.get(memory_id)
         return {"id": memory_id, "importance": round(m.importance, 3), "flagged": m.importance <= 0.1,

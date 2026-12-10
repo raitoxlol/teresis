@@ -67,3 +67,19 @@ def public_meta(meta):
         if isinstance(v, (list, dict)):
             out[k + "_count"] = len(v)
     return out
+
+
+def bound_reports(reports: dict) -> None:
+    """Keep ``wrong_here`` bounded: at most MAX_IDENTITIES agents per scope and scopes overall,
+    dropping the oldest reports first."""
+    def newest(v):
+        if isinstance(v, dict):
+            return max((x for x in v.values() if isinstance(x, (int, float))), default=0)
+        return v if isinstance(v, (int, float)) else 0
+    for place in reports.values():
+        if isinstance(place, dict) and len(place) > MAX_IDENTITIES:
+            for k in sorted(place, key=lambda k: newest(place[k]))[:len(place) - MAX_IDENTITIES]:
+                del place[k]
+    if len(reports) > MAX_IDENTITIES:
+        for k in sorted(reports, key=lambda k: newest(reports[k]))[:len(reports) - MAX_IDENTITIES]:
+            del reports[k]

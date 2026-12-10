@@ -271,5 +271,23 @@ class Round8Tests(unittest.TestCase):
         self.assertEqual(rec["meta"]["helped_agents"], [s.reporter_tag("hermes/alice")])
 
 
+class Round9Tests(unittest.TestCase):
+    def test_wrong_here_is_bounded(self):
+        from teresis.strength import MAX_IDENTITIES
+        now = [1_000_000.0]
+        s = MemoryStore(":memory:", embedder=None, reranker=None)
+        self.addCleanup(s.close)
+        s.clock = lambda: now[0]
+        mid = s.remember(FACT, scope="global", kind="fact").id
+        for i in range(MAX_IDENTITIES + 10):
+            now[0] += 1
+            s.feedback(mid, False, outcome="wrong_here", agent=f"a{i}", where=f"s{i % 3}")
+            s.feedback(mid, False, outcome="wrong_here", agent="x", where=f"scope{i}")
+        wh = s.get(mid).meta["wrong_here"]
+        self.assertLessEqual(len(wh), MAX_IDENTITIES)
+        self.assertTrue(all(len(v) <= MAX_IDENTITIES for v in wh.values()))
+        self.assertIn(s.reporter_tag(f"scope{MAX_IDENTITIES + 9}"), wh)  # newest kept
+
+
 if __name__ == "__main__":
     unittest.main()
