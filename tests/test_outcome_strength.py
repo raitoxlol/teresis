@@ -180,5 +180,26 @@ class Round3Tests(unittest.TestCase):
         self.assertEqual(self.s.get(mid).meta["feedback_outcomes"]["stale"], 1)
 
 
+class Round4Tests(unittest.TestCase):
+    def test_feedback_identities_are_redacted(self):
+        s = MemoryStore(":memory:", embedder=None, reranker=None)
+        self.addCleanup(s.close)
+        mid = s.remember(FACT, scope="project/x", kind="fact").id
+        token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+        s.feedback(mid, True, outcome="helped", agent=token, session=token)
+        s.feedback(mid, False, outcome="wrong_here", agent=token)
+        self.assertNotIn(token, str(s.get(mid).meta))
+
+    def test_huge_confirmation_timestamp_is_ignored(self):
+        p = TeresisMemoryProvider({"db_path": ":memory:", "scope": SCOPE, "embed": "",
+                                   "rerank": "", "capture_turns": False})
+        self.addCleanup(p.shutdown)
+        p.initialize("synthetic", platform="cli")
+        mid = p._store.remember(FACT, scope=SCOPE, kind="fact", source="hermes:memory-tool",
+                                meta={"last_confirmed_at": 10 ** 400}).id
+        p._store.update(mid, pinned=True)
+        self.assertIn(mid, p.prefetch("what time is the standup"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -423,7 +423,11 @@ class Packet:
         line = render_line(m, via if cite_via else None)
         meta = m.meta or {}
         confirmed = meta.get("last_confirmed_at")
-        old_confirmation = isinstance(confirmed, (int, float)) and ((self._now if self._now is not None else time.time()) - confirmed) >= 90 * 86400
+        try:
+            old_confirmation = (isinstance(confirmed, (int, float)) and not isinstance(confirmed, bool)
+                                and ((self._now if self._now is not None else time.time()) - float(confirmed)) >= 90 * 86400)
+        except (OverflowError, ValueError):
+            old_confirmation = False  # a malformed timestamp counts as absent
         if meta.get("stale_count") or old_confirmation:
             line += " (confirm?)"
         fragment = _fragment(bool(self.text), self._section, section, line)

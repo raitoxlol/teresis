@@ -2235,6 +2235,9 @@ class MemoryStore:
                  session: str | None = None) -> dict[str, Any]:
         """Record backward-compatible helpful feedback plus an optional outcome and caller context."""
         outcome = outcome or ("helped" if helpful else "stale")
+        # Caller-supplied identities land in meta: scrub them like any other stored text.
+        by, agent, session = (_secrets.redact_secrets(v)[0] if isinstance(v, str) else v
+                              for v in (by, agent, session))
         if outcome not in {"helped", "stale", "wrong_here"}:
             raise ValueError("outcome must be helped, stale, or wrong_here")
         delta = step if outcome == "helped" else (-step if outcome == "stale" else 0.0)
