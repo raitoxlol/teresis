@@ -296,7 +296,7 @@ plugins:
     embed: ollama          # or openai
     embed_model: nomic-embed-text
     embed_url: ""          # empty = http://localhost:11434 for ollama
-    rerank: fastembed      # optional; needs pip install 'teresis[rerank]'
+    rerank: fastembed      # optional; needs the rerank extra (see Reranking below)
     rerank_model: Xenova/ms-marco-MiniLM-L-6-v2
 ```
 

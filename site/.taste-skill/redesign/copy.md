@@ -18,8 +18,6 @@ Teresis keeps facts, preferences and decisions in one SQLite file shared by Herm
 
 Install Teresis · See the benchmarks
 
-Live Hermes test: 100/100 with Teresis, 60/100 with stock memory.
-
 ## Guided terminal
 
 Guided terminal
@@ -56,15 +54,7 @@ Secrets are redacted on write. Nothing leaves the machine unless you add an embe
 
 Benchmark results
 
-Live in Hermes · 200-fact run · LongMemEval · LoCoMo
-
-Live Hermes test: 100/100 with Teresis, 60/100 with stock memory.
-
-A real Hermes agent was told 200 facts across earlier sessions, then asked 100 questions in fresh sessions with nothing restated. Graded by string match, no AI judge.
-
-One run per arm, seed 42. A 30-fact version of the same run was a tie, 29 of 30 each: the gap appears once memory outgrows the built-in 3,200-character file.
-
-Lookup in the Teresis store took a median of 6.6 ms (p95 8.5 ms).
+200-fact run · LongMemEval · LoCoMo
 
 The same 200 facts and 20 updates go into each system, then 100 questions with the same answer model at temperature 0. Graded by exact string match.
 
