@@ -65,9 +65,11 @@ Nothing is moved, copied or deleted by the upgrade. What changes for a profile s
 - **Activated with 0.6.1** (`db_path` pinned, any `scope`): the profile keeps its database and
   scope, so its own memories are recalled as before. USER facts that 0.6.1 saved to the shared
   `user` scope are still read if the profile already reads `user` (it is its `scope` or listed in
-  `extra_scopes`). Otherwise they are not read until you add `user` to `extra_scopes`; activation
-  prints that command, keeping any scopes already there, and the provider logs a warning. New
-  USER facts go to the profile's own scope.
+  `extra_scopes`). Otherwise they are not read until you add `user` to `extra_scopes` yourself,
+  keeping any scopes already there: `hermes --profile <name> config set plugins.teresis.extra_scopes
+  "<existing scopes>,user"`. The provider logs a warning while they are unread; `teresis hermes
+  install --activate` prints this command on some upgrade paths, not all. New USER facts go to the
+  profile's own scope.
 - **Set up through Hermes with an empty `db_path`**: the upgraded provider uses the profile file
   `$HERMES_HOME/teresis/memory.db`, creating it if needed (and warning when it creates it while
   the shared file exists). `teresis hermes install --activate` without `--db` stops and asks you to
