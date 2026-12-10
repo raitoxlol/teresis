@@ -27,7 +27,7 @@ from . import rendering as _rendering
 from . import secrets as _secrets
 from . import temporal as _temporal
 from . import text as T
-from .strength import add_identity, prior as strength_prior
+from .strength import OUTCOME_FIELDS, add_identity, count as _count, prior as strength_prior
 from .claims import _CORRECTION_MARK, _MOVED_FROM, _REJECTS
 # Everything below moved out of this module; it is re-exported so ``teresis.store`` keeps its names.
 from .memory import (  # noqa: F401
@@ -802,8 +802,9 @@ class MemoryStore:
             importance=changes.get("importance", old.importance),
             pinned=changes.get("pinned", old.pinned),
             source=changes.get("source", old.source),
-            meta={**(old.meta if "origin" not in changes.get("meta", {}) else
-                     {k: v for k, v in old.meta.items() if k not in _WRITE_PROVENANCE}),
+            meta={**{k: v for k, v in old.meta.items()
+                     if not ("origin" in changes.get("meta", {}) and k in _WRITE_PROVENANCE)
+                     and not (k in OUTCOME_FIELDS and T.content_hash(content) != T.content_hash(old.content))},
                   **changes.get("meta", {})},
             replaces=memory_id,
             _expires_at=changes.get("expires_at", old.expires_at),
@@ -2250,9 +2251,9 @@ class MemoryStore:
             counts = meta.get("feedback_outcomes")
             if not isinstance(counts, dict): counts = {}
             meta["feedback_outcomes"] = counts
-            counts[outcome] = int(counts.get(outcome) or 0) + 1
+            counts[outcome] = _count(counts.get(outcome)) + 1
             if outcome == "helped":
-                meta["helpful_count"] = int(meta.get("helpful_count") or 0) + 1
+                meta["helpful_count"] = _count(meta.get("helpful_count")) + 1
                 meta["last_confirmed_at"] = now
                 meta.pop("stale_count", None)  # fresh confirmation clears the confirm? prompt
                 add_identity(meta, "helped_agents", agent or by)
@@ -2261,8 +2262,8 @@ class MemoryStore:
                     meta["verified_at"] = now
                     if by: meta["verified_by"] = by
             elif outcome == "stale":
-                meta["stale_count"] = int(meta.get("stale_count") or 0) + 1
-                meta["unhelpful_count"] = int(meta.get("unhelpful_count") or 0) + 1
+                meta["stale_count"] = _count(meta.get("stale_count")) + 1
+                meta["unhelpful_count"] = _count(meta.get("unhelpful_count")) + 1
             else:
                 if not isinstance(meta.get("wrong_here"), dict): meta["wrong_here"] = {}
                 meta["wrong_here"][agent or by or ""] = now
@@ -2270,7 +2271,7 @@ class MemoryStore:
         m = self.get(memory_id)
         return {"id": memory_id, "importance": round(m.importance, 3), "flagged": m.importance <= 0.1,
                 "helpful_count": int((m.meta or {}).get("helpful_count") or 0), "verified_at": (m.meta or {}).get("verified_at"),
-                "outcome": outcome, "stale_count": int((m.meta or {}).get("stale_count") or 0)}
+                "outcome": outcome, "stale_count": _count((m.meta or {}).get("stale_count"))}
 
     def resolve_conflict(self, keep_id: str, other_id: str, *, action: str = "keep",
                          allowed: Callable[[str], bool] | None = None) -> dict[str, Any]:

@@ -4,6 +4,18 @@ import math
 
 MAX_IDENTITIES = 64
 
+# Feedback about one wording; a replacement with different content starts fresh.
+OUTCOME_FIELDS = frozenset({"last_confirmed_at", "stale_count", "helped_agents", "helped_sessions",
+                            "wrong_here", "feedback_outcomes", "helpful_count", "unhelpful_count",
+                            "last_feedback_at"})
+
+def count(value) -> int:
+    """A stored counter as a non-negative int; anything malformed counts as 0."""
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
 def _count(meta: dict, key: str) -> int:
     value = meta.get(key, [])
     return len(value) if isinstance(value, list) else 0

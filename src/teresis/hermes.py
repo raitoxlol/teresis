@@ -826,7 +826,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             if tool_name == "memory_feedback":
                 # Outcome context comes from the provider: this profile and this session.
                 args["agent"] = f"hermes/{self._identity}"
-                if self._session_id: args["session"] = self._session_id
+                args["session"] = self._session_id  # never trust a caller-supplied session
             # Keep unscoped maintenance tools within this profile's regular read scopes.
             if tool_name in {"memory_conflicts", "memory_dream"} and not args.get("scope"):
                 args["scope"] = list(dict.fromkeys([*self._read_scopes, "global"]))

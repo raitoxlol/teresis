@@ -103,5 +103,40 @@ class ReviewFollowupTests(unittest.TestCase):
         self.assertEqual(meta["helped_sessions"], ["sess-1"])
 
 
+class RecheckFollowupTests(unittest.TestCase):
+    def setUp(self):
+        self.s = MemoryStore(":memory:", embedder=None, reranker=None)
+        self.addCleanup(self.s.close)
+
+    def test_new_wording_does_not_inherit_confirmation(self):
+        mid = self.s.remember(FACT, scope="project/x", kind="fact", key="team.standup").id
+        self.s.feedback(mid, True, outcome="helped", agent="a", session="s")
+        new = self.s.update(mid, content="Standup is always at 11:30").id
+        self.assertNotEqual(new, mid)
+        meta = self.s.get(new).meta
+        for k in ("last_confirmed_at", "helped_agents", "helped_sessions", "feedback_outcomes"):
+            self.assertNotIn(k, meta)
+
+    def test_malformed_counts_are_tolerated(self):
+        mid = self.s.remember(FACT, scope="project/x", kind="fact",
+                              meta={"feedback_outcomes": {"helped": "legacy"},
+                                    "helpful_count": "x", "stale_count": [1]}).id
+        self.s.feedback(mid, True)
+        self.s.feedback(mid, False, outcome="stale")
+        meta = self.s.get(mid).meta
+        self.assertEqual(meta["feedback_outcomes"], {"helped": 1, "stale": 1})
+        self.assertEqual(meta["stale_count"], 1)
+
+    def test_hermes_ignores_caller_session(self):
+        p = TeresisMemoryProvider({"db_path": ":memory:", "scope": SCOPE, "embed": "",
+                                   "rerank": "", "capture_turns": False})
+        self.addCleanup(p.shutdown)
+        p.initialize("", platform="cli")
+        mid = p._store.remember(FACT, scope=SCOPE, kind="fact", source="hermes:memory-tool").id
+        for sid in ("x1", "x2"):
+            p.handle_tool_call("memory_feedback", {"id": mid, "outcome": "helped", "session": sid})
+        self.assertNotIn("helped_sessions", p._store.get(mid).meta)
+
+
 if __name__ == "__main__":
     unittest.main()
