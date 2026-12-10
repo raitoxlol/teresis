@@ -385,6 +385,7 @@ class Packet:
     empty_reason: str = ""          # set when no memory is included; never rendered
     _section: str = field(default="", repr=False)
     _ids: set = field(default_factory=set, repr=False)
+    _now: float | None = field(default=None, repr=False)
 
     @property
     def memories(self) -> list[PacketItem]:
@@ -422,7 +423,7 @@ class Packet:
         line = render_line(m, via if cite_via else None)
         meta = m.meta or {}
         confirmed = meta.get("last_confirmed_at")
-        old_confirmation = isinstance(confirmed, (int, float)) and time.time() - confirmed >= 90 * 86400
+        old_confirmation = isinstance(confirmed, (int, float)) and ((self._now if self._now is not None else time.time()) - confirmed) >= 90 * 86400
         if meta.get("stale_count") or old_confirmation:
             line += " (confirm?)"
         fragment = _fragment(bool(self.text), self._section, section, line)
@@ -466,7 +467,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     opts = options or PacketOptions()
     scopes = tuple(scopes)
     p = Packet(query="", scopes=scopes, limit=min(MAX_ITEMS, int(limit)), budget=int(budget),
-               inherit=bool(inherit))
+               inherit=bool(inherit), _now=store.clock())
     if trivial(query):
         p.empty_reason = TRIVIAL
         return p

@@ -64,5 +64,44 @@ class McpFeedbackTests(unittest.TestCase):
             self.srv.call_tool("memory_feedback", {"id": self.mid})
 
 
+class ReviewFollowupTests(unittest.TestCase):
+    def test_store_clock_used_for_confirmation_age(self):
+        now = [10_000_000_000.0]
+        p = TeresisMemoryProvider({"db_path": ":memory:", "scope": SCOPE, "embed": "",
+                                   "rerank": "", "capture_turns": False})
+        self.addCleanup(p.shutdown)
+        p.initialize("synthetic", platform="cli")
+        p._store.clock = lambda: now[0]
+        mid = p._store.remember(FACT, scope=SCOPE, kind="fact", source="hermes:memory-tool").id
+        p._store.update(mid, pinned=True)
+        p._store.feedback(mid, True, outcome="helped", agent="a", session="s")
+        line = lambda: next(l for l in p.prefetch("what time is the standup").splitlines() if mid in l)
+        self.assertNotIn("(confirm?)", line())
+        now[0] += 91 * 86400
+        self.assertIn("(confirm?)", line())
+
+    def test_bad_custom_meta_does_not_break_feedback(self):
+        s = MemoryStore(":memory:", embedder=None, reranker=None)
+        self.addCleanup(s.close)
+        mid = s.remember(FACT, scope="project/x", kind="fact",
+                         meta={"feedback_outcomes": "x", "wrong_here": "y"}).id
+        s.feedback(mid, True)
+        s.feedback(mid, False, outcome="wrong_here", agent="a")
+        meta = s.get(mid).meta
+        self.assertEqual(meta["feedback_outcomes"], {"helped": 1, "wrong_here": 1})
+        self.assertIn("a", meta["wrong_here"])
+
+    def test_hermes_feedback_carries_profile_and_session(self):
+        p = TeresisMemoryProvider({"db_path": ":memory:", "scope": SCOPE, "embed": "",
+                                   "rerank": "", "capture_turns": False})
+        self.addCleanup(p.shutdown)
+        p.initialize("sess-1", platform="cli")
+        mid = p._store.remember(FACT, scope=SCOPE, kind="fact", source="hermes:memory-tool").id
+        p.handle_tool_call("memory_feedback", {"id": mid, "outcome": "helped"})
+        meta = p._store.get(mid).meta
+        self.assertEqual(meta["helped_agents"], [f"hermes/{p._identity}"])
+        self.assertEqual(meta["helped_sessions"], ["sess-1"])
+
+
 if __name__ == "__main__":
     unittest.main()

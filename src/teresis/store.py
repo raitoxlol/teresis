@@ -2247,8 +2247,9 @@ class MemoryStore:
                 if not isinstance(meta, dict): meta = {}
             except (ValueError, TypeError): meta = {}
             meta["last_feedback_at"] = now
-            meta["feedback_outcomes"] = meta.get("feedback_outcomes", {})
-            counts = meta["feedback_outcomes"]
+            counts = meta.get("feedback_outcomes")
+            if not isinstance(counts, dict): counts = {}
+            meta["feedback_outcomes"] = counts
             counts[outcome] = int(counts.get(outcome) or 0) + 1
             if outcome == "helped":
                 meta["helpful_count"] = int(meta.get("helpful_count") or 0) + 1
@@ -2263,7 +2264,8 @@ class MemoryStore:
                 meta["stale_count"] = int(meta.get("stale_count") or 0) + 1
                 meta["unhelpful_count"] = int(meta.get("unhelpful_count") or 0) + 1
             else:
-                meta.setdefault("wrong_here", {})[agent or by or ""] = now
+                if not isinstance(meta.get("wrong_here"), dict): meta["wrong_here"] = {}
+                meta["wrong_here"][agent or by or ""] = now
             c.execute("UPDATE memories SET importance=min(1.0,max(0.0,importance+?)), meta=? WHERE id=?", [delta, json.dumps(meta, sort_keys=True), memory_id])
         m = self.get(memory_id)
         return {"id": memory_id, "importance": round(m.importance, 3), "flagged": m.importance <= 0.1,
