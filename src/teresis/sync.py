@@ -595,10 +595,10 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             Lifecycle fields (delete, supersession, pin) are not touched, nor is ``updated_at``."""
             if dry_run:
                 return
-            row = c.execute("SELECT kind, tags, meta, source, importance, expires_at FROM memories WHERE id=?",
-                            [rec["id"]]).fetchone()
-            if row is None:
-                return
+            row = c.execute("SELECT scope, content, updated_at, kind, tags, meta, source, importance, expires_at"
+                            " FROM memories WHERE id=?", [rec["id"]]).fetchone()
+            if row is None or row["scope"] != rec["scope"]:
+                return  # a record from another scope never changes this row
 
             def load(raw: Any) -> dict[str, Any]:
                 try:
@@ -612,7 +612,11 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             if before is not None:
                 copies.append((before["kind"], load(before["meta"]), before["source"], before["importance"],
                                before["expires_at"]))
-            if not any(m.get("review_only") or src in _review.REVIEW_SOURCES for _, m, src, _, _ in copies):
+            # A reviewer's approval on any copy also counts: it must survive an unmarked legacy update
+            # that arrives before the mark does.
+            if not any(m.get("review_only") or src in _review.REVIEW_SOURCES
+                       or (kind != _prov.CANDIDATE_KIND and m.get("promoted_by") in _review.REVIEWERS)
+                       for kind, m, src, _, _ in copies):
                 return
             cand = _prov.CANDIDATE_KIND
             approvals = [(float(m.get("promoted_at") or 0), kind, m["promoted_by"], m.get("promoted_at"),
@@ -637,6 +641,8 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             if new[:2] != old[:2] or new[3:] != old[3:] or json.loads(new[2]) != load(old[2]):
                 c.execute("UPDATE memories SET kind=?, tags=?, meta=?, expires_at=?, importance=? WHERE id=?",
                           [*new, rec["id"]])
+                store._link_relations(c, rec["id"], row["scope"], kind, row["content"], meta,
+                                      row["source"], float(row["updated_at"] or 0))
 
         def apply_existing(rec: dict[str, Any], local: Any) -> None:
             if rec["scope"] != local["scope"]:

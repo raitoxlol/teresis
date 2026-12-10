@@ -270,6 +270,43 @@ class ReviewOnlySyncContract(Peers):
         self.assertTrue(a.get(mid).pinned)
         self.assertEqual(a.get(mid).importance, approved)
 
+    def test_record_from_another_scope_never_changes_the_row(self):
+        a = self.peer("a")
+        mid = a.remember("The synthetic build uses Make.", scope="project/a").id
+        before = a.get(mid)
+        foreign = {**next(iter(a.export())), "scope": "project/b", "kind": "candidate",
+                   "source": "hermes:session-end", "meta": json.dumps({"review_only": True}),
+                   "updated_at": self.t + 50}
+        sync.merge(a, [foreign])
+        after = a.get(mid)
+        self.assertEqual((after.kind, after.scope, after.meta), (before.kind, before.scope, before.meta))
+
+    def test_approval_survives_any_batch_order(self):
+        import itertools
+        src = self.peer("src")
+        mid = src.remember(TEXT, scope="user", kind="candidate", tags=["candidate"], source="hermes:pre-compress",
+                           meta={"candidate_kind": "preference"}).id
+        snap0 = [json.loads(json.dumps(r)) for r in src.export()]
+        self.tick()
+        approved = self.peer("approved")
+        sync.merge(approved, [dict(r) for r in snap0])
+        review.promote(approved, mid, by="review")
+        snap_review = [json.loads(json.dumps(r)) for r in approved.export()]
+        self.tick()
+        legacy = self.peer("legacy")
+        sync.merge(legacy, [dict(r) for r in snap0])
+        self.auto_promote(legacy, mid)
+        snap_legacy = [json.loads(json.dumps(r)) for r in legacy.export()]
+        self.tick()
+        src.update(mid, meta={"review_only": True})
+        snap_mark = [json.loads(json.dumps(r)) for r in src.export()]
+        for i, order in enumerate(itertools.permutations([snap_review, snap_legacy, snap_mark])):
+            with self.subTest(order=i):
+                dst = self.peer(f"dst{i}")
+                sync.merge(dst, [dict(r) for r in snap0])
+                sync.merge(dst, [dict(r) for snap in order for r in snap])
+                self.assertEqual(self.state(dst, mid)[:2], ("preference", "review"))
+
 
 if __name__ == "__main__":
     unittest.main()

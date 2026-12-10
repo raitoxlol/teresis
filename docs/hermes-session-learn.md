@@ -25,10 +25,11 @@ and repeated sightings both stay in quarantine.
 
 Across `teresis sync`, only a reviewer's approval (`promoted_by` review or
 ui-review) takes a review-only row out of quarantine, whichever peer wrote last.
-A peer that promoted such a row without review gets it back as a candidate. An
-unreviewed promotion from a peer is not applied and does not advance the row's
-timestamp, so a reviewer's earlier approval still lands. A peer's newer
-quarantined copy (pinned or edited) never undoes a review.
+A row any copy marks as review-only takes the latest reviewer approval any
+copy carries, in whatever order records arrive; with none, it stays a
+candidate. So a peer that promoted it without review gets it back as a
+candidate, and a peer's newer quarantined copy (pinned or edited) never undoes
+a review. Deletes, supersession, pins and timestamps merge as usual.
 
 To try it, say “Actually, my editor is Helix, not Vim” in two separate primary
 Hermes sessions. End each session, then run `teresis review list --db PATH`
