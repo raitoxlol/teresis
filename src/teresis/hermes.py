@@ -384,14 +384,19 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if legacy.exists():
             log.warning(
                 "teresis now keeps one database per Hermes profile (%s). The shared database at %s was not "
-                "copied. To keep using it, set plugins.teresis.db_path to 'shared'.", path, legacy)
+                "copied. To keep using it, set plugins.teresis.db_path to 'shared' (and extra_scopes to 'user' for "
+                "USER facts saved there).", path, legacy)
 
     def initialize(self, session_id: str, **kwargs) -> None:
         hermes_home = str(kwargs.get("hermes_home") or resolve_hermes_home())
         identity = str(kwargs.get("agent_identity") or "default").strip() or "default"
         self._scope = (str(self._config.get("scope") or "").strip("/ ") or f"hermes/{identity}")
         extra = [s.strip("/ ") for s in str(self._config.get("extra_scopes") or "").split(",") if s.strip("/ ")]
-        profile_user_scope = f"{self._scope}/user"
+        # Hermes namespaces are read only by the profiles that configure them (scope_allowed). A
+        # custom ``scope`` outside them (``project/alpha``) is readable by every profile on a shared
+        # file, so USER facts then fall back to this profile's own Hermes namespace.
+        profile_user_scope = (f"{self._scope}/user" if self._scope.split("/", 1)[0] == "hermes"
+                              else f"hermes/{identity}/user")
         self._user_scope = "user" if _truthy(self._config.get("share_user_scope", False)) else profile_user_scope
         self._read_scopes = list(dict.fromkeys([self._scope, profile_user_scope, self._user_scope, *extra]))
         self._write_enabled = kwargs.get("agent_context", "primary") not in _NO_WRITE_CONTEXTS
@@ -514,8 +519,11 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             return None
         return _RecallStatus(provider_label="teresis", count=self._last_count)
 
-    def _near_dup(self, content: str, *, lexical_only: bool = False):
+    def _near_dup(self, content: str, *, scope: Optional[str] = None, lexical_only: bool = False):
         """Compare against existing non-episode memories about the same subject.
+
+        Only ``scope`` (the write destination, default this profile's scope) is searched, so a
+        readable shared scope (``extra_scopes: user``) is never revised by a profile write.
 
         Returns ("dup", m) when an existing memory says the same thing in different words,
         ("supersede", m) when it is the same statement with a different number (a changed port or
@@ -527,7 +535,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if len(term_set(mine)) < 3:
             return None
         try:
-            cands = self._store.recall(content, scope=self._authorized_read_scopes(), inherit=False, k=5,
+            cands = self._store.recall(content, scope=[scope or self._scope], inherit=False, k=5,
                                        exclude_kinds=["episode", _prov.CANDIDATE_KIND],
                                        lexical_only=lexical_only)
         except Exception:
@@ -544,7 +552,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         content, _ = _secrets.redact_secrets(content)  # belt: store.remember scrubs too
         if not content.strip():
             return False
-        hit = self._near_dup(content, lexical_only=automatic)
+        hit = self._near_dup(content, scope=kw.get("scope"), lexical_only=automatic)
         if hit and hit[0] == "dup":
             return False
         indexer = self._capture_indexer if automatic else None
@@ -611,7 +619,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         """Quarantine: stored as kind ``candidate``, never injected, expires unless promoted."""
         now = self._store.clock()
         sid = self._session_id
-        hit = self._near_dup(c.content, lexical_only=True)
+        hit = self._near_dup(c.content, scope=scope, lexical_only=True)
         if hit and hit[0] == "dup":
             return False  # a trusted row already says this
         existing = _review.find_candidate(self._store, c.content, scope)
@@ -857,7 +865,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
     def get_config_schema(self) -> List[Dict[str, Any]]:
         return [
             {"key": "db_path", "description": "SQLite file. Empty = $HERMES_HOME/teresis/memory.db, private to this "
-             "profile. 'shared' = ~/.local/share/teresis/memory.db, the store your MCP agents and other profiles use.",
+             "profile. 'shared' = the standalone Teresis store your MCP agents and other profiles use: $TERESIS_DB, else "
+             "$XDG_DATA_HOME/teresis/memory.db, else ~/.local/share/teresis/memory.db.",
              "default": ""},
             {"key": "scope", "description": "Write scope. Empty = hermes/<profile>.", "default": ""},
             {"key": "extra_scopes", "description": "Comma-separated scopes also searched on recall. Empty = this "

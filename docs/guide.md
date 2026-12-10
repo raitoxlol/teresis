@@ -198,7 +198,7 @@ Config goes under `plugins.teresis` in `config.yaml`:
 
 | Key | Default | Notes |
 | --- | --- | --- |
-| `db_path` | `""` | Empty means `$HERMES_HOME/teresis/memory.db`. Use `shared` for the standalone CLI and MCP default or name a common path explicitly. |
+| `db_path` | `""` | Empty means `$HERMES_HOME/teresis/memory.db`. Use `shared` for the standalone CLI and MCP default (`$TERESIS_DB`, else `$XDG_DATA_HOME/teresis/memory.db`, else `~/.local/share/teresis/memory.db`, in Hermes' environment) or name a common path explicitly. |
 | `scope` | `hermes/<profile>` | Write scope |
 | `extra_scopes` | `""` | Comma-separated scopes also searched on recall. Include `user` to access legacy shared USER facts while keeping native USER writes local. |
 | `share_user_scope` | `false` | Add the shared `user` scope to recall and route native USER writes there. The profile keeps reading its own USER facts. Explicit tools also require an opt-in to access `user`. |

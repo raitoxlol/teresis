@@ -173,6 +173,38 @@ class ProfileDefaultsTest(unittest.TestCase):
         for value in ("WezTerm", "Zsh", "Bat"):
             self.assertNotIn(value, text)
 
+    def test_readable_shared_user_scope_is_never_revised_by_a_profile_write(self):
+        # Review blocker 1: with extra_scopes=user, dedup must look only at the write destination.
+        seed = MemoryStore(str(self.shared))
+        seed.remember("The staging API listens on port 8080 for every service", scope="user", kind="preference")
+        seed.close()
+        p = self.provider("atlas", db_path=str(self.shared), extra_scopes="user")
+        p.on_memory_write("add", "user", "The staging API listens on port 9090 for every service")
+        shared_row = p._store.find("The staging API listens on port 8080 for every service", scope="user")
+        self.assertIsNotNone(shared_row)
+        self.assertIsNotNone(p._store.find("The staging API listens on port 9090 for every service",
+                                           scope="hermes/atlas/user"))
+        self.assertIsNone(p._store.find("The staging API listens on port 9090 for every service", scope="user"))
+
+    def test_profile_dedup_still_revises_its_own_user_fact(self):
+        p = self.provider("atlas")
+        p.on_memory_write("add", "user", "The staging API listens on port 8080 for every service")
+        p.on_memory_write("add", "user", "The staging API listens on port 9090 for every service")
+        self.assertIsNone(p._store.find("The staging API listens on port 8080 for every service",
+                                        scope="hermes/atlas/user"))
+        self.assertIsNotNone(p._store.find("The staging API listens on port 9090 for every service",
+                                           scope="hermes/atlas/user"))
+
+    def test_custom_write_scope_does_not_share_user_facts(self):
+        # Review blocker 4: a custom scope must not move USER facts out of the profile namespace.
+        a = self.provider("atlas", db_path=str(self.shared), scope="project/alpha")
+        self.assertEqual(a._user_scope, "hermes/atlas/user")
+        a.on_memory_write("add", "user", "Wright keeps a private reading list of mountain novels")
+        self.assertIsNone(a._store.find("Wright keeps a private reading list of mountain novels",
+                                        scope="project/alpha/user"))
+        b = self.provider("birch", db_path=str(self.shared), scope="project/alpha")
+        self.assertFalse(any("mountain novels" in c for c in self.recalled(b, "reading list mountain novels")))
+
     def test_db_path_templates_still_resolve(self):
         p = self.provider("atlas", db_path="$HERMES_HOME/custom.db")
         self.assertEqual(Path(p._store.path), self.homes["atlas"] / "custom.db")

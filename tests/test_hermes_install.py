@@ -117,6 +117,35 @@ class HermesActivationTests(unittest.TestCase):
         self.assertNotEqual(res["db"], str(self.db))
         self.assertTrue(res["db"].startswith(str(self.home.resolve())))
 
+    def test_upgrade_with_legacy_shared_database_stops_and_changes_nothing(self):
+        # Review blocker 3: empty db_path on an existing Teresis profile meant the shared file.
+        legacy = self.home.parent.parent / "legacy-shared.db"
+        legacy.write_bytes(b"")  # exists; never opened
+        self.values["memory.provider"] = "teresis"
+        with patch("teresis.hermes_install.default_db_path", return_value=legacy):
+            with self.assertRaises(ValueError) as cm:
+                activate("work")
+        msg = str(cm.exception)
+        self.assertIn(str(legacy), msg)
+        self.assertIn("--db", msg)
+        self.assertIn("extra_scopes", msg)
+        self.assertIn(str(self.home.resolve() / "teresis" / "memory.db"), msg)
+        self.assertEqual(self.writes, [])
+        self.assertFalse((self.home / "plugins").exists())
+        self.assertFalse((self.home / "teresis").exists())
+        self.assertEqual(legacy.read_bytes(), b"")
+        # Choosing explicitly proceeds, keeping the old file in place.
+        with patch("teresis.hermes_install.default_db_path", return_value=legacy):
+            res = activate("work", legacy)
+        self.assertEqual(res["db"], str(legacy.resolve()))
+
+    def test_first_install_with_an_unrelated_shared_database_stays_private(self):
+        legacy = self.home.parent.parent / "legacy-shared.db"
+        legacy.write_bytes(b"")
+        with patch("teresis.hermes_install.default_db_path", return_value=legacy):
+            res = activate("work")
+        self.assertTrue(res["db"].startswith(str(self.home.resolve())))
+
     def test_activation_hint_quotes_profile_and_dry_run_and_json_are_unchanged(self):
         from teresis.cli import main
 

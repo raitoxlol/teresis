@@ -181,6 +181,18 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
         raise ValueError(f"Hermes profile {profile!r} already has a different Teresis db_path; "
                          "choose the same database or change the path explicitly in Hermes")
 
+    legacy = default_db_path()
+    if (db is None and pinned is None and provider == PLUGIN_KEY and legacy.exists()
+            and not path.exists() and legacy.resolve() != path):
+        # Upgrade from 0.6.1 or earlier: an empty db_path meant the shared database. Pinning the
+        # new private default here would hide every memory saved there, so ask instead.
+        raise ValueError(
+            f"Hermes profile {profile!r} uses Teresis with an empty db_path, which in Teresis 0.6.1 and earlier meant the "
+            f"shared database {legacy}. Nothing was changed or copied. To keep those memories, rerun with "
+            f"--db {legacy} (or set plugins.teresis.db_path to 'shared'); facts it saved as USER are in the "
+            "'user' scope, so also set plugins.teresis.extra_scopes to 'user'. To start a private database "
+            f"for this profile instead, rerun with --db {profile_db_path(home)}.")
+
     _validate_db(path, dry_run)
 
     if plugin_root.is_symlink() or dest.is_symlink():

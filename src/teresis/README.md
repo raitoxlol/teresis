@@ -38,10 +38,14 @@ Activation leaves an already selected external provider in place. For an install
 Hermes, use `hermes --profile work memory setup` and select Teresis. Check the database path and
 start a new session.
 
-Upgrading from 0.6.1 or earlier: an empty `db_path` used to mean the shared
-`~/.local/share/teresis/memory.db`. It now means the profile's own file, and the provider logs one
-warning when it creates that file while the shared one still exists. Nothing is copied. Set
-`db_path: shared` to keep using the shared database.
+Upgrading from 0.6.1 or earlier: an empty `db_path` used to mean the shared database. It now
+means the profile's own file. Nothing is copied, moved or deleted. When the shared file still
+exists, the provider logs one warning as it creates the profile file, and `teresis hermes install
+--activate` without `--db` stops and names both choices: `--db <shared path>` (or `db_path:
+shared`, plus `extra_scopes: user` for USER facts saved there) to keep those memories, or `--db
+$HERMES_HOME/teresis/memory.db` to start private.
+
+`shared` resolves the way the standalone CLI and MCP server do, in the environment Hermes runs in: `$TERESIS_DB` if set, else `$XDG_DATA_HOME/teresis/memory.db`, else `~/.local/share/teresis/memory.db`.
 
 ## Data, network and processes
 

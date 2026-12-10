@@ -204,7 +204,9 @@ def setup(home: Path | None = None, *, db: str | os.PathLike | None = None,
             elif hermes_profile:
                 from .hermes_install import activate
 
-                res = activate(hermes_profile, path, dry_run=dry_run)
+                # Without --db the profile keeps the Hermes default (its own private database),
+                # not the standalone MCP default.
+                res = activate(hermes_profile, path if db else None, dry_run=dry_run)
                 detail = f"{res['status']}: profile {res['profile']} -> {res['db']}"
                 status = "already" if res["status"] == "already" else "configured"
                 rows.append({"client": client.id, "name": client.name, "status": status, "detail": detail})
