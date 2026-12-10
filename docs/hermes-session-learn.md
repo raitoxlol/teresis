@@ -26,8 +26,10 @@ and repeated sightings both stay in quarantine.
 Known limit: with `teresis sync` between several machines, a peer that promoted
 a candidate automatically before it received the review-only mark can keep that
 row, and a stale peer's refused automatic promotion can hide a genuine review by
-timestamp. Both need `auto_extract` or multi-peer sync; a fix is tracked
-separately.
+timestamp. Also, with sync alone (no `auto_extract`), a peer that edits or pins
+its still-quarantined copy after another peer approved it can send the approved
+row back to quarantine on the next sync (newest write wins). A fix is tracked in
+issue #98.
 
 To try it, say “Actually, my editor is Helix, not Vim” in two separate primary
 Hermes sessions. End each session, then run `teresis review list --db PATH`
