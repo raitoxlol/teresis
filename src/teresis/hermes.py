@@ -379,7 +379,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 
     # -- lifecycle ---------------------------------------------------------
     def _db_path(self, hermes_home: str) -> str:
-        return str(_profile_db_path(str(self._config.get("db_path") or ""), hermes_home))
+        return str(_profile_db_path(str(self._config.get("db_path") or ""), hermes_home, in_hermes=True))
 
     def _prepare_db_dir(self, db_path: str) -> None:
         """Create the per-profile database folder private to the user, and say once when an older

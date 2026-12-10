@@ -114,7 +114,7 @@ def _profile_env_db(home: str | os.PathLike) -> Path | None:
     return found
 
 
-def _profile_db_path(configured: str, home: str | os.PathLike) -> Path:
+def _profile_db_path(configured: str, home: str | os.PathLike, *, in_hermes: bool = False) -> Path:
     """Resolve a ``plugins.teresis.db_path`` value.
 
     Empty means this profile's own database under its Hermes home. Sharing the Teresis database
@@ -123,8 +123,9 @@ def _profile_db_path(configured: str, home: str | os.PathLike) -> Path:
     if not raw:
         return profile_db_path(home)
     if raw.lower() == SHARED_DB:
-        # The provider resolves it inside Hermes, after the profile .env is loaded; match that here.
-        return _profile_env_db(home) or default_db_path()
+        # Inside Hermes the profile .env is already in the environment, resolved by Hermes' own
+        # loader: use it as is. Outside (CLI activation, import) approximate that loader.
+        return default_db_path() if in_hermes else (_profile_env_db(home) or default_db_path())
     path = Path(raw.replace("${HERMES_HOME}", os.fspath(home)).replace("$HERMES_HOME", os.fspath(home)))
     try:
         return path.expanduser()

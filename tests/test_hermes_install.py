@@ -173,6 +173,9 @@ class HermesActivationTests(unittest.TestCase):
         (self.home / ".env").write_text("TERESIS_DB=/p/first.db\nTERESIS_DB=/p/last.db\n", encoding="utf-8")
         self.assertEqual(_profile_env_db(self.home), Path("/p/last.db"))  # last wins, as in Hermes
         self.assertEqual(_profile_db_path("shared", self.home), Path("/p/last.db"))
+        # Inside Hermes the environment Hermes loaded wins over a reparse of the file.
+        with patch.dict(os.environ, {"TERESIS_DB": "/hermes/resolved.db"}):
+            self.assertEqual(_profile_db_path("shared", self.home, in_hermes=True), Path("/hermes/resolved.db"))
 
     def test_reactivating_a_profile_that_already_has_its_private_database_proceeds(self):
         self.values["memory.provider"] = "teresis"
