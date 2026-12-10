@@ -219,7 +219,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {"id": {"type": "string"}, "helpful": {"type": "boolean"}, "outcome": {"type": "string", "enum": ["helped", "stale", "wrong_here"]}, "agent": {"type": "string"}, "session": {"type": "string"}},
-            "required": ["id", "helpful"],
+            "required": ["id"],
         },
     },
     {
@@ -859,7 +859,9 @@ class Server:
                 raise ValueError("memory_why needs an id")
             return why_reply(s, [("", ids)], allowed=self._scope_ok if self._restricted() else None)
         if name == "memory_feedback":
-            r = s.feedback(a["id"], bool(a["helpful"]), by=self._agent(a), outcome=a.get("outcome"), agent=a.get("agent") or self._agent(a), session=a.get("session"))
+            if "helpful" not in a and not a.get("outcome"):
+                raise ValueError("memory_feedback needs helpful or outcome")
+            r = s.feedback(a["id"], bool(a.get("helpful", a.get("outcome") == "helped")), by=self._agent(a), outcome=a.get("outcome"), agent=a.get("agent") or self._agent(a), session=a.get("session"))
             return f"importance now {r['importance']}" + (" (flagged for review)" if r["flagged"] else ""), r
         if name == "memory_dream":
             scope = a.get("scope") or None

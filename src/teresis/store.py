@@ -2253,6 +2253,7 @@ class MemoryStore:
             if outcome == "helped":
                 meta["helpful_count"] = int(meta.get("helpful_count") or 0) + 1
                 meta["last_confirmed_at"] = now
+                meta.pop("stale_count", None)  # fresh confirmation clears the confirm? prompt
                 add_identity(meta, "helped_agents", agent or by)
                 add_identity(meta, "helped_sessions", session)
                 if verified or by == "human":
