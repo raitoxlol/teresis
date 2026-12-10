@@ -11,6 +11,7 @@ from typing import Any
 
 from . import provenance as P
 from . import rendering as _rendering
+from .citation import citation
 from .review import day_of
 
 _SAID = {
@@ -83,6 +84,7 @@ def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
         "agent": m.agent,
         "source_file": meta.get("source_file") or None,
         "session_id": meta.get("session_id") or None,
+        "citation": citation(m),
         "created": day_of(m.created_at),
         "status": status,
         "superseded_by": succ_id,
@@ -127,6 +129,7 @@ def _lines(r: dict[str, Any], injected: str = "") -> list[str]:
     if r.get("profile"):
         said += f", profile {r['profile']}"
     lines.append(f"- source: {said}, {r['created']}")
+    lines.append(f"- citation: {r['citation']}")
     if r.get("kept_via"):
         lines.append(f"- kept via: {r['kept_via']}")
     for v in r.get("replaced") or []:

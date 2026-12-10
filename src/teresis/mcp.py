@@ -8,6 +8,7 @@ import sys
 from typing import Any, Callable, TextIO
 
 from . import __version__
+from . import dream
 from . import rendering as _rendering
 from . import temporal as _temporal
 from . import text as _text
@@ -232,6 +233,19 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "memory_dream",
+        "description": "Get read-only proposals for pending candidates, likely duplicates, contradictions, and "
+        "recent changes to keyed facts.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scope": {"type": "string", "description": "Exact scope. Omit to use all available scopes."},
+                "days": {"type": "integer", "default": dream.DEFAULT_DAYS, "minimum": 1},
+                "limit": {"type": "integer", "default": dream.DEFAULT_LIMIT, "minimum": 1, "maximum": MAX_LIMIT},
+            },
+        },
+    },
+    {
         "name": "memory_stats",
         "description": "Counts per scope and store configuration.",
         "inputSchema": {"type": "object", "properties": {}},
@@ -239,7 +253,7 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 _READONLY = {"memory_recall", "memory_get", "memory_timeline", "memory_graph", "memory_context",
-             "memory_history", "memory_stats", "memory_conflicts", "memory_why"}
+             "memory_history", "memory_stats", "memory_conflicts", "memory_dream", "memory_why"}
 for _t in TOOLS:
     _t["annotations"] = {"readOnlyHint": _t["name"] in _READONLY, "destructiveHint": _t["name"] == "memory_forget"}
 
@@ -847,6 +861,30 @@ class Server:
         if name == "memory_feedback":
             r = s.feedback(a["id"], bool(a["helpful"]), by=self._agent(a), outcome=a.get("outcome"), agent=a.get("agent") or self._agent(a), session=a.get("session"))
             return f"importance now {r['importance']}" + (" (flagged for review)" if r["flagged"] else ""), r
+        if name == "memory_dream":
+            scope = a.get("scope") or None
+            self._require_scopes(scope)
+            days = a.get("days", dream.DEFAULT_DAYS)
+            if type(days) is not int or days < 1:
+                raise ValueError("days must be a positive integer")
+            data = dream.digest(s, scope=scope, days=days, allowed=self._scope_ok if self._restricted() else None,
+                                limit=_clamp_int(a.get("limit", dream.DEFAULT_LIMIT), 1, MAX_LIMIT))
+            omitted = {}
+            for section in dream.SECTIONS:
+                kept, used = [], 0
+                for item in data[section]:
+                    for row in (item["older"], item["newer"]) if "older" in item else (item,):
+                        row["content"] = _clip(row["content"])
+                    used += len(json.dumps(item, ensure_ascii=False))
+                    if used > (MAX_TOOL_OUTPUT_CHARS - 1000) // len(dream.SECTIONS):
+                        break
+                    kept.append(item)
+                if len(kept) < len(data[section]):
+                    omitted[section] = len(data[section]) - len(kept)
+                data[section] = kept
+            if omitted:
+                data["omitted"] = omitted
+            return dream.format_text(data), data
         if name == "memory_conflicts":
             limit = _clamp_int(a.get("limit", 20), 1, MAX_LIMIT)
             if a.get("scope"):

@@ -193,9 +193,10 @@ class MemoryStore:
         weights: Weights | None = None,
         clock=time.time,
         busy_timeout: float = 30.0,
+        read_only: bool = False,
     ):
         self.path = Path(path) if path is not None else default_db_path()
-        if str(self.path) != ":memory:":
+        if not read_only and str(self.path) != ":memory:":
             self.path.parent.mkdir(parents=True, exist_ok=True)
         self.embedder = _embed.from_env() if embedder == "env" else embedder
         self.reranker = _embed.reranker_from_env() if reranker == "env" else reranker
@@ -224,7 +225,19 @@ class MemoryStore:
         self._busy = max(0.0, float(busy_timeout))
         self.read_only = False
         self._ident: tuple[int, int] | None = None
-        self._open()
+        if read_only:
+            uri = f"{self.path.resolve().as_uri()}?mode=ro"
+            self._conn = sqlite3.connect(uri, uri=True, isolation_level=None,
+                                         check_same_thread=False, timeout=self._busy)
+            self._conn.row_factory = sqlite3.Row
+            try:
+                _ensure_openable(self._conn, self.path)
+            except BaseException:
+                self._conn.close()
+                raise
+            self.read_only = True
+        else:
+            self._open()
 
     # ------------------------------------------------------------------ infra
     def _file_ident(self) -> tuple[int, int] | None:
@@ -2283,8 +2296,9 @@ class MemoryStore:
         stale facts to resolve with a key, update, or forget. Lexical overlap between ``low`` and ``high``."""
         active, aparams = self._active_sql("m")
         scope_sql, sparams = self._scope_filter(scope, False)
-        if scope is None and allowed is not None:
-            ok = [r[0] for r in self._q(f"SELECT DISTINCT m.scope FROM memories m WHERE {active}", aparams)
+        if allowed is not None:
+            ok = [r[0] for r in self._q(
+                f"SELECT DISTINCT m.scope FROM memories m WHERE {active} AND {scope_sql}", [*aparams, *sparams])
                   if allowed(r[0])]
             if not ok:
                 return []
@@ -2812,8 +2826,9 @@ class MemoryStore:
                 )
             done += len(rows)
 
-    def export(self) -> Iterator[dict[str, Any]]:
-        for r in self._q("SELECT * FROM memories ORDER BY created_at"):
+    def export(self, *, scope: str | Sequence[str] | None = None) -> Iterator[dict[str, Any]]:
+        where, params = self._scope_filter(scope, False)
+        for r in self._q(f"SELECT m.* FROM memories m WHERE {where} ORDER BY created_at", params):
             yield Memory.from_row(r).to_dict()
 
     def import_(self, records: Iterable[dict[str, Any]]) -> int:
