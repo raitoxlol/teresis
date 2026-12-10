@@ -2233,7 +2233,11 @@ class MemoryStore:
     def feedback(self, memory_id: str, helpful: bool, *, step: float = 0.1, by: str | None = None,
                  verified: bool = False, outcome: str | None = None, agent: str | None = None,
                  session: str | None = None, where: str | None = None) -> dict[str, Any]:
-        """Record backward-compatible helpful feedback plus an optional outcome and caller context."""
+        """Record backward-compatible helpful feedback plus an optional outcome.
+
+        ``agent`` and ``session`` must come from trusted context (the host, not the model or an MCP
+        argument); they feed the distinct-reporter counts. Without them, feedback still counts and
+        confirms, but adds no distinct-reporter strength. ``by`` is display/verification only."""
         outcome = outcome or ("helped" if helpful else "stale")
         # Caller-supplied identities land in meta: scrub them like any other stored text.
         # Non-strings are dropped, never stored as-is.
@@ -2262,7 +2266,7 @@ class MemoryStore:
                 meta["helpful_count"] = _count(meta.get("helpful_count")) + 1
                 meta["last_confirmed_at"] = now
                 meta.pop("stale_count", None)  # fresh confirmation clears the confirm? prompt
-                add_identity(meta, "helped_agents", _t(agent or by))
+                add_identity(meta, "helped_agents", _t(agent))
                 add_identity(meta, "helped_sessions", _t(session))
                 if verified or by == "human":
                     meta["verified_at"] = now
@@ -2276,7 +2280,7 @@ class MemoryStore:
                 # Hashed (strength.tag), so a shared memory never reveals who reported or from where.
                 place = meta["wrong_here"].get(_t(where))
                 if not isinstance(place, dict): place = meta["wrong_here"][_t(where)] = {}
-                place[_t(agent or by)] = now
+                place[_t(agent)] = now
                 _bound_reports(meta["wrong_here"])
             c.execute("UPDATE memories SET importance=min(1.0,max(0.0,importance+?)), meta=? WHERE id=?", [delta, json.dumps(meta, sort_keys=True), memory_id])
         m = self.get(memory_id)

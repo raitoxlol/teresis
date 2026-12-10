@@ -493,6 +493,10 @@ class Server:
         self.store = store
         self.read_scopes = [default_scope] if isinstance(default_scope, str) else list(default_scope)
         self.write_scope = self.read_scopes[0]
+        # Trusted reporter for outcome feedback: a callable returning (agent, session), set only by an
+        # embedding host that knows who is calling (the Hermes provider). Caller-supplied agent and
+        # session fields, and the MCP client name, are never treated as identity.
+        self.reporter = None
         self.scope_guard = scope_guard
         self.allow_private = allow_private
         self.client_name: str | None = None  # from initialize.clientInfo.name
@@ -864,7 +868,9 @@ class Server:
                     raise ValueError(f"memory_feedback {f} must be a string")
             if "helpful" not in a and not a.get("outcome"):
                 raise ValueError("memory_feedback needs helpful or outcome")
-            r = s.feedback(a["id"], bool(a.get("helpful", a.get("outcome") == "helped")), by=self._agent(a), outcome=a.get("outcome"), agent=a.get("agent") or self._agent(a), session=a.get("session"), where=self.write_scope)
+            agent, session = self.reporter() if self.reporter else (None, None)
+            r = s.feedback(a["id"], bool(a.get("helpful", a.get("outcome") == "helped")), by=self._agent(a),
+                           outcome=a.get("outcome"), agent=agent, session=session, where=self.write_scope)
             return f"importance now {r['importance']}" + (" (flagged for review)" if r["flagged"] else ""), r
         if name == "memory_dream":
             scope = a.get("scope") or None

@@ -235,8 +235,10 @@ class Round5Tests(unittest.TestCase):
             srv.call_tool("memory_feedback", {"id": self.mid, "outcome": "wrong_here", "agent": "same"})
         wh = self.s.get(self.mid).meta["wrong_here"]
         t = self.s.reporter_tag
-        self.assertIn(t("same"), wh[t("project/a")])
-        self.assertIn(t("same"), wh[t("project/b")])
+        # Caller-supplied agent is not identity: recorded per server scope only.
+        self.assertEqual(wh[t("project/a")], {"": wh[t("project/a")][""]})
+        self.assertIn(t("project/b"), wh)
+        self.assertNotIn(t("same"), str(wh))
         self.assertNotIn("project/a", str(wh))
 
     def test_malformed_values_do_not_prompt(self):
@@ -287,6 +289,54 @@ class Round9Tests(unittest.TestCase):
         self.assertLessEqual(len(wh), MAX_IDENTITIES)
         self.assertTrue(all(len(v) <= MAX_IDENTITIES for v in wh.values()))
         self.assertIn(s.reporter_tag(f"scope{MAX_IDENTITIES + 9}"), wh)  # newest kept
+
+
+class TrustedIdentityTests(unittest.TestCase):
+    """Only host-supplied identity feeds distinct-reporter counts."""
+
+    def setUp(self):
+        self.s = MemoryStore(":memory:", embedder=None, reranker=None)
+        self.addCleanup(self.s.close)
+        self.mid = self.s.remember(FACT, scope="global", kind="fact").id
+
+    def test_mcp_arguments_and_client_name_never_count(self):
+        srv = Server(self.s)
+        srv.client_name = "some-client"
+        for i in range(5):
+            srv.call_tool("memory_feedback", {"id": self.mid, "outcome": "helped",
+                                              "agent": f"agent-{i}", "session": f"sess-{i}"})
+        meta = self.s.get(self.mid).meta
+        self.assertEqual(meta["helpful_count"], 5)          # outcome still recorded
+        self.assertIn("last_confirmed_at", meta)
+        self.assertNotIn("helped_agents", meta)             # but no identity aggregation
+        self.assertNotIn("helped_sessions", meta)
+        from teresis.strength import prior
+        self.assertEqual(prior(meta), 1.0)
+
+    def test_legacy_helpful_call_still_works(self):
+        _, r = Server(self.s).call_tool("memory_feedback", {"id": self.mid, "helpful": True})
+        self.assertEqual(r["outcome"], "helped")
+
+    def test_host_reporter_is_used_and_overrides_arguments(self):
+        srv = Server(self.s)
+        srv.reporter = lambda: ("hermes/p1", "sess-real")
+        srv.call_tool("memory_feedback", {"id": self.mid, "outcome": "helped",
+                                          "agent": "spoof", "session": "spoof"})
+        meta = self.s.get(self.mid).meta
+        t = self.s.reporter_tag
+        self.assertEqual(meta["helped_agents"], [t("hermes/p1")])
+        self.assertEqual(meta["helped_sessions"], [t("sess-real")])
+        self.assertNotIn(t("spoof"), str(meta))
+
+    def test_hermes_ignores_model_supplied_agent(self):
+        p = TeresisMemoryProvider({"db_path": ":memory:", "scope": SCOPE, "embed": "",
+                                   "rerank": "", "capture_turns": False})
+        self.addCleanup(p.shutdown)
+        p.initialize("sess-h", platform="cli")
+        mid = p._store.remember(FACT, scope=SCOPE, kind="fact", source="hermes:memory-tool").id
+        p.handle_tool_call("memory_feedback", {"id": mid, "outcome": "helped", "agent": "spoof"})
+        meta = p._store.get(mid).meta
+        self.assertEqual(meta["helped_agents"], [p._store.reporter_tag(f"hermes/{p._identity}")])
 
 
 if __name__ == "__main__":

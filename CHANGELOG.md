@@ -239,4 +239,4 @@ This release was written and tested with AI assistance.
 
 ## Unreleased
 
-- Add outcome-weighted memory strength from distinct helped agents and sessions, with stale confirmation notes in Hermes packets.
+- Add outcome-weighted memory strength from distinct helped agents and sessions (trusted host identity only; MCP agent/session arguments never count as identity), with stale confirmation notes in Hermes packets.

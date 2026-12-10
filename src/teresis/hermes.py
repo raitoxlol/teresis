@@ -399,6 +399,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             raise
         self._init_error = ""
         self._server = Server(self._store, default_scope=self._read_scopes, scope_guard=self._scope_allowed)
+        # Feedback identity comes from this provider (profile + session), never from tool arguments.
+        self._server.reporter = lambda: (f"hermes/{self._identity}", self._session_id)
         self._server.touch = self._write_enabled  # subagent/cron/flush recall writes no bookkeeping
         if embedder and self._write_enabled:
             self._capture_indexer = _CaptureIndexer(self._store, embedder, hermes_home)
@@ -823,10 +825,6 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             if tool_name in ("memory_remember", "memory_update") or is_block_write:
                 # The provider, not the model, says who wrote it: this Hermes profile.
                 args["agent"] = f"hermes/{self._identity}"
-            if tool_name == "memory_feedback":
-                # Outcome context comes from the provider: this profile and this session.
-                args["agent"] = f"hermes/{self._identity}"
-                args["session"] = self._session_id  # never trust a caller-supplied session
             # Keep unscoped maintenance tools within this profile's regular read scopes.
             if tool_name in {"memory_conflicts", "memory_dream"} and not args.get("scope"):
                 args["scope"] = list(dict.fromkeys([*self._read_scopes, "global"]))
