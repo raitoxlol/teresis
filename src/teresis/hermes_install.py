@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 
 from .hermes_setup import (
+    _profile_env_db,
     PLUGIN_KEY,
     _PLUGIN_INIT,
     _profile_db_path,
@@ -115,33 +116,6 @@ def _validate_db(path: Path, dry_run: bool) -> None:
         raise ValueError(f"Teresis db_path directory {parent} is not writable")
 
 
-def _dotenv_value(raw: str) -> str:
-    """A dotenv value: a quoted value is what is inside the quotes; an unquoted one runs to an
-    inline `` #`` comment (``#`` with whitespace before it), trailing space removed. ``#`` or
-    spaces inside an unquoted path are kept."""
-    raw = raw.strip()
-    if raw[:1] in ("'", '"'):
-        end = raw.find(raw[0], 1)
-        return raw[1:end] if end > 0 else ""
-    m = re.search(r"\s#", raw)
-    return (raw[:m.start()] if m else raw).strip()
-
-
-def _profile_env_db(home: Path) -> Path | None:
-    """``TERESIS_DB`` from the profile's ``.env`` (Hermes loads it into the provider's environment).
-    Only that one key is parsed; nothing else from the file is kept."""
-    try:
-        lines = (home / ".env").read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return None
-    for line in lines:
-        key, sep, value = line.strip().removeprefix("export ").partition("=")
-        if sep and key.strip() == "TERESIS_DB":
-            value = _dotenv_value(value)
-            return Path(value).expanduser() if value else None
-    return None
-
-
 def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool = False,
              capture_turns: bool | None = None, import_existing: bool | None = None) -> dict[str, str]:
     """Install and select Teresis without switching away from another provider or pin.
@@ -240,6 +214,8 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
                 or not (dest / "plugin.yaml").is_file() or not (dest / "teresis/hermes.py").is_file()):
             raise ValueError("a non-Teresis-CLI plugin already occupies this slot; use Hermes' native memory setup")
         stale = _copy_is_stale(dest)
+        # The old plugin wrote USER facts to the shared ``user`` scope; this one keeps them per profile.
+        old_shared_user = stale and "share_user_scope" not in (dest / "teresis/hermes.py").read_text(encoding="utf-8")
         if stale:
             old = _plugin_version((dest / "plugin.yaml").read_text(encoding="utf-8"))
             new = _plugin_version(package_text("plugin.yaml"))
@@ -274,6 +250,10 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
                      if get(key) is None and not (capture_turns and key == _CAPTURE_KEY)]
             if unset:
                 result["defaults_now_off"] = unset
+        extra = get("plugins.teresis.extra_scopes")
+        if (old_shared_user and get("plugins.teresis.share_user_scope") is None
+                and "user" not in [s.strip("/ ") for s in str(extra or "").split(",")]):
+            result["user_scope_now_private"] = True
 
     def capture_on() -> bool:
         value = get(_CAPTURE_KEY)

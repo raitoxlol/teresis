@@ -51,11 +51,48 @@ def truthy(value: Any) -> bool:
     return value is True or (isinstance(value, str) and value.strip().lower() in ("1", "true", "yes", "on"))
 
 
-def profile_user_scope(identity: str) -> str:
-    """Where this profile keeps USER facts when the shared ``user`` scope is not chosen:
-    ``hermes/<profile>/user``, whatever the write ``scope``. A configured scope can be shared by
-    several profiles (``project/alpha``, ``hermes/team``); a profile's USER facts must not be."""
-    return f"hermes/{identity}/user"
+def profile_user_scope(scope: str, identity: str) -> str:
+    """Where this profile keeps USER facts when the shared ``user`` scope is not chosen.
+
+    ``hermes/<profile>/user`` for the default write scope ``hermes/<profile>``. Any other write
+    scope may be shared by several profiles (``project/alpha``, ``hermes/team``), and two Hermes
+    roots may both have a profile named ``work``, so the USER scope keys on both:
+    ``hermes/<profile>/user/<scope with / as .>``. Every form stays under ``hermes/<profile>/user``,
+    which scope_allowed only opens through an explicit USER read scope."""
+    scope = scope.strip("/ ")
+    own = f"hermes/{identity}"
+    return f"{own}/user" if scope == own else f"{own}/user/{scope.replace('/', '.')}"
+
+
+def _dotenv_value(raw: str) -> str:
+    """A dotenv value as Hermes' loader reads it: inside double quotes, backslash escapes apply
+    (``\\"``, ``\\\\``); inside single quotes the text is literal; an unquoted value runs to an
+    inline `` #`` comment, trailing space removed, keeping ``#`` or spaces inside a path."""
+    raw = raw.strip()
+    if raw[:1] == '"':
+        m = re.match(r'"((?:\\.|[^"\\])*)"', raw)
+        return re.sub(r"\\(.)", r"\1", m.group(1)) if m else ""
+    if raw[:1] == "'":
+        end = raw.find("'", 1)
+        return raw[1:end] if end > 0 else ""
+    m = re.search(r"\s#", raw)
+    return (raw[:m.start()] if m else raw).strip()
+
+
+def _profile_env_db(home: str | os.PathLike) -> Path | None:
+    """``TERESIS_DB`` from the profile's ``.env``, which Hermes loads into the provider's
+    environment; the last assignment wins, as in Hermes. Only that one key is parsed."""
+    try:
+        lines = (Path(home) / ".env").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    found = None
+    for line in lines:
+        key, sep, value = line.strip().removeprefix("export ").partition("=")
+        if sep and key.strip() == "TERESIS_DB":
+            value = _dotenv_value(value)
+            found = Path(value).expanduser() if value else None
+    return found
 
 
 def _profile_db_path(configured: str, home: str | os.PathLike) -> Path:
@@ -67,7 +104,8 @@ def _profile_db_path(configured: str, home: str | os.PathLike) -> Path:
     if not raw:
         return profile_db_path(home)
     if raw.lower() == SHARED_DB:
-        return default_db_path()
+        # The provider resolves it inside Hermes, after the profile .env is loaded; match that here.
+        return _profile_env_db(home) or default_db_path()
     path = Path(raw.replace("${HERMES_HOME}", os.fspath(home)).replace("$HERMES_HOME", os.fspath(home)))
     try:
         return path.expanduser()
@@ -206,7 +244,7 @@ def import_memories(
     target_scope = (scope or cfg.get("scope") or default_scope).strip()
     if not user_scope:  # USER.md stays in this profile unless sharing the user scope was chosen
         user_scope = ("user" if truthy(cfg.get("share_user_scope"))
-                      else profile_user_scope(identity))
+                      else profile_user_scope(target_scope, identity))
 
     mem_dir = home / "memories"
     # (file, scope, kind); MEMORY.md is written first, as before.

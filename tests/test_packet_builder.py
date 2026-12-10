@@ -323,7 +323,7 @@ class LegacyParityTests(ProviderMixin, unittest.TestCase):
         args, kwargs = spy.call_args
         self.assertIs(kwargs["inherit"], False)
         # USER facts belong to the profile identity (default), not to the configured write scope.
-        self.assertEqual(list(args[2]), [SCOPE, "global", "hermes/default/user", "user"])
+        self.assertEqual(list(args[2]), [SCOPE, "global", "hermes/default/user/hermes.replay", "user"])
         self.assertIn(mine, p._last_ids)
         self.assertIn(shared, p._last_ids)
         for hidden in (parent, other):

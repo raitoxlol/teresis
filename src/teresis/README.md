@@ -48,8 +48,18 @@ shared`, plus `extra_scopes: user` for USER facts saved there) to keep those mem
 $HERMES_HOME/teresis/memory.db` to start private.
 
 USER facts (native USER writes, extracted preferences, `USER.md` import) go to
-`hermes/<profile>/user` whatever `scope` is set to, so profiles that share a write scope still keep
-USER facts apart unless `share_user_scope: true`.
+`hermes/<profile>/user` with the default `scope`, and to `hermes/<profile>/user/<scope with / as .>`
+with any other scope (for example `hermes/atlas/user/project.alpha`). Profiles that share a write
+scope, and same-named profiles in different Hermes homes with different scopes, keep USER facts
+apart unless `share_user_scope: true`. Another profile reads them only when it lists that exact
+scope in `extra_scopes`.
+
+After an upgrade from a plugin that wrote USER facts to the shared `user` scope, those facts stay
+where they are and are not read by default; the provider logs a warning and `teresis hermes install
+--activate` prints the command to keep reading them (`extra_scopes: user`).
+
+`shared` also honours `TERESIS_DB` from the profile's `.env`, which Hermes loads before the
+provider starts.
 
 `shared` resolves the way the standalone CLI and MCP server do, in the environment Hermes runs in: `$TERESIS_DB` if set, else `$XDG_DATA_HOME/teresis/memory.db`, else `~/.local/share/teresis/memory.db`.
 

@@ -394,12 +394,28 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                 "copied. To keep using it, set plugins.teresis.db_path to 'shared' (and extra_scopes to 'user' for "
                 "USER facts saved there).", path, legacy)
 
+    def _note_unread_legacy_user(self) -> None:
+        """Say once when this database holds shared ``user`` facts this profile no longer reads
+        (an upgrade from a plugin that wrote USER facts there), instead of hiding them silently."""
+        if "user" in self._read_scopes or not self._store:
+            return
+        try:
+            row = self._store._conn.execute(
+                "SELECT 1 FROM memories WHERE scope = 'user' AND deleted_at IS NULL "
+                "AND superseded_by IS NULL LIMIT 1").fetchone()
+        except Exception:
+            return
+        if row:
+            log.warning("teresis: this database has facts in the shared 'user' scope that this profile does not "
+                        "read (USER facts are now kept per profile). To read them, set "
+                        "plugins.teresis.extra_scopes to 'user'. Nothing was moved.")
+
     def initialize(self, session_id: str, **kwargs) -> None:
         hermes_home = str(kwargs.get("hermes_home") or resolve_hermes_home())
         identity = str(kwargs.get("agent_identity") or "default").strip() or "default"
         self._scope = (str(self._config.get("scope") or "").strip("/ ") or f"hermes/{identity}")
         extra = [s.strip("/ ") for s in str(self._config.get("extra_scopes") or "").split(",") if s.strip("/ ")]
-        profile_user_scope = _profile_user_scope(identity)
+        profile_user_scope = _profile_user_scope(self._scope, identity)
         self._profile_user_scope = profile_user_scope
         self._user_scope = "user" if _truthy(self._config.get("share_user_scope", False)) else profile_user_scope
         self._read_scopes = list(dict.fromkeys([self._scope, profile_user_scope, self._user_scope, *extra]))
@@ -424,6 +440,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             self._prepare_db_dir(db_path)
             self._store = MemoryStore(db_path, embedder=embedder, reranker=reranker,
                                       busy_timeout=float(self._config.get("busy_timeout", 5)))
+            self._note_unread_legacy_user()
         except Exception as exc:
             self._init_error = f"{type(exc).__name__}: {exc}"
             raise

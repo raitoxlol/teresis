@@ -153,12 +153,17 @@ class HermesActivationTests(unittest.TestCase):
         self.assertFalse(hidden.exists())
 
     def test_dotenv_values_are_read_like_dotenv(self):
-        from teresis.hermes_install import _dotenv_value
+        from teresis.hermes_setup import _dotenv_value
         cases = {'"/p/legacy.db" # old DB': "/p/legacy.db", "'/p/a b.db'": "/p/a b.db",
                  "/p/legacy#archive.db": "/p/legacy#archive.db", "/p/legacy data.db": "/p/legacy data.db",
                  "/p/x.db  # note": "/p/x.db", "": ""}
+        cases.update({'"/p/a\\"b.db"': '/p/a"b.db', "'/p/x\\y.db'": "/p/x\\y.db"})
         for raw, want in cases.items():
             self.assertEqual(_dotenv_value(raw), want, raw)
+        from teresis.hermes_setup import _profile_db_path, _profile_env_db
+        (self.home / ".env").write_text("TERESIS_DB=/p/first.db\nTERESIS_DB=/p/last.db\n", encoding="utf-8")
+        self.assertEqual(_profile_env_db(self.home), Path("/p/last.db"))  # last wins, as in Hermes
+        self.assertEqual(_profile_db_path("shared", self.home), Path("/p/last.db"))
 
     def test_reactivating_a_profile_that_already_has_its_private_database_proceeds(self):
         self.values["memory.provider"] = "teresis"
@@ -418,6 +423,18 @@ class HermesActivationTests(unittest.TestCase):
         self.assertEqual(res["status"], "updated")
         self.assertNotIn("defaults_now_off", res)
         self.assertEqual(res["capture_turns"], "on")
+
+    def test_upgrade_from_a_shared_user_plugin_says_user_facts_are_no_longer_read(self):
+        # Sol round 5: a pinned 0.6.1 profile must not lose sight of its USER facts silently.
+        activate("work", self.db)
+        dest, _, _ = self._make_stale_copy("0.6.1")
+        (dest / "teresis" / "hermes.py").write_text("# old plugin: USER facts in 'user'\n", encoding="utf-8")
+        res = activate("work", self.db)
+        self.assertTrue(res.get("user_scope_now_private"))
+        self._make_stale_copy("0.6.1")
+        (dest / "teresis" / "hermes.py").write_text("# old plugin\n", encoding="utf-8")
+        self.values["plugins.teresis.extra_scopes"] = "user"
+        self.assertNotIn("user_scope_now_private", activate("work", self.db))
 
     def test_upgrade_from_0_2_or_later_has_no_defaults_note(self):
         activate("work", self.db)

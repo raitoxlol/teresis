@@ -116,7 +116,7 @@ def _packet(args) -> int:
             options=opts, inherit=False, trivial=_is_trivial,
             # Like Hermes: a selected profile USER scope (hermes/<profile>/user) takes precedence
             # over the shared ``user`` scope, whatever the write scope is.
-            profile_user_scope=next((s for s in scopes if re.fullmatch(r"hermes/[^/]+/user", s)), None))
+            profile_user_scope=next((s for s in scopes if re.fullmatch(r"hermes/[^/]+/user(/[^/]+)?", s)), None))
     except (KeyError, ValueError, RuntimeError, sqlite3.Error) as exc:
         print(f"teresis: {error_text(exc)}", file=sys.stderr)
         return 1
@@ -345,7 +345,7 @@ def build_parser() -> argparse.ArgumentParser:
     him.add_argument("--home", default=None, help="Hermes home or profile dir (default $HERMES_HOME or ~/.hermes)")
     him.add_argument("--scope", default=None, help="target scope for MEMORY.md (default from config.yaml)")
     him.add_argument("--user-scope", default=None,
-                     help="target scope for USER.md (default: hermes/<profile>/user, private to the profile; "
+                     help="target scope for USER.md (default: hermes/<profile>/user[/<scope>], private to the profile; "
                           "'user' shares it with other profiles and MCP agents)")
     him.add_argument("--dry-run", action="store_true", help="count entries without writing")
 
@@ -486,6 +486,11 @@ def main(argv: list[str] | None = None) -> int:
                               f"and this profile does not set {them}, so {them} will be off. To keep {them} on:")
                         for key in res["defaults_now_off"]:
                             print(f"  hermes --profile {profile_arg} config set {key} true")
+                    if res.get("user_scope_now_private"):
+                        print("Note: the old plugin saved USER facts to the shared 'user' scope. This version saves them "
+                              "per profile and no longer reads 'user' by default; nothing was moved. To keep reading "
+                              "those facts:")
+                        print(f"  hermes --profile {profile_arg} config set plugins.teresis.extra_scopes user")
                     if args.dry_run:
                         if res.get("capture_turns") == "planned":
                             print("planned: turn capture on")
