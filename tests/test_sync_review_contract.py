@@ -82,7 +82,7 @@ class ReviewOnlySyncContract(Peers):
         self.send(a, b)
         self.assertEqual(self.state(b, mid), ("candidate", None, True))
 
-    def test_rejected_promotion_does_not_mask_an_earlier_review(self):  # case 2 in #98
+    def test_newer_unreviewed_promotion_sends_a_review_back_to_the_queue(self):  # case 2 in #98
         a, b, c = self.peer("a"), self.peer("b"), self.peer("c")
         mid = self.learn(a)
         self.send(a, b)
@@ -93,10 +93,10 @@ class ReviewOnlySyncContract(Peers):
         self.auto_promote(c, mid)  # stale peer at T+2
         self.send(c, a)
         self.assertEqual(self.state(a, mid)[0], "candidate")
-        self.send(b, a)
-        self.assertEqual(self.state(a, mid)[:2], ("preference", "review"))
+        self.send(b, a)  # the older approval does not outrank the newer copy: fail closed
+        self.assertEqual(self.state(a, mid)[:2], ("candidate", None))
 
-    def test_newer_quarantined_copy_never_undoes_a_review(self):  # case 3 in #98
+    def test_newer_quarantined_copy_sends_a_review_back_to_the_queue(self):  # case 3 in #98
         a, b = self.peer("a"), self.peer("b")
         mid = self.learn(a)
         self.send(a, b)
@@ -105,7 +105,12 @@ class ReviewOnlySyncContract(Peers):
         self.tick()
         b.update(mid, pinned=True)  # b pins its still-quarantined copy later
         self.send(b, a)
-        self.assertEqual(self.state(a, mid)[:2], ("preference", "review"))
+        self.assertEqual(self.state(a, mid)[:2], ("candidate", None))
+        self.assertTrue(a.get(mid).pinned)
+        self.send(a, b)
+        self.assertEqual(self.state(b, mid)[:2], ("candidate", None))
+        self.tick()
+        review.promote(a, mid, by="review")  # approving again restores it everywhere
         self.send(a, b)
         self.assertEqual(self.state(b, mid)[:2], ("preference", "review"))
 
@@ -150,7 +155,7 @@ class ReviewOnlySyncContract(Peers):
         self.send(b, a)
         self.assertEqual(a.get(mid).superseded_by, new)
 
-    def test_newer_unreviewed_promotion_never_replaces_a_review(self):
+    def test_newer_unreviewed_promotion_never_stands(self):
         a, b = self.peer("a"), self.peer("b")
         mid = self.learn(a)
         self.send(a, b)
@@ -159,7 +164,7 @@ class ReviewOnlySyncContract(Peers):
         self.tick()
         self.auto_promote(b, mid)  # legacy peer, newer
         self.send(b, a)
-        self.assertEqual(self.state(a, mid)[:2], ("preference", "ui-review"))
+        self.assertEqual(self.state(a, mid)[:2], ("candidate", None))
 
     def test_older_mark_reaches_a_newer_pinned_candidate(self):
         a, b = self.peer("a"), self.peer("b")
@@ -191,7 +196,7 @@ class ReviewOnlySyncContract(Peers):
         real = sync.merge(b, batch)
         self.assertEqual(dry, real)
 
-    def test_older_approval_keeps_newer_local_tags(self):
+    def test_older_approval_does_not_override_newer_local_edit(self):
         a, b = self.peer("a"), self.peer("b")
         mid = self.learn(a)
         self.send(a, b)
@@ -200,11 +205,11 @@ class ReviewOnlySyncContract(Peers):
         self.tick()
         b.update(mid, tags=["candidate", "synthetic-local"])
         self.send(a, b)
-        self.assertEqual(self.state(b, mid)[:2], ("preference", "review"))
+        self.assertEqual(self.state(b, mid)[:2], ("candidate", None))
         self.assertIn("synthetic-local", b.get(mid).tags)
-        self.assertNotIn("candidate", b.get(mid).tags)
+        self.assertIn("candidate", b.get(mid).tags)
 
-    def test_older_mark_survives_on_an_approved_copy(self):
+    def test_older_mark_reaches_a_newer_legacy_promotion(self):
         a, b, c = self.peer("a"), self.peer("b"), self.peer("c")
         mid = a.remember(TEXT, scope="user", kind="candidate", tags=["candidate"], source="hermes:pre-compress",
                          meta={"candidate_kind": "preference"}).id
@@ -218,7 +223,7 @@ class ReviewOnlySyncContract(Peers):
         self.tick()
         self.auto_promote(c, mid)  # legacy peer, newest
         self.send(c, b)
-        self.assertEqual(self.state(b, mid), ("preference", "review", True))
+        self.assertEqual(self.state(b, mid), ("candidate", None, True))
 
     def test_latest_approval_wins_within_one_batch(self):
         a, b, c = self.peer("a"), self.peer("b"), self.peer("c")
@@ -257,7 +262,7 @@ class ReviewOnlySyncContract(Peers):
         self.send(a, b)
         self.assertEqual(self.state(b, mid)[:2], ("preference", "review"))
 
-    def test_peer_pin_keeps_approved_importance(self):
+    def test_peer_pin_that_missed_the_approval_goes_back_to_review(self):
         a, b = self.peer("a"), self.peer("b")
         mid = self.learn(a)
         self.send(a, b)
@@ -268,7 +273,8 @@ class ReviewOnlySyncContract(Peers):
         b.update(mid, pinned=True)
         self.send(b, a)
         self.assertTrue(a.get(mid).pinned)
-        self.assertEqual(a.get(mid).importance, approved)
+        self.assertEqual(self.state(a, mid)[:2], ("candidate", None))
+        self.assertLessEqual(a.get(mid).importance, approved)
 
     def test_record_from_another_scope_never_changes_the_row(self):
         a = self.peer("a")
@@ -305,9 +311,8 @@ class ReviewOnlySyncContract(Peers):
                 dst = self.peer(f"dst{i}")
                 sync.merge(dst, [dict(r) for r in snap0])
                 sync.merge(dst, [dict(r) for snap in order for r in snap])
-                # Either the reviewer's approval or, when an unmarked newer copy replaced it before
-                # the mark arrived, a candidate again (fail closed). Never the unreviewed promotion.
-                self.assertIn(self.state(dst, mid)[:2], {("preference", "review"), ("candidate", None)})
+                # The newest copy (the mark) carries no approval: a candidate again in every order.
+                self.assertEqual(self.state(dst, mid)[:2], ("candidate", None))
 
 
     def _ordinary_approved(self):
@@ -425,6 +430,35 @@ class ReviewOnlySyncContract(Peers):
         m = dst.get(mid)
         self.assertIsNotNone(m)
         self.assertEqual(m.kind, "candidate")
+
+
+    def test_pin_from_a_peer_that_missed_the_approval_converges_in_every_order(self):
+        import itertools
+        a, b = self.peer("a"), self.peer("b")
+        mid = self.learn(a)
+        snap0 = [json.loads(json.dumps(r)) for r in a.export()]
+        self.send(a, b)
+        self.tick()
+        review.promote(a, mid, by="review")
+        snap_approved = [json.loads(json.dumps(r)) for r in a.export()]
+        self.tick()
+        a.update(mid, kind="fact")
+        snap_edit = [json.loads(json.dumps(r)) for r in a.export()]
+        self.tick()
+        b.update(mid, pinned=True)  # b never saw the approval
+        snap_pin = [json.loads(json.dumps(r)) for r in b.export()]
+        results = set()
+        for i, order in enumerate(itertools.permutations([snap_approved, snap_edit, snap_pin])):
+            with self.subTest(order=i):
+                dst = self.peer(f"dst{i}")
+                sync.merge(dst, [dict(r) for r in snap0])
+                for snap in order:
+                    sync.merge(dst, [dict(r) for r in snap])
+                for snap in order:  # replay changes nothing
+                    sync.merge(dst, [dict(r) for r in snap])
+                m = dst.get(mid)
+                results.add((m.kind, m.pinned, m.meta.get("promoted_by")))
+        self.assertEqual(results, {("candidate", True, None)})
 
 
 if __name__ == "__main__":

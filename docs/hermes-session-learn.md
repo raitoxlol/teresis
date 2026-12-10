@@ -24,12 +24,13 @@ to the review queue and uses no embeddings. A strong marker such as “I prefer�
 and repeated sightings both stay in quarantine.
 
 Across `teresis sync`, only a reviewer's approval (`promoted_by` review or
-ui-review) takes a review-only row out of quarantine, whichever peer wrote last.
-A row any copy marks as review-only takes the latest reviewer approval any
-copy carries, in whatever order records arrive; with none, it stays a
-candidate. So a peer that promoted it without review gets it back as a
-candidate, and a peer's newer quarantined copy (pinned or edited) never undoes
-a review. Deletes, supersession, pins and timestamps merge as usual.
+ui-review) takes a review-only row out of quarantine. As for any field, the
+newest copy wins: a row any copy marks as review-only is approved only when the
+copy that won the merge carries the approval itself. A newer copy that never
+saw the approval (a peer's pin or edit of its quarantined copy, or an older
+automatic promotion) sends the row back to the review queue; approve it again.
+The result is the same in whatever order records arrive. Deletes,
+supersession, pins and timestamps merge as usual.
 
 To try it, say “Actually, my editor is Helix, not Vim” in two separate primary
 Hermes sessions. End each session, then run `teresis review list --db PATH`

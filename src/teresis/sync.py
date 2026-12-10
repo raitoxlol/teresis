@@ -459,7 +459,6 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
 
     newest_by_scope: dict[tuple[str, str], float] = {}
     outlived_scopes: dict[str, set[str]] = {}
-    deleted_upto: dict[tuple[str, str], float] = {}
     for r in records:
         mid = r.get("id")
         if mid in peer_tombs:
@@ -468,8 +467,6 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             if not named(mid, r):  # a row rejected only by its revision hash must not inflate broad cutoffs
                 newest_by_scope[(mid, rscope)] = max(upd, newest_by_scope.get((mid, rscope), 0.0))
             rcut = cutoff_for(mid, rscope)
-            if rcut is not None:  # what the delete covered, before a newer record narrows it
-                deleted_upto[(mid, rscope)] = max(rcut, deleted_upto.get((mid, rscope), rcut))
             if rcut is not None and upd > rcut and not named(mid, r):
                 outlived_scopes.setdefault(mid, set()).add(rscope)
     # A record in this batch written after what the tombstone deleted outlives that scope's cutoff
@@ -594,8 +591,9 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             """Normalize a review-only row after this record merged, whatever the order.
 
             A review-only row (``meta.review_only`` or a session-end source, on any copy) is
-            approved only by a reviewer (``promoted_by`` review/ui-review). Among the approvals any
-            copy carries, the latest wins; with none, the row stays a candidate. The mark is sticky.
+            approved only by a reviewer (``promoted_by`` review/ui-review) on the copy that won the merge;
+            an approval on any older copy is not carried over, and without one the row is a candidate.
+            The mark is sticky.
             Lifecycle fields (delete, supersession, pin) are not touched, nor is ``updated_at``."""
             if dry_run:
                 return
@@ -631,22 +629,16 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 if not all(map(math.isfinite, (at, importance, written))):
                     return None
                 return (at, written, kind, m["promoted_by"], m.get("promoted_at"), importance)
-            # Only the copies in hand count. An approval that an unmarked newer copy replaced before
-            # the mark arrived is gone, and the row stays a candidate (fail closed).
-            cut = deleted_upto.get((rec["id"], row["scope"]))
-            approvals = [a for i, (kind, m, _, imp, _, upd) in enumerate(copies)
-                         if (a := approval(kind, m, imp, upd))
-                         and not (i == 1 and cut is not None and a[1] <= cut)]  # a deleted version
-            if approvals and approval(*(copies[0][j] for j in (0, 1, 3, 5))):
-                # The row that won the merge carries its own approval: it stands as merged, like
-                # any newer write (an older approved copy never rewinds a later edit).
-                approvals = [approval(*(copies[0][j] for j in (0, 1, 3, 5)))]
+            # Only the approval on the copy that won the merge counts (newest write wins, as for any
+            # other field). An older approved copy never lends its approval to a newer write that did
+            # not carry it: such a row goes back to candidate (fail closed) in every arrival order.
+            own = approval(*(copies[0][j] for j in (0, 1, 3, 5)))
+            approvals = [own] if own else []
             meta = {**copies[0][1], "review_only": True}
             tags = [t for t in str(row["tags"] or "").split() if t != "candidate"]
             importance = float(row["importance"] or 0)
             if approvals:
-                # Latest approval; on a tie, the copy written last (say an edit after approving).
-                _, _, kind, by, raw_at, imp = max(approvals, key=lambda a: a[:2])
+                _, _, kind, by, raw_at, imp = approvals[0]
                 meta.update(promoted_by=by, promoted_at=raw_at)
                 expires, importance = None, max(importance, imp)
             else:
