@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
 from . import review as _review
+from .diff import word_diff_html
 from .http import _MAX_BODY, _is_loopback, browser_allowed, json_content_type
 from .text import error_text
 from .store import MemoryStore
@@ -508,7 +509,7 @@ async function openMemory(id) {
     `<span class="chip${e.explicit ? " explicit" : ""}">${esc(e.name)}</span>`).join("") || '<span style="color:var(--muted)">none</span>';
   const hist = (m.history || []).map((h) => `
     <div class="ver${h.id === m.memory.id ? " current" : ""}">
-      ${esc(h.content)}<div class="meta">${h.id === m.memory.id ? "current" : "version"} · ${fmt(h.updated_at)}${h.superseded_at ? " · superseded " + fmt(h.superseded_at) : ""}</div>
+      ${h.diff_html ?? esc(h.content)}<div class="meta">${h.id === m.memory.id ? "current" : "version"} · ${fmt(h.updated_at)}${h.superseded_at ? " · superseded " + fmt(h.superseded_at) : ""}</div>
     </div>`).join("");
   $("#detail").innerHTML = `
     <div class="chips"><span class="pill">${esc(m.memory.kind)}</span>
@@ -863,10 +864,14 @@ def make_handler(store: MemoryStore, token: str | None = None):
             mem = store.get(mid)
             if mem is None:
                 return self._error(404, "no such memory")
+            versions = store.history(mid)
+            history = [_json_memory(version) for version in versions]
+            for row, older, newer in zip(history[1:], versions, versions[1:]):
+                row["diff_html"] = word_diff_html(older.content, newer.content)
             self._json({
                 "memory": mem.to_dict(compact=True),
                 "entities": store.entities_for(mid),
-                "history": [_json_memory(h) for h in store.history(mid)],
+                "history": history,
             })
 
     return Handler

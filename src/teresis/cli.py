@@ -12,22 +12,29 @@ import tempfile
 
 from . import __version__
 from . import dream
+from .diff import word_diff
 from .store import MemoryStore, default_db_path
 from .temporal import parse_as_of
 from .text import error_text
 
 
-def _print_mems(mems, as_json: bool) -> None:
+def _print_mems(mems, as_json: bool, show_diff: bool = False) -> None:
     if as_json:
         print(json.dumps([m.to_dict(compact=True) for m in mems], indent=2))
         return
     if not mems:
         print("(no memories)")
+    previous = None
     for m in mems:
         meta = f"{m.kind} · {m.scope}" + (f" · key={m.key}" if m.key else "")
         score = f" · {m.score:.3f}" if m.score is not None else ""
         state = " · SUPERSEDED" if m.superseded_by else (" · DELETED" if m.deleted_at else "")
         print(f"{m.id}  [{meta}{score}{state}]\n    {m.content}")
+        if show_diff and previous is not None:
+            changes = word_diff(previous.content, m.content)
+            if changes:
+                print(f"    diff: {changes}")
+        previous = m
         if m.why:
             print(f"    why: {m.why}")
 
@@ -261,6 +268,7 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("id", nargs="?")
     h.add_argument("-s", "--scope")
     h.add_argument("--key")
+    h.add_argument("--no-diff", action="store_true", help="hide word changes between versions")
 
     w2 = sub.add_parser("why", help="explain where a memory came from", parents=[common])
     w2.add_argument("ids", nargs="+")
@@ -659,7 +667,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
         elif args.cmd == "history":
             versions = store.history(args.id, scope=args.scope, key=args.key)
-            _print_mems(versions, args.json)
+            _print_mems(versions, args.json, show_diff=not args.no_diff)
             if not versions:
                 return 1
         elif args.cmd == "why":

@@ -110,6 +110,22 @@ class UiTests(unittest.TestCase):
         self.assertTrue(any(e["key"] == "atlas" for e in detail["entities"]))
         self.assertEqual(len(detail["history"]), 1)
 
+    def test_detail_escapes_both_versions_in_diff_html(self):
+        old = self.store.update(self.mem.id, '<script>"old"&</script> Atlas')
+        new = self.store.update(old.id, "<b>'new'&</b> Atlas")
+        _, detail = self.get(f"/api/memories/{new.id}")
+        first, previous, current = detail["history"]
+        self.assertNotIn("diff_html", first)
+        self.assertEqual(current["content"], "<b>'new'&</b> Atlas")
+        self.assertEqual(previous["id"], old.id)
+        self.assertEqual(
+            current["diff_html"],
+            "<del>&lt;script&gt;&quot;old&quot;&amp;&lt;/script&gt;</del> "
+            "<ins>&lt;b&gt;&#x27;new&#x27;&amp;&lt;/b&gt;</ins> Atlas",
+        )
+        with urllib.request.urlopen(self.base + "/") as r:
+            self.assertIn("h.diff_html ?? esc(h.content)", r.read().decode())
+
     def test_recall_endpoint(self):
         _, hits = self.get("/api/recall?q=postgres&scope=project/atlas")
         self.assertEqual(hits[0]["id"], self.mem.id)
