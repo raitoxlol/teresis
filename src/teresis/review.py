@@ -113,14 +113,26 @@ def add_sighting(meta: dict[str, Any], session_id: str, ts: float, *, cap: int =
     return {**meta, "seen": seen[-cap:]}
 
 
+REVIEW_SOURCES = ("hermes:session-end", P.CORRECTION_CANDIDATE_SOURCE)
+REVIEWERS = ("review", "ui-review")
+
+
+def requires_review(mem: Memory) -> bool:
+    """Learned at session end: only a person reviewing may approve it, whatever happened since."""
+    return bool(mem.meta.get("review_only")) or mem.source in REVIEW_SOURCES
+
+
 def promote(store: MemoryStore, memory_id: str, by: str = "review") -> Memory:
-    """Turn a candidate (or unreviewed auto row) into a standing memory. Raises KeyError if not active."""
+    """Turn a candidate (or unreviewed auto row) into a standing memory. Raises KeyError if not active,
+    PermissionError when a review-only candidate would be approved by anything but a reviewer."""
     # Read and write in one transaction: a concurrent writer (e.g. Hermes stamping the owner) cannot
     # slip in between, and promotion, its embedding job and supersession land together or not at all.
     with store._write():
         mem = store.get(memory_id)
         if mem is None or mem.deleted_at or mem.superseded_by:
             raise KeyError(f"no active memory {memory_id!r}")
+        if by not in REVIEWERS and P.is_candidate(mem.kind) and requires_review(mem):
+            raise PermissionError(f"{memory_id} needs review before it is promoted")
         kind = mem.meta.get("candidate_kind") or (mem.kind if not P.is_candidate(mem.kind) else "fact")
         changes: dict[str, Any] = {
             "kind": kind, "expires_at": None,
@@ -146,7 +158,11 @@ def reject(store: MemoryStore, memory_id: str) -> int:
 
 
 def find_candidate(store: MemoryStore, content: str, scope: str) -> Memory | None:
-    for m in store.recall("", scope=[scope], inherit=False, kinds=[P.CANDIDATE_KIND], k=200, touch=False):
+    # Search by the words first so an old candidate is found however many newer ones exist.
+    by_words = store.recall(content, scope=[scope], inherit=False, kinds=[P.CANDIDATE_KIND], k=20,
+                            touch=False, lexical_only=True)
+    recent = store.recall("", scope=[scope], inherit=False, kinds=[P.CANDIDATE_KIND], k=200, touch=False)
+    for m in [*by_words, *recent]:
         if (m.source != P.CORRECTION_CANDIDATE_SOURCE and same_claim(content, m.content)
                 and same_order(term_seq(content), term_seq(m.content))):
             return m

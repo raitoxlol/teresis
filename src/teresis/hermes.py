@@ -599,7 +599,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         meta = {**self._origin_meta(), "session_id": sid, "origin": _prov.USER_TYPED, "trust": "human",
                 "promoted_by": "explicit-marker"}
         cand = _review.find_candidate(self._store, c.content, scope)
-        if cand is not None and cand.source in (_learn.SOURCE, _prov.CORRECTION_CANDIDATE_SOURCE):
+        if cand is not None and _review.requires_review(cand):
             # Session-end candidates are approved only by review: a repeat is one more sighting.
             return self._store_candidate(c, scope, source, human=True, quarantine_only=True)
         if cand is not None:
@@ -635,9 +635,11 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             if quarantine_only and any(s.get("s") == sid for s in existing.meta.get("seen", ())):
                 return False
             meta = self._claim_embedding(_review.add_sighting(existing.meta, sid, now))
+            if quarantine_only:  # seen by the session-end pass: from now on only review approves it
+                meta["review_only"] = True
             self._store.update(existing.id, meta=meta)
-            reviewed_only = existing.source in (_learn.SOURCE, _prov.CORRECTION_CANDIDATE_SOURCE)
-            if not quarantine_only and not reviewed_only and _review.corroborated(meta):
+            if not quarantine_only and not meta.get("review_only") and not _review.requires_review(existing) \
+                    and _review.corroborated(meta):
                 _review.promote(self._store, existing.id, by="corroboration")
             return True
         meta = {
@@ -649,6 +651,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if hit:  # same statement, different number: promotion revises the old row
             meta["supersedes"] = hit[1].id
         meta["embedding_owner"] = self._owner  # approval later queues the vector for this profile only
+        if quarantine_only:
+            meta["review_only"] = True
         ttl = _ttl_config(self._config, "candidate_ttl_days", _prov.DEFAULT_CANDIDATE_TTL_DAYS)
         options = dict(scope=scope, kind=_prov.CANDIDATE_KIND, importance=_prov.CANDIDATE_IMPORTANCE,
                        tags=["candidate"], ttl_days=ttl, source=source, meta=meta)

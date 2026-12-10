@@ -182,3 +182,40 @@ class SessionLearnTests(unittest.TestCase):
         provider.on_session_end([user("I prefer teal charts.", turn_author={}),
                                  user("I prefer violet charts.", turn_origin="  ")])
         self.assertEqual(list(provider._store.export()), [])
+
+    def test_memory_tool_revision_keeps_review_only(self):
+        provider = self.provider(auto_extract=True)
+        store = provider._store
+        provider.on_session_end([user("I prefer very large fonts.", turn_origin="human")])
+        row, = store.export()
+        store.update(row["id"], "I prefer very large serif fonts.", source="hermes:memory-tool",
+                     meta={"origin": "assistant-tool", "trust": "assistant"})
+        provider.on_session_switch("s2")
+        provider.sync_turn("I prefer very large serif fonts.", "ok", turn_origin="human")
+        rows = [r for r in store.export() if "serif" in r["content"] and not r.get("superseded_by")]
+        self.assertTrue(rows)
+        self.assertTrue(all(r["kind"] == "candidate" for r in rows), rows)
+        self.assertNotIn("serif", provider.prefetch("large serif fonts"))
+
+    def test_session_end_sighting_makes_an_existing_candidate_review_only(self):
+        provider = self.provider(auto_extract=True)
+        store = provider._store
+        cand = store.remember("I prefer amber terminals.", scope="user", kind="candidate", tags=["candidate"],
+                              source="hermes:pre-compress", meta={"candidate_kind": "preference"}).id
+        provider.on_session_end([user("I prefer amber terminals.", turn_origin="human")])
+        provider.on_session_switch("s2")
+        provider.sync_turn("I prefer amber terminals.", "ok", turn_origin="human")
+        self.assertEqual(store.get(cand).kind, "candidate")
+        with self.assertRaises(PermissionError):
+            review.promote(store, cand, by="corroboration")
+        self.assertEqual(review.promote(store, cand, by="review").kind, "preference")
+
+    def test_old_candidate_is_found_among_many_newer_ones(self):
+        provider = self.provider()
+        store = provider._store
+        provider.on_session_end([user("I prefer walnut desks for writing.", turn_origin="human")])
+        for i in range(205):
+            store.remember(f"Filler candidate number {i} about item{i}.", scope="user", kind="candidate",
+                           tags=["candidate"], quarantine_only=True)
+        found = review.find_candidate(store, "I prefer walnut desks for writing.", "user")
+        self.assertIsNotNone(found)
