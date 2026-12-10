@@ -63,16 +63,17 @@ where they are and are not read by default; the provider logs a warning and `ter
 Nothing is moved, copied or deleted by the upgrade. What changes for a profile set up with 0.6.1:
 
 - **Activated with 0.6.1** (`db_path` pinned, any `scope`): the profile keeps its database and
-  scope, so its own memories are recalled as before. If `extra_scopes` already lists `user`, USER
-  facts that 0.6.1 saved to the shared `user` scope are still read and no command is printed.
-  Otherwise they are not read until you run the printed command, which adds `user` to
-  `extra_scopes` and keeps any scopes already there. New USER facts go to the profile's own scope.
-- **Set up through Hermes with an empty `db_path`**: if Hermes has not yet started the upgraded
-  provider, `teresis hermes install --activate` stops and asks you to choose `--db <shared path>`
-  (keep) or the profile's own file (start private). Once the upgraded provider has run, it is
-  already using a new profile file (it logs a warning that the shared file was not copied), and
-  activation pins that file; to go back to the shared memories, set `db_path: shared` and add
-  `user` to `extra_scopes`.
+  scope, so its own memories are recalled as before. USER facts that 0.6.1 saved to the shared
+  `user` scope are still read if the profile already reads `user` (it is its `scope` or listed in
+  `extra_scopes`). Otherwise they are not read until you add `user` to `extra_scopes`; activation
+  prints that command, keeping any scopes already there, and the provider logs a warning. New
+  USER facts go to the profile's own scope.
+- **Set up through Hermes with an empty `db_path`**: the upgraded provider uses the profile file
+  `$HERMES_HOME/teresis/memory.db`, creating it if needed (and warning when it creates it while
+  the shared file exists). `teresis hermes install --activate` without `--db` stops and asks you to
+  choose `--db <shared path>` (keep) or the profile file (start private) when that profile file
+  does not exist yet; when it already exists, activation pins it. Either way, to use the shared
+  memories, set `db_path: shared` and add `user` to `extra_scopes`.
 - **Several profiles on one shared database**: 0.6.1 shared USER facts between all of them, and
   profiles with the same name and `scope` (for example two Hermes homes both using `default`)
   shared everything. After the upgrade, USER facts are per profile; same-name, same-scope
