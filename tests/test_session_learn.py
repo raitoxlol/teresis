@@ -40,7 +40,7 @@ class SessionLearnTests(unittest.TestCase):
 
         row, = store.export()
         self.assertEqual(row["kind"], "candidate")
-        self.assertEqual(row["scope"], "user")
+        self.assertEqual(row["scope"], provider._user_scope)
         self.assertEqual(row["meta"]["candidate_kind"], "preference")
         self.assertTrue(review.corroborated(row["meta"]))
         self.assertEqual(row["expires_at"], first["expires_at"])
@@ -200,7 +200,8 @@ class SessionLearnTests(unittest.TestCase):
     def test_session_end_sighting_makes_an_existing_candidate_review_only(self):
         provider = self.provider(auto_extract=True)
         store = provider._store
-        cand = store.remember("I prefer amber terminals.", scope="user", kind="candidate", tags=["candidate"],
+        cand = store.remember("I prefer amber terminals.", scope=provider._user_scope, kind="candidate",
+                              tags=["candidate"],
                               source="hermes:pre-compress", meta={"candidate_kind": "preference"}).id
         provider.on_session_end([user("I prefer amber terminals.", turn_origin="human")])
         provider.on_session_switch("s2")
@@ -215,9 +216,9 @@ class SessionLearnTests(unittest.TestCase):
         store = provider._store
         provider.on_session_end([user("I prefer walnut desks for writing.", turn_origin="human")])
         for i in range(205):
-            store.remember(f"Filler candidate number {i} about item{i}.", scope="user", kind="candidate",
+            store.remember(f"Filler candidate number {i} about item{i}.", scope=provider._user_scope, kind="candidate",
                            tags=["candidate"], quarantine_only=True)
-        found = review.find_candidate(store, "I prefer walnut desks for writing.", "user")
+        found = review.find_candidate(store, "I prefer walnut desks for writing.", provider._user_scope)
         self.assertIsNotNone(found)
 
     def test_same_session_sighting_still_marks_review_only(self):
@@ -242,9 +243,9 @@ class SessionLearnTests(unittest.TestCase):
         store = provider._store
         provider.on_session_end([user("I prefer very large fonts.", turn_origin="human")])
         for i in range(205):
-            store.remember(f"I prefer very large fonts in window {i}.", scope="user", kind="candidate",
+            store.remember(f"I prefer very large fonts in window {i}.", scope=provider._user_scope, kind="candidate",
                            tags=["candidate"], quarantine_only=True)
-        found = review.find_candidate(store, "I really prefer very large fonts.", "user")
+        found = review.find_candidate(store, "I really prefer very large fonts.", provider._user_scope)
         self.assertIsNotNone(found)
         self.assertTrue(review.requires_review(found))
 
@@ -279,7 +280,7 @@ class SessionLearnTests(unittest.TestCase):
                             " content_hash, created_at, updated_at) SELECT 'dup0000000000000', scope, kind, content,"
                             " tags, '{}', 'hermes:pre-compress', importance, pinned, content_hash, created_at+60,"
                             " updated_at+60 FROM memories WHERE id=?", [marked["id"]])
-        found = review.find_candidate(store, "I prefer amber terminals.", "user")
+        found = review.find_candidate(store, "I prefer amber terminals.", provider._user_scope)
         self.assertEqual(found.id, marked["id"])
 
     def test_off_by_default(self):
