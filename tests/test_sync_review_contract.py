@@ -382,5 +382,50 @@ class ReviewOnlySyncContract(Peers):
         self.assertIn("Mondays", b.get(other).content)
 
 
+    def test_newer_pin_from_a_peer_that_missed_an_edit_wins_in_either_order(self):
+        a, b = self.peer("a"), self.peer("b")
+        mid = self.learn(a)
+        snap0 = [json.loads(json.dumps(r)) for r in a.export()]
+        self.tick()
+        review.promote(a, mid, by="review")
+        snap_approved = [json.loads(json.dumps(r)) for r in a.export()]
+        self.send(a, b)
+        self.tick()
+        a.update(mid, kind="fact")
+        snap_edit = [json.loads(json.dumps(r)) for r in a.export()]
+        self.tick()
+        b.update(mid, pinned=True)  # b never saw the edit: the newest write is b's
+        snap_pin = [json.loads(json.dumps(r)) for r in b.export()]
+        results = set()
+        for i, order in enumerate(([snap_approved, snap_edit, snap_pin], [snap_approved, snap_pin, snap_edit],
+                                   [snap_pin, snap_edit, snap_approved], [snap_edit, snap_pin, snap_approved])):
+            with self.subTest(order=i):
+                dst = self.peer(f"dst{i}")
+                sync.merge(dst, [dict(r) for r in snap0])
+                for snap in order:
+                    sync.merge(dst, [dict(r) for r in snap])
+                m = dst.get(mid)
+                results.add((m.kind, m.pinned, m.meta.get("promoted_by")))
+        self.assertEqual(results, {("preference", True, "review")})
+
+    def test_approval_older_than_a_peer_delete_is_not_used(self):
+        a = self.peer("a")
+        mid = self.learn(a)
+        snap0 = [json.loads(json.dumps(r)) for r in a.export()]
+        self.tick()
+        review.promote(a, mid, by="review")
+        approved = [json.loads(json.dumps(r)) for r in a.export()]
+        deleted_at = self.t + 1
+        self.tick(5)
+        later = {**snap0[0], "pinned": True, "updated_at": self.t}  # a newer candidate copy outlives the delete
+        dst = self.peer("dst")
+        sync.merge(dst, [dict(r) for r in snap0])
+        sync.merge(dst, [{"tombstone": mid, "deleted_at": deleted_at, "row_updated_at": approved[0]["updated_at"],
+                          "scope": "user"}, later, *[dict(r) for r in approved]])
+        m = dst.get(mid)
+        self.assertIsNotNone(m)
+        self.assertEqual(m.kind, "candidate")
+
+
 if __name__ == "__main__":
     unittest.main()

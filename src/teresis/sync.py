@@ -459,6 +459,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
 
     newest_by_scope: dict[tuple[str, str], float] = {}
     outlived_scopes: dict[str, set[str]] = {}
+    deleted_upto: dict[tuple[str, str], float] = {}
     for r in records:
         mid = r.get("id")
         if mid in peer_tombs:
@@ -467,6 +468,8 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             if not named(mid, r):  # a row rejected only by its revision hash must not inflate broad cutoffs
                 newest_by_scope[(mid, rscope)] = max(upd, newest_by_scope.get((mid, rscope), 0.0))
             rcut = cutoff_for(mid, rscope)
+            if rcut is not None:  # what the delete covered, before a newer record narrows it
+                deleted_upto[(mid, rscope)] = max(rcut, deleted_upto.get((mid, rscope), rcut))
             if rcut is not None and upd > rcut and not named(mid, r):
                 outlived_scopes.setdefault(mid, set()).add(rscope)
     # A record in this batch written after what the tombstone deleted outlives that scope's cutoff
@@ -630,7 +633,14 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 return (at, written, kind, m["promoted_by"], m.get("promoted_at"), importance)
             # Only the copies in hand count. An approval that an unmarked newer copy replaced before
             # the mark arrived is gone, and the row stays a candidate (fail closed).
-            approvals = [a for kind, m, _, imp, _, upd in copies if (a := approval(kind, m, imp, upd))]
+            cut = deleted_upto.get((rec["id"], row["scope"]))
+            approvals = [a for i, (kind, m, _, imp, _, upd) in enumerate(copies)
+                         if (a := approval(kind, m, imp, upd))
+                         and not (i == 1 and cut is not None and a[1] <= cut)]  # a deleted version
+            if approvals and approval(*(copies[0][j] for j in (0, 1, 3, 5))):
+                # The row that won the merge carries its own approval: it stands as merged, like
+                # any newer write (an older approved copy never rewinds a later edit).
+                approvals = [approval(*(copies[0][j] for j in (0, 1, 3, 5)))]
             meta = {**copies[0][1], "review_only": True}
             tags = [t for t in str(row["tags"] or "").split() if t != "candidate"]
             importance = float(row["importance"] or 0)
