@@ -13,6 +13,8 @@ expansion, and the optional explain pass only reads.
 from __future__ import annotations
 
 import re
+import math
+import time
 from dataclasses import asdict, dataclass, field, replace
 from functools import lru_cache
 from typing import Any, Callable, Iterable, Optional, Sequence
@@ -22,6 +24,7 @@ from . import relations as _relations
 from . import rendering as _rendering
 from . import secrets as _secrets
 from . import stale as _stale
+from . import strength as _strength
 from .store import Memory, scope_chain
 from .entities import _NOISE
 from .rendering import INJECT_LEAD
@@ -384,6 +387,7 @@ class Packet:
     empty_reason: str = ""          # set when no memory is included; never rendered
     _section: str = field(default="", repr=False)
     _ids: set = field(default_factory=set, repr=False)
+    _now: float | None = field(default=None, repr=False)
 
     @property
     def memories(self) -> list[PacketItem]:
@@ -419,6 +423,16 @@ class Packet:
         if m.id in self._ids:
             return DUPLICATE
         line = render_line(m, via if cite_via else None)
+        meta = m.meta or {}
+        confirmed = meta.get("last_confirmed_at")
+        try:
+            old_confirmation = (isinstance(confirmed, (int, float)) and not isinstance(confirmed, bool)
+                                and math.isfinite(float(confirmed)) and float(confirmed) > 0
+                                and ((self._now if self._now is not None else time.time()) - float(confirmed)) >= 90 * 86400)
+        except (OverflowError, ValueError):
+            old_confirmation = False  # a malformed timestamp counts as absent
+        if _strength.count(meta.get("stale_count")) > 0 or old_confirmation:
+            line += " (confirm?)"
         fragment = _fragment(bool(self.text), self._section, section, line)
         total = estimate_tokens(self.text + fragment)
         if total > self.budget:
@@ -460,7 +474,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     opts = options or PacketOptions()
     scopes = tuple(scopes)
     p = Packet(query="", scopes=scopes, limit=min(MAX_ITEMS, int(limit)), budget=int(budget),
-               inherit=bool(inherit))
+               inherit=bool(inherit), _now=store.clock())
     if trivial(query):
         p.empty_reason = TRIVIAL
         return p

@@ -28,6 +28,7 @@ from typing import Any, Iterable
 
 from . import provenance as _prov
 from . import secrets as _secrets
+from . import strength as _strength
 from .store import (
     Memory,
     MemoryStore,
@@ -156,6 +157,8 @@ def _payload(store: MemoryStore, scopes: Iterable[str] | None = None) -> bytes:
     for rec in store.export():
         if wanted and rec["scope"] not in wanted:
             continue
+        # Reporter tags are local to this database: peers never receive them (owner JSONL export keeps them).
+        rec = {**rec, "meta": _strength.without_reporters(rec.get("meta"))}
         lines.append(json.dumps(rec, sort_keys=True))
     # Hard deletes travel as bare ids (plus scope, never text), so peers drop their stale copies
     # too. A scoped bundle carries only the tombstones of the scopes it covers.
@@ -294,7 +297,11 @@ def _merge_meta(meta: Any) -> dict[str, Any]:
     m = dict(m) if isinstance(m, dict) else {}
     origin = m.get("origin")
     trust = m.get("trust")
-    out = {k: v for k, v in m.items() if k not in ("origin", "trust", "peer_origin", "peer_trust")}
+    # Reporter tags are keyed to the database that recorded them and are not trusted identity
+    # here: a peer's never enter this database's distinct-reporter counts.
+    out = {k: v for k, v in m.items()
+           if k not in ("origin", "trust", "peer_origin", "peer_trust", *_strength.REPORTER_FIELDS,
+                     *_strength.COUNT_FIELDS)}
     if origin in _HUMAN_ORIGINS or origin not in _prov.ORIGINS:
         # A human, unknown or missing origin never survives a merge, so finding one here proves
         # the record is still in the exact form its writer produced: the claim is these very
@@ -640,6 +647,20 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 else:
                     rmeta.pop("trust", None)
                 rec["meta"] = json.dumps(rmeta, sort_keys=True)
+            # Feedback recorded here (reporter tags, confirmation, stale reports) survives a peer
+            # update of the same text, and only then.
+            # Local state replaces the peer's outright, so a key cleared here (say stale_count after
+            # a fresh confirmation) is not brought back by the peer copy.
+            if str(local["content"]).strip() == str(rec["content"]).strip():
+                kept = {k: lmeta[k] for k in _strength.OUTCOME_FIELDS if k in lmeta} if isinstance(lmeta, dict) else {}
+                try:
+                    rmeta = json.loads(rec["meta"])
+                except ValueError:
+                    rmeta = {}
+                if not isinstance(rmeta, dict):
+                    rmeta = {}
+                rmeta = {k: v for k, v in rmeta.items() if k not in _strength.OUTCOME_FIELDS}
+                rec["meta"] = json.dumps({**rmeta, **kept}, sort_keys=True)
             if not dry_run:
                 c.execute(
                     "UPDATE memories SET kind=?, key=?, content=?, tags=?, meta=?, source=?,"

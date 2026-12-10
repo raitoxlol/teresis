@@ -43,6 +43,7 @@ from typing import Any
 from . import provenance as _prov
 from . import secrets as _secrets
 from . import threats as _threats
+from . import strength as _strength
 from .citation import citation
 from .store import _WRITE_PROVENANCE, Memory, MemoryStore, RevisionConflict
 
@@ -1111,7 +1112,8 @@ def import_(store: MemoryStore, vault: str | os.PathLike, *, dry_run: bool = Fal
                     old = store.get(u["id"])
                     if old is None:
                         raise RevisionConflict(u["id"], None, u["revision"])
-                    kept = {k: v for k, v in old.meta.items() if k not in _WRITE_PROVENANCE}
+                    kept = _strength.carry_outcomes({k: v for k, v in old.meta.items() if k not in _WRITE_PROVENANCE},
+                                                  old.content, u["content"])
                     r = store.remember(u["content"], scope=u.get("scope", old.scope), kind=old.kind,
                                        key=u["key"] if "key" in u else old.key, tags=old.tags,
                                        importance=old.importance, pinned=old.pinned, source="vault:import",

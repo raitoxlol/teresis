@@ -218,8 +218,8 @@ TOOLS: list[dict[str, Any]] = [
         "description": "Rate a recalled memory after using it: helpful ones rank higher, unhelpful ones sink.",
         "inputSchema": {
             "type": "object",
-            "properties": {"id": {"type": "string"}, "helpful": {"type": "boolean"}},
-            "required": ["id", "helpful"],
+            "properties": {"id": {"type": "string"}, "helpful": {"type": "boolean"}, "outcome": {"type": "string", "enum": ["helped", "stale", "wrong_here"]}, "agent": {"type": "string"}, "session": {"type": "string"}},
+            "required": ["id"],
         },
     },
     {
@@ -493,6 +493,10 @@ class Server:
         self.store = store
         self.read_scopes = [default_scope] if isinstance(default_scope, str) else list(default_scope)
         self.write_scope = self.read_scopes[0]
+        # Trusted reporter for outcome feedback: a callable returning (agent, session), set only by an
+        # embedding host that knows who is calling (the Hermes provider). Caller-supplied agent and
+        # session fields, and the MCP client name, are never treated as identity.
+        self.reporter = None
         self.scope_guard = scope_guard
         self.allow_private = allow_private
         self.client_name: str | None = None  # from initialize.clientInfo.name
@@ -859,7 +863,15 @@ class Server:
                 raise ValueError("memory_why needs an id")
             return why_reply(s, [("", ids)], allowed=self._scope_ok if self._restricted() else None)
         if name == "memory_feedback":
-            r = s.feedback(a["id"], bool(a["helpful"]), by=self._agent(a))
+            for f in ("agent", "session"):
+                if f in a and not isinstance(a[f], str):
+                    raise ValueError(f"memory_feedback {f} must be a string")
+            if "helpful" not in a and not a.get("outcome"):
+                raise ValueError("memory_feedback needs helpful or outcome")
+            agent, session = self.reporter() if self.reporter else (None, None)
+            r = s.feedback(a["id"], bool(a.get("helpful", a.get("outcome") == "helped")), by=self._agent(a),
+                           outcome=a.get("outcome"), agent=agent, session=session, where=self.write_scope,
+                           trusted_by=False)
             return f"importance now {r['importance']}" + (" (flagged for review)" if r["flagged"] else ""), r
         if name == "memory_dream":
             scope = a.get("scope") or None

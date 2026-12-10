@@ -27,6 +27,7 @@ from . import rendering as _rendering
 from . import secrets as _secrets
 from . import temporal as _temporal
 from . import text as T
+from .strength import add_identity, bound_reports as _bound_reports, carry_outcomes, tag as _tag, count as _count, prior as strength_prior
 from .claims import _CORRECTION_MARK, _MOVED_FROM, _REJECTS
 # Everything below moved out of this module; it is re-exported so ``teresis.store`` keeps its names.
 from .memory import (  # noqa: F401
@@ -801,8 +802,9 @@ class MemoryStore:
             importance=changes.get("importance", old.importance),
             pinned=changes.get("pinned", old.pinned),
             source=changes.get("source", old.source),
-            meta={**(old.meta if "origin" not in changes.get("meta", {}) else
-                     {k: v for k, v in old.meta.items() if k not in _WRITE_PROVENANCE}),
+            meta={**carry_outcomes({k: v for k, v in old.meta.items()
+                                    if not ("origin" in changes.get("meta", {}) and k in _WRITE_PROVENANCE)},
+                                   old.content, content),
                   **changes.get("meta", {})},
             replaces=memory_id,
             _expires_at=changes.get("expires_at", old.expires_at),
@@ -1633,6 +1635,7 @@ class MemoryStore:
                 * ((1 - w.recency) + w.recency * recency)
                 * tboost
                 * ((1 - w.importance / 2) + w.importance * mem.importance)
+                * strength_prior(mem.meta or {})
                 * (1 + w.access * math.log1p(mem.access_count))
                 * (w.pinned_boost if mem.pinned else 1.0)
                 * (1 + w.answer_type if asks_time and _STATES_TIME.search(mem.content) else 1.0)
@@ -2228,9 +2231,23 @@ class MemoryStore:
         return Memory.from_row(rows[0]) if rows else None
 
     def feedback(self, memory_id: str, helpful: bool, *, step: float = 0.1, by: str | None = None,
-                 verified: bool = False) -> dict[str, Any]:
-        """Agent rates a recalled memory: helpful ones rise, unhelpful ones sink (and are flagged at <= 0.1)."""
-        delta = step if helpful else -step
+                 verified: bool = False, outcome: str | None = None, agent: str | None = None,
+                 session: str | None = None, where: str | None = None,
+                 trusted_by: bool = True) -> dict[str, Any]:
+        """Record backward-compatible helpful feedback plus an optional outcome.
+
+        ``agent`` and ``session`` must come from trusted context (the host, not the model or an MCP
+        argument); they feed the distinct-reporter counts. Without them, feedback still counts and
+        confirms, but adds no distinct-reporter strength. ``by`` is display/verification only;
+        pass ``trusted_by=False`` when it came from the caller, so it can never mark a memory verified."""
+        outcome = outcome or ("helped" if helpful else "stale")
+        # Caller-supplied identities land in meta: scrub them like any other stored text.
+        # Non-strings are dropped, never stored as-is.
+        by, agent, session, where = (_secrets.redact_secrets(v)[0] if isinstance(v, str) else None
+                                     for v in (by, agent, session, where))
+        if outcome not in {"helped", "stale", "wrong_here"}:
+            raise ValueError("outcome must be helped, stale, or wrong_here")
+        delta = step if outcome == "helped" else (-step if outcome == "stale" else 0.0)
         now = self.clock()
         with self._write() as c:
             row = c.execute("SELECT importance, meta FROM memories WHERE id=?", [memory_id]).fetchone()
@@ -2238,31 +2255,40 @@ class MemoryStore:
                 raise KeyError(f"no memory {memory_id!r}")
             try:
                 meta = json.loads(row["meta"] or "{}")
-                if not isinstance(meta, dict):
-                    meta = {}
-            except ValueError:
-                meta = {}
+                if not isinstance(meta, dict): meta = {}
+            except (ValueError, TypeError): meta = {}
+            key = self._reporter_key(c)
+            _t = lambda v: _tag(v, key)
             meta["last_feedback_at"] = now
-            if helpful:
-                meta["helpful_count"] = int(meta.get("helpful_count") or 0) + 1
-                if verified or by == "human":
+            counts = meta.get("feedback_outcomes")
+            if not isinstance(counts, dict): counts = {}
+            meta["feedback_outcomes"] = counts
+            counts[outcome] = _count(counts.get(outcome)) + 1
+            if outcome == "helped":
+                meta["helpful_count"] = _count(meta.get("helpful_count")) + 1
+                meta["last_confirmed_at"] = now
+                meta.pop("stale_count", None)  # fresh confirmation clears the confirm? prompt
+                add_identity(meta, "helped_agents", _t(agent))
+                add_identity(meta, "helped_sessions", _t(session))
+                if verified or (trusted_by and by == "human"):  # an untrusted caller name never verifies
                     meta["verified_at"] = now
-                    if by:
-                        meta["verified_by"] = by
+                    if by: meta["verified_by"] = by
+            elif outcome == "stale":
+                meta["stale_count"] = _count(meta.get("stale_count")) + 1
+                meta["unhelpful_count"] = _count(meta.get("unhelpful_count")) + 1
             else:
-                meta["unhelpful_count"] = int(meta.get("unhelpful_count") or 0) + 1
-            c.execute(
-                "UPDATE memories SET importance=min(1.0, max(0.0, importance + ?)), meta=?, updated_at=updated_at WHERE id=?",
-                [delta, json.dumps(meta, sort_keys=True), memory_id],
-            )
+                # Keyed by the reporting scope, then agent: "wrong here" is local, never global.
+                if not isinstance(meta.get("wrong_here"), dict): meta["wrong_here"] = {}
+                # Hashed (strength.tag), so a shared memory never reveals who reported or from where.
+                place = meta["wrong_here"].get(_t(where))
+                if not isinstance(place, dict): place = meta["wrong_here"][_t(where)] = {}
+                place[_t(agent)] = now
+                _bound_reports(meta["wrong_here"])
+            c.execute("UPDATE memories SET importance=min(1.0,max(0.0,importance+?)), meta=? WHERE id=?", [delta, json.dumps(meta, sort_keys=True), memory_id])
         m = self.get(memory_id)
-        return {
-            "id": memory_id,
-            "importance": round(m.importance, 3),
-            "flagged": m.importance <= 0.1,
-            "helpful_count": int((m.meta or {}).get("helpful_count") or 0),
-            "verified_at": (m.meta or {}).get("verified_at"),
-        }
+        return {"id": memory_id, "importance": round(m.importance, 3), "flagged": m.importance <= 0.1,
+                "helpful_count": _count((m.meta or {}).get("helpful_count")), "verified_at": (m.meta or {}).get("verified_at"),
+                "outcome": outcome, "stale_count": _count((m.meta or {}).get("stale_count"))}
 
     def resolve_conflict(self, keep_id: str, other_id: str, *, action: str = "keep",
                          allowed: Callable[[str], bool] | None = None) -> dict[str, Any]:
@@ -2337,6 +2363,23 @@ class MemoryStore:
     # A person can mark a likely conflict as "not a conflict". Only the id pair is kept, in a table
     # created on first use (like ``tombstones``), so the schema version is unaffected. Neither memory
     # changes: a dismissal only hides the pair from ``conflicts``.
+    _LOCAL_KEYS_DDL = "CREATE TABLE IF NOT EXISTS local_keys (name TEXT PRIMARY KEY, value BLOB NOT NULL)"
+
+    def _reporter_key(self, c) -> bytes:
+        """This database's secret for hashing feedback reporters; created once, never exported."""
+        c.execute(self._LOCAL_KEYS_DDL)
+        row = c.execute("SELECT value FROM local_keys WHERE name='reporter'").fetchone()
+        if row is not None:
+            return bytes(row[0])
+        key = os.urandom(32)
+        c.execute("INSERT INTO local_keys (name, value) VALUES ('reporter', ?)", [key])
+        return key
+
+    def reporter_tag(self, value: str | None) -> str:
+        """The stored tag for a reporter id (agent, session or scope) in this database."""
+        with self._write() as c:
+            return _tag(value, self._reporter_key(c))
+
     _DISMISSALS_DDL = ("CREATE TABLE IF NOT EXISTS conflict_dismissals"
                        " (a TEXT NOT NULL, b TEXT NOT NULL, dismissed_at REAL NOT NULL, PRIMARY KEY (a, b))")
 
