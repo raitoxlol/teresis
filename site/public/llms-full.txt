@@ -37,10 +37,9 @@ People who run coding agents (Hermes, Claude Code, Codex, Cursor and other MCP c
 
 ## Evidence (with caveats)
 
-- Retrieval, LoCoMo, 1,536 questions, same harness, retrieval only: Teresis with no model scored 0.703 recall_any@5 in v0.6.1 (0.684 in v0.6.0). mem0 OSS hybrid with infer=False scored 0.564 and Honcho v3 scored 0.449. This measures retrieval, not answer generation.
+- Retrieval, LoCoMo, 1,536 questions, bench/results/fair-eval.json, retrieval only: Teresis with no model scored 0.693 recall_any@5. mem0 OSS hybrid with infer=False scored 0.564 and Honcho v3 scored 0.449. This measures retrieval, not answer generation.
 - LoCoMo answer accuracy, mem0 paper method: Teresis with no model 71.36 in one run, against Mem0 66.88 in the Mem0 paper (2025). Mem0 now self-reports 92.5. Not a like-for-like ranking.
 - Integrity benchmark (v0.6.0, bench/integrity.py): 8 checks graded by exact string match, no model judge, byte-identical reruns. They cover stale values, forget honored, scope leaks, injected instructions, abstention, model calls per write, tokens per correct answer and stale conversation excerpts. Teresis misses none of them. The scorecard also ran mem0 (infer=False) and the Hermes holographic provider. Results are in bench/results/.
-- Live Hermes test: a Hermes agent told 200 facts across earlier sessions, then asked 100 questions in fresh sessions, answered 100/100 with Teresis and 60/100 with built-in memory. Graded by string match, no AI judge.
 - Re-run it yourself: https://github.com/raitoxlol/teresis/tree/main/bench
 
 ## Limits

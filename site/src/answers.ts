@@ -183,10 +183,10 @@ export const ANSWERS: AnswerPageData[] = [
         {label: 'Model calls per write, mem0 2.2.1 infer=False (embedding)', value: '1.005'},
         {label: '200-fact run: write LLM calls, Teresis / mem0 infer=True', value: '0 · 88'},
         {label: '200-fact run: ingest time, Teresis no model / mem0 infer=True', value: '23 s · 321 s'},
-        {label: 'LoCoMo retrieval top-5 recall, Teresis no model', value: '0.703'},
+        {label: 'LoCoMo retrieval top-5 recall, Teresis no model', value: '0.693'},
         {label: 'LoCoMo retrieval recall_any@5, mem0 OSS hybrid infer=False', value: '0.564'},
       ],
-      note: 'In the 200-fact run, mem0 with infer=True matched Teresis on clean accuracy; the difference is the write cost. One run with one answer model. LoCoMo retrieval: 1,536 questions, every system run in the same harness, retrieval only.',
+      note: 'In the 200-fact run, mem0 with infer=True matched Teresis on clean accuracy; the difference is the write cost. One run with one answer model. LoCoMo retrieval uses bench/results/fair-eval.json (1,536 questions).',
       source: {label: 'Benchmarks in the README', href: `${GITHUB}#benchmarks-at-a-glance`},
     },
     limits: [

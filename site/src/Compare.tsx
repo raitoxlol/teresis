@@ -86,7 +86,7 @@ const choices = [
   },
   {
     name: 'Choose Honcho when you want LLM-driven user modeling across conversations',
-    body: 'Honcho runs an AI deriver over chat history to build dialectic user profiles and cross-session conclusions. It needs Postgres, Redis, and an LLM deriver (or their hosted cloud). In our local LoCoMo retrieval test with all-minilm, Honcho v3 scored 0.449 top-5 (422 ms) vs 0.703 (16 ms) for no-model Teresis.',
+    body: 'Honcho runs an AI deriver over chat history to build dialectic user profiles and cross-session conclusions. It needs Postgres, Redis, and an LLM deriver (or their hosted cloud). In bench/results/fair-eval.json, Honcho v3 with all-minilm scored 0.449 top-5 (422 ms) on LoCoMo, and no-model Teresis scored 0.693 (14 ms).',
   },
   {
     name: 'Choose Supermemory when you want managed cloud or an all-in-one LLM memory server',
@@ -162,7 +162,7 @@ const localMatrix = [
   },
   {
     question: 'Measured in this repo',
-    teresis: 'LoCoMo retrieval recall_any@5 0.684 with no model',
+    teresis: 'LoCoMo retrieval recall_any@5 0.693 with no model (bench/results/fair-eval.json)',
     basic: 'Index-only adapter: 0.521 LoCoMo recall_any@5; the note workflow was not exercised',
     official: 'Not evaluated',
     engram: 'Not evaluated (the engram-search rows in the benchmarks are a different Python project)',
@@ -317,7 +317,7 @@ export function ComparePage() {
             <div className="compare-evidence">
               <article className="compare-evidence-panel">
                 <h3>Public retrieval + behavioral checks</h3>
-                <p>On public LoCoMo retrieval (1,536 questions, same harness), no-model Teresis leads every local rival at <strong>0.703</strong> top-5 (16 ms) vs Total Agent Memory (<strong>0.612</strong>), LanceDB (<strong>0.589</strong>), mem0 OSS hybrid (<strong>0.564</strong>), Holographic (<strong>0.562</strong>), Basic Memory (<strong>0.521</strong>), and Honcho v3 (<strong>0.449</strong>). On three official BEIR test splits (SciFact, NFCorpus, ArguAna), zero-model Teresis averages <strong>50.80</strong> nDCG@10 — beating raw BM25 (<strong>48.72</strong>) and neural ChromaDB (<strong>48.73</strong>) — and hits <strong>53.18</strong> (#1 on SciFact at 72.28 and NFCorpus at 35.49) with local <code>all-minilm</code>.</p>
+                <p>On LoCoMo retrieval (1,536 questions, bench/results/fair-eval.json), no-model Teresis scored <strong>0.693</strong> top-5 (14 ms) vs Total Agent Memory (<strong>0.612</strong>), LanceDB (<strong>0.589</strong>), mem0 OSS hybrid (<strong>0.564</strong>), Holographic (<strong>0.562</strong>), Basic Memory (<strong>0.521</strong>), and Honcho v3 (<strong>0.449</strong>). On three official BEIR test splits (SciFact, NFCorpus, ArguAna), recorded in bench/results/beir-objective.json, zero-model Teresis averages <strong>52.62</strong> nDCG@10 — beating raw BM25 (<strong>48.72</strong>) and neural ChromaDB (<strong>48.73</strong>) — and hits <strong>55.10</strong> (#1 on SciFact at 72.28 and NFCorpus at 35.49) with local <code>all-minilm</code>.</p>
                 <p>In our 3-seed behavioral suite (<code>bench/fair_eval.py</code>, sanity-gated, no summed score), every non-LLM rival passes keyed updates, deletes, and scope isolation — Teresis separates itself on natural updates (<strong>9/9</strong> vs 0/9), abstention (<strong>12/12</strong> vs 0–3/12), and stale turn filtering (<strong>9/9</strong> vs 0/9) at <strong>0 write model calls</strong>.</p>
                 <a className="link" href={LONGMEMEVAL} target="_blank" rel="noopener noreferrer">See full benchmark details</a>
               </article>
