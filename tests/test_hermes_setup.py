@@ -117,7 +117,9 @@ class ConfigAndParserTest(unittest.TestCase):
         for raw in ("$HERMES_HOME/m.db", "${HERMES_HOME}/m.db", "  $HERMES_HOME/m.db  "):
             self.assertEqual(hermes_setup._profile_db_path(raw, home), home / "m.db")
         with unittest.mock.patch.dict(os.environ, {"TERESIS_DB": "/env/default.db"}):
-            self.assertEqual(hermes_setup._profile_db_path("  ", home), Path("/env/default.db"))
+            self.assertEqual(hermes_setup._profile_db_path("  ", home), home / "teresis" / "memory.db")
+            self.assertEqual(hermes_setup._profile_db_path("shared", home), Path("/env/default.db"))
+            self.assertEqual(hermes_setup._profile_db_path(" SHARED ", home), Path("/env/default.db"))
 
     def test_parse_memory_file(self):
         parse = hermes_setup.parse_hermes_memory_file
@@ -143,7 +145,7 @@ class ImportMemoriesTest(unittest.TestCase):
             (home / "memories" / "USER.md").write_text("Prefers short replies.\n")
             stats = hermes.import_memories(home)
             self.assertEqual(stats, {
-                "hermes_home": str(home), "db_path": str(db), "scope": "hermes/work", "user_scope": "user",
+                "hermes_home": str(home), "db_path": str(db), "scope": "hermes/work", "user_scope": "hermes/work/user",
                 "memory_entries": 2, "user_entries": 1, "created": 3, "duplicates": 0, "redacted": 0,
                 "dry_run": False})
             with MemoryStore(db, embedder=None, reranker=None) as s:
@@ -155,7 +157,7 @@ class ImportMemoriesTest(unittest.TestCase):
                  {"origin": "import", "trust": "import", "source_file": mem_file}),
                 ("The binder is teal.", "hermes/work", "fact", 0.7, "hermes:import:MEMORY.md",
                  {"origin": "import", "trust": "import", "source_file": mem_file}),
-                ("Prefers short replies.", "user", "preference", 0.7, "hermes:import:USER.md",
+                ("Prefers short replies.", "hermes/work/user", "preference", 0.7, "hermes:import:USER.md",
                  {"origin": "import", "trust": "import", "source_file": user_file}),
             ])
 

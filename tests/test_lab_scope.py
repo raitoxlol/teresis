@@ -61,7 +61,7 @@ class ScopeGuardTests(unittest.TestCase):
         self.assertNotIn("hermes/alice", json.dumps(out))
 
     def test_shared_and_own_scopes_still_work(self):
-        for scope in ("hermes/bob", "hermes/bob/project", "user", "global", "project/acme", None):
+        for scope in ("hermes/bob", "hermes/bob/project", "hermes/bob/user", "global", "project/acme", None):
             args = {"content": f"bob note for {scope} zebra", **({"scope": scope} if scope else {})}
             out = self.call(self.bob, "memory_remember", **args)
             self.assertIn("id", out, (scope, out))

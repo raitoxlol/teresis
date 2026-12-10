@@ -24,26 +24,84 @@ teresis hermes install --activate --profile work --db /absolute/path/memory.db
 hermes --profile work memory status
 ```
 
-Without `--db`, activation reuses the profile's configured database or chooses the standard
-shared Teresis path for a new pin. The command will not switch away from an existing external
-provider. For an install managed by Hermes, use `hermes --profile work memory setup` and select
-Teresis. Check the database path and start a new session. Use a separate database for profiles
-that should not share memory. Scopes organize retrieval within a file; they are not authorization
-boundaries.
+Without `--db`, activation reuses the profile's configured database or pins a new one at
+`$HERMES_HOME/teresis/memory.db`. USER facts go to `hermes/<profile>/user` and `extra_scopes`
+defaults to empty. To share a database, set `plugins.teresis.db_path` to a common path or to
+`shared` for the standalone CLI and MCP default. Set `share_user_scope: true` to include the
+shared `user` scope in recall and route native USER writes there. Add `user` to `extra_scopes`
+to include it in recall while keeping native USER writes local. Explicit memory tools also
+require one of these settings to access `user`. A current profile-owned value takes precedence
+over a shared value with the same key in automatic prefetch. Profiles using the same file also
+read its `global` scope.
+
+Activation leaves an already selected external provider in place. For an install managed by
+Hermes, use `hermes --profile work memory setup` and select Teresis. Check the database path and
+start a new session.
+
+Upgrading from 0.6.1 or earlier: an empty `db_path` used to mean the shared database. It now
+means the profile's own file. Nothing is copied, moved or deleted. When the shared file still
+exists, the provider logs one warning as it creates the profile file. On a profile that already
+uses Teresis with an empty `db_path` and has no profile file yet, `teresis hermes install
+--activate` without `--db` always stops, because the shared path depends on Hermes' environment
+(its `.env`, a service unit), and names both choices: `--db <shared path>` (or `db_path:
+shared`, plus `extra_scopes: user` for USER facts saved there) to keep those memories, or `--db
+$HERMES_HOME/teresis/memory.db` to start private.
+
+USER facts (native USER writes, extracted preferences, `USER.md` import) go to
+`hermes/<profile>/user` with the default `scope`, and to `hermes/<profile>/user/<scope, percent-encoded>`
+with any other scope (for example `hermes/atlas/user/project%2Falpha`). Profiles that share a write
+scope, and same-named profiles in different Hermes homes with different scopes, keep USER facts
+apart unless `share_user_scope: true`. Another profile reads them only when it lists that exact
+scope in `extra_scopes`.
+
+After an upgrade from a plugin that wrote USER facts to the shared `user` scope, those facts stay
+where they are and are not read by default; the provider logs a warning and `teresis hermes install
+--activate` prints the command to keep reading them (`extra_scopes: user`).
+
+### Compatibility with 0.6.1
+
+Nothing is moved, copied or deleted by the upgrade. What changes for a profile set up with 0.6.1:
+
+- **Activated with 0.6.1** (`db_path` pinned, any `scope`): the profile keeps its database and
+  scope, so its own memories are recalled as before. USER facts that 0.6.1 saved to the shared
+  `user` scope are still read if the profile already reads `user` (it is its `scope` or listed in
+  `extra_scopes`). Otherwise they are not read until you add `user` to `extra_scopes` yourself,
+  keeping any scopes already there: `hermes --profile <name> config set plugins.teresis.extra_scopes
+  "<existing scopes>,user"`. The provider logs a warning while they are unread; `teresis hermes
+  install --activate` prints this command on some upgrade paths, not all. New USER facts go to the
+  profile's own scope.
+- **Set up through Hermes with an empty `db_path`**: the upgraded provider uses the profile file
+  `$HERMES_HOME/teresis/memory.db`, creating it if needed (and warning when it creates it while
+  the shared file exists). `teresis hermes install --activate` without `--db` stops and asks you to
+  choose `--db <shared path>` (keep) or the profile file (start private) when that profile file
+  does not exist yet; when it already exists, activation pins it. Either way, to use the shared
+  memories, set `db_path: shared` and add `user` to `extra_scopes`.
+- **Several profiles on one shared database**: 0.6.1 shared USER facts between all of them, and
+  profiles with the same name and `scope` (for example two Hermes homes both using `default`)
+  shared everything. After the upgrade, USER facts are per profile; same-name, same-scope
+  profiles on one file still share their memories, because they write to the same scope. Give
+  them different databases or scopes to separate them.
+- **Unreleased preview builds of this change** wrote custom-scope USER facts to `<scope>/user`
+  (for example `project/alpha/user`). This release uses `hermes/<profile>/user/<scope>`. To keep
+  reading preview rows, add that scope to `extra_scopes`.
+
+`shared` also honours `TERESIS_DB` from the profile's `.env`, which Hermes loads before the
+provider starts.
+
+`shared` resolves the way the standalone CLI and MCP server do, in the environment Hermes runs in: `$TERESIS_DB` if set, else `$XDG_DATA_HOME/teresis/memory.db`, else `~/.local/share/teresis/memory.db`.
 
 ## Data, network and processes
 
-- Teresis reads the Hermes profile settings via Hermes and opens the selected
-  SQLite file (including WAL sidecars). It can mirror native memory-tool writes,
-  capture dialogue as searchable episodes, and extract durable preferences and
-  decisions. Turn capture and extraction are off by default in the provider
-  (`teresis hermes install` turns capture on). Saved episodes stay until deleted
-  unless `episode_ttl_days` is set.
-  Setup never imports existing Hermes memory files. The separately invoked
-  `teresis hermes import` CLI command reads the profile's `MEMORY.md` and `USER.md`.
-  Use `--dry-run --json` to see the resolved database before writing; import does not
-  automatically move old stray database files.
-  Credential-pattern redaction is best effort, not a privacy guarantee.
+- The provider reads Hermes profile settings and opens the profile's SQLite file outside the
+  plugin folder, including WAL sidecars. It resolves the backup paths from Hermes's active
+  profile home. It mirrors native memory-tool writes. Turn capture and extraction are off by
+  default in the provider. Saved episodes stay until deleted unless `episode_ttl_days` is set.
+  Credential-pattern redaction is best effort.
+- On first activation with `teresis hermes install --activate`, the standalone CLI enables turn
+  capture and imports existing `MEMORY.md` and `USER.md` when present. Use `--no-capture-turns` and
+  `--no-import-existing` to opt out. `teresis hermes import` can also read those files on request.
+  Installing the catalog plugin or copying its files leaves these settings and native memory files
+  alone. `memory_dream` reads the accessible SQLite scopes to summarize the store locally.
 - Lexical mode, the default, makes no provider network or model calls and requires
   no credentials. The provider does not emit telemetry. Explicit Ollama or
   OpenAI-compatible embeddings send text and queries to the selected profile's
@@ -56,7 +114,7 @@ boundaries.
   switches do not enable remote embedding or reranking inside Hermes.
 - Activating the native plugin starts no background service or self-updater.
   With embeddings configured, the provider runs one in-process daemon thread
-  (`teresis-index`) that embeds saved turns; it stops with the session.
+  (`teresis-index`) that embeds saved turns and other captured writes. It stops with the session.
   Separate standalone commands can invoke the Hermes CLI to configure a profile,
   run SSH to transfer an encrypted sync bundle, or start a foreground HTTP API
   or inspector. Both listeners default to loopback; the optional UI token protects

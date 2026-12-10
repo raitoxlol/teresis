@@ -200,7 +200,7 @@ class HermesWhyTests(ProviderMixin, unittest.TestCase):
         p = self.provider(init={"platform": "telegram", "agent_identity": "max"})
         p.sync_turn("I prefer dark themes in every app.", "ok",
                     turn_author={"name": "Max", "id": "u1", "is_bot": False})
-        prefs = [m for m in p._store.recall("", scope=["user"], k=50) if m.kind == "preference"]
+        prefs = [m for m in p._store.recall("", scope=[p._user_scope], k=50) if m.kind == "preference"]
         self.assertTrue(prefs)
         self.assertEqual(prefs[0].meta.get("platform"), "telegram")
         self.assertEqual(prefs[0].meta.get("profile"), "max")

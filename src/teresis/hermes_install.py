@@ -12,9 +12,11 @@ import subprocess
 from pathlib import Path
 
 from .hermes_setup import (
+    _profile_env_db,
     PLUGIN_KEY,
     _PLUGIN_INIT,
     _profile_db_path,
+    profile_db_path,
     import_memories,
     install,
     package_text,
@@ -175,10 +177,25 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
     pinned = _profile_db_path(db_config, home) if db_config and db_config.strip() else None
     if pinned is not None and not pinned.is_absolute():
         raise ValueError("Hermes Teresis db_path must be absolute or start with $HERMES_HOME")
-    path = (Path(db).expanduser() if db else pinned or default_db_path()).resolve()
+    path = (Path(db).expanduser() if db else pinned or profile_db_path(home)).resolve()
     if pinned is not None and pinned.resolve() != path:
         raise ValueError(f"Hermes profile {profile!r} already has a different Teresis db_path; "
                          "choose the same database or change the path explicitly in Hermes")
+
+    if db is None and pinned is None and provider == PLUGIN_KEY and not path.exists():
+        # Upgrade from 0.6.1 or earlier: an empty db_path meant the shared database, resolved in
+        # the environment Hermes runs in (its .env, a service unit), which this CLI cannot see
+        # reliably. Pinning the new private default would hide every memory saved there, so
+        # always ask, naming the shared files we can see. Nothing is read, copied or moved.
+        seen = list(dict.fromkeys(str(p) for p in (_profile_env_db(home), default_db_path()) if p is not None))
+        where = " or ".join(seen) if seen else "the shared Teresis database"
+        raise ValueError(
+            f"Hermes profile {profile!r} already uses Teresis with an empty db_path, which in Teresis 0.6.1 and "
+            f"earlier meant the shared database ($TERESIS_DB in Hermes' environment, else the XDG default; here: "
+            f"{where}). Nothing was changed or copied. To keep those memories, rerun with --db <that path> (or set "
+            "plugins.teresis.db_path to 'shared'); facts it saved as USER are in the 'user' scope, so also set "
+            "plugins.teresis.extra_scopes to 'user'. To start a private database for this profile instead, rerun "
+            f"with --db {profile_db_path(home)}.")
 
     _validate_db(path, dry_run)
 
@@ -197,6 +214,8 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
                 or not (dest / "plugin.yaml").is_file() or not (dest / "teresis/hermes.py").is_file()):
             raise ValueError("a non-Teresis-CLI plugin already occupies this slot; use Hermes' native memory setup")
         stale = _copy_is_stale(dest)
+        # The old plugin wrote USER facts to the shared ``user`` scope; this one keeps them per profile.
+        old_shared_user = stale and "share_user_scope" not in (dest / "teresis/hermes.py").read_text(encoding="utf-8")
         if stale:
             old = _plugin_version((dest / "plugin.yaml").read_text(encoding="utf-8"))
             new = _plugin_version(package_text("plugin.yaml"))
@@ -231,6 +250,13 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
                      if get(key) is None and not (capture_turns and key == _CAPTURE_KEY)]
             if unset:
                 result["defaults_now_off"] = unset
+        extra = get("plugins.teresis.extra_scopes")
+        if (old_shared_user and get("plugins.teresis.share_user_scope") is None
+                and "user" not in [s.strip("/ ") for s in str(extra or "").split(",")]):
+            result["user_scope_now_private"] = True
+            # The value to set: existing extra scopes kept, ``user`` added.
+            result["extra_scopes_with_user"] = ",".join(
+                [s.strip("/ ") for s in str(extra or "").split(",") if s.strip("/ ")] + ["user"])
 
     def capture_on() -> bool:
         value = get(_CAPTURE_KEY)
