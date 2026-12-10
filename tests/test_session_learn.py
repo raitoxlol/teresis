@@ -166,3 +166,19 @@ class SessionLearnTests(unittest.TestCase):
         with patch.object(store, "_embed_one") as embed:
             store.update(row["id"], "I prefer to work in a very quiet room.")
             embed.assert_not_called()
+
+    def test_strong_marker_repeat_never_promotes_a_session_end_candidate(self):
+        provider = self.provider(auto_extract=True)
+        provider.on_session_end([user("I prefer very large fonts.", turn_origin="human")])
+        provider.on_session_switch("s2")
+        provider.sync_turn("I prefer very large fonts.", "ok", turn_origin="human")
+        rows = [r for r in provider._store.export() if "large fonts" in r["content"]]
+        self.assertEqual([r["kind"] for r in rows], ["candidate"])
+        self.assertEqual(len(rows[0]["meta"]["seen"]), 2)
+        self.assertNotIn("large fonts", provider.prefetch("large fonts"))
+
+    def test_empty_author_or_blank_origin_counts_as_unattributed(self):
+        provider = self.provider(platform="slack")
+        provider.on_session_end([user("I prefer teal charts.", turn_author={}),
+                                 user("I prefer violet charts.", turn_origin="  ")])
+        self.assertEqual(list(provider._store.export()), [])

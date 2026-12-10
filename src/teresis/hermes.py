@@ -599,6 +599,9 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         meta = {**self._origin_meta(), "session_id": sid, "origin": _prov.USER_TYPED, "trust": "human",
                 "promoted_by": "explicit-marker"}
         cand = _review.find_candidate(self._store, c.content, scope)
+        if cand is not None and cand.source in (_learn.SOURCE, _prov.CORRECTION_CANDIDATE_SOURCE):
+            # Session-end candidates are approved only by review: a repeat is one more sighting.
+            return self._store_candidate(c, scope, source, human=True, quarantine_only=True)
         if cand is not None:
             origin = self._origin_meta()
             if cand.meta.get("profile"):  # the learning profile keeps ownership of its embedding

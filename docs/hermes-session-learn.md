@@ -37,12 +37,12 @@ Who can see what:
 - **Profile rows** (`hermes/<identity>`, e.g. decisions) stay private to that profile, also after the owner has created their vector.
 - **Shared `user` scope.** Learned preferences are stored in `user` on purpose, and every profile reads `user`. Siblings see them exactly as before this change. This is sharing, not a leak; recall shows `scope=user`.
 - A row that is still a candidate is never embedded: not from a queued job, and not by the manual vector backfill.
-- **Ownership.** Each new candidate records the profile that learned it, also when that profile has no embedder yet. When a profile sees one of its own older, unowned candidates again, it records itself as the owner. It never claims a candidate another profile learned, including shared `user` ones. Ownership follows the Hermes profile name.
+- **Ownership.** Each new candidate records the profile that learned it, also when that profile has no embedder yet. When a profile sees one of its own older, unowned candidates again, it records itself as the owner. It never claims a candidate another profile learned, including shared `user` ones. New candidates record the owner as the resolved profile home; only the start-up pickup of older rows matches by profile name.
 - **Older candidates.** When a profile with an embedder starts, it also queues approved rows it learned (`meta.profile` is its name) that have no vector, no job and no other owner. This covers candidates learned before owners were recorded, however they were approved.
 
 ## Trust at session end
 
 - A transcript row with an author or origin is judged by the same gate as live turns.
-- A row with neither counts only if this process saw the live turn and judged it human, or the platform is a single-person local front end (`cli`, `tui`, `desktop`, `gui`). On chat platforms a resumed session's unattributed rows are skipped, since a bot's message would look the same.
-- Candidates from this pass are never promoted by corroboration, live auto-extraction included. Only `teresis review promote` (or the UI review) approves them.
+- A row with neither (an empty author or blank origin counts as none) counts only if this process saw the live turn and judged it human, or the platform is a single-person local front end (`cli`, `tui`, `desktop`, `gui`). On chat platforms a resumed session's unattributed rows are skipped, since a bot's message would look the same.
+- Candidates from this pass are never promoted by corroboration or by a strong-marker repeat, live auto-extraction included. Only `teresis review promote` (or the UI review) approves them.
 - Editing a candidate never embeds it.

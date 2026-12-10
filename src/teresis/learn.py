@@ -60,8 +60,9 @@ class SessionLearn:
             author = message.get("turn_author")
             origin = message.get("turn_origin")
             fingerprint = _fingerprint(text)
-            human, _ = provider._turn_is_human(
-                author if isinstance(author, dict) else None, text, origin)
+            author = author if isinstance(author, dict) and author else None
+            origin = origin.strip() if isinstance(origin, str) and origin.strip() else None
+            human, _ = provider._turn_is_human(author, text, origin)
             if author is None and origin is None:
                 if sid == self._session_id and fingerprint in self._trust:
                     human = self._trust[fingerprint]  # judged live, with the author Hermes sent then
