@@ -29,7 +29,8 @@ newest copy wins: a row any copy marks as review-only is approved only when the
 copy that won the merge carries the approval itself. A newer copy that never
 saw the approval (a peer's pin or edit of its quarantined copy, or an older
 automatic promotion) sends the row back to the review queue; approve it again.
-The result is the same in whatever order records arrive. Deletes,
+An approved and an unapproved copy written at the same moment also leave it a
+candidate. Deletes,
 supersession, pins and timestamps merge as usual.
 
 To try it, say “Actually, my editor is Helix, not Vim” in two separate primary

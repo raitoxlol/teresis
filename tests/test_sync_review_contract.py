@@ -461,5 +461,44 @@ class ReviewOnlySyncContract(Peers):
         self.assertEqual(results, {("candidate", True, None)})
 
 
+    def test_approval_and_unapproved_copy_at_the_same_moment_stay_a_candidate(self):
+        a, b = self.peer("a"), self.peer("b")
+        mid = self.learn(a)
+        snap0 = [json.loads(json.dumps(r)) for r in a.export()]
+        self.send(a, b)
+        self.tick()
+        review.promote(a, mid, by="review")
+        b.update(mid, pinned=True)  # same clock tick as the approval
+        snap_a = [json.loads(json.dumps(r)) for r in a.export()]
+        snap_b = [json.loads(json.dumps(r)) for r in b.export()]
+        self.assertEqual(snap_a[0]["updated_at"], snap_b[0]["updated_at"])
+        for i, order in enumerate(([snap_a, snap_b], [snap_b, snap_a])):
+            for batch in (False, True):
+                with self.subTest(order=i, batch=batch):
+                    dst = self.peer(f"dst{i}{batch}")
+                    sync.merge(dst, [dict(r) for r in snap0])
+                    if batch:
+                        sync.merge(dst, [dict(r) for snap in order for r in snap])
+                    else:
+                        for snap in order:
+                            sync.merge(dst, [dict(r) for r in snap])
+                    self.assertEqual(self.state(dst, mid)[:2], ("candidate", None))
+
+    def test_candidate_expiry_is_the_earliest_any_copy_set(self):
+        a = self.peer("a")
+        mid = self.learn(a)
+        base = next(iter(a.export()))
+        early = {**base, "expires_at": self.t + 100, "updated_at": self.t + 1}
+        late = {**base, "expires_at": self.t + 900, "updated_at": self.t + 2}
+        newest = {**base, "expires_at": None, "updated_at": self.t + 3}
+        seen = set()
+        for i, order in enumerate(([early, late, newest], [late, early, newest], [newest, late, early])):
+            dst = self.peer(f"dst{i}")
+            for r in order:
+                sync.merge(dst, [json.loads(json.dumps(r))])
+            seen.add(dst.get(mid).expires_at)
+        self.assertEqual(len(seen), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

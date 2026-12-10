@@ -633,6 +633,9 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             # other field). An older approved copy never lends its approval to a newer write that did
             # not carry it: such a row goes back to candidate (fail closed) in every arrival order.
             own = approval(*(copies[0][j] for j in (0, 1, 3, 5)))
+            if own and any(upd == copies[0][5] and not approval(kind, m, imp, upd)
+                           for kind, m, _, imp, _, upd in copies[1:]):
+                own = None  # an unapproved copy written at the same moment: no clear winner, fail closed
             approvals = [own] if own else []
             meta = {**copies[0][1], "review_only": True}
             tags = [t for t in str(row["tags"] or "").split() if t != "candidate"]
@@ -647,7 +650,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 meta.pop("promoted_at", None)
                 tags.append("candidate")
                 expiries = [e for _, _, _, _, e, _ in copies if e is not None]
-                expires = row["expires_at"] if row["expires_at"] is not None else (min(expiries) if expiries else None)
+                expires = min(expiries) if expiries else None  # the earliest deadline any copy set
             new = (kind, " ".join(dict.fromkeys(tags)), json.dumps(meta, sort_keys=True), expires, importance)
             old = (row["kind"], row["tags"], row["meta"], row["expires_at"], float(row["importance"] or 0))
             if new[:2] != old[:2] or new[3:] != old[3:] or json.loads(new[2]) != load(old[2]):
