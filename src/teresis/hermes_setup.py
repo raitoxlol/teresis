@@ -51,6 +51,16 @@ def truthy(value: Any) -> bool:
     return value is True or (isinstance(value, str) and value.strip().lower() in ("1", "true", "yes", "on"))
 
 
+def profile_user_scope(scope: str, identity: str) -> str:
+    """Where this profile keeps USER facts when the shared ``user`` scope is not chosen.
+
+    Hermes namespaces are read only by the profiles that configure them, so a ``hermes/...`` write
+    scope keeps its own ``/user`` child. A custom scope outside them (``project/alpha``) is readable
+    by every profile on a shared file, so USER facts fall back to ``hermes/<identity>/user``."""
+    scope = scope.strip("/ ")
+    return f"{scope}/user" if scope.split("/", 1)[0] == "hermes" else f"hermes/{identity}/user"
+
+
 def _profile_db_path(configured: str, home: str | os.PathLike) -> Path:
     """Resolve a ``plugins.teresis.db_path`` value.
 
@@ -192,10 +202,12 @@ def import_memories(
     if not db_path and configured and configured.lower() != SHARED_DB and not target_db.is_absolute():
         raise ValueError("Hermes Teresis db_path must be absolute or start with $HERMES_HOME; "
                          "use --db to choose the import destination")
-    default_scope = f"hermes/{home.name}" if home.parent.name == "profiles" else "hermes/default"
+    identity = home.name if home.parent.name == "profiles" else "default"
+    default_scope = f"hermes/{identity}"
     target_scope = (scope or cfg.get("scope") or default_scope).strip()
     if not user_scope:  # USER.md stays in this profile unless sharing the user scope was chosen
-        user_scope = "user" if truthy(cfg.get("share_user_scope")) else f"{target_scope}/user"
+        user_scope = ("user" if truthy(cfg.get("share_user_scope"))
+                      else profile_user_scope(target_scope, identity))
 
     mem_dir = home / "memories"
     # (file, scope, kind); MEMORY.md is written first, as before.

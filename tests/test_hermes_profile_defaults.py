@@ -262,6 +262,17 @@ class ImportDefaultsTest(unittest.TestCase):
             self.assertEqual(hermes_setup.import_memories(home, dry_run=True)["user_scope"], "user")
             self.assertEqual(hermes_setup.import_memories(home, user_scope="user", dry_run=True)["user_scope"], "user")
 
+    def test_user_md_import_with_a_custom_scope_stays_in_the_profile(self):
+        # Same rule as the provider: a scope outside hermes/ must not carry USER facts with it.
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "profiles" / "work"
+            (home / "memories").mkdir(parents=True)
+            (home / "memories" / "USER.md").write_text("Prefers short answers\n", encoding="utf-8")
+            (home / "config.yaml").write_text("plugins:\n  teresis:\n    scope: project/alpha\n", encoding="utf-8")
+            self.assertEqual(hermes_setup.import_memories(home, dry_run=True)["user_scope"], "hermes/work/user")
+            self.assertEqual(hermes_setup.import_memories(home, scope="hermes/work/lab", dry_run=True)["user_scope"],
+                             "hermes/work/lab/user")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -43,6 +43,7 @@ from .hermes_setup import (  # noqa: F401
     PLUGIN_KEY,
     _PLUGIN_INIT,
     _profile_db_path,
+    profile_user_scope as _profile_user_scope,
     _read_teresis_yaml_config,
     resolve_hermes_home,
     import_memories,
@@ -392,11 +393,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         identity = str(kwargs.get("agent_identity") or "default").strip() or "default"
         self._scope = (str(self._config.get("scope") or "").strip("/ ") or f"hermes/{identity}")
         extra = [s.strip("/ ") for s in str(self._config.get("extra_scopes") or "").split(",") if s.strip("/ ")]
-        # Hermes namespaces are read only by the profiles that configure them (scope_allowed). A
-        # custom ``scope`` outside them (``project/alpha``) is readable by every profile on a shared
-        # file, so USER facts then fall back to this profile's own Hermes namespace.
-        profile_user_scope = (f"{self._scope}/user" if self._scope.split("/", 1)[0] == "hermes"
-                              else f"hermes/{identity}/user")
+        profile_user_scope = _profile_user_scope(self._scope, identity)
         self._user_scope = "user" if _truthy(self._config.get("share_user_scope", False)) else profile_user_scope
         self._read_scopes = list(dict.fromkeys([self._scope, profile_user_scope, self._user_scope, *extra]))
         self._write_enabled = kwargs.get("agent_context", "primary") not in _NO_WRITE_CONTEXTS
