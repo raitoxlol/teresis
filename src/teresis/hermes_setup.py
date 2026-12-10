@@ -65,25 +65,27 @@ def profile_user_scope(scope: str, identity: str) -> str:
     return f"{own}/user" if scope == own else f"{own}/user/{quote(scope, safe='')}"
 
 
-def _dotenv_value(raw: str) -> str:
+def _dotenv_value(raw: str, env: Dict[str, str] | None = None) -> str:
     """A dotenv value as Hermes' loader reads it: inside double quotes, backslash escapes apply
     (``\\"``, ``\\\\``); inside single quotes the text is literal; an unquoted value runs to an
     inline `` #`` comment, trailing space removed, keeping ``#`` or spaces inside a path."""
     raw = raw.strip()
     if raw[:1] == '"':
         m = re.match(r'"((?:\\.|[^"\\])*)"', raw)
-        return _expand(re.sub(r"\\(.)", r"\1", m.group(1))) if m else ""
+        return _expand(re.sub(r"\\(.)", r"\1", m.group(1)), env) if m else ""
     if raw[:1] == "'":
         end = raw.find("'", 1)
         return raw[1:end] if end > 0 else ""
     m = re.search(r"\s#", raw)
-    return _expand((raw[:m.start()] if m else raw).strip())
+    return _expand((raw[:m.start()] if m else raw).strip(), env)
 
 
-def _expand(value: str) -> str:
+def _expand(value: str, env: Dict[str, str] | None = None) -> str:
     """``${VAR}`` / ``$VAR`` interpolation, as Hermes' dotenv loader does for unquoted and
-    double-quoted values (single-quoted values stay literal)."""
-    return os.path.expandvars(value)
+    double-quoted values (single-quoted values stay literal). Unknown names stay as written."""
+    env = os.environ if env is None else env
+    return re.sub(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))",
+                  lambda m: env.get(m.group(1) or m.group(2), m.group(0)), value)
 
 
 def _profile_env_db(home: str | os.PathLike) -> Path | None:
@@ -93,11 +95,21 @@ def _profile_env_db(home: str | os.PathLike) -> Path | None:
         lines = (Path(home) / ".env").read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError):
         return None
+    # Hermes loads the profile .env with override on, resolving each line against the process
+    # environment plus the file's earlier assignments; values are kept only in this local map.
+    env = dict(os.environ)
     found = None
     for line in lines:
-        key, sep, value = line.strip().removeprefix("export ").partition("=")
-        if sep and key.strip() == "TERESIS_DB":
-            value = _dotenv_value(value)
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.removeprefix("export ").partition("=")
+        if not sep:
+            continue
+        key = key.strip()
+        value = _dotenv_value(value, env)
+        env[key] = value
+        if key == "TERESIS_DB":
             found = Path(value).expanduser() if value else None
     return found
 

@@ -408,8 +408,9 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                 "AND superseded_by IS NULL LIMIT 1").fetchone()
         except Exception:
             return
-        if row and str(self._store.path) not in _LEGACY_USER_NOTED:
-            _LEGACY_USER_NOTED.add(str(self._store.path))
+        key = os.path.realpath(str(self._store.path))
+        if row and key not in _LEGACY_USER_NOTED:
+            _LEGACY_USER_NOTED.add(key)
             log.warning("teresis: this database has facts in the shared 'user' scope that this profile does not "
                         "read (USER facts are now kept per profile). To read them, add 'user' to "
                         "plugins.teresis.extra_scopes (comma-separated). Nothing was moved.")

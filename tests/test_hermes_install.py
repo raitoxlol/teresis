@@ -166,6 +166,10 @@ class HermesActivationTests(unittest.TestCase):
             self.assertEqual(_dotenv_value('"${TERESIS_TEST_BASE}/s.db"'), "/p/base/s.db")
             self.assertEqual(_dotenv_value("$TERESIS_TEST_BASE/s.db # c"), "/p/base/s.db")
             self.assertEqual(_dotenv_value("'${TERESIS_TEST_BASE}/s.db'"), "${TERESIS_TEST_BASE}/s.db")
+        with patch.dict(os.environ, {"DB_DIR": "/shell/dir"}):
+            (self.home / ".env").write_text('# c\nDB_DIR=/profile/dir\nTERESIS_DB="${DB_DIR}/memory.db"\n',
+                                            encoding="utf-8")
+            self.assertEqual(_profile_env_db(self.home), Path("/profile/dir/memory.db"))  # file value wins
         (self.home / ".env").write_text("TERESIS_DB=/p/first.db\nTERESIS_DB=/p/last.db\n", encoding="utf-8")
         self.assertEqual(_profile_env_db(self.home), Path("/p/last.db"))  # last wins, as in Hermes
         self.assertEqual(_profile_db_path("shared", self.home), Path("/p/last.db"))
