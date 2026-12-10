@@ -1370,7 +1370,28 @@ class MemoryStore:
             cur = nxt
         return chain
 
-    def _scope_filter(self, scope: str | Sequence[str] | None, inherit: bool) -> tuple[str, list[str]]:
+    def shared_user_overrides(self, profile_user_scope: str) -> tuple[str, ...]:
+        """Shared keys with an active, injectable counterpart in this exact profile user scope."""
+        active, params = self._active_sql("m")
+        rows = self._q(
+            "SELECT m.key, m.kind, m.content, m.meta, m.source FROM memories m"
+            " WHERE m.scope = ? AND m.kind NOT IN ('episode', 'candidate') AND m.key != ''"
+            f" AND {active} AND EXISTS (SELECT 1 FROM memories shared WHERE shared.scope = 'user'"
+            " AND shared.key = m.key)",
+            [profile_user_scope, *params],
+        )
+        return tuple(sorted({r["key"] for r in rows
+                             if _prov.injectable(r["kind"], r["content"], json.loads(r["meta"] or "{}"), r["source"])[0]}))
+
+    @staticmethod
+    def _shared_user_fallback_sql(shadowed_user_keys: Sequence[str]) -> tuple[str, list[str]]:
+        if shadowed_user_keys:
+            return ("(m.scope != 'user' OR m.key IS NULL OR m.key NOT IN (SELECT value FROM json_each(?)))",
+                    [json.dumps(shadowed_user_keys)])
+        return "1", []
+
+    def _scope_filter(self, scope: str | Sequence[str] | None, inherit: bool, *,
+                      shadowed_user_keys: Sequence[str] = ()) -> tuple[str, list[str]]:
         if scope is None:
             return "1", []
         scopes = [scope] if isinstance(scope, str) else list(scope)
@@ -1378,7 +1399,11 @@ class MemoryStore:
         for s in scopes:
             allowed += scope_chain(s) if inherit else [s.strip("/") or "global"]
         allowed = list(dict.fromkeys(allowed))
-        return f"m.scope IN ({','.join('?' * len(allowed))})", allowed
+        sql = f"m.scope IN ({','.join('?' * len(allowed))})"
+        if shadowed_user_keys and "user" in allowed:
+            fallback, params = self._shared_user_fallback_sql(shadowed_user_keys)
+            return f"{sql} AND {fallback}", [*allowed, *params]
+        return sql, allowed
 
     def recall(
         self,
@@ -1397,6 +1422,7 @@ class MemoryStore:
         lexical_only: bool = False,
         expand_entities: bool = True,
         rest: list[Memory] | None = None,
+        shadowed_user_keys: Sequence[str] = (),
     ) -> list[Memory]:
         """Hybrid retrieval: BM25 (Porter) + trigram fuzzy + optional vectors, fused by per-channel normalized scores,
         then re-weighted by recency, importance, reinforcement and pinning.
@@ -1407,10 +1433,12 @@ class MemoryStore:
         ``expand_entities=False`` disables one-hop entity expansion.
         ``rest`` (a list) receives the ranked matches that were not returned, best first, from the
         same ranking pass, so a caller can say what else matched without searching twice.
+        ``shadowed_user_keys`` hides shared ``user`` rows with a profile counterpart during prefetch.
         """
         w = self.w
         active, aparams = self._active_sql("m", as_of)
-        scope_sql, sparams = self._scope_filter(scope, inherit)
+        scope_sql, sparams = self._scope_filter(scope, inherit,
+                                               shadowed_user_keys=shadowed_user_keys if as_of is None else ())
         extra, eparams = "", []
         if kinds:
             extra += f" AND m.kind IN ({','.join('?' * len(kinds))})"
@@ -2102,29 +2130,30 @@ class MemoryStore:
                 except sqlite3.Error:
                     pass
 
-    def standing(self, scope: str | Sequence[str], *, inherit: bool = True, limit: int = 24) -> list["Memory"]:
-        """Pinned rows plus keyed ``user``-scope facts in a stable order: the standing memory a
-        packet may include whatever the query. Active rows only, filtered by the same scope rules
-        as recall, so a caller that may not read ``user`` never receives those rows. The trust
+    def standing(self, scope: str | Sequence[str], *, inherit: bool = True, limit: int = 24,
+                 profile_user_scope: str | None = None, shadowed_user_keys: Sequence[str] = ()) -> list["Memory"]:
+        """Pinned rows plus keyed facts in the profile user scope and shared ``user`` scope.
+        Active rows only, filtered by the same scope rules as recall. The trust
         gate is the caller's job, so rows a packet must explain (candidates, blocked rows) are
         returned, not filtered away. Episodes are never standing rows: past conversation has its
         own packet stage."""
         active, aparams = self._active_sql("m")
-        scope_sql, sparams = self._scope_filter(scope, inherit)
+        scope_sql, sparams = self._scope_filter(scope, inherit, shadowed_user_keys=shadowed_user_keys)
         rows = self._q(
             "SELECT * FROM memories m WHERE m.kind != 'episode'"
-            " AND (m.pinned=1 OR (m.scope='user' AND m.key IS NOT NULL AND m.key != ''))"
+            " AND (m.pinned=1 OR (m.scope IN ('user', ?) AND m.key IS NOT NULL AND m.key != ''))"
             f" AND {active} AND {scope_sql}"
             " ORDER BY m.pinned DESC, m.importance DESC, m.created_at ASC, m.id LIMIT ?",
-            [*aparams, *sparams, int(limit)],
+            [profile_user_scope, *aparams, *sparams, int(limit)],
         )
         return [Memory.from_row(r) for r in rows]
 
-    def keyed_facts(self, scope: str | Sequence[str], *, inherit: bool = True, limit: int = 200) -> list["Memory"]:
+    def keyed_facts(self, scope: str | Sequence[str], *, inherit: bool = True, limit: int = 200,
+                    shadowed_user_keys: Sequence[str] = ()) -> list["Memory"]:
         """Active keyed rows (not episodes or candidates) readable from ``scope``, newest first.
         Read-only: the packet builder checks past conversation against them (see ``stale``)."""
         active, aparams = self._active_sql("m")
-        scope_sql, sparams = self._scope_filter(scope, inherit)
+        scope_sql, sparams = self._scope_filter(scope, inherit, shadowed_user_keys=shadowed_user_keys)
         rows = self._q(
             "SELECT * FROM memories m WHERE m.kind NOT IN ('episode', 'candidate')"
             " AND m.key IS NOT NULL AND m.key != ''"
@@ -2515,9 +2544,9 @@ class MemoryStore:
 
     # -------------------------------------------------------------- relations
     def _relation_sql(self, scope: str | Sequence[str] | None, inherit: bool,
-                      predicates: Sequence[str] | None) -> tuple[str, list[Any]]:
+                      predicates: Sequence[str] | None, *, shadowed_user_keys: Sequence[str] = ()) -> tuple[str, list[Any]]:
         active, aparams = self._active_sql("m")
-        scope_sql, sparams = self._scope_filter(scope, inherit)
+        scope_sql, sparams = self._scope_filter(scope, inherit, shadowed_user_keys=shadowed_user_keys)
         pred_sql, pparams = "", []
         if predicates is not None:
             preds = [p for p in dict.fromkeys(predicates) if p in _relations.PREDICATES]
@@ -2554,7 +2583,8 @@ class MemoryStore:
         return [dict(r) for r in rows]
 
     def relation_evidence(self, scope: str | Sequence[str] | None, predicates: Sequence[str], *,
-                          inherit: bool = True, limit: int = 24) -> list[tuple[Memory, dict[str, Any]]]:
+                          inherit: bool = True, limit: int = 24,
+                          shadowed_user_keys: Sequence[str] = ()) -> list[tuple[Memory, dict[str, Any]]]:
         """Live evidence rows backing relations of ``predicates``, in a deterministic order.
 
         Trust is deliberately not applied here: packet building must see blocked rows too so it can
@@ -2563,7 +2593,7 @@ class MemoryStore:
         limit = max(0, min(200, int(limit)))
         if not limit:
             return []
-        where, params = self._relation_sql(scope, inherit, predicates)
+        where, params = self._relation_sql(scope, inherit, predicates, shadowed_user_keys=shadowed_user_keys)
         if not where:
             return []
         try:
@@ -2598,17 +2628,19 @@ class MemoryStore:
         return {"scanned": len(rows), "inserted": inserted,
                 "relations": self._q("SELECT count(*) FROM relations")[0][0]}
 
-    def unique_peers(self, anchor: Memory) -> Iterator[Memory]:
+    def unique_peers(self, anchor: Memory, *, shadowed_user_keys: Sequence[str] = ()) -> Iterator[Memory]:
         """Other end of an unambiguous entity link among active durable rows in the same scope."""
         active, params = self._active_sql('m')
+        fallback, fallback_params = self._shared_user_fallback_sql(shadowed_user_keys if anchor.scope == "user" else ())
         keys = self._q('SELECT entity_key FROM memory_entities WHERE memory_id=? '
                        'ORDER BY weight DESC, entity_key LIMIT 4', [anchor.id])
         seen = set()
         for key in keys:
             # Only two endpoints qualify; stop looking as soon as a third exists.
             rows = self._q(f'SELECT m.* FROM memory_entities me JOIN memories m ON m.id=me.memory_id '
-                           f'WHERE me.entity_key=? AND m.scope=? AND {active} '
-                           "AND m.kind NOT IN ('episode', 'candidate') LIMIT 3", [key[0], anchor.scope, *params])
+                           f'WHERE me.entity_key=? AND m.scope=? AND {active} AND {fallback} '
+                           "AND m.kind NOT IN ('episode', 'candidate') LIMIT 3",
+                           [key[0], anchor.scope, *params, *fallback_params])
             if len(rows) != 2 or not any(r['id'] == anchor.id for r in rows):
                 continue
             peer = next(r for r in rows if r['id'] != anchor.id)

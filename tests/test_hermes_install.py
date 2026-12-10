@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -103,13 +104,93 @@ class HermesActivationTests(unittest.TestCase):
         self.assertEqual(self.writes, [])
         self.assertEqual(self.values["memory.provider"], "builtin")
 
-    def test_whitespace_pin_is_replaced_with_default(self):
+    def test_whitespace_pin_is_replaced_with_the_profile_default(self):
         self.values["plugins.teresis.db_path"] = "   "
-        with patch("teresis.hermes_install.default_db_path", return_value=self.db):
-            res = activate("work")
-        self.assertEqual(res["db"], str(self.db))
-        self.assertEqual(self.writes, [("plugins.teresis.db_path", str(self.db)), ("memory.provider", "teresis"),
+        own = str((self.home / "teresis" / "memory.db").resolve())
+        res = activate("work")
+        self.assertEqual(res["db"], own)
+        self.assertEqual(self.writes, [("plugins.teresis.db_path", own), ("memory.provider", "teresis"),
                                        ("plugins.teresis.capture_turns", "true")])
+
+    def test_activation_never_pins_the_shared_database_unasked(self):
+        with patch("teresis.hermes_install.default_db_path", return_value=self.db, create=True):
+            res = activate("work")
+        self.assertNotEqual(res["db"], str(self.db))
+        self.assertTrue(res["db"].startswith(str(self.home.resolve())))
+
+    def test_upgrade_with_legacy_shared_database_stops_and_changes_nothing(self):
+        # Review blocker 3: empty db_path on an existing Teresis profile meant the shared file.
+        legacy = self.home.parent.parent / "legacy-shared.db"
+        legacy.write_bytes(b"")  # exists; never opened
+        self.values["memory.provider"] = "teresis"
+        with patch("teresis.hermes_install.default_db_path", return_value=legacy):
+            with self.assertRaises(ValueError) as cm:
+                activate("work")
+        msg = str(cm.exception)
+        self.assertIn(str(legacy), msg)
+        self.assertIn("--db", msg)
+        self.assertIn("extra_scopes", msg)
+        self.assertIn(str(self.home.resolve() / "teresis" / "memory.db"), msg)
+        self.assertEqual(self.writes, [])
+        self.assertFalse((self.home / "plugins").exists())
+        self.assertFalse((self.home / "teresis").exists())
+        self.assertEqual(legacy.read_bytes(), b"")
+        # Choosing explicitly proceeds, keeping the old file in place.
+        with patch("teresis.hermes_install.default_db_path", return_value=legacy):
+            res = activate("work", legacy)
+        self.assertEqual(res["db"], str(legacy.resolve()))
+
+    def test_upgrade_stops_even_when_the_shared_database_is_not_visible_here(self):
+        # The provider may resolve TERESIS_DB from the profile .env or a service unit; fail closed.
+        hidden = self.home.parent.parent / "elsewhere.db"
+        (self.home / ".env").write_text(f'OTHER=1\nexport TERESIS_DB="{hidden}"  # old DB\n', encoding="utf-8")
+        self.values["memory.provider"] = "teresis"
+        with patch("teresis.hermes_install.default_db_path", return_value=self.home.parent / "absent.db"):
+            with self.assertRaises(ValueError) as cm:
+                activate("work")
+        self.assertIn(f"{hidden} or", str(cm.exception))  # exact path: no quote or comment carried over
+        self.assertNotIn("old DB", str(cm.exception))
+        self.assertEqual(self.writes, [])
+        self.assertFalse(hidden.exists())
+
+    def test_dotenv_values_are_read_like_dotenv(self):
+        from teresis.hermes_setup import _dotenv_value
+        cases = {'"/p/legacy.db" # old DB': "/p/legacy.db", "'/p/a b.db'": "/p/a b.db",
+                 "/p/legacy#archive.db": "/p/legacy#archive.db", "/p/legacy data.db": "/p/legacy data.db",
+                 "/p/x.db  # note": "/p/x.db", "": ""}
+        cases.update({'"/p/a\\"b.db"': '/p/a"b.db', "'/p/x\\y.db'": "/p/x\\y.db"})
+        for raw, want in cases.items():
+            self.assertEqual(_dotenv_value(raw), want, raw)
+        from teresis.hermes_setup import _profile_db_path, _profile_env_db
+        with patch.dict(os.environ, {"TERESIS_TEST_BASE": "/p/base"}):
+            self.assertEqual(_dotenv_value('"${TERESIS_TEST_BASE}/s.db"'), "/p/base/s.db")
+            self.assertEqual(_dotenv_value("$TERESIS_TEST_BASE/s.db # c"), "/p/base/s.db")
+            self.assertEqual(_dotenv_value("'${TERESIS_TEST_BASE}/s.db'"), "${TERESIS_TEST_BASE}/s.db")
+        with patch.dict(os.environ, {"DB_DIR": "/shell/dir"}):
+            (self.home / ".env").write_text('# c\nDB_DIR=/profile/dir\nTERESIS_DB="${DB_DIR}/memory.db"\n',
+                                            encoding="utf-8")
+            self.assertEqual(_profile_env_db(self.home), Path("/profile/dir/memory.db"))  # file value wins
+        (self.home / ".env").write_text("TERESIS_DB=/p/first.db\nTERESIS_DB=/p/last.db\n", encoding="utf-8")
+        self.assertEqual(_profile_env_db(self.home), Path("/p/last.db"))  # last wins, as in Hermes
+        self.assertEqual(_profile_db_path("shared", self.home), Path("/p/last.db"))
+        # Inside Hermes the environment Hermes loaded wins over a reparse of the file.
+        with patch.dict(os.environ, {"TERESIS_DB": "/hermes/resolved.db"}):
+            self.assertEqual(_profile_db_path("shared", self.home, in_hermes=True), Path("/hermes/resolved.db"))
+
+    def test_reactivating_a_profile_that_already_has_its_private_database_proceeds(self):
+        self.values["memory.provider"] = "teresis"
+        own = self.home.resolve() / "teresis" / "memory.db"
+        own.parent.mkdir()
+        own.write_bytes(b"")
+        res = activate("work")
+        self.assertEqual(res["db"], str(own))
+
+    def test_first_install_with_an_unrelated_shared_database_stays_private(self):
+        legacy = self.home.parent.parent / "legacy-shared.db"
+        legacy.write_bytes(b"")
+        with patch("teresis.hermes_install.default_db_path", return_value=legacy):
+            res = activate("work")
+        self.assertTrue(res["db"].startswith(str(self.home.resolve())))
 
     def test_activation_hint_quotes_profile_and_dry_run_and_json_are_unchanged(self):
         from teresis.cli import main
@@ -354,6 +435,23 @@ class HermesActivationTests(unittest.TestCase):
         self.assertEqual(res["status"], "updated")
         self.assertNotIn("defaults_now_off", res)
         self.assertEqual(res["capture_turns"], "on")
+
+    def test_upgrade_from_a_shared_user_plugin_says_user_facts_are_no_longer_read(self):
+        # Sol round 5: a pinned 0.6.1 profile must not lose sight of its USER facts silently.
+        activate("work", self.db)
+        dest, _, _ = self._make_stale_copy("0.6.1")
+        (dest / "teresis" / "hermes.py").write_text("# old plugin: USER facts in 'user'\n", encoding="utf-8")
+        res = activate("work", self.db)
+        self.assertTrue(res.get("user_scope_now_private"))
+        self._make_stale_copy("0.6.1")
+        (dest / "teresis" / "hermes.py").write_text("# old plugin\n", encoding="utf-8")
+        self.values["plugins.teresis.extra_scopes"] = "project/alpha"
+        res = activate("work", self.db)
+        self.assertEqual(res["extra_scopes_with_user"], "project/alpha,user")  # existing scope kept
+        self._make_stale_copy("0.6.1")
+        (dest / "teresis" / "hermes.py").write_text("# old plugin\n", encoding="utf-8")
+        self.values["plugins.teresis.extra_scopes"] = "project/alpha,user"
+        self.assertNotIn("user_scope_now_private", activate("work", self.db))
 
     def test_upgrade_from_0_2_or_later_has_no_defaults_note(self):
         activate("work", self.db)

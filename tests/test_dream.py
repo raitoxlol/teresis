@@ -152,6 +152,8 @@ class DreamTest(unittest.TestCase):
         self.assertEqual([p["scope"] for p in exact["candidates"]], ["hermes/alice"])
         self.assertEqual([p["newer"]["id"] for p in exact["changes"]], [current])
 
+        self.store.remember("Prefers pastels", kind="candidate", scope="hermes/alice/user")
+        before = self.dump()
         home = self.path.parent / "alice"
         home.mkdir()
         provider = TeresisMemoryProvider(config={"db_path": str(self.path)})
@@ -160,7 +162,7 @@ class DreamTest(unittest.TestCase):
         self.addCleanup(provider.shutdown)
         self.assertIn("memory_dream", {t["name"] for t in provider.get_tool_schemas()})
         report = json.loads(provider.handle_tool_call("memory_dream", {}))
-        self.assertEqual({p["scope"] for p in report["candidates"]}, {"hermes/alice", "user"})
+        self.assertEqual({p["scope"] for p in report["candidates"]}, {"hermes/alice", "hermes/alice/user"})
         self.assertNotIn(private, json.dumps(report))
         self.assertIn("error", json.loads(provider.handle_tool_call("memory_dream", {"scope": "hermes/bob"})))
         self.assertEqual(self.dump(), before)

@@ -174,10 +174,10 @@ class P4CoreTests(unittest.TestCase):
         p = TeresisMemoryProvider(config={"db_path": db})
         self.addCleanup(p.shutdown)
         p.initialize("sess-9", hermes_home=self._tmp.name, platform="cli", agent_identity="max")
-        old = p._store.remember("User lives in Tokyo", scope="user", kind="preference", source="user:cli",
+        old = p._store.remember("User lives in Tokyo", scope=p._user_scope, kind="preference", source="user:cli",
                                 meta={"origin": _prov.USER_TYPED, "trust": _prov.trust_of(_prov.USER_TYPED)})
         p.on_memory_write("replace", "user", "User lives in Osaka", {"previous_content": "User lives in Tokyo"})
-        new = p._store.recall("Osaka", scope="user", k=3)[0]
+        new = p._store.recall("Osaka", scope=p._user_scope, k=3)[0]
         self.assertEqual(new.meta["origin"], _prov.ASSISTANT_TOOL)
         self.assertEqual(new.meta["trust"], _prov.trust_of(_prov.ASSISTANT_TOOL))
         self.assertEqual(new.source, "hermes:memory-tool")

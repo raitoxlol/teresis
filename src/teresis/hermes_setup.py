@@ -26,11 +26,106 @@ from .teresis.hermes import TeresisMemoryProvider, register  # noqa: F401  (regi
 _ENTRY_SPLIT = re.compile(r"(?:^|\n)\s*§\s*(?:\n|$)")
 
 
-def _profile_db_path(configured: str, home: str | os.PathLike) -> Path:
-    """Resolve a ``plugins.teresis.db_path`` value; empty means the shared default database."""
+SHARED_DB = "shared"  # db_path value that opts in to the shared Teresis database
+PROFILE_DB_NAME = Path("teresis") / "memory.db"
+
+
+def resolve_hermes_home() -> Path:
+    """The active profile's Hermes home, from Hermes core when it is importable.
+
+    Falls back to ``$HERMES_HOME`` and then ``~/.hermes`` for the standalone CLI and for tests."""
+    try:
+        from hermes_constants import get_hermes_home
+
+        return Path(get_hermes_home())
+    except Exception:
+        return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+
+
+def profile_db_path(home: str | os.PathLike) -> Path:
+    """The default per-profile database: ``<hermes home>/teresis/memory.db``."""
+    return Path(home).expanduser() / PROFILE_DB_NAME
+
+
+def truthy(value: Any) -> bool:
+    return value is True or (isinstance(value, str) and value.strip().lower() in ("1", "true", "yes", "on"))
+
+
+def profile_user_scope(scope: str, identity: str) -> str:
+    """Where this profile keeps USER facts when the shared ``user`` scope is not chosen.
+
+    ``hermes/<profile>/user`` for the default write scope ``hermes/<profile>``. Any other write
+    scope may be shared by several profiles (``project/alpha``, ``hermes/team``), and two Hermes
+    roots may both have a profile named ``work``, so the USER scope keys on both:
+    ``hermes/<profile>/user/<scope, percent-encoded>`` (one-to-one: ``project/alpha`` and
+    ``project.alpha`` differ). scope_allowed opens a USER scope only by exact grant."""
+    from urllib.parse import quote
+    scope = scope.strip("/ ")
+    own = f"hermes/{identity}"
+    return f"{own}/user" if scope == own else f"{own}/user/{quote(scope, safe='')}"
+
+
+def _dotenv_value(raw: str, env: Dict[str, str] | None = None) -> str:
+    """A dotenv value as Hermes' loader reads it: inside double quotes, backslash escapes apply
+    (``\\"``, ``\\\\``); inside single quotes the text is literal; an unquoted value runs to an
+    inline `` #`` comment, trailing space removed, keeping ``#`` or spaces inside a path."""
+    raw = raw.strip()
+    if raw[:1] == '"':
+        m = re.match(r'"((?:\\.|[^"\\])*)"', raw)
+        return _expand(re.sub(r"\\(.)", r"\1", m.group(1)), env) if m else ""
+    if raw[:1] == "'":
+        end = raw.find("'", 1)
+        return raw[1:end] if end > 0 else ""
+    m = re.search(r"\s#", raw)
+    return _expand((raw[:m.start()] if m else raw).strip(), env)
+
+
+def _expand(value: str, env: Dict[str, str] | None = None) -> str:
+    """``${VAR}`` / ``$VAR`` interpolation, as Hermes' dotenv loader does for unquoted and
+    double-quoted values (single-quoted values stay literal). Unknown names stay as written."""
+    env = os.environ if env is None else env
+    return re.sub(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))",
+                  lambda m: env.get(m.group(1) or m.group(2), m.group(0)), value)
+
+
+def _profile_env_db(home: str | os.PathLike) -> Path | None:
+    """``TERESIS_DB`` from the profile's ``.env``, which Hermes loads into the provider's
+    environment; the last assignment wins, as in Hermes. Only that one key is parsed."""
+    try:
+        lines = (Path(home) / ".env").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    # Hermes loads the profile .env with override on, resolving each line against the process
+    # environment plus the file's earlier assignments; values are kept only in this local map.
+    env = dict(os.environ)
+    found = None
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.removeprefix("export ").partition("=")
+        if not sep:
+            continue
+        key = key.strip()
+        value = _dotenv_value(value, env)
+        env[key] = value
+        if key == "TERESIS_DB":
+            found = Path(value).expanduser() if value else None
+    return found
+
+
+def _profile_db_path(configured: str, home: str | os.PathLike, *, in_hermes: bool = False) -> Path:
+    """Resolve a ``plugins.teresis.db_path`` value.
+
+    Empty means this profile's own database under its Hermes home. Sharing the Teresis database
+    with other profiles and MCP agents needs ``shared`` or an explicit path."""
     raw = configured.strip()
     if not raw:
-        return default_db_path()
+        return profile_db_path(home)
+    if raw.lower() == SHARED_DB:
+        # Inside Hermes the profile .env is already in the environment, resolved by Hermes' own
+        # loader: use it as is. Outside (CLI activation, import) approximate that loader.
+        return default_db_path() if in_hermes else (_profile_env_db(home) or default_db_path())
     path = Path(raw.replace("${HERMES_HOME}", os.fspath(home)).replace("$HERMES_HOME", os.fspath(home)))
     try:
         return path.expanduser()
@@ -151,18 +246,25 @@ def import_memories(
     *,
     db_path: str | os.PathLike | None = None,
     scope: str | None = None,
-    user_scope: str = "user",
+    user_scope: str | None = None,
     dry_run: bool = False,
 ) -> Dict[str, Any]:
     """Import Hermes built-in MEMORY.md and USER.md entries into a Teresis store (non-destructive, idempotent)."""
     home = Path(hermes_home).expanduser()
     cfg = _read_teresis_yaml_config(home)
     target_db = Path(db_path).expanduser() if db_path else _profile_db_path(cfg.get("db_path", ""), home.absolute())
-    if not db_path and cfg.get("db_path", "").strip() and not target_db.is_absolute():
+    configured = cfg.get("db_path", "").strip()
+    if not db_path and configured and configured.lower() != SHARED_DB and not target_db.is_absolute():
         raise ValueError("Hermes Teresis db_path must be absolute or start with $HERMES_HOME; "
                          "use --db to choose the import destination")
-    default_scope = f"hermes/{home.name}" if home.parent.name == "profiles" else "hermes/default"
+    # Resolve first: ``--home .`` from inside profiles/work must still mean profile ``work``.
+    resolved = home.resolve()
+    identity = resolved.name if resolved.parent.name == "profiles" else "default"
+    default_scope = f"hermes/{identity}"
     target_scope = (scope or cfg.get("scope") or default_scope).strip()
+    if not user_scope:  # USER.md stays in this profile unless sharing the user scope was chosen
+        user_scope = ("user" if truthy(cfg.get("share_user_scope"))
+                      else profile_user_scope(target_scope, identity))
 
     mem_dir = home / "memories"
     # (file, scope, kind); MEMORY.md is written first, as before.

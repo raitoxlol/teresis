@@ -78,6 +78,17 @@ class HermesSetupUXTests(unittest.TestCase):
             self.assertEqual(rows[0]["status"], "configured")
             self.assertIn("activated: profile default", rows[0]["detail"])
 
+    def test_setup_hermes_without_db_keeps_the_private_profile_default(self) -> None:
+        # Review blocker 2: no --db must not pin the standalone shared database.
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / ".hermes").mkdir()
+            with mock.patch("teresis.hermes_install.activate", return_value={
+                "status": "configured", "profile": "work", "db": str(home / ".hermes/teresis/memory.db"),
+            }) as act:
+                setup(home, only=["hermes"], hermes_profile="work")
+            act.assert_called_once_with("work", None, dry_run=False)
+
     def test_hermes_install_activate_defaults_to_default_profile(self) -> None:
         with mock.patch("teresis.hermes_install.activate", return_value={
             "status": "activated", "profile": "default", "db": "/tmp/memory.db", "capture_turns": "on",
@@ -139,7 +150,7 @@ class HermesSetupUXTests(unittest.TestCase):
             with MemoryStore(db, embedder=None) as store:
                 hits = store.recall("staging database port", scope="hermes/default", inherit=False, touch=False)
                 self.assertTrue(any("5432" in m.content for m in hits))
-                uhits = store.recall("pnpm", scope="user", inherit=False, touch=False)
+                uhits = store.recall("pnpm", scope="hermes/default/user", inherit=False, touch=False)
                 self.assertTrue(any("pnpm" in m.content for m in uhits))
 
 
