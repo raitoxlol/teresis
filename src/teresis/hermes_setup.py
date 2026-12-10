@@ -26,10 +26,40 @@ from .teresis.hermes import TeresisMemoryProvider, register  # noqa: F401  (regi
 _ENTRY_SPLIT = re.compile(r"(?:^|\n)\s*§\s*(?:\n|$)")
 
 
+SHARED_DB = "shared"  # db_path value that opts in to the shared Teresis database
+PROFILE_DB_NAME = Path("teresis") / "memory.db"
+
+
+def resolve_hermes_home() -> Path:
+    """The active profile's Hermes home, from Hermes core when it is importable.
+
+    Falls back to ``$HERMES_HOME`` and then ``~/.hermes`` for the standalone CLI and for tests."""
+    try:
+        from hermes_constants import get_hermes_home
+
+        return Path(get_hermes_home())
+    except Exception:
+        return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+
+
+def profile_db_path(home: str | os.PathLike) -> Path:
+    """The default per-profile database: ``<hermes home>/teresis/memory.db``."""
+    return Path(home).expanduser() / PROFILE_DB_NAME
+
+
+def truthy(value: Any) -> bool:
+    return value is True or (isinstance(value, str) and value.strip().lower() in ("1", "true", "yes", "on"))
+
+
 def _profile_db_path(configured: str, home: str | os.PathLike) -> Path:
-    """Resolve a ``plugins.teresis.db_path`` value; empty means the shared default database."""
+    """Resolve a ``plugins.teresis.db_path`` value.
+
+    Empty means this profile's own database under its Hermes home. Sharing the Teresis database
+    with other profiles and MCP agents needs ``shared`` or an explicit path."""
     raw = configured.strip()
     if not raw:
+        return profile_db_path(home)
+    if raw.lower() == SHARED_DB:
         return default_db_path()
     path = Path(raw.replace("${HERMES_HOME}", os.fspath(home)).replace("$HERMES_HOME", os.fspath(home)))
     try:
@@ -151,18 +181,21 @@ def import_memories(
     *,
     db_path: str | os.PathLike | None = None,
     scope: str | None = None,
-    user_scope: str = "user",
+    user_scope: str | None = None,
     dry_run: bool = False,
 ) -> Dict[str, Any]:
     """Import Hermes built-in MEMORY.md and USER.md entries into a Teresis store (non-destructive, idempotent)."""
     home = Path(hermes_home).expanduser()
     cfg = _read_teresis_yaml_config(home)
     target_db = Path(db_path).expanduser() if db_path else _profile_db_path(cfg.get("db_path", ""), home.absolute())
-    if not db_path and cfg.get("db_path", "").strip() and not target_db.is_absolute():
+    configured = cfg.get("db_path", "").strip()
+    if not db_path and configured and configured.lower() != SHARED_DB and not target_db.is_absolute():
         raise ValueError("Hermes Teresis db_path must be absolute or start with $HERMES_HOME; "
                          "use --db to choose the import destination")
     default_scope = f"hermes/{home.name}" if home.parent.name == "profiles" else "hermes/default"
     target_scope = (scope or cfg.get("scope") or default_scope).strip()
+    if not user_scope:  # USER.md stays in this profile unless sharing the user scope was chosen
+        user_scope = "user" if truthy(cfg.get("share_user_scope")) else f"{target_scope}/user"
 
     mem_dir = home / "memories"
     # (file, scope, kind); MEMORY.md is written first, as before.

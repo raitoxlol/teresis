@@ -73,6 +73,7 @@ RANK_CUTOFF = "rank_cutoff"
 OUT_OF_SCOPE = "out_of_scope"
 CANDIDATE = "candidate"
 SUPERSEDED = "superseded"
+SHADOWED = "shadowed_by_profile"
 FORGOTTEN = "forgotten"
 EXPIRED = "expired"
 # Past conversation whose only statement is a value a keyed fact has since replaced. A mixed excerpt
@@ -112,6 +113,7 @@ REASONS = {
     RANK_CUTOFF: "matched, but ranked below the recall cutoff",
     OUT_OF_SCOPE: "outside the readable scopes",
     SUPERSEDED: "replaced by a newer version",
+    SHADOWED: "the profile has its own value for this shared key",
     FORGOTTEN: "forgotten",
     EXPIRED: "expired",
     STALE: "states a value a keyed fact has since replaced",
@@ -472,13 +474,19 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     p.query = q
     floor = opts.min_score
     query_terms = _distinctive_terms_cached(q)
+    # Only the agent's exact, readable user scope may take precedence over opted-in legacy user memory.
+    profile_user_scope = f"{scopes[0]}/user" if scopes else None
+    if profile_user_scope not in scopes:
+        profile_user_scope = None
+    shadowed_user_keys = store.shared_user_overrides(profile_user_scope) if profile_user_scope and "user" in scopes else ()
 
     # Standing rows first: pinned curation and the keyed user model are present whether or not
     # they share a word with the question. They draw from the same budget and item cap as
     # query-matched rows, and a row the question also matches is reported here, not duplicated
     # in the direct stage.
     if opts.core and not p.full:
-        for m in store.standing(scopes, inherit=p.inherit, limit=CORE_SCAN):
+        for m in store.standing(scopes, inherit=p.inherit, limit=CORE_SCAN, profile_user_scope=profile_user_scope,
+                                shadowed_user_keys=shadowed_user_keys):
             reason = PINNED if m.pinned else USER_KEY
             why = (trust_gate(m)
                    or (CORE_CAP if sum(1 for it in p.items if it.role == ROLE_CORE) >= MAX_CORE else "")
@@ -490,7 +498,8 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     kept = max(0, p.limit - len(p._ids)) // 3 if opts.episodes else 0
     p.limit -= kept
     direct = store.recall(q, scope=list(scopes), inherit=p.inherit, k=min(60, max(12, 3 * (p.limit + kept))),
-                          exclude_kinds=["episode", _prov.CANDIDATE_KIND], touch=False, expand_entities=False)
+                          exclude_kinds=["episode", _prov.CANDIDATE_KIND], touch=False, expand_entities=False,
+                          shadowed_user_keys=shadowed_user_keys)
     anchors: list[Memory] = []
     # The trust gate is reported before relevance (both are pure, so the order changes no
     # output, only which reason a row gets). Rows after the packet fills still get their gate
@@ -507,7 +516,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     if not p.full and store.w.entity_hop > 0 and opts.linked:
         for anchor in anchors[:3]:
             linked = False
-            for peer in store.unique_peers(anchor):
+            for peer in store.unique_peers(anchor, shadowed_user_keys=shadowed_user_keys):
                 why = trust_gate(peer) or p._add(peer, SECTION_LINKED, ROLE_LINKED, LINKED_PEER, via=anchor.id)
                 if why:
                     p.dropped.append(_drop(peer, ROLE_LINKED, why, via=anchor.id))
@@ -523,7 +532,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     predicates = intent_predicates(q)
     if not p.full and predicates:
         for peer, _relation in store.relation_evidence(scopes, predicates, inherit=p.inherit,
-                                                       limit=RELATION_SCAN):
+                                                       limit=RELATION_SCAN, shadowed_user_keys=shadowed_user_keys):
             why = trust_gate(peer) or p._add(peer, SECTION_LINKED, ROLE_LINKED, LINKED_RELATION)
             if why:
                 p.dropped.append(_drop(peer, ROLE_LINKED, why))
@@ -553,7 +562,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
         ordered = [e for m in ordinary for e in (m, *replies.get(m.id, ()))]
         # Deduplicate against all accepted facts, including a linked fact.
         known = [" ".join(m.content.casefold().split()).removeprefix("user: ") for m in anchors]
-        stale_check = _stale.Checker(store, scopes, inherit=p.inherit)
+        stale_check = _stale.Checker(store, scopes, inherit=p.inherit, shadowed_user_keys=shadowed_user_keys)
         accepted = 0
         for m in ordered:
             via = getattr(m, "_context_of", None)
@@ -590,7 +599,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
                     accepted += 1
 
     if opts.explain:
-        _explain_misses(store, p, episode_stage)
+        _explain_misses(store, p, episode_stage, shadowed_user_keys)
     if not p._ids:
         p.empty_reason = _empty_reason(p)
         p.text = ""
@@ -607,7 +616,7 @@ def _empty_reason(p: Packet) -> str:
     return first or NO_MATCH
 
 
-def _explain_misses(store, p: Packet, episode_stage: str) -> None:
+def _explain_misses(store, p: Packet, episode_stage: str, shadowed_user_keys: Sequence[str]) -> None:
     """Add the rows the word index matches that recall did not return, with the reason.
     Read-only. Content of forgotten or out-of-scope rows is never shown."""
     seen = set(p._ids) | {d.id for d in p.dropped}
@@ -629,6 +638,8 @@ def _explain_misses(store, p: Packet, episode_stage: str) -> None:
             reason = EXPIRED
         elif _prov.is_candidate(m.kind):
             reason = CANDIDATE
+        elif m.scope == "user" and m.key in shadowed_user_keys:
+            reason = SHADOWED
         elif episode and episode_stage:
             reason = episode_stage
         else:

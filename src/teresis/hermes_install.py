@@ -15,6 +15,7 @@ from .hermes_setup import (
     PLUGIN_KEY,
     _PLUGIN_INIT,
     _profile_db_path,
+    profile_db_path,
     import_memories,
     install,
     package_text,
@@ -175,7 +176,7 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
     pinned = _profile_db_path(db_config, home) if db_config and db_config.strip() else None
     if pinned is not None and not pinned.is_absolute():
         raise ValueError("Hermes Teresis db_path must be absolute or start with $HERMES_HOME")
-    path = (Path(db).expanduser() if db else pinned or default_db_path()).resolve()
+    path = (Path(db).expanduser() if db else pinned or profile_db_path(home)).resolve()
     if pinned is not None and pinned.resolve() != path:
         raise ValueError(f"Hermes profile {profile!r} already has a different Teresis db_path; "
                          "choose the same database or change the path explicitly in Hermes")

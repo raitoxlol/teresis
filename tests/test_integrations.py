@@ -666,7 +666,7 @@ class HttpTests(unittest.TestCase):
             self.assertEqual((second["created"], second["duplicates"]), (0, 4))
 
             with MemoryStore(dbp, embedder=None, reranker=None) as s:
-                hits = s.recall("Neovim", scope=["hermes/max", "user"])
+                hits = s.recall("Neovim", scope=["hermes/max", "hermes/max/user"])
                 self.assertTrue(any("Neovim" in h.content for h in hits))
                 all_text = " ".join(m["content"] for m in s.export())
                 self.assertNotIn("sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456", all_text)
@@ -752,6 +752,7 @@ class HttpTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {"TERESIS_DB": "relative-default.db"}):
             home = Path(d) / "profiles" / "work"
             home.mkdir(parents=True)
+            (home / "config.yaml").write_text("plugins:\n  teresis:\n    db_path: shared\n")
             dry = import_memories(home, dry_run=True)
             self.assertEqual(dry["db_path"], "relative-default.db")
             self.assertEqual(dry["created"], 0)

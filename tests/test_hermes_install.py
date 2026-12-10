@@ -103,13 +103,19 @@ class HermesActivationTests(unittest.TestCase):
         self.assertEqual(self.writes, [])
         self.assertEqual(self.values["memory.provider"], "builtin")
 
-    def test_whitespace_pin_is_replaced_with_default(self):
+    def test_whitespace_pin_is_replaced_with_the_profile_default(self):
         self.values["plugins.teresis.db_path"] = "   "
-        with patch("teresis.hermes_install.default_db_path", return_value=self.db):
-            res = activate("work")
-        self.assertEqual(res["db"], str(self.db))
-        self.assertEqual(self.writes, [("plugins.teresis.db_path", str(self.db)), ("memory.provider", "teresis"),
+        own = str((self.home / "teresis" / "memory.db").resolve())
+        res = activate("work")
+        self.assertEqual(res["db"], own)
+        self.assertEqual(self.writes, [("plugins.teresis.db_path", own), ("memory.provider", "teresis"),
                                        ("plugins.teresis.capture_turns", "true")])
+
+    def test_activation_never_pins_the_shared_database_unasked(self):
+        with patch("teresis.hermes_install.default_db_path", return_value=self.db, create=True):
+            res = activate("work")
+        self.assertNotEqual(res["db"], str(self.db))
+        self.assertTrue(res["db"].startswith(str(self.home.resolve())))
 
     def test_activation_hint_quotes_profile_and_dry_run_and_json_are_unchanged(self):
         from teresis.cli import main

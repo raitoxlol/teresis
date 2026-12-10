@@ -139,7 +139,7 @@ class HermesSetupUXTests(unittest.TestCase):
             with MemoryStore(db, embedder=None) as store:
                 hits = store.recall("staging database port", scope="hermes/default", inherit=False, touch=False)
                 self.assertTrue(any("5432" in m.content for m in hits))
-                uhits = store.recall("pnpm", scope="user", inherit=False, touch=False)
+                uhits = store.recall("pnpm", scope="hermes/default/user", inherit=False, touch=False)
                 self.assertTrue(any("pnpm" in m.content for m in uhits))
 
 

@@ -199,7 +199,7 @@ class PromotionTests(Base):
         p.sync_turn("I prefer short answers from now on", "ok", session_id="s-1", turn_author=HUMAN)
         p.sync_turn("i want some tuna", "ok", session_id="s-1", turn_author=HUMAN)
         rows = durable(p._store)
-        self.assertEqual([(r["kind"], r["scope"]) for r in rows], [("preference", "user")])
+        self.assertEqual([(r["kind"], r["scope"]) for r in rows], [("preference", p._user_scope)])
         self.assertEqual(rows[0]["meta"]["origin"], "user-typed")
         self.assertNotIn("tuna", json.dumps(list(p._store.export())).split("Assistant")[0].replace("User: i want some tuna", ""))
         self.assertIn("short answers", p.prefetch("how long should answers be, short answers?"))
