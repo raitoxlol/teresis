@@ -2251,6 +2251,8 @@ class MemoryStore:
                 meta = json.loads(row["meta"] or "{}")
                 if not isinstance(meta, dict): meta = {}
             except (ValueError, TypeError): meta = {}
+            key = self._reporter_key(c)
+            _t = lambda v: _tag(v, key)
             meta["last_feedback_at"] = now
             counts = meta.get("feedback_outcomes")
             if not isinstance(counts, dict): counts = {}
@@ -2260,8 +2262,8 @@ class MemoryStore:
                 meta["helpful_count"] = _count(meta.get("helpful_count")) + 1
                 meta["last_confirmed_at"] = now
                 meta.pop("stale_count", None)  # fresh confirmation clears the confirm? prompt
-                add_identity(meta, "helped_agents", _tag(agent or by))
-                add_identity(meta, "helped_sessions", _tag(session))
+                add_identity(meta, "helped_agents", _t(agent or by))
+                add_identity(meta, "helped_sessions", _t(session))
                 if verified or by == "human":
                     meta["verified_at"] = now
                     if by: meta["verified_by"] = by
@@ -2272,9 +2274,9 @@ class MemoryStore:
                 # Keyed by the reporting scope, then agent: "wrong here" is local, never global.
                 if not isinstance(meta.get("wrong_here"), dict): meta["wrong_here"] = {}
                 # Hashed (strength.tag), so a shared memory never reveals who reported or from where.
-                place = meta["wrong_here"].get(_tag(where))
-                if not isinstance(place, dict): place = meta["wrong_here"][_tag(where)] = {}
-                place[_tag(agent or by)] = now
+                place = meta["wrong_here"].get(_t(where))
+                if not isinstance(place, dict): place = meta["wrong_here"][_t(where)] = {}
+                place[_t(agent or by)] = now
             c.execute("UPDATE memories SET importance=min(1.0,max(0.0,importance+?)), meta=? WHERE id=?", [delta, json.dumps(meta, sort_keys=True), memory_id])
         m = self.get(memory_id)
         return {"id": memory_id, "importance": round(m.importance, 3), "flagged": m.importance <= 0.1,
@@ -2354,6 +2356,23 @@ class MemoryStore:
     # A person can mark a likely conflict as "not a conflict". Only the id pair is kept, in a table
     # created on first use (like ``tombstones``), so the schema version is unaffected. Neither memory
     # changes: a dismissal only hides the pair from ``conflicts``.
+    _LOCAL_KEYS_DDL = "CREATE TABLE IF NOT EXISTS local_keys (name TEXT PRIMARY KEY, value BLOB NOT NULL)"
+
+    def _reporter_key(self, c) -> bytes:
+        """This database's secret for hashing feedback reporters; created once, never exported."""
+        c.execute(self._LOCAL_KEYS_DDL)
+        row = c.execute("SELECT value FROM local_keys WHERE name='reporter'").fetchone()
+        if row is not None:
+            return bytes(row[0])
+        key = os.urandom(32)
+        c.execute("INSERT INTO local_keys (name, value) VALUES ('reporter', ?)", [key])
+        return key
+
+    def reporter_tag(self, value: str | None) -> str:
+        """The stored tag for a reporter id (agent, session or scope) in this database."""
+        with self._write() as c:
+            return _tag(value, self._reporter_key(c))
+
     _DISMISSALS_DDL = ("CREATE TABLE IF NOT EXISTS conflict_dismissals"
                        " (a TEXT NOT NULL, b TEXT NOT NULL, dismissed_at REAL NOT NULL, PRIMARY KEY (a, b))")
 

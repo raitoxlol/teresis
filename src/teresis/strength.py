@@ -1,6 +1,7 @@
 """Outcome-weighted memory strength, with bounded diminishing returns."""
 from __future__ import annotations
 import hashlib
+import hmac
 import math
 
 MAX_IDENTITIES = 64
@@ -10,13 +11,14 @@ OUTCOME_FIELDS = frozenset({"last_confirmed_at", "stale_count", "helped_agents",
                             "wrong_here", "feedback_outcomes", "helpful_count", "unhelpful_count",
                             "last_feedback_at"})
 
-def tag(value: str | None) -> str:
+def tag(value: str | None, key: bytes) -> str:
     """An opaque, stable stand-in for a reporter id (agent, session or scope).
 
-    Distinct ids stay distinct for counting, but shared memories never expose who reported."""
+    Keyed with a per-database secret that no tool returns, so readers of a shared memory can
+    neither read nor confirm a guessed reporter; distinct ids still count as distinct."""
     if not value:
         return ""
-    return "h:" + hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
+    return "h:" + hmac.new(key, value.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
 
 def count(value) -> int:
     """A stored counter as a non-negative int; anything malformed counts as 0."""
