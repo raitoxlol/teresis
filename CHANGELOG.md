@@ -11,6 +11,7 @@
 - The Hermes provider resolves the profile home with `hermes_constants.get_hermes_home()` everywhere, including `backup_paths()`, and falls back to `$HERMES_HOME` then `~/.hermes` only without Hermes core.
 
 ### Added
+- Add outcome-weighted memory strength from distinct helped agents and sessions (trusted host identity only; MCP agent/session arguments never count as identity), with stale confirmation notes in Hermes packets.
 - Outcome feedback tracks which memories helped or were stale, and fresh confirmation clears the Hermes confirmation prompt.
 - Vault notes and memory receipts show source citations with the date each version was added.
 - `teresis history` and the Memory Studio Versions panel show word changes between versions. Use `teresis history --no-diff` to hide them.
@@ -245,9 +246,3 @@ A public preview, not GA. v0.1.0 had no protection against saving system text as
 - The slow-embedding shutdown test from the GA checklist (#10) is not proven.
 
 This release was written and tested with AI assistance.
-
-## Unreleased
-
-## v0.6.5
-
-- Add outcome-weighted memory strength from distinct helped agents and sessions (trusted host identity only; MCP agent/session arguments never count as identity), with stale confirmation notes in Hermes packets.
