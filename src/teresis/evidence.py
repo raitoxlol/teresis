@@ -448,7 +448,8 @@ def _drop(m: Memory, stage: str, reason: str, *, via: str | None = None, preview
 
 
 def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget: int,
-                 options: PacketOptions | None = None, inherit: bool = True, trivial: Callable[[str], bool] = is_trivial) -> Packet:
+                 options: PacketOptions | None = None, inherit: bool = True, trivial: Callable[[str], bool] = is_trivial,
+                 profile_user_scope: str | None = None) -> Packet:
     """What prefetch injects for ``query``: at most ``limit`` memories in at most ``budget``
     estimated tokens of rendered text.
 
@@ -475,7 +476,9 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     floor = opts.min_score
     query_terms = _distinctive_terms_cached(q)
     # Only the agent's exact, readable user scope may take precedence over opted-in legacy user memory.
-    profile_user_scope = f"{scopes[0]}/user" if scopes else None
+    # Hermes passes the profile's USER scope; other callers keep the ``<agent scope>/user`` convention.
+    if profile_user_scope is None:
+        profile_user_scope = f"{scopes[0]}/user" if scopes else None
     if profile_user_scope not in scopes:
         profile_user_scope = None
     shadowed_user_keys = store.shared_user_overrides(profile_user_scope) if profile_user_scope and "user" in scopes else ()

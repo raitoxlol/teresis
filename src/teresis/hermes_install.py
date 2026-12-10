@@ -115,6 +115,21 @@ def _validate_db(path: Path, dry_run: bool) -> None:
         raise ValueError(f"Teresis db_path directory {parent} is not writable")
 
 
+def _profile_env_db(home: Path) -> Path | None:
+    """``TERESIS_DB`` from the profile's ``.env`` (Hermes loads it into the provider's environment).
+    Only that one key is parsed; nothing else from the file is kept."""
+    try:
+        lines = (home / ".env").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    for line in lines:
+        key, sep, value = line.strip().removeprefix("export ").partition("=")
+        if sep and key.strip() == "TERESIS_DB":
+            value = value.strip().strip("'\"")
+            return Path(value).expanduser() if value else None
+    return None
+
+
 def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool = False,
              capture_turns: bool | None = None, import_existing: bool | None = None) -> dict[str, str]:
     """Install and select Teresis without switching away from another provider or pin.
@@ -181,17 +196,20 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
         raise ValueError(f"Hermes profile {profile!r} already has a different Teresis db_path; "
                          "choose the same database or change the path explicitly in Hermes")
 
-    legacy = default_db_path()
-    if (db is None and pinned is None and provider == PLUGIN_KEY and legacy.exists()
-            and not path.exists() and legacy.resolve() != path):
-        # Upgrade from 0.6.1 or earlier: an empty db_path meant the shared database. Pinning the
-        # new private default here would hide every memory saved there, so ask instead.
+    if db is None and pinned is None and provider == PLUGIN_KEY and not path.exists():
+        # Upgrade from 0.6.1 or earlier: an empty db_path meant the shared database, resolved in
+        # the environment Hermes runs in (its .env, a service unit), which this CLI cannot see
+        # reliably. Pinning the new private default would hide every memory saved there, so
+        # always ask, naming the shared files we can see. Nothing is read, copied or moved.
+        seen = list(dict.fromkeys(str(p) for p in (_profile_env_db(home), default_db_path()) if p is not None))
+        where = " or ".join(seen) if seen else "the shared Teresis database"
         raise ValueError(
-            f"Hermes profile {profile!r} uses Teresis with an empty db_path, which in Teresis 0.6.1 and earlier meant the "
-            f"shared database {legacy}. Nothing was changed or copied. To keep those memories, rerun with "
-            f"--db {legacy} (or set plugins.teresis.db_path to 'shared'); facts it saved as USER are in the "
-            "'user' scope, so also set plugins.teresis.extra_scopes to 'user'. To start a private database "
-            f"for this profile instead, rerun with --db {profile_db_path(home)}.")
+            f"Hermes profile {profile!r} already uses Teresis with an empty db_path, which in Teresis 0.6.1 and "
+            f"earlier meant the shared database ($TERESIS_DB in Hermes' environment, else the XDG default; here: "
+            f"{where}). Nothing was changed or copied. To keep those memories, rerun with --db <that path> (or set "
+            "plugins.teresis.db_path to 'shared'); facts it saved as USER are in the 'user' scope, so also set "
+            "plugins.teresis.extra_scopes to 'user'. To start a private database for this profile instead, rerun "
+            f"with --db {profile_db_path(home)}.")
 
     _validate_db(path, dry_run)
 

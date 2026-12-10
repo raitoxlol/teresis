@@ -40,10 +40,16 @@ start a new session.
 
 Upgrading from 0.6.1 or earlier: an empty `db_path` used to mean the shared database. It now
 means the profile's own file. Nothing is copied, moved or deleted. When the shared file still
-exists, the provider logs one warning as it creates the profile file, and `teresis hermes install
---activate` without `--db` stops and names both choices: `--db <shared path>` (or `db_path:
+exists, the provider logs one warning as it creates the profile file. On a profile that already
+uses Teresis with an empty `db_path` and has no profile file yet, `teresis hermes install
+--activate` without `--db` always stops, because the shared path depends on Hermes' environment
+(its `.env`, a service unit), and names both choices: `--db <shared path>` (or `db_path:
 shared`, plus `extra_scopes: user` for USER facts saved there) to keep those memories, or `--db
 $HERMES_HOME/teresis/memory.db` to start private.
+
+USER facts (native USER writes, extracted preferences, `USER.md` import) go to
+`hermes/<profile>/user` whatever `scope` is set to, so profiles that share a write scope still keep
+USER facts apart unless `share_user_scope: true`.
 
 `shared` resolves the way the standalone CLI and MCP server do, in the environment Hermes runs in: `$TERESIS_DB` if set, else `$XDG_DATA_HOME/teresis/memory.db`, else `~/.local/share/teresis/memory.db`.
 

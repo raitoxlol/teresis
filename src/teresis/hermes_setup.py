@@ -51,14 +51,11 @@ def truthy(value: Any) -> bool:
     return value is True or (isinstance(value, str) and value.strip().lower() in ("1", "true", "yes", "on"))
 
 
-def profile_user_scope(scope: str, identity: str) -> str:
-    """Where this profile keeps USER facts when the shared ``user`` scope is not chosen.
-
-    Hermes namespaces are read only by the profiles that configure them, so a ``hermes/...`` write
-    scope keeps its own ``/user`` child. A custom scope outside them (``project/alpha``) is readable
-    by every profile on a shared file, so USER facts fall back to ``hermes/<identity>/user``."""
-    scope = scope.strip("/ ")
-    return f"{scope}/user" if scope.split("/", 1)[0] == "hermes" else f"hermes/{identity}/user"
+def profile_user_scope(identity: str) -> str:
+    """Where this profile keeps USER facts when the shared ``user`` scope is not chosen:
+    ``hermes/<profile>/user``, whatever the write ``scope``. A configured scope can be shared by
+    several profiles (``project/alpha``, ``hermes/team``); a profile's USER facts must not be."""
+    return f"hermes/{identity}/user"
 
 
 def _profile_db_path(configured: str, home: str | os.PathLike) -> Path:
@@ -207,7 +204,7 @@ def import_memories(
     target_scope = (scope or cfg.get("scope") or default_scope).strip()
     if not user_scope:  # USER.md stays in this profile unless sharing the user scope was chosen
         user_scope = ("user" if truthy(cfg.get("share_user_scope"))
-                      else profile_user_scope(target_scope, identity))
+                      else profile_user_scope(identity))
 
     mem_dir = home / "memories"
     # (file, scope, kind); MEMORY.md is written first, as before.

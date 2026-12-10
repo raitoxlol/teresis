@@ -341,7 +341,7 @@ def build_parser() -> argparse.ArgumentParser:
     him.add_argument("--home", default=None, help="Hermes home or profile dir (default $HERMES_HOME or ~/.hermes)")
     him.add_argument("--scope", default=None, help="target scope for MEMORY.md (default from config.yaml)")
     him.add_argument("--user-scope", default=None,
-                     help="target scope for USER.md (default: <scope>/user, private to the profile; "
+                     help="target scope for USER.md (default: hermes/<profile>/user, private to the profile; "
                           "'user' shares it with other profiles and MCP agents)")
     him.add_argument("--dry-run", action="store_true", help="count entries without writing")
 

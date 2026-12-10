@@ -205,6 +205,27 @@ class ProfileDefaultsTest(unittest.TestCase):
         b = self.provider("birch", db_path=str(self.shared), scope="project/alpha")
         self.assertFalse(any("mountain novels" in c for c in self.recalled(b, "reading list mountain novels")))
 
+    def test_a_shared_hermes_scope_does_not_share_user_facts(self):
+        # Two profiles configured with the same hermes/ scope on one file keep USER facts apart.
+        a = self.provider("atlas", db_path=str(self.shared), scope="hermes/team")
+        a.on_memory_write("add", "user", "Synthetic: atlas keeps a private list of lighthouse maps")
+        b = self.provider("birch", db_path=str(self.shared), scope="hermes/team")
+        self.assertEqual((a._user_scope, b._user_scope), ("hermes/atlas/user", "hermes/birch/user"))
+        self.assertFalse(any("lighthouse" in c for c in self.recalled(b, "private list lighthouse maps")))
+        self.assertNotIn("lighthouse", b.prefetch("private list of lighthouse maps") or "")
+
+    def test_prefetch_prefers_the_profile_user_fact_with_a_custom_scope(self):
+        # The keyed profile USER fact shadows the legacy shared one even when scope is not hermes/.
+        seed = MemoryStore(str(self.shared))
+        seed.remember("Synthetic: the preferred editor is Nano", scope="user", kind="preference", key="user.editor")
+        seed.close()
+        p = self.provider("atlas", db_path=str(self.shared), scope="project/alpha", extra_scopes="user")
+        p._store.remember("Synthetic: the preferred editor is Helix", scope="hermes/atlas/user",
+                          kind="preference", key="user.editor")
+        text = p.prefetch("Which editor is preferred?") or ""
+        self.assertIn("Helix", text)
+        self.assertNotIn("Nano", text)
+
     def test_db_path_templates_still_resolve(self):
         p = self.provider("atlas", db_path="$HERMES_HOME/custom.db")
         self.assertEqual(Path(p._store.path), self.homes["atlas"] / "custom.db")
@@ -270,8 +291,8 @@ class ImportDefaultsTest(unittest.TestCase):
             (home / "memories" / "USER.md").write_text("Prefers short answers\n", encoding="utf-8")
             (home / "config.yaml").write_text("plugins:\n  teresis:\n    scope: project/alpha\n", encoding="utf-8")
             self.assertEqual(hermes_setup.import_memories(home, dry_run=True)["user_scope"], "hermes/work/user")
-            self.assertEqual(hermes_setup.import_memories(home, scope="hermes/work/lab", dry_run=True)["user_scope"],
-                             "hermes/work/lab/user")
+            self.assertEqual(hermes_setup.import_memories(home, scope="hermes/team", dry_run=True)["user_scope"],
+                             "hermes/work/user")
 
 
 if __name__ == "__main__":

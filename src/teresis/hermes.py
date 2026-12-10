@@ -336,6 +336,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._server: Optional[Server] = None
         self._scope = "hermes/default"
         self._user_scope = "user"
+        self._profile_user_scope = "hermes/default/user"
         self._read_scopes: List[str] = [self._scope]
         self._write_enabled = True
         self._session_id = ""
@@ -393,7 +394,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         identity = str(kwargs.get("agent_identity") or "default").strip() or "default"
         self._scope = (str(self._config.get("scope") or "").strip("/ ") or f"hermes/{identity}")
         extra = [s.strip("/ ") for s in str(self._config.get("extra_scopes") or "").split(",") if s.strip("/ ")]
-        profile_user_scope = _profile_user_scope(self._scope, identity)
+        profile_user_scope = _profile_user_scope(identity)
+        self._profile_user_scope = profile_user_scope
         self._user_scope = "user" if _truthy(self._config.get("share_user_scope", False)) else profile_user_scope
         self._read_scopes = list(dict.fromkeys([self._scope, profile_user_scope, self._user_scope, *extra]))
         self._write_enabled = kwargs.get("agent_context", "primary") not in _NO_WRITE_CONTEXTS
@@ -487,7 +489,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         return _evidence.build_packet(self._store, query, self._authorized_read_scopes(),
                                       limit=int(self._config['prefetch_k']), budget=budget,
                                       options=self.packet_options(explain=explain),
-                                      inherit=False, trivial=_is_trivial)
+                                      inherit=False, trivial=_is_trivial,
+                                      profile_user_scope=self._profile_user_scope)
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         self._last_count = 0

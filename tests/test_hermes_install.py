@@ -139,6 +139,26 @@ class HermesActivationTests(unittest.TestCase):
             res = activate("work", legacy)
         self.assertEqual(res["db"], str(legacy.resolve()))
 
+    def test_upgrade_stops_even_when_the_shared_database_is_not_visible_here(self):
+        # The provider may resolve TERESIS_DB from the profile .env or a service unit; fail closed.
+        hidden = self.home.parent.parent / "elsewhere.db"
+        (self.home / ".env").write_text(f"OTHER=1\nTERESIS_DB='{hidden}'\n", encoding="utf-8")
+        self.values["memory.provider"] = "teresis"
+        with patch("teresis.hermes_install.default_db_path", return_value=self.home.parent / "absent.db"):
+            with self.assertRaises(ValueError) as cm:
+                activate("work")
+        self.assertIn(str(hidden), str(cm.exception))
+        self.assertEqual(self.writes, [])
+        self.assertFalse(hidden.exists())
+
+    def test_reactivating_a_profile_that_already_has_its_private_database_proceeds(self):
+        self.values["memory.provider"] = "teresis"
+        own = self.home.resolve() / "teresis" / "memory.db"
+        own.parent.mkdir()
+        own.write_bytes(b"")
+        res = activate("work")
+        self.assertEqual(res["db"], str(own))
+
     def test_first_install_with_an_unrelated_shared_database_stays_private(self):
         legacy = self.home.parent.parent / "legacy-shared.db"
         legacy.write_bytes(b"")
