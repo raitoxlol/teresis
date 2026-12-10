@@ -105,18 +105,12 @@ engine, open a memory to see every version, and pin, edit or forget it. The **Re
 Every number below comes from a script in [`bench/`](bench) that you can rerun. The full tables,
 methods and caveats are in **[docs/benchmarks.md](docs/benchmarks.md)**.
 
-**A real Hermes agent.** 200 facts told across 40 sessions, then 100 questions asked in fresh
-sessions. Stock Hermes runs out of room in its built-in memory file; with Teresis it answered all 100.
-
-<p align="center">
-  <img src="docs/img/hermes-live.svg" alt="Hermes with Teresis scored 100 of 100; stock Hermes scored 60 of 100" width="860">
-</p>
-
 **Retrieval, like for like.** On LoCoMo's 1,536 questions, Teresis with no model at all finds the
-evidence more often than every other system run in the same harness, including mem0 with embeddings.
+evidence more often than every other system in `bench/results/fair-eval.json`: 0.693 top-5 recall
+vs 0.564 for mem0 OSS hybrid (`infer=False`), at 14 ms vs 221 ms p50. Retrieval only, not answer accuracy.
 
 <p align="center">
-  <img src="docs/img/locomo-retrieval.svg" alt="LoCoMo recall_any@5: Teresis 0.684 to 0.730, mem0 hybrid 0.564, ChromaDB 0.448" width="860">
+  <img src="docs/img/locomo-retrieval.svg" alt="LoCoMo recall_any@5 from bench/results/fair-eval.json: Teresis no model 0.693, mem0 OSS hybrid 0.564, ChromaDB 0.448" width="860">
 </p>
 
 **Integrity.** [`bench/integrity.py`](bench/integrity.py) checks whether memory stays honest. No LLM

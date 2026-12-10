@@ -40,7 +40,7 @@ export const FAQ = [
   },
   {
     q: "How is Teresis different from Mem0 or Zep?",
-    a: "Teresis writes with no LLM call, runs on your machine, and has no hosted tier. Pick Mem0 when write-time LLM extraction is the point, and Zep or Graphiti when memory should be a temporal knowledge graph. On LoCoMo retrieval (1,536 questions, same harness, retrieval only) Teresis with no model scored 0.703 recall_any@5 in v0.6.1, against 0.564 for mem0 OSS hybrid with infer=False. That measures retrieval, not answer accuracy.",
+    a: "Teresis writes with no LLM call, runs on your machine, and has no hosted tier. Pick Mem0 when write-time LLM extraction is the point, and Zep or Graphiti when memory should be a temporal knowledge graph. On LoCoMo retrieval (1,536 questions, bench/results/fair-eval.json, retrieval only) Teresis with no model scored 0.693 recall_any@5, against 0.564 for mem0 OSS hybrid with infer=False. That measures retrieval, not answer accuracy.",
   },
   {
     q: "How do I stop my agent using a fact I already changed?",

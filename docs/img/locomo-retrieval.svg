@@ -1,46 +1,39 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="860" height="546" viewBox="0 0 860 546" role="img" aria-label="LoCoMo retrieval: is the evidence in the top 5?">
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="478" viewBox="0 0 860 478" role="img" aria-label="LoCoMo retrieval: is the evidence in the top 5?">
 <title>LoCoMo retrieval: is the evidence in the top 5?</title>
-<rect x="0.5" y="0.5" width="859" height="545" rx="16" fill="#ffffff" stroke="#dfe7dc"/>
+<rect x="0.5" y="0.5" width="859" height="477" rx="16" fill="#ffffff" stroke="#dfe7dc"/>
 <text x="32" y="50" font-family="Cormorant, 'Iowan Old Style', Georgia, 'Times New Roman', serif" font-size="28" font-weight="500" fill="#0c2b1f" text-anchor="start">LoCoMo retrieval: is the evidence in the top 5?</text>
 <text x="32" y="76" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">recall_any@5 on 1,536 questions. Same harness, same data, no LLM calls, all on CPU.</text>
 <rect x="20" y="98" width="820" height="32" rx="8" fill="#fbf4e3"/>
-<text x="32" y="119" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#0c2b1f" text-anchor="start">Teresis + all-minilm + reranker</text>
-<rect x="332" y="104" width="394.2" height="20" rx="5" fill="#123a2a"/>
-<text x="734.2" y="119" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="600" fill="#6f5112" text-anchor="start">0.730</text>
+<text x="32" y="119" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#0c2b1f" text-anchor="start">Teresis, no model</text>
+<rect x="332" y="104" width="374.2" height="20" rx="5" fill="#123a2a"/>
+<text x="714.22" y="119" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="600" fill="#6f5112" text-anchor="start">0.693</text>
 <rect x="20" y="132" width="820" height="32" rx="8" fill="#fbf4e3"/>
 <text x="32" y="153" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#0c2b1f" text-anchor="start">Teresis + all-minilm</text>
 <rect x="332" y="138" width="372.1" height="20" rx="5" fill="#123a2a"/>
 <text x="712.06" y="153" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="600" fill="#6f5112" text-anchor="start">0.689</text>
-<rect x="20" y="166" width="820" height="32" rx="8" fill="#fbf4e3"/>
-<text x="32" y="187" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#0c2b1f" text-anchor="start">Teresis, no model</text>
-<rect x="332" y="172" width="369.4" height="20" rx="5" fill="#123a2a"/>
-<text x="709.3599999999999" y="187" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="600" fill="#6f5112" text-anchor="start">0.684</text>
-<text x="32" y="221" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#0c2b1f" text-anchor="start">total-agent-memory 14.10</text>
-<rect x="332" y="206" width="330.5" height="20" rx="5" fill="#b8cbb4"/>
-<text x="670.48" y="221" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">0.612</text>
-<text x="32" y="255" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#0c2b1f" text-anchor="start">SQLite FTS5 (BM25)</text>
-<rect x="332" y="240" width="327.2" height="20" rx="5" fill="#b8cbb4"/>
-<text x="667.24" y="255" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">0.606</text>
-<text x="32" y="289" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#0c2b1f" text-anchor="start">LanceDB hybrid</text>
-<rect x="332" y="274" width="318.1" height="20" rx="5" fill="#b8cbb4"/>
-<text x="658.06" y="289" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">0.589</text>
-<text x="32" y="323" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#0c2b1f" text-anchor="start">mem0 OSS 2.2.1 hybrid</text>
-<rect x="332" y="308" width="304.6" height="20" rx="5" fill="#b8cbb4"/>
-<text x="644.56" y="323" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">0.564</text>
-<text x="32" y="357" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#0c2b1f" text-anchor="start">holographic (Hermes plugin)</text>
-<rect x="332" y="342" width="303.5" height="20" rx="5" fill="#b8cbb4"/>
-<text x="643.48" y="357" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">0.562</text>
-<text x="32" y="391" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#0c2b1f" text-anchor="start">bm25s</text>
-<rect x="332" y="376" width="277.0" height="20" rx="5" fill="#b8cbb4"/>
-<text x="617.02" y="391" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">0.513</text>
-<text x="32" y="425" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#0c2b1f" text-anchor="start">engram-search 0.1.7</text>
-<rect x="332" y="410" width="261.4" height="20" rx="5" fill="#b8cbb4"/>
-<text x="601.3599999999999" y="425" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">0.484</text>
-<text x="32" y="459" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#0c2b1f" text-anchor="start">mem0 OSS 2.2.1 vector only</text>
-<rect x="332" y="444" width="242.5" height="20" rx="5" fill="#b8cbb4"/>
-<text x="582.46" y="459" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">0.449</text>
-<text x="32" y="493" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#0c2b1f" text-anchor="start">ChromaDB (all-minilm)</text>
-<rect x="332" y="478" width="241.9" height="20" rx="5" fill="#b8cbb4"/>
-<text x="581.92" y="493" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">0.448</text>
-<text x="32" y="526" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#40574a" text-anchor="start">Source: bench/locomo.py. Full table and caveats in docs/benchmarks.md.</text>
+<text x="32" y="187" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#0c2b1f" text-anchor="start">total-agent-memory 14.10</text>
+<rect x="332" y="172" width="330.5" height="20" rx="5" fill="#b8cbb4"/>
+<text x="670.48" y="187" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">0.612</text>
+<text x="32" y="221" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#0c2b1f" text-anchor="start">SQLite FTS5 (BM25)</text>
+<rect x="332" y="206" width="327.2" height="20" rx="5" fill="#b8cbb4"/>
+<text x="667.24" y="221" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">0.606</text>
+<text x="32" y="255" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#0c2b1f" text-anchor="start">LanceDB hybrid</text>
+<rect x="332" y="240" width="318.1" height="20" rx="5" fill="#b8cbb4"/>
+<text x="658.06" y="255" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">0.589</text>
+<text x="32" y="289" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#0c2b1f" text-anchor="start">mem0 OSS hybrid (infer=False)</text>
+<rect x="332" y="274" width="304.6" height="20" rx="5" fill="#b8cbb4"/>
+<text x="644.56" y="289" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">0.564</text>
+<text x="32" y="323" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#0c2b1f" text-anchor="start">holographic (Hermes plugin)</text>
+<rect x="332" y="308" width="303.5" height="20" rx="5" fill="#b8cbb4"/>
+<text x="643.48" y="323" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">0.562</text>
+<text x="32" y="357" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#0c2b1f" text-anchor="start">Basic Memory 1.0 (hybrid)</text>
+<rect x="332" y="342" width="281.3" height="20" rx="5" fill="#b8cbb4"/>
+<text x="621.3399999999999" y="357" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">0.521</text>
+<text x="32" y="391" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#0c2b1f" text-anchor="start">engram-search 0.1.7</text>
+<rect x="332" y="376" width="261.4" height="20" rx="5" fill="#b8cbb4"/>
+<text x="601.3599999999999" y="391" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">0.484</text>
+<text x="32" y="425" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#0c2b1f" text-anchor="start">ChromaDB (all-minilm)</text>
+<rect x="332" y="410" width="241.9" height="20" rx="5" fill="#b8cbb4"/>
+<text x="581.92" y="425" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">0.448</text>
+<text x="32" y="458" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#40574a" text-anchor="start">Source: bench/results/fair-eval.json (bench/fair_eval.py). Full table and caveats in docs/benchmarks.md.</text>
 </svg>
