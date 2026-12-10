@@ -1,6 +1,6 @@
 """teresis: local, zero-dependency long-term memory for agents."""
 
-__version__ = "0.6.1"
+__version__ = "0.6.5"
 
 from .store import Memory, MemoryStore, RememberResult, Weights, scope_chain  # noqa: E402
 
