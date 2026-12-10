@@ -14,6 +14,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 SOURCE = "hermes:session-end"
+# Single-person local front ends: an unattributed row there is the person at the keyboard.
+_LOCAL_PLATFORMS = frozenset({"cli", "tui", "desktop", "gui"})
 
 
 def _fingerprint(text: str) -> bytes:
@@ -60,8 +62,12 @@ class SessionLearn:
             fingerprint = _fingerprint(text)
             human, _ = provider._turn_is_human(
                 author if isinstance(author, dict) else None, text, origin)
-            if sid == self._session_id and author is None and origin is None and fingerprint in self._trust:
-                human = self._trust[fingerprint]
+            if author is None and origin is None:
+                if sid == self._session_id and fingerprint in self._trust:
+                    human = self._trust[fingerprint]  # judged live, with the author Hermes sent then
+                elif str(provider._platform or "").strip().casefold() not in _LOCAL_PLATFORMS:
+                    # A resumed chat transcript drops authors; a bot's message would pass as human.
+                    human = False
             if not human:
                 continue
             try:

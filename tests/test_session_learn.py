@@ -132,3 +132,37 @@ class SessionLearnTests(unittest.TestCase):
                 provider = self.provider(context=context, **config)
                 provider.on_session_end([user("I prefer large fonts. Offer a choice.")])
                 self.assertEqual(list(provider._store.export()), [])
+
+    def test_resumed_chat_session_does_not_trust_unattributed_rows(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = str(Path(d) / "synthetic.db")
+            live = self.provider(db=db, platform="slack", auto_extract=True)
+            text = "I prefer bright orange dashboards."
+            live.sync_turn(text, "ok", turn_author={"id": "bot-7", "is_bot": True})
+            live.shutdown()
+            resumed = self.provider(db=db, platform="slack")
+            resumed.on_session_end([user(text)])
+            self.assertEqual([r for r in resumed._store.export() if "orange" in r["content"]], [])
+
+    def test_live_corroboration_never_promotes_a_session_end_candidate(self):
+        provider = self.provider(auto_extract=True)
+        store = provider._store
+        clock = store.clock()
+        store.clock = lambda: clock
+        text = "We decided to deploy on the copper cluster."
+        provider.on_session_end([user(text, turn_origin="human")])
+        clock += 2 * DAY
+        provider.on_session_switch("s2")
+        provider.sync_turn(text, "ok", turn_origin="human")
+        rows = [r for r in store.export() if "copper" in r["content"]]
+        self.assertTrue(rows)
+        self.assertTrue(all(r["kind"] == "candidate" for r in rows), rows)
+
+    def test_editing_a_candidate_does_not_embed_it(self):
+        provider = self.provider()
+        store = provider._store
+        provider.on_session_end([user("I prefer to work in a quiet room.", turn_origin="human")])
+        row, = store.export()
+        with patch.object(store, "_embed_one") as embed:
+            store.update(row["id"], "I prefer to work in a very quiet room.")
+            embed.assert_not_called()

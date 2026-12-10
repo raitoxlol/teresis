@@ -633,7 +633,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                 return False
             meta = self._claim_embedding(_review.add_sighting(existing.meta, sid, now))
             self._store.update(existing.id, meta=meta)
-            if not quarantine_only and _review.corroborated(meta):
+            reviewed_only = existing.source in (_learn.SOURCE, _prov.CORRECTION_CANDIDATE_SOURCE)
+            if not quarantine_only and not reviewed_only and _review.corroborated(meta):
                 _review.promote(self._store, existing.id, by="corroboration")
             return True
         meta = {

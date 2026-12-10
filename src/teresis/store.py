@@ -519,7 +519,9 @@ class MemoryStore:
         tag_str = " ".join(dict.fromkeys(t.strip().lower().replace(" ", "-") for t in tags if t.strip()))
         h = T.content_hash(content)
         now = self.clock()
-        vec = None if embedding_owner or quarantine_only else self._embed_one(content)
+        # A candidate is never embedded until it is approved, however it is written or edited.
+        vec = None if embedding_owner or quarantine_only or kind == _prov.CANDIDATE_KIND \
+            else self._embed_one(content)
         active, active_params = self._active_sql("m")
 
         refined = False

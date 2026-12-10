@@ -39,3 +39,10 @@ Who can see what:
 - A row that is still a candidate is never embedded: not from a queued job, and not by the manual vector backfill.
 - **Ownership.** Each new candidate records the profile that learned it, also when that profile has no embedder yet. When a profile sees one of its own older, unowned candidates again, it records itself as the owner. It never claims a candidate another profile learned, including shared `user` ones. Ownership follows the Hermes profile name.
 - **Older candidates.** When a profile with an embedder starts, it also queues approved rows it learned (`meta.profile` is its name) that have no vector, no job and no other owner. This covers candidates learned before owners were recorded, however they were approved.
+
+## Trust at session end
+
+- A transcript row with an author or origin is judged by the same gate as live turns.
+- A row with neither counts only if this process saw the live turn and judged it human, or the platform is a single-person local front end (`cli`, `tui`, `desktop`, `gui`). On chat platforms a resumed session's unattributed rows are skipped, since a bot's message would look the same.
+- Candidates from this pass are never promoted by corroboration, live auto-extraction included. Only `teresis review promote` (or the UI review) approves them.
+- Editing a candidate never embeds it.
