@@ -648,7 +648,6 @@ class ForgottenImportStaysForgotten(Base):
         raw = b"".join(p.read_bytes() for p in self.tmp.glob("m.db*"))
         for needle in (b"freezes", b"Fridays", b"ops.md", b"vault_path"):
             self.assertNotIn(needle, raw)
-        self.s = MemoryStore(self.db, embedder=None, reranker=None)
 
 
 class UserComments(Base):

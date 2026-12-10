@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.6.5
+
 ### Changed
 - **Hermes: sharing across profiles is now opt-in** (Hermes catalog review, NousResearch/hermes-agent#164420). An empty `db_path` now means `$HERMES_HOME/teresis/memory.db`, private to the profile; before it meant the shared `~/.local/share/teresis/memory.db`. Set `db_path: shared` (or a common absolute path) to share with other profiles and MCP agents. `extra_scopes` defaults to empty, and USER facts (the built-in memory tool's USER writes, extracted preferences, `teresis hermes import` of `USER.md`) go to `hermes/<profile>/user` instead of the shared `user` scope; the new `share_user_scope: true` puts them back in `user`. `teresis hermes install --activate` pins the profile database when no `--db` is given. The provider logs one warning when it creates the profile database while the old shared file still exists; nothing is copied. The standalone CLI and MCP server keep the shared default.
 - Compatibility with 0.6.1: nothing is moved; profiles activated with 0.6.1 keep their database and scope, and shared `user` facts stay readable where the profile already reads `user` (its `scope` or `extra_scopes`), otherwise after you add `user` to `extra_scopes` (the provider warns; activation prints the command on some upgrade paths, not all); an empty-`db_path` profile uses `$HERMES_HOME/teresis/memory.db`, and activation without `--db` asks you to choose while that file does not exist and pins it once it does, unless set back to `shared`; same-name, same-scope profiles on one shared database still share memories. See the plugin README.
@@ -9,6 +11,8 @@
 - The Hermes provider resolves the profile home with `hermes_constants.get_hermes_home()` everywhere, including `backup_paths()`, and falls back to `$HERMES_HOME` then `~/.hermes` only without Hermes core.
 
 ### Added
+- Add outcome-weighted memory strength from distinct helped agents and sessions (trusted host identity only; MCP agent/session arguments never count as identity), with stale confirmation notes in Hermes packets.
+- Outcome feedback tracks which memories helped or were stale, and fresh confirmation clears the Hermes confirmation prompt.
 - Vault notes and memory receipts show source citations with the date each version was added.
 - `teresis history` and the Memory Studio Versions panel show word changes between versions. Use `teresis history --no-diff` to hide them.
 - **`teresis dream` and `memory_dream`** report pending candidates, likely duplicates, contradictions, and recently superseded keyed facts without writing to the store.
@@ -242,7 +246,3 @@ A public preview, not GA. v0.1.0 had no protection against saving system text as
 - The slow-embedding shutdown test from the GA checklist (#10) is not proven.
 
 This release was written and tested with AI assistance.
-
-## Unreleased
-
-- Add outcome-weighted memory strength from distinct helped agents and sessions (trusted host identity only; MCP agent/session arguments never count as identity), with stale confirmation notes in Hermes packets.
