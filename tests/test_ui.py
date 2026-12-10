@@ -437,5 +437,6 @@ class UiForgetNotFoundTests(unittest.TestCase):
             headers={"Authorization": "Bearer tok", "Content-Type": "application/json"})
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             urllib.request.urlopen(req)
-        self.assertEqual(ctx.exception.code, 404)
-        self.assertIn("no memory", json.loads(ctx.exception.read())["error"])
+        with ctx.exception as response:
+            self.assertEqual(response.code, 404)
+            self.assertIn("no memory", json.loads(response.read())["error"])
