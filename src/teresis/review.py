@@ -158,11 +158,13 @@ def reject(store: MemoryStore, memory_id: str) -> int:
 
 
 def find_candidate(store: MemoryStore, content: str, scope: str) -> Memory | None:
-    # Search by the words first so an old candidate is found however many newer ones exist.
-    by_words = store.recall(content, scope=[scope], inherit=False, kinds=[P.CANDIDATE_KIND], k=20,
-                            touch=False, lexical_only=True)
-    recent = store.recall("", scope=[scope], inherit=False, kinds=[P.CANDIDATE_KIND], k=200, touch=False)
-    for m in [*by_words, *recent]:
+    """The active candidate in ``scope`` that states the same claim. Checks every candidate:
+    a capped search could miss an old, review-only one and let a repeat bypass review."""
+    rows = store._q("SELECT * FROM memories WHERE scope=? AND kind=? AND deleted_at IS NULL "
+                    "AND superseded_by IS NULL AND (expires_at IS NULL OR expires_at>?) "
+                    "ORDER BY updated_at DESC", [scope, P.CANDIDATE_KIND, store.clock()])
+    for row in rows:
+        m = Memory.from_row(row)
         if (m.source != P.CORRECTION_CANDIDATE_SOURCE and same_claim(content, m.content)
                 and same_order(term_seq(content), term_seq(m.content))):
             return m

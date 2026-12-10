@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from . import provenance as _prov
+from . import review as _review
 from . import secrets as _secrets
 from .store import (
     Memory,
@@ -639,6 +640,21 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                     rmeta["trust"] = lmeta["trust"]
                 else:
                     rmeta.pop("trust", None)
+                rec["meta"] = json.dumps(rmeta, sort_keys=True)
+            if local["kind"] == _prov.CANDIDATE_KIND and (
+                    lmeta.get("review_only") or local["source"] in _review.REVIEW_SOURCES):
+                # A review-only candidate keeps its mark, and only a reviewer's approval may leave
+                # quarantine: a peer's corroboration or marker promotion does not.
+                try:
+                    rmeta = json.loads(rec["meta"] or "{}")
+                except ValueError:
+                    rmeta = {}
+                rmeta["review_only"] = True
+                if rec["kind"] != _prov.CANDIDATE_KIND and rmeta.get("promoted_by") not in _review.REVIEWERS:
+                    rec = {**rec, "kind": _prov.CANDIDATE_KIND, "tags": local["tags"],
+                           "expires_at": local["expires_at"]}
+                    rmeta.pop("promoted_by", None)
+                    rmeta.pop("promoted_at", None)
                 rec["meta"] = json.dumps(rmeta, sort_keys=True)
             if not dry_run:
                 c.execute(

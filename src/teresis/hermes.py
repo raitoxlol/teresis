@@ -632,11 +632,14 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if existing is not None:
             if not human:
                 return False
+            if quarantine_only and not existing.meta.get("review_only"):
+                # Seen by the session-end pass: from now on only review approves it, even when
+                # this session's sighting is already counted.
+                self._store.update(existing.id, meta={"review_only": True})
+                existing = self._store.get(existing.id) or existing
             if quarantine_only and any(s.get("s") == sid for s in existing.meta.get("seen", ())):
                 return False
             meta = self._claim_embedding(_review.add_sighting(existing.meta, sid, now))
-            if quarantine_only:  # seen by the session-end pass: from now on only review approves it
-                meta["review_only"] = True
             self._store.update(existing.id, meta=meta)
             if not quarantine_only and not meta.get("review_only") and not _review.requires_review(existing) \
                     and _review.corroborated(meta):

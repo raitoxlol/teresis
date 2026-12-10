@@ -219,3 +219,52 @@ class SessionLearnTests(unittest.TestCase):
                            tags=["candidate"], quarantine_only=True)
         found = review.find_candidate(store, "I prefer walnut desks for writing.", "user")
         self.assertIsNotNone(found)
+
+    def test_same_session_sighting_still_marks_review_only(self):
+        provider = self.provider(auto_extract=True)
+        store = provider._store
+        clock = store.clock()
+        store.clock = lambda: clock
+        text = "We decided to deploy on the copper cluster."
+        store.remember(text, scope=provider._scope, kind="candidate", tags=["candidate"],
+                       source="hermes:pre-compress",
+                       meta={"candidate_kind": "decision", "seen": [{"s": "s1", "d": review.day_of(clock)}]})
+        provider.on_session_end([user(text, turn_origin="human")])  # same session: marks it only
+        cand, = [r for r in store.export() if "copper" in r["content"]]
+        self.assertTrue(cand["meta"].get("review_only"))
+        clock += 2 * DAY
+        provider.on_session_switch("s2")
+        provider.sync_turn(text, "ok", turn_origin="human")
+        self.assertEqual(store.get(cand["id"]).kind, "candidate")
+
+    def test_old_candidate_is_found_among_many_similar_newer_ones(self):
+        provider = self.provider()
+        store = provider._store
+        provider.on_session_end([user("I prefer very large fonts.", turn_origin="human")])
+        for i in range(205):
+            store.remember(f"I prefer very large fonts in window {i}.", scope="user", kind="candidate",
+                           tags=["candidate"], quarantine_only=True)
+        found = review.find_candidate(store, "I really prefer very large fonts.", "user")
+        self.assertIsNotNone(found)
+        self.assertTrue(review.requires_review(found))
+
+    def test_sync_keeps_review_only_and_refuses_peer_promotion(self):
+        from teresis import sync
+        provider = self.provider()
+        store = provider._store
+        provider.on_session_end([user("I prefer amber terminals.", turn_origin="human")])
+        row, = store.export()
+        later = row["updated_at"] + 10
+        peer = {**row, "kind": "preference", "tags": "", "expires_at": None, "updated_at": later,
+                "meta": json.dumps({k: v for k, v in row["meta"].items() if k != "review_only"}
+                                   | {"promoted_by": "corroboration"})}
+        sync.merge(store, [peer])
+        m = store.get(row["id"])
+        self.assertEqual(m.kind, "candidate")
+        self.assertTrue(m.meta.get("review_only"))
+        self.assertNotIn("promoted_by", m.meta)
+        self.assertNotIn("amber", provider.prefetch("amber terminals"))
+        approved = {**peer, "updated_at": later + 10,
+                    "meta": json.dumps(row["meta"] | {"promoted_by": "review"})}
+        sync.merge(store, [approved])
+        self.assertEqual(store.get(row["id"]).kind, "preference")
