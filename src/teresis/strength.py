@@ -1,5 +1,6 @@
 """Outcome-weighted memory strength, with bounded diminishing returns."""
 from __future__ import annotations
+import hashlib
 import math
 
 MAX_IDENTITIES = 64
@@ -8,6 +9,14 @@ MAX_IDENTITIES = 64
 OUTCOME_FIELDS = frozenset({"last_confirmed_at", "stale_count", "helped_agents", "helped_sessions",
                             "wrong_here", "feedback_outcomes", "helpful_count", "unhelpful_count",
                             "last_feedback_at"})
+
+def tag(value: str | None) -> str:
+    """An opaque, stable stand-in for a reporter id (agent, session or scope).
+
+    Distinct ids stay distinct for counting, but shared memories never expose who reported."""
+    if not value:
+        return ""
+    return "h:" + hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
 
 def count(value) -> int:
     """A stored counter as a non-negative int; anything malformed counts as 0."""

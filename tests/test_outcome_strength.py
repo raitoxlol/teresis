@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from teresis import vault
+from teresis.strength import tag
 
 from teresis.mcp import Server
 from teresis.store import MemoryStore
@@ -93,7 +94,7 @@ class ReviewFollowupTests(unittest.TestCase):
         s.feedback(mid, False, outcome="wrong_here", agent="a")
         meta = s.get(mid).meta
         self.assertEqual(meta["feedback_outcomes"], {"helped": 1, "wrong_here": 1})
-        self.assertIn("a", meta["wrong_here"][""])
+        self.assertIn(tag("a"), meta["wrong_here"][""])
 
     def test_hermes_feedback_carries_profile_and_session(self):
         p = TeresisMemoryProvider({"db_path": ":memory:", "scope": SCOPE, "embed": "",
@@ -103,8 +104,8 @@ class ReviewFollowupTests(unittest.TestCase):
         mid = p._store.remember(FACT, scope=SCOPE, kind="fact", source="hermes:memory-tool").id
         p.handle_tool_call("memory_feedback", {"id": mid, "outcome": "helped"})
         meta = p._store.get(mid).meta
-        self.assertEqual(meta["helped_agents"], [f"hermes/{p._identity}"])
-        self.assertEqual(meta["helped_sessions"], ["sess-1"])
+        self.assertEqual(meta["helped_agents"], [tag(f"hermes/{p._identity}")])
+        self.assertEqual(meta["helped_sessions"], [tag("sess-1")])
 
 
 class RecheckFollowupTests(unittest.TestCase):
@@ -210,9 +211,17 @@ class Round5Tests(unittest.TestCase):
     def test_non_string_identities_are_dropped(self):
         token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
         srv = Server(self.s)
-        srv.call_tool("memory_feedback", {"id": self.mid, "outcome": "helped",
-                                          "agent": {"x": token}, "session": [token]})
-        self.assertNotIn(token, str(self.s.get(self.mid).meta))
+        for args in ({"agent": {"x": token}}, {"session": [token]}):
+            with self.assertRaises(ValueError):
+                srv.call_tool("memory_feedback", {"id": self.mid, "outcome": "helped", **args})
+        self.assertNotIn("ghp_", str(self.s.get(self.mid).meta))
+
+    def test_reporter_ids_not_readable_on_shared_memory(self):
+        self.s.feedback(self.mid, True, outcome="helped", agent="hermes/alice", session="raw-sess")
+        self.s.feedback(self.mid, False, outcome="wrong_here", agent="hermes/alice", where="hermes/alice")
+        meta = str(self.s.get(self.mid).meta)
+        for secret in ("alice", "raw-sess"):
+            self.assertNotIn(secret, meta)
 
     def test_wrong_here_keeps_reporting_scope(self):
         for scope in ("project/a", "project/b"):
@@ -220,8 +229,9 @@ class Round5Tests(unittest.TestCase):
             srv.write_scope = scope
             srv.call_tool("memory_feedback", {"id": self.mid, "outcome": "wrong_here", "agent": "same"})
         wh = self.s.get(self.mid).meta["wrong_here"]
-        self.assertIn("same", wh["project/a"])
-        self.assertIn("same", wh["project/b"])
+        self.assertIn(tag("same"), wh[tag("project/a")])
+        self.assertIn(tag("same"), wh[tag("project/b")])
+        self.assertNotIn("project/a", str(wh))
 
     def test_malformed_values_do_not_prompt(self):
         p = TeresisMemoryProvider({"db_path": ":memory:", "scope": SCOPE, "embed": "",

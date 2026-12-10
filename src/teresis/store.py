@@ -27,7 +27,7 @@ from . import rendering as _rendering
 from . import secrets as _secrets
 from . import temporal as _temporal
 from . import text as T
-from .strength import add_identity, carry_outcomes, count as _count, prior as strength_prior
+from .strength import add_identity, carry_outcomes, tag as _tag, count as _count, prior as strength_prior
 from .claims import _CORRECTION_MARK, _MOVED_FROM, _REJECTS
 # Everything below moved out of this module; it is re-exported so ``teresis.store`` keeps its names.
 from .memory import (  # noqa: F401
@@ -2260,8 +2260,8 @@ class MemoryStore:
                 meta["helpful_count"] = _count(meta.get("helpful_count")) + 1
                 meta["last_confirmed_at"] = now
                 meta.pop("stale_count", None)  # fresh confirmation clears the confirm? prompt
-                add_identity(meta, "helped_agents", agent or by)
-                add_identity(meta, "helped_sessions", session)
+                add_identity(meta, "helped_agents", _tag(agent or by))
+                add_identity(meta, "helped_sessions", _tag(session))
                 if verified or by == "human":
                     meta["verified_at"] = now
                     if by: meta["verified_by"] = by
@@ -2271,9 +2271,10 @@ class MemoryStore:
             else:
                 # Keyed by the reporting scope, then agent: "wrong here" is local, never global.
                 if not isinstance(meta.get("wrong_here"), dict): meta["wrong_here"] = {}
-                place = meta["wrong_here"].get(where or "")
-                if not isinstance(place, dict): place = meta["wrong_here"][where or ""] = {}
-                place[agent or by or ""] = now
+                # Hashed (strength.tag), so a shared memory never reveals who reported or from where.
+                place = meta["wrong_here"].get(_tag(where))
+                if not isinstance(place, dict): place = meta["wrong_here"][_tag(where)] = {}
+                place[_tag(agent or by)] = now
             c.execute("UPDATE memories SET importance=min(1.0,max(0.0,importance+?)), meta=? WHERE id=?", [delta, json.dumps(meta, sort_keys=True), memory_id])
         m = self.get(memory_id)
         return {"id": memory_id, "importance": round(m.importance, 3), "flagged": m.importance <= 0.1,

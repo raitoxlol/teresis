@@ -859,6 +859,9 @@ class Server:
                 raise ValueError("memory_why needs an id")
             return why_reply(s, [("", ids)], allowed=self._scope_ok if self._restricted() else None)
         if name == "memory_feedback":
+            for f in ("agent", "session"):
+                if f in a and not isinstance(a[f], str):
+                    raise ValueError(f"memory_feedback {f} must be a string")
             if "helpful" not in a and not a.get("outcome"):
                 raise ValueError("memory_feedback needs helpful or outcome")
             r = s.feedback(a["id"], bool(a.get("helpful", a.get("outcome") == "helped")), by=self._agent(a), outcome=a.get("outcome"), agent=a.get("agent") or self._agent(a), session=a.get("session"), where=self.write_scope)
