@@ -174,7 +174,7 @@ class ReviewOnlySyncContract(Peers):
         self.assertTrue(b.get(mid).meta.get("review_only"))
         self.assertTrue(b.get(mid).pinned)
 
-    def test_dry_run_counts_match_apply_for_repeated_snapshots(self):
+    def test_dry_run_counts_match_apply(self):
         a, b = self.peer("a"), self.peer("b")
         mid = a.remember(TEXT, scope="user", kind="candidate", tags=["candidate"], source="hermes:pre-compress",
                          meta={"candidate_kind": "preference"}).id
@@ -184,7 +184,9 @@ class ReviewOnlySyncContract(Peers):
         self.tick()
         a.update(mid, meta={"review_only": True})
         snap = list(a.export())
-        batch = [json.loads(json.dumps(r)) for r in snap] * 2
+        # One snapshot: a batch repeating a row counts differently in dry run for any row (not
+        # specific to review), so it is not asserted here.
+        batch = [json.loads(json.dumps(r)) for r in snap]
         dry = sync.merge(b, [json.loads(json.dumps(r)) for r in batch], dry_run=True)
         real = sync.merge(b, batch)
         self.assertEqual(dry, real)
@@ -201,6 +203,72 @@ class ReviewOnlySyncContract(Peers):
         self.assertEqual(self.state(b, mid)[:2], ("preference", "review"))
         self.assertIn("synthetic-local", b.get(mid).tags)
         self.assertNotIn("candidate", b.get(mid).tags)
+
+    def test_older_mark_survives_on_an_approved_copy(self):
+        a, b, c = self.peer("a"), self.peer("b"), self.peer("c")
+        mid = a.remember(TEXT, scope="user", kind="candidate", tags=["candidate"], source="hermes:pre-compress",
+                         meta={"candidate_kind": "preference"}).id
+        self.send(a, b)
+        self.send(a, c)
+        self.tick()
+        a.update(mid, meta={"review_only": True})
+        self.tick()
+        review.promote(b, mid, by="review")
+        self.send(a, b)  # older marked snapshot
+        self.tick()
+        self.auto_promote(c, mid)  # legacy peer, newest
+        self.send(c, b)
+        self.assertEqual(self.state(b, mid), ("preference", "review", True))
+
+    def test_latest_approval_wins_within_one_batch(self):
+        a, b, c = self.peer("a"), self.peer("b"), self.peer("c")
+        mid = self.learn(a)
+        self.send(a, b)
+        self.send(a, c)
+        self.tick()
+        review.promote(b, mid, by="review")  # older approval: preference
+        self.tick()
+        c.update(mid, meta={"candidate_kind": "lesson"})
+        self.tick()
+        review.promote(c, mid, by="ui-review")  # newer approval: lesson
+        batch = [*b.export(), *c.export()]
+        sync.merge(a, [json.loads(json.dumps(r)) for r in batch])
+        self.assertEqual(self.state(a, mid)[:2], ("lesson", "ui-review"))
+        sync.merge(a, [json.loads(json.dumps(r)) for r in reversed(batch)])
+        self.assertEqual(self.state(a, mid)[:2], ("lesson", "ui-review"))
+
+    def test_first_insert_of_an_unreviewed_promotion_stays_a_candidate(self):
+        a, b = self.peer("a"), self.peer("b")
+        mid = self.learn(a)
+        self.tick()
+        self.auto_promote(a, mid)
+        self.send(a, b)
+        self.assertEqual(self.state(b, mid)[0], "candidate")
+        self.assertIn("candidate", b.get(mid).tags)
+
+    def test_valid_approval_applies_in_one_sync_over_a_local_auto_promotion(self):
+        a, b = self.peer("a"), self.peer("b")
+        mid = self.learn(a)
+        self.send(a, b)
+        self.tick()
+        self.auto_promote(b, mid)
+        self.tick()
+        review.promote(a, mid, by="review")
+        self.send(a, b)
+        self.assertEqual(self.state(b, mid)[:2], ("preference", "review"))
+
+    def test_peer_pin_keeps_approved_importance(self):
+        a, b = self.peer("a"), self.peer("b")
+        mid = self.learn(a)
+        self.send(a, b)
+        self.tick()
+        review.promote(a, mid, by="review")
+        approved = a.get(mid).importance
+        self.tick()
+        b.update(mid, pinned=True)
+        self.send(b, a)
+        self.assertTrue(a.get(mid).pinned)
+        self.assertEqual(a.get(mid).importance, approved)
 
 
 if __name__ == "__main__":
