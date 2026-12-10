@@ -128,6 +128,80 @@ class ReviewOnlySyncContract(Peers):
         self.send(b, a)
         self.assertTrue(a.get(mid).pinned)
 
+    def test_delete_and_supersession_still_travel_to_an_approved_copy(self):
+        a, b = self.peer("a"), self.peer("b")
+        mid = self.learn(a)
+        self.send(a, b)
+        self.tick()
+        review.promote(a, mid, by="review")
+        self.tick()
+        b.forget(mid)  # b rejects its quarantined copy later
+        self.send(b, a)
+        self.assertIsNotNone(a.get(mid).deleted_at)
+
+    def test_supersession_travels_to_an_approved_copy(self):
+        a, b = self.peer("a"), self.peer("b")
+        mid = self.learn(a)
+        self.send(a, b)
+        self.tick()
+        review.promote(a, mid, by="review")
+        self.tick()
+        new = b.remember("I prefer synthetic teal terminals.", scope="user", replaces=mid).id
+        self.send(b, a)
+        self.assertEqual(a.get(mid).superseded_by, new)
+
+    def test_newer_unreviewed_promotion_never_replaces_a_review(self):
+        a, b = self.peer("a"), self.peer("b")
+        mid = self.learn(a)
+        self.send(a, b)
+        self.tick()
+        review.promote(a, mid, by="ui-review")
+        self.tick()
+        self.auto_promote(b, mid)  # legacy peer, newer
+        self.send(b, a)
+        self.assertEqual(self.state(a, mid)[:2], ("preference", "ui-review"))
+
+    def test_older_mark_reaches_a_newer_pinned_candidate(self):
+        a, b = self.peer("a"), self.peer("b")
+        mid = a.remember(TEXT, scope="user", kind="candidate", tags=["candidate"], source="hermes:pre-compress",
+                         meta={"candidate_kind": "preference"}).id
+        self.send(a, b)
+        self.tick()
+        a.update(mid, meta={"review_only": True})
+        self.tick()
+        b.update(mid, pinned=True)
+        self.send(a, b)
+        self.assertTrue(b.get(mid).meta.get("review_only"))
+        self.assertTrue(b.get(mid).pinned)
+
+    def test_dry_run_counts_match_apply_for_repeated_snapshots(self):
+        a, b = self.peer("a"), self.peer("b")
+        mid = a.remember(TEXT, scope="user", kind="candidate", tags=["candidate"], source="hermes:pre-compress",
+                         meta={"candidate_kind": "preference"}).id
+        self.send(a, b)
+        self.tick()
+        self.auto_promote(b, mid)
+        self.tick()
+        a.update(mid, meta={"review_only": True})
+        snap = list(a.export())
+        batch = [json.loads(json.dumps(r)) for r in snap] * 2
+        dry = sync.merge(b, [json.loads(json.dumps(r)) for r in batch], dry_run=True)
+        real = sync.merge(b, batch)
+        self.assertEqual(dry, real)
+
+    def test_older_approval_keeps_newer_local_tags(self):
+        a, b = self.peer("a"), self.peer("b")
+        mid = self.learn(a)
+        self.send(a, b)
+        self.tick()
+        review.promote(a, mid, by="review")
+        self.tick()
+        b.update(mid, tags=["candidate", "synthetic-local"])
+        self.send(a, b)
+        self.assertEqual(self.state(b, mid)[:2], ("preference", "review"))
+        self.assertIn("synthetic-local", b.get(mid).tags)
+        self.assertNotIn("candidate", b.get(mid).tags)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -579,6 +579,8 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 new_id = row["superseded_by"] if row is not None else None
             return False
 
+        demoted: set[str] = set()  # sent back to review in this batch (a dry run doesn't write)
+
         def review_guard(rec: dict[str, Any], local: Any) -> bool:
             """Keep review-only candidates and reviewers' approvals intact. True when handled.
 
@@ -601,12 +603,19 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             l_reviewed = lmeta.get("promoted_by") in _review.REVIEWERS
             r_reviewed = rmeta.get("promoted_by") in _review.REVIEWERS
             live = not (rec.get("deleted_at") or rec.get("superseded_by"))
-            if not l_cand and l_reviewed and r_cand:
-                # A peer's quarantined copy (pinned or edited later) never undoes a review.
-                counts["skipped"] += 1
-                return True
-            if not l_cand and not l_reviewed and live:
-                # Promoted here without review before the mark arrived: back to review.
+            if not l_cand and l_reviewed and not r_reviewed:
+                # A review here is never undone by a peer's quarantined copy or unreviewed
+                # promotion: keep this copy's approval and let the rest (deletes, supersession,
+                # pins) merge as usual.
+                rec.update(kind=local["kind"], tags=local["tags"], expires_at=local["expires_at"],
+                           meta=json.dumps({**rmeta, **{k: lmeta[k] for k in
+                                            ("promoted_by", "promoted_at", "review_only") if k in lmeta},
+                                            "review_only": True}, sort_keys=True))
+                return False
+            if not l_cand and not l_reviewed and live and rec["id"] not in demoted:
+                # Promoted here without review before the mark arrived: back to review. A repeat
+                # of this id in the batch then merges as a candidate would (dry run included).
+                demoted.add(rec["id"])
                 meta = {k: v for k, v in lmeta.items() if k not in ("promoted_by", "promoted_at")}
                 meta["review_only"] = True
                 tags = " ".join(dict.fromkeys([*str(local["tags"] or "").split(), "candidate"]))
@@ -616,17 +625,19 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                                rec.get("expires_at") if r_cand else None, rec["id"]])
                 counts["updated"] += 1
                 return True
+            l_cand = l_cand or rec["id"] in demoted
             if l_cand and not r_cand and live:
                 if r_reviewed:
                     # A reviewer's approval applies even when this copy was touched later; only
-                    # the approval travels, not the peer's other fields.
+                    # the approval travels, and this copy keeps its own tags.
                     if float(rec["updated_at"] or 0) > float(local["updated_at"] or 0):
                         return False
                     meta = {**lmeta, "review_only": True, "promoted_by": rmeta["promoted_by"],
                             "promoted_at": rmeta.get("promoted_at")}
+                    tags = " ".join(t for t in str(local["tags"] or "").split() if t != "candidate")
                     if not dry_run:
                         c.execute("UPDATE memories SET kind=?, tags=?, meta=?, expires_at=? WHERE id=?",
-                                  [rec["kind"], rec["tags"], json.dumps(meta, sort_keys=True),
+                                  [rec["kind"], tags, json.dumps(meta, sort_keys=True),
                                    rec.get("expires_at"), rec["id"]])
                     counts["updated"] += 1
                     return True
@@ -637,6 +648,10 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                               [json.dumps({**lmeta, "review_only": True}, sort_keys=True), rec["id"]])
                 counts["skipped"] += 1
                 return True
+            if l_cand and not lmeta.get("review_only") and rmeta.get("review_only") and not dry_run:
+                # The mark travels even on an older record (say, this copy was pinned later).
+                c.execute("UPDATE memories SET meta=? WHERE id=?",
+                          [json.dumps({**lmeta, "review_only": True}, sort_keys=True), rec["id"]])
             return False
 
         def apply_existing(rec: dict[str, Any], local: Any) -> None:
