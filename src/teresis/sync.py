@@ -21,6 +21,7 @@ import math
 import os
 import shlex
 import shutil
+import sqlite3
 import struct
 import subprocess
 import tempfile
@@ -347,6 +348,13 @@ def _record_matches_names(rec: dict[str, Any], revs: frozenset[str],
     return False
 
 
+def _acceptable(rec: dict[str, Any]) -> bool:
+    """The shape checks ``merge`` applies before writing a record (id, content, scope)."""
+    if not rec.get("id") or not rec.get("content"):
+        return False
+    return not _BAD_SCOPE.search(str(rec.get("scope") or "global").strip("/") or "global")
+
+
 def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: bool = False) -> dict[str, int]:
     """Deterministic, idempotent merge. Newer ``updated_at`` wins; keyed slots supersede.
 
@@ -461,7 +469,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
     outlived_scopes: dict[str, set[str]] = {}
     for r in records:
         mid = r.get("id")
-        if mid in peer_tombs:
+        if mid in peer_tombs and _acceptable(r):  # a record prepare() will reject never narrows a delete
             rscope = _rec_scope(r)
             upd = _updated(r)
             if not named(mid, r):  # a row rejected only by its revision hash must not inflate broad cutoffs
@@ -513,7 +521,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
         cleared_scopes: dict[str, set[str]] = {}
         for rec in records:
             mid = rec.get("id")
-            if mid not in stored:
+            if mid not in stored or not _acceptable(rec):  # a record prepare() rejects outlives nothing
                 continue
             t_cuts, t_scope, t_revs, t_rbounds, t_fallback = stored[mid]
             rscope = _rec_scope(rec)
@@ -615,8 +623,16 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             if before is not None:
                 copies.append((before["kind"], load(before["meta"]), before["source"], before["importance"],
                                before["expires_at"], before["updated_at"]))
-            if not any(m.get("review_only") or src in _review.REVIEW_SOURCES for _, m, src, *_ in copies):
+            marked = any(m.get("review_only") or src in _review.REVIEW_SOURCES for _, m, src, *_ in copies)
+            try:
+                known = c.execute("SELECT 1 FROM review_only_ids WHERE id=?", [rec["id"]]).fetchone() is not None
+            except sqlite3.OperationalError:  # no table yet: nothing was ever deleted while marked
+                known = False
+            if not marked and not known:
                 return  # an unmarked row merges exactly as before
+            if not known:
+                c.execute(store._REVIEW_ONLY_DDL)
+                c.execute("INSERT OR IGNORE INTO review_only_ids(id) VALUES (?)", [rec["id"]])
             cand = _prov.CANDIDATE_KIND
 
             def approval(kind: Any, m: dict[str, Any], imp: Any, upd: Any) -> tuple | None:

@@ -113,7 +113,7 @@ def add_sighting(meta: dict[str, Any], session_id: str, ts: float, *, cap: int =
     return {**meta, "seen": seen[-cap:]}
 
 
-REVIEW_SOURCES = ("hermes:session-end", P.CORRECTION_CANDIDATE_SOURCE)
+REVIEW_SOURCES = P.REVIEW_SOURCES
 REVIEWERS = ("review", "ui-review")
 
 

@@ -38,6 +38,8 @@ TRUST = {
     LEGACY: "legacy",
 }
 CORRECTION_CANDIDATE_SOURCE = "hermes:session-correction"
+# Sources whose candidates only a reviewer may approve (see review.requires_review).
+REVIEW_SOURCES = ("hermes:session-end", CORRECTION_CANDIDATE_SOURCE)
 CANDIDATE_KIND = "candidate"
 DEFAULT_CANDIDATE_TTL_DAYS = 14.0
 CANDIDATE_IMPORTANCE = 0.2

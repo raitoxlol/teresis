@@ -30,7 +30,9 @@ copy that won the merge carries the approval itself. A newer copy that never
 saw the approval (a peer's pin or edit of its quarantined copy, or an older
 automatic promotion) sends the row back to the review queue; approve it again.
 An approved and an unapproved copy written at the same moment also leave it a
-candidate. Deletes,
+candidate. Each machine also remembers the bare id (no text, like a delete
+marker) of a review-only row it deletes, so a copy that arrives later from a
+peer that never saw the mark still waits for review. Deletes,
 supersession, pins and timestamps merge as usual.
 
 To try it, say “Actually, my editor is Helix, not Vim” in two separate primary

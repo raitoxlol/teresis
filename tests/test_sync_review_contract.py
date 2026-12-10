@@ -500,5 +500,57 @@ class ReviewOnlySyncContract(Peers):
         self.assertEqual(len(seen), 1)
 
 
+    def test_promotion_from_a_peer_that_missed_the_mark_never_stands_after_a_delete(self):
+        src = self.peer("src")
+        mid = src.remember(TEXT, scope="user", kind="candidate", tags=["candidate"], source="hermes:pre-compress",
+                           meta={"candidate_kind": "preference"}).id
+        snap0 = [json.loads(json.dumps(r)) for r in src.export()]
+        legacy = self.peer("legacy")
+        sync.merge(legacy, [dict(r) for r in snap0])
+        self.tick()
+        src.update(mid, meta={"review_only": True})
+        marked = [json.loads(json.dumps(r)) for r in src.export()]
+        self.tick()
+        src.forget(mid, hard=True)
+        tomb = [json.loads(json.dumps(r)) for r in sync.tombstone_records(src)]
+        self.assertTrue(tomb)
+        self.tick()
+        self.auto_promote(legacy, mid)
+        legacy.update(mid, pinned=True)
+        promo = [json.loads(json.dumps(r)) for r in legacy.export()]
+        for name, steps in (("delete first", [tomb, promo]), ("promotion first", [promo, tomb]),
+                            ("one batch", [tomb + promo])):
+            with self.subTest(order=name):
+                dst = self.peer("dst-" + name.replace(" ", "-"))
+                sync.merge(dst, [dict(r) for r in marked])
+                for step in steps:
+                    sync.merge(dst, [dict(r) for r in step])
+                for step in steps:
+                    sync.merge(dst, [dict(r) for r in step])
+                m = dst.get(mid)
+                self.assertTrue(m is None or m.kind == "candidate", (m.kind, m.meta) if m else None)
+
+    def test_rejected_record_never_narrows_a_delete(self):
+        a = self.peer("a")
+        mid = self.learn(a)
+        snap0 = [json.loads(json.dumps(r)) for r in a.export()]
+        self.tick()
+        review.promote(a, mid, by="review")
+        approved = [json.loads(json.dumps(r)) for r in a.export()]
+        self.tick()
+        tomb = {"tombstone": mid, "deleted_at": self.t, "row_updated_at": approved[0]["updated_at"],
+                "scope": "user"}
+        empty = {**approved[0], "content": "", "updated_at": self.t + 5}
+        batch = self.peer("batch")
+        sep = self.peer("separate")
+        for s_ in (batch, sep):
+            sync.merge(s_, [dict(r) for r in snap0])
+        sync.merge(batch, [tomb, empty, *[dict(r) for r in approved]])
+        for r in (tomb, empty, *approved):
+            sync.merge(sep, [dict(r)])
+        self.assertIsNone(sep.get(mid))
+        self.assertIsNone(batch.get(mid))
+
+
 if __name__ == "__main__":
     unittest.main()

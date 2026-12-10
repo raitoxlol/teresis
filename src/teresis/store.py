@@ -900,6 +900,7 @@ class MemoryStore:
         scopes = {i: scope for i in doomed} if scope and not cascade else None
         self._add_tombstones(c, doomed, at=at, scopes=scopes, versions=versions, claims=claims,
                              revisions=revisions, scope_cutoffs=scope_cutoffs, rev_bounds=rev_bounds)
+        self._note_review_only(c, doomed)
         n = 0
         for i in range(0, len(doomed), 500):
             chunk = doomed[i:i + 500]
@@ -2420,6 +2421,29 @@ class MemoryStore:
         with self._write() as c:
             return _tag(value, self._reporter_key(c))
 
+    # Ids of rows this machine has seen marked review-only, kept after the row is deleted (an id,
+    # no text, like a tombstone). Sync treats them as still marked, so a copy that arrives after a
+    # delete cannot stand as an unreviewed promotion. It only ever keeps a row in quarantine.
+    _REVIEW_ONLY_DDL = "CREATE TABLE IF NOT EXISTS review_only_ids (id TEXT PRIMARY KEY)"
+
+    def _note_review_only(self, c: sqlite3.Connection, ids: Iterable[str]) -> None:
+        """Inside a write transaction, before ``ids`` are deleted: remember the marked ones."""
+        ids = [i for i in dict.fromkeys(ids) if i]
+        marked = []
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            for r in c.execute(f"SELECT id, meta, source FROM memories WHERE id IN ({','.join('?' * len(chunk))})",
+                               chunk):
+                try:
+                    meta = json.loads(r[1] or "{}")
+                except ValueError:
+                    meta = {}
+                if r[2] in _prov.REVIEW_SOURCES or (isinstance(meta, dict) and meta.get("review_only")):
+                    marked.append(r[0])
+        if marked:
+            c.execute(self._REVIEW_ONLY_DDL)
+            c.executemany("INSERT OR IGNORE INTO review_only_ids(id) VALUES (?)", [(m,) for m in marked])
+
     _DISMISSALS_DDL = ("CREATE TABLE IF NOT EXISTS conflict_dismissals"
                        " (a TEXT NOT NULL, b TEXT NOT NULL, dismissed_at REAL NOT NULL, PRIMARY KEY (a, b))")
 
@@ -2850,6 +2874,7 @@ class MemoryStore:
                 "SELECT id FROM memories WHERE (expires_at IS NOT NULL AND expires_at <= ?)"
                 " OR (deleted_at IS NOT NULL AND deleted_at <= ?)", [now, now - purge_deleted_days * DAY])]
             self._add_tombstones(c, doomed)
+            self._note_review_only(c, doomed)
             expired = c.execute("DELETE FROM memories WHERE expires_at IS NOT NULL AND expires_at <= ?", [now]).rowcount
             purged = c.execute(
                 "DELETE FROM memories WHERE deleted_at IS NOT NULL AND deleted_at <= ?",
