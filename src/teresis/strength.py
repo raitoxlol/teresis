@@ -56,17 +56,26 @@ def add_identity(meta: dict, key: str, value: str | None) -> None:
 
 
 REPORTER_FIELDS = ("helped_agents", "helped_sessions", "wrong_here")
+# Reader-facing counts are always derived from REPORTER_FIELDS, never stored or accepted.
+COUNT_FIELDS = tuple(k + "_count" for k in REPORTER_FIELDS)
 
 def public_meta(meta):
-    """``meta`` with reporter tags replaced by counts (for replies to readers)."""
-    if not isinstance(meta, dict) or not any(k in meta for k in REPORTER_FIELDS):
+    """``meta`` with reporter tags replaced by counts derived from them (for replies to readers)."""
+    if not isinstance(meta, dict) or not any(k in meta for k in (*REPORTER_FIELDS, *COUNT_FIELDS)):
         return meta
-    out = {k: v for k, v in meta.items() if k not in REPORTER_FIELDS}
+    out = {k: v for k, v in meta.items() if k not in REPORTER_FIELDS and k not in COUNT_FIELDS}
     for k in REPORTER_FIELDS:
         v = meta.get(k)
         if isinstance(v, (list, dict)):
             out[k + "_count"] = len(v)
     return out
+
+def without_reporters(meta):
+    """``meta`` minus reporter tags and count aliases (for anything that leaves this database
+    for a peer)."""
+    if not isinstance(meta, dict):
+        return meta
+    return {k: v for k, v in meta.items() if k not in REPORTER_FIELDS and k not in COUNT_FIELDS}
 
 
 def bound_reports(reports: dict) -> None:

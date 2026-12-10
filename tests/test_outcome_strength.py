@@ -379,5 +379,44 @@ class PeerMergeTests(unittest.TestCase):
         self.assertNotIn("helped_agents", self.dst.get(mid).meta)
 
 
+class PeerMergeFollowupTests(PeerMergeTests):
+    def test_count_aliases_are_never_trusted(self):
+        mid = self.src.remember(FACT, scope="global", kind="fact",
+                                meta={"helped_agents_count": 99, "wrong_here_count": 7}).id
+        self.merge(self.dst, [self.record(mid)])
+        self.assertNotIn("helped_agents_count", self.dst.get(mid).meta)
+        _, data = Server(self.dst).call_tool("memory_get", {"ids": [mid]})
+        self.assertNotIn("helped_agents_count", data["memories"][0].get("meta", {}))
+        _, data = Server(self.src).call_tool("memory_get", {"ids": [mid]})
+        self.assertNotIn("helped_agents_count", data["memories"][0].get("meta", {}))
+
+    def test_bundle_payload_carries_no_reporter_tags(self):
+        import json
+        from teresis import sync
+        mid = self.src.remember(FACT, scope="global", kind="fact").id
+        self.src.feedback(mid, True, outcome="helped", agent="a", session="s")
+        self.src.feedback(mid, False, outcome="wrong_here", agent="a", where="x")
+        recs = [json.loads(l) for l in sync._payload(self.src).splitlines() if l.strip()]
+        meta = next(r for r in recs if r.get("id") == mid)["meta"]
+        for k in ("helped_agents", "helped_sessions", "wrong_here"):
+            self.assertNotIn(k, meta)
+        self.assertIn("helped_agents", next(r for r in self.src.export() if r["id"] == mid)["meta"])
+
+    def test_same_text_sync_keeps_local_confirmation_state(self):
+        mid = self.src.remember(FACT, scope="global", kind="fact").id
+        self.merge(self.dst, [self.record(mid)])
+        self.dst.feedback(mid, True, outcome="helped", agent="l", session="ls")
+        self.dst.feedback(mid, False, outcome="stale")
+        before = self.dst.get(mid).meta
+        self.now[0] += 10
+        self.src.update(mid, pinned=True)
+        rec = self.record(mid)
+        rec = dict(rec, updated_at=max(float(rec["updated_at"]), self.now[0]))
+        self.assertEqual(self.merge(self.dst, [rec])["updated"], 1)
+        after = self.dst.get(mid).meta
+        self.assertEqual(after["stale_count"], before["stale_count"])
+        self.assertEqual(after["last_confirmed_at"], before["last_confirmed_at"])
+
+
 if __name__ == "__main__":
     unittest.main()
