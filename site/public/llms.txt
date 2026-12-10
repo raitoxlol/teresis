@@ -5,7 +5,9 @@
 ## Product pages
 
 - [Teresis full reference](https://www.raitox.tech/teresis/llms-full.txt): one plain-text file with what Teresis is, how it works, install, MCP tools, benchmark results with caveats, limits and comparisons.
-- [Teresis overview](https://www.raitox.tech/teresis): product overview, guided terminal, method, integrations, benchmarks with caveats, and installation.
+- [Teresis overview](https://www.raitox.tech/teresis): what Teresis does for Hermes Agent, a short demo of a remembered fact, and installation.
+- [Teresis benchmarks](https://www.raitox.tech/teresis/benchmarks): LoCoMo and LongMemEval retrieval, answer accuracy, corrections and a 200-fact run, with the limits of each.
+- [Teresis questions](https://www.raitox.tech/teresis/questions): data, install, requirements, supported agents and cost.
 - [Teresis vs Mem0, Zep, Letta and others](https://www.raitox.tech/teresis/compare): honest comparison with Mem0, Zep, Letta, Basic Memory, the official MCP memory server, Engram, and the Hermes Holographic and Mnemosyne providers, with when another system fits better.
 
 ## Questions answered
@@ -17,8 +19,8 @@
 ## Primary documentation
 
 - [Teresis README](https://github.com/raitoxlol/teresis#readme): installation, architecture, scopes, sync, Hermes provider, MCP server, HTTP API, Python API, and benchmark methodology.
-- [Benchmarks at a glance](https://github.com/raitoxlol/teresis#benchmarks-at-a-glance): like-for-like retrieval results first, then answer accuracy with its caveats.
-- [Head-to-head LongMemEval retrieval benchmark](https://github.com/raitoxlol/teresis#head-to-head-longmemeval): retrieval-only comparison with exact caveats; do not treat it as answer-generation accuracy.
+- [Benchmarks at a glance](https://github.com/raitoxlol/teresis/blob/main/docs/benchmarks.md#benchmarks-at-a-glance): like-for-like retrieval results first, then answer accuracy with its caveats.
+- [Head-to-head LongMemEval retrieval benchmark](https://github.com/raitoxlol/teresis/blob/main/docs/benchmarks.md#head-to-head-longmemeval): retrieval-only comparison with exact caveats; do not treat it as answer-generation accuracy.
 - [Benchmark result files](https://github.com/raitoxlol/teresis/tree/main/bench/results): raw published result artifacts behind the site's benchmark figures.
 - [Releases](https://github.com/raitoxlol/teresis/releases): tagged releases with wheel, sdist and teresis.pyz.
 

@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="452" viewBox="0 0 960 452" role="img" aria-label="Every agent shares one memory">
+<title>Every agent shares one memory</title>
+<rect x="0.5" y="0.5" width="959" height="451" rx="16" fill="#ffffff" stroke="#dfe7dc"/>
+<text x="32" y="50" font-family="Cormorant, 'Iowan Old Style', Georgia, 'Times New Roman', serif" font-size="28" font-weight="500" fill="#0c2b1f" text-anchor="start">Every agent shares one memory</text>
+<text x="32" y="76" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#40574a" text-anchor="start">No server to run, no cloud account. Writes make zero LLM calls.</text>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#b8cbb4"/></marker></defs>
+<text x="32" y="112" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#40574a" text-anchor="start" letter-spacing="1.2">YOUR AGENTS</text>
+<text x="330" y="112" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#40574a" text-anchor="start" letter-spacing="1.2">ONE WAY IN FOR EACH</text>
+<text x="640" y="112" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#40574a" text-anchor="start" letter-spacing="1.2">ONE FILE ON YOUR MACHINE</text>
+<rect x="32" y="130" width="230" height="48" rx="12" fill="#fbf4e3" stroke="#d9af5b"/>
+<text x="147.0" y="152.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#0c2b1f" text-anchor="middle">Hermes Agent</text>
+<text x="147.0" y="170.0" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#40574a" text-anchor="middle">memory provider</text>
+<rect x="330" y="130" width="240" height="48" rx="12" fill="#f3f6f1" stroke="#f3f6f1"/>
+<text x="450.0" y="152.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="500" fill="#0c2b1f" text-anchor="middle">Hermes provider</text>
+<text x="450.0" y="170.0" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#40574a" text-anchor="middle">teresis hermes install</text>
+<rect x="32" y="192" width="230" height="48" rx="12" fill="#ffffff" stroke="#dfe7dc"/>
+<text x="147.0" y="221.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="500" fill="#0c2b1f" text-anchor="middle">Claude Code</text>
+<rect x="330" y="192" width="240" height="48" rx="12" fill="#f3f6f1" stroke="#f3f6f1"/>
+<text x="450.0" y="214.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="500" fill="#0c2b1f" text-anchor="middle">MCP server</text>
+<text x="450.0" y="232.0" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#40574a" text-anchor="middle">teresis serve</text>
+<rect x="32" y="254" width="230" height="48" rx="12" fill="#ffffff" stroke="#dfe7dc"/>
+<text x="147.0" y="283.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="500" fill="#0c2b1f" text-anchor="middle">Codex</text>
+<rect x="330" y="254" width="240" height="48" rx="12" fill="#f3f6f1" stroke="#f3f6f1"/>
+<text x="450.0" y="276.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="500" fill="#0c2b1f" text-anchor="middle">HTTP API</text>
+<text x="450.0" y="294.0" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#40574a" text-anchor="middle">teresis http</text>
+<rect x="32" y="316" width="230" height="48" rx="12" fill="#ffffff" stroke="#dfe7dc"/>
+<text x="147.0" y="345.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="500" fill="#0c2b1f" text-anchor="middle">Cursor</text>
+<rect x="330" y="316" width="240" height="48" rx="12" fill="#f3f6f1" stroke="#f3f6f1"/>
+<text x="450.0" y="338.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="500" fill="#0c2b1f" text-anchor="middle">CLI</text>
+<text x="450.0" y="356.0" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#40574a" text-anchor="middle">teresis recall …</text>
+<rect x="32" y="378" width="230" height="48" rx="12" fill="#ffffff" stroke="#dfe7dc"/>
+<text x="147.0" y="407.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="500" fill="#0c2b1f" text-anchor="middle">Your app or script</text>
+<rect x="330" y="378" width="240" height="48" rx="12" fill="#f3f6f1" stroke="#f3f6f1"/>
+<text x="450.0" y="400.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="500" fill="#0c2b1f" text-anchor="middle">Python API</text>
+<text x="450.0" y="418.0" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#40574a" text-anchor="middle">MemoryStore()</text>
+<path d="M262 154 C296.0 154, 296.0 154, 324 154" fill="none" stroke="#b8cbb4" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M262 216 C296.0 216, 296.0 216, 324 216" fill="none" stroke="#b8cbb4" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M262 278 C296.0 278, 296.0 216, 324 216" fill="none" stroke="#b8cbb4" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M262 340 C296.0 340, 296.0 216, 324 216" fill="none" stroke="#b8cbb4" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M262 402 C296.0 402, 296.0 278, 324 278" fill="none" stroke="#b8cbb4" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M262 402 C296.0 402, 296.0 340, 324 340" fill="none" stroke="#b8cbb4" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M262 402 C296.0 402, 296.0 402, 324 402" fill="none" stroke="#b8cbb4" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="640" y="130" width="288" height="296" rx="16" fill="#123a2a"/>
+<text x="662" y="166" font-family="Cormorant, 'Iowan Old Style', Georgia, 'Times New Roman', serif" font-size="24" font-weight="500" fill="#ffffff" text-anchor="start">memory.db</text>
+<text x="662" y="186" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#b8cbb4" text-anchor="start">SQLite · WAL · many agents at once</text>
+<circle cx="668" cy="218" r="4" fill="#d9af5b"/>
+<text x="682" y="222" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#f1e9d6" text-anchor="start">Facts with full version history</text>
+<circle cx="668" cy="250" r="4" fill="#d9af5b"/>
+<text x="682" y="254" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#f1e9d6" text-anchor="start">Scopes: global › user › project</text>
+<circle cx="668" cy="282" r="4" fill="#d9af5b"/>
+<text x="682" y="286" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#f1e9d6" text-anchor="start">BM25 + typo-tolerant trigrams</text>
+<circle cx="668" cy="314" r="4" fill="#d9af5b"/>
+<text x="682" y="318" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#f1e9d6" text-anchor="start">Entities and typed relations</text>
+<circle cx="668" cy="346" r="4" fill="#d9af5b"/>
+<text x="682" y="350" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#f1e9d6" text-anchor="start">Optional vectors for paraphrases</text>
+<circle cx="668" cy="378" r="4" fill="#d9af5b"/>
+<text x="682" y="382" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#f1e9d6" text-anchor="start">Secrets redacted before storage</text>
+<path d="M570 154 C605.0 154, 605.0 170.0, 634 170.0" fill="none" stroke="#b8cbb4" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M570 216 C605.0 216, 605.0 223.32, 634 223.32" fill="none" stroke="#b8cbb4" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M570 278 C605.0 278, 605.0 276.64, 634 276.64" fill="none" stroke="#b8cbb4" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M570 340 C605.0 340, 605.0 329.96000000000004, 634 329.96000000000004" fill="none" stroke="#b8cbb4" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M570 402 C605.0 402, 605.0 383.28, 634 383.28" fill="none" stroke="#b8cbb4" stroke-width="1.6" marker-end="url(#a)"/>
+</svg>

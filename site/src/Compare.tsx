@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {SubPage} from './Pages';
 
 const BASE = import.meta.env.BASE_URL;
 const GITHUB = 'https://github.com/raitoxlol/teresis';
@@ -162,7 +162,7 @@ const localMatrix = [
   },
   {
     question: 'Measured in this repo',
-    teresis: 'LoCoMo retrieval recall_any@5 0.684 with no model',
+    teresis: 'LoCoMo retrieval recall_any@5 0.693 with no model (bench/results/fair-eval.json)',
     basic: 'Index-only adapter: 0.521 LoCoMo recall_any@5; the note workflow was not exercised',
     official: 'Not evaluated',
     engram: 'Not evaluated (the engram-search rows in the benchmarks are a different Python project)',
@@ -195,38 +195,9 @@ const localChoices = [
 ];
 
 export function ComparePage() {
-  const [menuOpen, setMenuOpen] = useState(false);
-
-  useEffect(() => {
-    if (!menuOpen) return;
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') setMenuOpen(false);
-    };
-    document.addEventListener('keydown', closeOnEscape);
-    return () => document.removeEventListener('keydown', closeOnEscape);
-  }, [menuOpen]);
-
   return (
-    <>
-      <a className="skip-link" href="#compare-main">Skip to content</a>
-      <header className={`nav nav--centre compare-nav${menuOpen ? ' is-open' : ''}`}>
-        <div className="wrap nav__bar">
-          <a className="brand-lockup" href={BASE} aria-label="Teresis home">
-            <img src={`${BASE}logos/teresis-lockup-white.svg`} alt="Teresis" />
-          </a>
-          <nav className="nav__links" id="compare-navigation" aria-label="Comparison sections">
-            <div className="nav__item"><a className="nav__link" href="#facts" onClick={() => setMenuOpen(false)}>Facts</a></div>
-            <div className="nav__item"><a className="nav__link" href="#matrix" onClick={() => setMenuOpen(false)}>Matrix</a></div>
-            <div className="nav__item"><a className="nav__link" href="#local" onClick={() => setMenuOpen(false)}>Local and MCP</a></div>
-            <div className="nav__item"><a className="nav__link" href="#choose" onClick={() => setMenuOpen(false)}>When to choose</a></div>
-            <div className="nav__item"><a className="nav__link" href="#evidence" onClick={() => setMenuOpen(false)}>Evidence</a></div>
-            <div className="nav__item"><a className="nav__link" href={GITHUB} target="_blank" rel="noopener noreferrer" onClick={() => setMenuOpen(false)}>GitHub</a></div>
-          </nav>
-          <div className="nav__actions"><a className="btn btn--primary" href={`${BASE}#install`} onClick={() => setMenuOpen(false)}>Install Teresis</a></div>
-          <button className="nav__toggle btn btn--secondary" type="button" aria-expanded={menuOpen} aria-controls="compare-navigation" aria-label={menuOpen ? 'Close menu' : 'Open menu'} onClick={() => setMenuOpen((open) => !open)}><span aria-hidden="true">{menuOpen ? 'Close' : 'Menu'}</span></button>
-        </div>
-      </header>
-      <main className="compare-main" id="compare-main">
+    <SubPage current="compare">
+      <div className="compare-main">
         <section className="compare-hero" aria-labelledby="compare-title">
           <div className="wrap">
             <p className="compare-kicker">Open comparison</p>
@@ -372,26 +343,13 @@ export function ComparePage() {
               <article>
                 <h3>Shared with Everett</h3>
                 <p>Everett, the coordination layer for coding-agent sessions, is built to save every fact learned with everett learn to the Teresis memory.db. Everett 2.6.0 writes only the older schema 1, so with Teresis v0.4.0 or later it currently skips that copy with a warning.</p>
-                <a className="link" href={`${BASE}#everett`}>Everett + Teresis</a>
+                <a className="link" href={`${GITHUB}#everett--teresis`} target="_blank" rel="noopener noreferrer">Everett + Teresis</a>
               </article>
             </div>
             <p className="compare-source-note">Sources inside this repository: <a href={BORROWED} target="_blank" rel="noopener noreferrer">borrowed design ideas</a>, <a href={LONGMEMEVAL} target="_blank" rel="noopener noreferrer">benchmark methodology</a>, and <a href={RESULTS} target="_blank" rel="noopener noreferrer">result files</a>.</p>
           </div>
         </section>
-      </main>
-      <footer className="compare-footer">
-        <div className="wrap">
-          <a className="brand-lockup brand-lockup--footer" href={BASE} aria-label="Teresis home">
-            <img src={`${BASE}logos/teresis-lockup-white.svg`} alt="Teresis" />
-          </a>
-          <p>Apache 2.0 · One SQLite file · τήρησις, faithful keeping.</p>
-          <div className="compare-footer-links">
-            <a href={BASE}>Product overview</a>
-            <a href={`${BASE}#benchmarks`}>Benchmarks</a>
-            <a href={GITHUB} target="_blank" rel="noopener noreferrer">GitHub</a>
-          </div>
-        </div>
-      </footer>
-    </>
+      </div>
+    </SubPage>
   );
 }

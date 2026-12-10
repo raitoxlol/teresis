@@ -7,6 +7,32 @@
     "url": "https://github.com/raitoxlol/teresis",
     "source": "github"
   },
-  "websiteUrl": "https://www.raitox.tech/teresis#install",
-  "version": "0.6.1"
+  "websiteUrl": "https://www.raitox.tech/teresis",
+  "version": "0.5.1",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "teresis",
+      "version": "0.5.1",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "serve"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "TERESIS_DB",
+          "description": "Path to the SQLite memory file. Defaults to ~/.local/share/teresis/memory.db.",
+          "isRequired": false,
+          "format": "filepath"
+        }
+      ]
+    }
+  ]
 }

@@ -1,6 +1,5 @@
 // Interactive-page data. Every number is copied from README.md (tables "Head-to-head: LongMemEval",
 // "Head-to-head: LoCoMo", "200-fact E2E") and matches bench/results/*.json.
-// Every terminal line is real CLI output captured from one session against an empty store.
 // Do not edit a value here without changing the README and the results file it comes from.
 
 export type BenchRow = {
@@ -50,7 +49,7 @@ export const LOCOMO_METRICS: Metric[] = [
 export const LOCOMO_ROWS: BenchRow[] = [
   {label: 'Teresis + all-minilm + reranker', teresis: true, scores: {any5: 0.73, any10: 0.772, all10: 0.632, ndcg10: 0.595}, p50: '274 ms', p50ms: 274},
   {label: 'Teresis + all-minilm', teresis: true, scores: {any5: 0.689, any10: 0.76, all10: 0.624, ndcg10: 0.536}, p50: '56 ms', p50ms: 56},
-  {label: 'Teresis, no model', teresis: true, scores: {any5: 0.703, any10: 0.773, all10: 0.644, ndcg10: 0.544}, p50: '16 ms', p50ms: 16},
+  {label: 'Teresis, no model', teresis: true, scores: {any5: 0.693, any10: 0.77, all10: 0.639, ndcg10: 0.547}, p50: '14 ms', p50ms: 14},
   {label: 'total-agent-memory (no reranker)', scores: {any5: 0.612, any10: 0.696, all10: 0.572, ndcg10: 0.488}, p50: '45 ms', p50ms: 45},
   {label: 'SQLite FTS5 (BM25)', scores: {any5: 0.606, any10: 0.689, all10: 0.566, ndcg10: 0.485}, p50: '0.5 ms', p50ms: 0.5},
   {label: 'LanceDB hybrid', scores: {any5: 0.589, any10: 0.686, all10: 0.555, ndcg10: 0.457}, p50: '19 ms', p50ms: 19},
@@ -65,7 +64,7 @@ export const LOCOMO_ROWS: BenchRow[] = [
 ];
 
 export const LOCOMO_NOTE =
-  'LoCoMo (Maharana et al., ACL 2024), 10 conversations, 1,536 questions, scored on the exact evidence turns. The no-model Teresis rerun is from bench/results/locomo-teresis.json. The other rows use their corresponding bench/results/locomo-*.json files from earlier runs. Retrieval only.';
+  'LoCoMo (Maharana et al., ACL 2024), 10 conversations, 1,536 questions, scored on the exact evidence turns. The Teresis (no model) row is from bench/results/fair-eval.json (seeds 7/13/42; a separate rerun in bench/results/locomo-teresis.json scored 0.703). The + all-minilm, + reranker, and rival rows are from the earlier v0.3.0 run in bench/results/locomo-*.json, so this table mixes two runs. Retrieval only, not answer accuracy.';
 
 // LoCoMo answer accuracy, mem0 paper protocol: gpt-4o-mini answers, gpt-4o-mini judges, categories 1-4,
 // 1,540 questions. Teresis rows: bench/results/locomo-qa-teresis*.json. Other rows quoted from the mem0
@@ -139,185 +138,4 @@ export const E2E = {
 export const RELEASE = {version: 'v0.6.1', date: '2026-12-07', url: 'https://github.com/raitoxlol/teresis/releases/tag/v0.6.1'};
 
 export const RESULTS_URL = 'https://github.com/raitoxlol/teresis/tree/main/bench/results';
-export const README_BENCH_URL = 'https://github.com/raitoxlol/teresis#head-to-head-longmemeval';
-
-// ---------------------------------------------------------------------------------------------
-// Guided terminal. One real session, run in order against an empty store. `rows` is the state of
-// memory.db after the step, derived from the same output (ids are the real ones the CLI printed).
-
-export type DemoRow = {id: string; scope: string; fact: string; key?: string; state: 'current' | 'superseded'};
-export type DemoStep = {
-  id: string;
-  /** short label for the step button */
-  label: string;
-  /** one sentence: what this step proves */
-  point: string;
-  cmd: string;
-  out: string[];
-  /** ids touched by this step, to highlight in the table */
-  touched: string[];
-};
-
-export const DEMO_STEPS: DemoStep[] = [
-  {
-    id: 'create',
-    label: 'Remember a fact',
-    point: 'A keyed fact becomes one row.',
-    cmd: 'teresis remember "Editor is VS Code" -s user --key user.editor',
-    out: ['created 992df7e44c554cc9'],
-    touched: ['992df7e44c554cc9'],
-  },
-  {
-    id: 'supersede',
-    label: 'Change it',
-    point: 'The same key takes a new value. The old one moves to history.',
-    cmd: 'teresis remember "Editor is Neovim" -s user --key user.editor',
-    out: ['superseded 1e02937788b74b12 (replaced 992df7e44c554cc9)'],
-    touched: ['1e02937788b74b12', '992df7e44c554cc9'],
-  },
-  {
-    id: 'duplicate',
-    label: 'Say it again',
-    point: 'A repeated fact reinforces the same row. No new row.',
-    cmd: 'teresis remember "Editor is Neovim" -s user --key user.editor',
-    out: ['duplicate 1e02937788b74b12'],
-    touched: ['1e02937788b74b12'],
-  },
-  {
-    id: 'recall',
-    label: 'Recall it',
-    point: 'Recall returns the current value only.',
-    cmd: 'teresis recall "which editor" -s user',
-    out: ['1e02937788b74b12  [fact · user · key=user.editor · 1.014]', '    Editor is Neovim'],
-    touched: ['1e02937788b74b12'],
-  },
-  {
-    id: 'history',
-    label: 'Read its history',
-    point: 'The old value is still there, marked superseded.',
-    cmd: 'teresis history -s user --key user.editor',
-    out: [
-      '992df7e44c554cc9  [fact · user · key=user.editor · SUPERSEDED]',
-      '    Editor is VS Code',
-      '1e02937788b74b12  [fact · user · key=user.editor]',
-      '    Editor is Neovim',
-    ],
-    touched: ['992df7e44c554cc9', '1e02937788b74b12'],
-  },
-  {
-    id: 'project',
-    label: 'Add a project fact',
-    point: 'Scopes are paths. This one belongs to project/atlas.',
-    cmd: 'teresis remember "Atlas uses PostgreSQL 16" -s project/atlas --key atlas.database',
-    out: ['created 41204422ca6a4eda'],
-    touched: ['41204422ca6a4eda'],
-  },
-  {
-    id: 'typo',
-    label: 'Misspell the query',
-    point: 'The trigram index catches the typo.',
-    cmd: 'teresis recall "postgress" -s project/atlas --explain',
-    out: [
-      '41204422ca6a4eda  [fact · project/atlas · key=atlas.database · 1.000]',
-      '    Atlas uses PostgreSQL 16',
-      "    why: {'channels': {'trigram': 1.0}, 'relevance': 1.0, 'recency': 1.0}",
-    ],
-    touched: ['41204422ca6a4eda'],
-  },
-  {
-    id: 'sibling',
-    label: 'Add a sibling project',
-    point: 'Helios is a sibling of Atlas.',
-    cmd: 'teresis remember "Helios runs on MySQL 8" -s project/helios --key helios.database',
-    out: ['created a665c5b0ce5d428d'],
-    touched: ['a665c5b0ce5d428d'],
-  },
-  {
-    id: 'isolate',
-    label: 'Ask from Atlas',
-    point: 'Atlas never reads Helios. Only its own database comes back.',
-    cmd: 'teresis recall "which database" -s project/atlas',
-    out: ['41204422ca6a4eda  [fact · project/atlas · key=atlas.database · 1.014]', '    Atlas uses PostgreSQL 16'],
-    touched: ['41204422ca6a4eda'],
-  },
-  {
-    id: 'redact',
-    label: 'Paste a secret',
-    point: 'The key is redacted before it is stored.',
-    cmd: 'teresis remember "Deploy key is sk-proj-abc123def456ghi789jkl012mno345pqr678" -s project/atlas',
-    out: ['memory content contained openai_key; stored redacted', 'created 09370dc64487445d'],
-    touched: ['09370dc64487445d'],
-  },
-];
-
-/** memory.db after step index i (0-based). Derived from the outputs above. */
-export function demoRows(stepIndex: number): DemoRow[] {
-  const rows: DemoRow[] = [];
-  if (stepIndex >= 0) rows.push({id: '992df7e44c554cc9', scope: 'user', fact: 'Editor is VS Code', key: 'user.editor', state: stepIndex >= 1 ? 'superseded' : 'current'});
-  if (stepIndex >= 1) rows.push({id: '1e02937788b74b12', scope: 'user', fact: 'Editor is Neovim', key: 'user.editor', state: 'current'});
-  if (stepIndex >= 5) rows.push({id: '41204422ca6a4eda', scope: 'project/atlas', fact: 'Atlas uses PostgreSQL 16', key: 'atlas.database', state: 'current'});
-  if (stepIndex >= 7) rows.push({id: 'a665c5b0ce5d428d', scope: 'project/helios', fact: 'Helios runs on MySQL 8', key: 'helios.database', state: 'current'});
-  if (stepIndex >= 9) rows.push({id: '09370dc64487445d', scope: 'project/atlas', fact: 'Deploy key is [REDACTED:openai_key]', state: 'current'});
-  return rows;
-}
-
-// ---------------------------------------------------------------------------------------------
-// Scope explorer. The rule is store.py scope_chain(): a scope, each of its parents, then global.
-
-export const SCOPES = ['global', 'user', 'project', 'project/atlas', 'project/atlas/agent-x', 'project/helios'] as const;
-
-export function scopeChain(scope: string): string[] {
-  const parts = scope.split('/').filter(Boolean);
-  const chain = parts.map((_, i) => parts.slice(0, parts.length - i).join('/'));
-  if (!chain.includes('global')) chain.push('global');
-  return chain;
-}
-
-// ---------------------------------------------------------------------------------------------
-// Works with. Hermes is the native integration; the others connect over MCP.
-
-export const HERMES_HOOKS = [
-  {hook: 'prefetch', does: 'Recalls over hermes/<profile>, user and global before each turn.'},
-  {hook: 'sync_turn', does: 'Saves the turn as an episode and extracts stated preferences, rules and decisions.'},
-  {hook: 'on_memory_write', does: "Mirrors Hermes' built-in memory tool: add, replace, remove."},
-  {hook: 'on_pre_compress', does: 'Extracts durable facts from messages about to be compressed.'},
-  {hook: 'on_delegation', does: 'Records the subagent task and its result.'},
-  {hook: 'subagent · cron · flush', does: 'Read-only. Nothing is written.'},
-];
-
-export const INSTALL = {
-  brew: 'brew install raitoxlol/tap/teresis',
-  tabs: [
-    {
-      id: 'hermes',
-      label: 'Hermes Agent',
-      text: 'Copies the provider plugin into the Hermes home, then sets Teresis as the memory provider. Start a new session. Hermes has separate configurable defaults of 2,200 characters for MEMORY.md and 1,375 for USER.md.',
-      code: 'brew install raitoxlol/tap/teresis\nteresis hermes install && hermes config set memory.provider teresis',
-    },
-    {
-      id: 'all',
-      label: 'Every agent',
-      // setup and doctor landed after the v0.1.0 tag the Homebrew formula builds, so this tab installs from main.
-      text: 'Wires Claude Code, Cursor, Codex and Hermes to one memory.db, then proves the round trip. Setup only touches its own entry.',
-      code: 'pip install git+https://github.com/raitoxlol/teresis.git\nteresis setup\nteresis doctor',
-    },
-    {
-      id: 'mcp',
-      label: 'MCP',
-      text: 'Runs the MCP server on stdio. Writes go to the first scope; recall searches every scope given and their parents.',
-      code: 'brew install raitoxlol/tap/teresis\nclaude mcp add teresis -- teresis serve --scope project/atlas --scope user',
-    },
-    {
-      id: 'http',
-      label: 'HTTP',
-      text: 'The same tool names and arguments as MCP, over a local HTTP API. It binds to 127.0.0.1 by default.',
-      code: 'teresis http --port 7077 --scope global &\ncurl -s localhost:7077/tools/memory_recall \\\n  -H "Authorization: Bearer $TERESIS_HTTP_TOKEN" -d \'{"query":"deploy"}\'',
-    },
-    {
-      id: 'python',
-      label: 'Python',
-      text: 'MemoryStore opens the same file the other interfaces use. A keyed write supersedes the older value.',
-      code: 'from teresis import MemoryStore\nm = MemoryStore()\nm.remember("Editor is Neovim", scope="user", key="user.editor")\nm.recall("which editor?", scope=["project/atlas", "user"])',
-    },
-  ],
-};
+export const README_BENCH_URL = 'https://github.com/raitoxlol/teresis/blob/main/docs/benchmarks.md#head-to-head-longmemeval';
