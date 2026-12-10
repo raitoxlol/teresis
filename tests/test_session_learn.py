@@ -276,7 +276,7 @@ class SessionLearnTests(unittest.TestCase):
         marked, = store.export()
         store.clock = (lambda t: lambda: t)(store.clock() + 60)
         store._conn.execute("INSERT INTO memories (id, scope, kind, content, tags, meta, source, importance, pinned,"
-                            " content_hash, created_at, updated_at) SELECT 'f'||substr(id,2), scope, kind, content,"
+                            " content_hash, created_at, updated_at) SELECT 'dup0000000000000', scope, kind, content,"
                             " tags, '{}', 'hermes:pre-compress', importance, pinned, content_hash, created_at+60,"
                             " updated_at+60 FROM memories WHERE id=?", [marked["id"]])
         found = review.find_candidate(store, "I prefer amber terminals.", "user")
