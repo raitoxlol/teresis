@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
+from . import clients as _clients
 from . import embed as _embed
 from . import extract as _extract
 from . import provenance as _prov
@@ -78,6 +79,7 @@ DEFAULTS: Dict[str, Any] = {
     "scope": "",               # empty: hermes/<agent_identity>
     "extra_scopes": "",        # comma-separated scopes also searched on recall; empty: this profile only
     "share_user_scope": False,  # True: USER facts live in the shared "user" scope (other profiles and MCP agents see them)
+    "client": "",              # owner-registered client id (teresis clients): hold this profile to its grants
     "prefetch_k": 16,
     "prefetch_budget_tokens": 1500,
     "prefetch_linked": False,
@@ -346,6 +348,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._user_scope = "user"
         self._profile_user_scope = "hermes/default/user"
         self._read_scopes: List[str] = [self._scope]
+        self._client: Optional[str] = None
+        self._grants: Optional[_clients.Grants] = None
         self._write_enabled = True
         self._session_id = ""
         self._platform = ""
@@ -424,6 +428,9 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._profile_user_scope = profile_user_scope
         self._user_scope = "user" if _truthy(self._config.get("share_user_scope", False)) else profile_user_scope
         self._read_scopes = list(dict.fromkeys([self._scope, profile_user_scope, self._user_scope, *extra]))
+        raw_client = str(self._config.get("client") or "").strip()
+        self._client = _clients.clean_id(raw_client) if raw_client else None  # invalid id: init fails, no memory
+        self._grants = None
         self._write_enabled = kwargs.get("agent_context", "primary") not in _NO_WRITE_CONTEXTS
         self._session_id = session_id
         self._platform = kwargs.get("platform", "")
@@ -450,7 +457,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             self._init_error = f"{type(exc).__name__}: {exc}"
             raise
         self._init_error = ""
-        self._server = Server(self._store, default_scope=self._read_scopes, scope_guard=self._scope_allowed)
+        self._server = Server(self._store, default_scope=self._read_scopes, scope_guard=self._scope_allowed,
+                              client=self._client)
         # Feedback identity comes from this provider (profile + session), never from tool arguments.
         self._server.reporter = lambda: (f"hermes/{self._identity}", self._session_id)
         self._server.touch = self._write_enabled  # subagent/cron/flush recall writes no bookkeeping
@@ -511,6 +519,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         non-integer ``prefetch_k``."""
         if not self._store:
             raise RuntimeError("teresis is not initialized")
+        self._refresh_grants()
         try:
             budget = int(self._config['prefetch_budget_tokens'])
         except (TypeError, ValueError):
@@ -597,6 +606,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 
     # -- writes ------------------------------------------------------------
     def _remember_episode(self, content: str, **kw) -> None:
+        if not self._may_write(self._scope):
+            return  # the owner has not granted this client its write scope
         indexer = self._capture_indexer
         self._store.remember(content, scope=self._scope, kind="episode",
                              embedding_owner=indexer.owner if indexer else None, **kw)
@@ -628,7 +639,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
     def _origin_meta(self) -> Dict[str, Any]:
         """Platform/profile/author of the writer, stamped on every Hermes-originated row."""
         return {k: v for k, v in {"platform": self._platform, "profile": self._identity,
-                                  "author": self._turn_author}.items() if v}
+                                  "author": self._turn_author, "client": self._client}.items() if v}
 
     def _store_explicit(self, c: "_extract.Candidate", scope: str, source: str) -> bool:
         """A person said it with a strong marker: store (or promote) it as a standing memory."""
@@ -685,6 +696,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             if _threats.first_threat(c.content):
                 continue  # an instruction aimed at the agent is not a fact about the user
             scope = self._user_scope if c.kind == "preference" else self._scope
+            if not self._may_write(scope):
+                continue
             try:
                 ok = (self._store_explicit(c, scope, source) if (human and c.explicit)
                       else self._store_candidate(c, scope, source, human=human))
@@ -697,6 +710,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
     def sync_turn(self, user_content: str, assistant_content: str, *, session_id: str = "",
                   messages: Optional[List[Dict[str, Any]]] = None, turn_author: Optional[Dict[str, Any]] = None,
                   turn_origin: Optional[str] = None) -> None:
+        self._refresh_grants()
         if not (self._store and self._write_enabled):
             return
         user_content = user_content if isinstance(user_content, str) else str(user_content or "")
@@ -731,9 +745,12 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 
     def on_memory_write(self, action: str, target: str, content: str,
                         metadata: Optional[Dict[str, Any]] = None) -> None:
+        self._refresh_grants()
         if not (self._store and self._write_enabled):
             return
         scope = self._user_scope if target == "user" else self._scope
+        if not self._may_write(scope):
+            return
         kind = "preference" if target == "user" else "fact"
         prev = (metadata or {}).get("previous_content")
         # Stored content is the redacted form, so scrub prev too for find()/update() to match.
@@ -773,6 +790,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         checkpointed when enabled. With ``extract_on_pre_compress: true`` user-role text goes through the
         candidate quarantine only (unverified, never promoted by marker or corroboration).
         """
+        self._refresh_grants()
         if not (self._store and self._write_enabled):
             return ""
         msgs = [m for m in (messages or []) if isinstance(m, dict)]
@@ -800,6 +818,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         return ""
 
     def on_delegation(self, task: str, result: str, *, child_session_id: str = "", **kwargs) -> None:
+        self._refresh_grants()
         if not (self._store and self._write_enabled and task and _truthy(self._config.get("capture_delegations", False))):
             return
         try:
@@ -838,14 +857,39 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 
     def _scope_allowed(self, scope: Any) -> bool:
         """Apply the profile's scope access to explicit tool calls and result rows."""
-        return scope_allowed(scope, self._read_scopes)
+        if not scope_allowed(scope, self._read_scopes):
+            return False
+        g = self._client_grants()
+        return g is None or g.can_read(scope)
 
     def _authorized_read_scopes(self) -> List[str]:
-        return authorized_read_scopes(self._read_scopes)
+        g = self._client_grants()
+        return [s for s in authorized_read_scopes(self._read_scopes) if g is None or g.can_read(s)]
+
+    def _client_grants(self) -> Optional["_clients.Grants"]:
+        """The owner's grants for this profile's configured client id, or None when none is set."""
+        if not self._client or not self._store:
+            return None
+        if self._grants is None:
+            self._grants = _clients.load_or_deny(self._store, self._client)
+        return self._grants
+
+    def _refresh_grants(self) -> None:
+        """Called at each hook: a grant change applies from the next call, without a restart."""
+        self._grants = None
+
+    def _may_write(self, scope: Any) -> bool:
+        g = self._client_grants()
+        return g is None or g.can_write(scope)
 
     def _tool_scope_error(self, tool_name: str, args: Dict[str, Any]) -> Optional[str]:
-        refused = (f"scope belongs to another Hermes profile or requires opt-in; this profile can use `{self._scope}`, "
-                   f"{', '.join(f'`{s}`' for s in self._read_scopes[1:]) or 'no extra scopes'} and common scopes like `global`.")
+        if self._client:  # name only what the owner granted; not the profile's other configured scopes
+            usable = [s for s in self._read_scopes if self._scope_allowed(s)]
+            refused = (f"scope is outside what the owner granted client `{self._client}`; it can use "
+                       f"{', '.join(f'`{s}`' for s in usable) or 'no scopes'}.")
+        else:
+            refused = (f"scope belongs to another Hermes profile or requires opt-in; this profile can use `{self._scope}`, "
+                       f"{', '.join(f'`{s}`' for s in self._read_scopes[1:]) or 'no extra scopes'} and common scopes like `global`.")
         if "scope" in args and args["scope"] not in (None, "") and not self._scope_allowed(args["scope"]):
             return refused
         mids = [args["id"]] if args.get("id") else []
@@ -859,6 +903,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         return None
 
     def handle_tool_call(self, tool_name: str, args: Dict[str, Any], **kwargs) -> str:
+        self._refresh_grants()
         if not self._server:
             why = f": {self._init_error}" if self._init_error else ""
             return json.dumps({"error": f"teresis is not initialized{why}"})
@@ -881,7 +926,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                 args["agent"] = f"hermes/{self._identity}"
             # Keep unscoped maintenance tools within this profile's regular read scopes.
             if tool_name in {"memory_conflicts", "memory_dream"} and not args.get("scope"):
-                args["scope"] = list(dict.fromkeys([*self._read_scopes, "global"]))
+                args["scope"] = [s for s in dict.fromkeys([*self._read_scopes, "global"])
+                                 if self._scope_allowed(s)] or [self._scope]
             text, data = self._server.call_tool(tool_name, args)
             if tool_name == "memory_stats" and isinstance(data, dict) and isinstance(data.get("scopes"), dict):
                 data = {**data, "scopes": {k: v for k, v in data["scopes"].items() if self._scope_allowed(k)}}
@@ -900,6 +946,9 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             {"key": "scope", "description": "Write scope. Empty = hermes/<profile>.", "default": ""},
             {"key": "extra_scopes", "description": "Comma-separated scopes also searched on recall. Empty = this "
              "profile only.", "default": ""},
+            {"key": "client", "description": "Owner-registered client id (see `teresis clients`). When set, this "
+             "profile reads and writes only the scopes the owner granted that id; revokes apply on the next turn. "
+             "Empty = no grant check (single-owner use).", "default": ""},
             {"key": "share_user_scope", "description": "Keep USER facts in the shared 'user' scope so other profiles and "
              "MCP agents on the same database see them. Off = they stay in this profile's own scope.",
              "type": "boolean", "default": False},

@@ -319,6 +319,29 @@ def build_parser() -> argparse.ArgumentParser:
                    help="default scope (repeatable: writes use the first, recall searches all)")
     s.add_argument("--all-profiles", action="store_true",
                    help="admin: also reach private hermes/<profile> memories (default: shared scopes only)")
+    s.add_argument("--client", metavar="ID",
+                   help="hold this server to the owner's grants for client ID (see `teresis clients`); "
+                        "set it in that agent's MCP config, not from the agent")
+
+    cl = sub.add_parser("clients", help="owner control: which agent clients may read or write which scopes",
+                        parents=[common])
+    cl_sub = cl.add_subparsers(dest="clients_cmd", required=True)
+    cl_sub.add_parser("list", help="every registered client and its grants", parents=[common])
+    cls = cl_sub.add_parser("show", help="one client's grants and what it wrote", parents=[common])
+    cls.add_argument("client")
+    clg = cl_sub.add_parser("grant", help="register a client (if new) and grant it a scope and its children",
+                            parents=[common])
+    clg.add_argument("client")
+    clg.add_argument("scope")
+    clg.add_argument("--write", action="store_true", help="read and write (default: read only)")
+    clg.add_argument("--note", default=None, help="a label for the owner, e.g. which agent this is")
+    clr = cl_sub.add_parser("revoke", help="remove one scope grant, or all with --all (the client stays registered "
+                            "and gets nothing)", parents=[common])
+    clr.add_argument("client")
+    clr.add_argument("scope", nargs="?")
+    clr.add_argument("--all", action="store_true", help="revoke every grant of this client")
+    clx = cl_sub.add_parser("remove", help="forget the client; launches that name it are refused", parents=[common])
+    clx.add_argument("client")
 
     w = sub.add_parser("http", help="run the local HTTP API", parents=[common])
     w.add_argument("--host", default="127.0.0.1")
@@ -707,6 +730,28 @@ def main(argv: list[str] | None = None) -> int:
                     for row in rows:
                         print(f"{row['subject']} -[{row['predicate']}]-> {row['object']}"
                               f"  (evidence {row['evidence_id']} · {row['scope']})")
+        elif args.cmd == "clients":
+            from . import clients as _clients
+            c = args.clients_cmd
+            if c == "list":
+                out = _clients.list_clients(store)
+                text = "\n".join(_clients.fmt(i) for i in out) or "No clients registered."
+            elif c == "show":
+                out = _clients.show(store, args.client)
+                text = _clients.fmt(out)
+            elif c == "grant":
+                out = _clients.grant(store, args.client, args.scope, write=args.write, note=args.note)
+                text = _clients.fmt(out)
+            elif c == "revoke":
+                if bool(args.scope) == bool(args.all):
+                    raise ValueError("revoke needs a scope, or --all")
+                n = _clients.revoke(store, args.client, None if args.all else args.scope)
+                out = {"client": args.client, "revoked": n}
+                text = f"revoked {n} grant{'s' if n != 1 else ''} from {args.client}"
+            else:
+                out = {"client": args.client, "removed": _clients.remove(store, args.client)}
+                text = f"removed {args.client}" if out["removed"] else f"no client {args.client}"
+            print(json.dumps(out, indent=2) if getattr(args, "json", False) else text)
         elif args.cmd == "stats":
             print(json.dumps(store.stats(), indent=2))
         elif args.cmd == "maintain":
@@ -915,7 +960,13 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "serve":
             from .mcp import Server
 
-            Server(store, default_scope=args.scope or ["global"], allow_private=args.all_profiles).serve()
+            scopes = args.scope
+            if args.client:
+                from . import clients as _clients
+                g = _clients.load(store, args.client)  # an unregistered client is refused before serving
+                scopes = scopes or g.scopes or ["global"]
+            Server(store, default_scope=scopes or ["global"], allow_private=args.all_profiles,
+                   client=args.client).serve()
         elif args.cmd == "http":
             from .http import serve
 

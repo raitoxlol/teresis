@@ -202,6 +202,7 @@ Config goes under `plugins.teresis` in `config.yaml`:
 | `scope` | `hermes/<profile>` | Write scope |
 | `extra_scopes` | `""` | Comma-separated scopes also searched on recall. Include `user` to access legacy shared USER facts while keeping native USER writes local. |
 | `share_user_scope` | `false` | Add the shared `user` scope to recall and route native USER writes there. The profile keeps reading its own USER facts. Explicit tools also require an opt-in to access `user`. |
+| `client` | `""` | Owner-registered client id. When set, the profile reads and writes only what the owner granted that id (see [Owner control](#owner-control-which-agents-may-read-or-write-what)). Empty means no grant check. |
 | `embed` / `embed_model` / `embed_url` | `""` | Embedder settings are per-profile, e.g. `ollama` / `all-minilm`. |
 | `embed_auth` / `embed_timeout` | `profile` / `120` | OpenAI-compatible auth uses an optional Hermes-scoped `TERESIS_EMBED_KEY`; `none` sends no bearer. Timeout is seconds and covers indexing; a search waits at most 4 seconds, then uses words alone for a minute. |
 | `rerank` / `rerank_model` | `""` | Optional local ONNX cross-encoder (`fastembed` / `Xenova/ms-marco-MiniLM-L-6-v2`). |
@@ -370,6 +371,49 @@ Fetch the ones you need with `memory_get(ids)`. Every recall reply carries a `co
 search ranked, not every row that shares a word. Counts use the same deterministic counter as
 `budget_tokens` (characters / 4), so the same memory always costs the same. The default reply text is
 unchanged. On the CLI: `teresis recall QUERY --index`, then `teresis get ID...`.
+
+## Owner control: which agents may read or write what
+
+On a shared store, the owner can hold each agent client to a set of scopes. Grants are kept in the
+store and managed from the owner's terminal:
+
+```bash
+teresis clients grant claude-code project/atlas --write --note "Claude Code, laptop"
+teresis clients grant claude-code global            # read only
+teresis clients list                                 # every client, its grants, what it wrote
+teresis clients show claude-code
+teresis clients revoke claude-code global            # one scope; --all for every grant
+teresis clients remove claude-code                   # launches that still name it are refused
+```
+
+A grant covers the scope and its children (`project/atlas` covers `project/atlas/web`). `--write`
+means read and write. Nothing is implied: a client granted `project/atlas` cannot read `global`
+unless it is granted too.
+
+The grants only apply when the launch names the client, in configuration you write:
+
+- MCP over stdio: add `--client <id>` to that agent's server entry, e.g.
+  `claude mcp add teresis -- teresis serve --client claude-code`. Without `--scope`, writes go to
+  the first write grant and recall searches the granted scopes. An unregistered id is refused at
+  start.
+- Hermes: `hermes --profile <name> config set plugins.teresis.client <id>`. The profile's own
+  scope rules still apply on top of the grants, so a broad grant such as `hermes` never opens
+  another profile's `hermes/<other>` memories. Grant the profile its own `hermes/<name>` with
+  `--write`, or its capture and memory tool stop writing.
+
+What is enforced: every MCP tool call, and every Hermes hook and tool call: recall, prefetch,
+by-id reads, stats, writes, updates, forgets, feedback and blocks. Grants are read again on each
+call, so a revoke takes effect on the next call without a restart. A refused by-id call never names
+the row's scope. Writes made through a named launch record the client id in `meta.client`, which is
+what `clients show` counts. The MCP `clientInfo` name and any `agent` argument are labels the client
+picks for itself, and they never select grants.
+
+What is not: this is enforcement at Teresis' entry points inside one OS account, not an OS security
+boundary. A process running as your user can open the SQLite file directly or edit its own launch
+config. Use separate database files and OS permissions when that matters. The CLI is the owner's
+tool and is not restricted. The HTTP API has a single shared token and no per-client identity, so
+`teresis http` is not covered. Launches without `--client` (or without a Hermes `client`) behave as
+before. Grants are local: export and sync do not carry them.
 
 ## HTTP (anything else)
 

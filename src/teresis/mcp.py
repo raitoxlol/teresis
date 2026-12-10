@@ -8,6 +8,7 @@ import sys
 from typing import Any, Callable, TextIO
 
 from . import __version__
+from . import clients as _clients
 from . import dream
 from . import rendering as _rendering
 from . import temporal as _temporal
@@ -488,8 +489,12 @@ def invalid_request(msg: Any) -> dict[str, Any] | object | None:
 
 class Server:
     def __init__(self, store: MemoryStore, default_scope: str | list[str] = "global", scope_guard=None,
-                 allow_private: bool = False):
-        """``default_scope`` may be a list: writes go to the first scope, reads search all of them."""
+                 allow_private: bool = False, client: str | None = None):
+        """``default_scope`` may be a list: writes go to the first scope, reads search all of them.
+
+        ``client`` is the id the launcher (``serve --client``, or the Hermes provider's config) says
+        this server speaks for. When set, every call is held to that client's owner-managed grants
+        (see ``teresis.clients``), read fresh per call; the MCP clientInfo name never selects them."""
         self.store = store
         self.read_scopes = [default_scope] if isinstance(default_scope, str) else list(default_scope)
         self.write_scope = self.read_scopes[0]
@@ -500,6 +505,8 @@ class Server:
         self.scope_guard = scope_guard
         self.allow_private = allow_private
         self.client_name: str | None = None  # from initialize.clientInfo.name
+        self.client = _clients.clean_id(client) if client else None
+        self._grants: _clients.Grants | None = None  # snapshot for the current call
         self.touch = True  # recall bookkeeping (access counts); off for read-only callers
 
     def _scope_ok(self, scope: str) -> bool:
@@ -509,6 +516,8 @@ class Server:
         ``hermes/ops-staging`` next to ``hermes/ops``. Shared scopes (user, global, project/...)
         stay reachable. ``global`` does not grant access to them; ``allow_private`` (``--all-profiles``)
         is the explicit admin override."""
+        if self.client and not self.grants().can_read(scope):
+            return False
         if self.scope_guard:
             return bool(self.scope_guard(scope))
         if self.allow_private:
@@ -518,6 +527,41 @@ class Server:
         if not (scope == "hermes" or scope.startswith("hermes/")):
             return True
         return any(scope == r or scope.startswith(r + "/") for r in own)
+
+    def grants(self) -> "_clients.Grants":
+        """This call's grant snapshot (an unknown or removed client gets nothing)."""
+        if self._grants is None:
+            self._grants = _clients.load_or_deny(self.store, self.client)
+        return self._grants
+
+    def _require_write(self, scope: Any) -> None:
+        if self.client and not self.grants().can_write(scope):
+            raise PermissionError(f"client {self.client} has no write grant for {scope}; nothing was changed")
+
+    def _check_writes(self, name: str, a: dict) -> None:
+        """Owner grants for a launcher-named client: every scope a write tool would change."""
+        if not self.client:
+            return
+        g = self.grants()
+        if not g.known:
+            raise PermissionError(f"client {self.client} is not registered with this store; nothing was read or changed")
+        targets: list[Any] = []
+        if name == "memory_remember":
+            targets.append(self._scope(a))
+        elif name == "memory_blocks" and str(a.get("action") or "list") not in ("list", "get"):
+            targets.append(self._scope(a))
+        elif name in ("memory_update", "memory_feedback", "memory_forget"):
+            if a.get("id"):
+                row = self.store.get(str(a["id"]))
+                if row is not None and not self._scope_ok(row.scope):
+                    # Same reply as any unreadable id: not even the row's scope is named.
+                    raise PermissionError(f"memory {a['id']} is outside this server's scopes; nothing was read or changed")
+                if row is not None:
+                    targets.append(row.scope)
+            elif name == "memory_forget" and a.get("scope"):
+                targets.append(a["scope"])
+        for t in targets:
+            self._require_write(t)
 
     def _check_ids(self, name: str, a: dict) -> None:
         mids = [a["id"]] if a.get("id") else []
@@ -535,7 +579,7 @@ class Server:
         return clean_agent(args.get("agent")) or self.client_name
 
     def _restricted(self) -> bool:
-        return bool(self.scope_guard) or not self.allow_private
+        return bool(self.scope_guard) or not self.allow_private or bool(self.client)
 
     def _require_scopes(self, scope: Any) -> None:
         for x in ([scope] if isinstance(scope, str) else list(scope or [])):
@@ -626,6 +670,7 @@ class Server:
                         f"changed or replaced since. Preview again.\n{listing}").rstrip()
                 return text, {"forgotten": 0, "candidates": cands}
             hard = bool(a.get("hard", True))
+            self._require_write(target.scope)
             n = self.store.forget(target.id, hard=hard, expected_revision=target.revision, allowed=self._scope_ok)
         return (f"forgot {n} memor{'y' if n == 1 else 'ies'}: [{target.id}] {_clip(target.content)}",
                 {"forgotten": n, "id": target.id, "candidates": cands})
@@ -637,7 +682,9 @@ class Server:
         return args.get("scope") or self.read_scopes
 
     def call_tool(self, name: str, a: dict[str, Any]) -> tuple[str, Any]:
+        self._grants = None  # read the owner's grants again: a revoke applies to this call
         try:
+            self._check_writes(name, a)
             return self._call_tool(name, a)
         except RevisionConflict as exc:
             if exc.superseded_by and self._succ_hidden(exc.superseded_by):
@@ -664,6 +711,8 @@ class Server:
             meta = {"origin": "assistant-tool", "trust": "assistant"}
             if agent := self._agent(a):
                 meta["agent"] = agent
+            if self.client:
+                meta["client"] = self.client  # launcher-attested, unlike agent
             r = s.remember(
                 a["content"], scope=self._scope(a), kind=a.get("kind", "fact"), key=a.get("key"),
                 tags=a.get("tags") or (), importance=_importance(a.get("importance", 0.5)), pinned=bool(a.get("pinned")),
@@ -773,6 +822,8 @@ class Server:
                 agent = self._agent(a)
                 if agent:
                     meta["agent"] = agent
+                if self.client:
+                    meta["client"] = self.client
                 b = s.set_block(
                     bname, content, scope=sc,
                     max_chars=_clamp_int(a.get("max_chars", 1200), 64, MAX_MEMORY_CHARS),
@@ -841,6 +892,10 @@ class Server:
             if a.get("content") and not same_text:  # the new version is written by this agent
                 changes["meta"] = {"origin": "assistant-tool", "trust": "assistant"}
                 changes["meta"]["agent"] = self._agent(a)  # None clears an older version's agent
+                if self.client:
+                    changes["meta"]["client"] = self.client
+                elif cur is not None and (cur.meta or {}).get("client"):
+                    changes["meta"]["client"] = None  # not written through that client's launch
             r = s.update(a["id"], a.get("content"), expected_revision=_opt_str(a.get("expected_revision")),
                          **changes)
             return f"{r.status}: {r.id}", r.to_dict()
