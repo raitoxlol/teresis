@@ -1,7 +1,11 @@
 """Outcome feedback and the Hermes "(confirm?)" note: a stale report asks for confirmation,
 and a fresh helped report clears it."""
 
+import tempfile
 import unittest
+from pathlib import Path
+
+from teresis import vault
 
 from teresis.mcp import Server
 from teresis.store import MemoryStore
@@ -136,6 +140,44 @@ class RecheckFollowupTests(unittest.TestCase):
         for sid in ("x1", "x2"):
             p.handle_tool_call("memory_feedback", {"id": mid, "outcome": "helped", "session": sid})
         self.assertNotIn("helped_sessions", p._store.get(mid).meta)
+
+
+class Round3Tests(unittest.TestCase):
+    def setUp(self):
+        self.s = MemoryStore(":memory:", embedder=None, reranker=None)
+        self.addCleanup(self.s.close)
+
+    def confirm(self, content, **kw):
+        mid = self.s.remember(content, scope="project/x", kind="fact", **kw).id
+        self.s.feedback(mid, True, outcome="helped", agent="a", session="s")
+        return mid
+
+    def test_sign_flip_is_a_new_wording(self):
+        mid = self.confirm("Gain is -10 dB", key="audio.gain")
+        new = self.s.update(mid, content="Gain is +10 dB").id
+        self.assertNotIn("last_confirmed_at", self.s.get(new).meta)
+
+    def test_vault_rekey_with_new_body_drops_feedback(self):
+        mid = self.confirm("Standup is at 09:30", key="team.standup")
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        (path,) = [root / w for w in vault.export(self.s, root)["written"]]
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace('key: "team.standup"', 'key: "team.meeting"')
+                        .replace("09:30", "11:30"), encoding="utf-8")
+        (u,) = vault.import_(self.s, root)["updates"]
+        meta = self.s.get(u["new_id"]).meta
+        self.assertNotIn("last_confirmed_at", meta)
+        self.assertNotIn("helped_agents", meta)
+        self.assertNotEqual(u["new_id"], mid)
+
+    def test_malformed_helpful_count_and_infinity_do_not_raise(self):
+        mid = self.s.remember(FACT, scope="project/x", kind="fact",
+                              meta={"helpful_count": "legacy",
+                                    "feedback_outcomes": {"stale": float("inf")}}).id
+        r = self.s.feedback(mid, False, outcome="stale")
+        self.assertEqual(r["helpful_count"], 0)
+        self.assertEqual(self.s.get(mid).meta["feedback_outcomes"]["stale"], 1)
 
 
 if __name__ == "__main__":

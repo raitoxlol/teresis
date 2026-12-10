@@ -13,8 +13,14 @@ def count(value) -> int:
     """A stored counter as a non-negative int; anything malformed counts as 0."""
     try:
         return max(0, int(value or 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
+
+def carry_outcomes(meta: dict, old_content: str, new_content: str) -> dict:
+    """``meta`` for a replacement: feedback stays only when the text is unchanged."""
+    if (old_content or "").strip() == (new_content or "").strip():
+        return dict(meta)
+    return {k: v for k, v in meta.items() if k not in OUTCOME_FIELDS}
 
 def _count(meta: dict, key: str) -> int:
     value = meta.get(key, [])
