@@ -600,8 +600,11 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                 "promoted_by": "explicit-marker"}
         cand = _review.find_candidate(self._store, c.content, scope)
         if cand is not None:
-            self._store.update(cand.id, meta={**self._origin_meta(),
-                                              "origin": _prov.USER_TYPED, "trust": "human"})
+            origin = self._origin_meta()
+            if cand.meta.get("profile"):  # the learning profile keeps ownership of its embedding
+                origin["profile"] = cand.meta["profile"]
+            self._store.update(cand.id, meta=self._claim_embedding(
+                {**cand.meta, **origin, "origin": _prov.USER_TYPED, "trust": "human"}))
             _review.promote(self._store, cand.id, by="explicit-marker")
             return True
         return self._write_or_skip(c.content, automatic=True, scope=scope, kind=c.kind,

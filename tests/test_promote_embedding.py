@@ -103,6 +103,23 @@ class PromoteQueuesOwnerEmbeddingTests(unittest.TestCase):
         self.assertEqual(self.pending(), [(mine, "owner-a")])
         self.assertNotIn(waiting, [m for m, _ in self.pending()])
 
+    def test_backfill_counts_only_rows_written(self):
+        mid = self.candidate()
+        review.promote(self.store, mid)
+        db = self.db
+
+        class Requarantine:
+            name = "fake"
+            def embed(self, texts):  # a peer sends the row back to quarantine mid-run
+                with closing(sqlite3.connect(db)) as c, c:
+                    c.execute("UPDATE memories SET kind='candidate' WHERE id=?", [mid])
+                return [[1.0, 0.0] for _ in texts]
+        store = MemoryStore(self.db, embedder=Requarantine())
+        self.addCleanup(store.close)
+        self.assertEqual(store.embed_missing(), 0)
+        with closing(sqlite3.connect(self.db)) as c, c:
+            self.assertEqual(c.execute("SELECT count(*) FROM vectors").fetchone()[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

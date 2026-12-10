@@ -2836,12 +2836,12 @@ class MemoryStore:
                 return done
             vecs = _embed.pack_batch(self.embedder.embed([r["content"] for r in rows]), len(rows))
             with self._write() as c:
-                c.executemany(  # recheck: a row sent back to quarantine meanwhile gets no vector
+                written = c.executemany(  # recheck: a row sent back to quarantine meanwhile gets no vector
                     "INSERT OR REPLACE INTO vectors(memory_id, model, vec) SELECT id, ?, ? FROM memories "
                     "WHERE id=? AND deleted_at IS NULL AND kind!='candidate'",
                     [(self.embedder.name, v, r["id"]) for r, v in zip(rows, vecs)],
-                )
-            done += len(rows)
+                ).rowcount
+            done += max(written, 0)
 
     def export(self) -> Iterator[dict[str, Any]]:
         for r in self._q("SELECT * FROM memories ORDER BY created_at"):
