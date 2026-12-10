@@ -199,7 +199,9 @@ def import_memories(
     if not db_path and configured and configured.lower() != SHARED_DB and not target_db.is_absolute():
         raise ValueError("Hermes Teresis db_path must be absolute or start with $HERMES_HOME; "
                          "use --db to choose the import destination")
-    identity = home.name if home.parent.name == "profiles" else "default"
+    # Resolve first: ``--home .`` from inside profiles/work must still mean profile ``work``.
+    resolved = home.resolve()
+    identity = resolved.name if resolved.parent.name == "profiles" else "default"
     default_scope = f"hermes/{identity}"
     target_scope = (scope or cfg.get("scope") or default_scope).strip()
     if not user_scope:  # USER.md stays in this profile unless sharing the user scope was chosen

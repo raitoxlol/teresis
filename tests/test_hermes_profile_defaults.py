@@ -294,6 +294,39 @@ class ImportDefaultsTest(unittest.TestCase):
             self.assertEqual(hermes_setup.import_memories(home, scope="hermes/team", dry_run=True)["user_scope"],
                              "hermes/work/user")
 
+    def test_import_from_a_relative_home_keeps_the_profile_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "profiles" / "work"
+            (home / "memories").mkdir(parents=True)
+            (home / "memories" / "USER.md").write_text("Prefers short answers\n", encoding="utf-8")
+            cwd = os.getcwd()
+            os.chdir(home)
+            try:
+                res = hermes_setup.import_memories(Path("."), dry_run=True)
+            finally:
+                os.chdir(cwd)
+            self.assertEqual(res["user_scope"], "hermes/work/user")
+
+
+class PacketCliParityTest(unittest.TestCase):
+    def test_cli_packet_prefers_the_profile_user_value_like_hermes(self):
+        from teresis import cli
+        import contextlib, io
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "m.db"
+            s = MemoryStore(str(db))
+            s.remember("Synthetic: the preferred editor is Nano", scope="user", kind="preference", key="user.editor")
+            s.remember("Synthetic: the preferred editor is Helix", scope="hermes/atlas/user",
+                       kind="preference", key="user.editor")
+            s.close()
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = cli.main(["packet", "--db", str(db), "-s", "project/alpha", "-s", "hermes/atlas/user",
+                               "-s", "user", "Which editor is preferred?"])
+            self.assertEqual(rc, 0)
+            self.assertIn("Helix", out.getvalue())
+            self.assertNotIn("Nano", out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

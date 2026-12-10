@@ -142,12 +142,13 @@ class HermesActivationTests(unittest.TestCase):
     def test_upgrade_stops_even_when_the_shared_database_is_not_visible_here(self):
         # The provider may resolve TERESIS_DB from the profile .env or a service unit; fail closed.
         hidden = self.home.parent.parent / "elsewhere.db"
-        (self.home / ".env").write_text(f"OTHER=1\nTERESIS_DB='{hidden}'\n", encoding="utf-8")
+        (self.home / ".env").write_text(f'OTHER=1\nexport TERESIS_DB="{hidden}"  # old DB\n', encoding="utf-8")
         self.values["memory.provider"] = "teresis"
         with patch("teresis.hermes_install.default_db_path", return_value=self.home.parent / "absent.db"):
             with self.assertRaises(ValueError) as cm:
                 activate("work")
-        self.assertIn(str(hidden), str(cm.exception))
+        self.assertIn(f"{hidden} or", str(cm.exception))  # exact path: no quote or comment carried over
+        self.assertNotIn("old DB", str(cm.exception))
         self.assertEqual(self.writes, [])
         self.assertFalse(hidden.exists())
 

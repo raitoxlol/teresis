@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import sqlite3
 import sys
@@ -112,7 +113,10 @@ def _packet(args) -> int:
             store, args.query, authorized_read_scopes(scopes),
             limit=DEFAULTS["prefetch_k"] if args.k is None else args.k,
             budget=DEFAULTS["prefetch_budget_tokens"] if args.budget is None else args.budget,
-            options=opts, inherit=False, trivial=_is_trivial)
+            options=opts, inherit=False, trivial=_is_trivial,
+            # Like Hermes: a selected profile USER scope (hermes/<profile>/user) takes precedence
+            # over the shared ``user`` scope, whatever the write scope is.
+            profile_user_scope=next((s for s in scopes if re.fullmatch(r"hermes/[^/]+/user", s)), None))
     except (KeyError, ValueError, RuntimeError, sqlite3.Error) as exc:
         print(f"teresis: {error_text(exc)}", file=sys.stderr)
         return 1

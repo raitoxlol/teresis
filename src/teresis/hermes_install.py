@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -125,8 +126,11 @@ def _profile_env_db(home: Path) -> Path | None:
     for line in lines:
         key, sep, value = line.strip().removeprefix("export ").partition("=")
         if sep and key.strip() == "TERESIS_DB":
-            value = value.strip().strip("'\"")
-            return Path(value).expanduser() if value else None
+            try:  # dotenv syntax: quotes and a trailing ``# comment`` are not part of the value
+                words = shlex.split(value, comments=True)
+            except ValueError:
+                return None
+            return Path(words[0]).expanduser() if words and words[0] else None
     return None
 
 
