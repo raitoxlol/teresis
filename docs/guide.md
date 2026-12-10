@@ -260,7 +260,7 @@ reinforcement, no other writes.
 
 ```bash
 teresis packet --explain "Who owns the billing service?"
-teresis packet --explain --db /path/to/memory.db -s hermes/work -s user --budget 400 "Who owns billing?"
+teresis packet --explain --db /path/to/memory.db -s hermes/work -s hermes/work/user -s user --budget 400 "Who owns billing?"
 teresis packet --json --explain "Who owns the billing service?"   # items and left-out rows as JSON
 ```
 

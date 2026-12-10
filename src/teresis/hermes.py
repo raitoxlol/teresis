@@ -286,8 +286,13 @@ def scope_allowed(scope: Any, read_scopes: List[str]) -> bool:
     if not isinstance(scope, str):
         return False
     s = scope.strip("/ ")
-    if s.split("/", 1)[0] not in {"hermes", "user"}:
+    parts = s.split("/")
+    if parts[0] not in {"hermes", "user"}:
         return True
+    if parts[0] == "hermes" and parts[2:3] == ["user"]:
+        # A profile's USER scope (hermes/<profile>/user) is never reached through its parent:
+        # configuring ``scope: hermes/work`` must not open work's USER facts to another profile.
+        return any((s == a or s.startswith(a + "/")) and a.split("/")[2:3] == ["user"] for a in read_scopes)
     return any(s == a or s.startswith(a + "/") for a in read_scopes)
 
 

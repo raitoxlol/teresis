@@ -226,6 +226,39 @@ class ProfileDefaultsTest(unittest.TestCase):
         self.assertIn("Helix", text)
         self.assertNotIn("Nano", text)
 
+    def test_configuring_another_profiles_scope_does_not_open_its_user_facts(self):
+        # Sol round 4: birch with scope hermes/atlas must not read or update atlas's USER facts.
+        from teresis.hermes import scope_allowed
+        w = self.provider("atlas", db_path=str(self.shared))
+        w.on_memory_write("add", "user", "Synthetic: atlas keeps a private list of lighthouse maps")
+        row = w._store.find("Synthetic: atlas keeps a private list of lighthouse maps", scope="hermes/atlas/user")
+        self.assertIsNotNone(row)
+        b = self.provider("birch", db_path=str(self.shared), scope="hermes/atlas")
+        self.assertFalse(b._scope_allowed("hermes/atlas/user"))
+        self.assertTrue(b._scope_allowed("hermes/birch/user"))
+        self.assertTrue(b._scope_allowed("hermes/atlas"))
+        self.assertNotIn("hermes/atlas/user", b._authorized_read_scopes())
+        self.assertFalse(any("lighthouse" in c for c in self.recalled(b, "private list lighthouse maps")))
+        got = json.loads(b.handle_tool_call("memory_recall", {"query": "lighthouse maps", "scope": "hermes/atlas/user"}))
+        self.assertNotIn("lighthouse", json.dumps(got))
+        upd = json.loads(b.handle_tool_call("memory_update", {"id": row.id, "content": "Synthetic: changed by birch"}))
+        self.assertIn("error", upd)
+        self.assertEqual(w._store.get(row.id).content, row.content)
+        # An explicit opt-in still works.
+        self.assertTrue(scope_allowed("hermes/atlas/user", ["hermes/birch", "hermes/atlas/user"]))
+
+    def test_promotion_never_supersedes_a_row_in_another_scope(self):
+        from teresis import review as _review
+        s = MemoryStore(str(self.shared))
+        old = s.remember("Synthetic: the preferred shell is zsh", scope="user", kind="preference")
+        cand = s.remember("Synthetic: the preferred shell is fish", scope="hermes/work", kind="candidate",
+                          meta={"supersedes": old.id if hasattr(old, "id") else old})
+        cid = cand.id if hasattr(cand, "id") else cand
+        oid = old.id if hasattr(old, "id") else old
+        _review.promote(s, cid)
+        self.assertIsNone(s.get(oid).superseded_by)
+        s.close()
+
     def test_db_path_templates_still_resolve(self):
         p = self.provider("atlas", db_path="$HERMES_HOME/custom.db")
         self.assertEqual(Path(p._store.path), self.homes["atlas"] / "custom.db")

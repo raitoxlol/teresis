@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shlex
 import shutil
 import sqlite3
 import stat
@@ -116,6 +115,18 @@ def _validate_db(path: Path, dry_run: bool) -> None:
         raise ValueError(f"Teresis db_path directory {parent} is not writable")
 
 
+def _dotenv_value(raw: str) -> str:
+    """A dotenv value: a quoted value is what is inside the quotes; an unquoted one runs to an
+    inline `` #`` comment (``#`` with whitespace before it), trailing space removed. ``#`` or
+    spaces inside an unquoted path are kept."""
+    raw = raw.strip()
+    if raw[:1] in ("'", '"'):
+        end = raw.find(raw[0], 1)
+        return raw[1:end] if end > 0 else ""
+    m = re.search(r"\s#", raw)
+    return (raw[:m.start()] if m else raw).strip()
+
+
 def _profile_env_db(home: Path) -> Path | None:
     """``TERESIS_DB`` from the profile's ``.env`` (Hermes loads it into the provider's environment).
     Only that one key is parsed; nothing else from the file is kept."""
@@ -126,11 +137,8 @@ def _profile_env_db(home: Path) -> Path | None:
     for line in lines:
         key, sep, value = line.strip().removeprefix("export ").partition("=")
         if sep and key.strip() == "TERESIS_DB":
-            try:  # dotenv syntax: quotes and a trailing ``# comment`` are not part of the value
-                words = shlex.split(value, comments=True)
-            except ValueError:
-                return None
-            return Path(words[0]).expanduser() if words and words[0] else None
+            value = _dotenv_value(value)
+            return Path(value).expanduser() if value else None
     return None
 
 

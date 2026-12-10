@@ -152,6 +152,14 @@ class HermesActivationTests(unittest.TestCase):
         self.assertEqual(self.writes, [])
         self.assertFalse(hidden.exists())
 
+    def test_dotenv_values_are_read_like_dotenv(self):
+        from teresis.hermes_install import _dotenv_value
+        cases = {'"/p/legacy.db" # old DB': "/p/legacy.db", "'/p/a b.db'": "/p/a b.db",
+                 "/p/legacy#archive.db": "/p/legacy#archive.db", "/p/legacy data.db": "/p/legacy data.db",
+                 "/p/x.db  # note": "/p/x.db", "": ""}
+        for raw, want in cases.items():
+            self.assertEqual(_dotenv_value(raw), want, raw)
+
     def test_reactivating_a_profile_that_already_has_its_private_database_proceeds(self):
         self.values["memory.provider"] = "teresis"
         own = self.home.resolve() / "teresis" / "memory.db"

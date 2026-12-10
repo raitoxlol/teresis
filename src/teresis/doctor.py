@@ -226,7 +226,8 @@ def setup(home: Path | None = None, *, db: str | os.PathLike | None = None,
                     install_detail = f"installed {install(client.config)}"
                 detail = (f"{install_detail}; run `teresis hermes install --activate --profile default` "
                           f"(or pass `--hermes-profile default`) to select memory.provider=teresis "
-                          f"and pin plugins.teresis.db_path to {path}")
+                          + (f"and pin plugins.teresis.db_path to {path}" if db else
+                             "and pin the profile's own database ($HERMES_HOME/teresis/memory.db)"))
                 rows.append({"client": client.id, "name": client.name, "status": "partial", "detail": detail})
                 continue
         except (OSError, ValueError) as exc:

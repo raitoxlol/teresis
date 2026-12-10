@@ -127,7 +127,10 @@ def promote(store: MemoryStore, memory_id: str, by: str = "review") -> Memory:
     }
     store.update(memory_id, **changes)
     old = mem.meta.get("supersedes")
-    if old:
+    prior = store.get(old) if old else None
+    # Only within one scope: a link recorded across scopes (by an older version) must not let a
+    # profile candidate retire a row in a shared scope.
+    if prior is not None and prior.scope == mem.scope:
         store.supersede(old, memory_id)
     return store.get(memory_id)  # type: ignore[return-value]
 
