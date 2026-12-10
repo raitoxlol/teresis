@@ -281,11 +281,11 @@ _prefetch_relevant = _evidence.prefetch_relevant
 
 
 def scope_allowed(scope: Any, read_scopes: List[str]) -> bool:
-    """True for shared scopes (anything outside ``hermes/``) and for ``read_scopes`` and their children."""
+    """Hermes and legacy USER scopes require a configured scope; other shared scopes are explicit."""
     if not isinstance(scope, str):
         return False
     s = scope.strip("/ ")
-    if not s.startswith("hermes/") and s != "hermes":
+    if s.split("/", 1)[0] not in {"hermes", "user"}:
         return True
     return any(s == a or s.startswith(a + "/") for a in read_scopes)
 
@@ -391,8 +391,9 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         identity = str(kwargs.get("agent_identity") or "default").strip() or "default"
         self._scope = (str(self._config.get("scope") or "").strip("/ ") or f"hermes/{identity}")
         extra = [s.strip("/ ") for s in str(self._config.get("extra_scopes") or "").split(",") if s.strip("/ ")]
-        self._user_scope = "user" if _truthy(self._config.get("share_user_scope", False)) else f"{self._scope}/user"
-        self._read_scopes = list(dict.fromkeys([self._scope, self._user_scope, *extra]))
+        profile_user_scope = f"{self._scope}/user"
+        self._user_scope = "user" if _truthy(self._config.get("share_user_scope", False)) else profile_user_scope
+        self._read_scopes = list(dict.fromkeys([self._scope, profile_user_scope, self._user_scope, *extra]))
         self._write_enabled = kwargs.get("agent_context", "primary") not in _NO_WRITE_CONTEXTS
         self._session_id = session_id
         self._platform = kwargs.get("platform", "")
@@ -799,17 +800,15 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         return json.dumps({"result": text, **data}, default=str)
 
     def _scope_allowed(self, scope: Any) -> bool:
-        """``hermes/<identity>`` is one profile's namespace. Everything outside ``hermes/`` (user, global,
-        project/...) is shared by design. Without this a model could name another profile's scope in a
-        tool argument and read, forge or delete its memories in a shared database."""
+        """Apply the profile's scope access to explicit tool calls and result rows."""
         return scope_allowed(scope, self._read_scopes)
 
     def _authorized_read_scopes(self) -> List[str]:
         return authorized_read_scopes(self._read_scopes)
 
     def _tool_scope_error(self, tool_name: str, args: Dict[str, Any]) -> Optional[str]:
-        refused = (f"scope belongs to another Hermes profile; this profile can use `{self._scope}`, "
-                   f"{', '.join(f'`{s}`' for s in self._read_scopes[1:]) or 'no extra scopes'} and shared scopes (user, global, project/...).")
+        refused = (f"scope belongs to another Hermes profile or requires opt-in; this profile can use `{self._scope}`, "
+                   f"{', '.join(f'`{s}`' for s in self._read_scopes[1:]) or 'no extra scopes'} and common scopes like `global`.")
         if "scope" in args and args["scope"] not in (None, "") and not self._scope_allowed(args["scope"]):
             return refused
         mids = [args["id"]] if args.get("id") else []
@@ -843,8 +842,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             if tool_name in ("memory_remember", "memory_update") or is_block_write:
                 # The provider, not the model, says who wrote it: this Hermes profile.
                 args["agent"] = f"hermes/{self._identity}"
-            # Server's unscoped conflict query otherwise searches every profile in the DB.
-            if tool_name == "memory_conflicts" and not args.get("scope"):
+            # Keep unscoped maintenance tools within this profile's regular read scopes.
+            if tool_name in {"memory_conflicts", "memory_dream"} and not args.get("scope"):
                 args["scope"] = list(dict.fromkeys([*self._read_scopes, "global"]))
             text, data = self._server.call_tool(tool_name, args)
             if tool_name == "memory_stats" and isinstance(data, dict) and isinstance(data.get("scopes"), dict):

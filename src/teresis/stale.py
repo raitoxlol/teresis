@@ -156,16 +156,19 @@ class Checker:
     """Checks episodes against the keyed facts readable from ``scopes``. Reads lazily, at most
     once per packet, and only when an excerpt holds a recognised slot. Never writes."""
 
-    def __init__(self, store, scopes: Sequence[str], *, inherit: bool = True):
+    def __init__(self, store, scopes: Sequence[str], *, inherit: bool = True,
+                 shadowed_user_keys: Sequence[str] = ()):
         self._store = store
         self._scopes = list(scopes)
         self._inherit = inherit
+        self._shadowed_user_keys = shadowed_user_keys
         self._facts: Optional[list] = None
         self._versions: dict[str, list] = {}
 
     def facts(self) -> list:
         if self._facts is None:
-            rows = self._store.keyed_facts(self._scopes, inherit=self._inherit, limit=FACT_SCAN) if self._scopes else []
+            rows = self._store.keyed_facts(self._scopes, inherit=self._inherit, limit=FACT_SCAN,
+                                           shadowed_user_keys=self._shadowed_user_keys) if self._scopes else []
             self._facts = [m for m in rows if _prov.injectable(m.kind, m.content, m.meta, m.source)[0]]
         return self._facts
 

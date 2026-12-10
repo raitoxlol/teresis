@@ -24,15 +24,19 @@ teresis hermes install --activate --profile work --db /absolute/path/memory.db
 hermes --profile work memory status
 ```
 
-Without `--db`, activation reuses the profile's configured database or pins a new one inside the
-profile's own Hermes home, `$HERMES_HOME/teresis/memory.db`, so profiles do not share memory unless
-you ask. To share, pass `--db` with a common path (or set `plugins.teresis.db_path: shared` for
-the Teresis default file that your MCP agents use) and, to share USER facts too, set
-`plugins.teresis.share_user_scope: true` and list the scopes in `extra_scopes`. By default USER
-facts are written to `hermes/<profile>/user` and `extra_scopes` is empty. The command will not
-switch away from an existing external provider. For an install managed by Hermes, use
-`hermes --profile work memory setup` and select Teresis. Check the database path and start a new
-session. Scopes organize retrieval within a file; they are not authorization boundaries.
+Without `--db`, activation reuses the profile's configured database or pins a new one at
+`$HERMES_HOME/teresis/memory.db`. USER facts go to `hermes/<profile>/user` and `extra_scopes`
+defaults to empty. To share a database, set `plugins.teresis.db_path` to a common path or to
+`shared` for the standalone CLI and MCP default. Set `share_user_scope: true` to include the
+shared `user` scope in recall and route native USER writes there. Add `user` to `extra_scopes`
+to include it in recall while keeping native USER writes local. Explicit memory tools also
+require one of these settings to access `user`. A current profile-owned value takes precedence
+over a shared value with the same key in automatic prefetch. Profiles using the same file also
+read its `global` scope.
+
+Activation leaves an already selected external provider in place. For an install managed by
+Hermes, use `hermes --profile work memory setup` and select Teresis. Check the database path and
+start a new session.
 
 Upgrading from 0.6.1 or earlier: an empty `db_path` used to mean the shared
 `~/.local/share/teresis/memory.db`. It now means the profile's own file, and the provider logs one
@@ -41,19 +45,16 @@ warning when it creates that file while the shared one still exists. Nothing is 
 
 ## Data, network and processes
 
-- Teresis reads the Hermes profile settings via Hermes and opens the selected
-  SQLite file (including WAL sidecars). By default that file is
-  `$HERMES_HOME/teresis/memory.db`, private to the profile. It is shared with other
-  profiles and the Teresis CLI/MCP server only when you set `db_path` to `shared` or to a common path. It can mirror native memory-tool writes,
-  capture dialogue as searchable episodes, and extract durable preferences and
-  decisions. Turn capture and extraction are off by default in the provider
-  (`teresis hermes install` turns capture on). Saved episodes stay until deleted
-  unless `episode_ttl_days` is set.
-  Setup never imports existing Hermes memory files. The separately invoked
-  `teresis hermes import` CLI command reads the profile's `MEMORY.md` and `USER.md`.
-  Use `--dry-run --json` to see the resolved database before writing; import does not
-  automatically move old stray database files.
-  Credential-pattern redaction is best effort, not a privacy guarantee.
+- The provider reads Hermes profile settings and opens the profile's SQLite file outside the
+  plugin folder, including WAL sidecars. It resolves the backup paths from Hermes's active
+  profile home. It mirrors native memory-tool writes. Turn capture and extraction are off by
+  default in the provider. Saved episodes stay until deleted unless `episode_ttl_days` is set.
+  Credential-pattern redaction is best effort.
+- On first activation with `teresis hermes install --activate`, the standalone CLI enables turn
+  capture and imports existing `MEMORY.md` and `USER.md` when present. Use `--no-capture-turns` and
+  `--no-import-existing` to opt out. `teresis hermes import` can also read those files on request.
+  Installing the catalog plugin or copying its files leaves these settings and native memory files
+  alone. `memory_dream` reads the accessible SQLite scopes to summarize the store locally.
 - Lexical mode, the default, makes no provider network or model calls and requires
   no credentials. The provider does not emit telemetry. Explicit Ollama or
   OpenAI-compatible embeddings send text and queries to the selected profile's
@@ -66,7 +67,7 @@ warning when it creates that file while the shared one still exists. Nothing is 
   switches do not enable remote embedding or reranking inside Hermes.
 - Activating the native plugin starts no background service or self-updater.
   With embeddings configured, the provider runs one in-process daemon thread
-  (`teresis-index`) that embeds saved turns; it stops with the session.
+  (`teresis-index`) that embeds saved turns and other captured writes. It stops with the session.
   Separate standalone commands can invoke the Hermes CLI to configure a profile,
   run SSH to transfer an encrypted sync bundle, or start a foreground HTTP API
   or inspector. Both listeners default to loopback; the optional UI token protects

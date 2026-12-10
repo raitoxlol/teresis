@@ -1,6 +1,7 @@
 """Cross-profile sharing is opt-in: per-profile database by default, USER facts stay in the profile,
 and backup_paths() follows Hermes core's per-profile home."""
 
+import json
 import logging
 import os
 import sys
@@ -85,13 +86,92 @@ class ProfileDefaultsTest(unittest.TestCase):
         a = self.provider("atlas", db_path="shared", share_user_scope=True, extra_scopes="")
         b = self.provider("birch", db_path="shared", share_user_scope=True)
         self.assertEqual(Path(a._store.path), self.shared)
-        self.assertEqual(b._read_scopes, ["hermes/birch", "user"])
+        self.assertEqual(b._read_scopes, ["hermes/birch", "hermes/birch/user", "user"])
         a.on_memory_write("add", "user", "Wright prefers dark mode in every editor")
         self.assertTrue(self.recalled(b, "dark mode editor"))
+
+        b._store.remember("Preferred editor is Vim.", scope="user", key="user.editor")
+        b._store.remember("Preferred editor is Helix.", scope="hermes/birch/user", key="user.editor")
+        self.assertIn("Preferred editor is Vim.", a.prefetch("How should I deploy the billing service?"))
+        packet = b.prefetch("How should I deploy the billing service?")
+        self.assertIn("Preferred editor is Helix.", packet)
+        self.assertNotIn("Preferred editor is Vim.", packet)
 
     def test_explicit_extra_scopes_still_work(self):
         p = self.provider("atlas", extra_scopes="user, project/x")
         self.assertEqual(p._read_scopes, ["hermes/atlas", "hermes/atlas/user", "user", "project/x"])
+
+    def test_prefetch_prefers_profile_user_facts_over_shared_fallback(self):
+        atlas = self.provider("atlas", db_path="shared", extra_scopes="user")
+        birch = self.provider("birch", db_path="shared")
+        key = "user.editor"
+        older = "Preferred editor is Emacs."
+        shared = "Preferred editor is Vim."
+        local = "Preferred editor is Neovim."
+        fallback = "Preferred terminal is Kitty."
+        birch_local = "Preferred shell is Fish."
+        with patch.object(atlas._store, "clock", return_value=1_700_000_000):
+            atlas._store.remember(older, scope="user", key=key)
+        with patch.object(atlas._store, "clock", return_value=1_700_000_001):
+            atlas._store.remember(shared, scope="user", key=key)
+            atlas._store.remember(fallback, scope="user", key="user.terminal")
+        with patch.object(atlas._store, "clock", return_value=1_700_000_002):
+            atlas._store.remember(local, scope="hermes/atlas/user", key=key)
+        birch._store.remember(birch_local, scope="hermes/birch/user", key="user.shell")
+
+        for query in ("How should I deploy the billing service?", "What is my preferred editor?"):
+            with self.subTest(profile="atlas", query=query):
+                text = atlas.prefetch(query)
+                self.assertIn(local, text)
+                self.assertNotIn(shared, text)
+                self.assertIn(fallback, text)
+                self.assertNotIn(birch_local, text)
+            with self.subTest(profile="birch", query=query):
+                text = birch.prefetch(query)
+                self.assertIn(birch_local, text)
+                for preference in (older, shared, local, fallback):
+                    self.assertNotIn(preference, text)
+
+        for scope, expected in (("user", [older, shared]), ("hermes/atlas/user", [local])):
+            result = json.loads(atlas.handle_tool_call("memory_history", {"scope": scope, "key": key}))
+            self.assertEqual([m["content"] for m in result["versions"]], expected)
+        denied = json.loads(birch.handle_tool_call("memory_history", {"scope": "hermes/atlas/user", "key": key}))
+        self.assertIn("error", denied)
+
+    def test_explicit_tools_require_opt_in_to_legacy_user_scope(self):
+        atlas = self.provider("atlas", db_path="shared", share_user_scope=True)
+        birch = self.provider("birch", db_path="shared")
+        shared = "Preferred editor is Vim."
+        memory = atlas._store.remember(shared, scope="user", key="user.editor")
+        cases = (
+            ("memory_recall", {"scope": "user", "query": "editor"}),
+            ("memory_history", {"scope": "user", "key": "user.editor"}),
+            ("memory_history", {"id": memory.id}),
+            ("memory_remember", {"scope": "user/notes", "content": "Preferred shell is Fish."}),
+        )
+        for tool, args in cases:
+            with self.subTest(tool=tool, args=args):
+                self.assertIn("error", json.loads(birch.handle_tool_call(tool, args)))
+        enabled = json.loads(atlas.handle_tool_call("memory_history", {"id": memory.id}))
+        self.assertEqual([row["content"] for row in enabled["versions"]], [shared])
+
+    def test_prefetch_shared_fallback_requires_an_active_injectable_profile_override(self):
+        atlas = self.provider("atlas", db_path="shared", extra_scopes="user, hermes/atlas/user/notes")
+        scope = "hermes/atlas/user"
+        atlas._store.remember("Preferred terminal is Kitty.", scope="user", key="user.terminal")
+        atlas._store.remember("Preferred shell is Fish.", scope="user", key="user.shell")
+        atlas._store.remember("Preferred pager is Less.", scope="user", key="user.pager")
+        with patch.object(atlas._store, "clock", return_value=1_700_000_000):
+            atlas._store.remember("Preferred terminal is WezTerm.", scope=scope, key="user.terminal", ttl_days=1)
+        atlas._store.remember("Preferred shell is Zsh.", scope=scope, key="user.shell",
+                              meta={"origin": "auto-candidate"})
+        atlas._store.remember("Preferred pager is Bat.", scope=f"{scope}/notes", key="user.pager")
+
+        text = atlas.prefetch("How should I deploy the billing service?")
+        for value in ("Kitty", "Fish", "Less"):
+            self.assertIn(value, text)
+        for value in ("WezTerm", "Zsh", "Bat"):
+            self.assertNotIn(value, text)
 
     def test_db_path_templates_still_resolve(self):
         p = self.provider("atlas", db_path="$HERMES_HOME/custom.db")

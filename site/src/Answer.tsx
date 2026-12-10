@@ -1,20 +1,9 @@
 import type {AnswerPageData} from './answers';
-
-const BASE = import.meta.env.BASE_URL;
-const GITHUB = 'https://github.com/raitoxlol/teresis';
+import {SubPage} from './Pages';
+import {BASE, external, Inline} from './Shell';
 
 function href(target: string) {
   return /^https?:/.test(target) ? target : `${BASE}${target}`;
-}
-
-function external(target: string) {
-  return /^https?:/.test(target) ? {target: '_blank', rel: 'noopener noreferrer'} : {};
-}
-
-/** Renders `code` spans written with backticks; everything else is plain text. */
-function Inline({text}: {text: string}) {
-  const parts = text.split('`');
-  return <>{parts.map((part, index) => (index % 2 ? <code key={index}>{part}</code> : part))}</>;
 }
 
 // Real CLI output prints "[fact · scope]". system.js flags any bracketed text node as a leftover
@@ -29,22 +18,8 @@ function cli(line: string) {
 // script that the prerender step adds, so it works with no hydration.
 export function AnswerPage({page}: {page: AnswerPageData}) {
   return (
-    <>
-      <a className="skip-link" href="#answer-main">Skip to content</a>
-      <header className="nav nav--centre compare-nav">
-        <div className="wrap nav__bar">
-          <a className="brand-lockup" href={BASE} aria-label="Teresis home">
-            <img src={`${BASE}logos/teresis-lockup-white.svg`} alt="Teresis" />
-          </a>
-          <nav className="nav__links" aria-label="Teresis">
-            <div className="nav__item"><a className="nav__link" href={BASE}>Overview</a></div>
-            <div className="nav__item"><a className="nav__link" href={`${BASE}compare`}>Compare</a></div>
-            <div className="nav__item"><a className="nav__link" href={GITHUB} target="_blank" rel="noopener noreferrer">GitHub</a></div>
-          </nav>
-          <div className="nav__actions"><a className="btn btn--primary" href={`${BASE}#install`}>Install Teresis</a></div>
-        </div>
-      </header>
-      <main className="compare-main answer-main" id="answer-main">
+    <SubPage>
+      <div className="compare-main answer-main">
         <section className="compare-hero answer-hero" aria-labelledby="answer-title">
           <div className="wrap">
             <p className="compare-kicker"><a href={BASE}>Teresis</a> · Question</p>
@@ -131,25 +106,12 @@ export function AnswerPage({page}: {page: AnswerPageData}) {
               <p>Teresis is free and Apache 2.0. There is no hosted tier.</p>
             </div>
             <ul className="answer-related">
-              <li><a href={BASE}>Teresis overview: method, benchmarks and install</a></li>
+              <li><a href={BASE}>Teresis overview and install</a></li>
               {page.related.map((link) => <li key={link.href}><a href={href(link.href)} {...external(link.href)}>{link.label}</a></li>)}
             </ul>
           </div>
         </section>
-      </main>
-      <footer className="compare-footer">
-        <div className="wrap">
-          <a className="brand-lockup brand-lockup--footer" href={BASE} aria-label="Teresis home">
-            <img src={`${BASE}logos/teresis-lockup-white.svg`} alt="Teresis" />
-          </a>
-          <p>Apache 2.0 · One SQLite file · τήρησις, faithful keeping.</p>
-          <div className="compare-footer-links">
-            <a href={BASE}>Product overview</a>
-            <a href={`${BASE}compare`}>Compare</a>
-            <a href={GITHUB} target="_blank" rel="noopener noreferrer">GitHub</a>
-          </div>
-        </div>
-      </footer>
-    </>
+      </div>
+    </SubPage>
   );
 }

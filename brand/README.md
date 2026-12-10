@@ -1,5 +1,8 @@
 # Teresis brand
 
+The whole look (colours, type, page parts and the meadow art) is set in [`DESIGN.md`](../DESIGN.md).
+Use it for anything new. This file covers the logo.
+
 ## Logo files (`logo/`)
 
 | File | Use |

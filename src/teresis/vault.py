@@ -43,6 +43,7 @@ from typing import Any
 from . import provenance as _prov
 from . import secrets as _secrets
 from . import threats as _threats
+from .citation import citation
 from .store import _WRITE_PROVENANCE, Memory, MemoryStore, RevisionConflict
 
 MANIFEST = ".teresis-vault.json"
@@ -88,7 +89,7 @@ def _split(text: str) -> tuple[str, str, bool]:
 
 
 _MANAGED_KEYS = frozenset({"teresis_id", "scope", "kind", "key", "origin", "agent", "tags", "created",
-                           "updated", "revision", "checksum"})
+                           "updated", "revision", "checksum", "citation"})
 _TOP_KEY = re.compile(r"^([^\s#\-][^:]*?):(?:\s|$)(.*)$")
 
 
@@ -143,6 +144,7 @@ def render(m: Memory, body: str, created: float, user_fm: list[str] | None = Non
     if m.key:
         lines.append(f"key: {_q(m.key)}")
     lines.append(f"origin: {_prov.effective_origin(m.meta, m.source, m.kind)}")
+    lines.append(f"citation: {_q(citation(m))}")
     if m.agent:
         lines.append(f"agent: {_q(m.agent)}")
     user_tags = any(_TOP_KEY.match(x) and x.startswith("tags:") for x in user_fm or ())
