@@ -58,6 +58,25 @@ After an upgrade from a plugin that wrote USER facts to the shared `user` scope,
 where they are and are not read by default; the provider logs a warning and `teresis hermes install
 --activate` prints the command to keep reading them (`extra_scopes: user`).
 
+### Compatibility with 0.6.1
+
+Nothing is moved, copied or deleted by the upgrade. What changes for a profile set up with 0.6.1:
+
+- **Activated with 0.6.1** (`db_path` pinned, any `scope`): the profile keeps its database and
+  scope, so its own memories are recalled as before. USER facts that 0.6.1 saved to the shared
+  `user` scope are not read until you run the printed command, which adds `user` to
+  `extra_scopes` and keeps any scopes already there. New USER facts go to the profile's own scope.
+- **Set up through Hermes with an empty `db_path`**: `teresis hermes install --activate` stops and
+  asks you to choose `--db <shared path>` (keep) or the profile's own file (start private).
+- **Several profiles on one shared database**: 0.6.1 shared USER facts between all of them, and
+  profiles with the same name and `scope` (for example two Hermes homes both using `default`)
+  shared everything. After the upgrade, USER facts are per profile; same-name, same-scope
+  profiles on one file still share their memories, because they write to the same scope. Give
+  them different databases or scopes to separate them.
+- **Unreleased preview builds of this change** wrote custom-scope USER facts to `<scope>/user`
+  (for example `project/alpha/user`). This release uses `hermes/<profile>/user/<scope>`. To keep
+  reading preview rows, add that scope to `extra_scopes`.
+
 `shared` also honours `TERESIS_DB` from the profile's `.env`, which Hermes loads before the
 provider starts.
 
