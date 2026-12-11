@@ -143,7 +143,8 @@ def run(store, scope, client, operation, args):
         current = _artifact(conn, task_id, artifact_id=args.get("artifact_id"))
     if current:
         artifact = dict(current)
-        if digest(artifact["content"]) != artifact["sha256"]:
+        if (digest(artifact["content"]) != artifact["sha256"]
+                or (artifact["status"] == "task_verified" and artifact["sha256"] != offer["expected_sha256"])):
             artifact["status"] = "failed"
     else:
         artifact = {"status": "planned", "artifact_id": None}

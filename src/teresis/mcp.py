@@ -740,12 +740,17 @@ class Server:
             self._require_scopes(scope)
             if write:
                 self._require_write(scope)
-            if op != "recheck" and not self.store._q(
-                "SELECT 1 FROM sqlite_master WHERE name='decision_terms' AND type='table'"
-            ):
-                if not write:
+            if op != "recheck":
+                has_table = bool(self.store._q(
+                    "SELECT 1 FROM sqlite_master WHERE name='decision_terms' AND type='table'"
+                ))
+                if not has_table and not write:
                     raise ValueError("no workflow records in this scope")
-                _execute_schema(self.store._conn, handoff.SCHEMA + decisions.SCHEMA)
+                if write and (not has_table or self.store._q(
+                    "SELECT count(*) FROM sqlite_master WHERE type='trigger' "
+                    "AND name IN ('decision_expire','handoff_subject_edit')"
+                )[0][0] < 2):
+                    _execute_schema(self.store._conn, handoff.SCHEMA + decisions.SCHEMA)
             if name == "memory_handoff":
                 data = handoff.run(self.store, scope, self.client, op, args)
             elif op == "record":

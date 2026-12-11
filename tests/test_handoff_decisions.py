@@ -344,6 +344,13 @@ os._exit(22)
         self.assertEqual(self.call("handoff", "resume", id=self.task)["status"], "failed")
         self.assertEqual(self.call("handoff", "verify", client="verifier", id=self.task,
                                    artifact_id=resub["artifact_id"])["status"], "failed")
+        # Replacing BOTH content and sha256 together on a verified row must still fail on resume.
+        alt = "replacement bytes"
+        alt_sha = hashlib.sha256(alt.encode()).hexdigest()
+        with self.store._write() as c:
+            c.execute("UPDATE handoff_artifacts SET content=?, sha256=?, status='task_verified' WHERE artifact_id=?",
+                      (alt, alt_sha, resub["artifact_id"]))
+        self.assertEqual(self.call("handoff", "resume", client="reader", id=self.task)["status"], "failed")
 
     def test_sync_edit_and_revert_keeps_stale_handoff_invalid_and_unambiguous_resume(self):
         from teresis.sync import merge
@@ -395,3 +402,24 @@ os._exit(22)
         self.assertEqual(ev[0]["id"], self.task)
         self.assertEqual(ev[0]["previous_id"], src)
         self.assertIsNone(ev[0]["replacement_id"])
+
+    def test_upgrade_installs_missing_workflow_triggers_before_writes(self):
+        from teresis.sync import merge
+
+        src = self.memory("live permit")
+        self.offer("good bytes")
+        self.record([{"source_id": src}])
+        self.call("handoff", "accept", client="worker", id=self.task)
+        art = self.call("handoff", "submit", client="worker", id=self.task, content="good bytes")
+        # Simulate an older workflow database that has decision_terms but lacks the two new triggers.
+        self.store._conn.execute("DROP TRIGGER IF EXISTS decision_expire")
+        self.store._conn.execute("DROP TRIGGER IF EXISTS handoff_subject_edit")
+        # Expiring the source must reinstall triggers before the write and emit a recheck event.
+        self.store.update(src, expires_at=self.store.clock() - 1)
+        self.assertEqual(len(self.events(changed_id=src)), 1)
+        # Sync edit + revert must also keep the stale handoff invalid.
+        row = next(r for r in self.store.export() if r["id"] == self.task)
+        merge(self.store, [{**row, "content": "Edited text", "updated_at": row["updated_at"] + 100}])
+        merge(self.store, [{**row, "content": row["content"], "updated_at": row["updated_at"] + 200}])
+        with self.assertRaisesRegex(ValueError, "no current handoff"):
+            self.call("handoff", "verify", client="verifier", id=self.task, artifact_id=art["artifact_id"])
