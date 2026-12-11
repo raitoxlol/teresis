@@ -239,6 +239,7 @@ class MemoryStore:
         # (where, params, generation) -> ((visible rows, average length), {term: document count})
         self._stats_cache: OrderedDict[tuple, tuple[tuple[int, float], dict[str, int]]] = OrderedDict()
         self._have_changes = False
+        self._last_change_head: tuple[int, int, int] | None = None
         self._shared_docs = WeakValueDictionary()
         self._write_masks: OrderedDict = OrderedDict()
         # Each slot represents one SQL visibility predicate.
@@ -425,8 +426,12 @@ class MemoryStore:
             try:
                 if not nested and not self._link_explicit:  # it could not be added on open
                     adding = _add_link_explicit(self._conn)
-                if not nested and not self._have_changes:
+                if not nested and (not self._have_changes or not self._has_change_window(self._conn)):
+                    if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='index_changes'").fetchone():
+                        if not any(r[1] == "tag" for r in self._conn.execute("PRAGMA table_info(index_changes)")):
+                            self._conn.execute("DROP TABLE index_changes")
                     _execute_schema(self._conn, INDEX_SCHEMA)
+                    self._have_changes = False
                 yield self._conn
             except BaseException:
                 self._tx_depth -= 1
@@ -442,6 +447,9 @@ class MemoryStore:
                 self._conn.execute(f"RELEASE {sp}" if nested else "COMMIT")
                 if not nested and not self._have_changes:
                     self._scope_index_cache.clear()
+                    self._write_masks.clear()
+                    self._shared_docs.clear()
+                    self._last_change_head = None
                     self._have_changes = True
                 if adding:
                     self._link_explicit = True
@@ -768,10 +776,14 @@ class MemoryStore:
         threshold = min(self.w.dup_jaccard, self.w.refine_containment)
         if self._tx_depth != 1 or not self._have_changes or not threshold > 0:
             return True
+        head = self._change_head()
+        if head is None:
+            return True
         key = (scope, kind)
-        seq = self._change_seq()
         cached = self._write_masks.get(key)
-        changed = self._changed_ids(cached[0], seq) if cached else None
+        changed = self._changed_ids(cached[0], head) if cached else None
+        if cached and changed is None:
+            self._invalidate_change_caches()
         masks = cached[1] if changed is not None else {}
         if changed is None or changed:
             predicate = "scope=? AND kind=? AND superseded_by IS NULL AND deleted_at IS NULL"
@@ -785,7 +797,7 @@ class MemoryStore:
                 old = T.term_set(content)
                 if old:
                     masks[rid] = (len(old), self._term_mask(old))
-        self._write_masks[key] = seq, masks
+        self._write_masks[key] = head, masks
         self._write_masks.move_to_end(key)
         while len(self._write_masks) > 64:
             self._write_masks.popitem(last=False)
@@ -1862,11 +1874,16 @@ class MemoryStore:
         # Old read-only stores lack the optional change window. The ordinary
         # generation key keeps them correct until a writer installs it.
         if not self._have_changes and self._has_change_window(self._conn):
-            self._scope_index_cache.clear()
+            self._invalidate_change_caches()
             self._have_changes = True
-        seq = self._change_seq() if self._have_changes else 0
-        if self._have_changes:
+        head = self._change_head() if self._have_changes else None
+        if self._have_changes and head is None:
+            # In-place restore replaced the file with a pre-journal snapshot.
+            self._invalidate_change_caches()
+            self._have_changes = False
+        if self._have_changes and head is not None:
             key = (base_where, tuple(base_params[1:] if live else base_params))
+            self._sync_peer_purges(head, current_key=key)
         else:
             generation = (self._conn.total_changes - self._touch_changes, self._q("PRAGMA data_version")[0][0])
             if live:
@@ -1874,7 +1891,7 @@ class MemoryStore:
             key = (base_where, tuple(params), generation)
         idx = self._scope_index_cache.get(key)
         if idx is not None:
-            changed = self._changed_ids(idx.seq, seq)
+            changed = self._changed_ids(idx.seq, head) if self._have_changes and head is not None else set()
             if changed is not None:
                 if self._have_changes and live and at != idx.at:
                     if at < idx.at:
@@ -1887,11 +1904,13 @@ class MemoryStore:
                 if changed:
                     rows = self._index_rows(base_where, base_params, changed)
                     self._update_index(idx, changed, rows)
-                idx.seq, idx.at = seq, at
+                idx.seq, idx.at = head, at
                 if 20 <= idx.total <= _classical._INDEX_MAX_ROWS:
                     self._scope_index_cache.move_to_end(key)
                     return idx
-            del self._scope_index_cache[key]
+            elif self._have_changes:
+                self._invalidate_change_caches()
+            self._scope_index_cache.pop(key, None)
         if generation is None:
             generation = (self._conn.total_changes - self._touch_changes, self._q("PRAGMA data_version")[0][0])
         if live:
@@ -1913,25 +1932,90 @@ class MemoryStore:
             return None
         idx = _classical.ScopeIndex()
         self._update_index(idx, (), self._index_rows(base_where, base_params))
-        idx.seq, idx.at = seq, at
+        idx.seq, idx.at = head, at
         self._scope_index_cache[key] = idx
         while len(self._scope_index_cache) > 32 or sum(i.total for i in self._scope_index_cache.values()) > 96_000:
             self._scope_index_cache.popitem(last=False)
         return idx
 
+    def _invalidate_change_caches(self) -> None:
+        self._scope_index_cache.clear()
+        self._write_masks.clear()
+        self._shared_docs.clear()
+        self._stats_cache.clear()
+        self._last_change_head = None
+
     @staticmethod
     def _has_change_window(c):
-        return c.execute("SELECT 1 FROM sqlite_master WHERE name='index_mem_update'").fetchone() is not None
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='index_mem_update'").fetchone() is None:
+            return False
+        return any(r[1] == "tag" for r in c.execute("PRAGMA table_info(index_changes)"))
+
+    def _change_head(self):
+        try:
+            row = self._conn.execute("SELECT seq, tag FROM index_changes ORDER BY seq DESC LIMIT 1").fetchone()
+            dv = self._conn.execute("PRAGMA data_version").fetchone()[0]
+        except sqlite3.OperationalError:
+            return None
+        return (int(row[0]), int(row[1]), int(dv)) if row is not None else (0, 0, int(dv))
 
     def _change_seq(self):
-        return self._conn.execute("SELECT coalesce(max(seq), 0) FROM index_changes").fetchone()[0]
+        head = self._change_head()
+        return head[0] if head is not None else 0
 
     def _changed_ids(self, previous, current):
-        if previous == current:
-            return set()
-        if not 0 < current - previous <= INDEX_CHANGE_WINDOW:
+        if not isinstance(previous, tuple) or not isinstance(current, tuple):
             return None
-        return {r[0] for r in self._conn.execute("SELECT rid FROM index_changes WHERE seq > ?", [previous])}
+        prev_seq, prev_tag, prev_dv = previous
+        curr_seq, curr_tag, curr_dv = current
+        if prev_seq == 0:
+            if curr_seq == 0:
+                return set() if curr_dv == prev_dv else None
+            if curr_dv != prev_dv or curr_seq > INDEX_CHANGE_WINDOW:
+                return None
+            try:
+                return {r[0] for r in self._conn.execute("SELECT rid FROM index_changes WHERE seq > 0")}
+            except sqlite3.OperationalError:
+                return None
+        if curr_seq < prev_seq or curr_seq - prev_seq > INDEX_CHANGE_WINDOW:
+            return None
+        try:
+            anchor = self._conn.execute("SELECT tag FROM index_changes WHERE seq = ?", [prev_seq]).fetchone()
+            if anchor is None or int(anchor[0]) != prev_tag:
+                return None
+            if curr_seq == prev_seq:
+                return set() if curr_tag == prev_tag else None
+            return {r[0] for r in self._conn.execute("SELECT rid FROM index_changes WHERE seq > ?", [prev_seq])}
+        except sqlite3.OperationalError:
+            return None
+
+    def _sync_peer_purges(self, head, *, current_key=None) -> None:
+        prev = self._last_change_head
+        self._last_change_head = head
+        if prev is None or prev == head:
+            return
+        changed = self._changed_ids(prev, head)
+        if changed is None:
+            self._invalidate_change_caches()
+            self._last_change_head = head
+            return
+        if not changed or (not self._scope_index_cache and not self._write_masks and not self._shared_docs):
+            return
+        present = {r[0] for r in self._conn.execute(
+            "SELECT rowid FROM memories WHERE rowid IN (SELECT value FROM json_each(?))",
+            [json.dumps(list(changed))],
+        )}
+        purged = changed - present
+        if not purged:
+            return
+        for rid in purged:
+            self._shared_docs.pop(rid, None)
+        for _, masks in self._write_masks.values():
+            for rid in purged:
+                masks.pop(rid, None)
+        for k, other in list(self._scope_index_cache.items()):
+            if k != current_key and any(rid in other.docs for rid in purged):
+                del self._scope_index_cache[k]
 
     def _expired_count(self, at):
         return self._conn.execute("SELECT count(*) FROM memories WHERE expires_at <= ?", [at]).fetchone()[0]

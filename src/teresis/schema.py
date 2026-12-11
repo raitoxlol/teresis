@@ -13,7 +13,11 @@ _PORTER_TOKENIZER = "tokenize='porter unicode61 remove_diacritics 2'"
 # A reader that falls behind the window rebuilds from its own visible snapshot.
 INDEX_CHANGE_WINDOW = 2048
 INDEX_SCHEMA = f"""
-CREATE TABLE IF NOT EXISTS index_changes (seq INTEGER PRIMARY KEY, rid INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS index_changes (
+    seq INTEGER PRIMARY KEY,
+    rid INTEGER NOT NULL,
+    tag INTEGER NOT NULL DEFAULT (random())
+);
 CREATE TRIGGER IF NOT EXISTS index_changes_trim AFTER INSERT ON index_changes BEGIN
     DELETE FROM index_changes WHERE seq = new.seq - {INDEX_CHANGE_WINDOW};
 END;

@@ -199,3 +199,83 @@ class IncrementalIndexTests(unittest.TestCase):
                     f"WHERE {where} GROUP BY m.rowid ORDER BY n DESC, m.rowid", [*grams, *params])
                 expected = [(mid, n / len(grams)) for mid, n in rows if n / len(grams) >= self.s.w.min_trigram_overlap]
                 self.assertEqual(list(self.s._trigram_scores(tq, idx, where, params, 30).items()), expected[:30])
+
+    def test_in_place_backup_restore_invalidates_recall_masks_and_pre_journal_snapshots(self):
+        from contextlib import closing
+        import sqlite3
+
+        def copy_db(src, dst):
+            with closing(sqlite3.connect(src)) as s_conn, closing(sqlite3.connect(dst)) as d_conn:
+                s_conn.backup(d_conn)
+
+        target = self.path.parent / "restore_target.db"
+        backup = self.path.parent / "restore_backup.db"
+        with MemoryStore(target, clock=lambda: 1000, embedder=None, reranker=None) as w:
+            for i in range(23):
+                w.remember(f"bamboo inventory counter batch{i}", key=f"filler{i}", scope="project/a")
+        copy_db(target, backup)
+        # 1. Divergent same-seq and forward-seq restores into same inode.
+        with MemoryStore(target, clock=lambda: 1000, embedder=None, reranker=None) as reader, \
+                MemoryStore(backup, clock=lambda: 1000, embedder=None, reranker=None) as branch:
+            reader.remember("zirconium monorail survey", key="last", scope="project/a")
+            branch.remember("kookaburra mangrove study", key="last", scope="project/a")
+            self.assertTrue(reader.recall("zirconium", scope="project/a", inherit=False, touch=False))
+            copy_db(backup, target)
+            self.assertEqual([m.content for m in reader.recall("kookaburra", scope="project/a", inherit=False, touch=False)],
+                             ["kookaburra mangrove study"])
+            self.assertEqual(reader.recall("zirconium", scope="project/a", inherit=False, touch=False), [])
+            # Divergent forward-seq restore (branch adds another row after diverging at seq 24).
+            branch.remember("wildflowers canyon survey", key="flowers", scope="project/a")
+            reader.remember("obsolete local row", key="extra", scope="project/a")
+            copy_db(backup, target)
+            self.assertEqual([m.content for m in reader.recall("wildflowers", scope="project/a", inherit=False, touch=False)],
+                             ["wildflowers canyon survey"])
+            # Pre-journal backup restore (no index_changes table) recovers cleanly.
+            with closing(sqlite3.connect(backup)) as bc, bc:
+                bc.execute("DROP TRIGGER IF EXISTS index_mem_insert")
+                bc.execute("DROP TRIGGER IF EXISTS index_mem_update")
+                bc.execute("DROP TRIGGER IF EXISTS index_mem_delete")
+                bc.execute("DROP TRIGGER IF EXISTS index_mem_replace")
+                bc.execute("DROP TRIGGER IF EXISTS index_mem_rekey")
+                bc.execute("DROP TRIGGER IF EXISTS index_changes_trim")
+                bc.execute("DROP TABLE IF EXISTS index_changes")
+            copy_db(backup, target)
+            self.assertEqual([m.content for m in reader.recall("kookaburra", scope="project/a", inherit=False, touch=False)],
+                             ["kookaburra mangrove study"])
+        # 2. Divergent write masks.
+        m_target, m_backup = self.path.parent / "mask_t.db", self.path.parent / "mask_b.db"
+        with MemoryStore(m_target, clock=lambda: 1000, embedder=None, reranker=None) as w:
+            w.remember("walrus dolphins badgers turtles", scope="a", kind="episode")
+        with MemoryStore(m_backup, clock=lambda: 1000, embedder=None, reranker=None) as w:
+            old = w.remember("aurora telemetry indexes lunar signals", scope="a", kind="episode")
+        with MemoryStore(m_target, clock=lambda: 1000, embedder=None, reranker=None) as warm:
+            warm.remember("walrus dolphins badgers turtles and", scope="a", kind="episode")
+            copy_db(m_backup, m_target)
+            res = warm.remember("aurora telemetry indexes lunar signals red green violet amber jade snow dusk mauve",
+                                scope="a", kind="episode")
+            self.assertEqual((res.status, res.replaced), ("refined", [old.id]))
+
+    def test_peer_hard_forget_evicts_forgotten_text_from_all_warm_scope_caches(self):
+        db = self.path.parent / "peer_purge.db"
+        with MemoryStore(db, clock=lambda: 1000, embedder=None, reranker=None) as w:
+            for i in range(23):
+                w.remember(f"bamboo propagation cultivar{i}", scope="project/a", key=f"filler{i}")
+            target_id = w.remember("camellia hardforgetcanary", scope="project/a", key="camellia").id
+        ts = 1000
+        for ro in (False, True):
+            with MemoryStore(db, clock=lambda: ts, read_only=ro, embedder=None, reranker=None) as reader:
+                self.assertTrue(reader.recall("hardforgetcanary", scope="project/a", inherit=False, touch=False))
+                self.assertTrue(reader.recall("hardforgetcanary", scope="project/a/child", inherit=True, touch=False))
+                self.assertTrue(reader.recall("hardforgetcanary", scope="project/a", inherit=False, as_of=ts, touch=False))
+                self.assertEqual(len(reader._scope_index_cache), 3)
+                with MemoryStore(db, clock=lambda: ts + 1, embedder=None, reranker=None) as peer:
+                    peer.forget(target_id, hard=True)
+                self.assertEqual(reader.recall("hardforgetcanary", scope="project/a", inherit=False, touch=False), [])
+                retained = [k for k, idx in reader._scope_index_cache.items()
+                            if any(d.mid == target_id for d in idx.docs.values())]
+                self.assertEqual(retained, [])
+                self.assertFalse(any(d.mid == target_id for d in reader._shared_docs.values()))
+            if not ro:
+                ts = 1002
+                with MemoryStore(db, clock=lambda: ts, embedder=None, reranker=None) as w:
+                    target_id = w.remember("camellia hardforgetcanary", scope="project/a", key="camellia").id
