@@ -416,3 +416,78 @@ class CaptureTests(unittest.TestCase):
         hits = self.call(self.p, "memory_recall", query="lavender review")["memories"]
         self.assertEqual([m["id"] for m in hits], [mid])
         self.assertEqual(self.p._store.get(original.id).superseded_by, mid)
+
+    def test_carried_forward_compacted_turns_stay_readable_and_rebind(self):
+        carried_u = "Carried forward requirement: keep the emerald valve sealed."
+        carried_a = "Acknowledged emerald valve requirement."
+        path = self.native_messages([("user", DETAIL), ("assistant", REPLY),
+                                     ("user", carried_u), ("assistant", carried_a)])
+        msgs = [
+            {"role": "user", "content": DETAIL, "message_uid": "u1", "timestamp": 1700000001.0},
+            {"role": "assistant", "content": REPLY, "message_uid": "u2", "timestamp": 1700000002.0},
+            {"role": "user", "content": carried_u, "message_uid": "u3", "timestamp": 1700000003.0},
+            {"role": "assistant", "content": carried_a, "message_uid": "u4", "timestamp": 1700000004.0},
+        ]
+        with closing(sqlite3.connect(path)) as db, db:
+            for idx, m in enumerate(msgs, 1):
+                db.execute("UPDATE messages SET message_uid=?, timestamp=? WHERE id=?",
+                           (m["message_uid"], m["timestamp"], idx))
+        self.p.on_pre_compress(msgs, require_checkpoint=True)
+        u_hit = self.found(carried_u, "emerald valve")
+        a_hit = self.found(carried_a, "emerald valve")
+        # Simulate Hermes archive_and_compact(tail_count=2): summarize rows 1-2, carry rows 3-4 to new IDs 5-6.
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE messages SET active=0, compacted=1 WHERE id IN (1, 2)")
+            db.execute("UPDATE messages SET active=0, compacted=0 WHERE id IN (3, 4)")
+            db.execute(
+                "INSERT INTO messages(id, session_id, role, content, timestamp, message_uid, active, compacted, _compressed_summary) "
+                "VALUES (5, 'release', 'user', ?, 1700000003.0, 'u3', 1, 0, 0), "
+                "       (6, 'release', 'assistant', ?, 1700000004.0, 'u4', 1, 0, 0)",
+                (carried_u, carried_a),
+            )
+        got = self.call(self.p, "memory_get", ids=[u_hit.id, a_hit.id])["memories"]
+        self.assertEqual({m["id"] for m in got}, {u_hit.id, a_hit.id})
+        recalled = self.call(self.p, "memory_recall", query="emerald valve")["memories"]
+        self.assertTrue({u_hit.id, a_hit.id} <= {m["id"] for m in recalled})
+        # A second checkpoint cleanly rebinds to the new physical row IDs.
+        self.p.on_pre_compress(msgs[2:], require_checkpoint=True)
+        refs = dict(self.p._store._q("SELECT memory_id, native_id FROM hermes_native_refs WHERE memory_id IN (?,?)",
+                                     [u_hit.id, a_hit.id]))
+        self.assertEqual(refs, {u_hit.id: 5, a_hit.id: 6})
+
+    def test_exported_live_and_soft_forgotten_turns_preserve_replay_aliases(self):
+        # 1. Live UID-identified turn -> export -> restore -> drop native -> hard-forget -> re-export -> restore -> anonymous replay blocked.
+        turn_text = "Keep the obsidian gateway offline until midnight."
+        path = self.native_messages([("user", turn_text)])
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE messages SET message_uid='uid-obs', timestamp=1700000010.0 WHERE id=1")
+        self.p.sync_turn(turn_text, "", messages=[{"role": "user", "content": turn_text,
+                                                   "message_uid": "uid-obs", "timestamp": 1700000010.0}])
+        exported_live = list(self.p._store.export())
+
+        p2 = self.provider(db_path=str(self.root / "db2.db"))
+        p2._store.import_(exported_live)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("DELETE FROM messages WHERE id=1")
+        restored_id = exported_live[0]["id"]
+        self.call(p2, "memory_forget", id=restored_id, hard=True)
+        exported_tomb = [*p2._store.export(), *sync.tombstone_records(p2._store)]
+
+        p3 = self.provider(db_path=str(self.root / "db3.db"))
+        p3._store.import_(exported_tomb)
+        p3.sync_turn(turn_text, "")
+        self.assertEqual(self.call(p3, "memory_recall", query="obsidian gateway")["memories"], [])
+
+        # 2. Soft-forgotten stored copy -> export -> restore -> anonymous replay stays suppressed.
+        copy_text = "Never restart the saffron daemon during backups."
+        p4 = self.provider(db_path=str(self.root / "db4.db"))
+        p4.sync_turn(copy_text, "")
+        copied = p4._store.recall("saffron daemon", scope=p4._scope)[0]
+        self.call(p4, "memory_forget", id=copied.id, hard=False)
+        exported_soft = list(p4._store.export())
+
+        p5 = self.provider(db_path=str(self.root / "db5.db"))
+        p5._store.import_(exported_soft)
+        p5.sync_turn(copy_text, "")
+        self.assertEqual(self.call(p5, "memory_recall", query="saffron daemon")["memories"], [])
+        self.assertNotIn("saffron daemon", p5.prefetch("saffron daemon"))

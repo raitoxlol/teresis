@@ -2948,14 +2948,30 @@ class MemoryStore:
 
     def export(self, *, scope: str | Sequence[str] | None = None) -> Iterator[dict[str, Any]]:
         where, params = self._scope_filter(scope, False)
+        keys_by_id: dict[str, list[str]] = {}
+        if self._q("SELECT 1 FROM sqlite_master WHERE name='hermes_source_keys'"):
+            for mid, key in self._q(
+                f"SELECT h.memory_id, h.key FROM hermes_source_keys h JOIN memories m ON m.id=h.memory_id WHERE {where}",
+                params,
+            ):
+                keys_by_id.setdefault(mid, []).append(key)
         for r in self._q(f"SELECT m.* FROM memories m WHERE {where} ORDER BY created_at", params):
-            yield Memory.from_row(r).to_dict()
+            d = Memory.from_row(r).to_dict()
+            if keys := keys_by_id.get(d["id"]):
+                d["hermes_source_keys"] = keys
+            yield d
 
     def import_(self, records: Iterable[dict[str, Any]]) -> int:
         """Restore an export verbatim (ids, history and timestamps preserved)."""
         n = 0
         records = list(records)
         tombs = [r for r in records if isinstance(r, dict) and r.get("tombstone")]
+        record_keys: dict[str, list[str]] = {}
+        for r in records:
+            if isinstance(r, dict) and not r.get("tombstone") and isinstance(r.get("hermes_source_keys"), list):
+                mid = str(r.get("id") or "")
+                if mid:
+                    record_keys.setdefault(mid, []).extend(r["hermes_source_keys"])
         records = [_import_record(r) for r in records
                    if isinstance(r, dict) and not r.get("tombstone")]
         claims: dict[str, str] = {}
@@ -3057,6 +3073,8 @@ class MemoryStore:
                                 " WHERE id=?",
                                 [new_sup, d.get("superseded_at") if new_sup else None, new_del, d["id"]],
                             )
+                        if keys := record_keys.get(d["id"]):
+                            _capture.save_source_keys(c, d["id"], keys)
                     continue
                 tags = d.get("tags") or []
                 c.execute(
@@ -3072,6 +3090,8 @@ class MemoryStore:
                         d.get("superseded_by"), d.get("superseded_at"), d.get("deleted_at"),
                     ],
                 )
+                if keys := record_keys.get(d["id"]):
+                    _capture.save_source_keys(c, d["id"], keys)
                 inserted = c.execute("SELECT changes()").fetchone()[0]
                 n += inserted
                 if inserted:

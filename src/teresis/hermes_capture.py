@@ -170,11 +170,18 @@ class NativeDialogue:
         result = db.execute("""INSERT INTO hermes_native_refs
             SELECT id, ?, ?, ?, ?, ?, ?, ? FROM memories
             WHERE id=? AND scope=? AND source=? AND kind='episode' AND deleted_at IS NULL AND content=?
-            AND json_extract(meta, '$.message_id')=? AND json_extract(meta, '$.observed_at')=?
+            AND (json_extract(meta, '$.message_id')=?
+                 OR (? IS NOT NULL AND json_extract(meta, '$.message_uid')=?))
+            AND json_extract(meta, '$.observed_at')=?
             AND (json_extract(meta, '$.native_digest') IS NULL OR json_extract(meta, '$.native_digest')=?)
-            ON CONFLICT(memory_id) DO NOTHING""",
+            ON CONFLICT(memory_id) DO UPDATE SET native_id=excluded.native_id
+            WHERE hermes_native_refs.home=excluded.home AND hermes_native_refs.session=excluded.session
+              AND hermes_native_refs.role=excluded.role AND hermes_native_refs.native_uid IS NOT NULL
+              AND hermes_native_refs.native_uid=excluded.native_uid
+              AND hermes_native_refs.stamp=excluded.stamp AND hermes_native_refs.digest=excluded.digest""",
                             [*binding, mid, self.scope, NATIVE, f"Hermes dialogue reference {mid}",
-                             row["id"], row["timestamp"], self.binding_digest(session, role, body)])
+                             row["id"], row["message_uid"], row["message_uid"], row["timestamp"],
+                             self.binding_digest(session, role, body)])
         return bool(result.rowcount or db.execute(
             "SELECT 1 FROM hermes_native_refs WHERE memory_id=? AND home=? AND session=? AND role=?"
             " AND native_id=? AND native_uid IS ? AND stamp=? AND digest=?", [mid, *binding]).fetchone())
@@ -197,7 +204,8 @@ class NativeDialogue:
                 # Only read the rows this request may see. Reopen every time so an unlinked
                 # profile database, rewound row or changed original cannot serve stale bytes.
                 sql = (f"SELECT id, message_uid, session_id, timestamp, role, content FROM messages WHERE {self._visible(db)} "
-                       "AND _compressed_summary=0 AND id IN (SELECT value FROM json_each(?))")
+                       "AND _compressed_summary=0 AND (id IN (SELECT value FROM json_each(?)) "
+                       "OR (message_uid IS NOT NULL AND message_uid IN (SELECT value FROM json_each(?))))")
                 args = []
                 if terms and db.execute("SELECT 1 FROM sqlite_master WHERE name='messages_fts'").fetchone():
                     sql += (" AND EXISTS (SELECT 1 FROM messages_fts"
@@ -213,9 +221,22 @@ class NativeDialogue:
     def _resolve_batches(self, db, sql, args, terms, refs_sql, refs_params, refs):
         while refs:
             native_ids = list({r["native_id"] for r in refs})
-            messages = {m["id"]: m for m in db.execute(sql, [json.dumps(native_ids), *args])}
+            native_uids = list({r["native_uid"] for r in refs if r["native_uid"] is not None})
+            by_id = {}
+            by_uid = {}
+            for m in db.execute(sql, [json.dumps(native_ids), json.dumps(native_uids), *args]):
+                by_id[m["id"]] = m
+                if m["message_uid"] is not None:
+                    key = (m["session_id"], m["role"], m["timestamp"], m["message_uid"])
+                    if key not in by_uid or m["id"] > by_uid[key]["id"]:
+                        by_uid[key] = m
             for ref in refs:
-                msg = messages.get(ref["native_id"])
+                msg = by_id.get(ref["native_id"])
+                if (msg is None or (msg["session_id"], msg["role"], msg["timestamp"], msg["message_uid"]) !=
+                        (ref["session"], ref["role"], ref["stamp"], ref["native_uid"]) or
+                        fingerprint(msg["content"]) != ref["digest"]):
+                    msg = (by_uid.get((ref["session"], ref["role"], ref["stamp"], ref["native_uid"]))
+                           if ref["native_uid"] is not None else None)
                 if (msg is None or (msg["session_id"], msg["role"], msg["timestamp"], msg["message_uid"]) !=
                         (ref["session"], ref["role"], ref["stamp"], ref["native_uid"]) or
                         fingerprint(msg["content"]) != ref["digest"]):

@@ -641,6 +641,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                    "observed_at": stamp if stamp is not None else self._store.clock()}
         if ref:
             details["message_id"] = ref["id"]
+            if ref["message_uid"] is not None:
+                details["message_uid"] = ref["message_uid"]
             details["native_digest"] = native.binding_digest(sid, role, body)
         content = f"{actor}: {body}" if dialogue else body
         indexer = self._capture_indexer

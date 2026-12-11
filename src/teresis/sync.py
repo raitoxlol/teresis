@@ -410,6 +410,12 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 peer_claims.setdefault(mid, claim)
             if isinstance(keys := r.get("hermes_source_keys"), list):
                 peer_capture_keys.setdefault(mid, []).extend(keys)
+    record_capture_keys: dict[str, list[str]] = {}
+    for r in records:
+        if isinstance(r, dict) and not r.get("tombstone") and isinstance(r.get("hermes_source_keys"), list):
+            mid = str(r.get("id") or "")
+            if mid:
+                record_capture_keys.setdefault(mid, []).extend(r["hermes_source_keys"])
     records = [r for r in records if isinstance(r, dict) and not r.get("tombstone")]
 
     def _updated(rec: dict[str, Any]) -> float:
@@ -684,6 +690,8 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                      rec.get("access_count", 0), rec.get("expires_at"), sup_by,
                      sup_at, del_at, rec["content_hash"], rec["id"]],
                 )
+                if keys := record_capture_keys.get(rec["id"]):
+                    _capture.save_source_keys(c, rec["id"], keys)
                 store._link_entities(c, rec["id"], rec["content"], float(rec["updated_at"]))
                 try:
                     merged_meta = json.loads(rec["meta"] or "{}")
@@ -791,6 +799,8 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                  rec.get("access_count", 0), rec.get("expires_at"), rec.get("superseded_by"),
                  rec.get("superseded_at"), rec.get("deleted_at")],
             )
+            if keys := record_capture_keys.get(rec["id"]):
+                _capture.save_source_keys(c, rec["id"], keys)
             store._link_entities(c, rec["id"], rec["content"], float(rec["updated_at"]))
             try:
                 merged_meta = json.loads(rec["meta"] or "{}")
