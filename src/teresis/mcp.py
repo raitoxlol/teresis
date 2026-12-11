@@ -253,6 +253,40 @@ TOOLS: list[dict[str, Any]] = [
     },
 ]
 
+# Only a launcher-named client can publish or inspect local workflow receipts.
+# Keep the same schemas and permissions across stdio, CLI and the Hermes dispatcher.
+_WORKFLOW_ARGS = {
+    "memory_handoff": {"offer": {"id", "expected_sha256"}, "accept": {"id"}, "submit": {"id", "content"},
+                       "verify": {"id", "artifact_id"}, "resume": set()},
+    "memory_decision": {"record": {"id", "basis"}, "inspect": {"id"}, "recheck": set()},
+}
+_WORKFLOW_READS = {"resume", "inspect", "recheck"}
+_TERM = {"type": "object", "properties": {
+    "source_id": {"type": "string"}, "rule": {"enum": ["receipt", "same_text", "at_least"]},
+    "minimum": {"type": "integer"}}, "required": ["source_id"], "additionalProperties": False}
+WORKFLOW_TOOLS = [
+    {"name": name, "description": description, "inputSchema": {
+        "type": "object", "properties": {
+            "operation": {"type": "string", "enum": list(_WORKFLOW_ARGS[name])},
+            "scope": _SCOPE, "id": {"type": "string", "description": "Existing task or decision memory ID."},
+            **properties}, "required": ["operation"], "additionalProperties": False}}
+    for name, description, properties in (
+        ("memory_handoff", "Offer a task with its expected digest, resume, accept, submit UTF-8 text, "
+         "or independently verify one saved artifact.", {
+             "expected_sha256": {"type": "string"}, "artifact_id": {"type": "string"},
+             "content": {"type": "string", "maxLength": 4000}}),
+        ("memory_decision", "Record alternative sufficient groups of source checks. Inspect current support "
+         "or recheck supported-to-unsupported changes after a cursor or by changed receipt.", {
+             "basis": {"type": "array", "items": {"type": "array", "items": _TERM}},
+             "changed_id": {"type": "string"}, "after": {"type": "integer", "minimum": 0}}))
+]
+
+
+def workflow_write(name, args):
+    return name in _WORKFLOW_ARGS and (not isinstance(args, dict) or not isinstance(args.get("operation"), str)
+                                       or args["operation"] not in _WORKFLOW_READS)
+
+
 _READONLY = {"memory_recall", "memory_get", "memory_timeline", "memory_graph", "memory_context",
              "memory_history", "memory_stats", "memory_conflicts", "memory_dream", "memory_why"}
 for _t in TOOLS:
@@ -681,9 +715,52 @@ class Server:
     def _read_scope(self, args: dict) -> str | list[str]:
         return args.get("scope") or self.read_scopes
 
+    def _workflow(self, name, args):
+        from . import decisions, handoff
+        from .schema import _execute_schema
+
+        if not self.client:
+            raise PermissionError("this operation requires a launcher-configured client")
+        if not isinstance(args, dict):
+            raise ValueError("expected an object of workflow arguments")
+        op = args.get("operation")
+        if not isinstance(op, str) or op not in _WORKFLOW_ARGS[name]:
+            raise ValueError("unknown operation")
+        required = _WORKFLOW_ARGS[name][op]
+        optional = {"resume": {"id", "artifact_id"}, "recheck": {"changed_id", "after"}}.get(op, set())
+        if not required <= args.keys() or args.keys() - required - optional - {"scope", "operation"}:
+            raise ValueError(f"invalid arguments for {op}; required fields: {', '.join(sorted(required))}")
+        scope = args.get("scope", self.write_scope)
+        if not isinstance(scope, str) or not scope:
+            raise ValueError("expected one exact scope")
+        write = workflow_write(name, args)
+        with self.store.transaction() if write else self.store._snapshot():
+            # Refresh under the same DB lock/snapshot as the operation.
+            self._grants = _clients.load_or_deny(self.store, self.client)
+            self._require_scopes(scope)
+            if write:
+                self._require_write(scope)
+            if op != "recheck" and not self.store._q(
+                "SELECT 1 FROM sqlite_master WHERE name='decision_terms' AND type='table'"
+            ):
+                if not write:
+                    raise ValueError("no workflow records in this scope")
+                _execute_schema(self.store._conn, handoff.SCHEMA + decisions.SCHEMA)
+            if name == "memory_handoff":
+                data = handoff.run(self.store, scope, self.client, op, args)
+            elif op == "record":
+                data = decisions.record(self.store, scope, args["id"], args["basis"])
+            elif op == "inspect":
+                data = decisions.inspect(self.store, scope, args["id"])
+            else:
+                data = decisions.recheck(self.store, scope, args.get("changed_id"), args.get("after", 0))
+        return json.dumps(data, ensure_ascii=False), data
+
     def call_tool(self, name: str, a: dict[str, Any]) -> tuple[str, Any]:
         self._grants = None  # read the owner's grants again: a revoke applies to this call
         try:
+            if name in _WORKFLOW_ARGS:
+                return self._workflow(name, a)
             self._check_writes(name, a)
             return self._call_tool(name, a)
         except RevisionConflict as exc:
@@ -1006,7 +1083,7 @@ class Server:
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
-                result = {"tools": TOOLS}
+                result = {"tools": TOOLS + WORKFLOW_TOOLS if self.client else TOOLS}
             elif method == "tools/call":
                 tool_name = params.get("name")
                 if not tool_name:

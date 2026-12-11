@@ -1,0 +1,200 @@
+"""Receipt-backed sufficient sets. Each inner group is AND, the outer list is OR.
+
+Source changes stage each affected subject once. The outer SQLite transaction
+publishes its supported-to-unsupported transitions with the source receipts.
+"""
+from __future__ import annotations
+
+from .handoff import live_memory
+
+# A number is a whole canonical signed 64-bit decimal, never SQLite's coercion
+# of a prefix ('80 seats') or its silent saturation on overflow.
+_MATCH = """
+    CASE t.rule
+        WHEN 'receipt' THEN m.id=t.anchor
+        WHEN 'same_text' THEN m.content=anchor.content
+        WHEN 'at_least' THEN CAST(CAST(m.content AS INTEGER) AS TEXT)=m.content
+                             AND CAST(m.content AS INTEGER)>=t.minimum
+    END
+"""
+SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS decision_terms (
+    subject TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    group_no INTEGER NOT NULL, position INTEGER NOT NULL, anchor TEXT NOT NULL,
+    current_id TEXT, rule TEXT NOT NULL, minimum INTEGER,
+    PRIMARY KEY(subject,group_no,position)
+);
+CREATE INDEX IF NOT EXISTS decision_current ON decision_terms(current_id);
+CREATE INDEX IF NOT EXISTS decision_anchor ON decision_terms(anchor);
+CREATE TABLE IF NOT EXISTS decision_impacts (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    subject TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    previous_id TEXT NOT NULL, replacement_id TEXT, pending INTEGER NOT NULL, supported_until REAL
+);
+CREATE INDEX IF NOT EXISTS decision_pending ON decision_impacts(subject,seq) WHERE pending=1;
+CREATE VIEW IF NOT EXISTS decision_support AS
+    SELECT t.subject, t.group_no, MIN(COALESCE(m.expires_at,1e999)) AS valid_until FROM decision_terms t
+    JOIN memories s ON s.id=t.subject
+    LEFT JOIN memories m ON m.id=t.current_id AND m.scope=s.scope AND m.deleted_at IS NULL
+        AND m.superseded_by IS NULL
+    LEFT JOIN memories anchor ON anchor.id=t.anchor AND anchor.scope=s.scope
+    GROUP BY t.subject,t.group_no HAVING MIN(COALESCE(({_MATCH}),0))=1;
+"""
+
+
+def _change(name, event, when, affected, previous, successor, move=""):
+    # Capture the pre-change support horizon without copying source text or consulting a wall clock.
+    row = "NEW" if event == "INSERT" else "OLD"
+    return f"""
+    CREATE TRIGGER IF NOT EXISTS decision_{name} BEFORE {event} ON memories
+    WHEN ({when}) AND EXISTS (SELECT 1 FROM decision_terms WHERE {affected})
+    BEGIN
+        INSERT INTO decision_impacts(subject,previous_id,replacement_id,pending,supported_until)
+            SELECT DISTINCT t.subject, {previous}, {successor}, 1,
+                (SELECT MAX(valid_until) FROM decision_support WHERE subject=t.subject)
+            FROM decision_terms t JOIN memories s ON s.id=t.subject
+            WHERE ({affected}) AND s.scope={row}.scope;
+        {move}
+    END;
+    """
+
+
+_OWN = "EXISTS (SELECT 1 FROM memories WHERE id=decision_terms.subject AND scope=OLD.scope)"
+_NEXT = "CASE WHEN NEW.deleted_at IS NULL THEN NEW.superseded_by END"
+_WITHDRAWN = "current_id=OLD.id OR (anchor=OLD.id AND rule='same_text' AND current_id IS NOT NULL)"
+SCHEMA += _change("change", "UPDATE OF superseded_by,deleted_at",
+                  "OLD.deleted_at IS NULL AND OLD.superseded_by IS NULL "
+                  "AND (NEW.superseded_by IS NOT NULL OR NEW.deleted_at IS NOT NULL)",
+                  "current_id=OLD.id", "OLD.id", _NEXT,
+                  f"UPDATE decision_terms SET current_id={_NEXT} WHERE current_id=OLD.id AND {_OWN};")
+SCHEMA += _change("forget", "DELETE", "1", _WITHDRAWN, "OLD.id", "NULL",
+                  f"UPDATE decision_terms SET current_id=NULL WHERE ({_WITHDRAWN}) AND {_OWN};")
+SCHEMA += _change("withdraw_anchor", "UPDATE OF deleted_at",
+                  "OLD.superseded_by IS NOT NULL AND OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL",
+                  "anchor=OLD.id AND rule='same_text'", "OLD.id", "NULL",
+                  f"UPDATE decision_terms SET current_id=NULL WHERE anchor=OLD.id AND rule='same_text' AND {_OWN};")
+SCHEMA += _change("edit", "UPDATE OF content,source", "OLD.content<>NEW.content OR OLD.source IS NOT NEW.source",
+                  "current_id=OLD.id OR (anchor=OLD.id AND rule='same_text')", "OLD.id", "OLD.id",
+                  f"""UPDATE decision_terms SET current_id=NULL WHERE anchor=OLD.id AND {_OWN}
+                      AND (rule='receipt' OR (rule='same_text' AND OLD.content<>NEW.content));""")
+SCHEMA += _change("arrival", "INSERT", "1", "current_id=NEW.id", "NEW.id", "NEW.id")
+SCHEMA += """
+CREATE TRIGGER IF NOT EXISTS decision_subject_edit AFTER UPDATE OF content ON memories
+WHEN OLD.content<>NEW.content AND EXISTS (SELECT 1 FROM decision_terms WHERE subject=OLD.id)
+BEGIN
+    DELETE FROM decision_terms WHERE subject=OLD.id;
+    DELETE FROM decision_impacts WHERE subject=OLD.id;
+END;
+"""
+
+
+# One event per subject per transaction. The first mutation supplies the baseline.
+# The last mutation with a still-sufficient group supplies the causal receipt.
+_LOSSES = """
+    SELECT MAX(i.seq) FROM decision_impacts i WHERE i.pending=1 AND i.supported_until>:now
+        AND (SELECT first.supported_until FROM decision_impacts first
+             WHERE first.pending=1 AND first.subject=i.subject ORDER BY first.seq LIMIT 1)>:now
+        AND NOT EXISTS (SELECT 1 FROM decision_support WHERE subject=i.subject AND valid_until>:now)
+    GROUP BY i.subject
+"""
+
+
+def settle(conn, now):
+    """Compare the committed states, even when an import inserts successors last."""
+    if not conn.execute("SELECT 1 FROM decision_impacts WHERE pending=1 LIMIT 1").fetchone():
+        return
+    # Bulk imports can deliver a whole version chain in any order. Follow only
+    # same-scope receipts. UNION terminates malformed cycles; no live end fails closed.
+    conn.execute("""
+        UPDATE decision_terms AS t SET current_id=(
+            WITH RECURSIVE chain(id) AS (
+                SELECT t.current_id UNION SELECT m.superseded_by FROM chain
+                JOIN memories m ON m.id=chain.id JOIN memories s ON s.id=t.subject AND s.scope=m.scope
+                WHERE m.deleted_at IS NULL AND m.superseded_by IS NOT NULL
+            ) SELECT m.id FROM chain JOIN memories m ON m.id=chain.id
+              JOIN memories s ON s.id=t.subject AND s.scope=m.scope
+              WHERE m.superseded_by IS NULL AND m.deleted_at IS NULL LIMIT 1
+        ) WHERE subject IN (SELECT subject FROM decision_impacts WHERE pending=1)
+          AND EXISTS (SELECT 1 FROM memories WHERE id=t.current_id AND superseded_by IS NOT NULL)
+    """)
+    conn.execute("UPDATE decision_impacts SET pending=0,supported_until=NULL, "
+                 "replacement_id=(SELECT m.id FROM memories m JOIN memories s ON s.id=subject AND s.scope=m.scope "
+                 "WHERE m.id=replacement_id) WHERE seq IN (" + _LOSSES + ")", {"now": now})
+    conn.execute("DELETE FROM decision_impacts WHERE pending=1")
+
+
+def support(store, subject):
+    """None for no declared basis, otherwise the live support status."""
+    if not store._q("SELECT 1 FROM decision_terms WHERE subject=? LIMIT 1", (subject,)):
+        return None
+    return bool(store._q("SELECT 1 FROM decision_support WHERE subject=? AND valid_until>? LIMIT 1", (subject, store.clock())))
+
+
+def record(store, scope, subject, groups):
+    row = live_memory(store, scope, subject)
+    if row.kind != "decision" and not store._q("SELECT 1 FROM handoffs WHERE task_id=?", (subject,)):
+        raise ValueError("id must identify a decision memory or an offered handoff")
+    if not isinstance(groups, list) or not 1 <= len(groups) <= 16:
+        raise ValueError("basis must contain 1 to 16 alternatives")
+    terms = []
+    for group_no, group in enumerate(groups):
+        if not isinstance(group, list) or not 1 <= len(group) <= 16:
+            raise ValueError("each alternative needs 1 to 16 source checks")
+        for pos, term in enumerate(group):
+            if not isinstance(term, dict) or set(term) - {"source_id", "rule", "minimum"}:
+                raise ValueError("invalid source check")
+            anchor = term.get("source_id")
+            rule = term.get("rule", "receipt")
+            minimum = term.get("minimum")
+            if not isinstance(anchor, str) or anchor == subject:
+                raise ValueError("expected a separate source memory ID")
+            if rule == "at_least":
+                if type(minimum) is not int or not -(2**63) <= minimum < 2**63:
+                    raise ValueError("at_least needs a signed 64-bit integer minimum")
+            elif rule not in ("receipt", "same_text") or "minimum" in term:
+                raise ValueError("unknown source check or unexpected minimum")
+            terms.append((subject, group_no, pos, anchor, rule, minimum))
+
+    existing = store._q("SELECT subject,group_no,position,anchor,rule,minimum FROM decision_terms "
+                        "WHERE subject=? ORDER BY group_no,position", (subject,))
+    if existing:
+        if terms != list(map(tuple, existing)):
+            raise ValueError("this memory already has a different basis; create a revised decision")
+    else:
+        for anchor in {t[3] for t in terms}:
+            live_memory(store, scope, anchor)
+        store._conn.executemany("INSERT INTO decision_terms(subject,group_no,position,anchor,rule,minimum,current_id) "
+                                "VALUES (?,?,?,?,?,?,?4)", terms)
+        if not support(store, subject):
+            raise ValueError("recording requires at least one sufficient group")
+    return inspect(store, scope, subject)
+
+
+def inspect(store, scope, subject):
+    live_memory(store, scope, subject)
+    terms = store._q("SELECT group_no,anchor AS source_id,m.id AS current_id,rule,minimum FROM decision_terms t "
+                     "LEFT JOIN memories m ON m.id=t.current_id AND m.scope=? "
+                     "WHERE subject=? ORDER BY group_no,position", (scope, subject))
+    return {"id": subject, "supported": support(store, subject), "terms": [dict(t) for t in terms]}
+
+
+def recheck(store, scope, changed_id=None, after=0):
+    if type(after) is not int or not 0 <= after < 2**63:
+        raise ValueError("after must be a nonnegative integer cursor")
+    if changed_id is not None and not isinstance(changed_id, str):
+        raise ValueError("changed_id must be a receipt ID")
+    if not store._q("SELECT 1 FROM sqlite_master WHERE name='decision_impacts' AND type='table'"):
+        return {"rechecks": [], "cursor": after, "more": False}
+    rows = store._q(
+        "SELECT i.seq,i.subject AS id,i.previous_id,CASE WHEN i.pending=0 THEN i.replacement_id ELSE successor.id "
+        "END AS replacement_id FROM decision_impacts i "
+        "JOIN memories m ON i.subject=m.id LEFT JOIN memories successor ON successor.id=i.replacement_id "
+        "AND successor.scope=m.scope WHERE (i.pending=0 OR i.seq IN (" + _LOSSES + ")) "
+        "AND m.scope=:scope AND m.deleted_at IS NULL AND m.superseded_by IS NULL "
+        "AND (m.expires_at IS NULL OR m.expires_at>:now) AND i.seq>:after "
+        "AND (:changed IS NULL OR i.previous_id=:changed OR (i.replacement_id=:changed "
+        "AND (i.pending=0 OR successor.id IS NOT NULL))) ORDER BY i.seq LIMIT 101",
+        {"scope": scope, "now": store.clock(), "after": after, "changed": changed_id})
+    page = rows[:100]
+    return {"rechecks": [dict(r) for r in page], "cursor": page[-1]["seq"] if page else after,
+            "more": len(rows) > len(page)}

@@ -396,6 +396,11 @@ class MemoryStore:
                 if not nested and not self._link_explicit:  # it could not be added on open
                     adding = _add_link_explicit(self._conn)
                 yield self._conn
+                if not nested and self._conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='decision_pending' AND type='index'"
+                ).fetchone():
+                    from .decisions import settle
+                    settle(self._conn, self.clock())
             except BaseException:
                 self._tx_depth -= 1
                 if nested:
