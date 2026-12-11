@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -253,8 +254,8 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class SetupAndDoctorKeepRestrictions(unittest.TestCase):
-    """Normal use: an owner writes a named launcher, then runs `teresis setup` and `teresis doctor`."""
+class LauncherFixture(unittest.TestCase):
+    """A disposable home and store with two registered clients, for setup/doctor tests."""
 
     def setUp(self):
         from teresis import doctor as D
@@ -303,6 +304,10 @@ class SetupAndDoctorKeepRestrictions(unittest.TestCase):
                            capture_output=True, text=True, env=env, timeout=60)
         replies = [json.loads(line) for line in p.stdout.splitlines() if line.strip()]
         return json.dumps(replies[-1]) if replies else p.stderr
+
+
+class SetupAndDoctorKeepRestrictions(LauncherFixture):
+    """Normal use: an owner writes a named launcher, then runs `teresis setup` and `teresis doctor`."""
 
     def test_named_launchers_survive_repeat_setup_and_doctor(self):
         prefix = self.D.server_command(self.db)[1][:-5]   # "-m teresis" or nothing, as setup writes it
@@ -404,3 +409,89 @@ class SetupAndDoctorKeepRestrictions(unittest.TestCase):
         self.assertIn("not registered", self.check("hermes")["detail"])
         cfg("'Bad Id!'")
         self.assertFalse(self.check("hermes")["ok"])
+
+
+class ClaudeProjectLaunchers(LauncherFixture):
+    """Claude Code keeps `claude mcp add` (local scope) launchers per project in ~/.claude.json."""
+
+    def local(self, args, **extra):
+        e = {"type": "stdio", **self.entry(args), **extra}
+        e.setdefault("env", {})
+        return e
+
+    def config(self, top=None, **projects):
+        data = {"numStartups": 3, "projects": {p: {"allowedTools": [], "mcpServers": ({"teresis": e} if e else {})}
+                                               for p, e in projects.items()}}
+        if top is not None:
+            data["mcpServers"] = {"teresis": top}
+        self.claude.write_text(json.dumps(data, indent=2))
+        return self.claude.read_bytes()
+
+    def named(self, client="claude-code", db=True):
+        prefix = self.D.server_command(self.db)[1][:-5]
+        return [*prefix, "serve", "--client", client, *(["--db", str(self.db)] if db else [])]
+
+    def setup_claude(self):
+        return self.D.setup(self.home, db=self.db, only=["claude-code"])[0]
+
+    def test_project_local_named_launcher_is_kept_and_no_unnamed_one_is_added(self):
+        before = self.config(**{"/work/alpha": self.local(self.named()), "/work/beta": None})
+        for _ in range(2):
+            row = self.setup_claude()
+            self.assertEqual(row["status"], "failed", row)
+            self.assertIn("unnamed user-scope launcher", row["detail"])
+            self.assertIn("claude mcp add --scope user", row["detail"])
+            self.assertEqual(self.claude.read_bytes(), before)
+        c = self.check("claude-code")
+        self.assertTrue(c["ok"], c)
+        self.assertIn("/work/alpha", c["detail"])
+        local = json.loads(before)["projects"]["/work/alpha"]["mcpServers"]["teresis"]
+        self.assertIn("7311", self.serve_recall(local, "kestrel deploys port"))
+        self.assertNotIn("payroll", self.serve_recall(local, "orchard payroll export"))
+
+    def test_named_user_scope_and_matching_project_launchers_are_kept(self):
+        self.config(top=self.local(self.named(db=False)), **{"/work/alpha": self.local(self.named()),
+                                                            "/work/beta": None})
+        row = self.setup_claude()
+        self.assertIn("kept client claude-code", row["detail"])
+        data = json.loads(self.claude.read_text())
+        self.assertIn("claude-code", data["mcpServers"]["teresis"]["args"])
+        self.assertEqual(data["projects"]["/work/alpha"]["mcpServers"]["teresis"]["args"], self.named())
+        self.assertEqual(self.setup_claude()["status"], "already")
+        self.assertTrue(self.check("claude-code")["ok"])
+
+    def test_scope_conflicts_are_refused_unchanged(self):
+        unnamed = self.D._mcp_entry(self.db)
+        cases = {
+            "unnamed user scope beside a named project": dict(top=unnamed, **{"/work/alpha": self.local(self.named())}),
+            "unnamed project beside a named user scope": dict(top=self.local(self.named()),
+                                                              **{"/work/alpha": self.local(unnamed["args"])}),
+            "different clients": dict(top=self.local(self.named()),
+                                      **{"/work/alpha": self.local(self.named("cursor-bot"))}),
+            "two projects, two clients": {"/work/alpha": self.local(self.named()),
+                                          "/work/beta": self.local(self.named("cursor-bot"))},
+            "unclear project launcher": {"/work/alpha": self.local([*self.named(), "--all-profiles"])},
+        }
+        for name, kw in cases.items():
+            with self.subTest(name):
+                before = self.config(**kw)
+                row = self.setup_claude()
+                self.assertEqual(row["status"], "failed", row)
+                self.assertIn("nothing was changed", row["detail"])
+                self.assertEqual(self.claude.read_bytes(), before)
+                self.assertFalse(self.check("claude-code")["ok"])
+
+    def test_project_launcher_on_another_database_is_reported(self):
+        self.config(**{"/work/alpha": self.local(self.named(db=False))})   # default DB, not this one
+        with unittest.mock.patch.dict(os.environ, {"TERESIS_DB": str(Path(self.tmp.name) / "elsewhere.db")}):
+            c = self.check("claude-code")
+        self.assertFalse(c["ok"])
+        self.assertIn(f"--db {self.db}", c["detail"])
+
+    def test_unnamed_projects_keep_the_legacy_setup(self):
+        unnamed = self.D._mcp_entry(self.db)
+        self.config(**{"/work/alpha": self.local(unnamed["args"]), "/work/beta": None})
+        row = self.setup_claude()
+        self.assertEqual(row["status"], "configured", row)
+        self.assertEqual(json.loads(self.claude.read_text())["mcpServers"]["teresis"], unnamed)
+        self.assertTrue(self.check("claude-code")["ok"])

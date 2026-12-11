@@ -392,8 +392,17 @@ unless it is granted too.
 
 The grants only apply when the launch names the client, in configuration you write:
 
-- MCP over stdio: add `--client <id>` to that agent's server entry, e.g.
-  `claude mcp add teresis -- teresis serve --client claude-code`. Without `--scope`, writes go to
+- MCP over stdio: add `--client <id>` to that agent's server entry. For Claude Code, add it at user
+  scope so every project gets the same restriction, then let setup pin the database:
+  `claude mcp add --scope user teresis -- teresis serve --client claude-code`, then
+  `teresis setup --only claude-code`. A plain `claude mcp add` writes a local launcher for the
+  current project only (`projects.<path>.mcpServers` in `~/.claude.json`). Setup and doctor read
+  those too, but setup never edits them. Pin their database yourself with `--db`. When any
+  Claude Code launcher names a client, every Teresis launcher there must name the same one:
+  setup will not add or keep an unnamed user-scope launcher next to a named project launcher, or
+  run next to launchers for different clients. It changes nothing and doctor fails, with the
+  `claude mcp` commands to fix it. Project-shared `.mcp.json` files and Cursor's per-project
+  `.cursor/mcp.json` are not checked. Without `--scope`, writes go to
   the first write grant and recall searches the granted scopes. An unregistered id is refused at
   start. For an MCP launcher the grants are the whole rule: granting `hermes` (or `hermes/<name>`)
   opens those Hermes profiles' private memories to it, so grant exact scopes. `teresis setup` and

@@ -212,7 +212,52 @@ def _without_codex_entry(data: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def _write_json(config: Path, db: Path, *, dry_run: bool) -> str:
+def _claude_locals(data: Any) -> list[tuple[str, Launch, Any]]:
+    """Claude Code's local-scope Teresis launchers: ``projects[<path>].mcpServers.teresis`` in
+    ``~/.claude.json`` (what a plain ``claude mcp add`` writes). Raises AmbiguousLauncher naming the
+    project when one cannot be read exactly."""
+    projects = data.get("projects") if isinstance(data, dict) else None
+    out = []
+    for path, proj in (projects.items() if isinstance(projects, dict) else ()):
+        entry = _configured_entry(proj, "mcpServers")
+        if entry is None:
+            continue
+        try:
+            out.append((str(path), _restriction(entry), entry))
+        except AmbiguousLauncher as exc:
+            raise AmbiguousLauncher(f"its project launcher for {path} is unclear: {exc}") from None
+    return out
+
+
+def _claude_conflict(top: Any, top_launch: Launch, locals_: list[tuple[str, Launch, Any]]) -> str | None:
+    """Why user-scope and project-scope Claude Code launchers disagree about the client, or None.
+
+    Claude Code uses a project's own launcher there and the user-scope one everywhere else. With
+    a named launcher in either place, every launcher must name the same client: an unnamed one,
+    or one for another client, would open more than the owner granted in some projects."""
+    named = sorted({lc.client for _, lc, _ in locals_ if lc.client} | ({top_launch.client} - {None}))
+    if not named:
+        return None                                   # all unnamed: the single-owner setup
+    if len(named) > 1:
+        where = ", ".join(f"{p} ({lc.client or 'unnamed'})" for p, lc, _ in locals_)
+        return f"its launchers name different clients ({', '.join(named)}): user scope " \
+               f"({top_launch.client or ('unnamed' if top is not None else 'none')}), projects {where}"
+    unnamed = [p for p, lc, _ in locals_ if not lc.client]
+    if unnamed:
+        return f"project launcher(s) for {', '.join(unnamed)} are unnamed while client {named[0]} is held elsewhere"
+    if top is not None and not top_launch.client:
+        return f"the user-scope launcher is unnamed while project launchers are held to client {named[0]}"
+    return None
+
+
+_CLAUDE_FIX = ("hold every launcher to one client — add a named user-scope launcher with "
+               "`claude mcp add --scope user teresis -- teresis serve --client <id>` (or remove the user-scope "
+               "one with `claude mcp remove --scope user teresis`), and remove or rename conflicting project "
+               "launchers with `claude mcp remove --scope local teresis` from that project — then rerun "
+               "`teresis setup`")
+
+
+def _write_json(config: Path, db: Path, *, dry_run: bool, claude: bool = False) -> str:
     data: dict[str, Any] = {}
     if config.exists():
         try:
@@ -226,8 +271,17 @@ def _write_json(config: Path, db: Path, *, dry_run: bool) -> str:
         return "failed: mcpServers is not an object"
     try:
         launch = _target_launch(servers.get(SERVER_NAME), db)
+        locals_ = _claude_locals(data) if claude else []
     except AmbiguousLauncher as exc:
         return f"failed: the Teresis launcher in {config} may restrict a client, but {exc}; nothing was changed"
+    if claude:
+        named = sorted({lc.client for _, lc, _ in locals_ if lc.client})
+        why = _claude_conflict(servers.get(SERVER_NAME), launch, locals_)
+        if why is None and named and not launch.client:
+            why = (f"project launchers are held to client {named[0]} and setup would add an unnamed user-scope "
+                   "launcher that every other project could use without that restriction")
+        if why:
+            return f"failed: Claude Code {why}; nothing was changed. To fix: {_CLAUDE_FIX}"
     if _same_launch(servers.get(SERVER_NAME), db, launch):
         return "already configured" + (f" (client {launch.client})" if launch.client else "")
     entry = _mcp_entry(db, launch)
@@ -316,7 +370,7 @@ def setup(home: Path | None = None, *, db: str | os.PathLike | None = None,
             continue
         try:
             if client.kind == "json":
-                detail = _write_json(client.config, path, dry_run=dry_run)
+                detail = _write_json(client.config, path, dry_run=dry_run, claude=client.id == "claude-code")
             elif client.kind == "toml":
                 detail = _write_toml(client.config, path, dry_run=dry_run)
             elif hermes_profile:
@@ -591,10 +645,12 @@ def _check_client(client: Client, db: Path) -> Check:
         return Check(name, True, "not installed (skipped)")
     if not client.config.exists():
         return Check(name, False, f"{client.config} missing — run `teresis setup`")
+    data: Any = None
     try:
         raw = client.config.read_text(encoding="utf-8")
         if client.kind == "json":
-            entry = _configured_entry(json.loads(raw or "{}"), "mcpServers")
+            data = json.loads(raw or "{}")
+            entry = _configured_entry(data, "mcpServers")
         else:
             if tomllib is None:
                 return Check(name, False, "Codex config unverified: needs Python 3.11+ or optional tomli")
@@ -603,9 +659,24 @@ def _check_client(client: Client, db: Path) -> Check:
         return Check(name, False, f"{client.config}: {exc}")
     try:
         launch = _restriction(entry)
+        locals_ = _claude_locals(data) if client.id == "claude-code" else []
     except AmbiguousLauncher as exc:
         return Check(name, False, f"{client.config}: the Teresis launcher may restrict a client, but {exc}; "
                      f"review it by hand (`teresis setup` will not rewrite it)")
+    if locals_:
+        why = _claude_conflict(entry, launch, locals_)
+        if why:
+            return Check(name, False, f"{client.config}: Claude Code {why}. To fix: {_CLAUDE_FIX}")
+        for path, lc, local in locals_:
+            if not lc.client:
+                continue
+            bad = _local_problem(local, lc, db)
+            if bad:
+                return Check(name, False, f"{client.config}: project launcher for {path}: {bad}")
+        if entry is None and any(lc.client for _, lc, _ in locals_):
+            held = locals_[0][1].client
+            return Check(name, True, f"{client.config}: no user-scope launcher; project launchers for "
+                         f"{', '.join(p for p, _, _ in locals_)} pin {db} as client {held} (agent not started)")
     expected = _mcp_entry(db, launch)
     if launch.client:
         matches = (launch.db == db and isinstance(entry, dict) and entry.get("command") == expected["command"]
@@ -625,6 +696,24 @@ def _check_client(client: Client, db: Path) -> Check:
         return Check(name, True, f"{client.config}: saved launcher pins {db} as client {launch.client} "
                      f"(grants apply; agent not started)")
     return Check(name, True, f"{client.config}: saved launcher pins {db} (agent not started)")
+
+
+def _local_problem(entry: Any, launch: Launch, db: Path) -> str | None:
+    """Why a named Claude Code project launcher would not run as that client against ``db``."""
+    target = launch.db or (Path(str((entry.get("env") or {}).get("TERESIS_DB"))).expanduser().resolve()
+                           if (entry.get("env") or {}).get("TERESIS_DB") else default_db_path().resolve())
+    if target != db:
+        return (f"held to client {launch.client} but runs against {target}, not {db}; re-add it with "
+                f"`--db {db}` (setup does not edit project launchers)")
+    command = entry.get("command")
+    resolved = command if command and os.path.isabs(str(command)) else shutil.which(str(command or ""))
+    if (entry.get("enabled", True) is not True or entry.get("disabled", False) is not False or entry.get("url")
+            or not resolved or not os.access(resolved, os.X_OK)):
+        return f"held to client {launch.client} but it is disabled or its command {command!r} is not runnable"
+    if not _client_registered(db, launch.client):
+        return (f"held to client {launch.client!r}, which is not registered in {db}; it will refuse to start — "
+                f"run `teresis clients grant {launch.client} <scope>`")
+    return None
 
 
 def _client_registered(db: Path, client: str) -> bool:
