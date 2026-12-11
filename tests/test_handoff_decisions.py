@@ -324,3 +324,74 @@ os._exit(22)
             raise ArithmeticError()
         self.assertTrue(self.call("decision", "inspect", id=self.task)["supported"])
         self.assertEqual(self.events(), [])
+
+    def test_tampered_artifact_never_replays_as_verified_and_failed_tamper_recovers(self):
+        self.offer("good bytes")
+        self.call("handoff", "accept", client="worker", id=self.task)
+        first = self.call("handoff", "submit", client="worker", id=self.task, content="good bytes")
+        # Tamper before first verification: verify must fail, and clean resubmission must recover.
+        with self.store._write() as c:
+            c.execute("UPDATE handoff_artifacts SET content='tampered' WHERE artifact_id=?", (first["artifact_id"],))
+        self.assertEqual(self.call("handoff", "verify", client="verifier", id=self.task,
+                                   artifact_id=first["artifact_id"])["status"], "failed")
+        resub = self.call("handoff", "submit", client="worker", id=self.task, content="good bytes")
+        self.assertNotEqual(resub["artifact_id"], first["artifact_id"])
+        self.assertEqual(self.call("handoff", "verify", client="verifier", id=self.task,
+                                   artifact_id=resub["artifact_id"])["status"], "task_verified")
+        # Tamper after task_verified: resume and replay verify must both report failed.
+        with self.store._write() as c:
+            c.execute("UPDATE handoff_artifacts SET content='evil bytes' WHERE artifact_id=?", (resub["artifact_id"],))
+        self.assertEqual(self.call("handoff", "resume", id=self.task)["status"], "failed")
+        self.assertEqual(self.call("handoff", "verify", client="verifier", id=self.task,
+                                   artifact_id=resub["artifact_id"])["status"], "failed")
+
+    def test_sync_edit_and_revert_keeps_stale_handoff_invalid_and_unambiguous_resume(self):
+        from teresis.sync import merge
+
+        src = self.memory("approved")
+        self.offer("good bytes")
+        self.record([{"source_id": src}])
+        self.call("handoff", "accept", client="worker", id=self.task)
+        art = self.call("handoff", "submit", client="worker", id=self.task, content="good bytes")
+        self.store.forget(src, hard=False)
+        with self.assertRaisesRegex(ValueError, "recheck"):
+            self.call("handoff", "verify", client="verifier", id=self.task, artifact_id=art["artifact_id"])
+        row = next(r for r in self.store.export() if r["id"] == self.task)
+        merge(self.store, [{**row, "content": "Edited task text", "updated_at": row["updated_at"] + 100}])
+        merge(self.store, [{**row, "content": row["content"], "updated_at": row["updated_at"] + 200}])
+        with self.assertRaisesRegex(ValueError, "no current handoff"):
+            self.call("handoff", "verify", client="verifier", id=self.task, artifact_id=art["artifact_id"])
+        # Stale offer does not block resume discovery for a new valid offer in the same scope.
+        fresh = self.memory("Second task", kind="decision")
+        self.call("handoff", "offer", id=fresh, expected_sha256=hashlib.sha256(b"ok").hexdigest())
+        self.assertEqual(self.call("handoff", "resume")["id"], fresh)
+
+    def test_split_import_recovers_successor_chain_when_tip_arrives_later(self):
+        a = self.memory("81", key="seats")
+        self.record([{"source_id": a, "rule": "at_least", "minimum": 80}])
+        with MemoryStore(":memory:", embedder=None) as peer:
+            peer.import_(self.store.export())
+            b = peer.update(a, "82").id
+            c = peer.update(b, "83").id
+            rows = {r["id"]: r for r in peer.export()}
+            # Import A and B first (without C).
+            self.store.import_([rows[a], rows[b]])
+            mid = self.call("decision", "inspect", id=self.task)
+            self.assertFalse(mid["supported"])
+            self.assertIsNone(mid["terms"][0]["current_id"])
+            # Now import C separately; decision must recover support pointing at C.
+            self.store.import_([rows[c]])
+            final = self.call("decision", "inspect", id=self.task)
+            self.assertTrue(final["supported"])
+            self.assertEqual(final["terms"][0]["current_id"], c)
+
+    def test_explicit_expires_at_update_emits_recheck_event(self):
+        src = self.memory("live permit")
+        self.record([{"source_id": src}])
+        self.store.update(src, expires_at=self.store.clock() - 1)
+        self.assertFalse(self.call("decision", "inspect", id=self.task)["supported"])
+        ev = self.events(changed_id=src)
+        self.assertEqual(len(ev), 1)
+        self.assertEqual(ev[0]["id"], self.task)
+        self.assertEqual(ev[0]["previous_id"], src)
+        self.assertIsNone(ev[0]["replacement_id"])

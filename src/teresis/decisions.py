@@ -67,6 +67,10 @@ SCHEMA += _change("change", "UPDATE OF superseded_by,deleted_at",
                   "AND (NEW.superseded_by IS NOT NULL OR NEW.deleted_at IS NOT NULL)",
                   "current_id=OLD.id", "OLD.id", _NEXT,
                   f"UPDATE decision_terms SET current_id={_NEXT} WHERE current_id=OLD.id AND {_OWN};")
+SCHEMA += _change("expire", "UPDATE OF expires_at",
+                  "OLD.deleted_at IS NULL AND OLD.superseded_by IS NULL "
+                  "AND OLD.expires_at IS NOT NEW.expires_at",
+                  "current_id=OLD.id", "OLD.id", "NULL")
 SCHEMA += _change("forget", "DELETE", "1", _WITHDRAWN, "OLD.id", "NULL",
                   f"UPDATE decision_terms SET current_id=NULL WHERE ({_WITHDRAWN}) AND {_OWN};")
 SCHEMA += _change("withdraw_anchor", "UPDATE OF deleted_at",
@@ -111,9 +115,12 @@ def settle(conn, now):
                 SELECT t.current_id UNION SELECT m.superseded_by FROM chain
                 JOIN memories m ON m.id=chain.id JOIN memories s ON s.id=t.subject AND s.scope=m.scope
                 WHERE m.deleted_at IS NULL AND m.superseded_by IS NOT NULL
-            ) SELECT m.id FROM chain JOIN memories m ON m.id=chain.id
-              JOIN memories s ON s.id=t.subject AND s.scope=m.scope
-              WHERE m.superseded_by IS NULL AND m.deleted_at IS NULL LIMIT 1
+            ) SELECT chain.id FROM chain
+              JOIN memories s ON s.id=t.subject
+              LEFT JOIN memories m ON m.id=chain.id AND m.scope=s.scope
+              WHERE (m.id IS NOT NULL AND m.superseded_by IS NULL AND m.deleted_at IS NULL)
+                 OR (m.id IS NULL AND NOT EXISTS (SELECT 1 FROM memories x WHERE x.id=chain.id))
+              LIMIT 1
         ) WHERE subject IN (SELECT subject FROM decision_impacts WHERE pending=1)
           AND EXISTS (SELECT 1 FROM memories WHERE id=t.current_id AND superseded_by IS NOT NULL)
     """)

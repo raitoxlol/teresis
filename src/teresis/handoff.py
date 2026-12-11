@@ -19,6 +19,11 @@ CREATE TABLE IF NOT EXISTS handoff_artifacts (
     content TEXT NOT NULL, sha256 TEXT NOT NULL, checked_by TEXT,
     status TEXT NOT NULL, UNIQUE(task_id, sha256)
 );
+CREATE TRIGGER IF NOT EXISTS handoff_subject_edit AFTER UPDATE OF content ON memories
+WHEN OLD.content<>NEW.content AND EXISTS (SELECT 1 FROM handoffs WHERE task_id=OLD.id)
+BEGIN
+    UPDATE handoffs SET task_sha256='' WHERE task_id=OLD.id;
+END;
 """
 
 
@@ -58,7 +63,12 @@ def _submit(conn, task_id, content):
     sha = digest(content)
     prior = _artifact(conn, task_id, sha=sha)
     if prior:
-        return prior
+        if digest(prior["content"]) == sha:
+            return prior
+        if prior["status"] != "failed":
+            raise ValueError("stored artifact failed digest readback")
+        conn.execute("UPDATE handoff_artifacts SET sha256=? WHERE artifact_id=?",
+                     (f"tampered:{prior['artifact_id']}", prior["artifact_id"]))
     current = _artifact(conn, task_id)
     if current and current["status"] != "failed":
         raise ValueError("a different artifact is already awaiting verification or verified")
@@ -77,10 +87,10 @@ def _verify(conn, offer, aid, client):
     if not isinstance(aid, str):
         raise ValueError("expected an artifact ID")
     saved = _artifact(conn, offer["task_id"], artifact_id=aid)
-    if saved["checked_by"] is None:
-        passed = digest(saved["content"]) == saved["sha256"] == offer["expected_sha256"]
+    live_ok = digest(saved["content"]) == saved["sha256"] == offer["expected_sha256"]
+    if saved["checked_by"] is None or (saved["status"] == "task_verified" and not live_ok):
         conn.execute("UPDATE handoff_artifacts SET checked_by=?, status=? WHERE artifact_id=?",
-                     (client, "task_verified" if passed else "failed", aid))
+                     (client, "task_verified" if live_ok else "failed", aid))
         saved = _artifact(conn, offer["task_id"], artifact_id=aid)
     return saved
 
@@ -91,13 +101,14 @@ def run(store, scope, client, operation, args):
 
     task_id = args.get("id")
     if operation == "resume" and task_id is None:
-        rows = store._q("SELECT m.id FROM handoffs h JOIN memories m ON h.task_id=m.id "
+        rows = store._q("SELECT m.id, m.content, h.task_sha256 FROM handoffs h JOIN memories m ON h.task_id=m.id "
                         "WHERE m.scope=? AND m.superseded_by IS NULL AND m.deleted_at IS NULL "
-                        "AND (m.expires_at IS NULL OR m.expires_at>?) ORDER BY m.id LIMIT 2",
+                        "AND (m.expires_at IS NULL OR m.expires_at>?) ORDER BY m.id",
                         (scope, store.clock()))
-        if len(rows) != 1:
+        active = [r["id"] for r in rows if r["task_sha256"] == digest(r["content"])]
+        if len(active) != 1:
             raise ValueError("resume without id requires exactly one active handoff in scope")
-        task_id = rows[0]["id"]
+        task_id = active[0]
     task = live_memory(store, scope, task_id)
     conn = store._conn
     if operation == "offer":
@@ -130,6 +141,12 @@ def run(store, scope, client, operation, args):
         current = _verify(conn, offer, args["artifact_id"], client)
     else:
         current = _artifact(conn, task_id, artifact_id=args.get("artifact_id"))
+    if current:
+        artifact = dict(current)
+        if digest(artifact["content"]) != artifact["sha256"]:
+            artifact["status"] = "failed"
+    else:
+        artifact = {"status": "planned", "artifact_id": None}
     return {"id": task_id, "task": task.content, "offered_by": offer["offered_by"],
             "accepted_by": worker, "needs_recheck": supported is False, "expected_sha256": offer["expected_sha256"],
-            **(dict(current) if current else {"status": "planned", "artifact_id": None})}
+            **artifact}
