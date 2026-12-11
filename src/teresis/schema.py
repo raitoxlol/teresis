@@ -16,7 +16,8 @@ INDEX_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS index_changes (
     seq INTEGER PRIMARY KEY,
     rid INTEGER NOT NULL,
-    tag INTEGER NOT NULL DEFAULT (random())
+    tag INTEGER NOT NULL DEFAULT (random()),
+    deleted INTEGER NOT NULL DEFAULT 0
 );
 CREATE TRIGGER IF NOT EXISTS index_changes_trim AFTER INSERT ON index_changes BEGIN
     DELETE FROM index_changes WHERE seq = new.seq - {INDEX_CHANGE_WINDOW};
@@ -24,16 +25,16 @@ END;
 -- REPLACE can delete a different rowid without firing its DELETE trigger
 -- when recursive_triggers is off (SQLite's default on other connections).
 CREATE TRIGGER IF NOT EXISTS index_mem_replace BEFORE INSERT ON memories BEGIN
-    INSERT INTO index_changes(rid) SELECT rowid FROM memories WHERE id=new.id;
+    INSERT INTO index_changes(rid, deleted) SELECT rowid, 1 FROM memories WHERE id=new.id;
 END;
 CREATE TRIGGER IF NOT EXISTS index_mem_rekey BEFORE UPDATE OF id ON memories WHEN old.id IS NOT new.id BEGIN
-    INSERT INTO index_changes(rid) SELECT rowid FROM memories WHERE id=new.id;
+    INSERT INTO index_changes(rid, deleted) SELECT rowid, 1 FROM memories WHERE id=new.id;
 END;
 CREATE TRIGGER IF NOT EXISTS index_mem_insert AFTER INSERT ON memories BEGIN
     INSERT INTO index_changes(rid) VALUES(new.rowid);
 END;
 CREATE TRIGGER IF NOT EXISTS index_mem_delete AFTER DELETE ON memories BEGIN
-    INSERT INTO index_changes(rid) VALUES(old.rowid);
+    INSERT INTO index_changes(rid, deleted) VALUES(old.rowid, 1);
 END;
 CREATE TRIGGER IF NOT EXISTS index_mem_update AFTER UPDATE OF rowid, oid, _rowid_, id, scope, kind,
     content, tags, key, expires_at, created_at, deleted_at, superseded_at, superseded_by ON memories
@@ -43,7 +44,7 @@ WHEN old.rowid IS NOT new.rowid OR old.id IS NOT new.id OR old.scope IS NOT new.
   OR old.created_at IS NOT new.created_at OR old.deleted_at IS NOT new.deleted_at
   OR old.superseded_at IS NOT new.superseded_at OR old.superseded_by IS NOT new.superseded_by
 BEGIN
-    INSERT INTO index_changes(rid) SELECT old.rowid WHERE old.rowid != new.rowid;
+    INSERT INTO index_changes(rid, deleted) SELECT old.rowid, 1 WHERE old.rowid != new.rowid;
     INSERT INTO index_changes(rid) VALUES(new.rowid);
 END;
 """

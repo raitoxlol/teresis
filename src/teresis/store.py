@@ -428,7 +428,11 @@ class MemoryStore:
                     adding = _add_link_explicit(self._conn)
                 if not nested and (not self._have_changes or not self._has_change_window(self._conn)):
                     if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='index_changes'").fetchone():
-                        if not any(r[1] == "tag" for r in self._conn.execute("PRAGMA table_info(index_changes)")):
+                        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(index_changes)")}
+                        if not {"tag", "deleted"} <= cols:
+                            for trig in ("index_changes_trim", "index_mem_replace", "index_mem_rekey",
+                                         "index_mem_insert", "index_mem_delete", "index_mem_update"):
+                                self._conn.execute(f"DROP TRIGGER IF EXISTS {trig}")
                             self._conn.execute("DROP TABLE index_changes")
                     _execute_schema(self._conn, INDEX_SCHEMA)
                     self._have_changes = False
@@ -1949,7 +1953,8 @@ class MemoryStore:
     def _has_change_window(c):
         if c.execute("SELECT 1 FROM sqlite_master WHERE name='index_mem_update'").fetchone() is None:
             return False
-        return any(r[1] == "tag" for r in c.execute("PRAGMA table_info(index_changes)"))
+        cols = {r[1] for r in c.execute("PRAGMA table_info(index_changes)")}
+        return {"tag", "deleted"} <= cols
 
     def _change_head(self):
         try:
@@ -2001,11 +2006,10 @@ class MemoryStore:
             return
         if not changed or (not self._scope_index_cache and not self._write_masks and not self._shared_docs):
             return
-        present = {r[0] for r in self._conn.execute(
-            "SELECT rowid FROM memories WHERE rowid IN (SELECT value FROM json_each(?))",
-            [json.dumps(list(changed))],
+        prev_seq = prev[0]
+        purged = {r[0] for r in self._conn.execute(
+            "SELECT rid FROM index_changes WHERE seq > ? AND deleted = 1", [prev_seq],
         )}
-        purged = changed - present
         if not purged:
             return
         for rid in purged:

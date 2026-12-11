@@ -270,6 +270,8 @@ class IncrementalIndexTests(unittest.TestCase):
                 self.assertEqual(len(reader._scope_index_cache), 3)
                 with MemoryStore(db, clock=lambda: ts + 1, embedder=None, reranker=None) as peer:
                     peer.forget(target_id, hard=True)
+                    # Insert an unrelated memory in another scope so SQLite reuses the highest rowid.
+                    peer.remember("unrelated replacement reusing rowid", scope="project/other", key=f"other.{ro}")
                 self.assertEqual(reader.recall("hardforgetcanary", scope="project/a", inherit=False, touch=False), [])
                 retained = [k for k, idx in reader._scope_index_cache.items()
                             if any(d.mid == target_id for d in idx.docs.values())]
