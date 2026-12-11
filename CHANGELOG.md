@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Added
-- **Owner control of agent clients.** `teresis clients grant|revoke|remove|list|show` keeps per-client read or write grants on scopes in the store. A launch held to them names the client in owner-written config: `teresis serve --client <id>` over MCP stdio, or `plugins.teresis.client` in a Hermes profile. Every tool call and Hermes hook is checked against grants read fresh per call, so a revoke applies to the next call. Self-reported names (`clientInfo`, `agent`) never select grants. Hermes profile privacy still applies on top. Not covered: the HTTP API (no per-client identity), the owner CLI, and direct access to the SQLite file. Launches without a client id are unchanged. See the guide.
+- **Owner control of agent clients.** `teresis clients grant|revoke|remove|list|show` keeps per-client read or write grants on scopes in the store. A launch held to them names the client in owner-written config: `teresis serve --client <id>` over MCP stdio, or `plugins.teresis.client` in a Hermes profile. Every tool call and Hermes hook is checked against grants read fresh per call, so a revoke applies to the next call. Self-reported names (`clientInfo`, `agent`) never select grants. Hermes profile privacy still applies on top. Not covered: the HTTP API (no per-client identity), the owner CLI, and direct access to the SQLite file. `teresis setup` keeps a launcher's `--client` and scopes when it re-pins Claude Code, Cursor or Codex, and refuses to rewrite one whose client option it cannot read exactly. `teresis doctor` reports the client and flags an unregistered one. Launches without a client id are unchanged. See the guide.
 
 ## v0.6.5
 

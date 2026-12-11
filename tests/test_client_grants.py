@@ -251,3 +251,156 @@ class Cli(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SetupAndDoctorKeepRestrictions(unittest.TestCase):
+    """Normal use: an owner writes a named launcher, then runs `teresis setup` and `teresis doctor`."""
+
+    def setUp(self):
+        from teresis import doctor as D
+        self.D = D
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name) / "home"
+        self.home.mkdir()
+        self.db = (Path(self.tmp.name) / "shared.db").resolve()
+        with MemoryStore(self.db, embedder=None, reranker=None) as s:
+            s.remember("Kestrel deploys use port 7311", scope="project/kestrel")
+            s.remember(PRIVATE, scope="project/orchard")
+            C.grant(s, "claude-code", "project/kestrel", write=True)
+            C.grant(s, "cursor-bot", "project/kestrel")
+        self.cmd, _, self.env = D.server_command(self.db)
+        (self.home / ".cursor").mkdir()
+        self.claude = self.home / ".claude.json"
+        self.cursor = self.home / ".cursor" / "mcp.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def entry(self, args):
+        e = {"command": self.cmd, "args": args}
+        if self.env:
+            e["env"] = dict(self.env)
+        return e
+
+    def write(self, path, args, **extra):
+        path.write_text(json.dumps({"numStartups": 3, **extra, "mcpServers": {"teresis": self.entry(args)}}))
+
+    def saved(self, path):
+        return json.loads(path.read_text())["mcpServers"]["teresis"]
+
+    def check(self, client):
+        res = self.D.run_doctor(self.db, home=self.home)
+        return next(c for c in res["checks"] if c["name"] == f"client:{client}")
+
+    def serve_recall(self, entry, query, scope=None):
+        """Start the saved launcher exactly as the agent would and recall over MCP stdio."""
+        env = {**os.environ, **entry.get("env", {})}
+        msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                 "params": {"protocolVersion": "2025-06-18", "clientInfo": {"name": "owner"}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                 "params": {"name": "memory_recall", "arguments": {"query": query, **({"scope": scope} if scope else {})}}}]
+        p = subprocess.run([entry["command"], *entry["args"]], input="\n".join(json.dumps(m) for m in msgs) + "\n",
+                           capture_output=True, text=True, env=env, timeout=60)
+        replies = [json.loads(line) for line in p.stdout.splitlines() if line.strip()]
+        return json.dumps(replies[-1]) if replies else p.stderr
+
+    def test_named_launchers_survive_repeat_setup_and_doctor(self):
+        prefix = self.D.server_command(self.db)[1][:-5]   # "-m teresis" or nothing, as setup writes it
+        self.write(self.claude, [*prefix, "serve", "--scope", "project/kestrel", "--client", "claude-code",
+                                 "--db", str(self.db)])
+        self.write(self.cursor, [*prefix, "serve", "--client=cursor-bot"])
+        for _ in range(2):   # first run pins the Cursor launcher to the DB; the second changes nothing
+            rows = {r["client"]: r for r in self.D.setup(self.home, db=self.db, only=["claude-code", "cursor"])}
+        self.assertIn("already configured (client claude-code)", rows["claude-code"]["detail"])
+        self.assertIn("client cursor-bot", rows["cursor"]["detail"])
+        claude, cursor = self.saved(self.claude), self.saved(self.cursor)
+        self.assertEqual(claude["args"][-6:], ["--scope", "project/kestrel", "--client", "claude-code",
+                                               "--db", str(self.db)])           # the owner's own order is kept
+        self.assertEqual(cursor["args"][-5:], ["serve", "--client", "cursor-bot", "--db", str(self.db)])
+        self.assertNotIn("global", json.dumps([claude, cursor]))
+        self.assertEqual(json.loads(self.claude.read_text())["numStartups"], 3)
+        for name in ("claude-code", "cursor"):
+            c = self.check(name)
+            self.assertTrue(c["ok"], c)
+            self.assertIn("as client", c["detail"])
+        # the restriction still holds when the saved launcher runs
+        self.assertIn("7311", self.serve_recall(claude, "kestrel deploys port"))
+        out = self.serve_recall(cursor, "orchard payroll export")
+        self.assertNotIn("payroll", out)
+        self.assertIn("outside", self.serve_recall(cursor, "payroll", scope="project/orchard"))
+
+    def test_doctor_flags_an_unregistered_client(self):
+        self.write(self.claude, [*self.D.server_command(self.db)[1][:-5], "serve", "--client", "ghost",
+                                 "--db", str(self.db)])
+        c = self.check("claude-code")
+        self.assertFalse(c["ok"])
+        self.assertIn("not registered", c["detail"])
+        row = self.D.setup(self.home, db=self.db, only=["claude-code"])[0]
+        self.assertIn("client ghost", row["detail"])          # kept, never widened to an unnamed launch
+        self.assertIn("ghost", self.saved(self.claude)["args"])
+
+    def test_ambiguous_or_malformed_client_is_refused_unchanged(self):
+        base = [*self.D.server_command(self.db)[1][:-5], "serve"]
+        cases = {
+            "abbreviated": [*base, "--cli", "claude-code"],
+            "repeated": [*base, "--client", "claude-code", "--client", "cursor-bot"],
+            "no value": [*base, "--client"],
+            "invalid id": [*base, "--client", "Claude Code!"],
+            "not canonical": [*base, "--client", "Claude-Code"],
+            "unknown option beside it": [*base, "--client", "claude-code", "--all-profiles"],
+            "abbreviated scope beside it": [*base, "--client", "claude-code", "--sco", "project/kestrel"],
+            "other database": [*base, "--client", "claude-code", "--db", str(Path(self.tmp.name) / "other.db")],
+            "before serve": [*base[:-1], "--db", str(self.db), "serve", "--client", "claude-code"],
+        }
+        for name, args in cases.items():
+            with self.subTest(name):
+                self.write(self.claude, args)
+                before = self.claude.read_bytes()
+                row = self.D.setup(self.home, db=self.db, only=["claude-code"])[0]
+                self.assertEqual(row["status"], "failed", row)
+                self.assertIn("nothing was changed", row["detail"])
+                self.assertEqual(self.claude.read_bytes(), before)
+                self.assertFalse(self.check("claude-code")["ok"])
+        self.claude.write_text(json.dumps({"mcpServers": {"teresis": {"command": self.cmd,
+                                                                      "args": "serve --client claude-code"}}}))
+        before = self.claude.read_bytes()
+        self.assertEqual(self.D.setup(self.home, db=self.db, only=["claude-code"])[0]["status"], "failed")
+        self.assertEqual(self.claude.read_bytes(), before)
+
+    def test_unnamed_launcher_keeps_the_legacy_rewrite(self):
+        self.write(self.claude, ["serve", "--scope", "project/kestrel"])
+        row = self.D.setup(self.home, db=self.db, only=["claude-code"])[0]
+        self.assertEqual(row["status"], "configured")
+        self.assertEqual(self.saved(self.claude), self.D._mcp_entry(self.db))
+        self.assertIn("payroll", self.serve_recall(self.saved(self.claude), "payroll", scope="project/orchard"))
+        self.assertTrue(self.check("claude-code")["ok"])
+
+    @unittest.skipIf(__import__("teresis.doctor", fromlist=["tomllib"]).tomllib is None, "needs a TOML parser")
+    def test_codex_named_launcher_is_kept(self):
+        (self.home / ".codex").mkdir()
+        cfg = self.home / ".codex" / "config.toml"
+        args = [*self.D.server_command(self.db)[1][:-5], "serve", "--client", "claude-code", "--db", str(self.db)]
+        env = "".join(f"\nenv = {{ {k} = {json.dumps(v)} }}" for k, v in self.env.items())
+        cfg.write_text(f'model = "gpt-5"\n\n[mcp_servers.teresis]\ncommand = {json.dumps(self.cmd)}\n'
+                       f"args = {json.dumps(args)}{env}\n")
+        rows = self.D.setup(self.home, db=self.db, only=["codex"])
+        self.assertIn("client claude-code", rows[0]["detail"])
+        self.assertIn('"--client", "claude-code"', cfg.read_text())
+        self.assertTrue(self.check("codex")["ok"])
+
+    def test_hermes_doctor_reports_the_held_client(self):
+        hermes = self.home / ".hermes"
+        (hermes / "plugins" / "teresis").mkdir(parents=True)
+        from teresis import __version__
+        (hermes / "plugins" / "teresis" / "plugin.yaml").write_text(f"name: teresis\nversion: {__version__}\n")
+        def cfg(client):
+            (hermes / "config.yaml").write_text(f"memory:\n  provider: teresis\nplugins:\n  teresis:\n"
+                                                f"    db_path: {self.db}\n    client: {client}\n")
+        cfg("claude-code")
+        c = self.check("hermes")
+        self.assertTrue(c["ok"], c)
+        self.assertIn("held to client claude-code", c["detail"])
+        cfg("ghost")
+        self.assertIn("not registered", self.check("hermes")["detail"])
+        cfg("'Bad Id!'")
+        self.assertFalse(self.check("hermes")["ok"])

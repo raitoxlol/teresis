@@ -395,10 +395,18 @@ The grants only apply when the launch names the client, in configuration you wri
 - MCP over stdio: add `--client <id>` to that agent's server entry, e.g.
   `claude mcp add teresis -- teresis serve --client claude-code`. Without `--scope`, writes go to
   the first write grant and recall searches the granted scopes. An unregistered id is refused at
-  start.
+  start. For an MCP launcher the grants are the whole rule: granting `hermes` (or `hermes/<name>`)
+  opens those Hermes profiles' private memories to it, so grant exact scopes. `teresis setup` and
+  `teresis doctor` recognize a launcher written as `serve --client <id> [--scope …] [--db …]`:
+  setup keeps the client and its scopes when it re-pins the launcher, and doctor reports it and
+  fails if the id is not registered in that database. If setup cannot read the client option
+  exactly (abbreviated, repeated, missing or invalid id, other options beside it, or a different
+  `--db`, since grants live in each database), it changes nothing and says so. Launchers without
+  `--client` are rewritten to the unnamed `--scope global` launch, as before.
 - Hermes: `hermes --profile <name> config set plugins.teresis.client <id>`. The profile's own
-  scope rules still apply on top of the grants, so a broad grant such as `hermes` never opens
-  another profile's `hermes/<other>` memories. Grant the profile its own `hermes/<name>` with
+  scope rules still apply on top of the grants, so for a Hermes profile a broad grant such as
+  `hermes` never opens another profile's `hermes/<other>` memories. `teresis doctor` shows the
+  client a profile is held to. Grant the profile its own `hermes/<name>` with
   `--write`, or its capture and memory tool stop writing.
 
 What is enforced: every MCP tool call, and every Hermes hook and tool call: recall, prefetch,
