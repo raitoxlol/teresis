@@ -171,7 +171,9 @@ class NativeDialogue:
             SELECT id, ?, ?, ?, ?, ?, ?, ? FROM memories
             WHERE id=? AND scope=? AND source=? AND kind='episode' AND deleted_at IS NULL AND content=?
             AND (json_extract(meta, '$.message_id')=?
-                 OR (? IS NOT NULL AND json_extract(meta, '$.message_uid')=?))
+                 OR (? IS NOT NULL AND (json_extract(meta, '$.message_uid')=?
+                     OR EXISTS (SELECT 1 FROM hermes_native_refs r
+                                WHERE r.memory_id=memories.id AND r.native_uid IS NOT NULL AND r.native_uid=?))))
             AND json_extract(meta, '$.observed_at')=?
             AND (json_extract(meta, '$.native_digest') IS NULL OR json_extract(meta, '$.native_digest')=?)
             ON CONFLICT(memory_id) DO UPDATE SET native_id=excluded.native_id
@@ -180,8 +182,8 @@ class NativeDialogue:
               AND hermes_native_refs.native_uid=excluded.native_uid
               AND hermes_native_refs.stamp=excluded.stamp AND hermes_native_refs.digest=excluded.digest""",
                             [*binding, mid, self.scope, NATIVE, f"Hermes dialogue reference {mid}",
-                             row["id"], row["message_uid"], row["message_uid"], row["timestamp"],
-                             self.binding_digest(session, role, body)])
+                             row["id"], row["message_uid"], row["message_uid"], row["message_uid"],
+                             row["timestamp"], self.binding_digest(session, role, body)])
         return bool(result.rowcount or db.execute(
             "SELECT 1 FROM hermes_native_refs WHERE memory_id=? AND home=? AND session=? AND role=?"
             " AND native_id=? AND native_uid IS ? AND stamp=? AND digest=?", [mid, *binding]).fetchone())

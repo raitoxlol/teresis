@@ -608,6 +608,8 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 # must never cross scopes: nothing from this record applies.
                 counts["skipped"] += 1
                 return
+            if not dry_run and (keys := record_capture_keys.get(rec["id"])):
+                _capture.save_source_keys(c, rec["id"], keys)
             if float(rec["updated_at"] or 0) <= float(local["updated_at"] or 0):
                 # Lifecycle transitions (soft delete, supersession) only ever move forward, so they
                 # travel even when this row was edited later (say, pinned) or never rewritten.

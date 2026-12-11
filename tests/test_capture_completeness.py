@@ -449,7 +449,10 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual({m["id"] for m in got}, {u_hit.id, a_hit.id})
         recalled = self.call(self.p, "memory_recall", query="emerald valve")["memories"]
         self.assertTrue({u_hit.id, a_hit.id} <= {m["id"] for m in recalled})
-        # A second checkpoint cleanly rebinds to the new physical row IDs.
+        # A second checkpoint cleanly rebinds to the new physical row IDs, even if older metadata lacked message_uid.
+        with self.p._store._write() as db:
+            db.execute("UPDATE memories SET meta=json_remove(meta, '$.message_uid') WHERE id IN (?,?)",
+                       [u_hit.id, a_hit.id])
         self.p.on_pre_compress(msgs[2:], require_checkpoint=True)
         refs = dict(self.p._store._q("SELECT memory_id, native_id FROM hermes_native_refs WHERE memory_id IN (?,?)",
                                      [u_hit.id, a_hit.id]))
@@ -491,3 +494,12 @@ class CaptureTests(unittest.TestCase):
         p5.sync_turn(copy_text, "")
         self.assertEqual(self.call(p5, "memory_recall", query="saffron daemon")["memories"], [])
         self.assertNotIn("saffron daemon", p5.prefetch("saffron daemon"))
+
+        # 3. Equal-timestamp sync merge after legacy export without aliases still saves aliases.
+        legacy_soft = [{k: v for k, v in r.items() if k != "hermes_source_keys"} for r in exported_soft]
+        p6 = self.provider(db_path=str(self.root / "db6.db"))
+        sync.merge(p6._store, legacy_soft)
+        sync.merge(p6._store, exported_soft)
+        p6.sync_turn(copy_text, "")
+        self.assertEqual(self.call(p6, "memory_recall", query="saffron daemon")["memories"], [])
+        self.assertNotIn("saffron daemon", p6.prefetch("saffron daemon"))
