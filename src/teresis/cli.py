@@ -271,6 +271,17 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--check", dest="checks", action="append", help="lesson verification, repeat as needed")
     r.add_argument("--why", help="reasoning behind a lesson")
     r.add_argument("--dead-end", dest="dead_ends", action="append", help="rejected lesson approach and its reason")
+    r.add_argument("--when", help="observed condition for an accountable lesson")
+    r.add_argument("--how", action="append", help="accountable lesson step, repeat in order")
+    r.add_argument("--lesson-source", help="evidence or citation for an accountable lesson")
+    r.add_argument("--exception", help="condition that blocks application of an accountable lesson")
+
+    le = sub.add_parser("lesson", help="evaluate or revoke a lesson", parents=[common])
+    le.add_argument("action", choices=["evaluate", "revoke"])
+    le.add_argument("id")
+    le.add_argument("--observed", default="", help="confirmed condition to match")
+    le.add_argument("--exception-present", action=argparse.BooleanOptionalAction, default=None)
+    le.add_argument("--expected-revision", help="check this revision before revoking")
 
     q = sub.add_parser("recall", help="search memories", parents=[common])
     q.add_argument("query", nargs="?", default="")
@@ -513,7 +524,8 @@ def main(argv: list[str] | None = None) -> int:
     p = build_parser()
     args = p.parse_args(argv)
     if args.acting_client is not None and args.cmd not in (
-            "remember", "recall", "get", "timeline", "context", "update", "forget", "history", "vault"):
+            "remember", "recall", "get", "timeline", "context", "update", "forget", "history", "vault", "review",
+            "lesson"):
         p.error(f"--client cannot be used with {args.cmd}; MCP launchers use serve --client ID")
     if args.cmd == "bench":
         from .bench import main as bench_main
@@ -683,6 +695,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "remember":
             lesson = {field: getattr(args, field) for field in ("trigger", "steps", "checks", "why", "dead_ends")
                       if getattr(args, field) is not None}
+            accountable = {"when": args.when, "how": args.how, "source": args.lesson_source,
+                           "exception": args.exception}
+            if any(value is not None for value in accountable.values()):
+                lesson.update({field: value for field, value in accountable.items() if value is not None})
+                if "checks" in lesson:
+                    lesson["check"] = lesson.pop("checks")
             meta = {"origin": "user-explicit-tool", "trust": "human"}
             if grants:
                 meta = {"origin": "assistant-tool", "trust": "assistant", "client": grants.client}
@@ -695,6 +713,20 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps(r.to_dict()) if args.json else f"{r.status} {r.id}" +
                   (f" (replaced {', '.join(r.replaced)})" if r.replaced else ""))
+        elif args.cmd == "lesson":
+            if args.action == "evaluate":
+                result = store.evaluate_lesson(args.id, observed=args.observed,
+                                               exception_present=args.exception_present, allowed=can_read)
+            else:
+                result = store.revoke_lesson(args.id, expected_revision=args.expected_revision, allowed=can_write)
+            if args.json:
+                print(json.dumps(result))
+            else:
+                print(result["status"])
+                for label, value in _lessons.lines(result):
+                    print(f"  {label}: {value}")
+                if result.get("reason"):
+                    print(result["reason"])
         elif args.cmd == "recall":
             more: list = []
             inherit = not args.no_inherit
@@ -852,7 +884,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "review":
             from . import review as _review
 
-            items = _review.queue(store)
+            items = _review.queue(store, allowed=can_read)
             if args.action == "list":
                 if args.json:
                     print(json.dumps(items, indent=2))
@@ -865,9 +897,13 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"{it['id']}  [{it['intended_kind']} · {it['scope']} · origin={it['origin']} "
                               f"trust={it['trust']} src={it['source']} age={it['age_days']}d "
                               f"seen={it['sessions']}s/{it['days']}d{legacy}]\n    {it['content']}")
+                        if "days_to_expire" in it:
+                            print(f"    Expires in {it['days_to_expire']}d")
+                        for label, value in it.get("lesson_fields", ()):
+                            print(f"    {label}: {value}")
                     print("promote: teresis review promote <id>…   reject: teresis review reject <id>…")
             else:
-                known = [it["id"] for it in items]
+                known = {it["id"]: it["revision"] for it in items}
                 done, missing = [], []
                 for raw in args.ids:
                     hits = [i for i in known if i == raw or (len(raw) >= 6 and i.startswith(raw))]
@@ -875,9 +911,10 @@ def main(argv: list[str] | None = None) -> int:
                         missing.append(raw)
                         continue
                     if args.action == "promote":
-                        _review.promote(store, hits[0], by="review")
+                        _review.promote(store, hits[0], by="review", allowed=can_write,
+                                        expected_revision=known[hits[0]])
                     else:
-                        _review.reject(store, hits[0])
+                        _review.reject(store, hits[0], allowed=can_write, expected_revision=known[hits[0]])
                     done.append(hits[0])
                 payload = {"action": args.action, "done": done, "not_found": missing}
                 print(json.dumps(payload) if args.json else
@@ -929,7 +966,7 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"{row['id']}  [{row['reason']}] {row['content'][:160]}")
         elif args.cmd == "export":
             excluded = 0
-            for rec in store.export():
+            for rec in store.export(portable=True):
                 if rec.get("deleted_at") and not args.include_deleted:
                     excluded += 1
                     continue
@@ -963,7 +1000,7 @@ def main(argv: list[str] | None = None) -> int:
             elif args.sync_cmd == "merge":
                 other = MemoryStore(args.src, embedder=None)
                 try:
-                    recs = list(other.export()) + _sync.tombstone_records(other)
+                    recs = list(other.export(portable=True)) + _sync.tombstone_records(other)
                 finally:
                     other.close()
                 print(json.dumps(_sync.merge(store, recs, dry_run=args.dry_run)))

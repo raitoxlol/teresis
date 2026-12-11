@@ -482,6 +482,7 @@ class MemoryStore:
         _expires_specified: bool = False,
         _expected_revision: str | None = None,
         _any_scope: bool = False,
+        quarantine_only: bool = False,
     ) -> RememberResult:
         """Store a memory. Dedupes exact/near repeats and supersedes stale values.
 
@@ -492,7 +493,12 @@ class MemoryStore:
         * ``scrub_secrets`` (default on) rewrites credential-looking spans to
           ``[REDACTED:<kind>]`` before anything is hashed, embedded or persisted, so raw
           secrets never reach SQLite or a remote embedder.
+
+        ``quarantine_only`` inserts only unkeyed candidates and leaves exact duplicates
+        untouched. It skips embeddings, refinement and correction links.
         """
+        if quarantine_only and (kind != _prov.CANDIDATE_KIND or key or replaces or embedding_owner):
+            raise ValueError("quarantine-only writes require an unkeyed candidate")
         content = (content or "").strip()
         if not content:
             raise ValueError("content must be non-empty")
@@ -516,14 +522,16 @@ class MemoryStore:
         tag_str = " ".join(dict.fromkeys(t.strip().lower().replace(" ", "-") for t in tags if t.strip()))
         lesson = _lessons.fields(kind, meta)
         indexed = _lessons.search_content(content, lesson)
-        if kind == "lesson" and meta is not None:
+        if _lessons.lesson_kind(kind, meta) == "lesson" and meta is not None:
             meta = {k: v for k, v in meta.items() if k != _lessons.SEARCH_PROJECTION}
             if indexed != content:
                 meta[_lessons.SEARCH_PROJECTION] = True
         content = indexed
         h = T.content_hash(content)
         now = self.clock()
-        vec = None if embedding_owner else self._embed_one(content)
+        # A candidate is never embedded until it is approved, however it is written or edited.
+        vec = None if embedding_owner or quarantine_only or kind == _prov.CANDIDATE_KIND \
+            else self._embed_one(content)
         active, active_params = self._active_sql("m")
 
         refined = False
@@ -552,7 +560,9 @@ class MemoryStore:
                     replaces = claim_hit["id"]
                     from . import claims as _claims
                     correction = _claims.describe(claim_hit["content"], content)
-            if dup is None and not lesson and not key and not replaces:
+            if quarantine_only and dup is not None:
+                return RememberResult(dup["id"], "duplicate", redacted=redacted)
+            if dup is None and not lesson and not key and not replaces and not quarantine_only:
                 near = self._near_duplicate(c, content, scope, kind, active, active_params)
                 if near is not None and _lessons.fields(near[0]["kind"], json.loads(near[0]["meta"] or "{}")):
                     near = None
@@ -616,12 +626,13 @@ class MemoryStore:
                 c.execute(
                     "INSERT INTO vectors(memory_id, model, vec) VALUES (?,?,?)", [new_id, self.embedder.name, vec]
                 )
-            elif embedding_owner:
+            elif embedding_owner and kind != _prov.CANDIDATE_KIND:
                 c.execute("INSERT INTO pending_embeddings VALUES (?,?)", [new_id, embedding_owner])
-            self._link_entities(c, new_id, content, now)
-            self._link_relations(c, new_id, scope, kind, content, meta or {}, source, now)
-            if not key and not replaced:
-                self._link_correction(c, new_id, content, scope, active, active_params)
+            if not quarantine_only and not (kind == _prov.CANDIDATE_KIND and _prov.requires_review(meta, source)):
+                self._link_entities(c, new_id, content, now)
+                self._link_relations(c, new_id, scope, kind, content, meta or {}, source, now)
+                if not key and not replaced:
+                    self._link_correction(c, new_id, content, scope, active, active_params)
         status = "created" if not replaced else ("refined" if refined else "superseded")
         return RememberResult(new_id, status, replaced, redacted, correction)
 
@@ -764,12 +775,14 @@ class MemoryStore:
             raise RevisionConflict(memory_id, old.revision, str(expected_revision), old.superseded_by)
         if old is None or old.superseded_by or old.deleted_at:
             raise KeyError(f"no active memory {memory_id!r}")
-        if "lesson" in changes.get("meta", {}):
-            changes["meta"] = _lessons.normalize_meta(changes.get("kind", old.kind), changes["meta"])
+        kind = changes.get("kind", old.kind)
         old_lesson = _lessons.fields(old.kind, old.meta)
         new_meta = {**old.meta, **changes.get("meta", {})}
-        lesson = _lessons.fields(changes.get("kind", old.kind), new_meta)
-        if old_lesson and changes.get("kind", old.kind) != "lesson":
+        effective_kind = _lessons.lesson_kind(kind, new_meta)
+        if "lesson" in changes.get("meta", {}):
+            changes["meta"] = _lessons.normalize_meta(effective_kind, changes["meta"])
+        lesson = _lessons.fields(kind, new_meta)
+        if old_lesson and effective_kind != "lesson":
             raise ValueError("lesson fields require kind lesson")
         old_summary = _lessons.summary(old.content, old.kind, old.meta)
         if lesson == old_lesson and (content is None or content.strip() == old_summary):
@@ -823,24 +836,38 @@ class MemoryStore:
                                                  mem.meta, mem.source, self.clock())
             return RememberResult(memory_id, "updated")
         content = old_summary if content is None else content
+        meta = {**carry_outcomes({k: v for k, v in old.meta.items()
+                                 if not ("origin" in changes.get("meta", {}) and k in _WRITE_PROVENANCE)},
+                                old_summary, content),
+                **changes.get("meta", {})}
+        tags = changes.get("tags", old.tags)
+        importance = changes.get("importance", old.importance)
+        expires = changes.get("expires_at", old.expires_at)
+        source = changes.get("source", old.source)
+        review_only = _prov.requires_review(old.meta, old.source)
+        if review_only:
+            meta.update({k: old.meta[k] for k in ("profile", "local_review", "promoted_by") if k in old.meta})
+            pending = _prov.pending_review({"kind": kind, "meta": meta, "tags": tags, "importance": importance,
+                                           "expires_at": expires}, local=True)
+            kind, meta, tags = pending["kind"], pending["meta"], pending["tags"]
+            importance, expires = pending["importance"], pending["expires_at"]
+            if "expires_at" not in changes and expires is not None and expires <= self.clock():
+                expires = self.clock() + _prov.DEFAULT_CANDIDATE_TTL_DAYS * DAY
         res = self.remember(
             content,
             scope=old.scope,
-            kind=changes.get("kind", old.kind),
+            kind=kind,
             key=old.key,
-            tags=changes.get("tags", old.tags),
-            importance=changes.get("importance", old.importance),
+            tags=tags,
+            importance=importance,
             pinned=changes.get("pinned", old.pinned),
-            source=changes.get("source", old.source),
-            meta={**carry_outcomes({k: v for k, v in old.meta.items()
-                                    if not ("origin" in changes.get("meta", {}) and k in _WRITE_PROVENANCE)},
-                                   old.content, content),
-                  **changes.get("meta", {})},
+            source=source,
+            meta=meta,
             replaces=memory_id,
-            _expires_at=changes.get("expires_at", old.expires_at),
+            _expires_at=expires,
             _expires_specified=True,
             scrub_secrets=scrub_secrets,
-            embedding_owner=embedding_owner,
+            embedding_owner=None if review_only else embedding_owner,
             _expected_revision=None if expected_revision is None else str(expected_revision),
         )
         return res
@@ -853,6 +880,31 @@ class MemoryStore:
                 " WHERE id=? AND superseded_by IS NULL AND deleted_at IS NULL",
                 [new_id, (now := self.clock()), now, old_id]).rowcount
         return bool(n)
+
+    def evaluate_lesson(self, memory_id: str, *, observed: str, exception_present: bool | None = None,
+                        allowed: Callable[[str], bool] | None = None) -> dict[str, Any]:
+        mem = self.get(memory_id)
+        if mem is None or (allowed is not None and not allowed(mem.scope)):
+            raise KeyError(f"no lesson {memory_id!r}")
+        if mem.deleted_at is not None:
+            return {"status": "revoked"}
+        if mem.kind != "lesson" or mem.superseded_by or (mem.expires_at is not None and mem.expires_at <= self.clock()):
+            return {"status": "not_applicable", "reason": "lesson is not active"}
+        if not _prov.injectable(mem.kind, mem.content, mem.meta, mem.source)[0]:
+            return {"status": "not_applicable", "reason": "lesson is not eligible for use"}
+        return _lessons.decision(_lessons.fields(mem.kind, mem.meta), observed, exception_present)
+
+    def revoke_lesson(self, memory_id: str, *, expected_revision: str | None = None,
+                      allowed: Callable[[str], bool] | None = None) -> dict[str, Any]:
+        with self._write():
+            mem = self.get(memory_id)
+            if mem is None or _lessons.lesson_kind(mem.kind, mem.meta) != "lesson":
+                raise KeyError(f"no lesson {memory_id!r}")
+            if allowed is not None and not allowed(mem.scope):
+                raise PermissionError("lesson is outside this client's write grants")
+            if mem.deleted_at is None:
+                self.forget(memory_id, expected_revision=expected_revision)
+        return {"status": "revoked"}
 
     def forget(self, memory_id: str | None = None, *, scope: str | None = None, key: str | None = None,
                hard: bool = False, expected_revision: str | None = None,
@@ -999,11 +1051,15 @@ class MemoryStore:
                 versions.setdefault(mid, r["updated_at"])
                 local_rows[mid] = (r["scope"], float(r["updated_at"] or 0))
                 try:
-                    lrev = Memory.from_row(r).revision
-                    named.setdefault(mid, set()).add(lrev)
-                    if r["updated_at"] is not None:
-                        in_rbounds.setdefault(mid, {})[lrev] = max(
-                            in_rbounds.get(mid, {}).get(lrev, float(r["updated_at"])), float(r["updated_at"]))
+                    mem = Memory.from_row(r)
+                    portable = _prov.portable_record(mem.to_dict())
+                    if _prov.requires_review(mem.meta, mem.source):
+                        self._save_review_marks(c, [(mid, mem.scope)])
+                    for lrev in {mem.revision, Memory(**portable).revision}:
+                        named.setdefault(mid, set()).add(lrev)
+                        if r["updated_at"] is not None:
+                            bounds = in_rbounds.setdefault(mid, {})
+                            bounds[lrev] = max(bounds.get(lrev, float(r["updated_at"])), float(r["updated_at"]))
                 except (TypeError, ValueError, AttributeError):
                     pass  # a malformed row has no revision; the delete itself must still happen
                 if '"vault_root"' in (r["meta"] or ""):
@@ -2453,6 +2509,40 @@ class MemoryStore:
         with self._write() as c:
             return _tag(value, self._reporter_key(c))
 
+    @staticmethod
+    def _save_review_marks(c: sqlite3.Connection, marks: Iterable[tuple[str, str]]) -> None:
+        marks = set(marks)
+        if marks:
+            c.execute("CREATE TABLE IF NOT EXISTS review_marks (id TEXT, scope TEXT, PRIMARY KEY (id, scope))")
+            c.executemany("INSERT OR IGNORE INTO review_marks VALUES (?, ?)", sorted(marks))
+
+    @staticmethod
+    def _review_marks(c: sqlite3.Connection, ids: Iterable[str]) -> set[tuple[str, str]]:
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='review_marks' AND type='table'").fetchone():
+            return set()
+        ids = list(set(ids))
+        out = set()
+        for start in range(0, len(ids), 500):
+            batch = ids[start:start + 500]
+            out.update(tuple(r) for r in c.execute(
+                f"SELECT id, scope FROM review_marks WHERE id IN ({','.join('?' * len(batch))})", batch))
+        return out
+
+    def review_marks(self, ids: Iterable[str]) -> set[tuple[str, str]]:
+        with self._lock:
+            self._ensure_fresh()
+            return self._review_marks(self._conn, ids)
+
+    def _write_pending_review(self, c: sqlite3.Connection, mem: Memory, pending: dict[str, Any]) -> None:
+        c.execute("DELETE FROM vectors WHERE memory_id=?", [mem.id])
+        c.execute("DELETE FROM relations WHERE evidence_id=?", [mem.id])
+        if (mem.kind, mem.tags, mem.meta, mem.importance, mem.expires_at) == (
+                pending["kind"], pending["tags"], pending["meta"], pending["importance"], pending["expires_at"]):
+            return
+        c.execute("UPDATE memories SET kind=?, tags=?, meta=?, importance=?, expires_at=? WHERE id=?",
+                  [pending["kind"], " ".join(pending["tags"]), json.dumps(pending["meta"], sort_keys=True),
+                   pending["importance"], pending["expires_at"], mem.id])
+
     _DISMISSALS_DDL = ("CREATE TABLE IF NOT EXISTS conflict_dismissals"
                        " (a TEXT NOT NULL, b TEXT NOT NULL, dismissed_at REAL NOT NULL, PRIMARY KEY (a, b))")
 
@@ -2899,54 +2989,101 @@ class MemoryStore:
                 self._conn.execute("VACUUM")
         return {"expired": expired, "purged": purged}
 
-    def pending_embeddings(self, owner: str, batch: int = 32, *, after: str = "") -> list[tuple[str, str]]:
+    def pending_embeddings(self, owner: str, batch: int = 32, *, after: str = "",
+                           allowed: Callable[[str], bool] | None = None) -> list[tuple[str, str]]:
         rows = self._q(
-            "SELECT m.id, m.content FROM pending_embeddings p JOIN memories m ON m.id=p.memory_id "
-            "WHERE p.owner=? AND m.deleted_at IS NULL AND (m.expires_at IS NULL OR m.expires_at>?) "
-            "AND p.memory_id>? ORDER BY p.memory_id LIMIT ?", [owner, self.clock(), after, batch],
+            "SELECT m.id, m.content, m.scope FROM pending_embeddings p JOIN memories m ON m.id=p.memory_id "
+            "WHERE p.owner=? AND m.deleted_at IS NULL AND m.superseded_by IS NULL "
+            "AND (m.expires_at IS NULL OR m.expires_at>?) "
+            "AND m.kind!='candidate' AND p.memory_id>? ORDER BY p.memory_id LIMIT ?",
+            [owner, self.clock(), after, batch if allowed is None else -1],
         )
-        return [(r["id"], r["content"]) for r in rows]
+        return [(r["id"], r["content"]) for r in rows if allowed is None or allowed(r["scope"])][:batch]
 
-    def complete_embeddings(self, owner: str, model: str, vectors: list[tuple[str, bytes]]) -> None:
+    def queue_own_approved(self, owner: str, profile: str, *,
+                           allowed: Callable[[str], bool] | None = None) -> int:
+        """Queue approved rows this profile learned that have no vector and no job yet.
+
+        Covers candidates learned before owners were recorded. Rows another profile owns or
+        learned are never claimed; rows still in quarantine are never queued."""
         with self._write() as c:
+            rows = c.execute(
+                "SELECT m.id, m.scope FROM memories m "
+                "WHERE m.deleted_at IS NULL AND m.superseded_by IS NULL AND m.kind!='candidate' "
+                "AND (m.expires_at IS NULL OR m.expires_at>?) "
+                "AND json_extract(m.meta, '$.promoted_by') IS NOT NULL "
+                "AND json_extract(m.meta, '$.profile') = ? "
+                "AND IFNULL(json_extract(m.meta, '$.embedding_owner'), ?) = ? "
+                "AND NOT EXISTS (SELECT 1 FROM vectors v WHERE v.memory_id=m.id) "
+                "AND NOT EXISTS (SELECT 1 FROM pending_embeddings p WHERE p.memory_id=m.id)",
+                [self.clock(), profile, owner, owner])
+            requested = [(r["id"], owner) for r in rows if allowed is None or allowed(r["scope"])]
+            return c.executemany("INSERT OR IGNORE INTO pending_embeddings(memory_id, owner) VALUES (?, ?)",
+                                 requested).rowcount
+
+    def queue_embedding(self, memory_id: str, owner: str) -> bool:
+        """Ask ``owner``'s indexer to embed a row that has no vector yet. Idempotent."""
+        with self._write() as c:
+            return bool(c.execute(
+                "INSERT OR IGNORE INTO pending_embeddings(memory_id, owner) SELECT id, ? FROM memories "
+                "WHERE id=? AND deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM vectors WHERE memory_id=?)",
+                [owner, memory_id, memory_id]).rowcount)
+
+    def complete_embeddings(self, owner: str, model: str, vectors: list[tuple[str, str, bytes]], *,
+                            allowed: Callable[[str], bool] | None = None) -> None:
+        with self._write() as c:
+            if allowed is not None:
+                vectors = [(mid, content, vec) for mid, content, vec in vectors
+                           if (mem := self.get(mid)) is not None and allowed(mem.scope)]
             c.executemany(
                 "INSERT OR REPLACE INTO vectors(memory_id, model, vec) "
                 "SELECT m.id, ?, ? FROM pending_embeddings p JOIN memories m ON m.id=p.memory_id "
-                "WHERE m.id=? AND p.owner=? AND m.deleted_at IS NULL "
+                "WHERE m.id=? AND p.owner=? AND m.content=? AND m.deleted_at IS NULL "
+                "AND m.superseded_by IS NULL AND m.kind!='candidate' "
                 "AND (m.expires_at IS NULL OR m.expires_at>?)",
-                [(model, vec, mid, owner, self.clock()) for mid, vec in vectors],
+                [(model, vec, mid, owner, content, self.clock()) for mid, content, vec in vectors],
             )
-            c.executemany("DELETE FROM pending_embeddings WHERE memory_id=? AND owner=?",
-                          [(mid, owner) for mid, _ in vectors])
+            # A row that went back to quarantine keeps its job until it is approved again.
+            c.executemany("DELETE FROM pending_embeddings WHERE memory_id=? AND owner=? AND memory_id IN "
+                          "(SELECT id FROM memories WHERE kind!='candidate' AND content=?)",
+                          [(mid, owner, content) for mid, content, _ in vectors])
 
     def embed_missing(self, batch: int = 32) -> int:
         """Backfill vectors (after enabling an embedder or an outage)."""
         if not self.embedder:
             raise RuntimeError("no embedder configured (set TERESIS_EMBED)")
         done = 0
+        # Profile-owned captures and learned rows are indexed by their Hermes profile.
+        unowned = (
+            " AND json_extract(m.meta, '$.embedding_owner') IS NULL"
+            " AND (json_extract(m.meta, '$.profile') IS NULL OR json_extract(m.meta, '$.promoted_by') IS NULL)"
+            " AND NOT EXISTS (SELECT 1 FROM pending_embeddings p WHERE p.memory_id=m.id)"
+        )
         while True:
             rows = self._q(
                 "SELECT m.id, m.content FROM memories m LEFT JOIN vectors v ON v.memory_id=m.id AND v.model=? "
-                "WHERE v.memory_id IS NULL AND m.deleted_at IS NULL LIMIT ?",
+                "WHERE v.memory_id IS NULL AND m.deleted_at IS NULL AND m.kind!='candidate'" + unowned + " LIMIT ?",
                 [self.embedder.name, batch],
             )
             if not rows:
                 return done
             vecs = _embed.pack_batch(self.embedder.embed([r["content"] for r in rows]), len(rows))
             with self._write() as c:
-                c.executemany(
-                    "INSERT OR REPLACE INTO vectors(memory_id, model, vec) VALUES (?,?,?)",
-                    [(r["id"], self.embedder.name, v) for r, v in zip(rows, vecs)],
-                )
-            done += len(rows)
+                written = c.executemany(  # recheck: a row sent back to quarantine meanwhile gets no vector
+                    "INSERT OR REPLACE INTO vectors(memory_id, model, vec) SELECT m.id, ?, ? FROM memories m "
+                    "WHERE m.id=? AND m.content=? AND m.deleted_at IS NULL AND m.kind!='candidate'" + unowned,
+                    [(self.embedder.name, v, r["id"], r["content"]) for r, v in zip(rows, vecs)],
+                ).rowcount
+            done += max(written, 0)
 
-    def export(self, *, scope: str | Sequence[str] | None = None) -> Iterator[dict[str, Any]]:
+    def export(self, *, scope: str | Sequence[str] | None = None, portable: bool = False) -> Iterator[dict[str, Any]]:
         where, params = self._scope_filter(scope, False)
         for r in self._q(f"SELECT m.* FROM memories m WHERE {where} ORDER BY created_at", params):
-            yield Memory.from_row(r).to_dict()
+            rec = Memory.from_row(r).to_dict()
+            yield _prov.portable_record(rec) if portable else rec
 
     def import_(self, records: Iterable[dict[str, Any]]) -> int:
-        """Restore an export verbatim (ids, history and timestamps preserved)."""
+        """Restore an export, preserving ids and history. Learned proposals need local approval."""
         n = 0
         records = list(records)
         tombs = [r for r in records if isinstance(r, dict) and r.get("tombstone")]
@@ -2957,7 +3094,14 @@ class MemoryStore:
             if claim := claim_hash_of(t.get("claim_hash")):
                 claims.setdefault(str(t["tombstone"]), claim)
         with self._write() as c:
+            marks = {(d["id"], d["scope"]) for d in records
+                     if _prov.requires_review(d.get("meta"), d.get("source"))}
+            for tomb in tombs:
+                marks.update(_prov.tombstone_review_marks(tomb, _tomb_scopes(tomb.get("scope"))))
+            marks.update(self._review_marks(c, [d["id"] for d in records]))
+            self._save_review_marks(c, marks)
             prune: list[str] = []
+            revoked: set[tuple[str, str]] = set()
             prune_cuts: dict[str, dict[str, float]] = {}
             prune_rbounds: dict[str, dict[str, float]] = {}
             for t in tombs:
@@ -2984,10 +3128,15 @@ class MemoryStore:
                     rcut = _cutoff_for_scope(cuts, row["scope"])
                     rupd = float(row["updated_at"] or 0)
                     mem = Memory.from_row(row)
+                    portable = Memory(**_prov.portable_record(mem.to_dict()))
+                    if local_review := _prov.local_review(mem.meta):
+                        if _prov.deletion_covers_review(local_review, revs, rcut):
+                            revoked.add((mid, mem.scope))
                     covered_by_cut = rcut is not None and rupd <= rcut
                     covered_by_rev = bool(revs) and (
-                        mem.revision in revs
-                        or any(h in revs and rupd <= rbounds.get(h, leg_bound) for h in mem.legacy_revisions)
+                        portable.revision in revs or mem.revision in revs
+                        or any(h in revs and rupd <= rbounds.get(h, leg_bound)
+                               for h in (*mem.legacy_revisions, *portable.legacy_revisions))
                     )
                     if not (covered_by_cut or covered_by_rev):
                         if revs:  # keep incoming forgotten revisions without hashing the surviving row
@@ -3028,7 +3177,13 @@ class MemoryStore:
                         # Refresh cached state for any later duplicate record in this same batch.
                         t_cuts = {k: v for k, v in t_cuts.items() if k not in (rscope, "")}
                         state[str(d.get("id"))] = (t_cuts, t_scope, t_revs, t_rbounds, t_fallback)
-                d = {**d, "content": _secrets.redact_secrets(d["content"])[0]}
+                d = {**d, "content": _secrets.redact_secrets(d["content"])[0], "meta": dict(d.get("meta") or {})}
+                d["meta"].pop("local_review", None)
+                successor = d["meta"].pop("local_review_successor", None)
+                if successor and successor == d.get("superseded_by"):
+                    d.update(superseded_by=None, superseded_at=None)
+                if (d["id"], d["scope"]) in marks:
+                    d = _prov.pending_review(d)
                 local = c.execute(
                     "SELECT scope, superseded_by, superseded_at, deleted_at FROM memories WHERE id=?",
                     [d["id"]],
@@ -3050,6 +3205,8 @@ class MemoryStore:
                                 " WHERE id=?",
                                 [new_sup, d.get("superseded_at") if new_sup else None, new_del, d["id"]],
                             )
+                            if (d["id"], d["scope"]) in marks:
+                                revoked.add((d["id"], d["scope"]))
                     continue
                 tags = d.get("tags") or []
                 c.execute(
@@ -3071,4 +3228,10 @@ class MemoryStore:
                     self._link_entities(c, d["id"], d["content"], d.get("updated_at") or self.clock())
                     self._link_relations(c, d["id"], d["scope"], d.get("kind", "fact"), d["content"],
                                          d.get("meta") or {}, d.get("source"), self.clock())
+            for mid, scope in marks | revoked:
+                row = c.execute("SELECT * FROM memories WHERE id=? AND scope=?", [mid, scope]).fetchone()
+                if row is not None:
+                    mem = Memory.from_row(row)
+                    if (mid, scope) in revoked or not _prov.local_review(mem.meta):
+                        self._write_pending_review(c, mem, _prov.pending_review(mem.to_dict(), local=True))
         return n

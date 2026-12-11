@@ -39,3 +39,26 @@ Named MCP and Hermes launches use the owner's scope grants for lessons. For dire
 `--client ID` before the command. A named client needs read access to recall or export lessons,
 and write access to save, revise, forget, or import them. Named vault commands require
 `--scope`; the scope and its descendants define the part of the vault covered by the command.
+
+## Accountable lessons
+
+Use `when`, `how`, `check`, and `source` in the lesson object to require an applicability
+check. Use `exception` for a condition that blocks the procedure. The CLI uses
+`--when`, repeated `--how` and `--check`, `--lesson-source`, and `--exception`.
+Accountable lessons and the original trigger-and-steps format are both supported.
+
+```sh
+teresis remember 'Recover the pump' --kind lesson \
+  --when 'Amber indicator flashes' --how 'Open the return valve' \
+  --check 'Confirm pressure is steady' --lesson-source 'Pump log entry 14' \
+  --exception 'Pressure is below the minimum'
+teresis lesson evaluate ID --observed 'Amber indicator flashes' --no-exception-present
+teresis lesson revoke ID
+```
+
+The evaluation compares the confirmed observation with `when`, ignoring case and repeated
+whitespace. If the lesson declares an exception, explicitly confirm its absence. The CLI and
+the MCP `memory_lesson` tool return the procedure with `apply`. A mismatch, pending review,
+or an unchecked exception returns `not_applicable`. Revocation requires write access and
+returns `revoked` on subsequent evaluations of that ID. Recalls show the condition and
+verification. Use the apply result to retrieve the procedure.

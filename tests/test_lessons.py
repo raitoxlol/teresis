@@ -23,6 +23,13 @@ LESSON = {
     "why": "This isolates the return loop",
     "dead_ends": ["Resetting the panel only clears the indicator"],
 }
+ACCOUNTABLE = {
+    "when": "Amber indicator flashes",
+    "how": ["Open the return valve"],
+    "check": ["Confirm pressure is steady"],
+    "source": "Pump log entry 14",
+    "exception": "Pressure is below the minimum",
+}
 
 
 class StructuredLessons(unittest.TestCase):
@@ -138,6 +145,53 @@ class StructuredLessons(unittest.TestCase):
         clients.revoke(self.store, "reader", scope)
         with self.assertRaises(subprocess.CalledProcessError):
             self.cli("--client", "reader", "vault", "export", str(folder), "--scope", scope)
+
+    def test_accountable_lesson_steps_require_evaluation_and_revoke_is_final(self):
+        scope = "project/shop"
+        clients.grant(self.store, "pump", scope)
+        server = Server(self.store, default_scope=scope, client="pump")
+        mid = self.store.remember("Recover the pump", kind="lesson", scope=scope,
+                                  meta={"lesson": ACCOUNTABLE}).id
+        args = {"id": mid, "observed": " AMBER indicator  flashes "}
+        for extra in ({}, {"exception_present": True}, {"observed": "Different condition", "exception_present": False}):
+            _, result = server.call_tool("memory_lesson", {**args, **extra})
+            self.assertEqual(result["status"], "not_applicable")
+            self.assertNotIn("how", result)
+        normal = server.call_tool("memory_recall", {"query": "Recover pump"})
+        self.assertNotIn(ACCOUNTABLE["how"][0], str(normal))
+        _, result = server.call_tool("memory_lesson", {**args, "exception_present": False})
+        self.assertEqual(result, {"status": "apply", **{k: ACCOUNTABLE[k] for k in ("how", "check", "source")}})
+        with self.assertRaises(PermissionError):
+            server.call_tool("memory_lesson", {"id": mid, "action": "revoke"})
+        clients.grant(self.store, "pump", scope, write=True)
+        self.cli("--client", "pump", "lesson", "revoke", mid)
+        _, result = server.call_tool("memory_lesson", {**args, "exception_present": False})
+        self.assertEqual(result, {"status": "revoked"})
+        self.assertNotIn(ACCOUNTABLE["how"][0], str(server.call_tool("memory_history", {"id": mid})))
+        self.assertEqual(server.call_tool("memory_get", {"ids": [mid]})[1]["memories"], [])
+
+    def test_named_client_cli_review_limits_queue_and_checks_write_grants(self):
+        def proposal(scope, content):
+            return self.store.remember(content, scope=scope, kind="candidate", source="hermes:session-end",
+                                       meta={"candidate_kind": "lesson", "review_only": True,
+                                             "lesson": ACCOUNTABLE}).id
+
+        mid = proposal("project/shop", "Recover the pump")
+        hidden = proposal("project/other", "Private schematic")
+        clients.grant(self.store, "inspector", "project/shop")
+        flags = ("--client", "inspector", "--json", "review")
+        row, = json.loads(self.cli(*flags, "list"))
+        self.assertEqual((row["id"], row["lesson"]), (mid, ACCOUNTABLE))
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.cli(*flags, "promote", mid)
+        clients.grant(self.store, "inspector", "project/shop", write=True)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.cli(*flags, "reject", hidden)
+        self.cli(*flags, "promote", mid)
+        self.assertEqual(json.loads(self.cli(*flags, "list")), [])
+        self.assertEqual(self.store.get(hidden).kind, "candidate")
+        clients.revoke(self.store, "inspector", "project/shop")
+        self.assertEqual(json.loads(self.cli(*flags, "list")), [])
 
     def test_normalization_and_revisions(self):
         store = self.store

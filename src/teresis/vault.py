@@ -92,7 +92,7 @@ def _split(text: str) -> tuple[str, str, bool]:
 
 
 _MANAGED_KEYS = frozenset({"teresis_id", "scope", "kind", "key", "origin", "agent", "tags", "created",
-                           "updated", "revision", "checksum", "citation", "teresis_lesson"})
+                           "updated", "revision", "checksum", "citation", "teresis_lesson", "review_only"})
 _TOP_KEY = re.compile(r"^([^\s#\-][^:]*?):(?:\s|$)(.*)$")
 
 
@@ -163,6 +163,8 @@ def render(m: Memory, body: str, created: float, user_fm: list[str] | None = Non
     if m.key:
         lines.append(f"key: {_q(m.key)}")
     lines.append(f"origin: {_prov.effective_origin(m.meta, m.source, m.kind)}")
+    if _prov.requires_review(m.meta, m.source):
+        lines.append("review_only: true")
     lines.append(f"citation: {_q(citation(m))}")
     if m.agent:
         lines.append(f"agent: {_q(m.agent)}")
@@ -1004,7 +1006,9 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
         foreign_id = None
         prior_id = claimed.get(rel)
         restored_id = restored_claims.get(mid)
-        if (mid and kind == "lesson" and len(copies[mid]) == 1 and local is None
+        review_flag = (str(n.fm.get("review_only", "")).strip().casefold() in ("true", "yes", "1")
+                       or (n.fm.get("origin") or "").strip() == _prov.AUTO_CANDIDATE)
+        if (mid and (kind == "lesson" or review_flag) and len(copies[mid]) == 1 and local is None
                 and not _forgotten(store, mid, allowed)):
             foreign_id, mid = mid, None
             if restored_id and prior_id and restored_id != prior_id:
@@ -1029,7 +1033,7 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
             key_edit = m is not None and fm_key != _red(m.key)
             scope_edit = m is not None and fm_scope is not None and fm_scope != _red(m.scope)
             stored_lesson = _lessons.fields(m.kind, m.meta) if m is not None else {}
-            if m is not None and has_lesson and m.kind != "lesson":
+            if m is not None and has_lesson and _lessons.lesson_kind(m.kind, m.meta) != "lesson":
                 out["skipped"].append({"path": rel, "reason": "teresis_lesson requires a lesson memory"})
                 continue
             lesson_edit = lesson != stored_lesson
@@ -1132,7 +1136,7 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
                                              "reason": "memory changed in the database since this note was imported"})
             elif m is not None:
                 entry = {"id": prior, "path": rel, "content": body, "revision": m.revision}
-                if m.kind == "lesson" and (has_lesson or stored_lesson):
+                if _lessons.lesson_kind(m.kind, m.meta) == "lesson" and (has_lesson or stored_lesson):
                     entry["lesson"] = lesson
                 if foreign_id:
                     entry["vault_note_id"] = foreign_id
@@ -1163,6 +1167,9 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
                 entry["key"] = key
         if lesson:
             entry["lesson"] = lesson
+        if (str(n.fm.get("review_only", "")).strip().casefold() in ("true", "yes", "1")
+                or (n.fm.get("origin") or "").strip() == _prov.AUTO_CANDIDATE):
+            entry["review_only"] = True
         out["creates"].append(entry)
     # A note an unfinished export moved aside is not one the user deleted: match it by path or by id.
     aside_by_path = {note_path: copy for note_path, _, copy in leftovers}
@@ -1274,11 +1281,23 @@ def import_(store: MemoryStore, vault: str | os.PathLike, *, dry_run: bool = Fal
                         raise SlotConflict({**c, "slot_scope": slot_scope, "slot_key": slot_key, "slot_occupant": None},
                                            holder)
                 slot = (c["scope"], c.get("key")) if "vault_note_id" in c else None
-                r = store.remember(c["content"], scope=c["scope"], key=c.get("key"), kind=c["kind"], source="vault:import",
-                                   meta={**meta_base, **({"lesson": c["lesson"]} if "lesson" in c else {}),
-                                         **({"vault_note_id": c["vault_note_id"]} if "vault_note_id" in c else {}),
-                                         "vault_path": c["path"], "source_file": str(Path(root) / c["path"]),
-                                         "vault_checksum": _claimed_checksum(c["content"], c.get("lesson", {}), slot)})
+                c_meta = {**meta_base, **({"lesson": c["lesson"]} if "lesson" in c else {}),
+                          **({"vault_note_id": c["vault_note_id"]} if "vault_note_id" in c else {}),
+                          "vault_path": c["path"], "source_file": str(Path(root) / c["path"]),
+                          "vault_checksum": _claimed_checksum(c["content"], c.get("lesson", {}), slot)}
+                if c.get("review_only"):
+                    rec = _prov.pending_review({
+                        "kind": c["kind"], "meta": c_meta, "tags": [],
+                        "importance": _prov.CANDIDATE_IMPORTANCE,
+                        "expires_at": store.clock() + _prov.DEFAULT_CANDIDATE_TTL_DAYS * 86400,
+                    }, local=False)
+                    r = store.remember(c["content"], scope=c["scope"], key=c.get("key"), kind=rec["kind"],
+                                       tags=rec["tags"], importance=rec["importance"], source="vault:import",
+                                       meta=rec["meta"], _expires_at=rec["expires_at"], _expires_specified=True,
+                                       embedding_owner=None)
+                else:
+                    r = store.remember(c["content"], scope=c["scope"], key=c.get("key"), kind=c["kind"],
+                                       source="vault:import", meta=c_meta)
                 c["id"] = r.id
             for u in p["updates"]:
                 cur_entry = u
@@ -1300,16 +1319,24 @@ def import_(store: MemoryStore, vault: str | os.PathLike, *, dry_run: bool = Fal
                     # memory (and, for a key, the slot's current value), history kept.
                     target_scope = u.get("scope", old.scope)
                     kept = _strength.carry_outcomes({k: v for k, v in old.meta.items() if k not in _WRITE_PROVENANCE},
-                                                  old.content, u["content"])
+                                                  _note_body(old), u["content"])
                     if target_scope != old.scope:
                         kept.pop("conflicts_with", None)
                         kept.pop("corrected_by", None)
                         if scope_of(Path(u["path"])) != target_scope:
                             meta.pop("source_file", None)
-                    r = store.remember(u["content"], scope=target_scope, kind=old.kind,
-                                       key=u["key"] if "key" in u else old.key, tags=old.tags,
-                                       importance=old.importance, pinned=old.pinned, source="vault:import",
-                                       meta={**kept, **meta}, replaces=u["id"], _expires_at=old.expires_at,
+                    record = {"kind": old.kind, "tags": old.tags, "importance": old.importance,
+                              "expires_at": old.expires_at, "meta": {**kept, **meta}}
+                    if _prov.requires_review(old.meta, old.source):
+                        record["meta"].update({k: old.meta[k] for k in ("profile", "local_review", "promoted_by")
+                                               if k in old.meta})
+                        record = _prov.pending_review(record, local=True)
+                        if record["expires_at"] is not None and record["expires_at"] <= store.clock():
+                            record["expires_at"] = store.clock() + _prov.DEFAULT_CANDIDATE_TTL_DAYS * 86400
+                    r = store.remember(u["content"], scope=target_scope, kind=record["kind"],
+                                       key=u["key"] if "key" in u else old.key, tags=record["tags"],
+                                       importance=record["importance"], pinned=old.pinned, source="vault:import",
+                                       meta=record["meta"], replaces=u["id"], _expires_at=record["expires_at"],
                                        _expires_specified=True, _expected_revision=u["revision"], _any_scope=True)
                 else:
                     r = store.update(u["id"], u["content"], expected_revision=u["revision"], source="vault:import",

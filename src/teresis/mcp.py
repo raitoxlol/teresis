@@ -51,6 +51,22 @@ MAX_BUDGET_TOKENS = 4000  # generous headroom over the 1200 memory_context defau
 
 TOOLS: list[dict[str, Any]] = [
     {
+        "name": "memory_lesson",
+        "description": "Evaluate an accountable lesson using an observed condition and exception check, "
+                       "or revoke a lesson. Steps are returned only with apply.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"},
+                "action": {"type": "string", "enum": ["evaluate", "revoke"], "default": "evaluate"},
+                "observed": {"type": "string", "description": "Confirmed condition to match against When."},
+                "exception_present": {"type": "boolean", "description": "False confirms the stated exception is absent."},
+                "expected_revision": {"type": "string", "description": "Optional revision to check when revoking."},
+            },
+            "required": ["id"],
+        },
+    },
+    {
         "name": "memory_remember",
         "description": "Save one durable memory (fact, preference, decision, lesson, procedure). "
         "Exact and near duplicates are merged automatically; a `key` makes it an updatable slot.",
@@ -616,7 +632,8 @@ class Server:
             targets.append(self._scope(a))
         elif name == "memory_blocks" and str(a.get("action") or "list") not in ("list", "get"):
             targets.append(self._scope(a))
-        elif name in ("memory_update", "memory_feedback", "memory_forget"):
+        elif name in ("memory_update", "memory_feedback", "memory_forget") or (
+                name == "memory_lesson" and a.get("action") == "revoke"):
             if a.get("id"):
                 row = self.store.get(str(a["id"]))
                 if row is not None and not self._scope_ok(row.scope):
@@ -762,8 +779,27 @@ class Server:
             raise ValueError(f"memory too long ({len(str(a['content']))} chars, max {MAX_MEMORY_CHARS}): "
                              "save a short summary, or split it into separate facts")
         s = self.store
-        if name in ("memory_update", "memory_forget", "memory_history", "memory_why", "memory_feedback"):
+        if name in ("memory_update", "memory_forget", "memory_history", "memory_why", "memory_feedback",
+                    "memory_lesson"):
             self._check_ids(name, a)
+        if name == "memory_lesson":
+            action = a.get("action", "evaluate")
+            if action == "revoke":
+                decision = s.revoke_lesson(a["id"], expected_revision=_opt_str(a.get("expected_revision")),
+                                           allowed=self._write_ok)
+            elif action == "evaluate":
+                observed = a.get("observed", "")
+                exception_present = a.get("exception_present")
+                if not isinstance(observed, str) or (exception_present is not None and type(exception_present) is not bool):
+                    raise ValueError("observed must be text and exception_present must be a boolean")
+                decision = s.evaluate_lesson(a["id"], observed=observed, exception_present=exception_present,
+                                             allowed=self._scope_ok)
+            else:
+                raise ValueError("lesson action must be evaluate or revoke")
+            text = json.dumps(decision)
+            if len(text) > MAX_TOOL_OUTPUT_CHARS:
+                raise ValueError("lesson result exceeds the reply budget")
+            return text, decision
         if name in ("memory_remember", "memory_update") and a.get("content"):
             hit = _threats.first_threat(str(a["content"]))
             if hit:

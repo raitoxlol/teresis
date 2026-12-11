@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Added
+- Structured lessons in CLI, MCP and vault notes. Accountable lessons carry a condition, procedure, verification, source and optional exception. Evaluation releases the procedure when the observed condition matches and any exception is ruled out. A revoked lesson leaves active recall.
+- Opt-in Hermes session-end learning queues human claims and recurring corrections for local review. Sync and JSONL transfer proposals. A full SQLite backup preserves local approval and vectors. The Hermes profile that captured a proposal indexes it after approval.
 - **Owner control of agent clients.** `teresis clients grant|revoke|remove|list|show` keeps per-client read or write grants on scopes in the store. A launch held to them names the client in owner-written config: `teresis serve --client <id>` over MCP stdio, or `plugins.teresis.client` in a Hermes profile. Every tool call and Hermes hook is checked against grants read fresh per call, so a revoke applies to the next call. Self-reported names (`clientInfo`, `agent`) never select grants. Hermes profile privacy still applies on top. Not covered: the HTTP API (no per-client identity), the owner CLI, and direct access to the SQLite file. `teresis setup` keeps a launcher's `--client` and scopes when it re-pins Claude Code, Cursor or Codex, and refuses to rewrite one whose client option it cannot read exactly. `teresis doctor` reports the client and flags an unregistered one. For Claude Code it also reads project-local launchers (`projects.<path>.mcpServers`): it never adds or keeps an unnamed user-scope launcher next to a named project launcher, or next to launchers for different clients; it refuses with the `claude mcp` commands to fix it. Launches without a client id are unchanged. See the guide.
 
 ## v0.6.5
@@ -19,7 +21,6 @@
 - Vault notes and memory receipts show source citations with the date each version was added.
 - `teresis history` and the Memory Studio Versions panel show word changes between versions. Use `teresis history --no-diff` to hide them.
 - **`teresis dream` and `memory_dream`** report pending candidates, likely duplicates, contradictions, and recently superseded keyed facts without writing to the store.
-- Structured lessons in CLI and MCP remember, with searchable triggers and steps and compact recall and Hermes rendering.
 - **`teresis conflicts`**: the `memory_conflicts` tool's contradiction list on the command line (`--scope`, `--limit`, `--json`).
 
 ### Fixed

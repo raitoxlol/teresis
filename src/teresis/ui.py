@@ -23,7 +23,7 @@ from . import review as _review
 from .diff import word_diff_html
 from .http import _MAX_BODY, _is_loopback, browser_allowed, json_content_type
 from .text import error_text
-from .store import MemoryStore
+from .store import MemoryStore, RevisionConflict
 
 _INDEX = r"""<!doctype html>
 <html lang="en">
@@ -280,8 +280,11 @@ function reviewRowHtml(r) {
   ].filter(Boolean).join(" ");
   const seen = `${Number(r.sessions) || 0}s/${Number(r.days) || 0}d`;
   const meta = `${esc(r.scope)} · age ${dayText(r.age_days)}d · seen ${seen}${r.legacy ? " · legacy unreviewed" : ""}`;
-  return `<div class="${cls.join(" ")}" data-id="${esc(r.id)}">
+  const fields = (r.lesson_fields || []).map(([label, value]) =>
+    `<div class="meta"><strong>${esc(label)}</strong> ${esc(value)}</div>`).join("");
+  return `<div class="${cls.join(" ")}" data-id="${esc(r.id)}" data-revision="${esc(r.revision || "")}">
     <div><div class="content">${esc(r.content)}</div>
+      ${fields}
       <div class="meta">${meta}</div>
       <div class="actions">
         <button class="primary" data-review-action="promote">Promote</button>
@@ -352,7 +355,7 @@ async function reviewAction(btn) {
   let res;
   try {
     res = await api("/api/memories/" + encodeURIComponent(id) + (action === "promote" ? "/promote" : "/forget"),
-      {method: "POST", body: "{}"});
+      {method: "POST", body: JSON.stringify({expected_revision: rowEl.dataset.revision || null})});
     if (action === "reject" && !res.removed) throw new Error("memory is already gone");
   } catch (e) {
     toast(e.message);
@@ -795,7 +798,8 @@ def make_handler(store: MemoryStore, token: str | None = None):
                     if mid not in {row["id"] for row in _review.queue(store)}:
                         return self._error(409, "memory is not awaiting review")
                     try:
-                        promoted = _review.promote(store, mid, by="ui-review")
+                        promoted = _review.promote(store, mid, by="ui-review",
+                                                    expected_revision=body.get("expected_revision"))
                     except KeyError as exc:
                         return self._error(404, error_text(exc))
                     if promoted is None:
@@ -822,7 +826,8 @@ def make_handler(store: MemoryStore, token: str | None = None):
                     return self._json(res.to_dict())
                 if path.startswith("/api/memories/") and path.endswith("/forget"):
                     mid = unquote(path[len("/api/memories/"):-len("/forget")])
-                    removed = store.forget(mid, hard=bool(body.get("hard")))
+                    removed = store.forget(mid, hard=bool(body.get("hard")),
+                                           expected_revision=body.get("expected_revision"))
                     if not removed:
                         return self._error(404, f"no memory {mid!r}")
                     return self._json({"removed": removed})
@@ -856,6 +861,8 @@ def make_handler(store: MemoryStore, token: str | None = None):
                     )
                     return self._json(res.to_dict())
                 self._error(404, "not found")
+            except RevisionConflict:
+                self._error(409, "memory changed since it was reviewed")
             except (KeyError, ValueError) as exc:
                 self._error(400, error_text(exc))
             except Exception as exc:
