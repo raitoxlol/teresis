@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 from contextlib import closing
+from heapq import nlargest
 from pathlib import Path
 
 from . import extract, secrets
@@ -13,11 +14,27 @@ from .memory import Memory
 from .text import term_set, tokens
 
 NATIVE = "hermes:native-dialogue"
+_SOURCE_KEY = re.compile(r"[0-9a-f]{16}")
+_REF_BATCH = 256
 
 
 def fingerprint(*parts) -> str:
     value = json.dumps(parts, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def save_source_keys(db, mid, keys):
+    if not isinstance(keys, (list, tuple)):
+        return
+    keys = {key for key in keys if isinstance(key, str) and _SOURCE_KEY.fullmatch(key)}
+    if keys:
+        _ensure_source_keys(db)
+        db.executemany("INSERT OR IGNORE INTO hermes_source_keys VALUES (?,?)", [(key, mid) for key in keys])
+
+
+def _ensure_source_keys(db):
+    db.execute("CREATE TABLE IF NOT EXISTS hermes_source_keys "
+               "(key TEXT, memory_id TEXT, PRIMARY KEY(key, memory_id)) WITHOUT ROWID")
 
 
 def dialogue_text(role, text):
@@ -76,10 +93,20 @@ class NativeDialogue:
         db.row_factory = sqlite3.Row
         return db
 
+    def binding_digest(self, session, role, body):
+        return fingerprint(self.home_id, self.scope, session, role, body)
+
+    @staticmethod
+    def _visible(db):
+        # Hermes gives rewound rows neither flag. Older schemas only have active.
+        if any(col["name"] == "compacted" for col in db.execute("PRAGMA table_info(messages)")):
+            return "(active=1 OR compacted=1)"
+        return "active=1"
+
     def locate(self, session, role, body, message):
         """Anonymous hook text may bind only to an unambiguous exact native row."""
         sql = ("SELECT id, timestamp, message_uid FROM messages WHERE session_id=? AND role=? AND content=?"
-               " AND active=1 AND _compressed_summary=0")
+               " AND _compressed_summary=0")
         params = [session, role, body]
         if message.get("message_uid"):
             sql += " AND message_uid=?"
@@ -92,7 +119,7 @@ class NativeDialogue:
             params.append(message["timestamp"])
         try:
             with closing(self.connect()) as db:
-                rows = db.execute(sql + " LIMIT 2", params).fetchall()
+                rows = db.execute(sql + f" AND {self._visible(db)} LIMIT 2", params).fetchall()
         except sqlite3.Error:
             return None
         return rows[0] if len(rows) == 1 else None
@@ -112,8 +139,7 @@ class NativeDialogue:
                 keys.append(fingerprint(*prefix, field, value)[:16])
         if not keys and msg.get("timestamp") is not None:
             keys.append(fingerprint(*prefix, "timestamp", msg["timestamp"], anon)[:16])
-        db.execute("CREATE TABLE IF NOT EXISTS hermes_source_keys "
-                   "(key TEXT, memory_id TEXT, PRIMARY KEY(key, memory_id)) WITHOUT ROWID")
+        _ensure_source_keys(db)
         previous = db.execute("SELECT memory_id FROM hermes_source_keys WHERE key=? ORDER BY memory_id",
                               [anon]).fetchall()
         identified = db.execute("SELECT DISTINCT memory_id FROM hermes_source_keys WHERE key IN "
@@ -134,53 +160,76 @@ class NativeDialogue:
         return mid
 
     def register(self, db, mid, session, role, body, row):
-        # This local binding never comes from a memory's editable/importable metadata.
+        # Only a live hook can supply a binding. The backup's digest can veto a replay,
+        # but it cannot supply the local locator or change an existing binding.
         db.execute("""CREATE TABLE IF NOT EXISTS hermes_native_refs(
             memory_id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
             home TEXT NOT NULL, session TEXT NOT NULL, role TEXT NOT NULL,
             native_id INTEGER NOT NULL, native_uid TEXT, stamp REAL NOT NULL, digest TEXT NOT NULL)""")
-        db.execute("INSERT INTO hermes_native_refs VALUES (?,?,?,?,?,?,?,?)",
-                   (mid, self.home_id, session, role, row["id"], row["message_uid"], row["timestamp"], fingerprint(body)))
+        binding = (self.home_id, session, role, row["id"], row["message_uid"], row["timestamp"], fingerprint(body))
+        result = db.execute("""INSERT INTO hermes_native_refs
+            SELECT id, ?, ?, ?, ?, ?, ?, ? FROM memories
+            WHERE id=? AND scope=? AND source=? AND kind='episode' AND deleted_at IS NULL AND content=?
+            AND json_extract(meta, '$.message_id')=? AND json_extract(meta, '$.observed_at')=?
+            AND (json_extract(meta, '$.native_digest') IS NULL OR json_extract(meta, '$.native_digest')=?)
+            ON CONFLICT(memory_id) DO NOTHING""",
+                            [*binding, mid, self.scope, NATIVE, f"Hermes dialogue reference {mid}",
+                             row["id"], row["timestamp"], self.binding_digest(session, role, body)])
+        return bool(result.rowcount or db.execute(
+            "SELECT 1 FROM hermes_native_refs WHERE memory_id=? AND home=? AND session=? AND role=?"
+            " AND native_id=? AND native_uid IS ? AND stamp=? AND digest=?", [mid, *binding]).fetchone())
 
-    def read(self, where, params, query=""):
+    def read(self, where, params, query="", *, limit):
         if not self.store._q("SELECT 1 FROM sqlite_master WHERE name='hermes_native_refs'"):
             return []
-        refs = self.store._q(
-            "SELECT m.*, r.session, r.role, r.native_id, r.native_uid, r.stamp, r.digest FROM hermes_native_refs r "
-            "JOIN memories m ON m.id=r.memory_id WHERE r.home=? AND m.scope=? AND m.source=? "
-            f"AND m.deleted_at IS NULL AND ({where})",
-            [self.home_id, self.scope, NATIVE, *params])
+        terms = term_set(query) or set(tokens(query, keep_stopwords=True))
+        refs_sql = (
+            "SELECT m.*, r.session, r.role, r.native_id, r.native_uid, r.stamp, r.digest "
+            "FROM memories m JOIN hermes_native_refs r ON r.memory_id=m.id "
+            "WHERE r.home=? AND m.scope=? AND m.source=? AND m.deleted_at IS NULL "
+            f"AND ({where}) AND m.id>? ORDER BY m.id LIMIT ?")
+        refs_params = [self.home_id, self.scope, NATIVE, *params]
+        refs = self.store._q(refs_sql, [*refs_params, "", _REF_BATCH])
         if not refs:
             return []
-        by_id = {r["native_id"]: r for r in refs}
-        terms = term_set(query) or set(tokens(query, keep_stopwords=True))
-        hits = []
         try:
             with closing(self.connect()) as db:
                 # Only read the rows this request may see. Reopen every time so an unlinked
                 # profile database, rewound row or changed original cannot serve stale bytes.
-                sql = ("SELECT id, message_uid, session_id, timestamp, role, content FROM messages WHERE active=1 "
+                sql = (f"SELECT id, message_uid, session_id, timestamp, role, content FROM messages WHERE {self._visible(db)} "
                        "AND _compressed_summary=0 AND id IN (SELECT value FROM json_each(?))")
-                args = [json.dumps(list(by_id))]
+                args = []
                 if terms and db.execute("SELECT 1 FROM sqlite_master WHERE name='messages_fts'").fetchone():
-                    sql += " AND id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)"
+                    sql += (" AND EXISTS (SELECT 1 FROM messages_fts"
+                            " WHERE rowid=messages.id AND messages_fts MATCH ?)")
                     args.append(" OR ".join('"' + t.replace('"', '""') + '"*' for t in sorted(terms)))
-                for msg in db.execute(sql, args):
-                    ref = by_id[msg["id"]]
-                    if ((msg["session_id"], msg["role"], msg["timestamp"], msg["message_uid"]) !=
-                            (ref["session"], ref["role"], ref["stamp"], ref["native_uid"]) or
-                            fingerprint(msg["content"]) != ref["digest"]):
-                        continue
-                    m = _ResolvedDialogue.from_native(ref, msg)
-                    if terms:
-                        score = len(terms & (term_set(m.content) or set(tokens(m.content, keep_stopwords=True)))) / len(terms)
-                        if not score:
-                            continue
-                        m.score = score
-                    hits.append(m)
+                hits = self._resolve_batches(db, sql, args, terms, refs_sql, refs_params, refs)
+                if query:
+                    return nlargest(limit, hits, key=lambda m: (m.score or 0, m.created_at, m.id))
+                return nlargest(limit, hits, key=lambda m: (m.pinned, m.importance, m.updated_at, m.id))
         except sqlite3.Error:
             return []
-        return hits
+
+    def _resolve_batches(self, db, sql, args, terms, refs_sql, refs_params, refs):
+        while refs:
+            native_ids = list({r["native_id"] for r in refs})
+            messages = {m["id"]: m for m in db.execute(sql, [json.dumps(native_ids), *args])}
+            for ref in refs:
+                msg = messages.get(ref["native_id"])
+                if (msg is None or (msg["session_id"], msg["role"], msg["timestamp"], msg["message_uid"]) !=
+                        (ref["session"], ref["role"], ref["stamp"], ref["native_uid"]) or
+                        fingerprint(msg["content"]) != ref["digest"]):
+                    continue
+                memory = _ResolvedDialogue.from_native(ref, msg)
+                if terms:
+                    matched = terms & (term_set(memory.content) or set(tokens(memory.content, keep_stopwords=True)))
+                    if not matched:
+                        continue
+                    memory.score = len(matched) / len(terms)
+                yield memory
+            if len(refs) < _REF_BATCH:
+                break
+            refs = self.store._q(refs_sql, [*refs_params, refs[-1]["id"], _REF_BATCH])
 
 
 _OUTCOME = re.compile(r"\b(?:pass(?:ed)?|fail(?:ed|ure)?|error|success(?:ful)?|succeeded|"

@@ -26,6 +26,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable
 
+from . import hermes_capture as _capture
 from . import provenance as _prov
 from . import secrets as _secrets
 from . import strength as _strength
@@ -253,6 +254,8 @@ def tombstone_records(store: MemoryStore) -> list[dict[str, Any]]:
             rec["row_updated_at"] = t["row_updated_at"]
         if t.get("claim_hash"):  # opaque hash, no text or path: keeps a forgotten vault note forgotten
             rec["claim_hash"] = t["claim_hash"]
+        if t.get("hermes_source_keys"):  # opaque aliases block capture replay without any host ids
+            rec["hermes_source_keys"] = t["hermes_source_keys"]
         if t.get("revisions"):  # bare hashes of the deleted versions: they never come back
             rec["revisions"] = t["revisions"]
             if t.get("rev_bounds"):
@@ -367,6 +370,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
     peer_scope_cutoffs: dict[str, dict[str, float]] = {}
     peer_rev_bounds: dict[str, dict[str, float]] = {}
     peer_claims: dict[str, str] = {}
+    peer_capture_keys: dict[str, list] = {}
     # one (rule_scopes_or_None, per_scope_cutoffs, legacy_cut, versions, rev_bounds, extends) per tombstone
     peer_rules: dict[str, list[tuple[frozenset[str] | None, dict[str, float], float,
                                      frozenset[str] | None, dict[str, float], bool]]] = {}
@@ -404,6 +408,8 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             peer_rules.setdefault(mid, []).append((rec_scopes, rec_cuts, legacy_cut, revs, rbounds, extends))
             if claim := claim_hash_of(r.get("claim_hash")):
                 peer_claims.setdefault(mid, claim)
+            if isinstance(keys := r.get("hermes_source_keys"), list):
+                peer_capture_keys.setdefault(mid, []).extend(keys)
     records = [r for r in records if isinstance(r, dict) and not r.get("tombstone")]
 
     def _updated(rec: dict[str, Any]) -> float:
@@ -492,6 +498,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
         apply: dict[str, tuple[float, str | None]] = {}
         keep_revs: dict[str, tuple[float, str | None]] = {}
         to_delete: list[str] = []
+        replay_keys = set()
         for mid, (when, scope) in peer_tombs.items():
             row = c.execute("SELECT * FROM memories WHERE id=?", [mid]).fetchone()
             if row is not None:
@@ -506,6 +513,8 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 to_delete.append(mid)
             if mid not in known or mid in to_delete:
                 apply[mid] = (when, scope or (row["scope"] if row is not None else None))
+            if mid in peer_capture_keys:
+                replay_keys.add(mid)
         # A stored tombstone only blocks versions it saw: a newer distinct record outlives that scope's
         # cutoff, while keeping named revisions and other scopes' cutoffs intact.
         cleared_scopes: dict[str, set[str]] = {}
@@ -543,6 +552,8 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
         # Deletes first, in this same transaction: a doomed row must not block an incoming record,
         # such as the replacement for its keyed slot.
         if not dry_run:
+            for mid in sorted(replay_keys):
+                _capture.save_source_keys(c, mid, peer_capture_keys[mid])
             for mid, (when, scope) in keep_revs.items():
                 store._add_tombstones(c, [mid], at=when, scopes={mid: scope},
                                       versions={mid: legacy_bound(mid)}, claims=peer_claims,

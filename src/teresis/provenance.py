@@ -178,10 +178,10 @@ def injectable(kind: str, content: str, meta: Any, source: str | None) -> tuple[
     """May this row be put in a prompt as a standing fact? Applies to promoted rows too."""
     if is_candidate(kind):
         return False, "candidate"
-    if _threats.first_threat(content or ""):
+    m = _as_meta(meta)
+    if _threats.first_threat(content or "", full=bool(m.get("capture_id"))):
         return False, "threat"  # instruction-shaped text is never put in a prompt, whoever wrote it
     origin = effective_origin(meta, source, kind)
-    m = _as_meta(meta)
     if kind == "episode":
         if m.get("trust") == "system" or origin == SYSTEM_TURN:
             return False, "system-turn"

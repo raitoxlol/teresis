@@ -50,10 +50,11 @@ def scan(text: str) -> list[str]:
     return found
 
 
-def first_threat(text: str) -> str | None:
+def first_threat(text: str, *, full: bool = False) -> str | None:
     if not text:
         return None
-    text = text[:_MAX_SCAN]
+    if not full:
+        text = text[:_MAX_SCAN]
     for rx, pid in _COMPILED:
         if rx.search(text):
             return pid

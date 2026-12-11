@@ -641,6 +641,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                    "observed_at": stamp if stamp is not None else self._store.clock()}
         if ref:
             details["message_id"] = ref["id"]
+            details["native_digest"] = native.binding_digest(sid, role, body)
         content = f"{actor}: {body}" if dialogue else body
         indexer = self._capture_indexer
         with self._store.transaction() as db:
@@ -656,8 +657,9 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                 meta=details, embedding_owner=indexer.owner if indexer else None, _capture_id=mid)
             if ref and result.status == "created":
                 native.register(db, mid, sid, role, body, ref)
-            elif dialogue and not ref and result.status == "duplicate" and self._store.get(mid).source == _capture.NATIVE:
-                result.status = "unavailable"  # replay after native loss cannot seed extraction
+            elif dialogue and result.status == "duplicate" and self._store.get(mid).source == _capture.NATIVE:
+                if not ref or not native.register(db, mid, sid, role, body, ref):
+                    result.status = "unavailable"  # an unreadable native replay cannot seed extraction
         if indexer and result.status == "created":
             indexer.wake.set()
         return result

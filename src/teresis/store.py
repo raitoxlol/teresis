@@ -22,6 +22,7 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 from . import classical as _classical
 from . import embed as _embed
 from . import entities as _entities
+from . import hermes_capture as _capture
 from . import provenance as _prov
 from . import relations as _relations
 from . import rendering as _rendering
@@ -487,7 +488,7 @@ class MemoryStore:
     ) -> RememberResult:
         """Store a memory. Dedupes exact/near repeats and supersedes stale values.
 
-        * Same normalized content in scope -> reinforce the existing memory ("duplicate").
+        * Same normalized content, kind and scope -> reinforce the existing memory ("duplicate").
         * Same ``key`` in scope (e.g. ``user.editor``) -> old value is superseded, history kept.
         * Near-duplicate that the new text strictly refines -> old one superseded ("refined").
         * ``replaces=<id>`` -> explicit supersession.
@@ -533,8 +534,8 @@ class MemoryStore:
                 _check_revision(c, replaces, _expected_revision)
             # Explicit corrections must supersede the target even when their text exists elsewhere.
             dup = None if replaces or _capture_id else c.execute(
-                f"SELECT * FROM memories m WHERE scope=? AND content_hash=? AND {active}",
-                [scope, h, *active_params],
+                f"SELECT * FROM memories m WHERE scope=? AND content_hash=? AND kind=? AND {active}",
+                [scope, h, kind, *active_params],
             ).fetchone()
             if dup is None and kind not in ("episode", _prov.CANDIDATE_KIND) and not key and not replaces:
                 claim_hit = self._claim_correction(c, content, scope, kind, active, active_params)
@@ -802,6 +803,17 @@ class MemoryStore:
                             self._link_relations(c, mem.id, mem.scope, mem.kind, mem.content,
                                                  mem.meta, mem.source, self.clock())
             return RememberResult(memory_id, "updated")
+        source = changes.get("source", old.source)
+        meta = {**carry_outcomes({k: v for k, v in old.meta.items()
+                                 if not ("origin" in changes.get("meta", {}) and k in _WRITE_PROVENANCE)},
+                                old.content, content),
+                **changes.get("meta", {})}
+        if old.source == _capture.NATIVE:
+            if source == _capture.NATIVE:
+                source = None
+            meta.pop("capture_id", None)
+            meta.pop("message_id", None)
+            meta.pop("native_digest", None)
         res = self.remember(
             content,
             scope=old.scope,
@@ -810,11 +822,8 @@ class MemoryStore:
             tags=changes.get("tags", old.tags),
             importance=changes.get("importance", old.importance),
             pinned=changes.get("pinned", old.pinned),
-            source=changes.get("source", old.source),
-            meta={**carry_outcomes({k: v for k, v in old.meta.items()
-                                    if not ("origin" in changes.get("meta", {}) and k in _WRITE_PROVENANCE)},
-                                   old.content, content),
-                  **changes.get("meta", {})},
+            source=source,
+            meta=meta,
             replaces=memory_id,
             _expires_at=changes.get("expires_at", old.expires_at),
             _expires_specified=True,
@@ -856,26 +865,22 @@ class MemoryStore:
         with self._write() as c:
             if memory_id:
                 _check_revision(c, memory_id, expected_revision)
-            # Captured sources must also disappear from historical reads and receipts.
-            # Their stable id and content-free tombstone are sufficient for replay protection.
-            soft_count = 0
             if not hard:
-                soft_count = c.execute(
+                return c.execute(
                     f"UPDATE memories SET deleted_at=?, updated_at=max(?, updated_at + 0.001)"
-                    f" WHERE {where} AND deleted_at IS NULL AND json_extract(meta,'$.capture_id') IS NOT id",
+                    f" WHERE {where} AND deleted_at IS NULL",
                     [(now := self.clock()), now, *params]).rowcount
-                where += " AND json_extract(meta,'$.capture_id') = id"
             targets = c.execute(f"SELECT id, scope, json_extract(meta,'$.capture_id') AS capture_id "
                                 f"FROM memories WHERE {where}", params).fetchall()
             if not targets:
-                return soft_count
+                return 0
             # An immutable source ID cannot have a subsequent independent version. Cover
             # the entire finite timestamp range of this scope on backup restore and sync.
             cuts = {r["id"]: {r["scope"]: sys.float_info.max} for r in targets if r["capture_id"] == r["id"]}
-            n = self._hard_delete(c, [r["id"] for r in targets], allowed=allowed, cascade=hard, scope_cutoffs=cuts)
+            n = self._hard_delete(c, [r["id"] for r in targets], allowed=allowed, scope_cutoffs=cuts)
             if n:  # set under the lock, in the deleting transaction: the outermost commit scrubs
                 self._pending_scrub = True
-        return soft_count + n
+        return n
 
     def _hard_delete(self, c: sqlite3.Connection, ids: Iterable[str], *, at: float | None = None,
                      allowed: Callable[[str], bool] | None = None, cutoff: float | None = None,
@@ -1161,6 +1166,13 @@ class MemoryStore:
             cols = ", ".join(k for k in ("id", "deleted_at", "scope", "row_updated_at", "claim_hash",
                                          "revisions", "scope_cutoffs", "rev_bounds") if k in have)
             out = [dict(r) for r in c.execute(f"SELECT {cols} FROM tombstones ORDER BY deleted_at, id")]
+            if out and c.execute("SELECT 1 FROM sqlite_master WHERE name='hermes_source_keys'").fetchone():
+                by_id = {t["id"]: t for t in out}
+                for mid, key in c.execute(
+                        "SELECT h.memory_id, h.key FROM hermes_source_keys h JOIN tombstones t ON t.id=h.memory_id "
+                        "ORDER BY h.key"):
+                    if mid in by_id:
+                        by_id[mid].setdefault("hermes_source_keys", []).append(key)
         for t in out:
             if t.get("revisions") is not None:
                 t["revisions"] = sorted(_revision_set(t["revisions"]))
@@ -1213,9 +1225,9 @@ class MemoryStore:
         ok = (lambda m: m is not None and not m.deleted_at and (allowed is None or allowed(m.scope)))
         if not raw.startswith("memory://") or raw.startswith("memory://id/"):
             m = self.get(raw.removeprefix("memory://id/"))
-            if ok(m) and m.source == "hermes:native-dialogue":
+            if ok(m) and m.source == _capture.NATIVE:
                 active, params = self._active_sql("m")
-                resolved = (self.native_dialogue.read(f"m.id=? AND {active}", [m.id, *params])
+                resolved = (self.native_dialogue.read(f"m.id=? AND {active}", [m.id, *params], limit=1)
                             if self.native_dialogue else [])
                 return next(iter(resolved), None)
             return m if ok(m) else None
@@ -1472,14 +1484,18 @@ class MemoryStore:
         n = max(w.candidates, k * 3)
 
         query = (query or "").strip()
+        browse_limit = max(k, 200 if budget_tokens else 0)
+        if rest is not None:
+            browse_limit = max(browse_limit, k * 3, 60)
         # A pointer is never itself evidence. Resolve through the bound profile only, with
         # the same time, scope, kind and tag predicates as the ordinary search.
         native = []
         if self.native_dialogue and (not kinds or "episode" in kinds) and "episode" not in (exclude_kinds or ()):
-            native = self.native_dialogue.read(base_where, base_params, query)
-        base_where += " AND m.source IS NOT 'hermes:native-dialogue'"
+            native = self.native_dialogue.read(base_where, base_params, query, limit=n if query else browse_limit)
+        stored_where = f"{base_where} AND m.source IS NOT ?"
+        stored_params = [*base_params, _capture.NATIVE]
         if not query:
-            return self._browse(base_where, base_params, k, budget_tokens, touch, rest, native)
+            return self._browse(stored_where, stored_params, k, budget_tokens, touch, rest, native, limit=browse_limit)
 
         now = as_of or self.clock()
         tw = _temporal.parse_time_window(query, now) if w.temporal > 0 else None
@@ -1500,13 +1516,13 @@ class MemoryStore:
             except Exception as exc:
                 log.warning("vector channel unavailable: %s", exc)
 
-        scored = self._rank_once(query, base_where, base_params, n, now, tw, qvecs.get(query), explain)
+        scored = self._rank_once(query, stored_where, stored_params, n, now, tw, qvecs.get(query), explain)
         if subs and scored:
             by_id = {m.id: m for m in scored}
             top_full = scored[0].score or 1.0
             sub_n = max(30, k * 2)
             for sq in subs:
-                smems = self._rank_once(sq, base_where, base_params, sub_n, now, tw, qvecs.get(sq), explain)
+                smems = self._rank_once(sq, stored_where, stored_params, sub_n, now, tw, qvecs.get(sq), explain)
                 if not smems:
                     continue
                 top_sub = smems[0].score or 1.0
@@ -1523,13 +1539,12 @@ class MemoryStore:
             scored = self._rerank(query, scored, explain)
 
         if expand_entities and w.entity_hop > 0 and scored:
-            scored = self._expand_entities(scored, base_where, base_params, k, now, explain)
-
-        if w.neighbor > 0 and scored:
-            scored = self._expand_neighbors(scored, base_where, base_params, k, explain)
+            scored = self._expand_entities(scored, stored_where, stored_params, k, now, explain)
 
         if native:
             scored = sorted([*scored, *native], key=lambda m: (m.score or 0, m.created_at, m.id), reverse=True)
+        if w.neighbor > 0 and scored:
+            scored = self._expand_neighbors(scored, base_where, base_params, k, explain)
         scored = self._demote_corrected(scored)
         if w.mmr > 0:
             scored = self._mmr(scored, w.mmr)
@@ -2106,10 +2121,7 @@ class MemoryStore:
                     max_sim[i] = s
         return [head[i] for i in picked] + tail
 
-    def _browse(self, where, params, k, budget_tokens, touch, rest=None, native=()) -> list[Memory]:
-        limit = max(k, 200 if budget_tokens else k)
-        if rest is not None:
-            limit = max(limit, k * 3, 60)  # the same pool size a ranked search considers
+    def _browse(self, where, params, k, budget_tokens, touch, rest, native, *, limit) -> list[Memory]:
         rows = self._q(f"SELECT * FROM memories m WHERE {where} ORDER BY pinned DESC, importance DESC, "
                        f"updated_at DESC LIMIT ?", [*params, limit])
         mems = [Memory.from_row(r) for r in rows]
@@ -2797,18 +2809,21 @@ class MemoryStore:
                     best[mid] = (cand, hit.id)
         changed = False
         missing = [mid for mid in best if mid not in by_id]
-        found: dict[str, sqlite3.Row] = {}
-        for i in range(0, len(missing), 500):
-            chunk = missing[i:i + 500]
-            found.update((r["id"], r) for r in self._q(
-                f"SELECT * FROM memories WHERE id IN ({','.join('?' * len(chunk))})", chunk))
+        found: dict[str, Memory] = {}
+        if missing:
+            ids = f"m.id IN ({','.join('?' * len(missing))})"
+            found = {r["id"]: Memory.from_row(r) for r in self._q(
+                f"SELECT m.* FROM memories m WHERE {ids} AND {base_where} AND m.source IS NOT ?",
+                [*missing, *base_params, _capture.NATIVE])}
+            if self.native_dialogue:
+                found.update((m.id, m) for m in self.native_dialogue.read(
+                    f"{ids} AND {base_where}", [*missing, *base_params], limit=len(missing)))
         for mid, (cand, via) in best.items():
             mem = by_id.get(mid)
             if mem is None:
                 if mid not in found:
                     continue
-                mem = Memory.from_row(found[mid])
-                mem.score = None
+                mem = found[mid]
                 scored.append(mem)
                 by_id[mid] = mem
             if cand > (mem.score or 0.0):
@@ -2993,6 +3008,7 @@ class MemoryStore:
                 self._add_tombstones(c, [mid], at=when, scopes={mid: scope or (row["scope"] if row else None)},
                                      versions={mid: seen}, claims=claims, revisions={mid: revs},
                                      scope_cutoffs={mid: cuts}, rev_bounds={mid: rbounds})
+                _capture.save_source_keys(c, mid, t.get("hermes_source_keys"))
             if prune:
                 self._hard_delete(c, prune, cascade=False, claims=claims,
                                   scope_cutoffs=prune_cuts, rev_bounds=prune_rbounds)

@@ -22,6 +22,7 @@ from typing import Any, Callable, Iterable, Optional, Sequence
 from . import provenance as _prov
 from . import relations as _relations
 from . import rendering as _rendering
+from . import threats as _threats
 from . import secrets as _secrets
 from . import stale as _stale
 from . import strength as _strength
@@ -425,6 +426,8 @@ class Packet:
         if m.id in self._ids:
             return DUPLICATE
         line = render_line(m, via if cite_via else None)
+        if _threats.first_threat(line, full=True):
+            return "threat"
         meta = m.meta or {}
         confirmed = meta.get("last_confirmed_at")
         try:
