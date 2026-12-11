@@ -22,16 +22,20 @@ from .extract import EXTRACT_SOURCES, _BLOCK_MARKERS, _MEMORY_BLOCK, _SYSTEM_SEN
 USER_TYPED = "user-typed"
 USER_TOOL = "user-explicit-tool"
 ASSISTANT_TOOL = "assistant-tool"
+ASSISTANT_TURN = "assistant-turn"
+TOOL_RESULT = "tool-result"
 IMPORT = "import"
 AUTO_CANDIDATE = "auto-candidate"
 SYSTEM_TURN = "system-turn"  # an episode of a turn a person did not write
 LEGACY = "legacy"            # written before provenance existed and not recognisable by source
 
-ORIGINS = (USER_TYPED, USER_TOOL, ASSISTANT_TOOL, IMPORT, AUTO_CANDIDATE, SYSTEM_TURN, LEGACY)
+ORIGINS = (USER_TYPED, USER_TOOL, ASSISTANT_TOOL, ASSISTANT_TURN, TOOL_RESULT, IMPORT, AUTO_CANDIDATE, SYSTEM_TURN, LEGACY)
 TRUST = {
     USER_TYPED: "human",
     USER_TOOL: "human",
     ASSISTANT_TOOL: "assistant",
+    ASSISTANT_TURN: "assistant",
+    TOOL_RESULT: "tool",
     IMPORT: "import",
     AUTO_CANDIDATE: "untrusted",
     SYSTEM_TURN: "system",
