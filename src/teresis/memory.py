@@ -131,8 +131,12 @@ class Memory:
         if compact:
             # Reader-facing form: reporter tags become counts, so no reply can link a reporter
             # across memories. Full form (export/restore) keeps them.
+            from . import lessons
             from .strength import public_meta
+            d["content"] = lessons.summary(self.content, self.kind, self.meta)
             d["meta"] = public_meta(d.get("meta"))
+            if self.kind == "lesson" and isinstance(d["meta"], dict):
+                d["meta"].pop(lessons.SEARCH_PROJECTION, None)
             d = {k: v for k, v in d.items() if v not in (None, [], {}, False, 0) or k in ("importance",)}
         return d
 

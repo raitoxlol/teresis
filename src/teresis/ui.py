@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
+from . import lessons as _lessons
 from . import review as _review
 from .diff import word_diff_html
 from .http import _MAX_BODY, _is_loopback, browser_allowed, json_content_type
@@ -836,7 +837,7 @@ def make_handler(store: MemoryStore, token: str | None = None):
                     if body.get("tags") is not None:
                         changes["tags"] = _tags(body["tags"])
                     cur = store.get(mid) if content is not None else None
-                    if cur is not None and content.strip() != cur.content:  # new text is written by the person
+                    if cur is not None and content.strip() != _lessons.summary(cur.content, cur.kind, cur.meta):
                         changes["meta"] = {"origin": "user-explicit-tool", "trust": "human"}
                     res = store.update(mid, content, **changes)
                     return self._json(res.to_dict())

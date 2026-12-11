@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 from . import classical as _classical
 from . import embed as _embed
 from . import entities as _entities
+from . import lessons as _lessons
 from . import provenance as _prov
 from . import relations as _relations
 from . import rendering as _rendering
@@ -495,6 +496,7 @@ class MemoryStore:
         content = (content or "").strip()
         if not content:
             raise ValueError("content must be non-empty")
+        meta = _lessons.normalize_meta(kind, meta)
         redacted: list[str] = []
         if scrub_secrets:
             content, redacted = _secrets.redact_secrets(content)
@@ -512,6 +514,13 @@ class MemoryStore:
         if _expires_specified and _expires_at is not None and not math.isfinite(float(_expires_at)):
             raise ValueError("expires_at must be a finite number")
         tag_str = " ".join(dict.fromkeys(t.strip().lower().replace(" ", "-") for t in tags if t.strip()))
+        lesson = _lessons.fields(kind, meta)
+        indexed = _lessons.search_content(content, lesson)
+        if kind == "lesson" and meta is not None:
+            meta = {k: v for k, v in meta.items() if k != _lessons.SEARCH_PROJECTION}
+            if indexed != content:
+                meta[_lessons.SEARCH_PROJECTION] = True
+        content = indexed
         h = T.content_hash(content)
         now = self.clock()
         vec = None if embedding_owner else self._embed_one(content)
@@ -527,14 +536,26 @@ class MemoryStore:
                 f"SELECT * FROM memories m WHERE scope=? AND content_hash=? AND {active}",
                 [scope, h, *active_params],
             ).fetchone()
-            if dup is None and kind not in ("episode", _prov.CANDIDATE_KIND) and not key and not replaces:
+            if not replaces and (lesson or (dup is not None and
+                    _lessons.fields(dup["kind"], json.loads(dup["meta"] or "{}")))):
+                matches = c.execute(
+                    f"SELECT * FROM memories m WHERE scope=? AND content_hash=? AND {active}",
+                    [scope, h, *active_params],
+                )
+                dup = next((row for row in matches if row["kind"] == kind
+                            and (not key or row["key"] == key)
+                            and _lessons.fields(row["kind"], json.loads(row["meta"] or "{}")) == lesson), None)
+            if dup is None and not lesson and kind not in ("episode", _prov.CANDIDATE_KIND) and not key and not replaces:
                 claim_hit = self._claim_correction(c, content, scope, kind, active, active_params)
-                if claim_hit is not None:
+                if claim_hit is not None and not _lessons.fields(
+                        claim_hit["kind"], json.loads(claim_hit["meta"] or "{}")):
                     replaces = claim_hit["id"]
                     from . import claims as _claims
                     correction = _claims.describe(claim_hit["content"], content)
-            if dup is None and not key and not replaces:
+            if dup is None and not lesson and not key and not replaces:
                 near = self._near_duplicate(c, content, scope, kind, active, active_params)
+                if near is not None and _lessons.fields(near[0]["kind"], json.loads(near[0]["meta"] or "{}")):
+                    near = None
                 if near is not None and near[1] == "refine":
                     replaces, refined = near[0]["id"], True
                 elif near is not None:
@@ -743,7 +764,15 @@ class MemoryStore:
             raise RevisionConflict(memory_id, old.revision, str(expected_revision), old.superseded_by)
         if old is None or old.superseded_by or old.deleted_at:
             raise KeyError(f"no active memory {memory_id!r}")
-        if content is None or content.strip() == old.content:
+        if "lesson" in changes.get("meta", {}):
+            changes["meta"] = _lessons.normalize_meta(changes.get("kind", old.kind), changes["meta"])
+        old_lesson = _lessons.fields(old.kind, old.meta)
+        new_meta = {**old.meta, **changes.get("meta", {})}
+        lesson = _lessons.fields(changes.get("kind", old.kind), new_meta)
+        if old_lesson and changes.get("kind", old.kind) != "lesson":
+            raise ValueError("lesson fields require kind lesson")
+        old_summary = _lessons.summary(old.content, old.kind, old.meta)
+        if lesson == old_lesson and (content is None or content.strip() == old_summary):
             if "expires_at" in changes and changes["expires_at"] is not None \
                     and not math.isfinite(float(changes["expires_at"])):
                 raise ValueError("expires_at must be a finite number")
@@ -793,6 +822,7 @@ class MemoryStore:
                             self._link_relations(c, mem.id, mem.scope, mem.kind, mem.content,
                                                  mem.meta, mem.source, self.clock())
             return RememberResult(memory_id, "updated")
+        content = old_summary if content is None else content
         res = self.remember(
             content,
             scope=old.scope,
@@ -1073,7 +1103,8 @@ class MemoryStore:
         norm = hashlib.sha256((content or "").replace("\r\n", "\n").strip().encode("utf-8")).hexdigest()[:16]
         return hashlib.sha256(f"{vault_root}\0{norm}".encode()).hexdigest()[:32]
 
-    def vault_claim_tombstones(self, vault_root: str, contents: Iterable[str]) -> list[str]:
+    def vault_claim_tombstones(self, vault_root: str, contents: Iterable[str], *,
+                               allowed: Callable[[str], bool] | None = None) -> list[str]:
         """Ids of hard-deleted vault imports whose text (from this vault) equals one of ``contents``."""
         hashes = sorted({self.vault_claim_hash(vault_root, t) for t in contents})
         with self._lock:
@@ -1083,8 +1114,12 @@ class MemoryStore:
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tombstones'").fetchone() \
                     or "claim_hash" not in self._tombstone_cols(c):
                 return []
-            return [r[0] for r in c.execute(
+            ids = [r[0] for r in c.execute(
                 f"SELECT id FROM tombstones WHERE claim_hash IN ({','.join('?' * len(hashes))}) ORDER BY id", hashes)]
+            if allowed is None:
+                return ids
+            rules = self._tombstone_rules(c, ids)
+            return [mid for mid in ids if any(allowed(s) for s in _tomb_scopes(rules[mid][1]))]
 
     @staticmethod
     def _tombstoned(c: sqlite3.Connection, ids: Iterable[str]) -> set[str]:
@@ -1154,9 +1189,13 @@ class MemoryStore:
                 t["rev_bounds"] = _parse_rev_bounds(t["rev_bounds"])
         return out
 
-    def is_tombstoned(self, memory_id: str) -> bool:
+    def is_tombstoned(self, memory_id: str, *, allowed: Callable[[str], bool] | None = None) -> bool:
         with self._lock:
             self._ensure_fresh()
+            if allowed is not None:
+                rule = self._tombstone_rules(self._conn, [memory_id]).get(memory_id)
+                if rule is None or not any(allowed(s) for s in _tomb_scopes(rule[1])):
+                    return False
             return bool(self._tombstoned(self._conn, [memory_id]))
 
     def _scrub_indexes(self) -> None:
@@ -2101,7 +2140,8 @@ class MemoryStore:
             return mems[:k]
         out, used = [], 0
         for m in mems:
-            cost = T.estimate_tokens(m.content) + 8
+            display = _rendering.memory_content(m) if _lessons.fields(m.kind, m.meta) else m.content
+            cost = T.estimate_tokens(display) + 8
             if used + cost > budget_tokens:
                 continue
             out.append(m)
@@ -2222,6 +2262,10 @@ class MemoryStore:
                     seen.add(m.id)
                     used += cost
 
+        # Standing records normally lead the block. Fit structured lessons before adding their fields.
+        pinned_lessons = [standing.pop(mid) for mid, m in list(standing.items())
+                          if _lessons.fields(m.kind, m.meta)]
+        fill(standing, pinned_lessons)
         if kept_hits:
             fill(relevant, kept_hits)
         fill(background, self.recall("", scope=scope, inherit=inherit, k=200, exclude_kinds=exclude_kinds, touch=touch))
@@ -2984,7 +3028,7 @@ class MemoryStore:
                         # Refresh cached state for any later duplicate record in this same batch.
                         t_cuts = {k: v for k, v in t_cuts.items() if k not in (rscope, "")}
                         state[str(d.get("id"))] = (t_cuts, t_scope, t_revs, t_rbounds, t_fallback)
-                d = {**d, "content": _secrets.redact_secrets(str(d["content"]))[0]}  # never restore a raw credential
+                d = {**d, "content": _secrets.redact_secrets(d["content"])[0]}
                 local = c.execute(
                     "SELECT scope, superseded_by, superseded_at, deleted_at FROM memories WHERE id=?",
                     [d["id"]],
