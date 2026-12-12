@@ -1,6 +1,7 @@
 """Local, private comparisons of visible endpoints, independent of write clocks."""
 
 import json
+import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -97,6 +98,78 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(one, two)
         self.assertEqual(checkpoints.list_saved(self.store, SCOPE)["checkpoints"], [one])
         self.assertEqual(self.store._q("SELECT count(*) FROM checkpoint_members")[0][0], 1)
+
+    def during_scan(self, change):
+        """Commit from a second connection after the checkpoint has read its first record."""
+        other = self.open_store(busy_timeout=0)
+        self.addCleanup(other.close)
+        original = checkpoints._digest
+        changed = False
+
+        def digest(row):
+            nonlocal changed
+            if not changed:
+                changed = True
+                change(other)
+            return original(row)
+
+        return patch.object(checkpoints, "_digest", digest)
+
+    def test_checkpoint_allows_edits_and_rechecks_membership_after_the_scan(self):
+        original = self.add("Take the north ferry.", key="route")
+        removed = self.add("Bring the paper map.")
+        self.add("One day pass", ttl_days=1)
+        stable = self.add("Arrival at nine.")
+        project = self.store.project(SCOPE)
+        expected = {stable}
+
+        def edit(other):
+            self.now += 86400
+            other.forget(removed)
+            expected.add(other.update(original, "Take the south ferry.").id)
+            expected.add(other.remember("Collect tickets.", scope=SCOPE).id)
+
+        with self.during_scan(edit):
+            mark = project.checkpoint("pause")
+        self.assertEqual(mark["saved_at"], self.now)
+        self.assertEqual(mark["size"], 3)
+        self.assertEqual({row[0] for row in self.store._q("SELECT memory_id FROM checkpoint_members")}, expected)
+        self.assertEqual(project.changes("pause")["items"], [])
+
+    def test_checkpoint_never_commits_after_losing_write_access_mid_scan(self):
+        self.add("Permission changes while saving")
+        clients.grant(self.store, "reader", SCOPE, write=True)
+        project = self.store.project(SCOPE, client="reader")
+        with self.during_scan(lambda other: clients.grant(other, "reader", SCOPE)):
+            with self.assertRaises(PermissionError):
+                project.checkpoint("private")
+        self.assertEqual(project.checkpoints(), {"checkpoints": []})
+        self.assertFalse(self.store._conn.in_transaction)
+
+    def test_competing_save_keeps_the_first_snapshot_and_size(self):
+        self.add("Start here")
+        project = self.store.project(SCOPE)
+        first = []
+
+        def save(other):
+            other.remember("From the other writer", scope=SCOPE)
+            first.append(other.project(SCOPE).checkpoint("pause"))
+            other.remember("After the save", scope=SCOPE)
+
+        with self.during_scan(save):
+            mark = project.checkpoint("pause")
+        self.assertEqual(first, [mark])
+        self.assertEqual(mark["size"], 2)
+        self.assertEqual(project.changes("pause")["counts"]["added"], 1)
+
+    def test_storage_errors_are_not_retried(self):
+        self.add("Interrupted scan")
+        with patch.object(checkpoints, "_digest", side_effect=sqlite3.OperationalError("interrupted")) as digest:
+            with self.assertRaisesRegex(sqlite3.OperationalError, "interrupted"):
+                self.store.project(SCOPE).checkpoint("pause")
+            self.assertEqual(digest.call_count, 1)
+        self.assertFalse(self.store._conn.in_transaction)
+        self.assertEqual(self.store.project(SCOPE).checkpoints()["checkpoints"], [])
 
     def test_client_removal_retires_private_checkpoints_in_all_scopes(self):
         s = self.store
