@@ -116,7 +116,7 @@ def _open_store(args):
             if not path.exists():
                 raise ValueError("no database to reopen this pair in")
             return MemoryStore(path, embedder=None, reranker=None)
-        if (args.cmd in ("ask", "why", "changes", "citations", "conflicts")
+        if (args.cmd in ("ask", "why", "changes", "citations", "conflicts", "history")
                 or (args.cmd == "decision" and args.operation != "record")
                 or (args.cmd == "checkpoint" and args.operation == "list")
                 or (args.cmd == "restore" and args.apply is None)):
@@ -175,6 +175,17 @@ def _read_records(store, args) -> int:
                 scope = _clients.clean_scope(scope)
                 if not allowed(scope):
                     raise PermissionError("scope is outside this client's read grants")
+            if args.parents:
+                from .mcp import predecessor_reply
+
+                if not args.id or args.key is not None:
+                    raise ValueError("--parents requires an id and no --key")
+                text, data = predecessor_reply(store, args.id, scope=scope, allowed=allowed,
+                                               limit=20 if args.limit is None else args.limit, offset=args.offset or 0)
+                print(json.dumps(data, indent=2) if args.json else text)
+                return 0
+            if args.limit is not None or args.offset is not None:
+                raise ValueError("--limit and --offset require --parents")
             mems = store.history(args.id, scope=scope, key=args.key, allowed=allowed)
         mems = _visible_versions(store, mems, allowed)
         more = _visible_versions(store, more, allowed)
@@ -523,6 +534,9 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("-s", "--scope")
     h.add_argument("--key")
     h.add_argument("--no-diff", action="store_true", help="hide word changes between versions")
+    h.add_argument("--parents", action="store_true", help="show records this id directly replaced in its scope")
+    h.add_argument("--limit", type=int, help="parents per page (1–100, default 20)")
+    h.add_argument("--offset", type=int, help="parents to skip")
 
     w2 = sub.add_parser("why", help="explain where a memory came from", parents=[common])
     w2.add_argument("ids", nargs="+")

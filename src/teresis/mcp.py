@@ -268,10 +268,16 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "memory_history",
-        "description": "All versions of a fact (by id, or by scope+key), oldest first.",
+        "description": "One version path by id or versions of a scope+key, oldest first. Set parents=true with an "
+                       "id for a page of the records it directly replaced in its scope, latest replacement first.",
         "inputSchema": {
             "type": "object",
-            "properties": {"id": {"type": "string"}, "scope": _SCOPE, "key": {"type": "string"}},
+            "properties": {"id": {"type": "string"}, "scope": _SCOPE, "key": {"type": "string"},
+                           "parents": {"type": "boolean", "default": False},
+                           "limit": {"type": "integer", "minimum": 1, "maximum": 100,
+                                     "description": "Parents per page (default 20)."},
+                           "offset": {"type": "integer", "minimum": 0,
+                                      "description": "Use next_offset from the last page of parents."}},
         },
     },
     {
@@ -662,6 +668,9 @@ def _pack_rows(mems: list[Memory], *, detail: str, budget_tokens: int | None = N
     """Admit a whole row to both reply formats or leave it for a later call."""
     limit = MAX_TOOL_OUTPUT_CHARS - len(suffix)
     structured_limit = MAX_TOOL_OUTPUT_CHARS
+    if detail == "parents":
+        limit -= 128  # leave room for counts and the continuation offset
+        structured_limit -= 128
     if budget_tokens is not None:
         if json_budget:
             structured_limit = min(structured_limit, budget_tokens * 4)
@@ -698,7 +707,8 @@ def _pack_rows(mems: list[Memory], *, detail: str, budget_tokens: int | None = N
             else:
                 row = _memory_dict(m, max_chars, store=store, allowed=allowed)
             size = _item_chars(row, ensure_ascii=ascii_json)
-            if size > MAX_TOOL_OUTPUT_CHARS and detail != "index":
+            row_limit = structured_limit if detail == "parents" else MAX_TOOL_OUTPUT_CHARS
+            if size > row_limit and detail != "index":
                 # A large source, tag list or metadata object must not make
                 # the same id reappear on every page of an explicit fetch.
                 row = {k: row[k] for k in ("id", "scope", "kind", "content", "revision", "origin",
@@ -712,8 +722,10 @@ def _pack_rows(mems: list[Memory], *, detail: str, budget_tokens: int | None = N
                 shown.add(m.id)
                 chars, structured = length, structured + size
                 continue
-        if detail == "get":
-            break  # remaining_ids is the unreturned tail of the caller's list
+        if detail in ("get", "parents"):
+            break  # The next page starts with the first unreturned record.
+    if detail == "parents":
+        return "\n".join(lines) or "No earlier records found.", rows, {}
     omitted = {m.id: prices.get(m.id) or full_tokens(m) for m in mems if m.id not in shown}
     text = "\n".join(lines)
     if not lines:
@@ -722,6 +734,20 @@ def _pack_rows(mems: list[Memory], *, detail: str, budget_tokens: int | None = N
     elif omitted and detail == "full" and budget_tokens is None:
         text += f"\n... [truncated, {len(omitted)} more results; narrow the query or lower k]"
     return text + suffix, rows, omitted
+
+
+def predecessor_reply(store, mid, *, scope=None, allowed=None, limit=20, offset=0):
+    """Use the same contiguous pages for CLI, HTTP and agent reads."""
+    mems, total = store.predecessors(mid, scope=scope, allowed=allowed, limit=limit, offset=offset)
+    text, rows, _ = _pack_rows(mems, detail="parents", store=store,
+                               allowed=lambda name: name == mems[0].scope)
+    if mems and not rows:
+        raise ValueError("a predecessor exceeds the tool reply limit. Open the record in Studio")
+    end = offset + len(rows)
+    more = end < total
+    if more:
+        text += f"\nShowing {offset + 1}–{end} of {total} direct predecessors. Next offset {end}."
+    return text, {"versions": rows, "total": total, "more": more, "next_offset": end if more else None}
 
 
 def index_reply(mems: list[Memory], more: list[Memory], *, budget_tokens: int | None = None,
@@ -1118,6 +1144,16 @@ class Server:
             return self._project_tool(name, a.get("scope", self.write_scope), a)
         if name == "memory_ask":
             return self._ask(a)
+        if name == "memory_history":
+            if type(a.get("parents", False)) is not bool:
+                raise ValueError("parents must be a boolean")
+            if a.get("parents"):
+                if "key" in a or a.keys() - _ARG_NAMES[name]:
+                    raise ValueError("parents requires an id and no key")
+                return predecessor_reply(s, a.get("id"), scope=a.get("scope"), allowed=self._scope_ok,
+                                         limit=a.get("limit", 20), offset=a.get("offset", 0))
+            if "limit" in a or "offset" in a:
+                raise ValueError("limit and offset require parents=true")
         if name in ("memory_update", "memory_forget", "memory_history", "memory_why", "memory_feedback",
                     "memory_lesson"):
             self._check_ids(name, a)
