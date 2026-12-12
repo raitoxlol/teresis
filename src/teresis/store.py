@@ -63,7 +63,6 @@ from .ranking import (  # noqa: F401
     _TERMS_MAX_TERMS,
     Weights,
     _ascii_fts_terms,
-    _cached_stem,
     _idf,
     _index_tokenizer,
     _LazyIndexTokenizer,
@@ -434,7 +433,6 @@ class MemoryStore:
                 self._checkpoint_truncate()
             self._term_cache.clear()
             T.porter_stem.cache_clear()
-            _cached_stem.cache_clear()
             self._index_terms.clear()
             self._stats_cache.clear()
             self._scope_index_cache.clear()
@@ -1213,7 +1211,6 @@ class MemoryStore:
         c.execute("DELETE FROM entities WHERE NOT EXISTS (SELECT 1 FROM memory_entities me WHERE me.entity_key=entities.key)")
         self._term_cache.clear()  # forgotten words do not stay behind in memory
         T.porter_stem.cache_clear()
-        _cached_stem.cache_clear()
         self._index_terms.clear()
         self._stats_cache.clear()
         self._scope_index_cache.clear()
