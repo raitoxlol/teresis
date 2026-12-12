@@ -77,6 +77,26 @@ class AnswerTests(unittest.TestCase):
                 self.assertEqual(self.ask(q), dict(status="no_match", text="", items=[], conflicts=[],
                                                     tokens=0, budget_tokens=800))
 
+    def test_require_the_named_subject_even_at_the_start_of_the_record(self):
+        self.add("Kestrel worker listens on port 6600.")
+        self.assertEqual(self.ask("Which port does the Falcon worker listen on?")["status"], "no_match")
+        self.assertEqual(self.ask("Which port does the Kestrel worker listen on?")["status"], "found")
+        self.assertEqual(self.ask("Which port does the worker listen on?")["status"], "found")
+
+    def test_configuring_an_embedder_cannot_strengthen_lexical_evidence(self):
+        self.add("The team launch date is March.")
+        query = "When is the launch date for the satellite observatory relocation program?"
+        expected = self.ask(query)
+        self.assertEqual(expected["status"], "no_match")
+        self.store.embedder = Mock()
+        self.assertEqual(self.ask(query), expected)
+        self.assertFalse(self.store.embedder.mock_calls)
+
+    def test_recorded_at_the_epoch_is_still_dated(self):
+        self.now = 0
+        self.add("Atlas opens tomorrow.")
+        self.assertRegex(self.ask()["text"], r"Recorded \d{4}-\d{2}-\d{2}:")
+
     def test_keys_and_scopes_and_opted_in_profile_fallback(self):
         self.add("Inherited", scope="project", key="atlas.editor")
         self.add("Global", key="atlas.editor")
@@ -202,12 +222,47 @@ class AnswerTests(unittest.TestCase):
         a = self.add("Madrid")
         b = self.add("Amsterdam")
         c = self.add("Atlas venue Lisbon", meta={"conflicts_with": [a, b]})
-        small = self.ask("Lisbon", limit=2)
-        self.assertEqual(small["status"], "needs_review")
-        self.assertFalse(small["items"] or small["conflicts"])
-        full = self.ask("Lisbon", limit=3)
-        self.assertEqual({m["id"] for m in full["items"]}, {a, b, c})
-        self.assertEqual(len(full["conflicts"]), 2)
+        for query in ("Lisbon", "Madrid", "Amsterdam"):
+            with self.subTest(query=query):
+                small = self.ask(query, limit=2)
+                self.assertEqual(small["status"], "needs_review")
+                self.assertFalse(small["items"] or small["conflicts"])
+                full = self.ask(query, limit=3)
+                self.assertEqual({m["id"] for m in full["items"]}, {a, b, c})
+                self.assertEqual(len(full["conflicts"]), 2)
+        self.store.resolve_conflict(b, c, action="dismiss")
+        pair = self.ask("Madrid", limit=2)
+        self.assertEqual({m["id"] for m in pair["items"]}, {a, c})
+        self.assertEqual(self.ask("Amsterdam")["status"], "found")
+
+    def test_normalized_slot_matches_in_both_directions(self):
+        self.store.import_([{"scope": "global", "id": mid, "created_at": self.now, "content": body}
+                            for mid, body in [("a", "Atlas uses port 3100"), ("b", "Atlas uses  port 3200")]])
+        for query in ("3100", "3200"):
+            with self.subTest(query=query):
+                self.assertEqual(self.ask(query)["status"], "needs_review")
+
+    def test_unrelated_prefix_matches_cannot_hide_an_older_conflict(self):
+        rows = ["Atlas uses port 3100", "Atlas uses port 3200"] + [
+            f"Atlas uses port {7000+n} for job {n}" for n in range(110)]
+        self.store.import_([{"scope": "global", "id": f"row{n}", "created_at": self.now + n, "content": body}
+                            for n, body in enumerate(rows)])
+        match = self.ask("3100")
+        self.assertEqual(match["status"], "needs_review")
+        self.assertEqual({item["id"] for item in match["items"]}, {"row0", "row1"})
+
+    def test_decline_an_oversized_component_and_ignore_hidden_bridges(self):
+        start = self.add("Madrid")
+        other = self.add("Amsterdam")
+        self.add("Hidden join", meta={"conflicts_with": [start, other]}, kind="candidate")
+        self.assertEqual(self.ask("Madrid")["status"], "found")
+        self.store.import_([{"scope": "global", "id": f"row{n}", "created_at": self.now,
+                             "content": f"Alternative apartment {n}", "meta": {"conflicts_with": [start]}}
+                            for n in range(100)])
+        answer = self.ask("Madrid", limit=10)
+        self.assertEqual(answer["status"], "needs_review")
+        self.assertFalse(answer["items"] or answer["conflicts"])
+        self.assertNotIn(start, answer["text"])
 
     def test_same_exact_slot_without_guessing_from_shared_words(self):
         s = self.store

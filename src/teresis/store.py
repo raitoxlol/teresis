@@ -2547,14 +2547,16 @@ class MemoryStore:
     def abstain_weak(self, query: str, mems: list[Memory], *, min_terms: float = 0.34,
                      min_weight: float = 0.15, scope: str | Sequence[str] | None = None,
                      inherit: bool = True, as_of: float | None = None,
-                     since: float | None = None, until: float | None = None) -> list[Memory]:
+                     since: float | None = None, until: float | None = None,
+                     lexical_only: bool = False) -> list[Memory]:
         """Drop lexical hits that only share filler with the question.
 
         A hit is dropped when it holds under ``min_terms`` of the query's meaningful terms AND those
         terms carry under ``min_weight`` of the query's IDF weight (they are common in the store).
         "When does my passport expire, near which date?" then returns nothing instead of every row
-        that says "near". Used only without an embedder: a vector match is evidence of its own."""
-        if not mems or self.embedder is not None:
+        that says "near". A vector match is evidence of its own. Callers that skip
+        vector search can request this filter even on a store with an embedder."""
+        if not mems or (self.embedder is not None and not lexical_only):
             return mems
         q_terms: dict[str, str] = {}
         for tok in T.tokens(query or ""):

@@ -59,6 +59,7 @@ _READ_INDEXES = {
     "ix_mem_timeline": f"(scope, created_at DESC) {_ACTIVE}",
     "ix_mem_browse": f"(scope, {_CONTEXT_KIND}, pinned DESC, importance DESC, updated_at DESC) {_ACTIVE}",
     "ix_mem_expiry": "(expires_at) WHERE expires_at IS NOT NULL",
+    "ix_mem_conflict_links": """(scope) WHERE instr(meta,'"conflicts_with"')""",
 }
 
 

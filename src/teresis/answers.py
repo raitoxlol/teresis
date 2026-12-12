@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from itertools import combinations
 
 from . import claims, evidence, lessons, provenance, rendering, secrets, text, threats
@@ -49,12 +49,14 @@ def _project(view, m):
     return replace(m, content=body, tags=[])
 
 
-def _relevant(query, terms, m):
+def _relevant(names, terms, m):
     # Tags and the lesson search suffix can retrieve a row but cannot justify citing it.
     visible = m.content + " " + (m.key or "")
     words = text.tokens(visible) + text.tokens(re.sub(r"[._/-]", " ", m.key or ""))
+    if names and not names.issubset(words):
+        return False
     matches = sum(any(evidence.term_covers(q, w) for w in words) for q in terms)
-    return matches >= min(2, len(terms)) and not evidence.other_entity(query, visible)
+    return matches >= min(2, len(terms))
 
 
 def _links(m):
@@ -76,29 +78,56 @@ def _slot(m):
     return (claim.attribute, m.content[:match.start(1)], m.content[match.end(1):]), claim.value
 
 
-def _peers(store, direct):
-    """Find candidates even when the question names just one competing value.
+@dataclass(frozen=True)
+class _Record:
+    memory: Memory
+    revision: str
+    slot: tuple | None
+    value: str | None
+    links: frozenset[str]
 
-    Conflict links may point either way. A prefix can locate a different value
-    of a parsed slot, but only a full slot comparison can admit that record.
+
+def _edge(a, b, dismissed):
+    left, right = a.memory, b.memory
+    if left.scope != right.scope or _pair(left.id, right.id) in dismissed:
+        return None
+    if right.id in a.links or left.id in b.links:
+        return "Marked as a possible conflict"
+    if a.slot and a.slot == b.slot and a.value != b.value:
+        return "Different values for the same slot"
+    return None
+
+
+def _peers(store, frontier):
+    """Look up links in both directions and potential alternatives to each value.
+
+    Each branch can use its own index. The last words before a parsed value
+    locate candidates despite whitespace differences. Only _edge can admit one.
     """
     active, active_params = store._active_sql()
-    for scope in dict.fromkeys(m.scope for m in direct.values()):
-        local = [m for m in direct.values() if m.scope == scope]
-        links = [mid for m in local for mid in _links(m)]
-        keys = [m.key for m in local if m.key]
-        prefixes = {slot[1] for m in local if not m.key and (slot := _slot(m)[0])}
-        clauses = ["m.id IN (SELECT value FROM json_each(?))", "m.key IN (SELECT value FROM json_each(?))",
-                   """(instr(m.meta,'"conflicts_with"') AND EXISTS (
-                       SELECT 1 FROM json_each(CASE WHEN json_valid(m.meta) THEN m.meta END,'$.conflicts_with')
-                       WHERE value IN (SELECT value FROM json_each(?))))"""]
-        params = [*active_params, json.dumps(links), json.dumps(keys), json.dumps([m.id for m in local])]
-        for prefix in sorted(prefixes):
-            clauses.append("substr(m.content,1,?)=?")
-            params.extend((len(prefix), prefix))
-        where = f"{active} AND ({' OR '.join(clauses)})"
-        for row in store._ordered_rows(store._conn, [scope], where, params, prompt_only=True):
-            if row["id"] not in direct:
+    for scope in dict.fromkeys(r.memory.scope for r in frontier.values()):
+        local = [r for r in frontier.values() if r.memory.scope == scope]
+        branches = ["""SELECT rowid FROM memories WHERE scope=? AND instr(meta,'"conflicts_with"')
+            AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(meta) THEN meta END, '$.conflicts_with')
+                        WHERE value IN (SELECT value FROM json_each(?)))"""]
+        params = [scope, json.dumps([r.memory.id for r in local])]
+        links = [mid for r in local for mid in r.links]
+        if links:
+            branches.append("SELECT rowid FROM memories WHERE id IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(links))
+        keys = [r.memory.key for r in local if r.memory.key]
+        if keys:
+            branches.append("SELECT rowid FROM memories WHERE scope=? AND key IN (SELECT value FROM json_each(?))")
+            params.extend((scope, json.dumps(keys)))
+        phrases = {" ".join(re.findall(r"[^\W_]+", r.slot[1])[-4:])
+                   for r in local if r.slot and not r.memory.key}
+        if phrases:
+            branches.append("SELECT rowid FROM memories_fts WHERE memories_fts MATCH ?")
+            params.append(" OR ".join(f'content:"{phrase}"' for phrase in sorted(phrases)))
+
+        sql = f"SELECT m.* FROM memories m WHERE m.rowid IN ({' UNION ALL '.join(branches)}) AND m.scope=? AND {active}"
+        for row in store._conn.execute(sql, [*params, scope, *active_params]):
+            if row["id"] not in frontier:
                 yield Memory.from_row(row)
 
 
@@ -108,56 +137,50 @@ def _collect(store, query, terms, scopes, profile):
     hits = store.recall(needle, scope=scopes, inherit=False, k=50, exclude_kinds=("episode", "candidate"),
                         touch=False, expand_entities=False, lexical_only=True, shadowed_user_keys=shadow)
     views = {}
-    originals = {}
-    visible = {}
 
-    def add(m):
-        if m.scope not in scopes or (m.scope == "user" and m.key in shadow) or m.id in originals:
-            return
+    def project(m):
+        if m.scope not in scopes or (m.scope == "user" and m.key in shadow):
+            return None
         if m.scope not in views:
             views[m.scope] = ScopeFacts(store, m.scope)
         view = views[m.scope]
         if (shown := _project(view, m)) and not any(
                 (fix := view.linked(mid)) and _project(view, fix) for mid in _corrections(m)):
-            visible[m.id] = shown
-            originals[m.id] = m
+            return _Record(shown, m.revision, *_slot(shown), frozenset(_links(shown)))
+        return None
 
-    for hit in hits:
-        add(hit)
-    strong = store.abstain_weak(needle, list(visible.values()), scope=scopes, inherit=False)
-    direct = {m.id: m for m in strong if _relevant(query, terms, m)}
-    if not direct:
+    visible = {hit.id: r for hit in hits if (r := project(hit))}
+    strong = store.abstain_weak(needle, [r.memory for r in visible.values()], scope=scopes,
+                                inherit=False, lexical_only=True)
+    names = evidence.named_terms(query).intersection(terms)
+    records = {m.id: visible[m.id] for m in strong if _relevant(names, terms, m)}
+    if not records:
         return [], {}
 
-    for peer in _peers(store, direct):
-        add(peer)
-        if len(visible) >= 100:
-            break
-
-    slots = {m.id: _slot(m) for m in visible.values()}
-    links = {m.id: set(_links(m)) for m in visible.values()}
     dismissed = store._dismissed_conflicts()
-    conflicts = []
-    for a, b in combinations(visible.values(), 2):
-        if (a.scope != b.scope or (a.id not in direct and b.id not in direct)
-                or _pair(a.id, b.id) in dismissed):
-            continue
-        slot, value = slots[a.id]
-        other, alternative = slots[b.id]
-        if b.id in links[a.id] or a.id in links[b.id]:
-            reason = "Marked as a possible conflict"
-        elif slot and slot == other and value != alternative:
-            reason = "Different values for the same slot"
-        else:
-            continue
-        conflicts.append({"ids": [a.id, b.id], "reason": reason})
+    frontier = records.copy()
+    while frontier:
+        following = {}
+        for peer in _peers(store, frontier):
+            if peer.id in records:
+                continue
+            other = visible.get(peer.id) or project(peer)
+            if not other or not any(_edge(other, r, dismissed) for r in frontier.values()):
+                continue
+            if len(records) >= 100:
+                return None, {}  # cannot certify that any component is complete
+            following[peer.id] = records[peer.id] = other
+        frontier = following
 
-    involved = {mid for pair in conflicts for mid in pair["ids"]}
+    conflicts = []
+    for a, b in combinations(records.values(), 2):
+        if reason := _edge(a, b, dismissed):
+            conflicts.append({"ids": [a.memory.id, b.memory.id], "reason": reason})
+
     items = {}
-    for mid, m in visible.items():
-        if mid not in direct and mid not in involved:
-            continue
-        item = {"id": mid, "revision": originals[mid].revision, "scope": m.scope, "kind": m.kind,
+    for mid, record in records.items():
+        m = record.memory
+        item = {"id": mid, "revision": record.revision, "scope": m.scope, "kind": m.kind,
                 "key": m.key, "content": m.content, "created_at": m.created_at,
                 "origin": provenance.effective_origin(m.meta, m.source, m.kind)}
         # Never re-expand lesson fields or show raw attribution when rendering.
@@ -199,6 +222,8 @@ def _pack(conflicts, rows, limit, budget):
                 "conflicts": list(pairs), "tokens": text.estimate_tokens(body) if body else 0,
                 "budget_tokens": budget}
 
+    if conflicts is None:
+        return result("needs_review", _REVIEW if text.estimate_tokens(_REVIEW) <= budget else "")
     if not rows:
         return result("no_match")
     # Pack both sides together, including the warning. If a pair will not fit,

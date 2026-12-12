@@ -239,6 +239,11 @@ def _is_name(word: str, initial: bool, possessive: bool) -> bool:
     return possessive or not initial
 
 
+def named_terms(query: str) -> set[str]:
+    """Names an answer should substantiate directly in the cited record."""
+    return {word.casefold() for word, initial, possessive in _words(query) if _is_name(word, initial, possessive)}
+
+
 def _name_pairs(text: str) -> list[tuple[str, str, int]]:
     """(name, head, side) for each name directly next to a lowercase word.
 

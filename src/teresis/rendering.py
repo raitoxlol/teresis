@@ -85,7 +85,7 @@ def recorded_line(memory, *, max_chars: int | None = None, cite_id: bool = True,
                   show_source: bool = False) -> str:
     """One memory as a dated, attributed evidence line."""
     label = prompt_label(memory.kind + (f" {memory.key}" if memory.key else ""))
-    when = " " + time.strftime("%Y-%m-%d", time.localtime(memory.created_at)) if memory.created_at else ""
+    when = " " + time.strftime("%Y-%m-%d", time.localtime(memory.created_at)) if memory.created_at is not None else ""
     parts: list[str] = []
     if cite_id:
         parts.append(f"id {prompt_label(memory.id)}")
