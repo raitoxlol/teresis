@@ -22,14 +22,15 @@ def eligible_record(kind, source, meta):
 class ScopeFacts:
     """Apply the same clock, scope and disclosure checks to reads, saves and links."""
 
-    def __init__(self, store, scope):
+    def __init__(self, store, scope, *, bulk=False):
         self.store = store
         self.scope = scope
         self.now = store._read_time()
-        self.states = decisions.live_states(store, [scope], now=self.now)
+        self.support = (decisions.live_states(store, [scope], now=self.now).get if bulk
+                        else decisions.support_reader(store, self.now))
 
     def allows(self, m):
-        return (self.states.get(m.id) is not False and eligible_record(m.kind, m.source, m.meta)
+        return (self.support(m.id) is not False and eligible_record(m.kind, m.source, m.meta)
                 and m.id and (re.fullmatch("[0-9a-f]{16}", m.id) or safe_label(m.id, 128) == m.id)
                 and provenance.injectable(m.kind, m.content, m.meta, m.source)[0])
 

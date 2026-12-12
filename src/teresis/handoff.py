@@ -229,12 +229,12 @@ def _review(conn, offer, client, operation, args):
 
 def _tasks(store, scope):
     """Stream safe, current offers and their latest attempt in deterministic order."""
-    from .decisions import live_states
+    from .decisions import support_reader
 
     if not store._q("SELECT 1 FROM sqlite_master WHERE type='table' AND name='handoffs'"):
         return
     now = store._read_time()
-    support = None
+    support = support_reader(store, now)
     # Drive the join from the small set of offers. Otherwise the timeline
     # index can make SQLite visit every ordinary memory in the project.
     rows = store._conn.execute("""
@@ -253,12 +253,10 @@ def _tasks(store, scope):
         task = Memory.from_row(dict(row, content=row["task"]))
         if not _safe_task(task):
             continue
-        if support is None:
-            support = live_states(store, [scope], now=now)
         status = "planned"
         if row["artifact_id"] is not None:
             status = row["status"] if _intact(row, row) else "failed"
-        blocked = support.get(task.id) is False
+        blocked = support(task.id) is False
         title = rendering.trim(rendering.prompt_text(_task_text(task)), 160)
         if threats.first_threat(title) or secrets.contains_secret(title):
             continue

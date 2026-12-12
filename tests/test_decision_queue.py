@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from teresis import MemoryStore, clients, decisions
+from teresis import MemoryStore, clients, decisions, evidence
 from teresis.mcp import Server
 
 
@@ -109,6 +109,28 @@ class ReviewQueueTests(unittest.TestCase):
             self.assertEqual(decisions.live_states(self.store, [SCOPE], subjects=["event1"]), {"event1": True})
         finally:
             self.store._conn.set_progress_handler(None, 0)
+
+    def test_short_reads_only_check_the_decisions_they_use(self):
+        source = self.seed_dependents(800)
+        subject = self.record("Cygnus ferry departs Monday.", [{"source_id": source}])
+        store = self.store
+        store.update(subject, pinned=True)
+        project = store.project(SCOPE)
+        ref = {"id": subject, "revision": store.get(subject).revision}
+        store._conn.set_progress_handler(lambda: 1, 25_000)
+        try:
+            self.assertTrue(project.check_citations([ref])["all_current"])
+            self.assertEqual(project.resume(limit=1)["highlights"][0]["id"], subject)
+            self.assertEqual(project.ask("Cygnus")["items"][0]["id"], subject)
+            self.assertIn("Cygnus", store.context(SCOPE, include_background=False, touch=False))
+            packet = evidence.build_packet(store, "Cygnus ferry", [SCOPE], limit=1, budget=500, inherit=False)
+            self.assertIn("Cygnus", packet.text)
+        finally:
+            store._conn.set_progress_handler(None, 0)
+        store.forget(source)
+        self.assertEqual(project.check_citations([ref])["counts"]["unavailable"], 1)
+        self.assertEqual(project.ask("Cygnus")["status"], "no_match")
+        self.assertNotIn("Cygnus", store.context(SCOPE, include_background=False, touch=False))
 
     def check_withdrawal(self, analyze):
         source = self.seed_dependents(400)

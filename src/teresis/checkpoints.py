@@ -114,7 +114,7 @@ class _Projection(ScopeFacts):
     def members(self, before=None):
         for row in self._rows(0):
             mid = row["id"]
-            if self.states.get(mid) is False:
+            if self.support(mid) is False:
                 continue
             digest = _digest(row)
             raw = row["meta"]
@@ -165,7 +165,7 @@ def save(store, scope, name, *, client=None) -> dict:
         previous = conn.execute("SELECT id FROM checkpoints WHERE client=? AND scope=? ORDER BY id DESC LIMIT 1",
                                 (actor, scope)).fetchone()
         before = _members(conn, previous[0]) if previous else None
-        view = _Projection(store, scope)
+        view = _Projection(store, scope, bulk=True)
         cid = conn.execute("INSERT INTO checkpoints(client,scope,name,saved_at,size) VALUES(?,?,?,?,0)",
                            (actor, scope, name, view.now)).lastrowid
         size = conn.executemany("INSERT INTO checkpoint_members VALUES(?,?,?)",
@@ -225,7 +225,7 @@ def changes(store, scope, name, *, client=None, limit=20, offset=0) -> dict:
         if not mark:
             raise ValueError("no such checkpoint in this scope for this client")
         before = _members(conn, mark["id"])
-        view = _Projection(store, scope)
+        view = _Projection(store, scope, bulk=True)
         current = dict(view.members(before))
         predecessors = view.replacements(before, current)
         counts = {"added": 0, "revised": 0, "edited": 0,

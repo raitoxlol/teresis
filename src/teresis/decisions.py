@@ -196,11 +196,26 @@ def mark_results(store, rows):
             m._needs_recheck = True
 
 
+_ONE = f"""SELECT EXISTS (SELECT 1 FROM ({_CURRENT}) WHERE valid_until>?)
+           FROM decision_terms d WHERE d.subject=? LIMIT 1"""
+
+
+def support_reader(store, now):
+    """Check individual authorized rows in the caller's snapshot, including retained predecessors."""
+    if not installed(store):
+        return lambda mid: None
+
+    def lookup(mid):
+        row = store._conn.execute(_ONE, (now, mid)).fetchone()
+        return bool(row[0]) if row else None
+
+    return lookup
+
+
 def support(store, subject):
     """None for no declared basis, otherwise the live support status."""
-    if not installed(store) or not store._q("SELECT 1 FROM decision_terms WHERE subject=? LIMIT 1", (subject,)):
-        return None
-    return bool(store._q("SELECT 1 FROM decision_support WHERE subject=? AND valid_until>? LIMIT 1", (subject, store._read_time())))
+    with store._snapshot():
+        return support_reader(store, store._read_time())(subject)
 
 
 def record(store, scope, subject, groups):

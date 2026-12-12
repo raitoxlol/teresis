@@ -2807,10 +2807,10 @@ class MemoryStore:
         if T.estimate_tokens(opening + closing) >= budget_tokens:
             return ""
 
-        from .decisions import live_states
+        from .decisions import support_reader
 
         def injectable(m: Memory) -> bool:
-            return states.get(m.id, True) and _prov.injectable(m.kind, m.content, m.meta, m.source)[0]
+            return support(m.id) is not False and _prov.injectable(m.kind, m.content, m.meta, m.source)[0]
 
         query = (query or "").strip()
         fragments = [opening]
@@ -2862,7 +2862,7 @@ class MemoryStore:
                 active += f" AND m.kind NOT IN ({','.join('?' * len(exclude_kinds))})"
                 aparams.extend(exclude_kinds)
 
-            states = live_states(self, scopes)
+            support = support_reader(self, self._read_time())
             hits, parents = [], {}
             if query:
                 matches = self.recall(query, scope=scope, inherit=inherit, k=50, shadowed_user_keys=shadow,

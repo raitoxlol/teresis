@@ -524,11 +524,10 @@ def _populate(store, p: Packet, opts: PacketOptions, profile_user_scope: str | N
         profile_user_scope = None
     shadowed_user_keys = store.user_fallback_keys(scopes, profile_user_scope)
 
-    _, readable = store._scope_filter(scopes, p.inherit)
-    states = _decisions.live_states(store, readable, now=p._now)
+    support = _decisions.support_reader(store, p._now)
 
     def gate_reason(m: Memory) -> str:
-        return NEEDS_RECHECK if states.get(m.id) is False else trust_gate(m)
+        return NEEDS_RECHECK if support(m.id) is False else trust_gate(m)
 
     # Standing rows first: pinned curation and the keyed user model are present whether or not
     # they share a word with the question. They draw from the same budget and item cap as
@@ -649,7 +648,7 @@ def _populate(store, p: Packet, opts: PacketOptions, profile_user_scope: str | N
                     accepted += 1
 
     if opts.explain:
-        _explain_misses(store, p, episode_stage, shadowed_user_keys, states)
+        _explain_misses(store, p, episode_stage, shadowed_user_keys, support)
     if not p._ids:
         p.empty_reason = _empty_reason(p)
         p.text = ""
@@ -667,7 +666,7 @@ def _empty_reason(p: Packet) -> str:
 
 
 def _explain_misses(store, p: Packet, episode_stage: str, shadowed_user_keys: Sequence[str],
-                    states: dict[str, bool]) -> None:
+                    support: Callable[[str], bool | None]) -> None:
     """Add the rows the word index matches that recall did not return, with the reason.
     Read-only. Content of forgotten or out-of-scope rows is never shown."""
     seen = set(p._ids) | {d.id for d in p.dropped}
@@ -686,7 +685,7 @@ def _explain_misses(store, p: Packet, episode_stage: str, shadowed_user_keys: Se
             reason = SUPERSEDED
         elif m.expires_at is not None and m.expires_at <= now:
             reason = EXPIRED
-        elif states.get(m.id) is False:
+        elif support(m.id) is False:
             reason = NEEDS_RECHECK
         elif _prov.is_candidate(m.kind):
             reason = CANDIDATE

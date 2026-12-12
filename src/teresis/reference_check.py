@@ -3,7 +3,6 @@
 import re
 from functools import cache
 
-from . import decisions
 from .facts import ScopeFacts
 from .store import _corrections
 
@@ -54,9 +53,6 @@ def check(store, scope: str, references: list[dict]) -> dict:
                     return None
                 if memory.superseded_by is None:
                     return memory.id, memory.revision
-                # ScopeFacts preloads support only for active subjects.
-                if decisions.support(store, mid) is False:
-                    return None
                 return memory.superseded_by, None
             except (ValueError, RecursionError):
                 # Malformed legacy metadata or an undecodable ID invalidates this path only.
