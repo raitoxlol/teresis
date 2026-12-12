@@ -10,6 +10,7 @@ from typing import Any, Callable, TextIO
 from . import __version__
 from . import clients as _clients
 from . import dream
+from . import lessons as _lessons
 from . import rendering as _rendering
 from . import temporal as _temporal
 from . import text as _text
@@ -50,6 +51,22 @@ MAX_BUDGET_TOKENS = 4000  # generous headroom over the 1200 memory_context defau
 
 TOOLS: list[dict[str, Any]] = [
     {
+        "name": "memory_lesson",
+        "description": "Evaluate an accountable lesson using an observed condition and exception check, "
+                       "or revoke a lesson. Steps are returned only with apply.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"},
+                "action": {"type": "string", "enum": ["evaluate", "revoke"], "default": "evaluate"},
+                "observed": {"type": "string", "description": "Confirmed condition to match against When."},
+                "exception_present": {"type": "boolean", "description": "False confirms the stated exception is absent."},
+                "expected_revision": {"type": "string", "description": "Optional revision to check when revoking."},
+            },
+            "required": ["id"],
+        },
+    },
+    {
         "name": "memory_remember",
         "description": "Save one durable memory (fact, preference, decision, lesson, procedure). "
         "Exact and near duplicates are merged automatically; a `key` makes it an updatable slot.",
@@ -60,6 +77,7 @@ TOOLS: list[dict[str, Any]] = [
                 "scope": _SCOPE,
                 "kind": {"type": "string", "description": "fact | preference | decision | event | procedure | lesson",
                          "default": "fact"},
+                "lesson": _lessons.SCHEMA,
                 "key": {"type": "string", "description": "Stable slot id; a new value supersedes the old one."},
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "importance": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.5},
@@ -70,6 +88,8 @@ TOOLS: list[dict[str, Any]] = [
                           "Defaults to the MCP client's name."},
             },
             "required": ["content"],
+            "if": {"required": ["lesson"]},
+            "then": {"required": ["kind"], "properties": {"kind": {"const": "lesson"}}},
         },
     },
     {
@@ -305,11 +325,53 @@ def _clip(text: str, n: int = MAX_TOOL_ITEM_CHARS) -> str:
     return text if len(text) <= n else f"{text[:n]}... [truncated, {len(text)} chars]"
 
 
-def _clip_dicts(mems) -> list[dict]:
+def _sanitize_restricted_dict(d: dict, store: MemoryStore | None, allowed) -> None:
+    """Strip cross-scope conflict IDs and local vault path metadata for restricted readers."""
+    if allowed is None:
+        return
+    meta = d.get("meta")
+    if isinstance(meta, dict):
+        for k in ("source_file", "vault_path", "vault_root"):
+            meta.pop(k, None)
+        if "conflicts_with" in meta:
+            visible = [cid for cid in (meta.get("conflicts_with") or ())
+                       if store is not None and (cm := store.get(str(cid))) is not None
+                       and not cm.deleted_at and allowed(cm.scope)]
+            if visible:
+                meta["conflicts_with"] = visible
+            else:
+                meta.pop("conflicts_with", None)
+        if "corrected_by" in meta:
+            cb = meta["corrected_by"]
+            if isinstance(cb, str):
+                cm = store.get(cb) if store is not None else None
+                if cm is None or cm.deleted_at or not allowed(cm.scope):
+                    meta.pop("corrected_by", None)
+            elif isinstance(cb, list):
+                visible = [cid for cid in cb
+                           if store is not None and (cm := store.get(str(cid))) is not None
+                           and not cm.deleted_at and allowed(cm.scope)]
+                if visible:
+                    meta["corrected_by"] = visible
+                else:
+                    meta.pop("corrected_by", None)
+        if not meta:
+            d.pop("meta", None)
+    if "conflicts_with" in d:
+        visible = [cid for cid in (d.get("conflicts_with") or ())
+                   if store is not None and (cm := store.get(str(cid))) is not None
+                   and not cm.deleted_at and allowed(cm.scope)]
+        if visible:
+            d["conflicts_with"] = visible
+        else:
+            d.pop("conflicts_with", None)
+
+
+def _clip_dicts(mems, *, store: MemoryStore | None = None, allowed=None) -> list[dict]:
     """Compact dicts for the structured half of a reply, bounded like the text half."""
     from . import provenance as _prov
 
-    out, used = [], 0
+    out, used = [], 2  # brackets around the result list
     for m in mems:
         d = m.to_dict(compact=True)
         d["content"] = _clip(d.get("content", ""))
@@ -321,11 +383,25 @@ def _clip_dicts(mems) -> list[dict]:
             d["context_of"] = via  # the reply to this question hit; it need not share query words
         if (m.meta or {}).get("conflicts_with"):
             d["conflicts_with"] = list(m.meta["conflicts_with"])
-        used += len(d["content"]) + 200
+        _sanitize_restricted_dict(d, store, allowed)
+        size = len(json.dumps(d))
+        if size + 2 > MAX_TOOL_OUTPUT_CHARS and _lessons.fields(m.kind, m.meta):
+            d.get("meta", {}).pop("lesson", None)
+            d["lesson_omitted"] = True
+            size = len(json.dumps(d))
+        used += size + (2 if out else 0)
         if used > MAX_TOOL_OUTPUT_CHARS:
             break
         out.append(d)
     return out
+
+
+def _memory_results(mems, field: str = "memories", *, store: MemoryStore | None = None, allowed=None) -> dict:
+    rows = _clip_dicts(mems, store=store, allowed=allowed)
+    result = {field: rows}
+    if len(rows) < len(mems):
+        result["omitted"] = len(mems) - len(rows)
+    return result
 
 
 def _clip_receipt(r: dict) -> dict:
@@ -452,6 +528,8 @@ def _fmt(mems) -> str:
             day = _day_of(m.created_at)
             bits.append(f"{_clip(_rendering.prompt_label(m.agent), 64)} · {day}" if m.agent else day)
         content = _temporal.with_saved_note(m.content, m.created_at, display_content=_clip(m.content))
+        if _lessons.fields(m.kind, m.meta):
+            content = _rendering.memory_content(m, max_chars=MAX_TOOL_ITEM_CHARS)
         lines.append(f"[{_rendering.prompt_label(m.id)}] ({', '.join(bits)}) {content}")
     text = "\n".join(lines)
     if len(text) > MAX_TOOL_OUTPUT_CHARS:
@@ -481,8 +559,9 @@ def _fmt_index(mems) -> str:
     for m in mems:
         kind = (f"candidate:{_rendering.prompt_label(m.meta.get('candidate_kind', '?'))}"
                 if m.kind == "candidate" else _rendering.prompt_label(m.kind))
+        summary = _summary(_lessons.summary(m.content, m.kind, m.meta))
         lines.append(f"[{_rendering.prompt_label(m.id)}] ({kind}, {_rendering.prompt_label(m.scope)})"
-                     f" {_summary(m.content)} · {full_tokens(m)} tokens")
+                     f" {summary} · {full_tokens(m)} tokens")
     text = "\n".join(lines)
     if len(text) > MAX_TOOL_OUTPUT_CHARS:
         text = text[:MAX_TOOL_OUTPUT_CHARS] + f"\n... [truncated, {len(lines)} results; narrow the query or lower k]"
@@ -569,8 +648,11 @@ class Server:
         return self._grants
 
     def _require_write(self, scope: Any) -> None:
-        if self.client and not self.grants().can_write(scope):
+        if self.client and not self._write_ok(scope):
             raise PermissionError(f"client {self.client} has no write grant for {scope}; nothing was changed")
+
+    def _write_ok(self, scope: str) -> bool:
+        return self._scope_ok(scope) and (not self.client or self.grants().can_write(scope))
 
     def _check_writes(self, name: str, a: dict) -> None:
         """Owner grants for a launcher-named client: every scope a write tool would change."""
@@ -584,7 +666,8 @@ class Server:
             targets.append(self._scope(a))
         elif name == "memory_blocks" and str(a.get("action") or "list") not in ("list", "get"):
             targets.append(self._scope(a))
-        elif name in ("memory_update", "memory_feedback", "memory_forget"):
+        elif name in ("memory_update", "memory_feedback", "memory_forget") or (
+                name == "memory_lesson" and a.get("action") == "revoke"):
             if a.get("id"):
                 row = self.store.get(str(a["id"]))
                 if row is not None and not self._scope_ok(row.scope):
@@ -705,7 +788,7 @@ class Server:
                 return text, {"forgotten": 0, "candidates": cands}
             hard = bool(a.get("hard", True))
             self._require_write(target.scope)
-            n = self.store.forget(target.id, hard=hard, expected_revision=target.revision, allowed=self._scope_ok)
+            n = self.store.forget(target.id, hard=hard, expected_revision=target.revision, allowed=self._write_ok)
         return (f"forgot {n} memor{'y' if n == 1 else 'ies'}: [{target.id}] {_clip(target.content)}",
                 {"forgotten": n, "id": target.id, "candidates": cands})
 
@@ -778,8 +861,27 @@ class Server:
             raise ValueError(f"memory too long ({len(str(a['content']))} chars, max {MAX_MEMORY_CHARS}): "
                              "save a short summary, or split it into separate facts")
         s = self.store
-        if name in ("memory_update", "memory_forget", "memory_history", "memory_why", "memory_feedback"):
+        if name in ("memory_update", "memory_forget", "memory_history", "memory_why", "memory_feedback",
+                    "memory_lesson"):
             self._check_ids(name, a)
+        if name == "memory_lesson":
+            action = a.get("action", "evaluate")
+            if action == "revoke":
+                decision = s.revoke_lesson(a["id"], expected_revision=_opt_str(a.get("expected_revision")),
+                                           allowed=self._write_ok)
+            elif action == "evaluate":
+                observed = a.get("observed", "")
+                exception_present = a.get("exception_present")
+                if not isinstance(observed, str) or (exception_present is not None and type(exception_present) is not bool):
+                    raise ValueError("observed must be text and exception_present must be a boolean")
+                decision = s.evaluate_lesson(a["id"], observed=observed, exception_present=exception_present,
+                                             allowed=self._scope_ok)
+            else:
+                raise ValueError("lesson action must be evaluate or revoke")
+            text = json.dumps(decision)
+            if len(text) > MAX_TOOL_OUTPUT_CHARS:
+                raise ValueError("lesson result exceeds the reply budget")
+            return text, decision
         if name in ("memory_remember", "memory_update") and a.get("content"):
             hit = _threats.first_threat(str(a["content"]))
             if hit:
@@ -791,6 +893,15 @@ class Server:
         if name == "memory_remember":
             self._require_scopes(self._scope(a))
             meta = {"origin": "assistant-tool", "trust": "assistant"}
+            if "lesson" in a:
+                lesson = _lessons.normalize(a.get("kind", "fact"), a["lesson"])
+                values = [value for _, value in _lessons.lines(lesson)]
+                if len(str(a["content"])) + sum(len(value) + 2 for value in values) > MAX_MEMORY_CHARS:
+                    raise ValueError(f"memory and lesson fields exceed {MAX_MEMORY_CHARS} chars")
+                for value in values:
+                    if hit := _threats.first_threat(value):
+                        raise ValueError(_threats.rejection_message(hit))
+                meta["lesson"] = lesson
             if agent := self._agent(a):
                 meta["agent"] = agent
             if self.client:
@@ -814,7 +925,7 @@ class Server:
                 a.get("query", ""), scope=scope, inherit=inherit, kinds=a.get("kinds"),
                 tags=a.get("tags"), k=_clamp_int(a.get("k", 8), 1, MAX_K), budget_tokens=_budget(a.get("budget_tokens")),
                 as_of=parse_as_of(a.get("as_of")),
-                touch=self.touch, rest=rest,
+                touch=self.touch and not self.client, rest=rest,
             )
             kept = {m.id for m in s.abstain_weak(a.get("query", ""), mems + rest, scope=scope, inherit=inherit)}
             mems = [m for m in mems if m.id in kept]
@@ -822,11 +933,13 @@ class Server:
             if detail == "index":
                 text = _fmt_index(mems)
                 cost = recall_cost(text, mems, more)
-                index = [{"id": m.id, "kind": m.kind, "scope": m.scope, "summary": _summary(m.content),
+                index = [{"id": m.id, "kind": m.kind, "scope": m.scope,
+                          "summary": _summary(_lessons.summary(m.content, m.kind, m.meta)),
                           "tokens": full_tokens(m), "revision": m.revision} for m in mems]
                 return f"{text}\n{cost_footer(cost)}", {"index": index, "cost": cost}
             text = _fmt(mems)
-            return text, {"memories": _clip_dicts(mems), "cost": recall_cost(text, mems, more)}
+            allowed = self._scope_ok if self._restricted() else None
+            return text, {**_memory_results(mems, store=s, allowed=allowed), "cost": recall_cost(text, mems, more)}
         if name == "memory_get":
             ids = a.get("ids")
             if isinstance(ids, str):
@@ -847,7 +960,8 @@ class Server:
             text = _fmt(found)
             if missing:
                 text += f"\nnot found: {', '.join(_clip(i, 64) for i in missing)}"
-            data = {"memories": _clip_dicts(found), "missing": missing,
+            allowed = self._scope_ok if self._restricted() else None
+            data = {**_memory_results(found, store=s, allowed=allowed), "missing": missing,
                     "cost": recall_cost(text, found, [])}
             return f"{text}\n~{data['cost']['shown_tokens']:,} tokens shown", data
         if name == "memory_timeline":
@@ -863,7 +977,8 @@ class Server:
             if not mems:
                 return "No matching memory in scope.", {"memories": [], "anchor_id": None}
             mems = [self._hide_successor(m) for m in mems]
-            return _fmt(mems), {"memories": _clip_dicts(mems), "anchor_id": anchor.id}
+            allowed = self._scope_ok if self._restricted() else None
+            return _fmt(mems), {**_memory_results(mems, store=s, allowed=allowed), "anchor_id": anchor.id}
         if name == "memory_blocks":
             action = str(a.get("action") or "list")
             if action == "list":
@@ -916,7 +1031,7 @@ class Server:
                 return f"{b['status']} block '{b['name']}' ({b['chars']}/{b['max_chars']} chars, ~{b['tokens']} tok)", {"block": b}
             if action == "delete":
                 self._require_scopes(sc)
-                n = s.delete_block(bname, scope=sc, allowed=self._scope_ok)
+                n = s.delete_block(bname, scope=sc, allowed=self._write_ok)
                 return f"deleted {n} block{'s' if n != 1 else ''}", {"deleted": n}
             raise ValueError(f"unknown memory_blocks action {action!r}")
         if name == "memory_graph":
@@ -963,14 +1078,15 @@ class Server:
             scope, inherit = self._guarded_read({"scope": a.get("scope")})
             block = s.context(scope, query=a.get("query", ""),
                               budget_tokens=_clamp_int(a.get("budget_tokens", 1200), 1, MAX_BUDGET_TOKENS),
-                              inherit=inherit, touch=self.touch)
+                              inherit=inherit, touch=self.touch and not self.client)
             return block or "No memories in this scope yet.", {"context": block}
         if name == "memory_update":
             changes = {k: a[k] for k in ("importance", "pinned", "tags") if k in a}
             if "importance" in changes:
                 changes["importance"] = _importance(changes["importance"])
             cur = s.get(a["id"]) if a.get("content") else None
-            same_text = cur is not None and str(a["content"]).strip() == cur.content
+            same_text = cur is not None and str(a["content"]).strip() == _lessons.summary(
+                cur.content, cur.kind, cur.meta)
             if a.get("content") and not same_text:  # the new version is written by this agent
                 changes["meta"] = {"origin": "assistant-tool", "trust": "assistant"}
                 changes["meta"]["agent"] = self._agent(a)  # None clears an older version's agent
@@ -985,15 +1101,16 @@ class Server:
             if not a.get("id") and not (a.get("scope") and a.get("key")) and a.get("query"):
                 return self._forget_by_query(a)
             n = s.forget(a.get("id"), scope=a.get("scope"), key=a.get("key"), hard=bool(a.get("hard", True)),
-                         expected_revision=_opt_str(a.get("expected_revision")), allowed=self._scope_ok)
+                         expected_revision=_opt_str(a.get("expected_revision")), allowed=self._write_ok)
             return f"forgot {n} memor{'y' if n == 1 else 'ies'}", {"forgotten": n}
         if name == "memory_history":
             mems = s.history(a.get("id"), scope=a.get("scope"), key=a.get("key"), allowed=self._scope_ok)
-            versions = _clip_dicts(mems)
-            for d, m in zip(versions, mems):
+            allowed = self._scope_ok if self._restricted() else None
+            result = _memory_results(mems, "versions", store=s, allowed=allowed)
+            for d, m in zip(result["versions"], mems):
                 if self._succ_hidden(m.superseded_by):
                     d.pop("superseded_by", None)
-            return _fmt([self._hide_successor(m) for m in mems]), {"versions": versions}
+            return _fmt([self._hide_successor(m) for m in mems]), result
         if name == "memory_why":
             ids = [str(i) for i in (a.get("ids") or [])] + ([str(a["id"])] if a.get("id") else [])
             if not ids:
@@ -1045,14 +1162,31 @@ class Server:
                 pairs = s.conflicts(None, limit=limit)
             if not pairs:
                 return "No likely conflicts.", {"conflicts": []}
-            shown, used = [], 0
+            shown, used = [], 32  # {"conflicts": [], "more": N}
+            allowed = self._scope_ok if self._restricted() else None
             for p in pairs:
-                p = {k: ({**v, "content": _clip(v.get("content", ""))} if isinstance(v, dict) else v)
-                     for k, v in p.items()}
-                used += len(p["newer"]["content"]) + len(p["older"]["content"]) + 200
-                if used > MAX_TOOL_OUTPUT_CHARS:
+                pair = {}
+                for k, v in p.items():
+                    if isinstance(v, dict):
+                        d = {**v, "content": _clip(v.get("content", ""))}
+                        if isinstance(d.get("meta"), dict):
+                            d["meta"] = dict(d["meta"])
+                        _sanitize_restricted_dict(d, s, allowed)
+                        pair[k] = d
+                    else:
+                        pair[k] = v
+                size = len(json.dumps(pair))
+                if size + 32 > MAX_TOOL_OUTPUT_CHARS:
+                    for side in ("newer", "older"):
+                        row = pair.get(side)
+                        if isinstance(row, dict) and isinstance(row.get("meta"), dict) and "lesson" in row["meta"]:
+                            row["meta"].pop("lesson", None)
+                            row["lesson_omitted"] = True
+                    size = len(json.dumps(pair))
+                if used + size + (2 if shown else 0) > MAX_TOOL_OUTPUT_CHARS:
                     break
-                shown.append(p)
+                used += size + (2 if shown else 0)
+                shown.append(pair)
             text = "\n".join(f"{p['similarity']:.2f}  [{p['newer']['id']}] {p['newer']['content']}\n"
                              f"      vs [{p['older']['id']}] {p['older']['content']}" for p in shown)
             more = len(pairs) - len(shown)

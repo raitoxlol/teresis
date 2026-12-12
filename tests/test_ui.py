@@ -238,6 +238,22 @@ class UiTests(unittest.TestCase):
         self.assertEqual(self._post_status(f"/api/memories/{mid}/promote", {}), 404)
         self.assertEqual(self._post_status("/api/memories/not-a-memory/promote", {}), 404)
 
+    def test_review_displays_lesson_and_compares_current_revision(self):
+        fields = {"when": "Amber indicator flashes", "how": ["Open the return valve"],
+                  "check": ["Confirm pressure is steady"], "source": "Pump log"}
+        mid = self.store.remember("Recover the pump", kind="candidate", ttl_days=2, source="hermes:session-end",
+                                  meta={"candidate_kind": "lesson", "lesson": fields, "review_only": True}).id
+        _, rows = self.get("/api/review")
+        row, = rows
+        self.assertEqual((row["intended_kind"], row["lesson"]), ("lesson", fields))
+        self.assertEqual(row["days_to_expire"], 2)
+        self.store.update(mid, pinned=True)
+        path = f"/api/memories/{mid}/promote"
+        self.assertEqual(self._post_status(path, {"expected_revision": row["revision"]}), 409)
+        self.assertEqual(self.store.get(mid).kind, "candidate")
+        res = self.post(path, {"expected_revision": self.store.get(mid).revision})
+        self.assertEqual((res[0], res[1]["kind"]), (200, "lesson"))
+
     def test_review_reject_uses_the_existing_forget_endpoint(self):
         mid = self.candidate()
         status, res = self.post(f"/api/memories/{mid}/forget", {})
