@@ -2034,14 +2034,21 @@ class MemoryStore:
             # Each ASCII phrase is one three-character token. FTS5 gives a
             # document one vote for substring membership, regardless of frequency.
             needles = [g[1:-1] for g in grams]
+            max_misses = len(needles) - need
             native = []
             for rid, doc in idx.docs.items():
-                if doc.ascii_lower is None:
+                lower = doc.ascii_lower
+                if lower is None:
                     native.append((rid, doc.mid))
+                    continue
+                misses = 0
+                for gram in needles:
+                    if gram not in lower:
+                        misses += 1
+                        if misses > max_misses:
+                            break
                 else:
-                    count = sum(g in doc.ascii_lower for g in needles)
-                    if count >= need:
-                        hits.append((-count, rid, doc.mid))
+                    hits.append((misses - len(needles), rid, doc.mid))
             native.sort()
         elif idx is not None:
             native = sorted((rid, doc.mid) for rid, doc in idx.docs.items())
@@ -2367,13 +2374,13 @@ class MemoryStore:
             return {}, {}, {}, {}
 
         docs = idx.docs
-        top_idx = sorted(raw_bm25, key=lambda i: (-raw_bm25[i], i))[: max(n, 48)]
+        top_idx = _classical.top_rows(raw_bm25, max(n, 48))
         fts_ch = {docs[i].mid: raw_bm25[i] for i in top_idx[:n]}
 
         # Scope-local L2-normalized sublinear TF-IDF cosine (pure unigram sparse vector geometry).
         cos_raw = idx.tfidf_cosine(cos_qtf)
         if cos_raw:
-            top_cos = sorted(cos_raw, key=lambda i: (-cos_raw[i], i))[:n]
+            top_cos = _classical.top_rows(cos_raw, n)
             cos_ch = {docs[i].mid: cos_raw[i] for i in top_cos}
         else:
             cos_ch = {}
@@ -2385,7 +2392,7 @@ class MemoryStore:
         # Scope-local RM3 pseudo-relevance feedback scored via Okapi BM25 over idx.
         rm3_raw = _classical.rm3_scores(q_stems, raw_bm25, idx, k_docs=8, k_terms=10, k1=1.2, b=b)
         if rm3_raw:
-            top_rm3 = sorted(rm3_raw, key=lambda i: (-rm3_raw[i], i))[:n]
+            top_rm3 = _classical.top_rows(rm3_raw, n)
             rm3_ch = {docs[i].mid: rm3_raw[i] for i in top_rm3}
         else:
             rm3_ch = {}

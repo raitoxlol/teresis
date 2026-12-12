@@ -7,6 +7,7 @@ or documents ever enter an index, and no neural inference or external dependenci
 
 from __future__ import annotations
 
+import heapq
 import math
 from collections import Counter
 from functools import lru_cache
@@ -312,6 +313,18 @@ def phrase_scores(
     return out
 
 
+def top_rows(scores: dict[int, float], limit: int, *, tie_by_rowid: bool = True) -> list[int]:
+    """Highest scores first. RM3 keeps encounter order for tied feedback documents."""
+    def rank(rowid):
+        return scores[rowid], -rowid
+
+    key = rank if tie_by_rowid else scores.__getitem__
+    # Sorting is faster when a large fraction of the candidates will be kept.
+    if len(scores) <= 16 * limit:
+        return sorted(scores, key=key, reverse=True)[:limit]
+    return heapq.nlargest(limit, scores, key=key)
+
+
 def rm3_scores(
     query_stems: set[str],
     bm25_scores: dict[int, float],
@@ -325,18 +338,18 @@ def rm3_scores(
     """Scope-local RM3 pseudo-relevance feedback computed strictly over ``index``."""
     if index.total < 20 or len(bm25_scores) < 2:
         return {}
-    top_docs = sorted(bm25_scores.items(), key=lambda kv: -kv[1])[:k_docs]
-    s_max = top_docs[0][1]
+    top_docs = top_rows(bm25_scores, k_docs, tie_by_rowid=False)
+    s_max = bm25_scores[top_docs[0]]
     if s_max <= 1e-6:
         return {}
     temp = max(1.0, s_max * 0.25)
-    weights_d = [math.exp((s - s_max) / temp) for _, s in top_docs]
+    weights_d = [math.exp((bm25_scores[i] - s_max) / temp) for i in top_docs]
     z = sum(weights_d) or 1.0
     probs_d = [w / z for w in weights_d]
 
     term_mass: dict[str, float] = {}
     stopwords = T.STOPWORDS
-    for (idx, _), pd in zip(top_docs, probs_d):
+    for idx, pd in zip(top_docs, probs_d):
         doc = index.docs[idx]
         inv_dl = 1.0 / max(1, doc.dl)
         for term in doc.top:

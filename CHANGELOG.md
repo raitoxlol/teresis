@@ -12,6 +12,7 @@
 ### Changed
 - Prompt budgets cover headings, pins and citations. The recall index charges for previews. `memory_get` returns up to 4,000 characters per record and lists `remaining_ids` for the next call. Only displayed records receive access credit.
 - Timeline, context, review, conflict detection and digest generation do less work on large stores. Existing databases gain optional read indexes on the next writable open. The schema version stays at 4.
+- Indexed search skips the rest of a note's typo checks once it cannot qualify and avoids sorting every match for short result lists.
 - JSONL and scoped sync exports read records and deletions from a single snapshot. Embedding backfill resumes after each batch.
 
 ### Fixed
