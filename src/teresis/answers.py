@@ -282,7 +282,8 @@ def _collect(store, query, terms, scopes, profile):
             line = rendering.recorded_line(replace(m, meta={}))
         except (ValueError, OverflowError, OSError):
             return [], {}  # the platform cannot date this imported record
-        items[mid] = (item, line.replace("- ", f"- [{m.scope}] ", 1))
+        cited = line.replace("- ", f"- [{m.scope}] ", 1)
+        items[mid] = (item, f"{cited} · revision {record.revision}")
     return conflicts, items
 
 
