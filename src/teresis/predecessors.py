@@ -43,10 +43,12 @@ def page(store: MemoryStore, memory_id: str, *, limit: int = 20, offset: int = 0
         return [Memory.from_row(row) for row in rows], total
 
 
-def counts(store: MemoryStore, memory_ids: Iterable[str]) -> dict[str, int]:
-    """Count predecessors for already authorized targets, omitting zero counts."""
-    query = f"""SELECT p.superseded_by, count(*) {_LINKS}
-        AND p.superseded_by IN (SELECT value FROM json_each(?))
-        GROUP BY p.superseded_by"""
+def merge_counts(store: MemoryStore, memory_ids: Iterable[str]) -> dict[str, int]:
+    """Recognize a merge from all its inputs, but count only those on the direct history page."""
+    query = """SELECT p.superseded_by,
+               sum(p.scope=t.scope AND p.deleted_at IS NULL AND t.deleted_at IS NULL AND p.id<>t.id)
+        FROM memories p JOIN memories t ON t.id=p.superseded_by
+        WHERE p.superseded_by IN (SELECT value FROM json_each(?))
+        GROUP BY p.superseded_by HAVING count(*)>1"""
     with store._snapshot() as conn:
         return dict(conn.execute(query, (json.dumps(list(memory_ids)),)))

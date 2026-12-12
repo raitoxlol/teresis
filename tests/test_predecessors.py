@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from teresis import Memory, MemoryStore
-from teresis.predecessors import counts, page
+from teresis.predecessors import merge_counts, page
 
 
 SCOPE = "project/cove"
@@ -43,7 +43,7 @@ class Predecessors(unittest.TestCase):
                 self.assertEqual(total, len(expected))
         self.assertEqual(page(s, "head", limit=100), ([s.get("merge")], 1))
         self.assertEqual(page(s, "root"), ([], 0))
-        self.assertEqual(counts(s, ["root", "a", "merge", "head", "head"]), {"a": 1, "merge": 5, "head": 1})
+        self.assertEqual(merge_counts(s, ["root", "a", "merge", "head", "head"]), {"merge": 5})
 
     def test_scope_deletions_and_dangling_links_filter_both_rows_and_totals(self):
         s = self.store
@@ -55,7 +55,7 @@ class Predecessors(unittest.TestCase):
         allowed = Mock(return_value=True)
         self.assertEqual(page(s, "target", scope=SCOPE, allowed=allowed), ([s.get("kept")], 1))
         allowed.assert_called_once_with(SCOPE)
-        self.assertEqual(counts(s, ["target", "deleted", "absent"]), {"target": 1})
+        self.assertEqual(merge_counts(s, ["target", "deleted", "absent"]), {"target": 1})
         for mid, options in (("absent", {}), ("deleted", {}), ("target", {"scope": "project"}),
                              ("target", {"scope": SCOPE + "/"}), ("target", {"allowed": lambda _: False})):
             with self.subTest(mid=mid, options=options), self.assertRaises(KeyError) as err:
@@ -68,8 +68,8 @@ class Predecessors(unittest.TestCase):
                    version("loop", "loop"), version("other", "loop")])
         self.assertEqual(page(s, "a"), ([s.get("c")], 1))
         self.assertEqual(page(s, "loop"), ([s.get("other")], 1))
-        self.assertEqual(counts(s, ["a", "loop"]), {"a": 1, "loop": 1})
-        self.assertEqual(counts(s, []), {})
+        self.assertEqual(merge_counts(s, ["a", "loop"]), {"loop": 1})
+        self.assertEqual(merge_counts(s, []), {})
 
     def test_invalid_ids_and_page_bounds(self):
         for mid in (None, "", " \t", 0, True, ["id"]):
@@ -92,7 +92,7 @@ class Predecessors(unittest.TestCase):
 
         with self.open_store(read_only=True) as reader:
             self.assertEqual(page(reader, "target", allowed=granted), ([s.get("before")], 1))
-            self.assertEqual(counts(reader, ["target"]), {"target": 2})
+            self.assertEqual(merge_counts(reader, ["target"]), {"target": 2})
             self.assertEqual(reader._conn.total_changes, 0)
 
     def test_small_page_and_bulk_counts_skip_unrelated_versions(self):
@@ -108,13 +108,13 @@ class Predecessors(unittest.TestCase):
             with patch.object(Memory, "from_row", wraps=Memory.from_row) as load:
                 items, total = page(s, "r2", limit=1, offset=29)
                 s._conn.set_trace_callback(statements.append)
-                totals = counts(s, ["r1", "r2", "r3"])
+                totals = merge_counts(s, ["r1", "r2", "r3"])
                 self.assertEqual(load.call_count, 1)
         finally:
             s._conn.set_progress_handler(None, 0)
             s._conn.set_trace_callback(None)
         self.assertEqual(([item.id for item in items], total), (["p29"], 31))
-        self.assertEqual(totals, {"r1": 1, "r2": 31, "r3": 1})
+        self.assertEqual(totals, {"r2": 31})
         self.assertEqual(sum("SELECT" in sql.upper() for sql in statements), 1)
         self.assertEqual(s._conn.total_changes, writes)
         self.assertFalse(s.embedder.mock_calls)

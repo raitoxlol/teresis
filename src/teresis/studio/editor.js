@@ -264,7 +264,9 @@ function showStats() {
 }
 
 function parentButton(m) {
-  return m.parent_count ? `<button data-parents="${esc(m.id)}" data-scope="${esc(m.scope)}">${m.parent_count} replaced records</button>` : "";
+  if (!m.parent_count) return "";
+  const label = m.parent_count === 1 ? "1 replaced record" : `${m.parent_count} replaced records`;
+  return `<button data-parents="${esc(m.id)}" data-scope="${esc(m.scope)}">${label}</button>`;
 }
 
 async function openParents(id, scope, offset = 0) {
@@ -325,7 +327,7 @@ async function openMemory(id, notice = "", back = null) {
       <button id="pin">${m.pinned ? "Unpin" : "Pin"}</button><button id="forget" class="quiet">Forget</button></div>` : "";
     const warning = m.status === "needs_recheck" ? "Supporting evidence has changed. Check this decision before relying on it." :
       (receipt?.stale?.length || receipt?.stale_whole ? "Newer records may have replaced information in this conversation." : "");
-    const lastMerge = history.reduce((last, row, i) => row.parent_count ? i : last, -1);
+    const lastMerge = history.reduce((last, row, i) => "parent_count" in row ? i : last, -1);
     const label = older_id || newer_id ? "Nearby versions" : `Versions · ${history.length}`;
     const versions = history.length > 1 ? `<section><div class="section-head"><h3>${label}</h3>
       ${newer_id ? `<button data-open="${esc(newer_id)}">Newer versions</button>` : ""}</div>

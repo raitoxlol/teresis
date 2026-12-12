@@ -361,6 +361,26 @@ class StudioApiTests(unittest.TestCase):
         self.assertEqual(latest["older_id"], "r288")
         self.assertEqual(len(self.request("memories/r299")["history"]), 300)
 
+    def test_merge_keeps_the_visible_path_when_the_newest_input_is_hidden(self):
+        for key, hidden in (("elsewhere", {"scope": "project/cove"}), ("gone", {"deleted_at": 35})):
+            with self.subTest(key=key):
+                self.store.import_([
+                    dict(id=key, content="Kept", scope=SCOPE, created_at=40),
+                    dict(id=key + "1", content="Earlier", scope=SCOPE, created_at=30, superseded_by=key),
+                    {"id": key + "2", "content": "Other", "scope": SCOPE, "created_at": 31,
+                     "superseded_by": key, **hidden},
+                ])
+                detail = self.request(f"memories/{key}?window=1")
+                self.assertEqual([row["id"] for row in detail["history"]], [key])
+                self.assertEqual(detail["memory"]["parent_count"], 1)
+                self.assertIsNone(detail["older_id"])
+                visible = self.request(f"predecessors?id={key}")
+                self.assertEqual([row["id"] for row in visible["items"]], [key + "1"])
+                self.assertNotIn("diff_html", self.request(f"memories/{key}1")["history"][-1])
+                self.store.forget(key + "1")
+                merged, = self.request(f"memories/{key}")["history"]
+                self.assertEqual(merged["parent_count"], 0)
+
     def test_merged_history_offers_each_path_without_diffing_sibling_records(self):
         head = self.add("Collect tickets on board.")
         left = self.add("Tickets are available from the kiosk.")

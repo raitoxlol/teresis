@@ -739,8 +739,7 @@ def _pack_rows(mems: list[Memory], *, detail: str, budget_tokens: int | None = N
 def predecessor_reply(store, mid, *, scope=None, allowed=None, limit=20, offset=0):
     """Use the same contiguous pages for CLI, HTTP and agent reads."""
     mems, total = store.predecessors(mid, scope=scope, allowed=allowed, limit=limit, offset=offset)
-    text, rows, _ = _pack_rows(mems, detail="parents", store=store,
-                               allowed=lambda name: name == mems[0].scope)
+    text, rows, _ = _pack_rows(mems, detail="parents", store=store, allowed=allowed)
     if mems and not rows:
         raise ValueError("a predecessor exceeds the tool reply limit. Open the record in Studio")
     end = offset + len(rows)
@@ -1150,7 +1149,8 @@ class Server:
             if a.get("parents"):
                 if "key" in a or a.keys() - _ARG_NAMES[name]:
                     raise ValueError("parents requires an id and no key")
-                return predecessor_reply(s, a.get("id"), scope=a.get("scope"), allowed=self._scope_ok,
+                allowed = self._scope_ok if self._restricted() or not self.local_import_paths else None
+                return predecessor_reply(s, a.get("id"), scope=a.get("scope"), allowed=allowed,
                                          limit=a.get("limit", 20), offset=a.get("offset", 0))
             if "limit" in a or "offset" in a:
                 raise ValueError("limit and offset require parents=true")

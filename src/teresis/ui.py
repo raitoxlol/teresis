@@ -168,7 +168,7 @@ def _version_rows(store, mid, window=None):
     path = store.history(mid, window=window + 1 if window else None) if mid else []
     if not path:
         return [], None, None
-    parents = predecessors.counts(store, (m.id for m in path))
+    merges = predecessors.merge_counts(store, (m.id for m in path))
     center = next(i for i, m in enumerate(path) if m.id == mid)
     start = max(0, center - window) if window else 0
     end = min(len(path), center + window + 1) if window else len(path)
@@ -177,12 +177,12 @@ def _version_rows(store, mid, window=None):
     # A merge has several histories. Show the chosen path up to it, never
     # present an arbitrary input as the only earlier value of the result.
     for i in range(start, center + 1):
-        if parents.get(path[i].id, 0) > 1:
+        if path[i].id in merges:
             start, older = i, None
     rows = _memory_rows(store, path[start:end])
     for row in rows:
-        if (count := parents.get(row["id"], 0)) > 1:
-            row["parent_count"] = count
+        if row["id"] in merges:
+            row["parent_count"] = merges[row["id"]]
     return rows, older, newer
 
 

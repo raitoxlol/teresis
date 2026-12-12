@@ -77,6 +77,22 @@ class ParentHistory(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.s.history(scope=SCOPE, key="booking", window=1)
 
+    def test_owner_metadata_and_restricted_metadata_match_ordinary_history(self):
+        s = self.s
+        old = s.remember("Passes at the gate", scope=SCOPE, meta={"source_file": "/local/bookings.md"}).id
+        head = s.update(old, "Passes online").id
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(main(["--db", str(self.path), "history", head, "--parents", "--json"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["versions"][0]["meta"]["source_file"], "/local/bookings.md")
+        self.assertNotIn("/local/", self.cli(head, "--parents", "--json"))
+        query = {"id": head, "parents": True}
+        self.assertNotIn("/local/", json.dumps(self.reader.call_tool("memory_history", query)))
+        admin = Server(s, SCOPE, allow_private=True)
+        self.assertIn("/local/", json.dumps(admin.call_tool("memory_history", query)))
+        admin.local_import_paths = False
+        self.assertNotIn("/local/", json.dumps(admin.call_tool("memory_history", query)))
+
     def test_permissions_and_bad_queries(self):
         query = {"id": self.head, "parents": True}
         for args in ({"parents": True}, {"id": self.head, "limit": 1}, {**query, "key": "seat"},
