@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import shlex
-from collections import defaultdict
+import sqlite3
+import sys
+from collections import Counter, defaultdict
+from itertools import islice
 from typing import Any, Callable, Sequence
 
-from . import provenance, review
+from . import review
 from .store import DAY, MemoryStore
 from .text import jaccard, same_order, term_seq
 
@@ -20,23 +24,30 @@ SECTIONS = {
 }
 
 
-def _summary(row: dict[str, Any]) -> dict[str, Any]:
+def _summary(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     return {field: row[field] for field in ("id", "scope", "content")}
 
 
-def _duplicates(rows: list[dict[str, Any]], limit: int,
+def _duplicates(rows: list[sqlite3.Row], limit: int,
                 command: Callable[..., str]) -> list[dict[str, Any]]:
-    postings: dict[tuple[str, str], list[int]] = defaultdict(list)
+    def group(row: sqlite3.Row) -> tuple[str, str, str | None]:
+        return row["scope"], row["kind"], row["key"]
+
+    counts = Counter(map(group, rows))
+    rows = [row for row in rows if counts[group(row)] > 1]
+    postings: dict[tuple[str, str, str | None, frozenset[str], str], list[int]] = defaultdict(list)
     sequences = [term_seq(row["content"]) for row in rows]
     terms = [set(seq) for seq in sequences]
+    frequency = Counter(term for words in terms for term in words)
     found = []
     for i, row in enumerate(rows):
-        scope = row["scope"]
-        matches = {j for term in terms[i] for j in postings[(scope, term)]}
+        # At 90% Jaccard at most one tenth of either set can be missing from the
+        # other. Their first common term in rarest-first order must be in both prefixes.
+        prefix = sorted(terms[i], key=lambda t: (frequency[t], t))[:len(terms[i]) // 10 + 1]
+        slot = (*group(row), review.numbered_terms(terms[i]))
+        matches = {j for term in prefix for j in postings[(*slot, term)]}
         for j in sorted(matches):
             newer = rows[j]
-            if row["key"] != newer["key"] or row["kind"] != newer["kind"]:
-                continue
             similarity = jaccard(terms[i], terms[j])
             if (similarity >= 0.9 and same_order(sequences[i], sequences[j])
                     and review.same_claim(row["content"], newer["content"])):
@@ -45,8 +56,8 @@ def _duplicates(rows: list[dict[str, Any]], limit: int,
                               "next_command": command("forget", "--", row["id"])})
                 if len(found) == limit:
                     return found
-        for term in terms[i]:
-            postings[(scope, term)].append(i)
+        for term in prefix:
+            postings[(*slot, term)].append(i)
     return found
 
 
@@ -56,6 +67,7 @@ def digest(store: MemoryStore, *, scope: str | Sequence[str] | None = None,
     """Collect proposals across exact scopes, newest first within review and history."""
     if days < 1 or limit < 1:
         raise ValueError("days and limit must be positive integers")
+    limit = min(limit, sys.maxsize)
 
     db = str(store.path)
     if db != ":memory:":
@@ -65,42 +77,49 @@ def digest(store: MemoryStore, *, scope: str | Sequence[str] | None = None,
         return shlex.join(["teresis", subcommand, "--db", db, *args])
 
     with store._snapshot():
-        now = store.clock()
-        rows = [r for r in store.export(scope=scope) if allowed is None or allowed(r["scope"])]
+        active, active_params = store._active_sql()
+        now, = active_params
+        since = now - min(days, sys.float_info.max) * DAY
+        scope_sql, params = store._scope_filter(scope, False)
+        if allowed is not None:
+            scopes = store._q(f"SELECT DISTINCT m.scope FROM memories m WHERE {scope_sql}", params)
+            scope_sql = "m.scope IN (SELECT value FROM json_each(?))"
+            params = [json.dumps([r[0] for r in scopes if allowed(r[0])])]
+        rows = store._q(
+            "SELECT id, scope, kind, key, content, source, meta, created_at, expires_at FROM memories m"
+            f" WHERE {active} AND m.kind != 'episode' AND {scope_sql}"
+            " ORDER BY m.created_at DESC, m.id DESC", [*active_params, *params],
+        )
+        changes = store._q(
+            "SELECT m.id, m.scope, m.key, m.content, m.superseded_at, n.id AS new_id, n.content AS new_content"
+            " FROM memories m JOIN memories n ON m.superseded_by=n.id AND m.scope=n.scope AND m.key=n.key"
+            f" WHERE {scope_sql} AND m.key != '' AND m.content != n.content"
+            " AND m.deleted_at IS NULL AND n.deleted_at IS NULL AND m.superseded_at BETWEEN ? AND ?"
+            " ORDER BY m.superseded_at DESC, m.id LIMIT ?", [*params, since, now, limit],
+        )
         pairs = store.conflicts(scope, limit=limit, allowed=allowed)
 
-    rows.sort(key=lambda r: (r["created_at"], r["id"]), reverse=True)
-    active = [r for r in rows if review.is_active(r, now)]
-    pending = [r for r in active if provenance.needs_review(r["kind"], r["meta"], r["source"])]
     candidates = [
         {**review.describe(r, now), "sightings": r["meta"].get("seen") or [],
          "corroborated": review.corroborated(r["meta"]),
          "next_command": command("review", "promote", "--", r["id"])}
-        for r in pending[:limit]
+        for r in islice(review.pending(rows), limit)
     ]
-    duplicates = _duplicates([r for r in active if r["kind"] != "episode"], limit, command)
+    duplicates = _duplicates(rows, limit, command)
     conflicts = [
         {"older": _summary(pair["older"]), "newer": _summary(pair["newer"]),
          "similarity": pair["similarity"],
          "next_command": command("get", "--", pair["older"]["id"], pair["newer"]["id"])}
         for pair in pairs
     ]
-    by_id = {r["id"]: r for r in rows}
-    changes = []
-    for old in rows:
-        changed_at = old["superseded_at"]
-        if not old["key"] or changed_at is None or not 0 <= (now - changed_at) / DAY <= days:
-            continue
-        new = by_id.get(old["superseded_by"])
-        if (new is None or (old["scope"], old["key"]) != (new["scope"], new["key"])
-                or old["content"] == new["content"] or old["deleted_at"] or new["deleted_at"]):
-            continue
-        changes.append({"older": _summary(old), "newer": _summary(new), "key": old["key"],
-                        "changed_at": changed_at,
-                        "next_command": command("history", f'--scope={old["scope"]}', f'--key={old["key"]}')})
-    changes.sort(key=lambda item: (-item["changed_at"], item["older"]["id"]))
+    recent = [
+        {"older": _summary(r), "newer": {"id": r["new_id"], "scope": r["scope"], "content": r["new_content"]},
+         "key": r["key"], "changed_at": r["superseded_at"],
+         "next_command": command("history", f'--scope={r["scope"]}', f'--key={r["key"]}')}
+        for r in changes
+    ]
     return {"days": days, "candidates": candidates, "duplicates": duplicates,
-            "conflicts": conflicts, "changes": changes[:limit]}
+            "conflicts": conflicts, "changes": recent}
 
 
 def format_text(report: dict[str, Any]) -> str:

@@ -2359,6 +2359,10 @@ class MemoryStore:
                   allowed: Callable[[str], bool] | None = None) -> list[dict[str, Any]]:
         """Pairs of active memories that talk about the same thing but differ: likely contradictions or
         stale facts to resolve with a key, update, or forget. Lexical overlap between ``low`` and ``high``."""
+        from heapq import nsmallest
+
+        if limit <= 0:
+            return []
         active, aparams = self._active_sql("m")
         scope_sql, sparams = self._scope_filter(scope, False)
         if allowed is not None:
@@ -2367,42 +2371,76 @@ class MemoryStore:
                   if allowed(r[0])]
             if not ok:
                 return []
-            scope_sql, sparams = f"m.scope IN ({','.join('?' * len(ok))})", ok
+            scope_sql, sparams = "m.scope IN (SELECT value FROM json_each(?))", [json.dumps(ok)]
         rows = self._q(
             f"SELECT * FROM memories m WHERE {active} AND {scope_sql} AND m.kind != 'episode' "
-            f"ORDER BY updated_at DESC LIMIT 2000",
+            "ORDER BY m.updated_at DESC, m.scope, m.rowid LIMIT 2000",
             [*aparams, *sparams],
         )
-        terms = [T.term_set(r["content"]) for r in rows]
         by_scope: dict[str, list[int]] = {}
         for i, r in enumerate(rows):
             by_scope.setdefault(r["scope"], []).append(i)
-        hits: list[tuple[float, int, int]] = []
-        for idxs in by_scope.values():
-            inv: dict[str, list[int]] = {}
-            for i in idxs:
-                for t in terms[i]:
-                    inv.setdefault(t, []).append(i)
-            for i in idxs:
-                shared: dict[int, int] = {}
-                for t in terms[i]:
-                    for k in inv[t]:
-                        if k > i:
-                            shared[k] = shared.get(k, 0) + 1
-                ki = rows[i]["key"]
-                for k, n in shared.items():
-                    if n < 2 or (ki and ki == rows[k]["key"]):
+        dismissed = self._dismissed_conflicts()
+
+        def scored_groups(idxs: list[int]) -> Iterator[tuple[float, int, int]]:
+            # Each bit identifies one of the 2000 rows, newest first. Group newer rows by
+            # shared term count and size so a common phrase can score thousands of pairs at once.
+            postings: dict[str, int] = {}
+            sizes: dict[int, int] = {}
+            seen = 0
+            for k in idxs:
+                bit = 1 << k
+                terms = T.term_set(rows[k]["content"])
+                shared = {0: seen}
+                for term in terms:
+                    matches = postings.get(term, 0)
+                    postings[term] = matches | bit
+                    if not matches:
                         continue
-                    j = n / (len(terms[i]) + len(terms[k]) - n)  # == T.jaccard: n shared terms
-                    if low <= j < high:
-                        hits.append((round(j, 3), i, k))
-        if hits:
-            dismissed = self._dismissed_conflicts()
-            if dismissed:
-                hits = [h for h in hits if _pair(rows[h[1]]["id"], rows[h[2]]["id"]) not in dismissed]
-        hits.sort(key=lambda h: (-h[0], h[1], h[2]))
-        return [{"similarity": sim, "newer": Memory.from_row(rows[i]).to_dict(compact=True),
-                 "older": Memory.from_row(rows[k]).to_dict(compact=True)} for sim, i, k in hits[:limit]]
+                    # Move a row up one bucket per matching term, highest counts first.
+                    for n in sorted(shared, reverse=True):
+                        overlap = shared[n] & matches
+                        if overlap:
+                            shared[n] ^= overlap
+                            if not shared[n]:
+                                del shared[n]
+                            shared[n + 1] = shared.get(n + 1, 0) | overlap
+                for n, group in shared.items():
+                    if n < 2:
+                        continue
+                    for size, mask in sizes.items():
+                        eligible = group & mask
+                        if not eligible:
+                            continue
+                        score = n / (size + len(terms) - n)
+                        if low <= score < high:
+                            yield round(score, 3), k, eligible
+                seen |= bit
+                sizes[len(terms)] = sizes.get(len(terms), 0) | bit
+
+        def candidates() -> Iterator[tuple[float, int, int]]:
+            for idxs in by_scope.values():
+                if len(idxs) < 2:
+                    continue
+                for score, k, eligible in scored_groups(idxs):
+                    # All ties here have the same older row. Only the first limit
+                    # eligible newer rows can appear in the global result.
+                    key = rows[k]["key"]
+                    count = 0
+                    while eligible and count < limit:
+                        first = eligible & -eligible
+                        eligible ^= first
+                        i = first.bit_length() - 1
+                        if key and key == rows[i]["key"]:
+                            continue
+                        if dismissed and _pair(rows[i]["id"], rows[k]["id"]) in dismissed:
+                            continue
+                        yield -score, i, k
+                        count += 1
+
+        hits = nsmallest(limit, candidates())
+        return [{"similarity": -score, "newer": Memory.from_row(rows[i]).to_dict(compact=True),
+                 "older": Memory.from_row(rows[k]).to_dict(compact=True)} for score, i, k in hits]
 
     # A person can mark a likely conflict as "not a conflict". Only the id pair is kept, in a table
     # created on first use (like ``tombstones``), so the schema version is unaffected. Neither memory

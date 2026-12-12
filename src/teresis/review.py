@@ -12,8 +12,10 @@ Unpromoted candidates expire (default 14 days) because they carry an ``expires_a
 
 from __future__ import annotations
 
+import json
+import sqlite3
 import time
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 from . import provenance as P
 from .store import DAY, Memory, MemoryStore
@@ -27,8 +29,9 @@ def day_of(ts: float) -> str:
     return time.strftime("%Y-%m-%d", time.gmtime(ts))
 
 
-def _has_digit(term: str) -> bool:
-    return any(ch.isdigit() for ch in term)
+def numbered_terms(terms: Iterable[str]) -> frozenset[str]:
+    """The versions, ports and other numbered terms two identical claims must share."""
+    return frozenset(t for t in terms if any(ch.isdigit() for ch in t))
 
 
 def claim_relation(a: str, b: str, *, min_overlap: float) -> str | None:
@@ -40,11 +43,11 @@ def claim_relation(a: str, b: str, *, min_overlap: float) -> str | None:
     ``min_overlap`` is the share of the non-numeric terms the two must have in common.
     """
     ta, tb = term_set(a), term_set(b)
-    if containment({t for t in ta if not _has_digit(t)}, {t for t in tb if not _has_digit(t)}) < min_overlap:
+    na, nb = numbered_terms(ta), numbered_terms(tb)
+    if containment(ta - na, tb - nb) < min_overlap:
         return None
     if polarity(a) != polarity(b):
         return None
-    na, nb = {t for t in ta if _has_digit(t)}, {t for t in tb if _has_digit(t)}
     if na == nb:
         return "same"
     return "renumbered" if na and nb else None
@@ -62,18 +65,35 @@ def same_claim(a: str, b: str) -> bool:
 
 
 def is_active(rec: dict[str, Any], now: float) -> bool:
-    return (not rec.get("deleted_at") and not rec.get("superseded_by")
+    return (rec.get("deleted_at") is None and rec.get("superseded_by") is None
             and (rec.get("expires_at") is None or rec["expires_at"] > now))
+
+
+def _active_rows(store: MemoryStore, *, include_episodes: bool) -> tuple[float, list[sqlite3.Row]]:
+    """The provenance report counts episodes, but neither view needs episode text."""
+    active, params = store._active_sql()
+    now, = params
+    if not include_episodes:
+        active += " AND m.kind != 'episode'"
+    return now, store._q(
+        "SELECT id, scope, kind, source, meta, created_at, expires_at,"
+        " CASE WHEN kind != 'episode' THEN content END AS content FROM memories m"
+        f" WHERE {active} ORDER BY m.created_at, m.rowid", params,
+    )
 
 
 def queue(store: MemoryStore) -> list[dict[str, Any]]:
     """Active rows waiting for review: candidates plus old auto-extracted rows nobody promoted."""
-    now = store.clock()
-    rows = []
-    for rec in store.export():
-        if is_active(rec, now) and P.needs_review(rec.get("kind") or "", rec.get("meta"), rec.get("source")):
-            rows.append(describe(rec, now))
-    return rows
+    now, rows = _active_rows(store, include_episodes=False)
+    return [describe(rec, now) for rec in pending(rows)]
+
+
+def pending(rows: Iterable[sqlite3.Row]) -> Iterator[dict[str, Any]]:
+    """Select unreviewed records from active rows in the caller's display order."""
+    for row in rows:
+        meta = json.loads(row["meta"] or "{}")
+        if P.needs_review(row["kind"], meta, row["source"]):
+            yield dict(row, meta=meta)
 
 
 def describe(rec: dict[str, Any], now: float) -> dict[str, Any]:
@@ -157,24 +177,23 @@ def promote_many(store: MemoryStore, ids: Iterable[str], by: str = "review") -> 
 
 def report(store: MemoryStore) -> dict[str, Any]:
     """Counts of active rows by origin and kind, the review queue, and rows with an untrusted origin."""
-    now = store.clock()
+    now, rows = _active_rows(store, include_episodes=True)
     by_origin: dict[str, int] = {}
     by_kind: dict[str, int] = {}
     queued: list[dict[str, Any]] = []
     untrusted: list[dict[str, Any]] = []
-    for rec in store.export():
-        if not is_active(rec, now):
-            continue
-        kind, meta, source = rec.get("kind") or "", rec.get("meta") or {}, rec.get("source")
+    for row in rows:
+        kind, meta, source = row["kind"], json.loads(row["meta"] or "{}"), row["source"]
         origin = P.effective_origin(meta, source, kind)
         by_origin[origin] = by_origin.get(origin, 0) + 1
         by_kind[kind] = by_kind.get(kind, 0) + 1
         if P.needs_review(kind, meta, source):
-            queued.append(describe(rec, now))
+            item = describe(dict(row, meta=meta), now)
+            queued.append(item)
             if not P.is_candidate(kind):
-                untrusted.append(describe(rec, now))
+                untrusted.append(item.copy())
         elif kind != "episode" and (origin == P.SYSTEM_TURN or source == "hermes:pre-compress"):
-            untrusted.append(describe(rec, now))
+            untrusted.append(describe(dict(row, meta=meta), now))
     return {"active": sum(by_kind.values()), "by_origin": by_origin, "by_kind": by_kind,
             "candidates": sum(1 for q in queued if not q["legacy"]), "queue": queued,
             "untrusted": untrusted}
