@@ -473,6 +473,11 @@ class MemoryStore:
                 self._conn.execute("ROLLBACK")
             raise
 
+    def _in_write(self) -> bool:
+        """The current caller owns the writer if a transaction is open under its lock."""
+        with self._lock:
+            return self._tx_depth > 0
+
     def _write(self) -> AbstractContextManager[sqlite3.Connection]:
         """Reserve the writer immediately. Nested writes use a savepoint."""
         return self._transaction(deferred=False)

@@ -223,6 +223,27 @@ class CheckpointTests(unittest.TestCase):
                 self.assertEqual(install.call_count, expected)
                 self.assertFalse(self.store._conn.in_transaction)
 
+    def test_writer_that_upgrades_an_older_store_before_the_scan(self):
+        from teresis import store
+
+        self.add("Original schedule")
+        with self.store.transaction() as conn:
+            for trigger in ("index_mem_insert", "index_mem_update", "index_mem_delete",
+                            "index_mem_replace", "index_mem_rekey", "index_changes_trim"):
+                conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+            conn.execute("DROP TABLE index_changes")
+
+        def install(conn, schema):
+            if conn is self.store._conn and schema == store.INDEX_SCHEMA:
+                other.remember("The new schedule", scope=SCOPE)
+            _execute_schema(conn, schema)
+
+        with self.open_store(busy_timeout=0) as other, patch.object(store, "_execute_schema", install):
+            mark = self.save()
+        self.assertEqual(mark["size"], 2)
+        self.assertEqual(self.changes()["items"], [])
+        self.assertFalse(self.store._conn.in_transaction)
+
     def test_storage_errors_are_not_retried(self):
         self.add("Interrupted scan")
         with patch.object(checkpoints, "_digest", side_effect=sqlite3.OperationalError("interrupted")) as digest:

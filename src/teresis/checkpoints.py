@@ -161,18 +161,18 @@ def save(project: Project, name: str) -> dict:
     """Let other WAL writers work during the scan. Acquire the writer before publishing."""
     _validate_name(name)
     staged = {}
-    standalone = False
-    try:
-        with project._access(write=True, deferred=True):
-            # A savepoint cannot upgrade its caller's transaction or replay it.
-            standalone = project.store._tx_depth == 1
-            return _save(project, name, stage=staged if standalone else None)
-    except sqlite3.OperationalError as exc:
-        # SQLite refuses to upgrade an outdated snapshot. Python 3.10 lacks error codes.
-        code = getattr(exc, "sqlite_errorname", None)
-        busy = code in ("SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT") if code else str(exc) == "database is locked"
-        if not standalone or not busy:
-            raise
+    # Check before entering. Even a lazy schema upgrade can lose the writer race.
+    # A nested savepoint cannot replay its caller's transaction.
+    if not project.store._in_write():
+        try:
+            with project._access(write=True, deferred=True):
+                return _save(project, name, stage=staged)
+        except sqlite3.OperationalError as exc:
+            # SQLite refuses to upgrade a stale snapshot. Python 3.10 lacks error codes.
+            code = getattr(exc, "sqlite_errorname", None)
+            busy = code in ("SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT") if code else str(exc) == "database is locked"
+            if not busy:
+                raise
     # Take the writer once, even under steady traffic. Repeat the grant check,
     # clock, name, capacity and membership reads. Only reuse exact content scans.
     with project._access(write=True):
