@@ -1,0 +1,275 @@
+const panel = $("#panel");
+let panelId = 0;
+let saving = false;
+
+function showPanel(title, html) {
+  panelId++;
+  $("#panel-title").textContent = title;
+  $("#error").hidden = true;
+  $("#detail").innerHTML = html;
+  if (!panel.open) panel.showModal();
+  panel.scrollTop = 0;
+  ($("#detail [autofocus]") || $("#close")).focus({preventScroll: true});
+  return panelId;
+}
+function closePanel() {
+  if (!saving) panel.close();
+}
+panel.oncancel = e => { if (saving) e.preventDefault(); };
+panel.onclose = () => {
+  if (panel.open) return;
+  panelId++;
+  $("#detail").replaceChildren();
+};
+$("#close").onclick = closePanel;
+$("#detail").onclick = e => {
+  const button = e.target.closest("button");
+  if (!button || saving) return;
+  if (button.dataset.entity) {
+    closePanel();
+    navigate("recall", button.dataset.entity);
+  } else if (button.hasAttribute("data-cancel")) closePanel();
+};
+
+function panelError(err) {
+  const el = $("#error");
+  el.textContent = err.message;
+  el.hidden = false;
+  el.scrollIntoView({block: "nearest"});
+}
+
+async function commit(write) {
+  if (saving) return;
+  saving = true;
+  $("#detail").inert = true;
+  $("#close").disabled = true;
+  $("#error").hidden = true;
+  let result;
+  try {
+    result = await write();
+  } catch (err) {
+    panelError(err);
+    return;
+  } finally {
+    saving = false;
+    $("#detail").inert = false;
+    $("#close").disabled = false;
+  }
+  closePanel();
+  if (result.message) toast(result.message);
+  refresh();
+  if (result.open) openMemory(result.open, result.message);
+}
+
+function actionForm(title, body, submit, write) {
+  showPanel(title, `<form class="stack">${body}<div class="actions">
+    <button type="button" data-cancel>Cancel</button>
+    <button class="primary" type="submit">${esc(submit)}</button>
+  </div></form>`);
+  $("#detail form").onsubmit = e => {
+    e.preventDefault();
+    const fields = new FormData(e.target);
+    commit(() => write(fields));
+  };
+}
+
+function saveCheckpoint() {
+  const {scope} = state;
+  actionForm("Save checkpoint", `<p>Keep a reference to today’s visible memories in <code>${esc(scope)}</code>.
+    Saving the same name again leaves the original in place.</p>
+    <label>Name<input name="name" placeholder="friday" maxlength="48" autofocus required autocomplete="off"></label>
+    <p class="subtle">Start with a letter or number. Dots, underscores and hyphens are also allowed.</p>`,
+  "Save checkpoint", async fields => {
+    const name = fields.get("name").trim();
+    const mark = await post("checkpoints", {operation: "save", scope, name});
+    return {message: `Checkpoint ${mark.name} · ${fmt(mark.saved_at, true)}`};
+  });
+}
+function dropCheckpoint(name) {
+  const {scope} = state;
+  actionForm("Drop checkpoint?", `<p>You’ll lose the comparison with <strong>${esc(name)}</strong> in
+    <code>${esc(scope)}</code>. Your memories and their versions stay in place.</p>`,
+  "Drop checkpoint", async () => {
+    const data = await post("checkpoints", {operation: "drop", name, scope});
+    state.mark = "";
+    return {message: data.removed ? "Checkpoint dropped" : "This checkpoint is already gone"};
+  });
+}
+
+function editMemory(m) {
+  const active = m?.scope || state.scope || "global";
+  const types = ["fact", "preference", "decision", "procedure", "lesson", "event"];
+  const kindOptions = types.map(v => `<option>${v}</option>`).join("");
+  const options = scopes.map(r => `<option value="${esc(r.scope)}"></option>`).join("");
+  const content = `<label>Memory<textarea name="content" rows="5" placeholder="What should Teresis remember?" autofocus required>${esc(m?.content)}</textarea></label>`;
+  const setup = m ? `<p class="subtle">Changes to the text create a version in <code>${esc(m.scope)}</code>.
+    You can still inspect earlier versions.</p>` : `<div class="columns">
+      <label>Scope<input name="scope" list="scopes" maxlength="512" required value="${esc(active)}" autocomplete="off">
+        <datalist id="scopes">${options}</datalist></label>
+      <label>Kind<select name="kind">${kindOptions}</select></label>
+    </div>
+    <label>Key <span class="subtle">(optional)</span><input name="key" placeholder="e.g. deploy.day" autocomplete="off"></label>
+    <p class="subtle">A key names one value in this scope. To change an existing value, edit its memory.</p>`;
+  const pin = `<label class="check"><input name="pinned" type="checkbox" ${m?.pinned ? "checked" : ""}>Pin in this scope</label>`;
+  actionForm(m ? "Edit memory" : "New memory", content + setup + pin, m ? "Save changes" : "Save memory", async fields => {
+    const body = {content: fields.get("content").trim(), pinned: fields.has("pinned")};
+    if (!body.content) throw new Error("Enter some text to remember.");
+    if (m) body.expected_revision = m.revision;
+    else {
+      body.scope = fields.get("scope").trim().replace(/^\/+|\/+$/g, "");
+      if (!body.scope) throw new Error("Choose a scope.");
+      body.kind = fields.get("kind");
+      body.key = fields.get("key").trim() || null;
+      body.expect_new = true;
+    }
+    const saved = await post(m ? memoryPath(m.id) : "memories", body);
+    if (!m && state.scope && body.scope !== state.scope) {
+      Object.assign(state, {scope: body.scope, query: "", offset: 0, kind: "", mark: ""});
+      scopeOptions();
+      showControls();
+    }
+    const note = saved.redacted?.length ? " · Secret values removed" : "";
+    return {open: saved.id, message: "Memory saved" + note};
+  });
+}
+
+function forgetMemory(m) {
+  actionForm("Forget memory?", `<p>This removes the memory from active recall. It remains in the database until purged.</p>
+    <blockquote>${esc(m.content)}</blockquote>`, "Forget memory", async () => {
+    await post(memoryPath(m.id) + "/forget", {expected_revision: m.revision});
+    return {message: "Memory forgotten"};
+  });
+}
+function reviewMemory(button) {
+  const row = button.closest("article");
+  const {id, revision} = row.dataset;
+  const promote = button.dataset.reviewAction === "promote";
+  const explanation = promote ? "This makes the record available for recall." : "This removes the proposed memory from review.";
+  actionForm(promote ? "Promote memory?" : "Reject memory?",
+    `<p>${explanation}</p><blockquote>${esc(row.querySelector(".content").textContent)}</blockquote>`,
+    promote ? "Promote" : "Reject", async () => {
+      await post(memoryPath(id) + (promote ? "/promote" : "/forget"), {expected_revision: revision});
+      return {message: promote ? "Memory promoted" : "Memory rejected"};
+    });
+}
+function resolveConflict(button) {
+  const action = button.dataset.conflictAction;
+  const sides = [...button.closest("article").querySelectorAll(".side")];
+  if (action === "older") sides.reverse();
+  const [keep, other] = sides.map(el => el.dataset);
+  const dismiss = action === "dismiss";
+  const text = dismiss ? "Both memories stay active. This pair will leave the conflict list." :
+    "The first memory below will stay active. The second will become an earlier version.";
+  const values = sides.map(el => `<blockquote>${esc(el.querySelector(".content").textContent)}</blockquote>`);
+  actionForm(dismiss ? "Keep both?" : "Resolve conflict?", `<p>${text}</p>${values.join("")}`,
+    dismiss ? "Keep both" : "Keep " + action, async () => {
+      await post("conflicts/" + (dismiss ? "dismiss" : "keep"), {
+        keep: keep.open, other: other.open, expected_keep_revision: keep.revision, expected_other_revision: other.revision,
+      });
+      return {message: dismiss ? "Kept both memories" : "Conflict resolved"};
+    });
+}
+
+async function previewRestore(scope, id) {
+  const request = showPanel("Restore version", "<p>Checking version history…</p>");
+  try {
+    const plan = await post("restore", {operation: "preview", scope, id});
+    if (request !== panelId || !panel.open) return;
+    const expiry = plan.expires_at == null ? "No expiry." : `Expires ${fmt(plan.expires_at, true)}.`;
+    actionForm("Preview restore", `<div><h3>Current text</h3><blockquote>${esc(plan.current.content)}</blockquote></div>
+      <div><h3>Restore this text</h3><blockquote class="chosen">${esc(plan.source.content)}</blockquote></div>
+      <p>A new version will keep the current tags, pin and importance in <code>${esc(scope)}</code>.
+      ${expiry} The two earlier versions stay in history.</p>`, "Restore as new version", async () => {
+      const saved = await post("restore", {operation: "apply", id, scope, token: plan.token});
+      return {message: "Version restored", open: saved.id};
+    });
+  } catch (err) {
+    if (request === panelId) {
+      $("#detail").innerHTML = "<p>Only ordinary earlier versions with a single active successor can be restored.</p>";
+      panelError(err);
+    }
+  }
+}
+
+function properties(rows) {
+  return `<dl>${rows.filter(([,v]) => v != null && v !== "").map(([key, value]) =>
+    `<dt>${esc(key)}</dt><dd>${esc(value)}</dd>`).join("")}</dl>`;
+}
+
+function showStats() {
+  const rows = [["Active memories", stats.active], ["Total records", stats.total], ["Replaced", stats.superseded],
+    ["Forgotten", stats.deleted], ["Waiting for review", stats.review], ["Entities", stats.entities], ["Links", stats.links]];
+  showPanel(stats.demo ? "Practice database" : "Local database", `
+    ${stats.demo ? "<p>This practice session uses temporary data. Changes disappear when the server stops.</p>" : ""}
+    ${properties(rows)}
+    <h3>Records by scope</h3>${properties(scopes.map(r => [r.scope, r.n]))}
+    <p class="subtle">Teresis ${esc(stats.version)} · Press <kbd>/</kbd> to focus search.</p>`);
+}
+
+function versionRow(h, index) {
+  const offer = h.status === "superseded" && h.kind !== "episode" && !h.key?.startsWith("block.");
+  return `<li>
+    <div class="meta">${badge(statusLabel(h.status), h.status === "current")}${fmt(h.created_at, true)}</div>
+    <p class="diff">${h.diff_html ?? esc(h.content)}</p>
+    ${offer ? `<button data-restore="${index}">Preview restore</button>` : ""}
+  </li>`;
+}
+
+async function openMemory(id, notice = "") {
+  const request = showPanel("Memory", "<p>Reading memory…</p>");
+  try {
+    const {memory: m, receipt, entities, history} = await api(memoryPath(id));
+    if (request !== panelId || !panel.open) return;
+    const active = ["current", "candidate", "needs_recheck"].includes(m.status);
+    const rows = [
+      ["ID", m.id], ["Scope", m.scope], ["Key", m.key], ["Source", m.source], ["Origin", receipt?.said],
+      ["Trust", receipt?.trust], ["Agent", receipt?.agent], ["Importance", m.importance],
+      ["Created", fmt(m.created_at, true)], ["Updated", fmt(m.updated_at, true)],
+      ["Expires", m.expires_at != null ? fmt(m.expires_at, true) : null], ["Accesses", m.access_count ?? 0],
+    ];
+    const controls = active ? `<div class="actions"><button id="edit" class="primary">Edit</button>
+      <button id="pin">${m.pinned ? "Unpin" : "Pin"}</button><button id="forget" class="quiet">Forget</button></div>` : "";
+    const warning = m.status === "needs_recheck" ? "Supporting evidence has changed. Check this decision before relying on it." :
+      (receipt?.stale?.length || receipt?.stale_whole ? "Newer records may have replaced information in this conversation." : "");
+    const versions = history.length > 1 ? `<section><h3>Versions · ${history.length}</h3>
+      <ol class="versions">${history.map(versionRow).reverse().join("")}</ol></section>` : "";
+    showPanel("Memory", `<div class="stack">
+      ${notice ? `<p class="subtle" role="status">${esc(notice)}</p>` : ""}
+      <div class="meta">${badge(m.kind)}${badge(statusLabel(m.status), m.status === "current")}
+        ${m.pinned ? badge("Pinned") : ""}${esc(m.scope)}</div>
+      ${warning ? `<p class="warning">${esc(warning)}</p>` : ""}
+      <p class="content large">${esc(m.content)}</p>
+      ${m.tags?.length ? `<div class="meta">${m.tags.map(t => badge(t)).join("")}</div>` : ""}
+      ${controls}
+      ${versions}
+      <section><div class="section-head"><h3>Source &amp; details</h3>
+        <button id="copy" class="quiet">${icon("copy")}Copy ID</button></div>${properties(rows)}</section>
+      ${entityChips(entities)}
+    </div>`);
+    if (active) {
+      $("#edit").onclick = () => editMemory(m);
+      $("#forget").onclick = () => forgetMemory(m);
+      $("#pin").onclick = () => commit(async () => {
+        await post(memoryPath(id) + "/pin", {pinned: !m.pinned, expected_revision: m.revision});
+        return {message: m.pinned ? "Memory unpinned" : "Memory pinned", open: id};
+      });
+    }
+    $("#copy").onclick = async e => {
+      const button = e.currentTarget;
+      try {
+        await navigator.clipboard.writeText(id);
+        button.textContent = "ID copied";
+      } catch {
+        button.textContent = "Select the ID below";
+      }
+    };
+    panel.querySelectorAll("[data-restore]").forEach(button => {
+      button.onclick = () => previewRestore(m.scope, history[button.dataset.restore].id);
+    });
+  } catch (err) {
+    if (request === panelId) {
+      $("#detail").replaceChildren();
+      panelError(err);
+    }
+  }
+}

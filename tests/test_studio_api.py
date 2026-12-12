@@ -1,0 +1,351 @@
+"""Exercise the owner inspector over loopback with a disposable store and a controllable clock."""
+
+import base64
+import hashlib
+import json
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+from teresis import MemoryStore, clients, decisions, handoff
+from teresis.http import _MAX_BODY
+from teresis.project import Project
+from teresis.schema import _execute_schema
+from teresis.ui import make_handler
+
+SCOPE = "project/atlas"
+
+
+class StudioApiTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.now = 1_700_000_000
+        self.store = MemoryStore(Path(tmp.name) / "studio.db", clock=lambda: self.now, embedder=None, reranker=None)
+        self.addCleanup(self.store.close)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.store, "owner"))
+        self.addCleanup(self.server.server_close)
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(self.server.shutdown)
+
+    def request(self, path, body=None, *, status=200, headers=None):
+        conn = HTTPConnection(*self.server.server_address, timeout=10)
+        try:
+            data = body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else None
+            conn.request("GET" if body is None else "POST", "/api/" + path, data,
+                         {"Authorization": "Bearer owner", "Content-Type": "application/json", **(headers or {})})
+            response = conn.getresponse()
+            result = json.loads(response.read())
+            self.assertEqual(response.status, status, (path, result))
+            self.assertEqual(response.getheader("Cache-Control"), "no-store")
+            if status >= 400:
+                self.assertEqual(set(result), {"error"})
+            return result
+        finally:
+            conn.close()
+
+    def add(self, content, scope=SCOPE, **fields):
+        return self.store.remember(content, scope=scope, **fields).id
+
+    def test_auth_origin_and_json_guards(self):
+        mark = {"scope": SCOPE, "operation": "save", "name": "here"}
+        for path, body in [(f"resume?scope={SCOPE}", None), (f"changes?scope={SCOPE}&name=here", None),
+                           ("ask?q=atlas", None), ("checkpoints", mark),
+                           ("restore", {"operation": "preview", "scope": SCOPE, "id": "old"})]:
+            for headers, code in [({"Authorization": "Bearer wrong"}, 401), ({"Host": "invalid.example"}, 403),
+                                  ({"Origin": "http://127.0.0.1:1"}, 403), ({"Origin": "https://outside.test"}, 403)]:
+                self.request(path, body, headers=headers, status=code)
+        self.request("checkpoints", mark, headers={"Content-Type": "text/plain"}, status=415)
+        self.request("checkpoints", mark, headers={"Content-Length": str(_MAX_BODY + 1)}, status=413)
+        self.request("checkpoints", b"{", status=400)
+        self.request("checkpoints", [], status=400)
+        self.assertEqual(self.store.project(SCOPE).checkpoints()["checkpoints"], [])
+        origin = f"http://127.0.0.1:{self.server.server_port}"
+        self.assertEqual(self.request("checkpoints", mark, headers={"Origin": origin})["name"], "here")
+
+    def test_style_and_script_hashes_match_the_served_document(self):
+        with closing(HTTPConnection(*self.server.server_address, timeout=10)) as conn:
+            conn.request("GET", "/")
+            response = conn.getresponse()
+            page = response.read().decode()
+            policy = response.getheader("Content-Security-Policy")
+        self.assertNotIn("unsafe-inline", policy)
+        for tag in ("style", "script"):
+            content = page.split(f"<{tag}>", 1)[1].split(f"</{tag}>", 1)[0]
+            digest = base64.b64encode(hashlib.sha256(content.encode()).digest()).decode()
+            self.assertIn(f"{tag}-src 'sha256-{digest}'", policy)
+
+    def test_owner_checkpoints_only_and_exact_scope(self):
+        clients.grant(self.store, "worker", SCOPE, write=True)
+        private = self.store.project(SCOPE, client="worker")
+        private.checkpoint("worker-only")
+        self.add("Private parent note", scope="project", pinned=True)
+        self.add("Private child note", scope=SCOPE + "/branch", pinned=True)
+        self.add("Private candidate", kind="candidate")
+        first = self.add("Depart on Monday", key="trip")
+        mark = dict(scope=SCOPE, operation="save", name="before")
+        saved = self.request("checkpoints", mark)
+        self.assertEqual(saved, dict(scope=SCOPE, name="before", saved_at=self.now, size=1))
+        second = self.add("Depart on Tuesday", key="trip")
+        pinned = self.add("Reserve the train", pinned=True)
+        self.assertEqual(self.request("checkpoints", mark), saved)
+        writes = self.store._conn.total_changes
+        report = self.request(f"resume?scope={SCOPE}&since=before&limit=1")
+        self.assertEqual(report["checkpoints"], [saved])
+        self.assertEqual(set(report), {"scope", "as_of", "highlights", "changes", "checkpoints"})
+        for hidden in (first, "Private", "Monday", "worker-only"):
+            self.assertNotIn(hidden, json.dumps(report))
+        changes = self.request(f"changes?scope={SCOPE}&name=before&limit=1")
+        self.assertEqual(report["changes"], changes)
+        self.assertEqual(changes["counts"], dict(added=1, revised=1, edited=0, unavailable=0))
+        self.assertEqual(changes["next_offset"], 1)
+        rest = self.request(f"changes?scope={SCOPE}&name=before&limit=1&offset=1")
+        self.assertFalse(rest["more"])
+        self.assertEqual({row["id"] for row in changes["items"] + rest["items"]}, {second, pinned})
+        self.request(f"changes?scope={SCOPE}&name=worker-only", status=400)
+        self.request(f"resume?scope={SCOPE}&client=worker", status=400)
+        self.request("checkpoints", dict(mark, client="worker"), status=400)
+        self.request("checkpoints?client=worker", mark, status=400)
+        self.assertEqual(self.store._conn.total_changes, writes)
+        self.assertEqual(self.request("checkpoints", dict(mark, operation="drop")), {"removed": True})
+        self.assertFalse(self.request(f"resume?scope={SCOPE}")["checkpoints"])
+        self.assertEqual(private.checkpoints()["checkpoints"][0]["name"], "worker-only")
+
+    def test_empty_checkpoint_scope_remains_reachable_after_purge(self):
+        mid = self.add("Temporary trip")
+        self.store.project(SCOPE).checkpoint("before")
+        clients.grant(self.store, "lead", "private", write=True)
+        self.store.project("private", client="lead").checkpoint("private")
+        self.store.forget(mid, hard=True)
+        self.assertEqual(self.request("scopes"), [{"scope": SCOPE, "n": 0}])
+        self.assertEqual(self.request(f"changes?scope={SCOPE}&name=before")["counts"]["unavailable"], 1)
+        self.store.project(SCOPE).drop_checkpoint("before")
+        self.assertEqual(self.request("scopes"), [])
+
+    def test_expect_new_cannot_silently_infer_a_replacement(self):
+        mid = self.add("Atlas uses port 3300.")
+        body = {"scope": SCOPE, "content": "Atlas uses port 3400.", "expect_new": True}
+        self.request("memories", body, status=409)
+        self.request("memories", dict(body, content="Atlas uses port 3300.", pinned=True), status=409)
+        self.assertFalse(self.store.get(mid).pinned)
+        self.assertFalse(self.store.get(mid).retired)
+        self.assertEqual(self.store.stats()["total"], 1)
+        self.assertEqual(self.request("memories", dict(body, key="other"))["status"], "created")
+
+    def test_resume_and_headers_share_one_read_snapshot(self):
+        self.add("Original plan")
+        project = self.store.project(SCOPE)
+        project.checkpoint("initial")
+        original = Project.resume
+        with MemoryStore(self.store.path, embedder=None, reranker=None) as other:
+            def change_after_resume(instance, **options):
+                result = original(instance, **options)
+                other.project(SCOPE).drop_checkpoint("initial")
+                return result
+
+            with patch.object(Project, "resume", change_after_resume):
+                result = self.request(f"resume?scope={SCOPE}&since=initial")
+        self.assertEqual(result["checkpoints"], [result["changes"]["checkpoint"]])
+        self.assertEqual(project.checkpoints()["checkpoints"], [])
+
+    def test_ask_exact_scope_or_all_active_without_profile_shadowing(self):
+        self.assertEqual(self.request("ask?q=Atlas")["status"], "no_match")
+        local = self.add("Atlas departs Tuesday", key="trip")
+        shared = self.add("Atlas uses the shared schedule", scope="user", key="trip")
+        profile = self.add("Atlas has a personal route", scope="hermes/orchid/user", key="trip")
+        parent = self.add("Atlas also travels north", scope="project", key="trip")
+        self.add("Atlas ends here", scope="global", ttl_days=1)
+        self.now += 86400
+        writes = self.store._conn.total_changes
+        result = self.request(f"ask?q=Atlas&scope={SCOPE}&budget=500&limit=1")
+        self.assertEqual(result["status"], "found")
+        self.assertEqual(result["budget_tokens"], 500)
+        self.assertEqual([r["id"] for r in result["items"]], [local])
+        for path in ("ask?q=Atlas", "ask?q=Atlas&scope="):
+            self.assertEqual({r["id"] for r in self.request(path)["items"]}, {local, shared, profile, parent})
+        self.assertEqual(self.store._conn.total_changes, writes)
+        for path in ("ask?q=Atlas&budget=0", "ask?q=Atlas&limit=11", "ask?q=Atlas&client=",
+                     "ask?q=Atlas&scope=&scope=user", "resume", f"resume?scope={SCOPE}&limit=9",
+                     f"changes?scope={SCOPE}&offset=-1", f"resume?scope={SCOPE}&client_id=worker"):
+            self.request(path, status=400)
+
+    def test_restore_is_a_new_version_and_requires_the_current_preview(self):
+        old = self.add("The launch is Friday", key="launch")
+        current = self.add("The launch is Sunday", key="launch")
+        request = dict(scope=SCOPE, operation="preview", id=old)
+        preview = self.request("restore", request)
+        self.assertEqual((preview["source"]["id"], preview["current"]["id"]), (old, current))
+        apply = dict(request, operation="apply", token=preview["token"])
+        self.store.update(current, pinned=True)
+        writes = self.store._conn.total_changes
+        self.request("restore", apply, status=409)
+        self.request("restore", dict(request, operation="apply"), status=400)
+        self.request("restore", dict(request, scope="project"), status=400)
+        self.request("restore", dict(apply, client="worker"), status=400)
+        self.assertEqual(self.store._conn.total_changes, writes)
+        apply["token"] = self.request("restore", request)["token"]
+        result = self.request("restore", apply)
+        self.assertNotIn(result["id"], (old, current))
+        restored = self.store.get(result["id"])
+        self.assertEqual((restored.content, restored.pinned, restored.meta["trust"]), ("The launch is Friday", True, "human"))
+        self.assertNotIn("client", restored.meta)
+        self.assertEqual([m.id for m in self.store.history(old)], [old, current, restored.id])
+        self.request("restore", apply, status=409)
+        apply["token"] = self.request("restore", request)["token"]
+        self.store.forget(restored.id)
+        writes = self.store._conn.total_changes
+        self.request("restore", apply, status=409)
+        self.assertEqual(self.store._conn.total_changes, writes)
+
+    def test_stale_pin_edit_and_forget_write_nothing(self):
+        mid = self.add("The Atlas release ships in June")
+        path = f"memories/{mid}"
+        before = self.request(path)["memory"]
+        self.assertEqual(before["revision"], self.store.get(mid).revision)
+        self.request(path + "/pin", {"expected_revision": before["revision"], "pinned": True})
+        writes = self.store._conn.total_changes
+        for suffix, change in [("/pin", {"pinned": False}), ("", {"tags": ["tag"]}),
+                               ("", {"content": "The date changed"}), ("/forget", {})]:
+            self.request(path + suffix, dict(change, expected_revision=before["revision"]), status=409)
+        self.request(path + "/forget", b"[]", status=400)
+        self.assertEqual(self.store._conn.total_changes, writes)
+        hit, = self.request(f"recall?q=Atlas&scope={SCOPE}")
+        self.assertEqual((hit["status"], hit["revision"]), ("current", self.store.get(mid).revision))
+        changed = self.request(path, {"content": "The release ships in July", "expected_revision": hit["revision"]})
+        detail = self.request("memories/" + changed["id"])
+        older, newer = detail["history"]
+        self.assertEqual((older["status"], newer["status"]), ("superseded", "current"))
+        self.assertEqual(older["revision"], self.store.get(mid).revision)
+        self.assertEqual(detail["receipt"]["status"], "current")
+        self.request("memories/" + newer["id"] + "/forget", {"expected_revision": newer["revision"]})
+        self.assertEqual(self.request("memories/" + newer["id"])["memory"]["status"], "forgotten")
+
+    def test_create_if_key_free_is_atomic_and_exact(self):
+        create = dict(scope=SCOPE, content="Use the train", key="trip", expect_new=True)
+        self.add("Other schedule", key="trip", scope="project")
+        self.add("Old schedule", key="trip", ttl_days=1)
+        self.now += 86400
+
+        def attempt(_):
+            with closing(HTTPConnection(*self.server.server_address, timeout=10)) as conn:
+                conn.request("POST", "/api/memories", json.dumps(create),
+                             {"Authorization": "Bearer owner", "Content-Type": "application/json"})
+                response = conn.getresponse()
+                response.read()
+                return response.status
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(attempt, range(2))), [200, 409])
+        writes = self.store._conn.total_changes
+        self.request("memories", dict(create, scope="/" + SCOPE + "/", content="Use the ferry"), status=409)
+        self.request("memories", dict(create, expect_new="yes"), status=400)
+        self.assertEqual(self.store._conn.total_changes, writes)
+        self.assertEqual(self.request("memories", dict(create, expect_new=False, content="Use the ferry"))["status"],
+                         "superseded")
+
+    def test_expiry_and_decision_support_on_every_read_surface(self):
+        permit = self.add("Temporary travel permit", ttl_days=1)
+        decision = self.add("Atlas departs Tuesday", kind="decision")
+        proposal = self.add("Pending suggestion", kind="candidate", ttl_days=2)
+        with self.store.transaction() as conn:
+            _execute_schema(conn, handoff.SCHEMA + decisions.SCHEMA)
+            decisions.record(self.store, SCOPE, decision, [[{"source_id": permit}]])
+        self.now += 86400
+        writes = self.store._conn.total_changes
+        expected = {permit: "expired", decision: "needs_recheck", proposal: "candidate"}
+        for rows in (self.request("memories"), self.request("timeline")["events"]):
+            self.assertEqual({r["id"]: r["status"] for r in rows}, expected)
+            for r in rows:
+                self.assertEqual(r["revision"], self.store.get(r["id"]).revision)
+        active = self.request("memories?active=1&page=1")
+        self.assertEqual({r["id"] for r in active["items"]}, {decision, proposal})
+        self.assertEqual(active["total"], 2)
+        for mid, status in expected.items():
+            detail = self.request("memories/" + mid)
+            self.assertEqual(detail["memory"]["status"], status)
+            self.assertEqual(detail["receipt"]["status"], status)
+        self.request("memories/" + permit + "/pin", {"expected_revision": self.store.get(permit).revision}, status=409)
+        self.assertEqual(writes, self.store._conn.total_changes)
+
+    def test_history_diff_compares_only_lesson_summaries(self):
+        lesson = {"trigger": "Hidden trigger", "steps": ["Hidden step"]}
+        old = self.add("Original <daily> plan", kind="lesson", meta={"lesson": lesson})
+        self.store.update(old, "Current <daily> plan")
+        self.assertIn("Hidden step", self.store.get(old).content)
+        previous, current = self.request("memories/" + old)["history"]
+        self.assertEqual(previous["content"], "Original <daily> plan")
+        self.assertEqual(current["content"], "Current <daily> plan")
+        self.assertEqual(current["diff_html"], "<del>Original</del> <ins>Current</ins> &lt;daily&gt; plan")
+
+    def test_browse_and_timeline_filter_before_stable_paging(self):
+        self.add("Amber outside", scope="project", pinned=True)
+        self.add("Amber wrong kind", kind="decision", pinned=True)
+        self.add("Wrong name", pinned=True)
+        old = self.add("Amber retired", key="slot")
+        first = self.add("Amber active", key="slot")
+        second = self.add("Second value", key="amber.key")
+        third = self.add("Amber 100% match", key="third")
+        for route in ("memories", "timeline"):
+            path = f"{route}?page=1&scope={SCOPE}&kind=fact&q=AMBER&active=1&limit=2"
+            page = self.request(path)
+            self.assertEqual((page["total"], page["more"], page["next_offset"]), (3, True, 2))
+            rest = self.request(path + "&offset=2")
+            self.assertEqual((rest["total"], rest["more"], rest["next_offset"]), (3, False, None))
+            self.assertEqual([r["id"] for r in page["items"] + rest["items"]], sorted([first, second, third], reverse=True))
+            self.assertEqual(self.request(path), page)
+            self.request(path + "&offset=-1", status=400)
+        self.assertEqual(self.request(f"memories?q={old}")[0]["status"], "superseded")
+        self.assertEqual([r["id"] for r in self.request("memories?q=%25")], [third])
+        self.assertEqual(self.request("memories?page=1&offset=999")["items"], [])
+
+    def test_review_kind_scope_and_search_precede_limit(self):
+        fields = {"candidate_kind": "preference"}
+        self.add("Cedar tea outside", scope="other", kind="candidate", meta=fields)
+        self.add("Cedar tea fact", kind="candidate", meta={"candidate_kind": "fact"})
+        self.add("Other preference", kind="candidate", meta=fields)
+        first = self.add("Cedar tea for breakfast", kind="candidate", meta=fields)
+        last = self.add("Cedar tea at lunch", kind="candidate", meta=fields)
+        path = f"review?scope={SCOPE}&q=CEDAR&kind=preference&limit=1"
+        page = self.request(path + "&page=1")
+        self.assertEqual((page["total"], page["next_offset"], page["items"][0]["id"]), (2, 1, first))
+        self.assertEqual(self.request(path + "&offset=1")[0]["id"], last)
+
+    def test_conflict_search_reaches_beyond_two_thousand_ranked_pairs(self):
+        self.store.import_([dict(id=f"r{i}", scope=SCOPE, content=f"Atlas deployment server build {i}",
+                                 created_at=self.now - i) for i in range(70)])
+        target = self.add("Atlas deployment server target", kind="decision")
+        self.add("Atlas deployment server target", scope="other", kind="decision")
+        self.add("Atlas deployment server build 2", scope="other")
+        path = f"conflicts?page=1&scope={SCOPE}&limit=1"
+        first = self.request(path)
+        self.assertEqual(first["total"], 70 * 71 // 2)
+        self.assertNotIn(target, json.dumps(first))
+        page = self.request(path + "&q=TARGET&kind=decision&offset=69")
+        self.assertEqual((page["total"], page["more"], page["next_offset"]), (70, False, None))
+        pair, = page["items"]
+        self.assertEqual({pair["newer"]["id"], pair["older"]["id"]}, {target, "r69"})
+        self.assertEqual(pair, self.request(path + "&offset=2484")["items"][0])
+        self.assertEqual(self.request(path + "&q=TARGET&kind=fact")["total"], 0)
+
+    def test_conflict_actions_recheck_both_revisions_before_writing(self):
+        self.add("Atlas deployment uses PostgreSQL in production")
+        self.add("Atlas deployment uses SQLite in production")
+        pair, = self.request("conflicts")
+        keep, other = pair["newer"], pair["older"]
+        body = dict(keep=keep["id"], other=other["id"], expected_keep_revision=keep["revision"],
+                    expected_other_revision=other["revision"])
+        for row, field in ((keep, "expected_keep_revision"), (other, "expected_other_revision")):
+            self.store.update(row["id"], pinned=True)
+            writes = self.store._conn.total_changes
+            for action in ("keep", "dismiss"):
+                self.request("conflicts/" + action, body, status=409)
+            self.assertEqual(self.store._conn.total_changes, writes)
+            body[field] = self.store.get(row["id"]).revision
+        self.assertEqual(self.request("conflicts/dismiss", body), {"dismissed": True})
+        self.assertEqual(self.request("conflicts?page=1")["total"], 0)

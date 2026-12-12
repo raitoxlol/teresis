@@ -167,6 +167,16 @@ def save(store, scope, name, *, client=None) -> dict:
         return _header(_find(conn, actor, scope, name))
 
 
+def saved_scopes(store, *, client=None) -> list[str]:
+    """A checkpoint is still usable after the last memory in its scope is purged."""
+    actor = _actor(client)
+    with store._snapshot() as conn:
+        if not _installed(conn):
+            return []
+        rows = conn.execute("SELECT DISTINCT scope FROM checkpoints WHERE client=? ORDER BY scope", (actor,))
+        return [r[0] for r in rows]
+
+
 def list_saved(store, scope, *, client=None) -> dict:
     actor = _actor(client)
     with store._snapshot() as conn:

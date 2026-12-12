@@ -2933,10 +2933,19 @@ class MemoryStore:
                   allowed: Callable[[str], bool] | None = None) -> list[dict[str, Any]]:
         """Pairs of active memories that talk about the same thing but differ: likely contradictions or
         stale facts to resolve with a key, update, or forget. Lexical overlap between ``low`` and ``high``."""
-        from heapq import nsmallest
-
         if limit <= 0:
             return []
+        pairs, _ = self.conflict_page(scope, limit=limit, low=low, high=high, allowed=allowed)
+        return [{"similarity": score, "newer": newer.to_dict(compact=True),
+                 "older": older.to_dict(compact=True)} for score, newer, older in pairs]
+
+    def conflict_page(self, scope: str | Sequence[str] | None = None, *, limit: int = 20, offset: int = 0,
+                      low: float = 0.3, high: float = 0.9, allowed: Callable[[str], bool] | None = None,
+                      matches: Callable[[Memory], bool] | None = None) -> tuple[list[tuple[float, Memory, Memory]], int]:
+        """Return (score, newer, older) rows and the matching pair count among the latest 2,000 memories.
+        A match on either side keeps the pair. Apply scope permissions before choosing candidates."""
+        if type(limit) is not int or limit < 0 or type(offset) is not int or offset < 0:
+            raise ValueError("limit and offset must be nonnegative integers")
         active, aparams = self._active_sql("m")
         scope_sql, sparams = self._scope_filter(scope, False)
         if allowed is not None:
@@ -2944,7 +2953,7 @@ class MemoryStore:
                 f"SELECT DISTINCT m.scope FROM memories m WHERE {active} AND {scope_sql}", [*aparams, *sparams])
                   if allowed(r[0])]
             if not ok:
-                return []
+                return [], 0
             scope_sql, sparams = "m.scope IN (SELECT value FROM json_each(?))", [json.dumps(ok)]
         rows = self._q(
             f"SELECT * FROM memories m WHERE {active} AND {scope_sql} AND m.kind != 'episode' "
@@ -2952,17 +2961,30 @@ class MemoryStore:
             [*aparams, *sparams],
         )
         by_scope: dict[str, list[int]] = {}
+        by_key: dict[str, int] = {}
+        matched = 0
         for i, r in enumerate(rows):
             by_scope.setdefault(r["scope"], []).append(i)
-        dismissed = self._dismissed_conflicts()
+            if key := r["key"]:
+                by_key[key] = by_key.get(key, 0) | (1 << i)
+            if matches is None or matches(Memory.from_row(r)):
+                matched |= 1 << i
+        if not matched:
+            return [], 0
+        indexes = {r["id"]: i for i, r in enumerate(rows)}
+        dismissed: dict[int, int] = {}
+        for a, b in self._dismissed_conflicts():
+            if a in indexes and b in indexes:
+                newer, older = sorted((indexes[a], indexes[b]))
+                dismissed[newer] = dismissed.get(newer, 0) | (1 << older)
 
         def scored_groups(idxs: list[int]) -> Iterator[tuple[float, int, int]]:
-            # Each bit identifies one of the 2000 rows, newest first. Group newer rows by
+            # Each bit identifies one of the 2000 rows, newest first. Group older rows by
             # shared term count and size so a common phrase can score thousands of pairs at once.
             postings: dict[str, int] = {}
             sizes: dict[int, int] = {}
             seen = 0
-            for k in idxs:
+            for k in reversed(idxs):
                 bit = 1 << k
                 terms = T.term_set(rows[k]["content"])
                 shared = {0: seen}
@@ -2992,29 +3014,41 @@ class MemoryStore:
                 seen |= bit
                 sizes[len(terms)] = sizes.get(len(terms), 0) | bit
 
-        def candidates() -> Iterator[tuple[float, int, int]]:
-            for idxs in by_scope.values():
-                if len(idxs) < 2:
-                    continue
-                for score, k, eligible in scored_groups(idxs):
-                    # All ties here have the same older row. Only the first limit
-                    # eligible newer rows can appear in the global result.
-                    key = rows[k]["key"]
-                    count = 0
-                    while eligible and count < limit:
-                        first = eligible & -eligible
-                        eligible ^= first
-                        i = first.bit_length() - 1
-                        if key and key == rows[i]["key"]:
-                            continue
-                        if dismissed and _pair(rows[i]["id"], rows[k]["id"]) in dismissed:
-                            continue
-                        yield -score, i, k
-                        count += 1
+        # Keep older IDs packed for each (rounded score, newer row). A dense
+        # tie can cover millions of pairs. Count and skip whole groups at once.
+        ranked: dict[float, dict[int, int]] = {}
+        total = 0
+        for idxs in by_scope.values():
+            if len(idxs) < 2:
+                continue
+            for score, i, eligible in scored_groups(idxs):
+                eligible &= ~(by_key.get(rows[i]["key"], 0) | dismissed.get(i, 0))
+                if not matched & (1 << i):
+                    eligible &= matched
+                if eligible:
+                    group = ranked.setdefault(score, {})
+                    group[i] = group.get(i, 0) | eligible
+                    total += eligible.bit_count()
 
-        hits = nsmallest(limit, candidates())
-        return [{"similarity": -score, "newer": Memory.from_row(rows[i]).to_dict(compact=True),
-                 "older": Memory.from_row(rows[k]).to_dict(compact=True)} for score, i, k in hits]
+        pairs = []
+        if not limit or offset >= total:
+            return pairs, total
+        for score in sorted(ranked, reverse=True):
+            for i, eligible in sorted(ranked[score].items()):
+                if offset >= (count := eligible.bit_count()):
+                    offset -= count
+                    continue
+                while eligible:
+                    first = eligible & -eligible
+                    eligible ^= first
+                    if offset:
+                        offset -= 1
+                        continue
+                    k = first.bit_length() - 1
+                    pairs.append((score, Memory.from_row(rows[i]), Memory.from_row(rows[k])))
+                    if len(pairs) == limit:
+                        return pairs, total
+        return pairs, total
 
     # A person can mark a likely conflict as "not a conflict". Only the id pair is kept, in a table
     # created on first use (like ``tombstones``), so the schema version is unaffected. Neither memory

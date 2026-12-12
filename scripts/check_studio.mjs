@@ -1,0 +1,163 @@
+// Optional browser check. Use PLAYWRIGHT and CHROMIUM as in site/scripts/art.
+// Run from the repository root with PYTHON pointing at a Teresis environment.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT || "playwright");
+const dir = await mkdtemp(join(tmpdir(), "studio-test-"));
+const token = "practice-only";
+const entry = process.env.TERESIS_APP ? [resolve(process.env.TERESIS_APP)] : ["-m", "teresis"];
+const server = spawn(process.env.PYTHON || "python3", [...entry, "ui", "--demo", "--no-browser", "--port", "0"], {
+  stdio: ["ignore", "pipe", "inherit"],
+  env: {PATH: process.env.PATH, HOME: dir, PYTHONPATH: resolve("src"), PYTHONDONTWRITEBYTECODE: "1",
+        TERESIS_DB: join(dir, "untouched.db"), TERESIS_UI_TOKEN: token},
+});
+const stopped = once(server, "exit");
+const errors = [];
+const button = (p, name) => p.getByRole("button", {name, exact: true});
+const click = (p, name) => button(p, name).click();
+const ready = p => p.locator("#results[aria-busy=false]").waitFor();
+let browser;
+
+async function openTab(url) {
+  const p = await browser.newPage({viewport: {width: 1260, height: 880}});
+  p.setDefaultTimeout(6000);
+  p.on("pageerror", error => errors.push(error.message));
+  p.on("request", req => {
+    if (!req.url().startsWith(url)) errors.push("Unexpected request outside the inspector");
+  });
+  p.on("console", msg => {
+    if (msg.type() === "error" && !/status of (401|409)/.test(msg.text())) errors.push(msg.text());
+  });
+  await p.goto(url);
+  await p.getByLabel("Access token").fill(token);
+  await p.getByLabel("Access token").press("Enter");
+  await ready(p);
+  await p.locator("#demo").waitFor();
+  return p;
+}
+
+async function view(p, name) {
+  if (await p.locator("#menu").isVisible()) await click(p, "Menu");
+  await p.locator(`nav [data-view="${name}"]`).click();
+  await ready(p);
+  assert.equal(await p.locator("nav [aria-current]").getAttribute("data-view"), name);
+  assert.equal(await p.getByRole("alert").count(), 0);
+  assert(await p.evaluate(() => document.body.scrollWidth <= window.innerWidth), `Overflow in ${name}`);
+}
+
+async function inspectMeeting(p) {
+  await p.locator(".memory-row").filter({hasText: "North Pier"}).first().click();
+  await p.locator("#detail .versions").waitFor();
+}
+
+async function exercise(url) {
+  const p = await openTab(url);
+  const peer = await openTab(url);
+  await click(p, "Compare");
+  await p.getByRole("heading", {name: "Since before-fieldwork"}).waitFor();
+  assert.match(await p.locator(".summary:visible").last().textContent(), /1 revised/);
+  await inspectMeeting(p);
+  await click(p, "Preview restore");
+  await button(p, "Restore as new version").waitFor();
+  await inspectMeeting(peer);
+  await click(peer, "Unpin");
+  await button(peer, "Pin").waitFor();
+  await click(p, "Restore as new version");
+  await p.locator("#error").waitFor();
+  assert.match(await p.locator("#error").textContent(), /stale/);
+  await click(p, "Close");
+  await click(p, "Refresh");
+  await inspectMeeting(p);
+  await click(p, "Preview restore");
+  await click(p, "Restore as new version");
+  await p.locator("#detail .large").filter({hasText: "Friday"}).waitFor();
+  await click(p, "Close");
+  await view(p, "resume");
+  await click(p, "Save checkpoint");
+  await p.locator('[name="name"]').fill("after-trip");
+  await click(p.locator("#panel"), "Save checkpoint");
+  await p.locator('#mark option:checked:text-is("after-trip")').waitFor({state: "attached"});
+  await click(p, "Drop");
+  await click(p, "Drop checkpoint");
+  await p.locator('#mark option:checked:text-is("before-fieldwork")').waitFor({state: "attached"});
+  await p.locator("#q").fill("When does the last ferry leave?");
+  await p.locator("#q").press("Enter");
+  await p.locator(".memory-row").filter({hasText: "6 pm"}).locator(".cite").waitFor();
+
+  await view(p, "ask");
+  await click(p, "What color is the ticket booth?");
+  await p.getByRole("heading", {name: "Needs review"}).waitFor();
+  assert.equal(await p.locator(".cite").count(), 2);
+  await click(p, "New memory");
+  const editor = p.locator("#panel");
+  await editor.locator("textarea").fill("The climbing group meets at 3 pm.");
+  await editor.locator('[name="key"]').fill("meeting");
+  await click(p, "Save memory");
+  await p.locator("#error").waitFor();
+  assert.match(await p.locator("#error").textContent(), /already in use/);
+  await editor.locator('[name="key"]').fill("climbing");
+  await click(p, "Save memory");
+  await click(p, "Edit");
+  await editor.locator("textarea").fill("The climbing group meets at 2 pm.");
+  await click(p, "Save changes");
+  await p.locator("#detail .large").filter({hasText: "2 pm"}).waitFor();
+  await button(p, "Preview restore").waitFor();
+  await click(p, "Forget");
+  await click(p, "Forget memory");
+  await editor.waitFor({state: "hidden"});
+  await view(p, "review");
+  await click(p, "Promote");
+  await click(editor, "Promote");
+  await p.getByRole("heading", {name: "Nothing to review"}).waitFor();
+  await view(p, "conflicts");
+  await p.getByRole("button", {name: "Not a conflict"}).first().click();
+  await click(p, "Keep both");
+  await editor.waitFor({state: "hidden"});
+
+  for (const width of [1440, 1024, 768, 390, 320]) {
+    await p.setViewportSize({width, height: 800});
+    for (const name of ["resume", "ask", "browse", "recall", "timeline", "review", "conflicts", "blocks", "graph"]) {
+      await view(p, name);
+      if (name === "resume" && width < 680) {
+        await p.locator(".fold").click();
+        await button(p, "Compare").waitFor();
+      }
+    }
+  }
+  await view(p, "browse");
+  await p.locator("#q").fill("North Pier");
+  await p.locator("#results .summary").filter({hasText: "Memories · 1"}).waitFor();
+  await p.locator("#life").selectOption("all");
+  await p.locator("#results .summary").filter({hasText: "Memories · 3"}).waitFor();
+  await inspectMeeting(p);
+  assert(await p.evaluate(() => {
+    const el = document.querySelector("#panel");
+    return el.scrollWidth <= el.clientWidth;
+  }));
+  await p.keyboard.press("Escape");
+  await editor.waitFor({state: "hidden"});
+  assert.deepEqual(errors, []);
+}
+
+try {
+  const lines = createInterface({input: server.stdout});
+  const [line] = await Promise.race([once(lines, "line"), stopped]);
+  const url = String(line).match(/http:\/\/127\.0\.0\.1:\d+\//)?.[0];
+  assert(url, `Studio did not start (${line})`);
+  browser = await chromium.launch({executablePath: process.env.CHROMIUM});
+  await exercise(url);
+  assert(!(await readdir(dir)).some(f => f.startsWith("untouched.db")));
+  console.log("Studio OK · 2 sessions, 9 views, 5 widths, stale and successful restores, checkpoints, search, review and editing");
+} finally {
+  if (browser) await browser.close();
+  server.kill("SIGINT");
+  await stopped;
+  await rm(dir, {recursive: true, force: true});
+}

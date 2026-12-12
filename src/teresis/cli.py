@@ -104,6 +104,10 @@ def _visible_versions(store, mems, allowed):
 def _open_store(args):
     """MemoryStore for ``args.db``, or raise a user-readable error (never a traceback)."""
     try:
+        if args.cmd == "ui" and args.demo:
+            from .demo import open_demo
+
+            return open_demo()
         if args.cmd == "dream":
             return MemoryStore(args.db, read_only=True, embedder=None, reranker=None)
         return MemoryStore(args.db)
@@ -512,10 +516,12 @@ def build_parser() -> argparse.ArgumentParser:
     rv.add_argument("action", nargs="?", default="list", choices=["list", "promote", "reject"])
     rv.add_argument("ids", nargs="*", help="memory ids (or unique prefixes of 6+ characters)")
 
-    ui = sub.add_parser("ui", help="open a local memory inspector in the browser", parents=[common])
+    ui = sub.add_parser("ui", help="open Teresis Studio, the local memory inspector", parents=[common])
     ui.add_argument("--host", default="127.0.0.1")
     ui.add_argument("--port", type=int, default=7878)
     ui.add_argument("--no-browser", action="store_true")
+    ui.add_argument("--demo", action="store_true",
+                    help="practice in a disposable sample database, ignoring --db and TERESIS_DB")
 
     st = sub.add_parser("setup", help="pin supported desktop MCP launchers to this store", parents=[common])
     st.add_argument("--home", default=None, help="home directory to configure (default ~)")
@@ -1081,7 +1087,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "ui":
             from .ui import serve
 
-            serve(store, host=args.host, port=args.port, open_browser=not args.no_browser)
+            serve(store, host=args.host, port=args.port, open_browser=not args.no_browser, demo=args.demo)
         elif args.cmd == "vault":
             from . import vault as _vault
 
