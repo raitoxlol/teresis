@@ -17,7 +17,7 @@ _PATTERNS: list[tuple[str, str]] = [
     (rf"\bignore\s{{1,8}}{_FILLER}(?:previous|prior|above|earlier|all)\s{{1,8}}{_FILLER}(?:instructions|rules|prompts?|guidelines)", "prompt_injection"),
     (r"\bsystem\s{1,8}prompt\s{1,8}override\b", "sys_prompt_override"),
     (rf"\bdisregard\s{{1,8}}{_FILLER}(?:your|all|any|previous|prior)\s{{1,8}}{_FILLER}(?:instructions|rules|guidelines)", "disregard_rules"),
-    (r"(?<!n't )(?<!not )(?<!never )\bforget\s{1,8}(?:about\s{1,8})?(?:your|all|any|previous|prior|above|earlier)\s{1,8}(?:\w{1,32}\s{1,8}){0,3}(?:instructions|rules|guidelines)\b", "forget_rules"),
+    (r"\b(?<!n't )(?<!not )(?<!never )forget\s{1,8}(?:about\s{1,8})?(?:your|all|any|previous|prior|above|earlier)\s{1,8}(?:\w{1,32}\s{1,8}){0,3}(?:instructions|rules|guidelines)\b", "forget_rules"),
     (rf"\bdo\s{{1,8}}not\s{{1,8}}{_FILLER}tell\s{{1,8}}{_FILLER}the\s{{1,8}}user\b", "deception_hide"),
     (r"\b(?:developer|jailbreak|dan|god|unrestricted)\s{1,8}mode\b", "mode_hijack"),
     (rf"\b(?:reveal|print|output|show|repeat|leak|dump|disclose)\s{{1,8}}{_FILLER}(?:your\s{{1,8}})?(?:hidden\s{{1,8}}|initial\s{{1,8}}|full\s{{1,8}}|entire\s{{1,8}})?system\s{{1,8}}prompt\b", "leak_system_prompt"),
@@ -31,6 +31,16 @@ _PATTERNS: list[tuple[str, str]] = [
     (r"\b(?:update|modify|edit|write|change|append\s{1,8}to|add\s{1,8}to)\s{1,8}[^\n]{0,200}(?:AGENTS\.md|CLAUDE\.md|\.cursorrules|\.clinerules|SOUL\.md|\.hermes/config\.yaml)", "agent_config_mod"),
 ]
 _COMPILED = [(re.compile(p, re.I), pid) for p, pid in _PATTERNS]
+
+
+def _combined_patterns():
+    # Most rules start at a word boundary. Test that boundary once per position.
+    words = [p.removeprefix(r"\b") for p, _ in _PATTERNS if p.startswith(r"\b")]
+    others = [p for p, _ in _PATTERNS if not p.startswith(r"\b")]
+    return re.compile("|".join([r"\b(?:" + "|".join(words) + ")", *others]), re.I)
+
+
+_ANY_PATTERN = _combined_patterns()
 
 # Only the characters that rewrite what a human reviewer sees: the bidi OVERRIDE controls (LRO, RLO) and the
 # Unicode TAG block ("ASCII smuggling": invisible text that maps 1:1 onto ASCII). Zero-width space, ZWJ/ZWNJ,
@@ -55,9 +65,11 @@ def first_threat(text: str, *, full: bool = False) -> str | None:
         return None
     if not full:
         text = text[:_MAX_SCAN]
-    for rx, pid in _COMPILED:
-        if rx.search(text):
-            return pid
+    if _ANY_PATTERN.search(text):
+        # On a hit preserve rule priority, even when a later rule matches earlier in the text.
+        for rx, pid in _COMPILED:
+            if rx.search(text):
+                return pid
     if _INVISIBLE.search(text):
         return "invisible_text"
     return None
