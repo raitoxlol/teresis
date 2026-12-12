@@ -20,6 +20,7 @@ from .schema import _execute_schema
 from .store import _corrections
 
 _ITEM_BUDGET = 18_000  # leave space for the checkpoint and totals in tool replies
+_encode = json.JSONEncoder(ensure_ascii=False).encode
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS checkpoints (
@@ -68,7 +69,7 @@ def _digest(row):
     # the portable revision. Reading or touching a memory is not an edit.
     data = [row["id"], row["kind"], row["key"], row["content"], row["tags"], row["meta"], row["source"],
             row["importance"], row["pinned"], row["created_at"], row["expires_at"]]
-    return hashlib.sha256(json.dumps(data, ensure_ascii=False).encode()).digest()[:16]
+    return hashlib.sha256(_encode(data).encode()).digest()[:16]
 
 
 def preview(memory: Memory) -> dict:
@@ -116,12 +117,16 @@ class _Projection(ScopeFacts):
             if self.states.get(mid) is False:
                 continue
             digest = _digest(row)
+            raw = row["meta"]
+            meta = json.loads(raw) if raw and raw != "{}" else {}
             # Unchanged members passed the content gate when saved. Lifecycle
             # and support are checked above. Corrections can arrive independently.
-            if (before and before.get(mid) == digest
-                    and not json.loads(row["meta"] or "{}").get("corrected_by")):
+            if before and before.get(mid) == digest and not meta.get("corrected_by"):
                 yield mid, digest
-            elif self._visible(Memory.from_row(row)):
+                continue
+            # Only disclosure fields are needed. Full records are loaded for the requested page.
+            m = Memory(mid, self.scope, row["kind"], row["content"], source=row["source"], meta=meta)
+            if self._visible(m):
                 yield mid, digest
 
     def replacements(self, before, current):
