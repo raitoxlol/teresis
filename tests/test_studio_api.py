@@ -188,6 +188,9 @@ class StudioApiTests(unittest.TestCase):
         self.request("memories", body, status=400)
         self.assertEqual(self.store.stats()["total"], 0)
         self.assertEqual(self.request("memories", dict(body, expect_new=False))["status"], "created")
+        self.assertEqual(self.request("scopes"), [{"scope": body["scope"], "n": 1, "resumable": False}])
+        rows = self.request("memories?scope=project/Field%20Guide")
+        self.assertEqual([m["content"] for m in rows], [body["content"]])
 
     def test_keep_cannot_undo_another_persons_dismissal(self):
         a = self.add("The ferry terminal has a green ticket booth by the entrance.")

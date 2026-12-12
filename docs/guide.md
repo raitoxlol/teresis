@@ -182,6 +182,8 @@ teresis ui --port 7900 --no-browser
 ```
 
 Start in **Resume**. Select a scope, save a checkpoint and use **Compare** to see changes.
+Choose a project path such as `project/field-guide` for new memories. If a scope contains
+spaces, use **Browse this scope** to open the existing records.
 **Copy brief** and **Copy changes** place just the displayed previews and references on your
 clipboard. **Ask** opens matching records with their citations. Use **Copy citations** to
 keep the evidence and any disagreement warning together as an indented Markdown code block.

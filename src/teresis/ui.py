@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import __version__, checkpoints, decisions, provenance, restore
+from . import __version__, checkpoints, clients, decisions, provenance, restore
 from . import lessons as _lessons
 from . import review as _review
 from .diff import word_diff_html
@@ -415,7 +415,11 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
                             " GROUP BY scope ORDER BY n DESC, scope"))
                         for name in checkpoints.saved_scopes(store):
                             counts.setdefault(name, 0)
-                    self._json([{"scope": name, "n": n} for name, n in counts.items()])
+                    choices = [{"scope": name, "n": n} for name, n in counts.items()]
+                    for choice in choices:
+                        if not clients.is_project_scope(choice["scope"]):
+                            choice["resumable"] = False
+                    self._json(choices)
                 elif path.startswith("/api/memories/"):
                     self._memory_detail(unquote(path.rsplit("/", 1)[-1]))
                 elif path == "/api/recall":

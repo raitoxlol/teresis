@@ -124,6 +124,12 @@ function copyButton(label, text) {
 }
 
 async function resumeView(read) {
+  if (!canResume(state.scope)) {
+    return `<section class="empty"><h2>Memories in ${esc(state.scope)}</h2>
+      <p>Resume needs a project path like <code>project/atlas</code>.
+        You can still browse these memories or ask about them above.</p>
+      <button data-view="browse">Browse this scope ${icon("arrow")}</button></section>`;
+  }
   if (state.mark) {
     const data = await read("changes", {name: state.mark, offset: state.offset, limit: pageSize, brief: 1});
     const {added, revised, edited, unavailable} = data.counts;

@@ -279,6 +279,22 @@ async function exercise(url) {
   await click(p, "Forget memory");
   await p.locator("#results .summary").filter({hasText: "Memories · 20"}).waitFor();
   assert.equal(await p.locator(".memory-row").count(), 20);
+
+  // Older stores can contain scopes with spaces. Keep their records reachable in Browse.
+  await p.evaluate(async () => {
+    const response = await fetch("/api/memories", {method: "POST", headers: {
+      "Content-Type": "application/json", Authorization: "Bearer " + sessionStorage.getItem("teresis_token"),
+    }, body: JSON.stringify({scope: "project/Field Guide", content: "The field guide is on the shelf."})});
+    if (!response.ok) throw new Error("Could not create a legacy scope");
+  });
+  await click(p, "Refresh");
+  await p.locator('#scope option[value="project/Field Guide"]').waitFor({state: "attached"});
+  await view(p, "resume");
+  await p.locator("#scope").selectOption("project/Field Guide");
+  await ready(p);
+  await click(p, "Browse this scope");
+  await p.locator(".memory-row").filter({hasText: "on the shelf"}).waitFor();
+  assert.equal(await p.locator("#scope").inputValue(), "project/Field Guide");
   assert.deepEqual(errors, []);
 }
 

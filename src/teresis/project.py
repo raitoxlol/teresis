@@ -22,9 +22,8 @@ class Project:
     read_only: bool = False
 
     def __post_init__(self):
-        if (not isinstance(self.scope, str) or not self.scope or len(self.scope) > 512
-                or clients.clean_scope(self.scope) != self.scope):
-            raise ValueError("expected one exact scope")
+        if not clients.is_project_scope(self.scope):
+            raise ValueError("expected one exact scope such as project/atlas, without spaces or wildcards")
         if self.client is not None:
             object.__setattr__(self, "client", clients.clean_id(self.client))
 

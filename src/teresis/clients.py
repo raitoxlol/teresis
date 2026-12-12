@@ -45,6 +45,11 @@ def clean_scope(scope: str) -> str:
     return s
 
 
+def is_project_scope(scope: str) -> bool:
+    """True for a single project path that needs no normalization."""
+    return isinstance(scope, str) and len(scope) <= 512 and _SCOPE.fullmatch(scope) is not None
+
+
 def _covers(granted: str, scope: str) -> bool:
     return scope == granted or scope.startswith(granted + "/")
 

@@ -145,11 +145,12 @@ function editMemory(m) {
   const active = m?.scope || state.scope || "global";
   const types = ["fact", "preference", "decision", "procedure", "lesson", "event"];
   const kindOptions = types.map(v => `<option>${v}</option>`).join("");
-  const options = scopes.map(r => `<option value="${esc(r.scope)}"></option>`).join("");
+  const options = scopes.filter(r => r.resumable !== false).map(r => `<option value="${esc(r.scope)}"></option>`).join("");
   const content = `<label>Memory<textarea name="content" rows="5" placeholder="What should Teresis remember?" autofocus required>${esc(m?.content)}</textarea></label>`;
   const setup = m ? `<p class="subtle">Changes to the text create a version in <code>${esc(m.scope)}</code>.
     You can still inspect earlier versions.</p>` : `<div class="columns">
       <label>Scope<input name="scope" list="scopes" maxlength="512" required value="${esc(active)}" autocomplete="off">
+        ${canResume(active) ? "" : '<span class="subtle">Choose a project path like project/atlas to add a memory.</span>'}
         <datalist id="scopes">${options}</datalist></label>
       <label>Kind<select name="kind">${kindOptions}</select></label>
     </div>
@@ -252,7 +253,7 @@ function showStats() {
 }
 
 function versionRow(h, index) {
-  const offer = h.status === "superseded" && h.kind !== "episode" && !h.key?.startsWith("block.");
+  const offer = h.status === "superseded" && h.kind !== "episode" && !h.key?.startsWith("block.") && canResume(h.scope);
   return `<li>
     <div class="meta">${badge(statusLabel(h.status), h.status === "current")}${fmt(h.created_at, true)}</div>
     <p class="diff">${h.diff_html ?? esc(h.content)}</p>

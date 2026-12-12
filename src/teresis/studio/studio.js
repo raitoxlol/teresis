@@ -94,8 +94,14 @@ function setMenu(open) {
   $("#navigation").classList.toggle("visible", open);
 }
 
+function canResume(name) {
+  return !scopes.some(s => s.scope === name && s.resumable === false);
+}
+
 function scopeOptions() {
-  if (!state.scope && state.view === "resume") state.scope = scopes[0]?.scope || "global";
+  if (!state.scope && state.view === "resume") {
+    state.scope = scopes.find(s => s.resumable !== false)?.scope || scopes[0]?.scope || "global";
+  }
   const choices = new Set(scopes.map(r => r.scope));
   if (state.scope) choices.add(state.scope);
   const picker = $("#scope");
@@ -126,6 +132,9 @@ async function refresh() {
     if (id !== refreshId) return;
     stats = info;
     $("#demo").hidden = !stats.demo;
+    if (state.scope && !canResume(state.scope) && !choices.some(s => s.scope === state.scope)) {
+      choices.push({scope: state.scope, n: 0, resumable: false});
+    }
     scopes = choices;
     $("#ver").textContent = `${stats.active} active · v${stats.version}`;
     $("#reviewCount").hidden = !stats.review;
