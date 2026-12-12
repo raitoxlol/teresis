@@ -2967,19 +2967,21 @@ class MemoryStore:
         """Resolve a conflict pair by keeping one memory (superseding the other) or dismissing the pair."""
         if keep_id == other_id:
             raise ValueError("conflict resolution needs two different memories")
-        m_keep, m_other = self.get(keep_id), self.get(other_id)
-        if m_keep is None or m_other is None or m_keep.retired or m_other.retired:
-            raise KeyError("both memories must be active and different")
-        if allowed is not None and not (allowed(m_keep.scope) and allowed(m_other.scope)):
-            raise KeyError("both memories must be active and different")
-        if m_keep.scope != m_other.scope:
-            raise ValueError("memories are in different scopes")
-        if action == "dismiss":
-            return {"action": "dismiss", "dismissed": self.dismiss_conflict(keep_id, other_id)}
-        if action != "keep":
+        if action not in ("keep", "dismiss"):
             raise ValueError(f"unknown conflict action {action!r}")
-        ok = self.supersede(other_id, keep_id)
-        return {"action": "keep", "kept": keep_id, "superseded": other_id, "changed": ok}
+        with self._write():
+            m_keep, m_other = self.get(keep_id), self.get(other_id)
+            now = self.clock()
+            for m in (m_keep, m_other):
+                if (m is None or m.retired or (m.expires_at is not None and m.expires_at <= now)
+                        or (allowed is not None and not allowed(m.scope))):
+                    raise KeyError("both memories must be active and different")
+            if m_keep.scope != m_other.scope:
+                raise ValueError("memories are in different scopes")
+            if action == "dismiss":
+                return {"action": "dismiss", "dismissed": self.dismiss_conflict(keep_id, other_id)}
+            ok = self.supersede(other_id, keep_id)
+            return {"action": "keep", "kept": keep_id, "superseded": other_id, "changed": ok}
 
     def conflicts(self, scope: str | Sequence[str] | None = None, *, limit: int = 20,
                   low: float = 0.3, high: float = 0.9,
@@ -3026,10 +3028,9 @@ class MemoryStore:
             return [], 0
         indexes = {r["id"]: i for i, r in enumerate(rows)}
         dismissed: dict[int, int] = {}
-        for a, b in self._dismissed_conflicts():
-            if a in indexes and b in indexes:
-                newer, older = sorted((indexes[a], indexes[b]))
-                dismissed[newer] = dismissed.get(newer, 0) | (1 << older)
+        for a, b in self._dismissed_conflicts(indexes):
+            newer, older = sorted((indexes[a], indexes[b]))
+            dismissed[newer] = dismissed.get(newer, 0) | (1 << older)
 
         def scored_groups(idxs: list[int]) -> Iterator[tuple[float, int, int]]:
             # Each bit identifies one of the 2000 rows, newest first. Group older rows by
@@ -3103,9 +3104,6 @@ class MemoryStore:
                         return pairs, total
         return pairs, total
 
-    # A person can mark a likely conflict as "not a conflict". Only the id pair is kept, in a table
-    # created on first use (like ``tombstones``), so the schema version is unaffected. Neither memory
-    # changes: a dismissal only hides the pair from ``conflicts``.
     _LOCAL_KEYS_DDL = "CREATE TABLE IF NOT EXISTS local_keys (name TEXT PRIMARY KEY, value BLOB NOT NULL)"
 
     def _reporter_key(self, c) -> bytes:
@@ -3157,30 +3155,39 @@ class MemoryStore:
                   [pending["kind"], " ".join(pending["tags"]), json.dumps(pending["meta"], sort_keys=True),
                    pending["importance"], pending["expires_at"], mem.id])
 
-    _DISMISSALS_DDL = ("CREATE TABLE IF NOT EXISTS conflict_dismissals"
-                       " (a TEXT NOT NULL, b TEXT NOT NULL, dismissed_at REAL NOT NULL, PRIMARY KEY (a, b))")
-
     def dismiss_conflict(self, id_a: str, id_b: str) -> bool:
         """Record that two memories do not conflict. False when the pair was already dismissed."""
-        a, b = _pair(id_a, id_b)
-        if a == b:
-            raise ValueError("a conflict needs two different memories")
-        with self._write() as c:
-            c.execute(self._DISMISSALS_DDL)
-            n = c.execute("INSERT OR IGNORE INTO conflict_dismissals(a, b, dismissed_at) VALUES (?,?,?)",
-                          [a, b, self.clock()]).rowcount
-        return bool(n)
+        from . import dismissals
+
+        return dismissals.record(self, id_a, id_b)
 
     def conflict_dismissed(self, id_a: str, id_b: str) -> bool:
         """Check one pair, including a dismissal that left both memory revisions intact."""
-        if not self._q("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conflict_dismissals'"):
-            return False
-        return bool(self._q("SELECT 1 FROM conflict_dismissals WHERE a=? AND b=?", _pair(id_a, id_b)))
+        with self._snapshot():
+            dismissed = self._dismissal_reader()
+            return dismissed(id_a, id_b)
 
-    def _dismissed_conflicts(self) -> set[tuple[str, str]]:
+    def _dismissal_reader(self) -> Callable[[str, str], bool]:
+        """Check only actual disagreements, inside the caller's snapshot."""
         if not self._q("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conflict_dismissals'"):
-            return set()
-        return {(r[0], r[1]) for r in self._q("SELECT a, b FROM conflict_dismissals")}
+            return lambda a, b: False
+
+        def dismissed(a, b):
+            row = self._conn.execute("SELECT 1 FROM conflict_dismissals WHERE a=? AND b=?", _pair(a, b))
+            return row.fetchone() is not None
+
+        return dismissed
+
+    def _dismissed_conflicts(self, ids) -> Iterator[tuple[str, str]]:
+        with self._snapshot() as conn:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conflict_dismissals'").fetchone():
+                return
+            # Seek on the leading column of the pair index. Testing both with IN can
+            # make SQLite probe the full Cartesian product of up to 2,000 IDs.
+            for a, b in conn.execute("SELECT a, b FROM conflict_dismissals WHERE a IN (SELECT value FROM json_each(?))",
+                                     [json.dumps(list(ids))]):
+                if b in ids:
+                    yield a, b
 
     # ------------------------------------------------------------------ admin
     # --------------------------------------------------------------- entities

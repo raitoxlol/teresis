@@ -104,13 +104,15 @@ class _Record:
 
 def _edge(a, b, dismissed):
     left, right = a.memory, b.memory
-    if left.scope != right.scope or _pair(left.id, right.id) in dismissed:
+    if left.scope != right.scope:
         return None
     if right.id in a.links or left.id in b.links:
-        return "Marked as a possible conflict"
-    if a.slot and a.slot == b.slot and a.value != b.value:
-        return "Different values for the same slot"
-    return None
+        reason = "Marked as a possible conflict"
+    elif a.slot and a.slot == b.slot and a.value != b.value:
+        reason = "Different values for the same slot"
+    else:
+        return None
+    return None if dismissed(left.id, right.id) else reason
 
 
 def _peers(store, frontier):
@@ -240,7 +242,7 @@ def _collect(store, query, terms, scopes, profile):
     if not records:
         return [], {}
 
-    dismissed = store._dismissed_conflicts()
+    dismissed = store._dismissal_reader()
     frontier = records.copy()
     while frontier:
         following = {}

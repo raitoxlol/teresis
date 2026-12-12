@@ -111,7 +111,12 @@ def _open_store(args):
             from .demo import open_demo
 
             return open_demo()
-        if (args.cmd in ("ask", "why", "changes", "citations")
+        if args.cmd == "conflicts" and args.reopen:
+            path = Path(args.db) if args.db else default_db_path()
+            if not path.exists():
+                raise ValueError("no database to reopen this pair in")
+            return MemoryStore(path, embedder=None, reranker=None)
+        if (args.cmd in ("ask", "why", "changes", "citations", "conflicts")
                 or (args.cmd == "decision" and args.operation != "record")
                 or (args.cmd == "checkpoint" and args.operation == "list")
                 or (args.cmd == "restore" and args.apply is None)):
@@ -384,6 +389,35 @@ def _backup(args) -> int:
     payload = {"path": str(out), "bytes": size, "quick_check": "ok"}
     print(json.dumps(payload) if args.json else f"backup → {out} ({size / 1024:.0f} KB, quick_check ok)")
     return 0
+
+
+def _conflicts(store, args):
+    from . import dismissals
+
+    if args.reopen:
+        if not dismissals.reopen(store, *args.reopen, args.token, scope=args.scope):
+            raise ValueError("this pair changed. Check conflicts --kept before reopening")
+        print(json.dumps({"reopened": True}) if args.json else "Reopened pair. Both memories stay active.")
+        return
+
+    if args.kept:
+        kept, _ = dismissals.page(store, args.scope, limit=args.limit, offset=args.offset or 0)
+        pairs = [{"dismissed_at": p.dismissed_at, "token": p.token,
+                  "newer": p.newer.to_dict(compact=True), "older": p.older.to_dict(compact=True)}
+                 for p in kept]
+    else:
+        pairs = store.conflicts(args.scope or None, limit=args.limit)
+    if args.json:
+        print(json.dumps(pairs, indent=2))
+    elif not pairs:
+        print("No kept pairs." if args.kept else "No likely conflicts.")
+    else:
+        for pair in pairs:
+            a, b = pair["newer"], pair["older"]
+            label = "kept" if args.kept else f"{pair['similarity']:.2f}"
+            print(f"{label}  [{a['id']}] {a['content']}\n      vs [{b['id']}] {b['content']}")
+            if args.kept:
+                print("      " + shlex.join(["--reopen", a["id"], b["id"], "--token", pair["token"]]))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -696,7 +730,12 @@ def build_parser() -> argparse.ArgumentParser:
     li.add_argument("id")
     cf = sub.add_parser("conflicts", help="list likely contradictions for cleanup", parents=[common])
     cf.add_argument("-s", "--scope")
-    cf.add_argument("--limit", type=int, default=20)
+    cf.add_argument("--limit", type=int, help="pairs to show (default 20)")
+    cf.add_argument("--offset", type=int, help="kept pairs to skip")
+    mode = cf.add_mutually_exclusive_group()
+    mode.add_argument("--kept", action="store_true", help="list active pairs marked Keep both")
+    mode.add_argument("--reopen", nargs=2, metavar=("ID_A", "ID_B"), help="allow warnings again for a kept pair")
+    cf.add_argument("--token", help="review token from --kept, required with --reopen")
     dr = sub.add_parser("dream", help="propose memory cleanup and review (read-only)", parents=[common])
     dr.add_argument("-s", "--scope", help="only this exact scope")
     dr.add_argument("--days", type=int, default=dream.DEFAULT_DAYS, help="window for changed facts (default 7)")
@@ -716,6 +755,15 @@ def main(argv: list[str] | None = None) -> int:
             "remember", "recall", "get", "timeline", "context", "update", "forget", "history", "vault", "review",
             "lesson"):
         p.error(f"--client cannot be used with {args.cmd}; MCP launchers use serve --client ID")
+    if args.cmd == "conflicts":
+        if bool(args.reopen) != (args.token is not None):
+            p.error("--reopen and --token must be used together")
+        if args.offset is not None and not args.kept:
+            p.error("--offset requires --kept")
+        if args.limit is not None and args.reopen:
+            p.error("--limit cannot be used with --reopen")
+        if args.limit is None:
+            args.limit = 20
     if args.cmd == "bench":
         from .bench import main as bench_main
 
@@ -1195,15 +1243,7 @@ def main(argv: list[str] | None = None) -> int:
             report = dream.digest(store, scope=args.scope or None, days=args.days, limit=args.limit)
             print(json.dumps(report, indent=2) if args.json else dream.format_text(report))
         elif args.cmd == "conflicts":
-            pairs = store.conflicts(args.scope or None, limit=args.limit)
-            if args.json:
-                print(json.dumps(pairs, indent=2))
-            elif not pairs:
-                print("No likely conflicts.")
-            else:
-                for pair in pairs:
-                    print(f"{pair['similarity']:.2f}  [{pair['newer']['id']}] {pair['newer']['content']}\n"
-                          f"      vs [{pair['older']['id']}] {pair['older']['content']}")
+            _conflicts(store, args)
         elif args.cmd == "links":
             for e in store.entities_for(args.id):
                 mark = " explicit" if e["explicit"] else ""
