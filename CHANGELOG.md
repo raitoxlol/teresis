@@ -7,6 +7,7 @@
 - **Cited answers.** `teresis ask` returns current records, dates and source IDs using local keyword search. It flags possible disagreements, keeps competing values together and leaves weak matches out. Available in Studio, Python, MCP, HTTP and Hermes.
 - **Citation checks.** Recheck a saved brief, Ask answer or JSON report in Studio or with `teresis citations`. The `memory_check_citations` tool accepts IDs and revisions. Each reference is current, edited, replaced or unavailable. These checks never return the old text.
 - **Teresis Studio.** Try `teresis ui --demo` for a disposable practice project. Studio adds a project overview, Ask, checkpoint comparisons, copy controls and restore previews. It checks for intervening edits before committing changes.
+- **Conflict review.** Compare competing citations directly in Ask. Keep one version or keep both, then reopen a kept pair in Studio or the owner CLI. Reopening checks the current versions and the original dismissal.
 - **Version restore.** `teresis restore` previews an eligible earlier version. Apply its token to create a fresh version while preserving history, current controls and the earliest expiry.
 - **Agent handoffs.** Named clients can find open work, submit a text artifact and verify its exact digest or request a review. A requester approves or returns the exact draft they inspected.
 - **Decision support.** Record alternative groups of required sources, preview the effect of a withdrawal or replacement, and list live blockers. Direct recall flags unsupported decisions and handoffs. Prompt assembly skips them until support returns.
@@ -18,7 +19,7 @@
 - **Focused context.** Use `context --no-inherit --no-background --json` for pins and task matches in one scope, with token counts, IDs and revisions. The same controls are available through `memory_context` and Python.
 
 ### Changed
-- Short cited lookups use the full-text index and rank by the words visible to the reader. Trigram search avoids a separate index lookup for each candidate and gram. Source changes recheck only affected support groups.
+- Short cited lookups use the full-text index and rank by the words visible to the reader. Trigram search avoids a separate index lookup for each candidate and gram. Source changes recheck only affected support groups. Ask and the conflict list skip unrelated dismissed pairs.
 - Prompt budgets cover headings, pins and citations. The recall index charges for previews. `memory_get` returns up to 4,000 characters per record and lists `remaining_ids` for the next call. Only displayed records receive access credit.
 - Timeline, context, review, conflict detection and digest generation do less work on large stores. Existing databases gain optional read indexes on the next writable open. The schema version stays at 4.
 - Indexed search skips the rest of a note's typo checks once it cannot qualify and avoids sorting every match for short result lists.

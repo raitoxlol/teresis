@@ -201,14 +201,23 @@ function reviewMemory(button) {
 function resolveConflict(button) {
   const action = button.dataset.conflictAction;
   const sides = [...button.closest("article").querySelectorAll(".side")];
-  if (action === "older") sides.reverse();
+  if (action === "second") sides.reverse();
   const [keep, other] = sides.map(el => el.dataset);
-  const dismiss = action === "dismiss";
-  const text = dismiss ? "Both memories stay active. This pair will leave the conflict list." :
-    "The first memory below will stay active. The second will become an earlier version.";
   const values = sides.map(el => `<blockquote>${esc(el.querySelector(".content").textContent)}</blockquote>`);
-  actionForm(dismiss ? "Keep both?" : "Resolve conflict?", `<p>${text}</p>${values.join("")}`,
-    dismiss ? "Keep both" : "Keep " + action, async () => {
+  if (action === "reopen") {
+    actionForm("Reopen pair?", `<p>Teresis can flag this pair again. Both memories stay active.</p>${values.join("")}`,
+      "Reopen pair", async () => {
+        await post("conflicts/reopen", {a: keep.open, b: other.open, token: button.dataset.token});
+        return {message: "Pair reopened"};
+      });
+    return;
+  }
+  const dismiss = action === "dismiss";
+  const body = dismiss
+    ? `<p>Both memories stay active. To see warnings again, reopen this pair in Conflicts under Kept both.</p>${values.join("")}`
+    : `<div><h3>Keep active</h3>${values[0]}</div><div><h3>Move to version history</h3>${values[1]}</div>`;
+  actionForm(dismiss ? "Keep both?" : "Resolve conflict?", body,
+    dismiss ? "Keep both" : "Confirm choice", async () => {
       await post("conflicts/" + (dismiss ? "dismiss" : "keep"), {
         keep: keep.open, other: other.open, expected_keep_revision: keep.revision, expected_other_revision: other.revision,
       });

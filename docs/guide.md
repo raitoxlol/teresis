@@ -196,13 +196,31 @@ saving. If a second tab changed the record first, refresh and review the newer v
 When `TERESIS_UI_TOKEN` is set, enter it in Studio to read or change the database. Direct
 API clients pass `Authorization: Bearer $TERESIS_UI_TOKEN`.
 
-The **Review** lane lists quarantined auto-captured memories with their origin, trust,
-corroboration and time to expiry. The **Conflicts** lane pairs likely contradictions side by side
-with their overlap score, scope and timestamps so you can open either memory and inspect its history.
-**Keep newer** or **Keep older** supersedes the other one (its history stays visible), and
-**Not a conflict** hides that pair for good without touching either memory.
-**Promote** makes one a standing memory and **Reject** soft-deletes it; candidates are never injected into agent prompts before that review. When the
-server starts with rows waiting, `teresis ui` prints the count in the terminal.
+**Review** lists auto-captured memories with their origin, trust, corroboration and time to
+expiry. **Promote** makes one a standing memory and **Reject** soft-deletes it. Candidates
+stay out of agent prompts until you promote them. When there are records waiting for review,
+`teresis ui` prints the count at startup.
+
+### Resolve a disagreement
+
+When Ask shows two competing records, use **Compare pair**. Select either memory to inspect
+its source and history. Keeping one moves the other into its version history after you confirm.
+**Keep both** leaves both memories active and hides the warning for this pair.
+
+**Conflicts** also suggests pairs by word overlap among the latest 2,000 active records.
+Use **Keep newer** or **Keep older** to choose one. **Not a conflict** keeps both.
+
+To allow warnings again, choose **Conflicts → Kept both** and **Reopen pair**. Both records
+must still be active. Reopening allows the usual matching rules to flag them again. It doesn't
+edit either memory. You can also list kept pairs from the owner CLI.
+
+```bash
+teresis conflicts --kept -s project/atlas
+```
+
+After reading the pair, append its printed `--reopen ID_A ID_B --token TOKEN` arguments
+to `teresis conflicts -s project/atlas`. If the pair changed, list it again before deciding.
+These choices stay in the local database. JSONL and sync omit them.
 
 ## Wire every agent at once: `teresis setup` + `teresis doctor`
 

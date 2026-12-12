@@ -70,6 +70,7 @@ class UiTests(unittest.TestCase):
             f"/api/memories/{self.mem.id}/forget",
             "/api/conflicts/keep",
             "/api/conflicts/dismiss",
+            "/api/conflicts/reopen",
         ]
         for path in paths:
             for headers in (

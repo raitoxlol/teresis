@@ -246,7 +246,9 @@ async function copyReport(button) {
 
 document.addEventListener("click", e => {
   const button = e.target.closest("button");
-  if (!button || button.disabled || button.closest("dialog")) return;
+  if (!button || button.disabled) return;
+  if (button.dataset.conflictAction) return resolveConflict(button);
+  if (button.closest("dialog")) return;
   const {view, open, entity, action} = button.dataset;
   if (view) navigate(view, button.dataset.query || "");
   else if (open) openMemory(open);
@@ -268,5 +270,5 @@ document.addEventListener("click", e => {
     load();
   } else if (action === "drop") dropCheckpoint($("#mark").value);
   else if (button.dataset.reviewAction) reviewMemory(button);
-  else if (button.dataset.conflictAction) resolveConflict(button);
+  else if (action === "pair") showPanel("Compare records", button.nextElementSibling.innerHTML);
 });

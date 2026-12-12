@@ -192,8 +192,30 @@ async function exercise(url) {
   for (const fact of ["Possible conflict", "blue", "green"]) assert(conflict.includes(fact));
   if (!conflict.split("\n").every(line => line.startsWith("    "))) errors.push("Unquoted citation text");
   await click(p, "Close");
-  await click(p, "New memory");
   const editor = p.locator("#panel");
+  await click(p, "Compare pair");
+  assert.equal(await editor.locator(".side").count(), 2);
+  for (const color of ["blue", "green"]) assert.match(await editor.textContent(), new RegExp(color));
+  await click(editor, "Keep both");
+  await click(editor, "Keep both");
+  await p.getByRole("heading", {name: "Cited memories"}).waitFor();
+  assert.equal(await p.locator(".cite").count(), 2);
+  await click(peer, "Close");
+  for (const tab of [peer, p]) {
+    await view(tab, "conflicts");
+    await tab.getByLabel("Show conflicts").selectOption("kept");
+    await click(tab, "Reopen pair");
+  }
+  await click(editor, "Reopen pair");
+  await p.getByRole("heading", {name: "No kept pairs"}).waitFor();
+  await click(peer.locator("#panel"), "Reopen pair");
+  await peer.locator("#error").waitFor();
+  assert.match(await peer.locator("#error").textContent(), /pair changed/);
+  await click(peer, "Close");
+  await view(p, "ask");
+  await click(p, "What color is the ticket booth?");
+  await p.getByRole("heading", {name: "Needs review"}).waitFor();
+  await click(p, "New memory");
   await editor.locator("textarea").fill("The climbing group meets at 3 pm.");
   await editor.locator('[name="key"]').fill("meeting");
   await click(p, "Save memory");
@@ -231,7 +253,8 @@ async function exercise(url) {
   await click(editor, "Promote");
   await p.getByRole("heading", {name: "Nothing to review"}).waitFor();
   await view(p, "conflicts");
-  await p.getByRole("button", {name: "Not a conflict"}).first().click();
+  const booth = p.locator(".pair").filter({hasText: "green"}).filter({hasText: "blue"});
+  await click(booth, "Not a conflict");
   await click(p, "Keep both");
   await editor.waitFor({state: "hidden"});
 
@@ -250,6 +273,22 @@ async function exercise(url) {
       }
     }
   }
+  await view(p, "conflicts");
+  await p.getByLabel("Show conflicts").selectOption("kept");
+  await click(booth, "Reopen pair");
+  await click(editor, "Reopen pair");
+  await p.getByRole("heading", {name: "No kept pairs"}).waitFor();
+  await view(p, "ask");
+  await click(p, "What color is the ticket booth?");
+  await click(p, "Compare pair");
+  const selected = await editor.locator(".side .content").last().textContent();
+  assert(await editor.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth));
+  await click(editor, "Keep second");
+  assert.equal(await editor.locator("blockquote").first().textContent(), selected);
+  await click(editor, "Confirm choice");
+  await p.getByRole("heading", {name: "Cited memories"}).waitFor();
+  assert.equal(await p.locator(".memory-row .content").textContent(), selected);
+
   await view(p, "browse");
   await p.locator("#q").fill("North Pier");
   await p.locator("#results .summary").filter({hasText: "Memories · 1"}).waitFor();
@@ -306,7 +345,7 @@ try {
   browser = await chromium.launch({executablePath: process.env.CHROMIUM});
   await exercise(url);
   assert(!(await readdir(dir)).some(f => f.startsWith("untouched.db")));
-  console.log("Studio OK · 2 sessions, 9 views, 5 widths, stale and successful restores, checkpoints, citation checks, search, review and editing");
+  console.log("Studio OK · 2 sessions, 9 views, 5 widths, stale and successful restores, checkpoints, citations, conflict resolution, search, review and editing");
 } finally {
   if (browser) await browser.close();
   server.kill("SIGINT");

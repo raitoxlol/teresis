@@ -29,6 +29,8 @@ function showControls() {
       ${filters ? `<select id="kind" aria-label="Memory kind"><option value="">All kinds</option>${kindOptions()}</select>` : ""}
       ${view === "browse" ? `<select id="life" aria-label="Show versions">
         <option value="active">Active only</option><option value="all">Include past versions</option></select>` : ""}
+      ${view === "conflicts" ? `<select id="life" aria-label="Show conflicts">
+        <option value="active">For review</option><option value="kept">Kept both</option></select>` : ""}
     </form>`;
   if (view === "blocks") return;
   const form = holder.querySelector("form");
@@ -58,8 +60,8 @@ function showControls() {
     $("#kind").value = state.kind;
     $("#kind").onchange = e => { state.kind = e.target.value; apply(); };
   }
-  if (view === "browse") {
-    $("#life").value = state.active ? "active" : "all";
+  if ($("#life")) {
+    $("#life").selectedIndex = state.active ? 0 : 1;
     $("#life").onchange = e => { state.active = e.target.value === "active"; apply(); };
   }
 }
@@ -85,7 +87,7 @@ function memoryRow(m, {cite = false, long = false} = {}) {
   return `<button class="memory-row" data-open="${esc(m.id)}">
     <span class="row-body"><span class="meta">${tags.join("")}</span>
       <span class="content${long ? "" : " clamp"}${m.status === "superseded" ? " past" : ""}">${esc(m.content)}</span>
-      ${cite ? `<span class="cite">${esc(m.origin)} · <code>${esc(m.id)}</code></span>` : ""}
+      ${cite ? `<span class="cite">Source ${cite} · ${esc(m.origin)} · <code>${esc(m.id)}</code></span>` : ""}
     </span>${icon("right")}</button>`;
 }
 
@@ -179,11 +181,16 @@ async function askView(read) {
   const warning = !review ? "" : `<div class="warning">${data.conflicts.length
     ? "These sources may disagree. Check them before you rely on the answer."
     : "The conflicting records don’t fit together here. Open Recall to compare the full versions."}</div>`;
-  const notes = data.conflicts.map(pair => `<p class="subtle">${esc(pair.reason)} ·
-    <code>${pair.ids.map(esc).join(" &amp; ")}</code></p>`).join("");
+  const notes = data.conflicts.map(({ids, reason}) => {
+    const [a, b] = ids.map(id => data.items.findIndex(m => m.id === id));
+    const label = data.conflicts.length === 1 ? "Compare pair" : `Compare ${a + 1} and ${b + 1}`;
+    return `<div class="section-head comparison"><p class="subtle">${esc(reason)}</p>
+      <button data-action="pair">${label}</button>
+      <template>${conflictRow({newer: data.items[a], older: data.items[b], reason})}</template></div>`;
+  }).join("");
   return `<div class="section-head"><h2>${review ? "Needs review" : "Cited memories"}</h2>
     ${data.items.length ? copyButton("Copy citations", data.text.replace(/^/gm, "    ")) : ""}</div>
-    ${warning}${data.items.map(m => memoryRow(m, {cite: true, long: true})).join("")}${notes}`;
+    ${warning}${data.items.map((m, i) => memoryRow(m, {cite: i + 1, long: true})).join("")}${notes}`;
 }
 
 function entityChips(entities) {
@@ -211,15 +218,21 @@ function reviewRow(r) {
 
 function conflictRow(pair) {
   const side = (m, title) => `<button class="side" data-open="${esc(m.id)}" data-revision="${esc(m.revision)}">
-    <span class="meta">${badge(title)} ${esc(m.kind)} · ${fmt(m.updated_at)}
-      ${m.status !== "current" ? badge(statusLabel(m.status), true) : ""}</span>
+    <span class="meta">${badge(title)} ${esc(m.kind)} · ${fmt(m.updated_at ?? m.created_at)}
+      ${m.status && m.status !== "current" ? badge(statusLabel(m.status), true) : ""}</span>
     <span class="content">${esc(m.content)}</span></button>`;
+  const [first, second] = pair.reason ? ["First", "Second"] : ["Newer", "Older"];
+  const label = pair.token ? `Kept both · ${fmt(pair.dismissed_at, true)}` :
+    (pair.reason || `${Math.round(pair.similarity * 100)}% overlap`);
+  const actions = pair.token
+    ? `<button data-conflict-action="reopen" data-token="${esc(pair.token)}">Reopen pair</button>`
+    : `<button data-conflict-action="first">Keep ${first.toLowerCase()}</button>
+       <button data-conflict-action="second">Keep ${second.toLowerCase()}</button>
+       <button class="quiet" data-conflict-action="dismiss">${pair.reason ? "Keep both" : "Not a conflict"}</button>`;
   return `<article class="pair">
-    <p class="subtle">${esc(pair.newer.scope)} · ${Math.round(pair.similarity * 100)}% overlap</p>
-    <div class="columns">${side(pair.newer,"Newer")}${side(pair.older,"Older")}</div>
-    <div class="actions"><button data-conflict-action="newer">Keep newer</button>
-      <button data-conflict-action="older">Keep older</button>
-      <button class="quiet" data-conflict-action="dismiss">Not a conflict</button></div>
+    <p class="subtle">${esc(pair.newer.scope)} · ${esc(label)}</p>
+    <div class="columns">${side(pair.newer, first)}${side(pair.older, second)}</div>
+    <div class="actions">${actions}</div>
   </article>`;
 }
 
@@ -249,13 +262,16 @@ async function renderView(read) {
   }
   const params = {page: 1, q: query, kind, limit: pageSize, offset};
   if (view === "browse" && active) params.active = 1;
+  if (view === "conflicts") params.state = active ? "open" : "kept";
   const [data, entities] = await Promise.all([
     read(view === "browse" ? "memories" : view, params),
     view === "browse" && !query && !kind && !offset ? read("entities", {limit: 16}) : [],
   ]);
   const info = {
     review: [reviewRow, "Waiting for your review", "Nothing to review", "Auto-captured memories wait here until you promote or reject them."],
-    conflicts: [conflictRow, "Similar pairs among up to 2,000 records", "No possible conflicts found", "A match is a suggestion. You decide which version to keep."],
+    conflicts: active
+      ? [conflictRow, "Similar pairs among up to 2,000 records", "No possible conflicts found", "A match is a suggestion. You decide which version to keep."]
+      : [conflictRow, "Pairs you kept", "No kept pairs", "Pairs you mark as separate memories appear here while both are active."],
     timeline: [m => memoryRow(m), "Newest first, including earlier versions", "No memories yet", ""],
     browse: [m => memoryRow(m), "Memories", "No matching memories", "Try another scope or clear your filters."],
   };

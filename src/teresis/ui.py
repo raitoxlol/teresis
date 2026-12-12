@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import __version__, checkpoints, clients, decisions, provenance, restore
+from . import __version__, checkpoints, clients, decisions, dismissals, provenance, restore
 from . import lessons as _lessons
 from . import review as _review
 from .diff import word_diff_html
@@ -209,11 +209,20 @@ def _list_items(store, path, qs):
                 _lessons.summary(m.content, m.kind, m.meta), m.id, m.scope, m.key, m.kind, *m.tags)
 
         with store._snapshot():
-            pairs, total = store.conflict_page(scope, limit=limit, offset=offset, matches=matches if q or kind else None)
+            options = dict(limit=limit, offset=offset, matches=matches if q or kind else None)
+            state = qs.get("state", "open")
+            if state == "kept":
+                kept, total = dismissals.page(store, scope, **options)
+                pairs = [({"dismissed_at": p.dismissed_at, "token": p.token}, p.newer, p.older) for p in kept]
+            elif state == "open":
+                active, total = store.conflict_page(scope, **options)
+                pairs = [({"similarity": score}, a, b) for score, a, b in active]
+            else:
+                raise ValueError("expected open or kept")
             members = {m.id: m for _, newer, older in pairs for m in (newer, older)}
             shown = {r["id"]: r for r in _memory_rows(store, list(members.values()))}
-            items = [{"similarity": score, "newer": shown[newer.id], "older": shown[older.id]}
-                     for score, newer, older in pairs]
+            items = [{**fields, "newer": shown[newer.id], "older": shown[older.id]}
+                     for fields, newer, older in pairs]
     if qs.get("page") != "1":
         return items
     end = offset + len(items)
@@ -487,6 +496,13 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
                     if promoted is None:
                         return self._error(404, "no active memory")
                     return self._json(_memory_rows(store, [promoted])[0])
+                if path == "/api/conflicts/reopen":
+                    if url.query:
+                        raise ValueError("put the request fields in the JSON body")
+                    _only_fields(body, "a", "b", "token")
+                    if not dismissals.reopen(store, body.get("a"), body.get("b"), body.get("token")):
+                        raise _Conflict("This pair changed. Refresh the kept pairs before reopening.")
+                    return self._json({"reopened": True})
                 if path in ("/api/conflicts/keep", "/api/conflicts/dismiss"):
                     keep, other = str(body.get("keep") or ""), str(body.get("other") or "")
                     action = "dismiss" if path.endswith("/dismiss") else "keep"

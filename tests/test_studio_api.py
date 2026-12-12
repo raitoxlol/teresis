@@ -396,6 +396,38 @@ class StudioApiTests(unittest.TestCase):
         self.assertEqual(pair, self.request(path + "&offset=2484")["items"][0])
         self.assertEqual(self.request(path + "&q=TARGET&kind=fact")["total"], 0)
 
+    def test_kept_pairs_are_searchable_and_reopen_only_after_a_fresh_review(self):
+        a = self.add("Atlas deployment uses PostgreSQL in production")
+        b = self.add("Atlas deployment uses SQLite in production")
+        other = self.add("Private note", scope="elsewhere")
+        self.store.dismiss_conflict(other, self.add("Other detail", scope="elsewhere"))
+        path = f"conflicts?page=1&scope={SCOPE}&state=kept"
+        self.request("conflicts?state=unknown", status=400)
+        self.assertEqual(self.request(path)["total"], 0)
+        self.request("conflicts/dismiss", {"keep": a, "other": b})
+        pair, = self.request(path + "&q=postgreSQL")["items"]
+        self.assertEqual({pair["newer"]["id"], pair["older"]["id"]}, {a, b})
+        self.assertEqual(self.request(path + "&kind=decision")["items"], [])
+        self.assertEqual(self.request(path + "&offset=1")["items"], [])
+        self.assertEqual(pair["dismissed_at"], self.now)
+        self.assertNotIn("similarity", pair)
+        self.assertEqual(self.request("conflicts?state=open"), [])
+
+        body = {"a": b, "b": a, "token": pair["token"]}
+        reopen = "conflicts/reopen"
+        self.request(reopen, body, status=401, headers={"Authorization": ""})
+        self.request(reopen + "?scope=elsewhere", body, status=400)
+        for invalid in ({"a": a, "b": b}, {**body, "client": "other"}, {**body, "token": 5}):
+            self.request(reopen, invalid, status=400)
+        self.store.update(a, pinned=True)
+        self.request(reopen, body, status=409)
+        body["token"] = self.request(path)["items"][0]["token"]
+        self.assertEqual(self.request(reopen, body), {"reopened": True})
+        self.request(reopen, body, status=409)
+        self.assertEqual(self.request(path)["total"], 0)
+        self.assertEqual(len(self.request(f"conflicts?scope={SCOPE}")), 1)
+        self.assertEqual(len(self.request("conflicts?state=kept")), 1)
+
     def test_conflict_actions_recheck_both_revisions_before_writing(self):
         self.add("Atlas deployment uses PostgreSQL in production")
         self.add("Atlas deployment uses SQLite in production")
