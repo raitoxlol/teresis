@@ -33,6 +33,7 @@ async function openTab(url) {
     if (!req.url().startsWith(url)) errors.push("Unexpected request outside the inspector");
   });
   p.on("console", msg => {
+    if (/status of 400/.test(msg.text()) && msg.location().url.endsWith("/api/citations")) return;
     if (msg.type() === "error" && !/status of (401|409)/.test(msg.text())) errors.push(msg.text());
   });
   await p.goto(url);
@@ -80,6 +81,42 @@ async function switchWhileCopying(p) {
   await ready(p);
 }
 
+async function checkCitations(p, text, heading) {
+  await click(p, "Check citations");
+  const panel = p.locator("#panel");
+  const field = panel.getByLabel("Brief, cited answer or JSON");
+  await field.fill(text);
+  await click(panel, "Check versions");
+  await panel.getByRole("heading", {name: heading}).waitFor();
+  assert.equal(await panel.locator("textarea").count(), 0);
+  assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
+}
+
+async function cancelCitationCheck(p, brief) {
+  await click(p, "Check citations");
+  const input = p.getByLabel("Brief, cited answer or JSON");
+  await input.fill("No references here.");
+  const invalid = p.waitForResponse("**/api/citations");
+  await click(p, "Check versions");
+  assert.equal((await invalid).status(), 400);
+  await p.locator("#error").waitFor();
+  assert.equal(await input.inputValue(), "No references here.");
+  await input.fill(brief);
+  let hold;
+  const intercepted = new Promise(resolve => { hold = resolve; });
+  await p.route("**/api/citations", hold, {times: 1});
+  await click(p, "Check versions");
+  const route = await intercepted;
+  await click(p, "Cancel");
+  await click(p, "Save checkpoint");
+  const response = p.waitForResponse("**/api/citations");
+  await route.continue();
+  await (await response).finished();
+  await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await p.locator("#panel-title").textContent(), "Save checkpoint");
+  await click(p, "Close");
+}
+
 async function exercise(url) {
   const p = await openTab(url);
   const peer = await openTab(url);
@@ -94,6 +131,10 @@ async function exercise(url) {
   assert.match(brief, /Saturday/);
   assert.doesNotMatch(brief, /Friday|upper deck|Westlake/);
   if (await p.locator(".clamp").count()) errors.push("Brief text can be clipped");
+  await cancelCitationCheck(peer, brief);
+  await checkCitations(peer, brief, "Versions match");
+  assert.doesNotMatch(await peer.locator("#detail").textContent(), /Saturday/);
+  await click(peer, "Close");
   await click(p, "Compare");
   await p.getByRole("heading", {name: "Since before-fieldwork"}).waitFor();
   assert.match(await p.locator(".summary:visible").last().textContent(), /1 revised/);
@@ -120,6 +161,12 @@ async function exercise(url) {
   await p.locator("#detail .large").filter({hasText: "Friday"}).waitFor();
   await click(p, "Close");
   await view(p, "resume");
+  await checkCitations(p, brief, "Review changes");
+  const updated = p.locator("#detail [data-open]").filter({hasText: "replaced"});
+  assert.equal(await updated.count(), 1);
+  await updated.click();
+  await p.locator("#detail .large").filter({hasText: "Friday"}).waitFor();
+  await click(p, "Close");
   await click(p, "Save checkpoint");
   await p.locator('[name="name"]').fill("after-trip");
   await click(p.locator("#panel"), "Save checkpoint");
@@ -191,6 +238,11 @@ async function exercise(url) {
     for (const name of ["resume", "ask", "browse", "recall", "timeline", "review", "conflicts", "blocks", "graph"]) {
       await view(p, name);
       if (name === "resume" && width < 680) {
+        await checkCitations(p, citation, "Review changes");
+        assert.match(await p.locator("#detail").textContent(), /1\sunavailable/);
+        assert.equal(await p.locator("#detail [data-open]").count(), 0);
+        assert.doesNotMatch(await p.locator("#detail").textContent(), /climbing|example.org/);
+        await click(p, "Close");
         await p.locator(".fold").click();
         await button(p, "Compare").waitFor();
       }
@@ -236,7 +288,7 @@ try {
   browser = await chromium.launch({executablePath: process.env.CHROMIUM});
   await exercise(url);
   assert(!(await readdir(dir)).some(f => f.startsWith("untouched.db")));
-  console.log("Studio OK · 2 sessions, 9 views, 5 widths, stale and successful restores, checkpoints, search, review and editing");
+  console.log("Studio OK · 2 sessions, 9 views, 5 widths, stale and successful restores, checkpoints, citation checks, search, review and editing");
 } finally {
   if (browser) await browser.close();
   server.kill("SIGINT");

@@ -146,7 +146,10 @@ async function resumeView(read) {
       </div>
       ${data.highlights.map(m => memoryRow(m, {long: true})).join("") || empty("No highlights yet",
         "Add a fact or pin a preference to find it here. Conversations and unreviewed notes stay out of this view.")}
-      <button class="quiet" data-view="browse">Browse all ${icon("arrow")}</button>
+      <div class="actions">
+        <button class="quiet" data-view="browse">Browse all ${icon("arrow")}</button>
+        <button class="quiet" data-action="citations">${icon("review")}Check citations</button>
+      </div>
     </section>
     ${checkpointPanel(data.checkpoints)}
   </div>`;

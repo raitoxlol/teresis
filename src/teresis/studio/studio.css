@@ -180,7 +180,8 @@ dialog {
   max-height: 90vh; max-height: 90dvh; overscroll-behavior: contain;
 }
 dialog::backdrop { background: rgba(12,43,31,.32); }
-.dialog-head { margin-bottom: 20px; }
+.dialog-head { margin-bottom: 20px; flex-wrap: nowrap; align-items: flex-start; }
+.dialog-head button { flex: none; }
 .dialog-head h2, #auth h2 { font-size: 39px; }
 #auth { width: min(480px, 95vw); }
 dialog label { font-size: 16px; font-weight: 600; }

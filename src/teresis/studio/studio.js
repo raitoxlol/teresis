@@ -244,6 +244,7 @@ document.addEventListener("click", e => {
   else if (entity) navigate("recall", entity);
   else if (button.dataset.copy) copyReport(button);
   else if (action === "retry") refresh();
+  else if (action === "citations") checkCitations();
   else if (action === "page") {
     state.offset = Number(button.dataset.offset);
     load();

@@ -25,7 +25,8 @@ $("#close").onclick = closePanel;
 $("#detail").onclick = e => {
   const button = e.target.closest("button");
   if (!button || saving) return;
-  if (button.dataset.entity) {
+  if (button.dataset.open) openMemory(button.dataset.open);
+  else if (button.dataset.entity) {
     closePanel();
     navigate("recall", button.dataset.entity);
   } else if (button.hasAttribute("data-cancel")) closePanel();
@@ -71,6 +72,50 @@ function actionForm(title, body, submit, write) {
     const fields = new FormData(e.target);
     commit(() => write(fields));
   };
+}
+
+function checkCitations() {
+  const {scope} = state;
+  const request = showPanel("Check citations", `<form class="stack">
+    <p>Paste a Teresis report to compare up to 50 references with <code>${esc(scope)}</code>.
+      Studio checks the versions locally and doesn’t save your text.</p>
+    <label>Brief, cited answer or JSON
+      <textarea rows="6" maxlength="262144" spellcheck="false" autocomplete="off" required autofocus></textarea>
+    </label>
+    <div class="actions">
+      <button type="button" data-cancel>Cancel</button>
+      <button type="submit" class="primary">Check versions</button>
+    </div></form>`);
+  const form = $("#detail form");
+  const submit = form.querySelector("[type=submit]");
+  const input = form.querySelector("textarea");
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = input.readOnly = true;
+    $("#error").hidden = true;
+    try {
+      const report = await post("citations", {scope, text: input.value});
+      if (request !== panelId || !panel.open) return;
+      const counts = Object.entries(report.counts).filter(([, n]) => n).map(([key, n]) => `${n}\u00a0${key}`);
+      showPanel(report.all_current ? "Versions match" : "Review changes", `
+        ${summary(counts.join(" · "))}
+        <p>Only saved versions were checked. Verify the claims separately.</p>
+        ${report.counts.unavailable ? '<p class="subtle">Unavailable records may be missing or outside this project.</p>' : ""}
+        ${report.items.map(citationRow).join("")}`);
+    } catch (err) {
+      if (request === panelId && panel.open) panelError(err);
+      submit.disabled = input.readOnly = false;
+    }
+  };
+}
+
+function citationRow(row) {
+  const label = `Reference ${row.position} · ${esc(row.status)}`;
+  if (!row.current_id) return `<p class="memory-row subtle">${label}</p>`;
+  return `<button class="memory-row" data-open="${esc(row.current_id)}">
+    <span class="row-body">${label}<code class="cite">${esc(row.current_id)} · ${esc(row.current_revision)}</code></span>
+    ${icon("right")}</button>`;
 }
 
 function saveCheckpoint() {
