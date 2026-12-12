@@ -20,6 +20,10 @@ jobs:
         env:
           PYTHONPATH: src
         run: python -W error::ResourceWarning -m unittest discover -s tests -v
+      - name: Check agent and CLI workflows
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src
+        run: python -W error::ResourceWarning -m unittest discover -s behavior -t . -v
 
   package:
     runs-on: ubuntu-latest
@@ -36,6 +40,7 @@ jobs:
           /tmp/smoke-venv/bin/pip install dist/*.whl
           /tmp/smoke-venv/bin/teresis --version
           /tmp/smoke-venv/bin/teresis stats --db /tmp/smoke.db --json
+          /tmp/smoke-venv/bin/python examples/project_resume.py
       - name: Build release assets and smoke-test teresis.pyz
         run: |
           python scripts/build_release.py --out /tmp/release
@@ -43,6 +48,14 @@ jobs:
           mkdir -p /tmp/pyz-home
           python /tmp/release/teresis.pyz hermes install --home /tmp/pyz-home
           test -f /tmp/pyz-home/plugins/teresis/plugin.yaml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check Studio in the packaged app
+        run: |
+          npm install --prefix "$RUNNER_TEMP/studio" --no-audit --no-fund --ignore-scripts playwright-core@1.66.0
+          PLAYWRIGHT="$RUNNER_TEMP/studio/node_modules/playwright-core" CHROMIUM="$(command -v google-chrome)" \
+            TERESIS_APP=/tmp/release/teresis.pyz node scripts/check_studio.mjs
 
   site:
     runs-on: ubuntu-latest

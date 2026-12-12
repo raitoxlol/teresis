@@ -15,7 +15,7 @@ const token = "practice-only";
 const entry = process.env.TERESIS_APP ? [resolve(process.env.TERESIS_APP)] : ["-m", "teresis"];
 const server = spawn(process.env.PYTHON || "python3", [...entry, "ui", "--demo", "--no-browser", "--port", "0"], {
   stdio: ["ignore", "pipe", "inherit"],
-  env: {PATH: process.env.PATH, HOME: dir, PYTHONPATH: resolve("src"), PYTHONDONTWRITEBYTECODE: "1",
+  env: {PATH: process.env.PATH, HOME: dir, PYTHONPATH: process.env.TERESIS_APP ? "" : resolve("src"), PYTHONDONTWRITEBYTECODE: "1",
         TERESIS_DB: join(dir, "untouched.db"), TERESIS_UI_TOKEN: token},
 });
 const stopped = once(server, "exit");
