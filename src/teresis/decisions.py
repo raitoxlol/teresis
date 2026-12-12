@@ -19,6 +19,20 @@ _MATCH = """
                              AND CAST(m.content AS INTEGER)>=t.minimum
     END
 """
+
+
+def _sufficient_groups(current_id="t.current_id", where=""):
+    """The live view and a preview differ only in which receipts the terms point to."""
+    return f"""
+    SELECT t.subject, t.group_no, MIN(COALESCE(m.expires_at,1e999)) AS valid_until FROM decision_terms t
+    JOIN memories s ON s.id=t.subject
+    LEFT JOIN memories m ON m.id={current_id} AND m.scope=s.scope AND m.deleted_at IS NULL
+        AND m.superseded_by IS NULL
+    LEFT JOIN memories anchor ON anchor.id=t.anchor AND anchor.scope=s.scope
+    {where}
+    GROUP BY t.subject,t.group_no HAVING MIN(COALESCE(({_MATCH}),0))=1"""
+
+
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS decision_terms (
     subject TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
@@ -34,13 +48,7 @@ CREATE TABLE IF NOT EXISTS decision_impacts (
     previous_id TEXT NOT NULL, replacement_id TEXT, pending INTEGER NOT NULL, supported_until REAL
 );
 CREATE INDEX IF NOT EXISTS decision_pending ON decision_impacts(subject,seq) WHERE pending=1;
-CREATE VIEW IF NOT EXISTS decision_support AS
-    SELECT t.subject, t.group_no, MIN(COALESCE(m.expires_at,1e999)) AS valid_until FROM decision_terms t
-    JOIN memories s ON s.id=t.subject
-    LEFT JOIN memories m ON m.id=t.current_id AND m.scope=s.scope AND m.deleted_at IS NULL
-        AND m.superseded_by IS NULL
-    LEFT JOIN memories anchor ON anchor.id=t.anchor AND anchor.scope=s.scope
-    GROUP BY t.subject,t.group_no HAVING MIN(COALESCE(({_MATCH}),0))=1;
+CREATE VIEW IF NOT EXISTS decision_support AS {_sufficient_groups()};
 """
 
 
@@ -251,14 +259,66 @@ def inspect(store, scope, subject):
         return {"id": subject, "supported": support(store, subject), "terms": terms}
 
 
-def review_queue(store, scope, *, state="blocked", limit=20, offset=0):
-    """Current obligations in one scope, including losses caused only by elapsed time."""
-    if state not in ("blocked", "supported", "all"):
-        raise ValueError("state must be blocked, supported or all")
+def _validate_page(limit, offset):
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("limit must be an integer from 1 to 100")
     if type(offset) is not int or not 0 <= offset < 2**63:
         raise ValueError("offset must be a nonnegative integer")
+
+
+_EFFECTS = {(True, False): "would_block", (False, True): "would_recover",
+            (True, True): "still_supported", (False, False): "still_blocked"}
+# Put the subject filter inside both aggregates. SQLite can scan the entire
+# support view for a correlated lookup when the filter is outside the GROUP BY.
+_CURRENT = _sufficient_groups(where="WHERE t.subject=d.subject")
+_PROJECTED = _sufficient_groups("CASE WHEN t.current_id=:id THEN :replacement ELSE t.current_id END",
+                                "WHERE t.subject=d.subject")
+_IMPACT = f"""
+    WITH direct AS (
+        SELECT d.subject,
+            EXISTS (SELECT 1 FROM ({_CURRENT}) WHERE valid_until>:now) AS supported,
+            EXISTS (SELECT 1 FROM ({_PROJECTED}) WHERE valid_until>:now) AS would_support
+        FROM decision_terms d INDEXED BY decision_current
+        CROSS JOIN memories s ON s.id=d.subject
+        WHERE d.current_id=:id AND d.subject<>:id AND s.scope=:scope
+            AND s.deleted_at IS NULL AND s.superseded_by IS NULL
+            AND (s.expires_at IS NULL OR s.expires_at>:now)
+        GROUP BY d.subject
+    )
+    SELECT subject, supported, would_support FROM direct
+    ORDER BY (supported<>would_support) DESC, supported DESC, subject
+"""
+
+
+def impact(store, scope, source_id, *, replace_with=None, limit=20, offset=0):
+    """Preview a withdrawal or supersession of one live source in an exact scope."""
+    _validate_page(limit, offset)
+    counts = dict.fromkeys(_EFFECTS.values(), 0)
+    items = []
+    with store._snapshot() as conn:
+        live_memory(store, scope, source_id)
+        if replace_with is not None:
+            if replace_with == source_id:
+                raise ValueError("replace_with must be a different memory ID")
+            live_memory(store, scope, replace_with)
+        if installed(store):
+            params = {"id": source_id, "replacement": replace_with, "scope": scope, "now": store._read_time()}
+            for index, (mid, before, after) in enumerate(conn.execute(_IMPACT, params)):
+                effect = _EFFECTS[before, after]
+                counts[effect] += 1
+                if offset <= index < offset + limit:
+                    items.append({"id": mid, "effect": effect, "supported": bool(before), "would_support": bool(after)})
+    total = sum(counts.values())
+    end = offset + len(items)
+    return {"id": source_id, "replace_with": replace_with, "counts": counts, "total": total, "items": items,
+            "more": end < total, "next_offset": end if end < total else None}
+
+
+def review_queue(store, scope, *, state="blocked", limit=20, offset=0):
+    """Current obligations in one scope, including losses caused only by elapsed time."""
+    if state not in ("blocked", "supported", "all"):
+        raise ValueError("state must be blocked, supported or all")
+    _validate_page(limit, offset)
     now = store._read_time()
     states = live_states(store, [scope], now=now)
     subjects = sorted((mid for mid, ok in states.items() if state == "all" or ok == (state == "supported")),

@@ -318,11 +318,12 @@ _WORKFLOW_ARGS = {
         "accept": {"id"}, "submit": {"id", "content"}, "verify": {"id", "artifact_id"},
         "approve": {"id", "artifact_id", "sha256"}, "reject": {"id", "artifact_id", "sha256"},
     },
-    "memory_decision": {"record": {"id", "basis"}, "inspect": {"id"}, "recheck": set(), "list": set()},
+    "memory_decision": {"record": {"id", "basis"}, "inspect": {"id"}, "recheck": set(), "list": set(),
+                        "impact": {"id"}},
     "memory_checkpoint": {"save": {"name"}, "list": set(), "changes": {"name"}, "drop": {"name"}},
     "memory_restore": {"preview": {"id"}, "apply": {"id", "token"}},
 }
-_WORKFLOW_READS = {"resume", "inspect", "recheck", "list", "changes", "preview"}
+_WORKFLOW_READS = {"resume", "inspect", "impact", "recheck", "list", "changes", "preview"}
 _TERM = {"type": "object", "properties": {
     "source_id": {"type": "string"}, "rule": {"enum": ["receipt", "same_text", "at_least"]},
     "minimum": {"type": "integer"}}, "required": ["source_id"], "additionalProperties": False}
@@ -342,8 +343,10 @@ WORKFLOW_TOOLS = [
              "feedback": {"type": "string", "maxLength": 1000, "description": "Requested changes on rejection."},
              "state": {"type": "string", "enum": ["open", "done", "all"]}, **_PAGE}),
         ("memory_decision", "Record sufficient groups of source checks. List current blockers, inspect a basis "
-         "or recheck supported-to-unsupported changes after a cursor or by changed receipt.", {
+         "or recheck past losses. Use impact with a source ID to preview which decisions and handoffs would "
+         "lose or regain support on withdrawal or replacement. Impact changes nothing.", {
              "id": {"type": "string"}, "basis": {"type": "array", "items": {"type": "array", "items": _TERM}},
+             "replace_with": {"type": "string", "description": "Impact only. Existing same-scope replacement ID."},
              "changed_id": {"type": "string"}, "after": {"type": "integer", "minimum": 0},
              "state": {"type": "string", "enum": ["blocked", "supported", "all"]}, **_PAGE}),
         ("memory_checkpoint", "Save a private checkpoint or list yours. Use changes to compare current records "
@@ -1001,6 +1004,7 @@ class Server:
             raise ValueError("unknown operation")
         required = _WORKFLOW_ARGS[name][op]
         optional = {"resume": {"id", "artifact_id"}, "recheck": {"changed_id", "after"},
+                    "impact": {"replace_with", "limit", "offset"},
                     "changes": {"limit", "offset"}, "reject": {"feedback"}}.get(op, set())
         if op == "list" and name in ("memory_handoff", "memory_decision"):
             optional = {"state", "limit", "offset"}
@@ -1020,7 +1024,7 @@ class Server:
                 if not self.workflow_writes:
                     raise PermissionError("workflow writes are disabled")
                 self._require_write(scope)
-            if op not in ("recheck", "list"):
+            if op not in ("recheck", "list", "impact"):
                 has_table = decisions.installed(self.store)
                 if not has_table and not write:
                     raise ValueError("no workflow records in this scope")
@@ -1042,6 +1046,10 @@ class Server:
                 data = decisions.record(self.store, scope, args["id"], args["basis"])
             elif op == "inspect":
                 data = decisions.inspect(self.store, scope, args["id"])
+            elif op == "impact":
+                if "replace_with" in args and not isinstance(args["replace_with"], str):
+                    raise ValueError("replace_with must be a memory ID")
+                data = decisions.impact(self.store, scope, args["id"], **{k: args[k] for k in optional if k in args})
             else:
                 data = decisions.recheck(self.store, scope, args.get("changed_id"), args.get("after", 0))
         return json.dumps(data, ensure_ascii=False), data

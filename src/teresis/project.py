@@ -66,6 +66,14 @@ class Project:
         with self._access():
             return checkpoints.changes(self.store, self.scope, name, client=self.client, limit=limit, offset=offset)
 
+    def impact(self, source_id: str, *, replace_with: str | None = None, limit: int = 20, offset: int = 0) -> dict:
+        """Preview the direct effect on decisions and handoffs if a live source goes away."""
+        if not self.client:
+            raise PermissionError("decision receipts require a named client")
+        with self._access():
+            return decisions.impact(self.store, self.scope, source_id, replace_with=replace_with,
+                                    limit=limit, offset=offset)
+
     def preview_restore(self, source_id: str) -> dict:
         with self._access():
             return restore.preview(self.store, self.scope, source_id)
