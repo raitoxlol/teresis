@@ -54,6 +54,22 @@ class ImpactSurfaces(unittest.TestCase):
         self.assertEqual(self.reader.call_tool("memory_decision", self.args)[1]["items"], [])
         self.assertEqual(self.command()["total"], 0)
 
+    def test_cli_impact_leaves_missing_indexes_alone(self):
+        self.store._conn.execute("DROP INDEX ix_mem_timeline")
+        version = self.store._conn.execute("PRAGMA schema_version").fetchone()[0]
+        self.assertEqual(self.command()["total"], 0)
+        self.assertEqual(self.store._conn.execute("PRAGMA schema_version").fetchone()[0], version)
+
+    def test_denied_preview_leaves_missing_store_absent(self):
+        missing = self.path.with_name("unregistered.db")
+        errors = io.StringIO()
+        with redirect_stderr(errors), redirect_stdout(io.StringIO()):
+            status = cli.main(["--db", str(missing), "decision", "impact", self.seats,
+                               "--client", "unknown", "-s", SCOPE])
+        self.assertNotEqual(status, 0)
+        self.assertNotIn("Traceback", errors.getvalue())
+        self.assertFalse(missing.exists())
+
     def test_mcp_cli_and_python_show_the_same_preview_without_applying_it(self):
         first = self.base("Print all 90 invitations", {})
         second = self.base("Book a room for 80", {"rule": "at_least", "minimum": 80})

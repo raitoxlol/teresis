@@ -111,7 +111,10 @@ def _open_store(args):
             from .demo import open_demo
 
             return open_demo()
-        if args.cmd == "ask":
+        if (args.cmd in ("ask", "why", "changes")
+                or (args.cmd == "decision" and args.operation != "record")
+                or (args.cmd == "checkpoint" and args.operation == "list")
+                or (args.cmd == "restore" and args.apply is None)):
             path = Path(args.db) if args.db else default_db_path()
             if not path.exists():
                 return MemoryStore(":memory:", embedder=None, reranker=None)
