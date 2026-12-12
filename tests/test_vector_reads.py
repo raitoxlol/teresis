@@ -79,6 +79,16 @@ class VectorReads(unittest.TestCase):
             self.assertEqual(embed.top_k([1, 0], rows, 5), expected)
             self.assertEqual(embed.top_k([1, 0], iter([("bad", b"bad"), *rows]), 5), expected)
 
+    def test_a_single_row_tail_never_outranks_identical_vectors_in_the_first_batch(self):
+        # Different BLAS kernels for a matrix and a one-row tail can round the same dot
+        # product differently. The second read knows the index is too large to retain.
+        self.model.query = [1, 4, 2, 3]
+        for i in range(9):
+            self.put(f"p{i}", self.model.query)
+        with patch.object(classical, "_INDEX_MAX_ROWS", 7):
+            for _ in range(3):
+                self.assertEqual(self.hits(1), ["p0"])
+
     def test_wide_vectors_hit_the_byte_cap_even_when_the_row_count_is_small(self):
         for i in range(12):
             self.put(str(i), [1, i / 5])

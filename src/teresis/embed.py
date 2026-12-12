@@ -217,7 +217,9 @@ class VectorIndex:
         q = unpack(pack(query))
         if self._mat is not None:
             np = _numpy()
-            sims = self._mat @ np.frombuffer(q, dtype=np.float32)
+            # Batch one-row products so a short final batch uses the same reduction as
+            # every earlier row. A single matrix product can round identical rows differently.
+            sims = (self._mat[:, None, :] @ np.frombuffer(q, dtype=np.float32)).ravel()
             sims[~np.isfinite(sims)] = -np.inf
             if k < len(self.mids):
                 # Break ties in input order, including ties across batches.
