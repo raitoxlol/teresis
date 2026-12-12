@@ -310,6 +310,34 @@ profile uses Teresis. It does not verify a running desktop or Hermes session. Fo
 check, write a disposable fact in one agent and recall the same ID and scope in another, then
 remove the test fact.
 
+For example, on a disposable database give Claude Code a new key like `atlas.port` and ask
+`memory_remember` to save “Atlas uses port 4141” in `global`. In a fresh Codex session,
+ask `memory_recall` for “Atlas port” and check the ID against Claude Code’s tool result.
+Use Codex to change the port to 6600 with the same key and scope. Check in Cursor that
+`memory_recall` now gives only 6600. Ask `memory_history` for both the `atlas.port`
+key and the `global` scope to see both versions, or supply a record ID.
+Use `memory_forget` with the current ID and confirm the test fact leaves normal recall.
+
+### Can Hermes, Claude Code and Codex use the same database?
+
+Yes. For a fresh setup on one machine, choose one absolute path. The example assumes
+an existing default Hermes profile with no other provider or previous Teresis database pin.
+It opts out of saving conversation turns. First activation imports existing notes unless
+you also add `--no-import-existing`.
+
+```bash
+db="$HOME/.local/share/teresis/memory.db"
+teresis setup --only claude-code,codex,cursor --db "$db"
+teresis hermes install --activate --profile default --db "$db" --no-capture-turns
+hermes --profile default memory status
+teresis doctor --proof --db "$db"
+```
+
+Restart the clients and open a new Hermes session. A disposable fact saved by an MCP client in
+`global` should be available to Hermes. Check for the same record ID. With capture off, a fact
+saved through the built-in Hermes memory tool is still mirrored, normally in `hermes/default` or
+`hermes/default/user`. A global-only client cannot recall those profile entries by default.
+
 ## Entities and multi-hop recall
 
 Facts that share no words still connect through the things they name. Teresis extracts entities

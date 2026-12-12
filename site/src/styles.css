@@ -381,7 +381,10 @@ main.page.page > section.compare-section{padding-block:var(--s-9)}
 .compare-main :is(.compare-card,.compare-choice,.compare-evidence-panel,.compare-distinctions) h3{margin-bottom:var(--s-3);font-size:26px}
 .compare-main :is(.compare-card,.compare-choice,.compare-evidence-panel,.compare-distinctions) p{color:var(--muted);font-size:16px}
 .compare-evidence-panel p+p{margin-top:var(--s-3)}
-.compare-main .link{display:inline-block;margin-top:var(--s-4)}
+.compare-main .link{margin-top:var(--s-4)}
+.compare-card,.compare-choice,.compare-evidence-panel{display:flex;flex-direction:column;align-items:flex-start}
+.compare-main :is(.compare-card,.compare-choice,.compare-evidence-panel) p{flex:1}
+.faq__item .link{margin-top:var(--s-3)}
 .compare-table{min-width:980px}
 .compare-table--wide{min-width:1240px}
 .compare-table tbody th{width:160px;font-weight:500}
@@ -399,7 +402,7 @@ main.page.page > section.compare-section{padding-block:var(--s-9)}
 .answer-rows div{display:flex;justify-content:space-between;gap:var(--s-5);padding:14px 20px;border-bottom:1px solid var(--line)}
 .answer-rows div:last-child{border-bottom:0}
 .answer-rows dd{margin:0;font:15px/1.5 var(--font-mono);font-variant-numeric:tabular-nums}
-.answer-source{display:inline-block;margin-top:var(--s-4)}
+.answer-source{margin-top:var(--s-4)}
 .answer-limits,.answer-related{display:grid;gap:var(--s-3);max-width:76ch}
 .answer-limits li{padding-bottom:var(--s-3);border-bottom:1px solid var(--line)}
 .answer-related a{display:inline-flex;align-items:center;min-height:32px;text-decoration:underline;text-underline-offset:4px}

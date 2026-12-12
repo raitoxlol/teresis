@@ -40,7 +40,7 @@ The Hermes marketplace plugin is pinned independently at https://hermesagent.com
 
 Run `teresis setup --only claude-code,codex,cursor`, then `teresis doctor --proof`. Setup configures detected clients. Restart the clients. They call memory_remember and memory_recall explicitly. Setup does not import their old chats. Doctor checks the store and saved launcher settings. Verify live sharing by saving a unique test fact in one client and recalling the same ID in another.
 
-The CLI and MCP default to $TERESIS_DB or the user data directory, usually ~/.local/share/teresis/memory.db. A new Hermes profile defaults to $HERMES_HOME/teresis/memory.db. To share deliberately, use the same absolute --db path with setup, first Hermes activation and doctor. An existing Hermes database pin is respected.
+The CLI and MCP default to $TERESIS_DB or the user data directory, usually ~/.local/share/teresis/memory.db. A new Hermes profile defaults to $HERMES_HOME/teresis/memory.db. To share deliberately, use the same absolute --db path with setup, first Hermes activation and doctor. An existing Hermes database pin is respected. See the [shared database setup](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#wire-every-agent-at-once-teresis-setup--teresis-doctor).
 
 MCP setup uses the global scope. Hermes reads global facts in that file but writes to hermes/<profile> and hermes/<profile>/user by default. Those profile facts are outside a global-only search. Project scope project/atlas includes its parents project and global, never sibling project/kestrel. Use separate files for access isolation.
 

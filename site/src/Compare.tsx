@@ -1,193 +1,217 @@
 import {PageIntro, SubPage} from './Pages';
+import {BASE, external} from './Shell';
 import {BENCHMARKS, GITHUB, GUIDE, RESULTS_URL} from './data';
 
 const BORROWED = `${GITHUB}/blob/main/docs/how-it-works.md#what-it-borrows-from-other-memory-providers`;
 
 const facts = [
   {
-    title: 'One local file, zero setup',
-    body: 'Everything lives in one file on your machine. No server to run, no account to create, and no API key required.',
+    title: 'A few standing preferences',
+    body: 'Start with the built-in Hermes notes. MEMORY.md and USER.md carry short instructions into the next session. For a search across saved facts before a reply, consider a provider.',
+    label: 'Built-in Hermes memory',
+    href: 'https://hermesagent.com/docs/user-guide/features/memory',
   },
   {
-    title: 'Always up to date',
-    body: 'When a fact changes, Teresis replaces the old answer automatically and keeps the full timeline so you can always see what changed and when.',
+    title: 'Local memory for Hermes',
+    body: 'Teresis and Holographic both store facts in SQLite. Holographic offers trust scores and retrieval by association. Teresis adds a shared MCP workflow for coding assistants and keyed updates from Python.',
+    label: 'Holographic’s plugin guide',
+    href: 'https://github.com/itpartypattaya/hermes-plugin-holographic',
   },
   {
-    title: 'Core blocks, links, and graph built in',
-    body: 'Named core memory blocks, memory:// links, 3-step token-saving recall, entity relations, and a local browser studio come ready out of the box.',
+    title: 'Recall without saving every turn',
+    body: 'Use Teresis with --no-capture-turns to keep deliberate saves and imported notes. Your agent can still send recalled context to its model. Hermes keeps its own session history.',
+    label: 'Set up Hermes with capture off',
+    href: BASE + 'hermes-agent-memory',
   },
   {
-    title: 'Clean project separation',
-    body: 'Scopes like user and project/atlas let every agent see your personal preferences and the current project without mixing unrelated repos.',
+    title: 'Share decisions across editors',
+    body: 'Keep permanent repository instructions in AGENTS.md. For changing decisions, connect Claude Code, Codex and Cursor to the same Teresis file and scope. Choose Basic Memory if you prefer editable Markdown notes.',
+    label: 'Check a fact in two clients',
+    href: BASE + 'claude-code-codex-shared-memory',
   },
   {
-    title: 'Works with every agent you use',
-    body: 'Native Hermes memory provider, MCP server for Claude Code, Codex, and Cursor, plus CLI, HTTP, and Python APIs — all sharing one store.',
+    title: 'An offline Python assistant',
+    body: 'Use Teresis when you already know which facts to save. No separate service, GPU or API key is required. For just one or two settings, a JSON file may be all you need.',
+    label: 'Run the Python example',
+    href: BASE + 'memory-without-llm',
   },
   {
-    title: 'Private by default, sync when you want',
-    body: 'Nothing leaves your computer unless you choose. Encrypted local sync lets you move memories between machines without a vendor account.',
+    title: 'A decision that changes',
+    body: 'Save both values under the same key and scope. Teresis keeps both versions and returns the current one. Without a key or an explicit correction, both values can stay active.',
+    label: 'Try a correction',
+    href: BASE + 'stop-stale-facts',
   },
 ];
 
 const matrix = [
   {
-    question: 'Memory model',
-    teresis: 'One local file with core blocks, history, links, and a browser studio',
-    mem0: 'AI-extracted facts in OSS or managed cloud',
-    zep: 'Temporal knowledge graph of entities and edges',
-    letta: 'Always-in-prompt core blocks plus searchable archive',
+    question: 'Best fit',
+    teresis: 'Local project facts shared across agents',
+    mem0: 'Model-based extraction from conversations',
+    zep: 'Relationships and facts that change with time',
+    letta: 'Memory that a Letta Code agent can edit as files',
   },
   {
-    question: 'Saving memories',
-    teresis: 'Instant local rules, zero AI calls on write, automatic updates and deduplication',
-    mem0: 'Optional AI extraction on write (infer=True) or raw storage (infer=False)',
-    zep: 'Entity and edge extraction into a graph',
-    letta: '—',
+    question: 'What gets stored',
+    teresis: 'Facts and their versions in SQLite',
+    mem0: 'Extracted memories or raw messages when extraction is off',
+    zep: 'Entities and time-stamped facts in a graph',
+    letta: 'Files in a Git repository for each agent',
   },
   {
     question: 'When facts change',
-    teresis: 'Keys and corrections replace old values automatically while keeping full history',
-    mem0: 'Reconciles updates in infer=True mode',
-    zep: 'Validity intervals and fact invalidation',
-    letta: '—',
+    teresis: 'A write under the same key and scope replaces the active value. History retains the old value.',
+    mem0: 'The v3 algorithm adds extracted memories. To change an existing record directly, use an explicit update.',
+    zep: 'The graph marks outdated facts as invalid and retains time information.',
+    letta: 'Edit the file and commit it. Git records the change.',
   },
   {
-    question: 'Project separation',
-    teresis: 'Clean scope paths (user, project/atlas); projects never bleed into siblings',
-    mem0: '—',
-    zep: '—',
-    letta: '—',
-  },
-  {
-    question: 'Hosting and privacy',
-    teresis: '100% local by default; optional encrypted sync bundles you control',
-    mem0: 'Self-hosted OSS or managed cloud',
-    zep: 'Self-hosted Graphiti or managed cloud',
-    letta: '—',
+    question: 'Where it runs',
+    teresis: 'Local software for $0. Optional embeddings can run locally or on a server.',
+    mem0: 'Run the library yourself or use the separate hosted platform.',
+    zep: 'Zep is hosted. Graphiti is an open-source graph framework you can run yourself.',
+    letta: 'MemFS supports local repositories and cloud-backed agents.',
   },
 ];
 
 const choices = [
   {
-    name: 'Choose Teresis when you want fast, accurate memory that stays on your machine',
-    body: 'Teresis gives every agent one shared local file with core blocks, automatic updates, full history, entity links, and a browser studio — with zero API keys, zero cloud accounts, and zero AI calls on write.',
+    name: 'Mem0 for extracting facts',
+    body: 'Use Mem0 when you want a model to decide what to extract from conversations. Its current open-source algorithm adds new extracted facts. Our published tests used an older version, so check your own update workflow.',
+    label: 'Mem0 extraction changes',
+    href: 'https://docs.mem0.ai/migration/oss-v2-to-v3',
   },
   {
-    name: 'Choose Mem0 when write-time LLM extraction is the point',
-    body: "Mem0's infer=True mode extracts structured memories with a model; infer=False stores raw messages. If you want a hosted platform or model-mediated extraction on writes, Mem0 is the closer fit. In this repo's 200-fact end-to-end run, mem0 OSS with infer=True matched Teresis's clean accuracy, at the cost of 88 write-time LLM calls and 321 seconds of ingest versus zero calls and 23 seconds for no-model Teresis. That was one run with one answer model.",
+    name: 'Zep or Graphiti for relationships',
+    body: 'If you need to answer “Who was on this team in March?”, consider a temporal graph. Zep runs the service. With Graphiti you choose and operate the database and model.',
+    label: 'Graphiti requirements',
+    href: 'https://github.com/getzep/graphiti',
   },
   {
-    name: 'Choose Zep or Graphiti when the memory itself should be a temporal knowledge graph',
-    body: "The repo's design notes describe Graphiti as entity and edge extraction with a bi-temporal model, fact invalidation and hybrid retrieval. Teresis borrows the usefulness of validity intervals, but it is not a graph database or a hosted graph platform. Its typed relations are deterministic, local and tied back to evidence rows.",
+    name: 'Letta Code for file history',
+    body: 'MemFS gives each agent a Git-backed directory. Choose it if you want to review changes as file edits and commits within Letta Code.',
+    label: 'Letta MemFS',
+    href: 'https://docs.letta.com/letta-code/memfs/',
   },
   {
-    name: 'Choose Honcho when you want LLM-driven user modeling across conversations',
-    body: 'Honcho runs an AI deriver over chat history to build dialectic user profiles and cross-session conclusions. It needs Postgres, Redis, and an LLM deriver (or their hosted cloud). In bench/results/fair-eval.json, Honcho v3 with all-minilm scored 0.449 top-5 (422 ms) on LoCoMo, and no-model Teresis scored 0.693 (14 ms).',
+    name: 'Honcho for modeling a user',
+    body: 'Honcho draws conclusions about people over time from their interactions. Consider it if inferred preferences matter more than tracking the latest value of a named setting.',
+    label: 'Honcho project',
+    href: 'https://github.com/plastic-labs/honcho',
   },
   {
-    name: 'Choose Supermemory when you want managed cloud or an all-in-one LLM memory server',
-    body: 'Supermemory offers both a hosted cloud platform and a closed-source self-hosted binary (Supermemory Local 0.0.9, 10k-document Lite license, local bge-base embeddings, ~1.2 GB RAM, requires an LLM endpoint such as Ollama or OpenAI). In our live local run with Ollama qwen2.5:3b, Supermemory Local passed 3/3 keyed updates, 1/3 natural updates, 3/3 deletes, 3/3 scope isolation, 0/4 abstention, and 0/3 stale turns (46–62 ms warm search). Teresis stays Apache 2.0 open source and needs zero LLM calls or server process.',
+    name: 'Hindsight for synthesis',
+    body: 'Hindsight can extract facts from conversations and combine them into observations. It supports a local Hermes setup with a model as well as a managed service.',
+    label: 'Hindsight for Hermes',
+    href: 'https://hindsight.ai/oss/sdks/integrations/hermes',
+  },
+  {
+    name: 'Supermemory for hosted memory',
+    body: 'Supermemory connects new information with earlier facts and tracks updates in its graph. Consider it when several tools need access to a managed service.',
+    label: 'Supermemory graph memory',
+    href: 'https://supermemory.ai/docs/concepts/graph-memory',
   },
 ];
 
-// Local and MCP-first alternatives buyers are pointed to. Facts come from each project's own README or
-// docs (linked below), read on 2026-12-06; "not stated" means the source does not say. Numbers come
-// only from this repository's bench/results files.
+// These are the projects described in the local comparison. Other packages use similar names.
 const LOCAL_SOURCES = [
   {name: 'Basic Memory', href: 'https://github.com/basicmachines-co/basic-memory'},
-  {name: 'MCP memory server', href: 'https://github.com/modelcontextprotocol/servers/tree/main/src/memory'},
-  {name: 'Engram', href: 'https://github.com/HBarefoot/engram'},
-  {name: 'Holographic', href: 'https://hermes-agent.nousresearch.com/docs/user-guide/features/memory-providers'},
+  {name: 'MCP reference server', href: 'https://github.com/modelcontextprotocol/servers/tree/main/src/memory'},
+  {name: 'Engram by HBarefoot', href: 'https://github.com/HBarefoot/engram'},
+  {name: 'Holographic', href: 'https://github.com/itpartypattaya/hermes-plugin-holographic'},
   {name: 'Mnemosyne', href: 'https://github.com/mnemosyne-oss/mnemosyne'},
 ];
 
 const localMatrix = [
   {
     question: 'Storage',
-    teresis: 'One SQLite file (FTS5, optional vectors)',
-    basic: 'Markdown files plus a local SQLite index; Postgres optional',
-    official: 'One JSONL file holding a knowledge graph of entities, relations and observations',
-    engram: 'One SQLite file with embeddings and an FTS5 index',
-    holographic: 'Local SQLite fact store with FTS5 and trust scores',
-    mnemosyne: 'One SQLite file with sqlite-vec and FTS5',
+    teresis: 'One SQLite file with optional vectors',
+    basic: 'Markdown files with a local index',
+    official: 'A JSONL file for entities, relations and observations',
+    engram: 'SQLite with embeddings and full-text search',
+    holographic: 'Local SQLite fact store with trust scores',
+    mnemosyne: 'SQLite with optional vector search',
   },
   {
-    question: 'Write path',
-    teresis: 'Deterministic rules; zero LLM calls on write',
-    basic: 'The connected agent writes and edits notes through MCP tools',
-    official: 'Direct tool calls that add entities, relations and observations',
-    engram: 'Rule-based extraction with no LLM calls by default; an optional local LLM is off by default',
-    holographic: 'Tool calls; optional auto-extract at session end, off by default',
-    mnemosyne: 'Direct writes; optional LLM fact extraction per write',
+    question: 'Saving facts',
+    teresis: 'Explicit saves and local rules. Zero LLM calls on write.',
+    basic: 'The agent or a person edits a note.',
+    official: 'Tools add entities, relations and observations.',
+    engram: 'Rules by default with optional local model extraction',
+    holographic: 'Tools with optional automatic extraction',
+    mnemosyne: 'Direct saves with optional LLM extraction',
   },
   {
     question: 'Retrieval',
-    teresis: 'BM25 + trigram typo matching; embeddings optional',
-    basic: 'Full-text plus vector (FastEmbed); follows wiki links',
-    official: 'search_nodes over names, types and observations; no vectors stated',
-    engram: 'Hybrid semantic (all-MiniLM-L6-v2) + FTS5',
-    holographic: 'FTS5 keyword search plus HRR probe and reason queries',
-    mnemosyne: 'Weighted vector + FTS5 + importance; temporal triple queries',
+    teresis: 'BM25 and typo matching, with optional embeddings',
+    basic: 'Full-text and vector search, plus wiki links',
+    official: 'Search names, types and observations',
+    engram: 'Local semantic search and FTS5',
+    holographic: 'FTS5 and associative queries',
+    mnemosyne: 'Text, vector similarity and importance',
   },
   {
     question: 'Changed facts',
-    teresis: 'Keys and cue-based corrections supersede; history and as_of kept',
-    basic: 'Edit the note; local history is up to you (the paid cloud has restore)',
-    official: 'Delete and re-add observations; no version history stated',
-    engram: 'Contradictions are flagged for keep-one, keep-both or dismiss; history not stated',
-    holographic: 'Contradiction detection; history not stated in the Hermes docs',
-    mnemosyne: 'Version chains on triples; conflict resolution is off by default',
+    teresis: 'Replace the active value by key, then inspect old versions by date.',
+    basic: 'Edit the note. Git can track changes to local files.',
+    official: 'Delete old observations and add new ones.',
+    engram: 'Review flagged conflicts in the dashboard.',
+    holographic: 'Keep past versions for a change or correct a mistaken fact.',
+    mnemosyne: 'Version chains for temporal triples',
   },
   {
-    question: 'Projects',
-    teresis: 'Scope paths: a scope and its parents, never siblings',
+    question: 'How to group facts',
+    teresis: 'Scopes and their parent paths',
     basic: 'Projects',
-    official: 'None; one graph per file',
+    official: 'One graph per file',
     engram: 'Namespaces',
-    holographic: 'Not stated (one store per Hermes home)',
+    holographic: 'A database per Hermes profile by default',
     mnemosyne: 'Memory banks',
   },
   {
-    question: 'Runtime and licence',
-    teresis: 'Python 3.10+, no dependencies; Apache 2.0',
-    basic: 'Python 3.12+; AGPL-3.0',
-    official: 'Node.js; Apache 2.0 for new contributions, MIT for older ones',
-    engram: 'Node.js 20+ (npm); MIT',
-    holographic: 'Hermes plugin, maintained outside Hermes',
-    mnemosyne: 'Python 3.10+; MIT',
+    question: 'Local runtime',
+    teresis: 'Python 3.10+ with SQLite FTS5',
+    basic: 'Python 3.12+',
+    official: 'Node.js 24+ with npx',
+    engram: 'Node.js 20+',
+    holographic: 'Community plugin for Hermes',
+    mnemosyne: 'Python 3.10+',
   },
   {
-    question: 'Measured in this repo',
-    teresis: 'LoCoMo retrieval recall_any@5 0.693 with no model (bench/results/fair-eval.json)',
-    basic: 'Index-only adapter: 0.521 LoCoMo recall_any@5; the note workflow was not exercised',
+    question: 'LoCoMo retrieval in our test',
+    teresis: '69.3% with no model',
+    basic: '52.1% using the index only',
     official: 'Not evaluated',
-    engram: 'Not evaluated (the engram-search rows in the benchmarks are a different Python project)',
-    holographic: '0.562 LoCoMo recall_any@5; 0/20 changed values in the 200-fact run',
+    engram: 'Not evaluated',
+    holographic: '56.2% for the plugin tested',
     mnemosyne: 'Not evaluated',
   },
 ];
 
 const localChoices = [
   {
-    name: 'Choose Basic Memory when you want notes you can read and edit',
-    body: 'Basic Memory keeps knowledge as Markdown files that you, Obsidian and the agent all edit, with links between notes. That suits long-form notes and documentation better than short facts. Teresis stores short facts as rows, with keys and history, and is not a note editor. Basic Memory is AGPL-3.0; Teresis is Apache 2.0.',
+    name: 'Basic Memory for editable notes',
+    body: 'Choose it if you want people and agents to edit the same Markdown notes. For multiple clients watching the same folder, check its guidance on indexing and read-only access.',
   },
   {
-    name: 'Choose the official MCP memory server for the smallest possible start',
-    body: 'It is the reference server from the MCP project: one npx command, one JSONL file, and an explicit graph of entities and relations. If a handful of facts and a Node.js runtime are all you need, it is the shortest path. Its README warns that cost grows with file size, and it has no scopes or version history; Teresis adds those.',
+    name: 'MCP reference server for a simple graph',
+    body: 'Start here for named entities and their relationships in a JSONL file. Set a stable storage path outside the installed package and give every client that path.',
   },
   {
-    name: 'Choose Engram when you want an npm install with embeddings on by default',
-    body: 'Engram is a Node.js package with a local embedding model, rule-based writes with no LLM by default, an MCP server and a REST API in one process. Teresis is Python, keeps embeddings optional, and adds keyed supersession with history. Neither has been benchmarked against the other here.',
+    name: 'Engram for local embeddings',
+    body: 'The @hbarefoot/engram package includes a local embedding model and tools for reviewing contradictions. It is distinct from the engram-search Python project in the benchmarks.',
   },
   {
-    name: 'Choose Holographic when you want trust scores and HRR queries in Hermes',
-    body: 'Holographic rates facts helpful or unhelpful to train trust scores, and answers compositional probe and reason queries with holographic reduced representations. Teresis borrowed its feedback and conflict tools. In this repo, Holographic kept old values in the 200-fact run (0 of 20 changed values) and showed the current value first in 3 of 6 integrity cases, against 6 of 6 for Teresis.',
+    name: 'Holographic for associative recall in Hermes',
+    body: 'Choose it to score how helpful a fact was and to explore relationships through associative queries. Its current plugin distinguishes a change over time from a correction to something that was always wrong.',
   },
   {
-    name: 'Choose Mnemosyne when you want vector-first recall and a temporal triple store',
-    body: 'Mnemosyne weights vector similarity first, then FTS5 rank and importance, keeps temporal triples with as_of queries, and can extract facts with an LLM on write. Per its README, remote embeddings send memory text to the configured endpoint. Teresis is lexical first, needs no embedding service, and makes no model call on write. Mnemosyne is not benchmarked here.',
+    name: 'Mnemosyne for time-based queries',
+    body: 'Mnemosyne combines memory banks, optional semantic search and temporal triples. Consider it if you want to ask when a relationship was true.',
+  },
+  {
+    name: 'Teresis for a fact that keeps changing',
+    body: 'Save one key such as atlas.port under a project scope. Each new value replaces the current answer and leaves a readable history. Use the same file and scope in every client that needs the decision.',
   },
 ];
 
@@ -198,8 +222,8 @@ export function ComparePage() {
         <section className="compare-hero" aria-labelledby="compare-title">
           <div className="wrap">
             <PageIntro mood="dusk">
-              <h1 id="compare-title">How Teresis compares to Mem0, Zep, Letta and others</h1>
-              <p className="compare-lead">Compare where each tool stores your data, how it handles corrections and how well it retrieves past conversations.</p>
+              <h1 id="compare-title">How does Teresis compare with other memory tools?</h1>
+              <p className="compare-lead">Choose Teresis for local facts you can correct and share across agents for $0. For editable notes, try Basic Memory. For automatic extraction from conversations, consider Mem0.</p>
             </PageIntro>
           </div>
         </section>
@@ -207,14 +231,15 @@ export function ComparePage() {
         <section className="compare-section" id="facts" aria-labelledby="facts-title">
           <div className="wrap">
             <div className="compare-heading">
-              <h2 id="facts-title">What Teresis gives you</h2>
-              <p>The basics, in plain terms.</p>
+              <h2 id="facts-title">Which memory tool fits the task?</h2>
+              <p>Start with what your agent needs to remember.</p>
             </div>
             <div className="compare-facts">
               {facts.map((fact) => (
                 <article className="compare-card" key={fact.title}>
                   <h3>{fact.title}</h3>
                   <p>{fact.body}</p>
+                  <a className="link" href={fact.href} {...external(fact.href)}>{fact.label}</a>
                 </article>
               ))}
             </div>
@@ -224,13 +249,13 @@ export function ComparePage() {
         <section className="compare-section compare-section--alt" id="matrix" aria-labelledby="matrix-title">
           <div className="wrap">
             <div className="compare-heading">
-              <h2 id="matrix-title">The comparison matrix</h2>
-              <p>“—” means we have not tested it in this repo yet. Everything else is verified here.</p>
+              <h2 id="matrix-title">Teresis, Mem0, Zep and Letta Code</h2>
+              <p>These features come from project documentation. The benchmark results below describe the versions and settings tested.</p>
             </div>
-            <div className="compare-table-wrap" tabIndex={0}>
+            <div className="compare-table-wrap" tabIndex={0} role="region" aria-label="Compare memory tools">
               <table className="compare-table">
                 <thead>
-                  <tr><th scope="col">Question</th><th scope="col">Teresis</th><th scope="col">Mem0</th><th scope="col">Zep/Graphiti</th><th scope="col">Letta</th></tr>
+                  <tr><th scope="col">Question</th><th scope="col">Teresis</th><th scope="col">Mem0 OSS</th><th scope="col">Zep and Graphiti</th><th scope="col">Letta Code</th></tr>
                 </thead>
                 <tbody>
                   {matrix.map((row) => (
@@ -245,19 +270,20 @@ export function ComparePage() {
                 </tbody>
               </table>
             </div>
+            <p className="compare-source-note">See <a href={GUIDE} {...external(GUIDE)}>Teresis setup</a>, <a href="https://docs.mem0.ai/migration/oss-v2-to-v3">Mem0 extraction</a>, <a href="https://docs.mem0.ai/core-concepts/memory-operations/update">explicit updates</a>, <a href="https://help.getzep.com/facts">Zep fact history</a> and <a href="https://docs.letta.com/letta-code/memfs/">Letta MemFS</a>.</p>
           </div>
         </section>
 
         <section className="compare-section" id="local" aria-labelledby="local-title">
           <div className="wrap">
             <div className="compare-heading">
-              <h2 id="local-title">Local and MCP-first alternatives</h2>
-              <p>Smaller tools that also run on your machine. Facts come from each project's own README or docs; “not stated” means the source does not say.</p>
+              <h2 id="local-title">Local memory and MCP servers</h2>
+              <p>LoCoMo percentages measure how often a supporting turn appeared in the first five results. We tested retrieval only. Software and defaults can change after a benchmark.</p>
             </div>
-            <div className="compare-table-wrap" tabIndex={0}>
+            <div className="compare-table-wrap" tabIndex={0} role="region" aria-label="Compare local memory servers">
               <table className="compare-table compare-table--wide">
                 <thead>
-                  <tr><th scope="col">Question</th><th scope="col">Teresis</th><th scope="col">Basic Memory</th><th scope="col">Official MCP memory server</th><th scope="col">Engram</th><th scope="col">Holographic (Hermes)</th><th scope="col">Mnemosyne (Hermes)</th></tr>
+                  <tr><th scope="col">Question</th><th scope="col">Teresis</th><th scope="col">Basic Memory</th><th scope="col">MCP reference server</th><th scope="col">Engram</th><th scope="col">Holographic (Hermes)</th><th scope="col">Mnemosyne</th></tr>
                 </thead>
                 <tbody>
                   {localMatrix.map((row) => (
@@ -282,23 +308,24 @@ export function ComparePage() {
                 </article>
               ))}
             </div>
-            <p className="compare-source-note">Sources, read on 2026-12-06: {LOCAL_SOURCES.map((source, index) => (
+            <p className="compare-source-note">Project sources checked on 12 December 2026 include {LOCAL_SOURCES.map((source, index) => (
               <span key={source.name}>{index > 0 && ', '}<a href={source.href} target="_blank" rel="noopener noreferrer">{source.name}</a></span>
-            ))}. Engram here is the npm package @hbarefoot/engram; the engram-search rows in this repository's benchmark tables are a different Python project.</p>
+            ))}. See the <a href={`${BENCHMARKS}#fair-multi-provider-benchmark`}>retrieval methods</a>.</p>
           </div>
         </section>
 
         <section className="compare-section compare-section--alt" id="choose" aria-labelledby="choose-title">
           <div className="wrap">
             <div className="compare-heading">
-              <h2 id="choose-title">Picking the right fit</h2>
-              <p>Great tools make clear trade-offs. Here is when Teresis shines and when another approach fits well.</p>
+              <h2 id="choose-title">Extraction, graphs and hosted options</h2>
+              <p>If you need more than a local store, consider how each tool interprets what your users say.</p>
             </div>
             <div className="compare-choices">
               {choices.map((choice) => (
                 <article className="compare-choice" key={choice.name}>
                   <h3>{choice.name}</h3>
                   <p>{choice.body}</p>
+                  <a className="link" href={choice.href} {...external(choice.href)}>{choice.label}</a>
                 </article>
               ))}
             </div>
@@ -308,34 +335,35 @@ export function ComparePage() {
         <section className="compare-section" id="evidence" aria-labelledby="evidence-title">
           <div className="wrap">
             <div className="compare-heading">
-              <h2 id="evidence-title">Real numbers you can re-run</h2>
-              <p>Every score below comes from tracked scripts and result files in this repository.</p>
+              <h2 id="evidence-title">How often did each tool find the evidence?</h2>
+              <p>We ran two different retrieval tests. Neither measures the quality of a final answer. The Mem0 rows use OSS 2.2.1 hybrid search with <code>infer=False</code>.</p>
             </div>
             <div className="compare-evidence">
               <article className="compare-evidence-panel">
-                <h3>Public retrieval + behavioral checks</h3>
-                <p>On LoCoMo retrieval (1,536 questions, bench/results/fair-eval.json), no-model Teresis scored <strong>0.693</strong> top-5 (14 ms) vs Total Agent Memory (<strong>0.612</strong>), LanceDB (<strong>0.589</strong>), mem0 OSS hybrid (<strong>0.564</strong>), Holographic (<strong>0.562</strong>), Basic Memory (<strong>0.521</strong>), and Honcho v3 (<strong>0.449</strong>). On three official BEIR test splits (SciFact, NFCorpus, ArguAna), recorded in bench/results/beir-objective.json, zero-model Teresis averages <strong>52.62</strong> nDCG@10 — beating raw BM25 (<strong>48.72</strong>) and neural ChromaDB (<strong>48.73</strong>) — and hits <strong>55.10</strong> (#1 on SciFact at 72.28 and NFCorpus at 35.49) with local <code>all-minilm</code>.</p>
-                <p>In our 3-seed behavioral suite (<code>bench/fair_eval.py</code>, sanity-gated, no summed score), every non-LLM rival passes keyed updates, deletes, and scope isolation — Teresis separates itself on natural updates (<strong>9/9</strong> vs 0/9), abstention (<strong>12/12</strong> vs 0–3/12), and stale turn filtering (<strong>9/9</strong> vs 0/9) at <strong>0 write model calls</strong>.</p>
-                <a className="link" href={`${BENCHMARKS}#fair-multi-provider-benchmark`} target="_blank" rel="noopener noreferrer">See full benchmark details</a>
+                <h3>At least one turn in the first five</h3>
+                <p>On 1,536 LoCoMo questions, Teresis without an embedding model found a supporting turn <strong>69.3%</strong> of the time. Mem0 scored <strong>56.4%</strong>. This run used the same retrieval protocol for both.</p>
+                <a className="link" href={`${BENCHMARKS}#fair-multi-provider-benchmark`} {...external(BENCHMARKS)}>Check the LoCoMo method</a>
               </article>
               <article className="compare-evidence-panel">
-                <h3>LoCoMo answer accuracy, carefully</h3>
-                <p>Teresis, no model scored <strong>71.36</strong> in one run of the mem0 paper's LoCoMo answer-accuracy method, against <strong>66.88</strong> for Mem0 (vs Mem0 paper, 2025; Mem0 now self-reports <strong>92.5</strong>). The 66.88 is quoted from the paper and was not re-run here; Zep's <strong>65.99</strong> comes from the same paper. The 92.5 is Mem0's own figure from its own harness with an answer model it does not state. None of these is a like-for-like ranking; the retrieval test on the left is.</p>
-                <a className="link" href={RESULTS_URL} target="_blank" rel="noopener noreferrer">Inspect the result files</a>
+                <h3>Every supporting session in the first ten</h3>
+                <p>On a 100-question LongMemEval set, Mem0 found all supporting sessions <strong>93%</strong> of the time. Teresis reached <strong>89%</strong> without embeddings and <strong>95%</strong> with the local <code>all-minilm</code> model.</p>
+                <a className="link" href={`${BASE}benchmarks`}>See the benchmark tables</a>
               </article>
             </div>
             <div className="compare-distinctions">
               <article>
-                <h3>Local does not mean isolated forever</h3>
-                <p>Teresis is local by default. Optional embeddings can come from Ollama or any OpenAI-compatible server chosen by the operator. A hosted embedding endpoint can send redacted-best-effort text off the machine; writes still succeed if the embedder is down.</p>
+                <h3>What leaves the machine?</h3>
+                <p>Default search runs locally. A remote agent model may receive recalled facts and a hosted embedding service receives the text it embeds. Your model provider may charge for that context.</p>
               </article>
               <article>
-                <h3>No graph database does not mean no links</h3>
-                <p>Teresis has deterministic entity links and typed relations, extracted without an LLM. It is not a Zep-style temporal knowledge graph, and it does not try to be one.</p>
+                <h3>How do corrections work?</h3>
+                <p>Teresis replaces a keyed value and keeps its history. Its rules can also detect some conversational corrections. In the repository’s two holdout sets, the rules got 17 of 20 and 13 of 17 cases right.</p>
+                <a className="link" href={`${BASE}stop-stale-facts`}>Inspect a correction</a>
               </article>
               <article>
-                <h3>No managed sync does not mean no sync</h3>
-                <p>Teresis has encrypted, user-operated sync bundles and merge commands. It has no managed cloud sync service.</p>
+                <h3>What about two laptops?</h3>
+                <p>Use <code>teresis sync</code> to exchange encrypted bundles through storage you control. You manage the transfers. For hands-off syncing, choose a managed service.</p>
+                <a className="link" href={`${GUIDE}#sync-between-machines-teresis-sync`} {...external(GUIDE)}>Read the sync guide</a>
               </article>
               <article>
                 <h3>Shared with Everett</h3>
@@ -343,7 +371,7 @@ export function ComparePage() {
                 <a className="link" href={`${GUIDE}#everett--teresis`} target="_blank" rel="noopener noreferrer">Everett + Teresis</a>
               </article>
             </div>
-            <p className="compare-source-note">Sources inside this repository: <a href={BORROWED} target="_blank" rel="noopener noreferrer">borrowed design ideas</a>, <a href={`${BENCHMARKS}#fair-multi-provider-benchmark`} target="_blank" rel="noopener noreferrer">benchmark methodology</a>, and <a href={RESULTS_URL} target="_blank" rel="noopener noreferrer">result files</a>.</p>
+            <p className="compare-source-note">Explore the project’s <a href={BORROWED} target="_blank" rel="noopener noreferrer">borrowed design ideas</a>, <a href={`${BENCHMARKS}#fair-multi-provider-benchmark`} target="_blank" rel="noopener noreferrer">benchmark methodology</a>, and <a href={RESULTS_URL} target="_blank" rel="noopener noreferrer">result files</a>.</p>
           </div>
         </section>
       </div>

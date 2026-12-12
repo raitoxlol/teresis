@@ -147,8 +147,8 @@ function staticPage({slug, title, description, appHtml, faq, copy}) {
   return path;
 }
 
-const compareTitle = 'How Teresis compares to Mem0, Zep, Letta, Basic Memory and others';
-const compareDescription = 'A simple, open comparison of Teresis with Mem0, Zep, Letta, Basic Memory, the official MCP memory server, Engram, and Holographic across integrity, UX, and retrieval.';
+const compareTitle = 'Teresis vs Mem0, Zep, Basic Memory and Hermes memory plugins';
+const compareDescription = 'Compare free local agent memory with hosted tools. See which tools store notes, track changing facts or extract memories, with two retrieval tests.';
 const comparePath = staticPage({slug: 'compare', title: compareTitle, description: compareDescription, appHtml: renderCompare()});
 
 const benchmarksPath = staticPage({
@@ -167,7 +167,7 @@ const questionsPath = staticPage({
 
 const checks = [
   [templatePath, 'Tell Hermes once'],
-  [comparePath, 'How Teresis compares to Mem0, Zep, Letta and others'],
+  [comparePath, 'How does Teresis compare with other memory tools?'],
   [benchmarksPath, 'LoCoMo retrieval'],
   [questionsPath, 'Does Teresis send my data anywhere?'],
 ];
@@ -181,7 +181,7 @@ for (const page of ANSWERS) {
     faq: {question: page.question, answer},
     copy: true,
   });
-  checks.push([path, page.command.code.replace(/&/g, '&amp;').replace(/"/g, '&quot;')]);
+  checks.push([path, escapeAttr(page.command.code).replace(/'/g, '&#x27;')]);
 }
 
 for (const [file, needle] of checks) {
