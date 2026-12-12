@@ -13,7 +13,8 @@ import re
 from collections import Counter
 from itertools import islice
 
-from . import clients, decisions, hermes_capture, lessons, provenance, rendering, secrets, threats
+from . import clients, lessons, rendering, secrets
+from .facts import ScopeFacts, safe_label
 from .memory import Memory
 from .schema import _execute_schema
 from .store import _corrections
@@ -70,47 +71,17 @@ def _digest(row):
     return hashlib.sha256(json.dumps(data, ensure_ascii=False).encode()).digest()[:16]
 
 
-def _label(value, size):
-    label = rendering.prompt_label(value)
-    if threats.first_threat(label) or provenance.wrapper_shaped(label) or secrets.contains_secret(label):
-        return ""
-    return rendering.trim(label, size)
-
-
 def preview(memory: Memory) -> dict:
     """A single-line summary of a caller-approved row, without lesson procedures or metadata."""
     content = lessons.summary(memory.content, memory.kind, memory.meta)
     content = rendering.prompt_text(secrets.redact_secrets(content)[0])
     return {"id": memory.id, "revision": memory.revision,
-            "kind": _label(memory.kind, 40), "key": _label(memory.key, 96) if memory.key else None,
+            "kind": safe_label(memory.kind, 40), "key": safe_label(memory.key, 96) if memory.key else None,
             "pinned": memory.pinned, "content": rendering.trim(content, 240),
             "created_at": memory.created_at}
 
 
-class _Projection:
-    """Apply the same clock, scope and disclosure checks to reads, saves and links."""
-
-    def __init__(self, store, scope):
-        self.store = store
-        self.scope = scope
-        self.now = store._read_time()
-        self.states = decisions.live_states(store, [scope], now=self.now)
-
-    def _safe(self, m):
-        return (self.states.get(m.id) is not False and m.kind not in ("episode", "candidate")
-                and m.source != hermes_capture.NATIVE and isinstance(m.meta, dict)
-                and not m.meta.get("capture_id") and not m.meta.get("native_digest")
-                and m.id and (re.fullmatch("[0-9a-f]{16}", m.id) or _label(m.id, 128) == m.id)
-                and provenance.injectable(m.kind, m.content, m.meta, m.source)[0])
-
-    def _link(self, mid):
-        row = self.store._conn.execute(
-            "SELECT * FROM memories WHERE scope=? AND id=? AND deleted_at IS NULL "
-            "AND (expires_at IS NULL OR expires_at>?)", (self.scope, mid, self.now)).fetchone()
-        if row and self._safe(memory := Memory.from_row(row)):
-            return memory
-        return None
-
+class _Projection(ScopeFacts):
     def _rows(self, recent):
         conn = self.store._conn
         active = "m.superseded_by IS NULL AND m.deleted_at IS NULL AND (m.expires_at IS NULL OR m.expires_at>?)"
@@ -132,7 +103,7 @@ class _Projection:
 
     def _visible(self, m):
         # Heuristic corrections suppress old facts only while the correction is visible.
-        return self._safe(m) and not any((fix := self._link(mid)) and not fix.retired for mid in _corrections(m))
+        return self.allows(m) and not any((fix := self.linked(mid)) and not fix.retired for mid in _corrections(m))
 
     def highlights(self, limit):
         for row in self._rows(limit):
@@ -162,7 +133,7 @@ class _Projection:
             mid = start
             while mid not in current and mid not in resolved and mid not in path:
                 path.add(mid)
-                link = self._link(mid)
+                link = self.linked(mid)
                 if link is None or link.superseded_by is None:
                     break
                 mid = link.superseded_by

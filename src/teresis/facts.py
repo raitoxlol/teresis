@@ -1,0 +1,38 @@
+"""Disclosure checks shared by project summaries, checkpoints and cited answers."""
+
+import re
+
+from . import decisions, hermes_capture, provenance, rendering, secrets, threats
+from .memory import Memory
+
+
+def safe_label(value, size):
+    label = rendering.prompt_label(value)
+    if threats.first_threat(label) or provenance.wrapper_shaped(label) or secrets.contains_secret(label):
+        return ""
+    return rendering.trim(label, size)
+
+
+class ScopeFacts:
+    """Apply the same clock, scope and disclosure checks to reads, saves and links."""
+
+    def __init__(self, store, scope):
+        self.store = store
+        self.scope = scope
+        self.now = store._read_time()
+        self.states = decisions.live_states(store, [scope], now=self.now)
+
+    def allows(self, m):
+        return (self.states.get(m.id) is not False and m.kind not in ("episode", "candidate")
+                and m.source != hermes_capture.NATIVE and isinstance(m.meta, dict)
+                and not m.meta.get("capture_id") and not m.meta.get("native_digest")
+                and m.id and (re.fullmatch("[0-9a-f]{16}", m.id) or safe_label(m.id, 128) == m.id)
+                and provenance.injectable(m.kind, m.content, m.meta, m.source)[0])
+
+    def linked(self, mid):
+        row = self.store._conn.execute(
+            "SELECT * FROM memories WHERE scope=? AND id=? AND deleted_at IS NULL "
+            "AND (expires_at IS NULL OR expires_at>?)", (self.scope, mid, self.now)).fetchone()
+        if row and self.allows(memory := Memory.from_row(row)):
+            return memory
+        return None
