@@ -58,7 +58,7 @@ def live_memory(store, scope, memory_id):
         raise ValueError("expected a memory ID")
     row = store.get(memory_id)
     if (row is None or row.scope != scope or row.superseded_by is not None or row.deleted_at is not None
-            or (row.expires_at is not None and row.expires_at <= store.clock())):
+            or (row.expires_at is not None and row.expires_at <= store._read_time())):
         raise ValueError("no active memory with that ID in this scope")
     return row
 
@@ -233,7 +233,7 @@ def _tasks(store, scope):
 
     if not store._q("SELECT 1 FROM sqlite_master WHERE type='table' AND name='handoffs'"):
         return
-    now = store.clock()
+    now = store._read_time()
     support = None
     # Drive the join from the small set of offers. Otherwise the timeline
     # index can make SQLite visit every ordinary memory in the project.
@@ -301,18 +301,24 @@ def inbox(store, scope, client, *, writable, state="open", limit=20, offset=0):
         raise ValueError("offset must be a nonnegative integer")
     items = []
     total = used = 0
+    next_step = None
     for item in _tasks(store, scope):
         if state != "all" and _done(item) != (state == "done"):
             continue
         total += 1
+        item["action"] = _action(item, client, writable)
+        if next_step is None and item["action"] not in ("read", "wait", "done"):
+            next_step = {"kind": "handoff", "id": item["id"], "action": item["action"]}
         if total <= offset or len(items) >= limit or used >= 18_000:
             continue
-        item["action"] = _action(item, client, writable)
         used += len(json.dumps(item, ensure_ascii=False)) + 2
         if used <= 18_000:
             items.append(item)
     end = offset + len(items)
-    return {"items": items, "total": total, "more": end < total, "next_offset": end if end < total else None}
+    page = {"items": items, "total": total, "more": end < total, "next_offset": end if end < total else None}
+    if next_step:
+        page["next"] = next_step
+    return page
 
 
 def _implicit_id(store, scope):

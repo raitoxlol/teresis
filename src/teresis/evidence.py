@@ -485,7 +485,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     opts = options or PacketOptions()
     scopes = tuple(scopes)
     p = Packet(query="", scopes=scopes, limit=min(MAX_ITEMS, int(limit)), budget=int(budget),
-               inherit=bool(inherit), _now=store.clock())
+               inherit=bool(inherit))
     if not scopes:
         p.empty_reason = OUT_OF_SCOPE
         return p
@@ -502,6 +502,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     p.text = INJECT_LEAD
     p.query = _secrets.redact_secrets(query)[0]
     with store._snapshot():
+        p._now = store._read_time()
         return _populate(store, p, opts, profile_user_scope)
 
 
@@ -665,7 +666,7 @@ def _explain_misses(store, p: Packet, episode_stage: str, shadowed_user_keys: Se
     Read-only. Content of forgotten or out-of-scope rows is never shown."""
     seen = set(p._ids) | {d.id for d in p.dropped}
     allowed = ({s for scope in p.scopes for s in scope_chain(scope)} if p.inherit else set(p.scopes))
-    now = store.clock()
+    now = p._now
     for m in store.lexical_matches(p.query, limit=50):
         if m.id in seen:
             continue

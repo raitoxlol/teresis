@@ -76,12 +76,15 @@ class Project:
         if type(limit) is not int or not 1 <= limit <= 8:
             raise ValueError("limit must be an integer from 1 to 8")
         with self._access() as writable:
-            result = {"scope": self.scope, "as_of": self.store.clock()}
+            result = {"scope": self.scope, "as_of": self.store._read_time()}
             shown = set()
             if self.client:
                 blocked = decisions.review_queue(self.store, self.scope, limit=limit)
                 tasks = handoff.inbox(self.store, self.scope, self.client, writable=writable, limit=limit)
-                result.update(blocked=blocked, handoffs=tasks, next=_next(blocked, tasks))
+                next_step = tasks.pop("next", None)
+                if blocked["items"]:
+                    next_step = {"kind": "decision", "id": blocked["items"][0]["id"], "action": "inspect"}
+                result.update(blocked=blocked, handoffs=tasks, next=next_step)
                 shown.update(row["id"] for row in tasks["items"])
             if since is not None:
                 changes = checkpoints.changes(self.store, self.scope, since, client=self.client, limit=limit)
@@ -90,12 +93,3 @@ class Project:
             facts = checkpoints.highlights(self.store, self.scope, limit=limit + len(shown))
             result["highlights"] = [row for row in facts if row["id"] not in shown][:limit]
             return result
-
-
-def _next(blocked, tasks):
-    if blocked["items"]:
-        return {"kind": "decision", "id": blocked["items"][0]["id"], "action": "inspect"}
-    for item in tasks["items"]:
-        if item["action"] not in ("read", "wait"):
-            return {"kind": "handoff", "id": item["id"], "action": item["action"]}
-    return None

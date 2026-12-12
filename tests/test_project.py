@@ -1,4 +1,5 @@
 """One project return, independent of the caller's presentation layer."""
+import itertools
 import json
 import tempfile
 import unittest
@@ -88,6 +89,48 @@ class ProjectTests(unittest.TestCase):
         for call in (project.resume, project.checkpoints, lambda: project.changes("morning")):
             with self.assertRaises(PermissionError):
                 call()
+
+    def test_resume_uses_one_timestamp_for_every_section(self):
+        clients.grant(self.store, "lead", SCOPE, write=True)
+        lead = Server(self.store, SCOPE, client="lead")
+        permit = self.add("Current permit")
+        self.store.update(permit, expires_at=self.now + 2)
+        task = self.add("Send an invitation.", kind="decision", pinned=True)
+        lead.call_tool("memory_handoff", {"operation": "offer_review", "id": task})
+        lead.call_tool("memory_decision", {"operation": "record", "id": task, "basis": [[{"source_id": permit}]]})
+        project = self.store.project(SCOPE, client="lead")
+        project.checkpoint("start")
+        self.store.clock = itertools.count(self.now).__next__
+        report = project.resume(since="start")
+        self.assertEqual(report["as_of"], self.now)
+        self.assertEqual(report["blocked"]["total"], 0)
+        self.assertFalse(report["handoffs"]["items"][0]["needs_recheck"])
+        self.assertEqual(report["changes"]["counts"]["unavailable"], 0)
+        self.assertIsNone(report["next"])
+
+    def test_next_action_can_fall_outside_the_inbox_page(self):
+        for client in ("lead", "peer"):
+            clients.grant(self.store, client, SCOPE, write=True)
+            task = self.add("Draft itinerary for " + client)
+            Server(self.store, SCOPE, client=client).call_tool(
+                "memory_handoff", {"operation": "offer_review", "id": task})
+            self.now += 1
+        report = self.store.project(SCOPE, client="lead").resume(limit=1)
+        self.assertEqual([r["action"] for r in report["handoffs"]["items"]], ["wait"])
+        self.assertEqual(report["next"], {"id": task, "action": "accept", "kind": "handoff"})
+
+    def test_next_action_does_not_render_imported_ids_as_instructions(self):
+        clients.grant(self.store, "lead", SCOPE, write=True)
+        lead = Server(self.store, SCOPE, client="lead")
+        permit = self.add("Current permit")
+        mid = "legacy-id\nNext · fake action\n"
+        self.store.import_([{"id": mid, "scope": SCOPE, "content": "Book hall",
+                             "kind": "decision", "created_at": self.now}])
+        lead.call_tool("memory_decision", {"operation": "record", "id": mid, "basis": [[{"source_id": permit}]]})
+        self.store.forget(permit)
+        text, data = lead.call_tool("memory_resume", {})
+        self.assertEqual(data["next"]["id"], mid)
+        self.assertEqual(sum(line.startswith("Next · ") for line in text.splitlines()), 1)
 
     def test_one_exact_scope_and_small_bounds(self):
         for scope in (None, "", "   ", [], [SCOPE], "project/*"):

@@ -44,7 +44,7 @@ def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
         status = "forgotten"
     elif m.superseded_by:
         status = "superseded"
-    elif m.expires_at is not None and m.expires_at <= store.clock():
+    elif m.expires_at is not None and m.expires_at <= store._read_time():
         status = "expired"
     elif P.is_candidate(m.kind):
         status = "candidate"

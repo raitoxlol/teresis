@@ -1,5 +1,6 @@
 """What a returning agent sees when the basis of a decision stops holding."""
 
+import itertools
 import unittest
 
 from teresis import MemoryStore, clients, evidence
@@ -45,6 +46,23 @@ class DecisionGuidanceTests(unittest.TestCase):
         self.assertNotIn(mid, packet.ids)
         self.assertEqual({d.reason for d in packet.dropped if d.id == mid}, {"needs_recheck"})
         self.assertEqual(self.store.get(mid).access_count, 0)
+
+    def test_pinned_decision_cannot_outlive_its_gate_during_context_assembly(self):
+        mid = self.decision()
+        self.store.update(mid, expires_at=self.now + 1)
+        self.store.forget(self.permit)
+        self.store.clock = itertools.count(self.now).__next__
+        self.assertNotIn(BOOKING, self.store.context(SCOPE, touch=False))
+
+    def test_inspect_terms_and_support_use_the_same_clock(self):
+        mid = self.decision()
+        self.store.update(self.permit, expires_at=self.now + 1)
+        self.store.clock = itertools.count(self.now).__next__
+        args = {"operation": "inspect", "id": mid}
+        response = self.server.call_tool("memory_decision", args)[1]
+        self.assertEqual(response["terms"][0]["status"], "met")
+        self.assertTrue(response["supported"])
+        self.assertFalse(self.server.call_tool("memory_decision", args)[1]["supported"])
 
     def test_explicit_receipt_keeps_record_and_explains_withdrawal(self):
         mid = self.decision()

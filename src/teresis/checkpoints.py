@@ -93,7 +93,7 @@ class _Projection:
     def __init__(self, store, scope):
         self.store = store
         self.scope = scope
-        self.now = store.clock()
+        self.now = store._read_time()
         self.states = decisions.live_states(store, [scope], now=self.now)
 
     def _safe(self, m):

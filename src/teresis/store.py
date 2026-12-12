@@ -259,6 +259,7 @@ class MemoryStore:
         self._pending_scrub = False
         self._wal_scrub_pending = False
         self._link_explicit = False  # memory_entities.explicit is known to exist
+        self._snapshot_time: float | None = None
         self._snapshot_depth = 0  # inside _snapshot(): the connection must not be swapped
         self._term_cache = _TermCache()
         # (where, params, generation) -> ((visible rows, average length), {term: document count})
@@ -516,6 +517,8 @@ class MemoryStore:
                 yield self._conn
             finally:
                 self._snapshot_depth -= 1
+                if not self._snapshot_depth:
+                    self._snapshot_time = None
                 if self._conn.in_transaction:  # a fatal error may already have ended it
                     self._conn.execute("RELEASE teresis_read")
 
@@ -524,9 +527,18 @@ class MemoryStore:
             self._ensure_fresh()
             return self._conn.execute(sql, params).fetchall()
 
+    def _read_time(self) -> float:
+        """Nested reads share one expiry boundary until the outer snapshot ends."""
+        with self._lock:
+            if not self._snapshot_depth:
+                return self.clock()
+            if self._snapshot_time is None:
+                self._snapshot_time = self.clock()
+            return self._snapshot_time
+
     def _active_sql(self, alias: str = "m", as_of: float | None = None) -> tuple[str, list[Any]]:
         if as_of is None:
-            now = self.clock()
+            now = self._read_time()
             return _LIVE_SQL.format(a=alias), [now]
         return (
             f"{alias}.created_at <= ? AND ({alias}.superseded_at IS NULL OR {alias}.superseded_at > ?) "
@@ -1816,7 +1828,7 @@ class MemoryStore:
             return self._browse(where, params, k, budget_tokens, touch and as_of is None, rest, native,
                                 limit=browse_limit, scopes=scopes, chronological=chronological, unpacked=unpacked)
 
-        now = self.clock() if as_of is None else as_of
+        now = self._read_time() if as_of is None else as_of
         tw = _temporal.parse_time_window(query, now) if w.temporal > 0 else None
         subs = T.sub_queries(query) if w.sub_query > 0 else []
 
@@ -2781,15 +2793,6 @@ class MemoryStore:
                 if remaining < min_line:
                     return
 
-        active, aparams = self._active_sql()
-        active += " AND m.source IS NOT ?"
-        aparams.append(_capture.NATIVE)
-        _, scopes = self._scope_filter(scope, inherit)
-        prompt_only = tuple(exclude_kinds or ()) == ("episode", "candidate")
-        if exclude_kinds and not prompt_only:
-            active += f" AND m.kind NOT IN ({','.join('?' * len(exclude_kinds))})"
-            aparams.extend(exclude_kinds)
-
         def candidates(c: sqlite3.Connection, pinned: bool) -> Iterator[Memory]:
             rows = self._ordered_rows(c, scopes, f"m.pinned=? AND {active}", [pinned, *aparams],
                                       prompt_only=prompt_only)
@@ -2798,6 +2801,15 @@ class MemoryStore:
                     yield m
 
         with self._snapshot() as c:
+            active, aparams = self._active_sql()
+            active += " AND m.source IS NOT ?"
+            aparams.append(_capture.NATIVE)
+            _, scopes = self._scope_filter(scope, inherit)
+            prompt_only = tuple(exclude_kinds or ()) == ("episode", "candidate")
+            if exclude_kinds and not prompt_only:
+                active += f" AND m.kind NOT IN ({','.join('?' * len(exclude_kinds))})"
+                aparams.extend(exclude_kinds)
+
             states = live_states(self, scopes)
             hits, parents = [], {}
             if query:

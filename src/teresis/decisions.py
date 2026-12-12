@@ -144,7 +144,7 @@ def live_states(store, scopes, *, now=None) -> dict[str, bool]:
     """
     if not scopes or not installed(store):
         return {}
-    now = store.clock() if now is None else now
+    now = store._read_time() if now is None else now
     # Start with declared subjects. The opposite join order scans every ordinary
     # fact in a project even when it has only one decision.
     rows = store._q(
@@ -160,7 +160,7 @@ def support(store, subject):
     """None for no declared basis, otherwise the live support status."""
     if not installed(store) or not store._q("SELECT 1 FROM decision_terms WHERE subject=? LIMIT 1", (subject,)):
         return None
-    return bool(store._q("SELECT 1 FROM decision_support WHERE subject=? AND valid_until>? LIMIT 1", (subject, store.clock())))
+    return bool(store._q("SELECT 1 FROM decision_support WHERE subject=? AND valid_until>? LIMIT 1", (subject, store._read_time())))
 
 
 def record(store, scope, subject, groups):
@@ -232,9 +232,10 @@ def _checks(store, scope, subjects, now):
 
 
 def inspect(store, scope, subject):
-    live_memory(store, scope, subject)
-    terms = _checks(store, scope, [subject], store.clock()).get(subject, [])
-    return {"id": subject, "supported": support(store, subject), "terms": terms}
+    with store._snapshot():
+        live_memory(store, scope, subject)
+        terms = _checks(store, scope, [subject], store._read_time()).get(subject, [])
+        return {"id": subject, "supported": support(store, subject), "terms": terms}
 
 
 def review_queue(store, scope, *, state="blocked", limit=20, offset=0):
@@ -245,7 +246,7 @@ def review_queue(store, scope, *, state="blocked", limit=20, offset=0):
         raise ValueError("limit must be an integer from 1 to 100")
     if type(offset) is not int or not 0 <= offset < 2**63:
         raise ValueError("offset must be a nonnegative integer")
-    now = store.clock()
+    now = store._read_time()
     states = live_states(store, [scope], now=now)
     subjects = sorted((mid for mid, ok in states.items() if state == "all" or ok == (state == "supported")),
                       key=lambda mid: (states[mid], mid))
@@ -276,7 +277,7 @@ def recheck(store, scope, changed_id=None, after=0):
         "AND (m.expires_at IS NULL OR m.expires_at>:now) AND i.seq>:after "
         "AND (:changed IS NULL OR i.previous_id=:changed OR (i.replacement_id=:changed "
         "AND (i.pending=0 OR successor.id IS NOT NULL))) ORDER BY i.seq LIMIT 101",
-        {"scope": scope, "now": store.clock(), "after": after, "changed": changed_id})
+        {"scope": scope, "now": store._read_time(), "after": after, "changed": changed_id})
     page = rows[:100]
     return {"rechecks": [dict(r) for r in page], "cursor": page[-1]["seq"] if page else after,
             "more": len(rows) > len(page)}
