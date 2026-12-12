@@ -78,11 +78,12 @@ class AnswerTests(unittest.TestCase):
                                                     tokens=0, budget_tokens=800))
 
     def test_tag_only_hits_cannot_crowd_out_a_complete_answer(self):
-        actual = self.add("Garnet is our archive tier. " + "Regular storage is under review. " * 21,
+        actual = self.add("Garnet is our archive tier in us-west-2. " + "Regular storage is under review. " * 21,
                           importance=0.1)
         self.store.import_([{"scope": "global", "id": str(i), "content": f"Unrelated {i}", "importance": 1.0,
-                             "created_at": i, "tags": ["garnet"], "pinned": True} for i in range(100)])
-        self.assertEqual([item["id"] for item in self.ask("Garnet")["items"]], [actual])
+                             "created_at": i, "tags": ["garnet", "us-west-2"], "pinned": True} for i in range(100)])
+        for query in ("Garnet", "us-west-2"):
+            self.assertEqual([item["id"] for item in self.ask(query)["items"]], [actual])
 
     def test_sparse_questions_need_no_scope_wide_index_build(self):
         self.store.import_([{"scope": "global", "id": str(i), "content": f"Station {i} has electric wagons.",
@@ -103,6 +104,26 @@ class AnswerTests(unittest.TestCase):
         result = self.ask("What is the spring launch date?", limit=1)
         self.assertEqual([i["id"] for i in result["items"]], [launch])
 
+    def test_visible_coverage_ignores_hidden_lesson_fields(self):
+        launch = self.add("Saturday is the spring launch date.")
+        self.add("Use the spring launch checklist.", kind="lesson", pinned=True, meta={"lesson": {
+            "trigger": "date", "steps": ["Check banner"], "checks": ["Read footer"]}})
+        selected = self.ask("spring launch date", limit=1)
+        self.assertEqual([i["id"] for i in selected["items"]], [launch])
+
+    def test_hidden_matches_do_not_fill_the_direct_evidence_limit(self):
+        launch = self.add("Saturday is the spring launch date.")
+        for i in range(55):
+            self.add(f"Checklist {i}", kind="lesson", pinned=True, meta={"lesson": {
+                "trigger": "spring launch date", "steps": ["Read footer"], "checks": ["Verify date"]}})
+        result = self.ask("spring launch date")
+        self.assertEqual([i["id"] for i in result["items"]], [launch])
+
+    def test_initial_capitals_do_not_suppress_valid_inflections(self):
+        self.add("Payments accepted via these methods include Visa.")
+        self.assertEqual(self.ask("Payment methods")["status"], "found")
+        self.assertEqual(self.ask("payment methods")["status"], "found")
+
     def test_require_the_named_subject_even_at_the_start_of_the_record(self):
         self.add("Kestrel worker listens on port 6600.")
         self.assertEqual(self.ask("Which port does the Falcon worker listen on?")["status"], "no_match")
@@ -118,10 +139,17 @@ class AnswerTests(unittest.TestCase):
 
     def test_technical_version_questions_need_a_version_in_visible_evidence(self):
         self.add("We use Python to run tests.")
+        self.add("We use Python on 12 servers.")
         self.assertEqual(self.ask("Which Python version?")["status"], "no_match")
         mid = self.add("Use Python 3.12.1 for building.")
         self.assertEqual([r["id"] for r in self.ask("Which Python version?")["items"]], [mid])
         self.assertEqual(self.ask("Which Ruby version?")["status"], "no_match")
+
+    def test_only_eligible_version_matches_can_fill_the_candidate_limit(self):
+        mid = self.add("Python version 3.12.1.")
+        for n in range(55):
+            self.add(f"Python test module {n} under review.", pinned=True)
+        self.assertEqual([r["id"] for r in self.ask("Which Python version?")["items"]], [mid])
 
     def test_configuring_an_embedder_cannot_strengthen_lexical_evidence(self):
         self.add("The team launch date is March.")

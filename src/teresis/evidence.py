@@ -238,9 +238,10 @@ def _capitalized(word: str) -> bool:
     return len(word) >= 2 and word[0].isupper() and not word.isupper() and word.casefold() not in _NOISE
 
 
-def named_terms(query: str) -> set[str]:
-    """A short lookup can start with its subject, as in 'Falcon worker port'."""
-    return {word.casefold() for word, _, _ in _words(query) if _capitalized(word)}
+def named_terms(query: str, *, include_initial: bool) -> set[str]:
+    """Include the leading subject when a partial lookup could miss 'Falcon' in 'Falcon worker port'."""
+    return {word.casefold() for word, initial, possessive in _words(query)
+            if (include_initial or not initial or possessive) and _capitalized(word)}
 
 
 def _name_pairs(text: str) -> list[tuple[str, str, int]]:

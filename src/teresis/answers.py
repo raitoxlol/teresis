@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import heapq
 import json
 import re
 import unicodedata
@@ -56,16 +57,23 @@ def _words(m):
     return text.tokens(visible) + text.tokens(re.sub(r"[._/-]", " ", m.key or ""))
 
 
-def _relevant(names, terms, m, version):
+def _has_version(m, terms):
+    for field in (m.content, re.sub(r"[._/-]", " ", m.key or "")):
+        words = text.tokens(field, keep_stopwords=True)
+        if "version" in words or any(before in terms and re.fullmatch(r"v?\d+(?:\.\d+)*", value)
+                                     for before, value in zip(words, words[1:])):
+            return True
+    return False
+
+
+def _coverage(names, terms, m, version):
     words = _words(m)
     if names and names.isdisjoint(words):
-        return False
-    if version and "version" not in words and not any(
-            before in terms and re.fullmatch(r"v?\d+(?:\.\d+)*", value)
-            for before, value in zip(words, words[1:])):
-        return False
+        return 0
+    if version and not _has_version(m, terms):
+        return 0
     matches = sum(any(evidence.term_covers(q, w) for w in words) for q in terms)
-    return matches >= min(2, len(terms))
+    return matches if matches >= min(2, len(terms)) else 0
 
 
 def _links(m):
@@ -148,14 +156,17 @@ def _match_term(term, spellings):
             forms.setdefault(text.porter_stem(term + suffix), term + suffix)
     if term in spellings:
         forms[spellings[term]] = spellings[term]
-    return "{content key}:(" + " OR ".join(f'"{word}"' for word in forms.values()) + ")"
+    return "{content key}:(" + " OR ".join(text._quote(word) for word in forms.values()) + ")"
 
 
 def _candidates(store, query, terms, scopes, shadow):
-    """Find evidence using only visible words. Keep the full lexical ranker for complex input."""
-    if len(terms) > 12 or not all(t.isalnum() for t in terms):
-        return store.recall(" ".join(terms), scope=scopes, inherit=False, k=50, exclude_kinds=("episode", "candidate"),
+    """Yield a coverage upper bound, stable tie-breakers and a candidate in descending rank."""
+    if len(terms) > 12:
+        hits = store.recall(" ".join(terms), scope=scopes, inherit=False, k=50, exclude_kinds=("episode", "candidate"),
                             touch=False, expand_entities=False, lexical_only=True, shadowed_user_keys=shadow)
+        for index, hit in enumerate(hits):
+            yield len(terms), (-index,), hit
+        return
 
     # Short questions require every term. Longer ones need at least two and
     # favor records that match more. Never use corpus-wide BM25 across grants.
@@ -168,19 +179,26 @@ def _candidates(store, query, terms, scopes, shadow):
                 spellings[folded] = word
     probes = [_match_term(t, spellings) for t in terms]
     if len(probes) <= 2:
-        hits = "SELECT rowid AS rid, 1 AS coverage FROM memories_fts WHERE memories_fts MATCH ?"
+        hits = f"SELECT rowid AS rid, {len(probes)} AS coverage FROM memories_fts WHERE memories_fts MATCH ?"
         probes = [" AND ".join(probes)]
     else:
         rows = " UNION ALL ".join("SELECT rowid AS rid FROM memories_fts WHERE memories_fts MATCH ?" for _ in probes)
         hits = f"SELECT rid, count(*) AS coverage FROM ({rows}) GROUP BY rid HAVING count(*)>=2"
     active, times = store._active_sql()
     allowed, params = store._scope_filter(scopes, False, shadowed_user_keys=shadow)
+    # Sort row addresses, not the entire contents of a large project.
     rows = store._conn.execute(f"""
-        SELECT m.* FROM ({hits}) f CROSS JOIN memories m ON m.rowid=f.rid
+        SELECT m.rowid, f.coverage FROM ({hits}) f CROSS JOIN memories m ON m.rowid=f.rid
         WHERE {active} AND {allowed} AND m.kind NOT IN ('episode','candidate','capture') AND m.source IS NOT ?
-        ORDER BY f.coverage DESC, m.pinned DESC, m.importance DESC, m.created_at DESC, m.rowid
-        LIMIT 50""", [*probes, *times, *params, hermes_capture.NATIVE])
-    return [Memory.from_row(row) for row in rows]
+        ORDER BY f.coverage DESC, m.pinned DESC, m.importance DESC, m.created_at DESC, m.rowid""",
+        [*probes, *times, *params, hermes_capture.NATIVE])
+    while page := rows.fetchmany(50):
+        ids = json.dumps([rid for rid, _ in page])
+        loaded = {r["rowid"]: r for r in store._conn.execute(
+            "SELECT rowid,* FROM memories WHERE rowid IN (SELECT value FROM json_each(?))", (ids,))}
+        for rid, coverage in page:
+            hit = Memory.from_row(loaded[rid])
+            yield coverage, (hit.pinned, hit.importance, hit.created_at, -rid), hit
 
 
 def _collect(store, query, terms, scopes, profile):
@@ -203,11 +221,22 @@ def _collect(store, query, terms, scopes, profile):
             return _Record(shown, m.revision, *_slot(shown), frozenset(_links(shown)))
         return None
 
-    visible = {hit.id: r for hit in hits if (r := project(hit))}
+    names = evidence.named_terms(query, include_initial=len(terms) > 2).intersection(terms)
+    # A hidden lesson suffix can inflate the index score. Only displayed
+    # words earn coverage, and excluded rows never fill the candidate limit.
+    best = []
+    for upper, tie, hit in hits:
+        if len(best) == 50 and (upper, tie) <= best[0][0]:
+            break
+        record = project(hit)
+        if record and (score := _coverage(names, terms, record.memory, version)):
+            heapq.heappush(best, ((score, tie), record))
+            if len(best) > 50:
+                heapq.heappop(best)
+    visible = {r.memory.id: r for _, r in sorted(best, reverse=True)}
     strong = store.abstain_weak(needle, [r.memory for r in visible.values()], scope=scopes,
                                 inherit=False, lexical_only=True)
-    names = evidence.named_terms(query).intersection(terms)
-    records = {m.id: visible[m.id] for m in strong if _relevant(names, terms, m, version)}
+    records = {m.id: visible[m.id] for m in strong}
     if not records:
         return [], {}
 
