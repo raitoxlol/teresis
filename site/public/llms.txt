@@ -12,6 +12,7 @@
 
 ## Developer questions
 
+- [Can Hermes remember facts without saving every chat?](https://www.raitox.tech/teresis/hermes-agent-memory) Import existing notes and turn off conversation capture.
 - [Can Claude Code and Codex share project facts?](https://www.raitox.tech/teresis/claude-code-codex-shared-memory) Set up local MCP clients and verify a fact across sessions.
 - [How do I correct a fact?](https://www.raitox.tech/teresis/stop-stale-facts) Use a stable key in the same scope to replace a value and retain its history.
 - [Can I save memory without an LLM?](https://www.raitox.tech/teresis/memory-without-llm) Run locally without a GPU or an embedding service.

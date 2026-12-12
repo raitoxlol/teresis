@@ -36,13 +36,19 @@ export function QuestionsPage() {
       <div className="page__head wrap">
         <PageIntro mood="day">
           <h1>Questions about <em>Teresis.</em></h1>
-          <p>What it stores, which agents can share it and where your data stays.</p>
+          <p>What Teresis costs, what it stores and how to share facts between agents.</p>
         </PageIntro>
       </div>
       <div className="wrap">
         <div className="grid">
           <div className="faq span-8">
-            {FAQ.map((item) => <div className="faq__item" key={item.q}><h2>{item.q}</h2><p><Inline text={item.a} /></p></div>)}
+            {FAQ.map(({q, a, link}) => (
+              <div className="faq__item" key={q}>
+                <h2>{q}</h2>
+                <p><Inline text={a} /></p>
+                {link && <a className="link" href={link.href.startsWith('https:') ? link.href : BASE + link.href} {...external(link.href)}>{link.label}</a>}
+              </div>
+            ))}
           </div>
         </div>
       </div>

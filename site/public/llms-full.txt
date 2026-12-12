@@ -32,6 +32,8 @@ First CLI activation imports existing MEMORY.md and USER.md entries without movi
 
 First CLI activation also saves subsequent conversation turns. Add `--no-capture-turns` to prevent or stop that capture. Omitting both capture flags keeps an existing setting. This does not erase prior records or change Hermes's own chat history.
 
+See the [Hermes setup and privacy guide](https://www.raitox.tech/teresis/hermes-agent-memory).
+
 The Hermes marketplace plugin is pinned independently at https://hermesagent.com/marketplace/teresis. Installing that plugin alone leaves turn capture off. Use one installation method per profile.
 
 ## Can Claude Code, Codex and Cursor share memory?

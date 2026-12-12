@@ -141,4 +141,7 @@ export const RESULTS_URL = `${GITHUB}/tree/main/bench/results`;
 
 // Latest published tag, independent of development versions.
 const version = 'v0.6.5';
+export const BREW = 'brew install raitoxlol/tap/teresis';
+export const UVX = `uvx --from git+https://github.com/raitoxlol/teresis.git@${version} teresis`;
+export const SETUP_MCP = 'teresis setup --only claude-code,codex,cursor';
 export const RELEASE = {version, date: '2026-12-10', url: `${GITHUB}/releases/tag/${version}`};

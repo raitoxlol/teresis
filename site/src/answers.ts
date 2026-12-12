@@ -1,11 +1,9 @@
 // Buyer-question pages, one per question. The first two sentences of `answer` answer the question.
-// Every number is copied from README.md and bench/results/*.json; every output line is real CLI output
-// from `python -m teresis` against an empty store. Do not add a number that is not in the repo.
+// Cite repository benchmarks separately from setup checks run with the released CLI.
 
-import {BENCHMARKS, GUIDE} from './data';
+import {BENCHMARKS, BREW, GUIDE, UVX} from './data';
 
 const PIPX = 'pipx install git+https://github.com/raitoxlol/teresis.git';
-const UVX = 'uvx --from git+https://github.com/raitoxlol/teresis teresis';
 
 export type AnswerLink = {label: string; href: string};
 
@@ -27,6 +25,61 @@ export type AnswerPageData = {
 };
 
 export const ANSWERS: AnswerPageData[] = [
+  {
+    slug: 'hermes-agent-memory',
+    title: 'Hermes Agent memory without saving every chat | Teresis',
+    description: 'Use Teresis with Hermes Agent to recall local facts, keep MEMORY.md and USER.md, and turn off conversation capture. No extra model or API key required.',
+    question: 'Can Hermes Agent remember facts without saving every chat?',
+    answer: [
+      'Yes. Teresis can look up saved facts in local SQLite before Hermes replies, even with conversation capture off.',
+      'Use \`--no-capture-turns\` when you activate Teresis. Hermes still keeps its own session history.',
+    ],
+    command: {
+      label: 'Keep notes and skip turn capture',
+      code: `${BREW}\nteresis hermes install --activate --profile default --no-capture-turns\nhermes --profile default memory status`,
+      note: 'Use Homebrew on macOS or Linux with an existing Hermes profile. Replace \`default\` in both commands if needed. Look for \`Provider: teresis\` and start a new session.',
+    },
+    how: [
+      {
+        title: 'Keep your existing notes',
+        body: 'First CLI activation imports \`MEMORY.md\` and \`USER.md\` and leaves both files in place. Add \`--no-import-existing\` to skip the copy. Teresis follows later changes made through the built-in memory tool.',
+      },
+      {
+        title: 'Choose what to record',
+        body: 'The CLI turns capture on at first activation unless you opt out. You can run the activation command above again to turn it off. Omit both capture flags to keep your current setting. The marketplace plugin alone starts with capture off.',
+      },
+      {
+        title: 'Try a decision in a new chat',
+        body: 'Ask Hermes to save “Atlas uses PostgreSQL 16” as a fact. Start a new chat and ask which database Atlas uses. Check the saved entry in \`teresis ui\` using the profile database path if you want to see the source.',
+      },
+      {
+        title: 'Know where facts live',
+        body: 'A new profile uses \`$HERMES_HOME/teresis/memory.db\` by default. Run \`teresis doctor --proof\` to check the provider, capture setting and file. Claude Code and Codex use a separate file unless you set up sharing.',
+      },
+    ],
+    evidence: {
+      title: 'What happened in a clean profile',
+      note: 'We activated the v0.6.5 CLI with one test entry in each notes file, then switched capture on and off. We checked the database and the original files without calling a chat model.',
+      rows: [
+        {label: 'Notes imported', value: '2 of 2'},
+        {label: 'Original files changed', value: '0 of 2'},
+        {label: 'After running --no-capture-turns again', value: 'Capture off'},
+      ],
+      source: {label: 'How to check your profile', href: `${GUIDE}#hermes-agent`},
+    },
+    limits: [
+      'For a few standing preferences, try the built-in Hermes notes first. Add Teresis for searchable facts, corrections and version history. It skips trivial prompts and can miss paraphrases.',
+      'With turn capture off, deliberately saved facts remain available. Turning it off leaves old records in place. It does not disable other Hermes features or change what your model provider receives.',
+      'Teresis costs $0. Local search needs no GPU, embedding model or API key. Recalled text still uses model context and optional hosted embeddings may incur charges.',
+      'The CLI respects existing database paths and will not replace another active external provider. The marketplace pins a separate version. Choose one install method for a profile.',
+    ],
+    related: [
+      {label: 'Hermes marketplace entry and version', href: 'https://hermesagent.com/marketplace/teresis'},
+      {label: 'Share local memory with Claude Code and Codex', href: 'claude-code-codex-shared-memory'},
+      {label: 'Correct a fact and keep its history', href: 'stop-stale-facts'},
+      {label: 'Compare local memory options', href: 'compare'},
+    ],
+  },
   {
     slug: 'claude-code-codex-shared-memory',
     title: 'Make Claude Code and Codex remember the same project facts',

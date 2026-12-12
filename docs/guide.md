@@ -399,6 +399,10 @@ Add `--no-capture-turns` to keep that off or to turn it off on an existing insta
 Use `--capture-turns` to turn it on. Omitting both flags preserves an existing setting.
 This controls future Teresis captures. It leaves older records and Hermes’s own session history alone.
 
+Run `teresis doctor --proof` and check the Hermes row for the selected provider, capture
+setting and file path. To inspect the imported entries in that database, run
+`teresis ui --db /absolute/path/to/memory.db` and select the relevant profile scopes.
+
 Use `--profile work` for a named profile, or add `--dry-run` to preview. The
 command uses the Hermes CLI on PATH (tested with Hermes 0.23.3), installs the local plugin, and
 shows the database it will use. Run the same command again after upgrading the CLI: it refreshes

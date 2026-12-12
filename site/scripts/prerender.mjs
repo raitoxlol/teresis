@@ -34,8 +34,10 @@ const SITE = 'https://www.raitox.tech/teresis';
 const HOME_URL = SITE;
 const COMPARE_URL = `${SITE}/compare`;
 const GITHUB = 'https://github.com/raitoxlol/teresis';
-const homeTitle = 'Teresis: local long-term memory for Hermes Agent';
-const homeDescription = 'Teresis is local long-term memory for Hermes Agent: facts recalled before each reply and kept in SQLite on your machine. Writes make zero LLM calls. Also works with Claude Code and Codex.';
+const homeTitle = template.match(/<title>([^<]+)<\/title>/)?.[1];
+const homeDescription = template.match(/<meta name="description" content="([^"]+)">/)?.[1];
+if (!homeTitle || !homeDescription) throw new Error('Missing home page title or description');
+const pageUrls = new Set([HOME_URL]);
 
 // One graph per page: the page itself, plus the application and its source code, which keep
 // stable ids so both pages describe the same entities.
@@ -54,20 +56,20 @@ function jsonLd({url, name, description, faq}) {
       '@type': 'SoftwareApplication',
       '@id': `${HOME_URL}#software`,
       name: 'Teresis',
-      description: 'Local long-term memory for Hermes Agent, also usable from Claude Code, Codex and other MCP clients. Memory lives in SQLite on your machine. Writes are deterministic and make zero LLM calls, and keyed facts keep their history.',
+      description: 'Teresis is a free, open-source memory provider for Hermes Agent and an MCP server for Claude Code, Codex and Cursor. It saves facts and their history in local SQLite without an LLM call.',
       url: HOME_URL,
       applicationCategory: 'DeveloperApplication',
-      operatingSystem: 'Linux, macOS, Windows',
+      operatingSystem: 'Linux, macOS',
       softwareRequirements: 'Python 3.10 or later',
       license: 'https://www.apache.org/licenses/LICENSE-2.0',
       isAccessibleForFree: true,
-      offers: {'@type': 'Offer', price: '0', priceCurrency: 'USD'},
+      offers: {'@type': 'Offer', price: 0, priceCurrency: 'USD'},
       image: `${SITE}/og-card.png`,
       softwareVersion: RELEASE.version.replace(/^v/, ''),
       dateModified: RELEASE.date,
       downloadUrl: `${GITHUB}/releases/latest`,
       installUrl: `${HOME_URL}#install`,
-      sameAs: [GITHUB],
+      sameAs: [GITHUB, 'https://hermesagent.com/marketplace/teresis'],
     },
     {
       '@type': 'SoftwareSourceCode',
@@ -114,6 +116,8 @@ const copyScript = `<script>document.addEventListener('click',async(e)=>{const b
 // JSON-LD graph, and no React bundle. Public enhancement scripts (navigation, forms) remain.
 function staticPage({slug, title, description, appHtml, faq, copy}) {
   const url = `${SITE}/${slug}`;
+  if (pageUrls.has(url)) throw new Error(`Duplicate page URL: ${url}`);
+  pageUrls.add(url);
   const t = escapeAttr(title);
   const d = escapeAttr(description);
   let html = inject(template, appHtml);
@@ -155,8 +159,8 @@ const benchmarksPath = staticPage({
 });
 const questionsPath = staticPage({
   slug: 'questions',
-  title: 'Questions about Teresis: data, install, agents and cost',
-  description: 'Short answers on what Teresis stores, whether it sends data anywhere, what it needs to run, which agents it works with and how to install it.',
+  title: 'Teresis pricing, installation, privacy and supported agents',
+  description: 'Teresis costs $0. Learn what runs locally, when model costs apply and how to set up Hermes Agent, Claude Code, Codex or Cursor.',
   appHtml: renderQuestions(),
   faq: asFaq(FAQ),
 });
@@ -183,6 +187,17 @@ for (const page of ANSWERS) {
 for (const [file, needle] of checks) {
   const html = readFileSync(file, 'utf8');
   if (!html.includes(needle)) throw new Error(`${file} is missing expected prerendered text: ${needle}`);
+}
+
+// Keep public discovery files in step with the pages and release that were actually built.
+const sitemap = readFileSync(resolve(root, 'dist/sitemap.xml'), 'utf8');
+const listed = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1]);
+if (listed.length !== pageUrls.size || [...pageUrls].some((url) => !listed.includes(url))) {
+  throw new Error('sitemap.xml must list each prerendered canonical URL exactly once');
+}
+for (const file of ['llms.txt', 'llms-full.txt']) {
+  const text = readFileSync(resolve(root, 'dist', file), 'utf8');
+  if (!text.includes(RELEASE.url)) throw new Error(`Update the release link in ${file} to ${RELEASE.version}`);
 }
 
 console.log(`Prerendered ${checks.length} pages: ${checks.map(([file]) => file.replace(`${root}/`, '')).join(', ')}`);
