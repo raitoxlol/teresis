@@ -135,7 +135,7 @@ async function resumeView(read) {
         <button class="quiet" data-action="overview">${icon("back")}Overview</button>
       </div></div>
       ${summary(counts)}${text}
-      ${data.items.map(m => memoryRow(m)).join("") || empty("No visible changes")}
+      ${data.items.map(m => memoryRow(m, {long: true})).join("") || empty("No visible changes")}
       ${paging({...data, total: added + revised + edited})}`;
   }
   const data = await read("resume", {limit: 6, brief: 1});
@@ -144,7 +144,7 @@ async function resumeView(read) {
       <div class="section-head"><h2>Pinned &amp; recent</h2>
         ${data.highlights.length ? copyButton("Copy brief", data.markdown) : ""}
       </div>
-      ${data.highlights.map(m => memoryRow(m)).join("") || empty("No highlights yet",
+      ${data.highlights.map(m => memoryRow(m, {long: true})).join("") || empty("No highlights yet",
         "Add a fact or pin a preference to find it here. Conversations and unreviewed notes stay out of this view.")}
       <button class="quiet" data-view="browse">Browse all ${icon("arrow")}</button>
     </section>
@@ -173,7 +173,7 @@ async function askView(read) {
   const notes = data.conflicts.map(pair => `<p class="subtle">${esc(pair.reason)} ·
     <code>${pair.ids.map(esc).join(" &amp; ")}</code></p>`).join("");
   return `<div class="section-head"><h2>${review ? "Needs review" : "Cited memories"}</h2>
-    ${data.items.length ? copyButton("Copy citations", data.text) : ""}</div>
+    ${data.items.length ? copyButton("Copy citations", data.text.replace(/^/gm, "    ")) : ""}</div>
     ${warning}${data.items.map(m => memoryRow(m, {cite: true, long: true})).join("")}${notes}`;
 }
 

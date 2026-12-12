@@ -57,10 +57,34 @@ async function inspectMeeting(p) {
   await p.locator("#detail .versions").waitFor();
 }
 
+async function switchWhileCopying(p) {
+  const opened = await p.evaluate(async () => {
+    let deny;
+    Object.defineProperty(navigator, "clipboard", {configurable: true, value: {
+      writeText: () => new Promise((_, reject) => { deny = reject; }),
+    }});
+    document.querySelector("[data-copy]").click();
+    const picker = document.querySelector("#scope");
+    picker.value = "project/westlake";
+    picker.dispatchEvent(new Event("change"));
+    deny();
+    await Promise.resolve();
+    return document.querySelector("#panel").open;
+  });
+  if (opened) {
+    errors.push("The old brief opened over another project");
+    await click(p, "Close");
+  }
+  await ready(p);
+  await p.locator("#scope").selectOption("project/atlas");
+  await ready(p);
+}
+
 async function exercise(url) {
   const p = await openTab(url);
   const peer = await openTab(url);
   // Keep even demo records off the machine's real clipboard.
+  await switchWhileCopying(p);
   await p.evaluate(() => Object.defineProperty(navigator, "clipboard", {
     configurable: true, value: {writeText: async text => { window.copied = text; }},
   }));
@@ -69,6 +93,7 @@ async function exercise(url) {
   assert.match(brief, /Project handover/);
   assert.match(brief, /Saturday/);
   assert.doesNotMatch(brief, /Friday|upper deck|Westlake/);
+  if (await p.locator(".clamp").count()) errors.push("Brief text can be clipped");
   await click(p, "Compare");
   await p.getByRole("heading", {name: "Since before-fieldwork"}).waitFor();
   assert.match(await p.locator(".summary:visible").last().textContent(), /1 revised/);
@@ -77,6 +102,7 @@ async function exercise(url) {
   assert.match(changes, /before-fieldwork/);
   assert.match(changes, /Saturday/);
   assert.doesNotMatch(changes, /Friday|upper deck|Westlake/);
+  if (await p.locator(".clamp").count()) errors.push("Changes can be clipped");
   await inspectMeeting(p);
   await click(p, "Preview restore");
   await button(p, "Restore as new version").waitFor();
@@ -115,6 +141,7 @@ async function exercise(url) {
   await click(p, "Copy citations");
   const conflict = await p.getByLabel("Text to copy").inputValue();
   for (const fact of ["Possible conflict", "blue", "green"]) assert(conflict.includes(fact));
+  if (!conflict.split("\n").every(line => line.startsWith("    "))) errors.push("Unquoted citation text");
   await click(p, "Close");
   await click(p, "New memory");
   const editor = p.locator("#panel");
@@ -126,13 +153,30 @@ async function exercise(url) {
   await editor.locator('[name="key"]').fill("climbing");
   await click(p, "Save memory");
   await click(p, "Edit");
-  await editor.locator("textarea").fill("The climbing group meets at 2 pm.");
+  await editor.locator("textarea").fill("The climbing group meets at 2 pm. ![map](https://example.org/map.png)");
   await click(p, "Save changes");
   await p.locator("#detail .large").filter({hasText: "2 pm"}).waitFor();
   await button(p, "Preview restore").waitFor();
+  await click(p, "Close");
+  await view(p, "ask");
+  await p.locator("#q").fill("climbing");
+  await p.locator("#q").press("Enter");
+  await click(p, "Copy citations");
+  const citation = await p.getByLabel("Text to copy").inputValue();
+  assert.match(citation, /!\[map\]/);
+  if (!citation.split("\n").every(line => line.startsWith("    "))) errors.push("Active Markdown in citation");
+  await click(p, "Close");
+  await p.locator(".memory-row").filter({hasText: "2 pm"}).click();
   await click(p, "Forget");
+  let intercept;
+  const stats = new Promise(resolve => { intercept = resolve; });
+  await p.route("**/api/stats", intercept, {times: 1});
   await click(p, "Forget memory");
+  const route = await stats;
   await editor.waitFor({state: "hidden"});
+  if (await button(p, "Copy citations").isVisible()) errors.push("Old citation available after Forget");
+  await route.continue();
+  await p.getByRole("heading", {name: "No clear match"}).waitFor();
   await view(p, "review");
   await click(p, "Promote");
   await click(editor, "Promote");

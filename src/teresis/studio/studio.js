@@ -106,8 +106,21 @@ function scopeOptions() {
   picker.title = state.scope || "All scopes";
 }
 
+function setResultsBusy(busy) {
+  const results = $("#results");
+  results.inert = busy;
+  results.setAttribute("aria-busy", String(busy));
+}
+
+function showLoading() {
+  $("#results").innerHTML = '<p class="loading">Loading…</p>';
+}
+
 async function refresh() {
   const id = ++refreshId;
+  pendingRead?.abort();
+  setResultsBusy(true);
+  showLoading();
   try {
     const [info, choices] = await Promise.all([api("stats"), api("scopes")]);
     if (id !== refreshId) return;
@@ -145,7 +158,7 @@ function navigate(view, query = "") {
 }
 
 function showError(err) {
-  $("#results").setAttribute("aria-busy", "false");
+  setResultsBusy(false);
   $("#results").innerHTML = `<div class="empty"><p role="alert">${esc(err.message)}</p>
     <button data-action="retry">Try again</button></div>`;
 }
@@ -163,10 +176,9 @@ async function load() {
     return total ? fetchPage({...params, offset: state.offset}) : page;
   };
   const results = $("#results");
-  results.setAttribute("aria-busy", "true");
-  results.inert = true;
+  setResultsBusy(true);
   const timer = setTimeout(() => {
-    if (!signal.aborted) results.innerHTML = '<p class="loading">Loading…</p>';
+    if (!signal.aborted) showLoading();
   }, 160);
   try {
     const html = await renderView(read);
@@ -177,10 +189,7 @@ async function load() {
     if (!signal.aborted) showError(err);
   } finally {
     clearTimeout(timer);
-    if (!signal.aborted) {
-      results.setAttribute("aria-busy", "false");
-      results.inert = false;
-    }
+    if (!signal.aborted) setResultsBusy(false);
   }
 }
 
@@ -219,7 +228,7 @@ async function copyReport(button) {
     await navigator.clipboard.writeText(text);
     toast("Copied to clipboard");
   } catch {
-    if (!button.isConnected || panel.open) return;
+    if (!button.isConnected || button.closest("[inert]") || panel.open) return;
     showPanel(button.textContent, `<p>Clipboard access is unavailable. Copy the selected text below.</p>
       <textarea readonly rows="12" aria-label="Text to copy">${esc(text)}</textarea>`);
     $("#detail textarea").select();
