@@ -103,7 +103,7 @@ def _replace_suffix(word: str, rules: tuple[tuple[str, str], ...]) -> str:
 @lru_cache(maxsize=65536)
 def porter_stem(word: str) -> str:
     """Porter stem of one case-folded word."""
-    if not 3 <= len(word.encode("utf-8", "surrogatepass")) <= 64:
+    if not 3 <= len(word.encode("utf-8", "surrogatepass")) <= 64 or word[-1].isdigit():
         return word
     w = word
     # 1a: plurals

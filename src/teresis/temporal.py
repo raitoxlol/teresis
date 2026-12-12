@@ -211,8 +211,8 @@ def with_saved_note(content: str, created_at: float, *, display_content: str | N
     return f"{shown} {saved_note(created_at)}" if has_relative_date(content) else shown
 
 
-def parse_as_of(value) -> float | None:
-    """Unix time for a time-travel query, or None.
+def parse_as_of(value, *, field: str = "as_of") -> float | None:
+    """Unix time for a retrieval boundary, or None.
 
     A number (or numeric string) is a unix timestamp; any other string is read as an
     ISO 8601 date or datetime, a naive one being UTC. Anything else raises ValueError.
@@ -220,9 +220,12 @@ def parse_as_of(value) -> float | None:
     import math
 
     def finite(v) -> float:
-        f = float(v)
-        if not math.isfinite(f):
-            raise ValueError(f"not a finite number: {v!r}")
+        try:
+            f = float(v)
+        except OverflowError:
+            raise ValueError(f"{field} is outside the supported range") from None
+        if isinstance(v, bool) or not math.isfinite(f):
+            raise ValueError(f"{field} must be a finite number, got {v!r}")
         return f
 
     if value is None or value == "":
@@ -240,7 +243,7 @@ def parse_as_of(value) -> float | None:
         try:  # python 3.10 fromisoformat knows neither "Z" nor lowercase "z"
             when = dt.datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text)
         except ValueError:
-            raise ValueError(f"as_of must be a unix time or an ISO 8601 date/datetime, got {value!r}") from None
+            raise ValueError(f"{field} must be a unix time or an ISO 8601 date/datetime, got {value!r}") from None
         if when.tzinfo is None:
             when = when.replace(tzinfo=dt.timezone.utc)
         return when.timestamp()

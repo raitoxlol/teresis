@@ -5,6 +5,7 @@ when run from ``teresis.pyz``, so ``teresis hermes install`` crashed with NotADi
 """
 
 import importlib.util
+import json
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,7 @@ _spec = importlib.util.spec_from_file_location("build_release", ROOT / "scripts"
 build_release = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(build_release)
 
-from teresis import hermes_setup  # noqa: E402
+from teresis import __version__, hermes_setup  # noqa: E402
 
 
 def _tree(root: Path) -> dict[str, bytes]:
@@ -28,6 +29,14 @@ def _tree(root: Path) -> dict[str, bytes]:
 
 
 class PackageFilesTest(unittest.TestCase):
+    def test_release_versions_match_across_install_routes(self):
+        self.assertIn(f'version = "{__version__}"', (ROOT / "pyproject.toml").read_text().splitlines())
+        self.assertIn(f"version: {__version__}", hermes_setup.package_text("plugin.yaml").splitlines())
+        registry = json.loads((ROOT / "server.json").read_text())
+        self.assertEqual(registry["version"], __version__)
+        package = next(item for item in registry["packages"] if item["identifier"] == "teresis")
+        self.assertEqual(package["version"], __version__)
+
     def test_package_tree_matches_the_directory_without_bytecode(self):
         self.assertEqual(hermes_setup.package_tree(), _tree(SRC / "teresis"))
         self.assertIn("plugin.yaml", hermes_setup.package_tree())
@@ -74,7 +83,6 @@ class ZipAppTest(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
 
     def test_release_builder_smoke_check_passes_and_catches_a_bad_app(self):
-        from teresis import __version__
         build_release.smoke_pyz(self.pyz, __version__)
         with self.assertRaises(SystemExit):
             build_release.smoke_pyz(self.pyz, "0.0.0-not-this")

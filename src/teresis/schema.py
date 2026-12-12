@@ -49,6 +49,27 @@ BEGIN
 END;
 """
 
+# These indexes can be added to older stores without changing their file format.
+_ACTIVE = "WHERE superseded_by IS NULL AND deleted_at IS NULL"
+_CONTEXT_KIND = "(kind NOT IN ('episode', 'candidate'))"
+_READ_INDEXES = {
+    "ix_mem_scope_active": f"(scope) {_ACTIVE}",
+    "ix_mem_superseded": "(superseded_by, created_at) WHERE superseded_by IS NOT NULL",
+    "ix_mem_episode_time": "(scope, created_at) WHERE kind='episode'",
+    "ix_mem_timeline": f"(scope, created_at DESC) {_ACTIVE}",
+    "ix_mem_browse": f"(scope, {_CONTEXT_KIND}, pinned DESC, importance DESC, updated_at DESC) {_ACTIVE}",
+    "ix_mem_expiry": "(expires_at) WHERE expires_at IS NOT NULL",
+    "ix_mem_conflict_links": """(scope) WHERE instr(meta,'"conflicts_with"')""",
+}
+
+
+def _read_indexes(conn: sqlite3.Connection) -> None:
+    existing = {row[1] for row in conn.execute("PRAGMA index_list(memories)")}
+    for name, definition in _READ_INDEXES.items():
+        if name not in existing:
+            conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON memories{definition}")
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS memories (
     id            TEXT PRIMARY KEY,
@@ -71,11 +92,8 @@ CREATE TABLE IF NOT EXISTS memories (
     superseded_at REAL,
     deleted_at    REAL
 );
-CREATE INDEX IF NOT EXISTS ix_mem_scope_active ON memories(scope) WHERE superseded_by IS NULL AND deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS ix_mem_key ON memories(scope, key) WHERE key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_mem_hash ON memories(scope, content_hash);
-CREATE INDEX IF NOT EXISTS ix_mem_superseded ON memories(superseded_by, created_at) WHERE superseded_by IS NOT NULL;
-CREATE INDEX IF NOT EXISTS ix_mem_episode_time ON memories(scope, created_at) WHERE kind='episode';
 
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     content, tags, key, content='memories', content_rowid='rowid',
@@ -146,14 +164,13 @@ CREATE INDEX IF NOT EXISTS relations_scope_pred ON relations(scope, predicate);
 """ + INDEX_SCHEMA
 
 
-def _add_link_explicit(conn: sqlite3.Connection) -> bool:
-    """Give a database created before ``memory_entities.explicit`` that column (no schema version
-    bump: older builds ignore it). False when it cannot be added now (read-only or busy)."""
+def _add_link_explicit(conn: sqlite3.Connection) -> None:
+    """Upgrade old databases. Only the opening probe may defer a failed migration."""
     try:
         conn.execute("ALTER TABLE memory_entities ADD COLUMN explicit INTEGER NOT NULL DEFAULT 0")
     except sqlite3.OperationalError as exc:
-        return "duplicate column" in str(exc).lower()
-    return True
+        if "duplicate column" not in str(exc).lower():
+            raise
 
 
 def _execute_schema(conn: sqlite3.Connection, schema: str) -> None:
@@ -174,3 +191,26 @@ def default_db_path() -> Path:
         return Path(env).expanduser()
     base = os.environ.get("XDG_DATA_HOME") or os.path.join(Path.home(), ".local", "share")
     return Path(base) / "teresis" / "memory.db"
+
+
+def check_output_path(out: Path, db: Path | None) -> None:
+    """A backup or bundle must never replace a live SQLite file, even via an alias."""
+    if out.is_symlink():
+        raise ValueError(f"refusing to write through symlink {out}")
+    check_database_overlap(out, db)
+
+
+def check_database_overlap(path: Path, db: Path | None) -> None:
+    """Check before opening SQLite. It can remove a journal even on first open."""
+    if db is None or str(db) == ":memory:":
+        return
+    target = path.resolve()
+    for base in {db.resolve(), db.parent.resolve() / db.name}:
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            protected = Path(f"{base}{suffix}")
+            try:
+                if target == protected or target.samefile(protected):
+                    what = "a database sidecar" if suffix else "the database itself"
+                    raise ValueError(f"{path} is {what}")
+            except FileNotFoundError:
+                continue

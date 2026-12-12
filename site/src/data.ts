@@ -135,7 +135,7 @@ export const E2E = {
 };
 
 // The latest GitHub release. Update with each release (gh release list).
-export const RELEASE = {version: 'v0.6.1', date: '2026-12-07', url: 'https://github.com/raitoxlol/teresis/releases/tag/v0.6.1'};
+export const RELEASE = {version: 'v0.6.5', date: '2026-12-10', url: 'https://github.com/raitoxlol/teresis/releases/tag/v0.6.5'};
 
 export const RESULTS_URL = 'https://github.com/raitoxlol/teresis/tree/main/bench/results';
 export const README_BENCH_URL = 'https://github.com/raitoxlol/teresis/blob/main/docs/benchmarks.md#head-to-head-longmemeval';

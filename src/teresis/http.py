@@ -9,6 +9,7 @@ Binds to 127.0.0.1 by default. Set TERESIS_HTTP_TOKEN to require `Authorization:
 
 from __future__ import annotations
 
+import copy
 import hmac
 import ipaddress
 import json
@@ -60,6 +61,9 @@ def json_content_type(headers) -> bool:
 
 
 def make_handler(server: Server, token: str | None):
+    server = copy.copy(server)
+    server.local_import_paths = False
+
     class Handler(BaseHTTPRequestHandler):
         server_version = f"teresis/{__version__}"
 
@@ -67,9 +71,10 @@ def make_handler(server: Server, token: str | None):
             pass
 
         def _send(self, code: int, body: dict) -> None:
-            data = json.dumps(body, default=str).encode()
+            data = json.dumps(body, default=str, ensure_ascii=False).encode("utf-8", errors="backslashreplace")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -129,9 +134,10 @@ def serve(store: MemoryStore, *, host: str = "127.0.0.1", port: int = 7077, defa
     token = os.environ.get("TERESIS_HTTP_TOKEN") or None
     if not _is_loopback(host) and not token:
         raise ValueError("refusing to bind non-loopback host without TERESIS_HTTP_TOKEN")
-    httpd = ThreadingHTTPServer((host, port), make_handler(Server(store, default_scope, allow_private=allow_private), token))
-    print(f"teresis http listening on http://{host}:{port}", flush=True)
-    try:
-        httpd.serve_forever()
-    finally:
-        httpd.server_close()
+    handler = make_handler(Server(store, default_scope, allow_private=allow_private), token)
+    with ThreadingHTTPServer((host, port), handler) as httpd:
+        print(f"teresis http listening on http://{host}:{httpd.server_address[1]}", flush=True)
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            pass

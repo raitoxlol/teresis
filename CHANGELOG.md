@@ -1,11 +1,43 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (unreleased)
 
 ### Added
+- **Project resume.** `teresis resume` shows pins and recent facts in one scope. Save a private `checkpoint` and use `changes` to see additions, revisions and edits. Unavailable records contribute only to a count. Use `--markdown` on either report to share cited previews.
+- **Cited answers.** `teresis ask` returns current records, dates and source IDs using local keyword search. It flags possible disagreements, keeps competing values together and leaves weak matches out. Available in Studio, Python, MCP, HTTP and Hermes.
+- **Citation checks.** Recheck a saved brief, Ask answer or JSON report in Studio or with `teresis citations`. The `memory_check_citations` tool accepts IDs and revisions. Each reference is current, edited, replaced or unavailable. These checks never return the old text.
+- **Teresis Studio.** Try `teresis ui --demo` for a disposable practice project. Studio adds a project overview, Ask, checkpoint comparisons, copy controls and restore previews. It checks for intervening edits before committing changes.
+- **Conflict review.** Compare competing citations directly in Ask. Keep one version or keep both, then reopen a kept pair in Studio or the owner CLI. Reopening checks the current versions and the original dismissal.
+- **Shared block editing.** Create a pinned note, append a line or adjust its character budget in Studio. CLI, Python and agent clients can require a free name or check the current revision before saving. Named CLI clients can list and edit their own scopes.
+- **Merged histories.** Follow every direct predecessor of a kept memory with `history --parents` or `memory_history`. Studio lets you inspect each path separately and opens long histories in smaller sections.
+- **Version restore.** `teresis restore` previews an eligible earlier version. Apply its token to create a fresh version while preserving history, current controls and the earliest expiry.
+- **Agent handoffs.** Named clients can find open work, submit a text artifact and verify its exact digest or request a review. A requester approves or returns the exact draft they inspected.
+- **Decision support.** Record alternative groups of required sources, preview the effect of a withdrawal or replacement, and list live blockers. Direct recall flags unsupported decisions and handoffs. Prompt assembly skips them until support returns.
+- **Python project API.** `MemoryStore.project(scope, client=...)` applies the same grant and snapshot checks to project reads and conditional writes. See [the interruption and recovery example](examples/project_resume.py).
 - Structured lessons in CLI, MCP and vault notes. Accountable lessons carry a condition, procedure, verification, source and optional exception. Evaluation releases the procedure when the observed condition matches and any exception is ruled out. A revoked lesson leaves active recall.
 - Opt-in Hermes session-end learning queues human claims and recurring corrections for local review. Sync and JSONL transfer proposals. A full SQLite backup preserves local approval and vectors. The Hermes profile that captured a proposal indexes it after approval.
-- **Owner control of agent clients.** `teresis clients grant|revoke|remove|list|show` keeps per-client read or write grants on scopes in the store. A launch held to them names the client in owner-written config: `teresis serve --client <id>` over MCP stdio, or `plugins.teresis.client` in a Hermes profile. Every tool call and Hermes hook is checked against grants read fresh per call, so a revoke applies to the next call. Self-reported names (`clientInfo`, `agent`) never select grants. Hermes profile privacy still applies on top. Not covered: the HTTP API (no per-client identity), the owner CLI, and direct access to the SQLite file. `teresis setup` keeps a launcher's `--client` and scopes when it re-pins Claude Code, Cursor or Codex, and refuses to rewrite one whose client option it cannot read exactly. `teresis doctor` reports the client and flags an unregistered one. For Claude Code it also reads project-local launchers (`projects.<path>.mcpServers`): it never adds or keeps an unnamed user-scope launcher next to a named project launcher, or next to launchers for different clients; it refuses with the `claude mcp` commands to fix it. Launches without a client id are unchanged. See the guide.
+- **Owner control of agent clients.** `teresis clients grant|revoke|remove|list|show` keeps per-client read or write grants on scopes in the store. A launch held to them names the client in owner-written config: `teresis serve --client <id>` over MCP stdio, or `plugins.teresis.client` in a Hermes profile. Every tool call and Hermes hook is checked against grants read fresh per call, so a revoke applies to the next call. Self-reported names (`clientInfo`, `agent`) never select grants. Hermes profile privacy still applies on top. The HTTP API has no per-client identity. Direct SQLite access and owner CLI commands run with the owner's permissions. `teresis setup` keeps a launcher's `--client` and scopes when it re-pins Claude Code, Cursor or Codex, and refuses to rewrite one whose client option it cannot read exactly. `teresis doctor` reports the client and flags an unregistered one. For Claude Code it also reads project-local launchers (`projects.<path>.mcpServers`): it never adds or keeps an unnamed user-scope launcher next to a named project launcher, or next to launchers for different clients; it refuses with the `claude mcp` commands to fix it. Launches without a client id are unchanged. See the guide.
+- **Recall by saved date.** Use `--since` and `--until` with `teresis recall`, or pass `since` and `until` to `memory_recall` or `MemoryStore.recall`. An empty query lists the newest versions first within the range.
+- **Focused context.** Use `context --no-inherit --no-background --json` for pins and task matches in one scope, with token counts, IDs and revisions. The same controls are available through `memory_context` and Python.
+
+### Changed
+- Local reports including `resume`, `get`, `timeline` and `blocks list` open the database read-only and skip model setup. First reads leave missing or empty files untouched.
+- On a WAL database, a checkpoint can scan up to 65,536 visible records before reserving the writer. If another edit wins the race, the save rechecks grants and membership in a fresh transaction.
+- NumPy loads on the first vector calculation. Large searches stream matching rows in batches and smaller indexes share a 256 MiB vector allowance per store.
+- Short cited lookups use the full-text index and rank by the words visible to the reader. Trigram search avoids a separate index lookup for each candidate and gram. Source changes recheck only affected support groups. Ask and the conflict list skip unrelated dismissed pairs.
+- Prompt budgets cover headings, pins and citations. The recall index charges for previews. `memory_get` returns up to 4,000 characters per record and lists `remaining_ids` for the next call. Only displayed records receive access credit.
+- Timeline, context, review, conflict detection and digest generation do less work on large stores. Existing databases gain optional read indexes on the next writable open. The schema version stays at 4.
+- Indexed search skips the rest of a note's typo checks once it cannot qualify and avoids sorting every match for short result lists.
+- JSONL and scoped sync exports read records and deletions from a single snapshot. Embedding backfill resumes after each batch.
+
+### Fixed
+- A block name always selects its exact scope. Appends respect the existing limit, check the combined text and refuse a changed block or a revoked grant after embedding.
+- Vector search keeps equal scores in input order across batches and skips stored vectors with a different dimension.
+- Timelines skip unavailable Hermes messages. Receipts omit search-only lesson text. Compact replies hide internal review and embedding state.
+- Large Unicode statements fit in `memory_get` alongside missing IDs when the combined reply fits. JSONL restores keep capture aliases in the accepted scope and report the actual insert count.
+- Hard deletion removes extracted relations. `maintain` clears orphaned relations left by earlier versions. Sync edits invalidate stale search data, and a late embedding cannot replace a newer version's data.
+- `doctor` rolls back its probe. Opening an unrelated SQLite file fails before migrations. Sync previews leave destination databases untouched, and a plain merge reads the source without upgrading it.
+- Backup and sync reject output paths that would overwrite the active database or its journal files. `sync pull` checks the bundle before replacing a saved copy.
 
 ## v0.6.5
 

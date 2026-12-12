@@ -716,7 +716,7 @@ def _head(store: MemoryStore, memory_id: str, allowed: Callable[[str], bool] | N
             return None
         seen.add(cur.id)
         cur = store.get(cur.superseded_by)
-    if cur is None or cur.superseded_by or cur.deleted_at:
+    if cur is None or cur.retired:
         return None
     if allowed is not None and not allowed(cur.scope):
         return None
@@ -737,7 +737,7 @@ def _forgotten(store: MemoryStore, memory_id: str, allowed: Callable[[str], bool
         if nxt is None:
             return store.is_tombstoned(m.superseded_by, allowed=allowed)
         m = nxt
-    return bool(m is not None and m.deleted_at and (allowed is None or allowed(m.scope)))
+    return m is not None and m.deleted_at is not None and (allowed is None or allowed(m.scope))
 
 
 def _first_created(store: MemoryStore, m: Memory, allowed: Callable[[str], bool] | None = None) -> float:
@@ -1053,7 +1053,7 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
                 out["unchanged"] += 1
                 continue
             entry = {"id": mid, "path": rel, "content": body}
-            if (m is None or m.superseded_by or m.deleted_at
+            if (m is None or m.retired
                     or n.fm.get("revision") not in
                     (m.revision, *getattr(m, "legacy_revisions", (m.legacy_revision,)))):
                 entry["reason"] = ("no memory with this id in this database" if m is None else
@@ -1178,7 +1178,7 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
         if mid in seen_ids or not _safe_rel(info.get("path")):
             continue
         m = store.get(mid)
-        if m is None or m.superseded_by or m.deleted_at or not _in_scope(m.scope, scope):
+        if m is None or m.retired or not _in_scope(m.scope, scope):
             continue
         if allowed is not None and not allowed(m.scope):
             continue

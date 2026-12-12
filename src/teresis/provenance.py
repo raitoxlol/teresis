@@ -13,7 +13,8 @@ Core module, zero dependencies.
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable, Mapping
+from collections.abc import Iterable, Mapping
+from typing import Any
 
 from . import lessons as _lessons
 from . import threats as _threats
@@ -78,6 +79,7 @@ _WRAPPER_HEAD = re.compile(
     re.I,
 )
 _SPEAKER_PREFIX = re.compile(r"^\s*[\w .'@-]{1,40}:\s+(?=\S)")
+_LOWER_MARKERS = tuple(m.lower() for m in _BLOCK_MARKERS)
 
 
 def _csv(value: Any, default: Iterable[str] = ()) -> frozenset[str]:
@@ -101,8 +103,7 @@ def wrapper_shaped(text: str) -> bool:
 def structural_injected(text: str) -> bool:
     """Structural wrapper markers (compaction banners, kanban protocol, memory blocks) anywhere in text."""
     low = (text or "").lower()
-    return bool(_MEMORY_BLOCK.search(text or "")) or "<memory-context" in low or any(
-        m.lower() in low for m in _BLOCK_MARKERS)
+    return bool(_MEMORY_BLOCK.search(text or "")) or "<memory-context" in low or any(m in low for m in _LOWER_MARKERS)
 
 
 def turn_trust(
@@ -242,10 +243,12 @@ def injectable(kind: str, content: str, meta: Any, source: str | None) -> tuple[
         return False, "candidate"
     m = _as_meta(meta)
     lesson = _lessons.fields(kind, m)
-    if _threats.first_threat(content or "", full=bool(m.get("capture_id"))) or any(
+    if _threats.first_threat(content or "", full=bool(m.get("capture_id"))):
+        return False, "threat"
+    if lesson and any(
             _threats.first_threat(value) or structural_injected(value) or wrapper_shaped(value)
             for _, value in _lessons.lines(lesson)):
-        return False, "threat"  # instruction-shaped text is never put in a prompt, whoever wrote it
+        return False, "threat"
     origin = effective_origin(meta, source, kind)
     if kind == "episode":
         if m.get("trust") == "system" or origin == SYSTEM_TURN:

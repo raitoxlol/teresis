@@ -15,6 +15,25 @@ teresis --version
 
 The commands below assume this virtual environment is active. In a new shell, run `source .venv-teresis/bin/activate` from the checkout first.
 
+### Try the 0.7 practice project
+
+Run `teresis ui --demo`. In **Resume**, compare `before-fieldwork` and check that the
+meeting was revised and two records were added. Open the North Pier meeting, use
+**Preview restore** and save Friday as a new version. Check that Saturday remains
+in the history. In **Ask**, try the ferry and ticket booth questions. The ferry has a
+cited departure time. The booth has two competing colours. Check that **Copy citations**
+keeps the warning with both records.
+
+In **Blocks**, create a note called `route` with a limit of 64 characters. Try one extra
+character and check that the form keeps the text and disables **Save block**. Save a short
+note. Open it for editing in two tabs. Use **Add a line** in one tab, then try to save
+the older draft in the other. The older form should retain your text and report the change.
+Refresh and confirm that only the appended version was saved.
+
+Stop the server with Ctrl+C to discard the project.
+
+For the same workflow in a temporary SQLite file, run `python examples/project_resume.py`.
+
 Optional local semantic search (if Ollama is running locally):
 
 ```sh
@@ -61,7 +80,10 @@ HERMES_HOME="$(mktemp -d -t teresis-hermes-XXXXXX)" && export HERMES_HOME
 
 Keep `HERMES_HOME` set for any later `hermes` command against this test profile, and `unset HERMES_HOME` when you are done. Without it, `hermes profile create` writes to your real Hermes home and can copy API keys and logins from your current profile into the new one.
 
-Defaults are explicit-tool-first (`capture_turns: false`, `auto_extract: false`, numbered in-chat review disabled) so Teresis does not silently capture turns unless you opt in.
+Option A leaves turn capture and automatic extraction off. Option B enables turn capture
+on first activation and imports existing `MEMORY.md` and `USER.md` files. Add
+`--no-capture-turns --no-import-existing` to both activation commands to opt out.
+Automatic extraction stays off by default.
 
 ## 3. Five-minute walkthrough (save, recall, correct, forget)
 

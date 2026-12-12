@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import decisions, lessons
 from . import provenance as P
 from . import rendering as _rendering
 from .citation import citation
@@ -27,7 +28,7 @@ _SAID = {
 }
 
 
-def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
+def receipt(store, memory_id: str, allowed=None, *, include_import_path=False) -> dict[str, Any] | None:
     """One receipt for ``memory_id``, or None when the id does not exist (or, with ``allowed``,
     a scope predicate, when the caller may not read it). Replaced versions it may not read are left out."""
     m = store.get(memory_id)
@@ -39,14 +40,18 @@ def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
             return None
     meta = m.meta or {}
     origin = P.effective_origin(meta, m.source, m.kind)
-    if m.deleted_at:
+    show_path = allowed is None or (include_import_path and origin == P.IMPORT
+                                    and m.source in ("hermes:import:MEMORY.md", "hermes:import:USER.md"))
+    if m.deleted_at is not None:
         status = "forgotten"
     elif m.superseded_by:
         status = "superseded"
-    elif m.expires_at is not None and m.expires_at <= store.clock():
+    elif m.expires_at is not None and m.expires_at <= store._read_time():
         status = "expired"
     elif P.is_candidate(m.kind):
         status = "candidate"
+    elif decisions.support(store, m.id) is False:
+        status = "needs_recheck"
     else:
         status = "current"
     succ_id = m.superseded_by
@@ -54,11 +59,10 @@ def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
         succ = store.get(succ_id)
         if succ is None or not allowed(succ.scope):
             succ_id = None
-    chain = store.history(memory_id, allowed=allowed)
-    pos = next((i for i, v in enumerate(chain) if v.id == m.id), 0)
-    earlier = [v for v in chain[:pos] if v.id != m.id][-3:]
-    replaced = [{"id": v.id, "content": v.content, "created": day_of(v.created_at),
-                 "until": day_of(v.superseded_at) if v.superseded_at else None} for v in earlier]
+    earlier = store._earlier_versions(m.id, allowed, limit=3)
+    replaced = [{"id": v.id, "content": lessons.summary(v.content, v.kind, v.meta),
+                 "created": day_of(v.created_at),
+                 "until": day_of(v.superseded_at) if v.superseded_at is not None else None} for v in earlier]
     stale: list[dict[str, Any]] = []
     stale_whole = False
     if m.kind == "episode" and status == "current":
@@ -74,7 +78,7 @@ def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
             stale_whole = verdict.whole
     return {
         "id": m.id,
-        "content": m.content,
+        "content": lessons.summary(m.content, m.kind, m.meta),
         "kind": m.kind,
         "key": m.key,
         "scope": m.scope,
@@ -88,7 +92,7 @@ def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
         "profile": meta.get("profile") or None,
         "author": meta.get("author") or None,
         "agent": m.agent,
-        "source_file": meta.get("source_file") or None,
+        "source_file": (meta.get("source_file") or None) if show_path else None,
         "session_id": meta.get("session_id") or None,
         "citation": citation(m),
         "created": day_of(m.created_at),
@@ -105,6 +109,8 @@ def _lines(r: dict[str, Any], injected: str = "") -> list[str]:
     lines = [f"[{_rendering.prompt_label(r['id'])}] {_rendering.prompt_text(r['content'])}"]
     kind = _rendering.prompt_label(r["kind"] + (f" {r['key']}" if r.get("key") else ""))
     status = r["status"] + (f" (replaced by {r['superseded_by']})" if r.get("superseded_by") else "")
+    if r["status"] == "needs_recheck":
+        status += " (supporting evidence no longer holds)"
     if r["status"] == "candidate":
         status += " (unreviewed, never injected)"
     lines.append(f"- {kind} in {_rendering.prompt_label(r['scope'])}; status: {status}")
@@ -164,7 +170,7 @@ def render(receipts: list[dict[str, Any]], missing: list[str], notes: dict[str, 
     return "\n\n".join(blocks)
 
 
-def explain(store, ids: list[str], allowed=None) -> tuple[str, dict[str, Any]]:
+def explain(store, ids: list[str], allowed=None, *, include_import_path=False) -> tuple[str, dict[str, Any]]:
     """Receipts for ``ids`` (de-duplicated, order kept) plus the rendered text."""
     seen: dict[str, None] = {}
     for i in ids:
@@ -172,6 +178,6 @@ def explain(store, ids: list[str], allowed=None) -> tuple[str, dict[str, Any]]:
             seen[str(i)] = None
     receipts, missing = [], []
     for i in seen:
-        r = receipt(store, i, allowed)
+        r = receipt(store, i, allowed, include_import_path=include_import_path)
         (receipts if r else missing).append(r if r else i)
     return render(receipts, missing), {"receipts": receipts, "missing": missing}

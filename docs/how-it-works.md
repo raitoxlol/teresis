@@ -22,6 +22,12 @@ the write path as much as the read path:
 
 ### Retrieval
 
+`as_of` selects the versions active at a particular instant. `since` and `until` then
+restrict the version's `created_at` to a half-open range. The store applies these conditions
+before it ranks candidates, expands entities or adds a reply from the same conversation.
+With an empty query and either time bound, creation time determines the order. Without
+time bounds, browsing gives pins and important records priority.
+
 Each query runs up to three channels against the active, in-scope set:
 
 1. FTS5 BM25 (Porter stemming; columns weighted content 1.0 / tags 0.6 / key 1.5; channel weight 1.0)
@@ -35,6 +41,23 @@ Optional greedy MMR diversification (`Weights(mmr=...)`) is off by default (`0.0
 Reciprocal-rank fusion was tried first and measured worse. It flattens BM25 margins (rank 1 vs rank 6
 becomes 1.00 vs 0.92), so priors overrode real relevance. Exact-match hit@1 was 0.57 with RRF and
 1.00 with score fusion.
+
+### Prompt and reply budgets
+
+The CLI and MCP request ranked candidates before applying a budget. This preserves rank
+order when a short preview of a long record fits. Each renderer counts the text it will
+send, including the labels and separators. Historical reads do not update access counts.
+
+For prompt context, each readable scope has an ordered SQLite cursor. Teresis merges the
+cursors as it fills the prompt, so a short request can stop after a few rows. It reserves
+space for the wrapper and adds a section heading only when a record in that section fits.
+A record that is both pinned and relevant appears once.
+
+The browse index groups conversation turns and review candidates separately so the default
+prompt can skip them, even after a long conversation. The timeline index seeks by scope
+and creation time. For equal timestamps, timeline reads use the ID to order records.
+The extra indexes take disk space and add work to writes. Teresis adds them on a writable
+open and can still read the store if another writer delays installation.
 
 ## What it borrows from other memory providers
 

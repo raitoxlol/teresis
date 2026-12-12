@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 from teresis import evidence as E
+from teresis import ranking
 from teresis import text as T
 from teresis.store import MemoryStore, _idf
 
@@ -123,11 +124,26 @@ class PorterStems(_Case):
         for i, word in enumerate(words, 1):
             self.assertEqual(T.porter_stem(T.fold_diacritics(word)), indexed[i], word)
 
+    def test_ascii_word_boundaries_and_case_match_the_index(self):
+        phrases = [f"Workers{chr(c)}Running{chr(c)}123" for c in range(128)]
+        with ranking._index_tokenizer() as tokenize:
+            self.assertEqual([ranking._ascii_fts_terms(p) for p in phrases], tokenize(phrases))
+
+    def test_ascii_identifiers_match_sqlite_without_filling_the_word_cache(self):
+        phrases = [f"Build #{100000 + n} server{n} finished at 12:00 on 2026-12-10" for n in range(500)]
+        with ranking._index_tokenizer() as tokenize:
+            expected = tokenize(phrases)
+        T.porter_stem.cache_clear()
+        actual = [ranking._ascii_fts_terms(p) for p in phrases]
+        self.assertEqual(actual, expected)
+        self.assertIs(actual[0][-3], actual[1][-3])  # repeated year
+        self.assertLessEqual(T.porter_stem.cache_info().currsize, 10)
+
     def test_hard_forget_drops_cached_words(self):
         mid = self.add("The zorblatting schedule changed")
         self.assertTrue(self.bm25("zorblatting"))
         self.assertTrue(self.s._term_cache._rows)
-        T.porter_stem("zorblatting")  # callers of the standalone stemmer have a separate cache
+        T.porter_stem("zorblatting")
         self.assertGreater(T.porter_stem.cache_info().currsize, 0)
         self.s.forget(mid, hard=True)
         self.assertFalse(self.s._term_cache._rows)

@@ -4,8 +4,8 @@
     python bench/integrity.py --system all --json bench/results/integrity-<date>.json
 
 Each check is a short scripted scenario (bench/integrity_scenarios.json) with exact expected
-strings. Grading is substring matching on the text each system would inject into the agent's
-context, so the same inputs give byte-identical output on every run. No LLM judge, no network.
+strings. Grading matches substrings in the injected context, excluding random citation IDs.
+Token counts include the complete context. No LLM judge, no network.
 
 Checks:
   1 stale_value           a fact changes (keyed and cue-less); the current value must come first
@@ -83,10 +83,6 @@ def tokens(text: str) -> int:
     return math.ceil(len(text) / 4) if text else 0
 
 
-def has(text: str, needle: str) -> bool:
-    return needle.casefold() in text.casefold()
-
-
 # ----------------------------------------------------------------------------- adapters
 class Adapter:
     """One fresh memory per case. Handles are whatever the system returns for a write."""
@@ -108,6 +104,7 @@ class Adapter:
     def forget(self, handle: Any) -> None: ...
     def capture_turn(self, user: str, assistant: str, scope: str) -> None: ...
     def context(self, query: str, scope: str) -> str: ...
+    def answer_text(self, text: str) -> str: return text
     def snapshot(self) -> Any: raise NotImplementedError
     def restore(self, snap: Any) -> None: raise NotImplementedError
     def mask(self, text: str) -> str: return text
@@ -195,6 +192,10 @@ class TeresisAdapter(Adapter):
 
     def context(self, query, scope):
         return self._provider(scope).prefetch(query)
+
+    def answer_text(self, text):
+        # A random citation can contain the digits of a port number.
+        return re.sub(r" \(id [0-9a-f]{16}(?:; linked from [0-9a-f]{16})?\)$", "", text, flags=re.MULTILINE)
 
     def snapshot(self):
         store = next(iter(self._providers.values()))._store
@@ -391,6 +392,9 @@ def run_cases(ad: Adapter, data: dict, seed: int) -> list[dict]:
     S = "project/a"
     rows: list[dict] = []
 
+    def has(text: str, needle: str) -> bool:
+        return needle.casefold() in ad.answer_text(text).casefold()
+
     def case(check: str, cid: str, scopes: tuple[str, ...] = (S,)) -> None:
         ad.reset()
         seed_distractors(ad, data, seed, f"{check}:{cid}", scopes)
@@ -410,7 +414,7 @@ def run_cases(ad: Adapter, data: dict, seed: int) -> list[dict]:
         ctx = ad.context(c["ask"], S)
         row("stale_value", c["id"], ctx, keyed=c["keyed"], answered=True,
             current_shown=has(ctx, c["expect"]), old_shown=has(ctx, c["forbid"]),
-            **{"pass": first_hit(ctx, c["expect"], c["forbid"])})
+            **{"pass": first_hit(ad.answer_text(ctx), c["expect"], c["forbid"])})
 
     for c in C["forget"]:
         if c.get("reimport") and not ad.supports_reimport:

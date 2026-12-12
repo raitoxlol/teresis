@@ -16,11 +16,13 @@ import base64
 import getpass
 import hashlib
 import hmac
+import io
 import json
 import math
 import os
 import shlex
 import shutil
+import sqlite3
 import struct
 import subprocess
 import tempfile
@@ -32,6 +34,7 @@ from . import provenance as _prov
 from .lessons import SEARCH_PROJECTION
 from . import secrets as _secrets
 from . import strength as _strength
+from .schema import check_database_overlap, check_output_path
 from .store import (
     Memory,
     MemoryStore,
@@ -155,17 +158,26 @@ def passphrase(env: str = DEFAULT_KEY_ENV, *, confirm: bool = False) -> str:
 
 # --------------------------------------------------------------------------- bundle
 def _payload(store: MemoryStore, scopes: Iterable[str] | None = None) -> bytes:
+    return _encode_payload(store, scopes)[0]
+
+
+def _encode_payload(store: MemoryStore, scopes: Iterable[str] | None) -> tuple[bytes, int]:
     wanted = {s.strip("/") for s in scopes} if scopes else None
-    lines = []
-    for rec in store.export(portable=True):
-        if wanted and rec["scope"] not in wanted:
-            continue
-        # Reporter tags are local to this database: peers never receive them (owner JSONL export keeps them).
-        rec = {**rec, "meta": _strength.without_reporters(rec.get("meta"))}
-        lines.append(json.dumps(rec, sort_keys=True))
+    # An empty scope in a bundle request matches nothing. Store queries treat it as "global".
+    selected = sorted(wanted - {""}) if wanted else None
+    payload = io.BytesIO()
+    count = 0
+    with store._snapshot():
+        for rec in store.export(scope=selected, portable=True):
+            # Reporter tags stay local. Owner JSONL exports keep them.
+            rec["meta"] = _strength.without_reporters(rec.get("meta"))
+            payload.write(json.dumps(rec, sort_keys=True).encode())
+            payload.write(b"\n")
+            count += 1
+        tombstones = tombstone_records(store)
     # Hard deletes travel as bare ids (plus scope, never text), so peers drop their stale copies
     # too. A scoped bundle carries only the tombstones of the scopes it covers.
-    for t in tombstone_records(store):
+    for t in tombstones:
         if wanted:
             matched = [s for s in _tomb_scopes(t.get("scope")) if s in wanted]
             if not matched:
@@ -197,45 +209,76 @@ def _payload(store: MemoryStore, scopes: Iterable[str] | None = None) -> bytes:
                         t["row_updated_at"] = max(rb.values())
                     else:
                         t.pop("row_updated_at", None)
-        lines.append(json.dumps(t, sort_keys=True))
-    return ("\n".join(lines) + ("\n" if lines else "")).encode()
+        payload.write(json.dumps(t, sort_keys=True).encode())
+        payload.write(b"\n")
+    return payload.getvalue(), count
+
+
+def _write_bundle(out: Path, data: bytes) -> None:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".tmp", dir=out.parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, out)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def export_bundle(store: MemoryStore, out: Path, passphrase_value: str, scopes: Iterable[str] | None = None) -> dict[str, Any]:
-    payload = _payload(store, scopes)
+    check_output_path(out, store.path)
+    payload, count = _encode_payload(store, scopes)
     bundle = encrypt(payload, passphrase_value)
-    bundle["memories"] = sum(1 for line in payload.splitlines() if line and "tombstone" not in json.loads(line))
-    out.parent.mkdir(parents=True, exist_ok=True)
-    if out.is_symlink():
-        raise ValueError(f"refusing to write bundle through symlink {out}")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    for _ in range(16):
-        tmp = out.with_name(f".{out.name}.{os.urandom(6).hex()}.tmp")
-        try:
-            fd = os.open(tmp, flags, 0o600)
-            break
-        except FileExistsError:
-            continue
-    else:
-        raise FileExistsError(f"could not create a temporary file next to {out}")
-    try:
-        with os.fdopen(fd, "w") as fh:
-            fh.write(json.dumps(bundle, indent=1) + "\n")
-        os.replace(tmp, out)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    bundle["memories"] = count
+    _write_bundle(out, (json.dumps(bundle, indent=1) + "\n").encode())
     return {"path": str(out), "memories": bundle["memories"], "bytes": out.stat().st_size,
             "plain_bytes": bundle["plain_bytes"]}
 
 
 def read_bundle(path: Path, passphrase_value: str) -> list[dict[str, Any]]:
-    bundle = json.loads(path.read_text())
-    payload = decrypt(bundle, passphrase_value)
-    return [json.loads(line) for line in payload.decode().splitlines() if line.strip()]
+    return _decode_bundle(path.read_bytes(), passphrase_value)
+
+
+def _decode_bundle(data: bytes, passphrase_value: str) -> list[dict[str, Any]]:
+    bundle = json.loads(data)
+    if not isinstance(bundle, dict):
+        raise ValueError("expected a sync bundle object")
+    try:
+        payload = decrypt(bundle, passphrase_value)
+    except (KeyError, TypeError) as exc:
+        raise ValueError("invalid sync bundle metadata") from exc
+    records = [json.loads(line) for line in payload.splitlines() if line.strip()]
+    if any(not isinstance(rec, dict) for rec in records):
+        raise ValueError("expected JSON objects in the sync bundle")
+    return records
 
 
 # --------------------------------------------------------------------------- merge
+def merge_database(source: Path, destination: Path, *, dry_run: bool = False) -> dict[str, int]:
+    """Read one peer snapshot before opening the destination. Never initialise or migrate the peer."""
+    if not source.is_file():
+        raise ValueError(f"no database at {source}")
+    check_database_overlap(source, destination)
+    check_database_overlap(destination, source)
+    try:
+        with MemoryStore(source, read_only=True, embedder=None, reranker=None) as peer, peer._snapshot():
+            peer._q("SELECT id, scope, kind, content, created_at, updated_at FROM memories LIMIT 0")
+            records = list(peer.export(portable=True))
+            records.extend(tombstone_records(peer))
+    except (sqlite3.Error, TypeError, ValueError) as exc:
+        raise ValueError(f"cannot read merge source {source}: {exc}") from exc
+    return merge_into(destination, records, dry_run=dry_run)
+
+
+def merge_into(destination: Path, records: Iterable[dict[str, Any]], *, dry_run: bool = False) -> dict[str, int]:
+    """Preview against the existing file in read-only mode or an empty, disposable store."""
+    empty = dry_run and (not destination.exists() or destination.stat().st_size == 0)
+    with MemoryStore(":memory:" if empty else destination, read_only=dry_run and not empty,
+                     embedder=None, reranker=None) as store:
+        return merge(store, records, dry_run=dry_run)
+
+
 def tombstone_records(store: MemoryStore) -> list[dict[str, Any]]:
     """The store's hard-delete tombstones as merge records."""
     out = []
@@ -435,17 +478,11 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 peer_claims.setdefault(mid, claim)
             if isinstance(keys := r.get("hermes_source_keys"), list):
                 peer_capture_keys.setdefault(mid, []).extend(keys)
-    record_capture_keys: dict[str, list[str]] = {}
-    for r in records:
-        if isinstance(r, dict) and not r.get("tombstone") and isinstance(r.get("hermes_source_keys"), list):
-            mid = str(r.get("id") or "")
-            if mid:
-                record_capture_keys.setdefault(mid, []).extend(r["hermes_source_keys"])
     records = [r for r in records if isinstance(r, dict) and not r.get("tombstone")]
 
     def _updated(rec: dict[str, Any]) -> float:
         try:
-            return float(rec.get("updated_at") or rec.get("created_at") or 0)
+            return float(rec["updated_at"] if rec.get("updated_at") is not None else rec.get("created_at") or 0)
         except (TypeError, ValueError, OverflowError):
             return 0.0
 
@@ -495,13 +532,19 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
         return max(vals) if vals else None
 
     # A marked version still identifies a proposal when a delete covers its payload.
+    # Capture aliases, like review marks, belong only to the matching scope.
+    record_capture_keys: dict[tuple[str, str], list[str]] = {}
     for raw in records:
         rscope = _rec_scope(raw)
-        if raw.get("id") and raw.get("content") and not _BAD_SCOPE.search(rscope) \
-                and _prov.requires_review(_row_meta(raw.get("meta")), raw.get("source")):
-            review_marks.add((str(raw["id"]), rscope))
+        if not raw.get("id") or not raw.get("content") or _BAD_SCOPE.search(rscope):
+            continue
+        identity = (str(raw["id"]), rscope)
+        if isinstance(keys := raw.get("hermes_source_keys"), list):
+            record_capture_keys.setdefault(identity, []).extend(keys)
+        if _prov.requires_review(_row_meta(raw.get("meta")), raw.get("source")):
+            review_marks.add(identity)
     affected = set(peer_tombs) | {str(r.get("id") or "") for r in records}
-    with store._write() as c:
+    with (store._snapshot() if dry_run else store._write()) as c:
         stored = store._tombstone_rules(c, affected)
         review_marks.update(store._review_marks(c, affected))
         if not dry_run:
@@ -545,7 +588,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 store._add_tombstones(c, [mid], at=peer_tombs[mid][0], scopes={mid: peer_tombs[mid][1]},
                                       versions={mid: legacy_bound(mid)}, claims=peer_claims,
                                       revisions={mid: names(mid)}, scope_cutoffs={mid: peer_scope_cutoffs.get(mid, {})},
-                                  rev_bounds={mid: peer_rev_bounds.get(mid, {})},
+                                      rev_bounds={mid: peer_rev_bounds.get(mid, {})},
                                       include_local=False)
             for mid, (when, scope) in apply.items():
                 if mid not in doomed:
@@ -561,7 +604,40 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                                    claims=peer_claims, revisions={mid: names(mid)},
                                    scope_cutoffs={mid: peer_scope_cutoffs.get(mid, {})},
                                    rev_bounds={mid: peer_rev_bounds.get(mid, {})})
-        retired: set[str] = set()  # replaced or deleted by this batch (a dry run still holds them as active)
+        # A preview reads the destination without a write lock. Remember the
+        # affected ids and keyed slots so later records see earlier changes.
+        planned: dict[str, dict[str, Any]] = {}
+        slots: dict[tuple[str, str], set[str]] = {}
+
+        def stage(rec: dict[str, Any]) -> None:
+            mid = rec["id"]
+            if old := planned.get(mid):
+                slot = (old["scope"], old["key"])
+                if slot in slots:
+                    slots[slot].discard(mid)
+            # Repeated ids need the same provenance and review state as a stored row.
+            for field in ("superseded_by", "superseded_at", "deleted_at"):
+                rec.setdefault(field, None)
+            planned[mid] = rec
+            if rec["key"] and rec["kind"] != _prov.CANDIDATE_KIND \
+                    and rec["deleted_at"] is None and rec["superseded_by"] is None:
+                slots.setdefault((rec["scope"], rec["key"]), set()).add(mid)
+
+        def local_row(mid: str) -> Any:
+            if dry_run and (mid in planned or mid in doomed):
+                return planned.get(mid)
+            return c.execute("SELECT * FROM memories WHERE id=?", [mid]).fetchone()
+
+        def key_members(scope: str, key: str) -> Iterable[Any]:
+            for row in c.execute(
+                "SELECT id, updated_at FROM memories WHERE scope=? AND key=?"
+                " AND superseded_by IS NULL AND deleted_at IS NULL AND kind<>?",
+                [scope, key, _prov.CANDIDATE_KIND],
+            ):
+                if not dry_run or (row["id"] not in doomed and row["id"] not in planned):
+                    yield row
+            for mid in slots.get((scope, key), ()):
+                yield planned[mid]
 
         def successor_leads_back(new_id: str, old_id: str) -> bool:
             """Would ``old_id -> new_id`` close a supersession loop among the local rows?"""
@@ -570,21 +646,21 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 if new_id == old_id:
                     return True
                 seen.add(new_id)
-                row = c.execute("SELECT superseded_by FROM memories WHERE id=?", [new_id]).fetchone()
+                row = local_row(new_id)
                 new_id = row["superseded_by"] if row is not None else None
             return False
 
         def settle_review(rec: dict[str, Any], before: Any = None) -> None:
-            if dry_run:
+            # The prepass collected all peer marks, including covered proposals.
+            # Ordinary rows need no second read after the insert or update.
+            if (rec["id"], rec["scope"]) not in review_marks and (
+                    before is None or not _prov.requires_review(_row_meta(before["meta"]), before["source"])):
                 return
             row = local_row(rec["id"])
             if row is None or row["scope"] != rec["scope"]:
                 return
             m = Memory.from_row(row)
             prior = Memory.from_row(before) if before is not None else None
-            if (m.id, m.scope) not in review_marks and not _prov.requires_review(m.meta, m.source) \
-                    and not (prior and _prov.requires_review(prior.meta, prior.source)):
-                return
             pending = _prov.pending_review(m.to_dict(), local=bool(prior and m.meta == prior.meta))
             meta = pending["meta"]
             if prior and _prov.requires_review(prior.meta, prior.source):
@@ -598,7 +674,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                         if isinstance(e, (int, float)) and math.isfinite(e)]
             if expiries:
                 pending["expires_at"] = min(expiries)
-            if local_review and not (m.deleted_at or m.superseded_by) \
+            if local_review and not m.retired \
                     and prior.content == m.content and prior.key == m.key \
                     and all(prior.meta.get(k) == meta.get(k)
                             for k in ("candidate_kind", "lesson", "supersedes", SEARCH_PROJECTION)) \
@@ -607,14 +683,23 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 approved = {**meta, "local_review": state, "promoted_by": prior.meta["promoted_by"],
                             "promoted_at": prior.meta["promoted_at"]}
                 tags = [t for t in pending["tags"] if t != _prov.CANDIDATE_KIND]
-                if (m.kind, m.tags, m.meta, m.expires_at, m.importance) != (
+                if dry_run:
+                    stage({**row, "kind": prior.kind, "tags": " ".join(tags),
+                           "meta": json.dumps(approved, sort_keys=True), "expires_at": None,
+                           "importance": prior.importance})
+                elif (m.kind, m.tags, m.meta, m.expires_at, m.importance) != (
                         prior.kind, tags, approved, None, prior.importance):
                     c.execute("UPDATE memories SET kind=?, tags=?, meta=?, expires_at=NULL, importance=? WHERE id=?",
                               [prior.kind, " ".join(tags), json.dumps(approved, sort_keys=True),
                                prior.importance, m.id])
                     store._link_relations(c, m.id, m.scope, prior.kind, m.content, approved, m.source, m.updated_at)
                 return
-            store._write_pending_review(c, m, pending)
+            if dry_run:
+                stage({**row, "kind": pending["kind"], "tags": " ".join(pending["tags"]),
+                       "meta": json.dumps(meta, sort_keys=True), "expires_at": pending["expires_at"],
+                       "importance": pending["importance"]})
+            else:
+                store._write_pending_review(c, m, pending)
 
         def covers_review(mid: str, scope: str, state: dict[str, Any]) -> bool:
             for scopes, cuts, _, revs, _, extends in peer_rules.get(mid, ()):
@@ -627,6 +712,10 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
 
         def clear_written_cutoff(rec: dict[str, Any]) -> None:
             mid, scope = rec["id"], rec["scope"]
+            # A stale delete rejected by a newer local row never installed a cutoff.
+            # A store with no prior deletions may not even have a tombstones table.
+            if mid not in stored and mid not in apply:
+                return
             old = stored.get(mid)
             old_cut = _cutoff_for_scope(old[0], scope) if old else None
             peer_cut = cutoff_for(mid, scope)
@@ -640,38 +729,35 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 # must never cross scopes: nothing from this record applies.
                 counts["skipped"] += 1
                 return
-            if not dry_run and (keys := record_capture_keys.get(rec["id"])):
+            if not dry_run and (keys := record_capture_keys.pop((rec["id"], rec["scope"]), None)):
                 _capture.save_source_keys(c, rec["id"], keys)
             if float(rec["updated_at"] or 0) <= float(local["updated_at"] or 0):
                 # Lifecycle transitions (soft delete, supersession) only ever move forward, so they
                 # travel even when this row was edited later (say, pinned) or never rewritten.
-                lt = float(local["updated_at"] or 0)
-                sets, vals, accepted = [], [], lt
+                accepted = float(local["updated_at"] or 0)
+                changes: dict[str, Any] = {}
                 if rec.get("superseded_by") and local["superseded_by"] is None \
                         and not successor_leads_back(rec["superseded_by"], rec["id"]):
-                    sets += ["superseded_by=?", "superseded_at=?"]
-                    vals += [rec["superseded_by"], rec.get("superseded_at")]
+                    changes.update(superseded_by=rec["superseded_by"], superseded_at=rec.get("superseded_at"))
                     accepted = max(accepted, float(rec.get("superseded_at") or rec["updated_at"] or 0))
-                if rec.get("deleted_at") and local["deleted_at"] is None:
-                    sets.append("deleted_at=?")
-                    vals.append(rec["deleted_at"])
+                if rec.get("deleted_at") is not None and local["deleted_at"] is None:
+                    changes["deleted_at"] = rec["deleted_at"]
                     accepted = max(accepted, float(rec["deleted_at"]))
-                if sets:
-                    retired.add(rec["id"])
-                    sets.append("updated_at=?")
-                    vals.append(accepted)
-                    if not dry_run:
-                        c.execute(f"UPDATE memories SET {', '.join(sets)} WHERE id=?", [*vals, rec["id"]])
+                if changes:
+                    changes["updated_at"] = accepted
+                    if dry_run:
+                        stage({**local, **changes})
+                    else:
+                        sets = ", ".join(f"{field}=?" for field in changes)
+                        c.execute(f"UPDATE memories SET {sets} WHERE id=?", [*changes.values(), rec["id"]])
                     counts["updated"] += 1
                 else:
                     counts["skipped"] += 1
                 return
             # A newer row that never saw this one's replacement or delete must not undo it.
             sup_by = rec.get("superseded_by") or local["superseded_by"]
-            sup_at = rec.get("superseded_at") or local["superseded_at"]
-            del_at = rec.get("deleted_at") or local["deleted_at"]
-            if sup_by or del_at:
-                retired.add(rec["id"])
+            sup_at = rec["superseded_at"] if rec.get("superseded_at") is not None else local["superseded_at"]
+            del_at = rec["deleted_at"] if rec.get("deleted_at") is not None else local["deleted_at"]
             lmeta = _row_meta(local["meta"])
             if (
                 _prov.effective_origin(lmeta, local["source"], rec["kind"]) in _HUMAN_ORIGINS
@@ -681,10 +767,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 # lost it in transit (merge clamps peer claims to the import tier) -- but only
                 # when the content is provably the same memory. A peer that edited the text
                 # gets import-tier provenance like any other merged write.
-                try:
-                    rmeta = json.loads(rec["meta"])
-                except ValueError:
-                    rmeta = {}
+                rmeta = _row_meta(rec["meta"])
                 rmeta.pop("peer_origin", None)
                 rmeta.pop("peer_trust", None)
                 rmeta["origin"] = lmeta["origin"]
@@ -701,43 +784,37 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             # a fresh confirmation) is not brought back by the peer copy.
             if str(local["content"]).strip() == str(rec["content"]).strip():
                 kept = {k: lmeta[k] for k in _strength.OUTCOME_FIELDS if k in lmeta}
-                try:
-                    rmeta = json.loads(rec["meta"])
-                except ValueError:
-                    rmeta = {}
-                if not isinstance(rmeta, dict):
-                    rmeta = {}
+                rmeta = _row_meta(rec["meta"])
                 rmeta = {k: v for k, v in rmeta.items() if k not in _strength.OUTCOME_FIELDS}
                 rec["meta"] = json.dumps({**rmeta, **kept}, sort_keys=True)
             if sup_by and lmeta.get("local_review_successor") == sup_by:
                 # A peer's later metadata edit must not publish this database's approval.
                 rec["meta"] = json.dumps({**json.loads(rec["meta"]), "local_review_successor": sup_by},
                                          sort_keys=True)
-            if not dry_run:
-                c.execute(
-                    "UPDATE memories SET kind=?, key=?, content=?, tags=?, meta=?, source=?,"
-                    " importance=?, pinned=?, created_at=?, updated_at=?, accessed_at=?, access_count=?,"
-                    " expires_at=?, superseded_by=?, superseded_at=?, deleted_at=?, content_hash=?"
-                    " WHERE id=?",
-                    [rec["kind"], rec.get("key"), rec["content"], rec["tags"], rec["meta"],
-                     rec.get("source"), rec.get("importance", 0.5), int(bool(rec.get("pinned"))),
-                     rec["created_at"], rec["updated_at"], rec.get("accessed_at"),
-                     rec.get("access_count", 0), rec.get("expires_at"), sup_by,
-                     sup_at, del_at, rec["content_hash"], rec["id"]],
-                )
-                if keys := record_capture_keys.get(rec["id"]):
-                    _capture.save_source_keys(c, rec["id"], keys)
+            if dry_run:
+                stage(dict(rec, superseded_by=sup_by, superseded_at=sup_at, deleted_at=del_at))
+                counts["updated"] += 1
+                return
+            c.execute(
+                "UPDATE memories SET kind=?, key=?, content=?, tags=?, meta=?, source=?,"
+                " importance=?, pinned=?, created_at=?, updated_at=?, accessed_at=?, access_count=?,"
+                " expires_at=?, superseded_by=?, superseded_at=?, deleted_at=?, content_hash=?"
+                " WHERE id=?",
+                [rec["kind"], rec.get("key"), rec["content"], rec["tags"], rec["meta"],
+                 rec.get("source"), rec.get("importance", 0.5), int(bool(rec.get("pinned"))),
+                 rec["created_at"], rec["updated_at"], rec.get("accessed_at"),
+                 rec.get("access_count", 0), rec.get("expires_at"), sup_by,
+                 sup_at, del_at, rec["content_hash"], rec["id"]],
+            )
+            if local["content"] != rec["content"]:
+                store._discard_content_indexes(c, rec["id"], local["content"])
                 store._link_entities(c, rec["id"], rec["content"], float(rec["updated_at"]))
-                try:
-                    merged_meta = json.loads(rec["meta"] or "{}")
-                except ValueError:
-                    merged_meta = {}
-                store._link_relations(c, rec["id"], rec["scope"], rec["kind"], rec["content"],
-                                      merged_meta, rec.get("source"), float(rec["updated_at"]))
+            store._link_relations(c, rec["id"], rec["scope"], rec["kind"], rec["content"],
+                                  _row_meta(rec["meta"]), rec.get("source"), float(rec["updated_at"]))
             clear_written_cutoff(rec)
             counts["updated"] += 1
 
-        def prepare(raw: dict[str, Any]) -> dict[str, Any] | None:
+        def prepare(raw: dict[str, Any]) -> tuple[dict[str, Any], Any] | None:
             mid = raw.get("id")
             if named(mid, raw):
                 return None
@@ -759,11 +836,10 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             rec = {k: raw.get(k) for k in _FIELDS if k in raw}
             if not rec.get("id") or not rec.get("content"):
                 return None
-            rec.setdefault("scope", "global")
             rec.setdefault("kind", "fact")
             rec.setdefault("created_at", rec.get("updated_at") or store.clock())
             rec.setdefault("updated_at", rec["created_at"])
-            rec["scope"] = str(rec["scope"]).strip("/") or "global"
+            rec["scope"] = rscope
             if _BAD_SCOPE.search(rec["scope"]):
                 return None
             tags = rec.get("tags") or []
@@ -790,20 +866,17 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             rec["content_hash"] = hashlib.sha256(
                 " ".join(str(rec["content"]).casefold().split()).encode()
             ).hexdigest()[:32]
-            return rec
-
-        def local_row(mid: str) -> Any:
-            return c.execute("SELECT * FROM memories WHERE id=?", [mid]).fetchone()
+            return rec, current
 
         # Pass 1: ids already here. Their replacements and deletes land before any new row competes
         # for the same keyed slot.
         incoming: list[dict[str, Any]] = []
         for raw in records:
-            rec = prepare(raw)
-            if rec is None:
+            prepared = prepare(raw)
+            if prepared is None:
                 counts["skipped"] += 1
                 continue
-            local = local_row(rec["id"])
+            rec, local = prepared
             if local is None:
                 incoming.append(rec)
             else:
@@ -819,25 +892,27 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             # Keyed slot arriving under a different id: keep the newer value, keep both histories.
             if rec.get("key") and rec.get("kind") != _prov.CANDIDATE_KIND \
                     and not _prov.requires_review(_row_meta(rec["meta"]), rec.get("source")) \
-                    and not rec.get("deleted_at") and not rec.get("superseded_by"):
-                clash = next((row for row in c.execute(
-                    "SELECT id, updated_at FROM memories WHERE scope=? AND key=? AND superseded_by IS NULL"
-                    " AND deleted_at IS NULL AND kind<>? AND id<>?",
-                    [rec["scope"], rec["key"], _prov.CANDIDATE_KIND, rec["id"]],
-                    # a dry run still holds the doomed and retired rows
-                ).fetchall() if row["id"] not in doomed and row["id"] not in retired), None)
+                    and rec.get("deleted_at") is None and not rec.get("superseded_by"):
+                # An in-place edit can move an id onto an already occupied key.
+                clash = min(key_members(rec["scope"], rec["key"]),
+                            key=lambda row: (-float(row["updated_at"] or 0), row["id"]), default=None)
                 if clash is not None and float(clash["updated_at"] or 0) >= float(rec["updated_at"] or 0):
                     counts["skipped"] += 1
                     continue
                 if clash is not None:
                     counts["superseded"] += 1
-                    if not dry_run:
-                        rec["superseded_by"] = rec.get("superseded_by") or None
+                    rec["superseded_by"] = None
+                    if dry_run:
+                        stage({**local_row(clash["id"]), "superseded_by": rec["id"],
+                               "superseded_at": rec["updated_at"]})
+                    else:
                         c.execute(
                             "UPDATE memories SET superseded_by=?, superseded_at=? WHERE id=?",
                             [rec["id"], rec["updated_at"], clash["id"]],
                         )
             if dry_run:
+                stage(rec)
+                settle_review(rec)
                 counts["inserted"] += 1
                 continue
             c.execute(
@@ -850,15 +925,11 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                  rec.get("access_count", 0), rec.get("expires_at"), rec.get("superseded_by"),
                  rec.get("superseded_at"), rec.get("deleted_at")],
             )
-            if keys := record_capture_keys.get(rec["id"]):
+            if keys := record_capture_keys.pop((rec["id"], rec["scope"]), None):
                 _capture.save_source_keys(c, rec["id"], keys)
             store._link_entities(c, rec["id"], rec["content"], float(rec["updated_at"]))
-            try:
-                merged_meta = json.loads(rec["meta"] or "{}")
-            except ValueError:
-                merged_meta = {}
             store._link_relations(c, rec["id"], rec["scope"], rec["kind"], rec["content"],
-                                  merged_meta, rec.get("source"), float(rec["updated_at"]))
+                                  _row_meta(rec["meta"]), rec.get("source"), float(rec["updated_at"]))
             clear_written_cutoff(rec)
             settle_review(rec, None)
             counts["inserted"] += 1
@@ -892,11 +963,31 @@ def push(bundle_path: Path, target: str) -> None:
     print(f"pushed {bundle_path} → {host}:{remote} ({len(data) / 1024:.0f} KB)")
 
 
-def pull(target: str, out: Path) -> None:
+def _download(target: str) -> bytes:
     host, remote = _split_target(target)
     if shutil.which("ssh") is None:
         raise SystemExit("ssh is not available")
-    res = subprocess.run(["ssh", host, f"cat {shlex.quote(remote)}"], check=True, capture_output=True)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(res.stdout)
-    print(f"pulled {host}:{remote} → {out} ({len(res.stdout) / 1024:.0f} KB)")
+    try:
+        res = subprocess.run(["ssh", host, f"cat {shlex.quote(remote)}"], check=True, capture_output=True)
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(f"could not fetch bundle from {host} (ssh exited {exc.returncode})") from exc
+    return res.stdout
+
+
+def pull(target: str, out: Path) -> None:
+    """Copy an encrypted bundle without opening it."""
+    check_output_path(out, None)
+    data = _download(target)
+    _write_bundle(out, data)
+    print(f"pulled {target} → {out} ({len(data) / 1024:.0f} KB)")
+
+
+def pull_bundle(target: str, out: Path | None, passphrase_value: str, *, database: Path) -> list[dict[str, Any]]:
+    """Check the downloaded bundle before replacing a previous copy or returning records to merge."""
+    if out is not None:
+        check_output_path(out, database)
+    data = _download(target)
+    records = _decode_bundle(data, passphrase_value)
+    if out is not None:
+        _write_bundle(out, data)
+    return records

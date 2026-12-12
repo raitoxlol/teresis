@@ -593,6 +593,25 @@ class EmbedBackfillTests(unittest.TestCase):
 
 
 class HttpTests(unittest.TestCase):
+    def test_port_zero_reports_the_bound_address(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        from teresis.http import serve
+
+        addresses = []
+
+        def record_address(server):
+            addresses.append(server.server_address)
+
+        out = io.StringIO()
+        with MemoryStore(":memory:", embedder=None) as store, redirect_stdout(out), \
+                patch.object(ThreadingHTTPServer, "serve_forever", record_address):
+            serve(store, port=0)
+        (host, port), = addresses
+        self.assertGreater(port, 0)
+        self.assertIn(f"http://{host}:{port}", out.getvalue())
+
     def test_http_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:
             store = MemoryStore(Path(d) / "m.db", embedder=None)
@@ -606,9 +625,11 @@ class HttpTests(unittest.TestCase):
                                              headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
                 try:
                     with urllib.request.urlopen(req) as r:
+                        self.assertEqual(r.headers.get("Cache-Control"), "no-store")
                         return r.status, json.loads(r.read())
                 except urllib.error.HTTPError as e:
                     with e:
+                        self.assertEqual(e.headers.get("Cache-Control"), "no-store")
                         return e.code, json.loads(e.read())
 
             self.assertEqual(call("/health")[0], 200)
@@ -617,6 +638,21 @@ class HttpTests(unittest.TestCase):
             code, body = call("/tools/memory_recall", {"query": "port"})
             self.assertEqual(code, 200)
             self.assertEqual(body["memories"][0]["content"], "Port is 4000")
+            imported = store.remember("The ferry leaves at noon.", scope="project/x",
+                                      source="hermes:import:MEMORY.md",
+                                      meta={"origin": "import", "source_file": "/private/home/MEMORY.md"})
+            code, body = call("/tools/memory_why", {"id": imported.id})
+            self.assertEqual(code, 200)
+            self.assertNotIn("/private/home", json.dumps(body))
+            self.assertEqual(body["receipts"][0]["origin"], "import")
+            note = "記録" * 2000
+            mid = store.remember(note, scope="project/x").id
+            request = urllib.request.Request(base + "/tools/memory_get", data=json.dumps({"ids": [mid]}).encode(),
+                                             headers={"Authorization": "Bearer tok", "Content-Type": "application/json"})
+            with urllib.request.urlopen(request) as response:
+                raw_reply = response.read()
+            self.assertIn(note.encode(), raw_reply)
+            self.assertEqual(json.loads(raw_reply)["memories"][0]["content"], note)
             self.assertEqual(call("/tools/nope", {})[0], 404)
             self.assertEqual(call("/tools/memory_update", {"id": "missing", "content": "x"})[0], 400)
 

@@ -140,6 +140,49 @@ class CaptureTests(unittest.TestCase):
         self.assertNotIn(DETAIL, self.p.prefetch("violet review"))
         self.assertEqual(self.found(FAILURE, "amber").source, "hermes:tool-receipt")
 
+    def test_fetch_preserves_a_full_unicode_statement_on_the_wire(self):
+        note = "記" * 4000
+        mid = self.p._store.remember(note, scope=self.p._scope).id
+        reply = self.p.handle_tool_call("memory_get", {"ids": [mid]})
+        self.assertIn(note, reply)
+        self.assertEqual(json.loads(reply)["memories"][0]["content"], note)
+
+    def test_native_key_cannot_resolve_without_a_local_binding(self):
+        store, scope = self.p._store, self.p._scope
+        store.import_([{"id": "pointer", "scope": scope, "key": "thread.start", "kind": "episode",
+                        "source": "hermes:native-dialogue", "content": "Hermes dialogue reference pointer",
+                        "created_at": 1}])
+        for ref in ("pointer", "memory://id/pointer", f"memory://{scope}/thread.start", "memory://thread.start"):
+            self.assertIsNone(store.resolve_uri(ref, default_scope=scope), ref)
+
+    def test_native_timeline_and_window_follow_bound_sources(self):
+        path = self.native_messages([("user", DETAIL), ("assistant", REPLY)])
+        self.turn(DETAIL, REPLY)
+        store, scope = self.p._store, self.p._scope
+        first = self.found(DETAIL, "violet")
+        last = self.found(REPLY, "recorded")
+        end = max(first.created_at, last.created_at) + 1
+        with store.transaction() as c:
+            c.execute("UPDATE memories SET created_at=?, updated_at=? WHERE id=?", [end - 2, end + 1, first.id])
+            c.execute("UPDATE memories SET created_at=?, updated_at=? WHERE id=?", [end - 1, end, last.id])
+        store.import_([{"id": "a-start", "scope": scope, "content": "Planning", "created_at": end - 3},
+                       {"id": "z-end", "scope": scope, "content": "Handoff", "created_at": end}])
+        hits = store.recall("", scope=scope, k=1, since=end - 2, until=end, touch=False)
+        self.assertEqual([(m.id, m.content) for m in hits], [(last.id, last.content)])
+        self.assertEqual(store.recall("violet", scope=scope, since=end - 1, touch=False), [])
+        window = store.timeline(first.id, before=1, after=1)
+        self.assertEqual([m.content for m in window], ["Planning", first.content, last.content])
+        self.assertEqual(window[-1].revision, store.get(last.id).revision)
+        self.assertIn(DETAIL, store.context(scope, exclude_kinds=(), touch=False))
+        self.assertNotIn(DETAIL, store.context(scope, touch=False))
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("DELETE FROM messages WHERE role='assistant'")
+        self.assertEqual([m.id for m in store.timeline(first.id, before=0, after=1)], [first.id, "z-end"])
+        self.assertEqual(store.timeline(last.id), [])
+        other = self.provider("other")._store
+        self.assertEqual([m.id for m in other.timeline("a-start", after=1)], ["a-start", "z-end"])
+        self.assertNotIn("dialogue reference", other.context(scope, exclude_kinds=(), touch=False))
+
     def test_owner_withdrawal_blocks_all_hook_replays(self):
         self.native_messages([("user", DETAIL), ("assistant", REPLY)])
         self.turn(DETAIL, REPLY, messages=self.receipt(FAILURE))

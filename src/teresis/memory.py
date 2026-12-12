@@ -11,6 +11,7 @@ from typing import Any, Sequence
 
 from . import lessons
 
+
 def claim_hash_of(value: Any) -> str | None:
     """A peer's or backup's ``claim_hash``, only when it is the opaque 32-hex form (never text)."""
     return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) else None
@@ -36,7 +37,7 @@ def revision_of(memory_id: str, scope: str, kind: str, key: str | None, content:
     (third)."""
     tag_list = tags.split() if isinstance(tags, str) else list(tags or ())
     parts: list[Any] = [memory_id, scope, kind, key or "", content, sorted(tag_list), bool(pinned),
-                        superseded_by or "", bool(deleted_at)]
+                        superseded_by or "", deleted_at is not None]
     if importance is not None or provenance is not None:
         imp = float(importance if importance is not None else 0.5)
         # Values that round to 4 places hash exactly as before; any finer change still counts.
@@ -83,6 +84,11 @@ class Memory:
         d["meta"] = json.loads(d.get("meta") or "{}")
         d["pinned"] = bool(d.get("pinned"))
         return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
+
+    @property
+    def retired(self) -> bool:
+        """Replaced or deleted. Expiry is evaluated separately at the requested time."""
+        return self.superseded_by is not None or self.deleted_at is not None
 
     @property
     def agent(self) -> str | None:
@@ -138,17 +144,22 @@ class Memory:
     def to_dict(self, compact: bool = False) -> dict[str, Any]:
         d = asdict(self)
         if compact:
-            # Reader-facing form: reporter tags become counts, so no reply can link a reporter
-            # across memories. Full form (export/restore) keeps them.
+            # Export keeps ownership and approval state. Reader replies get public provenance.
             from .strength import public_meta
             d["content"] = lessons.summary(self.content, self.kind, self.meta)
+            if getattr(self, "_needs_recheck", False):
+                d["needs_recheck"] = True
             d["meta"] = public_meta(d.get("meta"))
+            if isinstance(d["meta"], dict):
+                for name in ("embedding_owner", "local_review", "local_review_successor"):
+                    d["meta"].pop(name, None)
             if lessons.lesson_kind(self.kind, self.meta) == "lesson" and isinstance(d["meta"], dict):
                 d["meta"].pop(lessons.SEARCH_PROJECTION, None)
                 if fields := lessons.fields(self.kind, self.meta):
                     d["meta"]["lesson"] = lessons.display_fields(
-                        fields, active=self.kind != "candidate" and not (self.deleted_at or self.superseded_by))
-            d = {k: v for k, v in d.items() if v not in (None, [], {}, False, 0) or k in ("importance",)}
+                        fields, active=self.kind != "candidate" and not self.retired)
+            d = {k: v for k, v in d.items() if v not in (None, [], {}, False, 0)
+                 or k == "importance" or (v is not None and k in ("deleted_at", "superseded_at", "expires_at"))}
         return d
 
 

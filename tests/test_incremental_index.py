@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from teresis import evidence, text as T
+from teresis import classical, evidence, text as T
 from teresis.store import MemoryStore
 
 
@@ -197,8 +197,72 @@ class IncrementalIndexTests(unittest.TestCase):
                 rows = self.s._conn.execute(
                     f"SELECT m.id, count(*) AS n FROM ({union}) AS g JOIN memories m ON m.rowid=g.rowid "
                     f"WHERE {where} GROUP BY m.rowid ORDER BY n DESC, m.rowid", [*grams, *params])
-                expected = [(mid, n / len(grams)) for mid, n in rows if n / len(grams) >= self.s.w.min_trigram_overlap]
-                self.assertEqual(list(self.s._trigram_scores(tq, idx, where, params, 30).items()), expected[:30])
+                scores = [(mid, n / len(grams)) for mid, n in rows]
+                for threshold in (0.0, 1 / 3, 0.5, 0.75, 1.0):
+                    expected = [(mid, score) for mid, score in scores if score >= threshold]
+                    with patch.object(self.s.w, "min_trigram_overlap", threshold):
+                        actual = self.s._trigram_scores(tq, idx, where, params, 30)
+                    self.assertEqual(list(actual.items()), expected[:30], (text, threshold))
+
+    def test_sparse_trigram_lookup_seeks_a_range_and_filters_its_hits(self):
+        self.s.import_([{"id": str(i), "scope": "project/a" if i % 2 else "project/b",
+                         "content": "Hesperides" if i in (40, 41) else f"Sample wagon {i}", "created_at": i}
+                        for i in range(1024)])
+        grams = T.trigram_query("hesperides").split(" OR ")
+        c = self.s._conn
+        rows = c.execute("SELECT rowid, id FROM memories WHERE scope='project/a' ORDER BY rowid").fetchall()
+        # A seek per gram is cheap. A separate FTS5 lookup for every row and
+        # gram would exceed this many SQLite instructions even on a small store.
+        c.set_progress_handler(lambda: 1, 100_000)
+        try:
+            hits = list(self.s._native_trigram_hits(grams, rows, len(grams)))
+        finally:
+            c.set_progress_handler(None, 0)
+        self.assertEqual([(count, mid) for count, _, mid in hits], [(-len(grams), "41")])
+
+    def test_trigram_stops_when_overlap_is_impossible(self):
+        probes = []
+
+        class Counted(str):
+            def __contains__(self, gram):
+                probes.append(gram)
+                return super().__contains__(gram)
+
+        for i in range(20):
+            self.s.remember(f"orchid supply {i}", key=f"k{i}")
+        active, params = self.s._active_sql()
+        with self.s._snapshot():
+            idx = self.s._get_scope_index(active, params)
+            for doc in idx.docs.values():
+                doc.ascii_lower = Counted(doc.ascii_lower)
+            tq = T.trigram_query("abcdefghij")
+            with patch.object(self.s.w, "min_trigram_overlap", 0.75):
+                self.assertEqual(self.s._trigram_scores(tq, idx, active, params, 1), {})
+            self.assertLessEqual(len(probes), 3 * idx.total)  # Six of eight grams needed.
+
+    def test_bounded_lexical_channels_keep_the_same_ties_and_phrase_pool(self):
+        topics = ("cypress", "basil terracotta", "thyme", "parsley")
+        self.s.import_({"content": f"greenhouse tray {topics[i % 4]} seedling {i}",
+                        "id": f"r{i}", "scope": "user", "created_at": 100} for i in range(1024))
+        active, params = self.s._active_sql()
+        with self.s._snapshot():
+            idx = self.s._get_scope_index(active, params)
+            query = "greenhouse tray basil"
+
+            def rank(limit):
+                return self.s._rank_lexical_indexed(T.fts_query(query), query, idx, limit)
+
+            full = rank(1024)
+            self.assertTrue(all(full))
+            for limit in (1, 8, 48, 60):
+                for channel, (small, large) in enumerate(zip(rank(limit), full)):
+                    expected = list(large.items())
+                    self.assertEqual(list(small.items()), expected if channel == 2 else expected[:limit])
+
+    def test_score_selection_respects_rowid_and_feedback_insertion_order(self):
+        scores = {i: float(i % 3) for i in reversed(range(1024))}
+        self.assertEqual(classical.top_rows(scores, 4), [2, 5, 8, 11])
+        self.assertEqual(classical.top_rows(scores, 4, tie_by_rowid=False), [1022, 1019, 1016, 1013])
 
     def test_in_place_backup_restore_invalidates_recall_masks_and_pre_journal_snapshots(self):
         from contextlib import closing

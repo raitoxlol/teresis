@@ -21,7 +21,7 @@
 machine**. It updates facts when they change, keeps their history, and keeps projects apart.
 No API key, no cloud account, no model download. Saving a memory never calls an LLM.
 
-[Quickstart](#quickstart) · [How it works](#how-it-works) · [Memory Studio](#see-what-your-agents-remember) ·
+[Quickstart](#quickstart) · [Try 0.7](#try-07) · [How it works](#how-it-works) · [Memory Studio](#see-what-your-agents-remember) ·
 [Benchmarks](#benchmarks) · [Guide](docs/guide.md) · [Compare](https://www.raitox.tech/teresis/compare)
 
 ## Quickstart
@@ -34,7 +34,7 @@ teresis setup && teresis doctor --proof
 ```
 
 `teresis setup` points Claude Code, Codex and Cursor at one shared memory file. `teresis doctor --proof`
-saves a test fact, recalls it and cleans it up, so you know it works.
+reports how long it takes to save and recall a test fact. The probe rolls back without leaving a memory or a deletion record.
 
 **Using Hermes Agent?** One command makes Teresis its memory provider and imports your existing
 `MEMORY.md` and `USER.md`:
@@ -51,6 +51,25 @@ uvx --from git+https://github.com/raitoxlol/teresis teresis --help
 ```
 
 New to it? The [5-minute tester guide](docs/tester-guide.md) walks through a first session.
+
+## Try 0.7
+
+Pick up a project where another session left it. From a checkout of this branch, open a
+practice database with Python 3.10 or later.
+
+```bash
+PYTHONPATH=src python3 -m teresis ui --demo
+```
+
+In **Resume**, compare `before-fieldwork` to see the new Saturday meeting time.
+Ask **“When does the last ferry leave?”** and open the citation. Ask **“What color is the
+ticket booth?”** to see the two records that disagree. Try **Copy brief**, edit the
+meeting, then paste the brief into **Check citations** to find the replacement.
+Open **Blocks** to pin a travel note and add a line. Changes disappear when you stop Studio. Your own database stays closed.
+
+For a real project, [save a checkpoint and compare changes](docs/guide.md#return-to-a-project),
+[review a draft from another agent](docs/guide.md#handing-a-task-to-another-client) or
+[check which decisions depend on a source](docs/guide.md#rechecking-decisions-after-a-source-changes).
 
 ## How it works
 
@@ -80,10 +99,12 @@ What you get:
 | Feature | What it does |
 | --- | --- |
 | **Updates, not duplicates** | Repeats reinforce one memory. Changed facts supersede the old value; `history` and `--as-of` show the timeline. |
-| **Scopes** | `global › user › project/atlas › project/atlas/agent-x`. A scope sees its parents, never its siblings. |
+| **Scopes** | `project/atlas` includes `project` and `global`. Use `--no-inherit` to search just that project. |
 | **Search that forgives** | BM25 with stemming, plus trigram matching for typos (`postgress` finds PostgreSQL). |
 | **Optional meaning search** | Set `TERESIS_EMBED` to Ollama or any OpenAI-compatible server to match paraphrases. |
-| **Core blocks** | Always-in-prompt `user`, `project` and `rules` blocks with token meters. |
+| **Saved dates** | Use `recall --since 2026-03-01 --until 2026-04-01` to find versions saved in March. |
+| **Core blocks** | [Edit shared notes](docs/guide.md#edit-a-shared-block) in Studio or from your agent. Check the character budget and keep another writer’s changes intact. |
+| **Prompt budgets** | `context --budget 800 --json` reports the included IDs and revisions. Pins get first priority. |
 | **Entities and relations** | Facts that name the same thing link up, so multi-hop questions work. |
 | **Safe by default** | API keys, tokens and passwords are redacted before storage. Recalled memory is marked as records, not instructions. |
 | **Many agents at once** | WAL mode and short write transactions. The tests run four processes writing together. |
@@ -92,12 +113,13 @@ Design notes and the retrieval math are in [docs/how-it-works.md](docs/how-it-wo
 
 ## See what your agents remember
 
-`teresis ui` opens **Memory Studio**, a local inspector on `127.0.0.1`. Search with the real recall
-engine, open a memory to see every version, and pin, edit or forget it. The **Review** and
-**Conflicts** lanes let you approve auto-captured memories and settle contradictions.
+`teresis ui` opens **Teresis Studio** on `127.0.0.1`. Save a checkpoint, copy a project
+brief with cited previews, [check a saved brief](docs/guide.md#check-a-saved-brief) or
+restore an earlier value as a new version. Use **Review** for
+auto-captured memories and **Conflicts** to compare possible contradictions.
 
 <p align="center">
-  <img src="docs/img/memory-studio.png" alt="Memory Studio showing a recall for 'atlas database', with the current fact and its superseded version" width="860">
+  <img src="docs/img/memory-studio.png" alt="Teresis Studio showing Atlas meeting details, recent notes and the before-fieldwork checkpoint" width="860">
 </p>
 
 ## Benchmarks
@@ -150,7 +172,9 @@ The database lives at `$TERESIS_DB`, or `~/.local/share/teresis/memory.db` by de
 - Corrections need a shared `key` or a cue. "Actually, the port is 6600" replaces the old value; a
   plain restatement ("Atlas uses Postgres", later "Atlas uses SQLite") keeps both and ranks the newer
   one first. Use keys for facts that change.
-- Vector search is brute force: fine up to about 100k memories with numpy, a few thousand without.
+- Vector search compares every matching vector. Teresis caches up to four indexes with
+  a combined 256 MiB of vector data. Larger searches run in batches. Install the optional
+  `fast` extra for NumPy acceleration. Only vector searches load NumPy.
 - No LLM in the loop, so no automatic summarization. The agent decides what is worth keeping, which
   keeps writes deterministic and fast.
 
@@ -159,6 +183,9 @@ The database lives at `$TERESIS_DB`, or `~/.local/share/teresis/memory.db` by de
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 PYTHONPATH=src python3 -m teresis bench
+PYTHONPATH=src python3 bench/local_workloads.py
+PYTHONPATH=src python3 bench/local_workloads.py --case project --rows 50000
+PYTHONPATH=src python3 bench/local_workloads.py --case vectors --rows 30000
 python3 docs/img/charts.py   # redraw the README charts
 ```
 

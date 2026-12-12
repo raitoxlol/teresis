@@ -9,14 +9,14 @@ from typing import Any, Callable, TextIO
 
 from . import __version__
 from . import clients as _clients
-from . import dream
+from . import decisions, dream
 from . import lessons as _lessons
 from . import rendering as _rendering
 from . import temporal as _temporal
 from . import text as _text
 from . import threats as _threats
 from .evidence import PREFETCH_WEAK
-from .store import MemoryStore, RevisionConflict
+from .store import Memory, MemoryStore, RevisionConflict
 
 SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
 
@@ -30,7 +30,10 @@ _WEAK_STEMS = frozenset(_text._stem(w) for w in PREFETCH_WEAK) | frozenset(_text
     "another", "extra", "local", "global"))
 
 INSTRUCTIONS = """teresis is persistent long-term memory shared across sessions and agents.
-- At the start of a task call memory_context (or memory_recall with the task) for the relevant scope.
+- Return to a project with memory_resume. Use memory_context for a prompt about a task.
+- Use memory_ask for dated, cited evidence. If it reports a conflict, check the sources before deciding.
+- Use memory_check_citations to see if saved IDs and revisions are still current in one scope.
+- Use memory_recall for a wider search, including older versions with as_of.
 - Save durable facts, user preferences, decisions, and lessons with memory_remember. One fact per call.
 - For facts that change over time, pass a stable `key` (e.g. "user.editor", "project.db"): the new value
   supersedes the old one and history is kept.
@@ -40,7 +43,8 @@ INSTRUCTIONS = """teresis is persistent long-term memory shared across sessions 
 
 _EXPECTED = {"type": "string", "description": "The `revision` you last read (from recall or history). "
              "If the memory changed since, the call is refused and nothing changes."}
-_SCOPE = {"type": "string", "description": "Scope path, e.g. 'global', 'user', 'project/acme'. Default 'global'."}
+_SCOPE = {"type": "string", "description": "Scope path, e.g. 'global', 'user', 'project/acme'."}
+_PROJECT_SCOPE = {"type": "string", "description": "One exact scope. Defaults to the first configured scope."}
 
 # Numeric tool arguments are clamped into these ranges the way the HTTP/UI layer clamps its list
 # limits: a negative count is meaningless and an oversized one is a reply the model cannot use.
@@ -50,6 +54,29 @@ MAX_BUDGET_TOKENS = 4000  # generous headroom over the 1200 memory_context defau
                           # MAX_TOOL_OUTPUT_CHARS (~5000-token) envelope tool replies are sized for
 
 TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "memory_resume",
+        "description": "Return to one exact scope. See current pins and recent facts. Named clients also see "
+                       "live blockers, task actions and optionally changes since their own named checkpoint.",
+        "inputSchema": {"type": "object", "properties": {
+            "scope": _PROJECT_SCOPE, "since": {"type": "string", "description": "Private checkpoint name."},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 8, "description": "Items per section."}},
+            "additionalProperties": False},
+    },
+    {
+        "name": "memory_check_citations",
+        "description": "Check saved references against one exact scope. Returns current, edited, replaced "
+                       "or unavailable per position. Checks versions only. Review claims separately.",
+        "inputSchema": {"type": "object", "properties": {
+            "scope": _PROJECT_SCOPE,
+            "references": {"type": "array", "minItems": 1, "maxItems": 50, "items": {
+                "type": "object", "properties": {
+                    "id": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "revision": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+                    "scope": {"type": "string", "description": "Original scope. Defaults to the selected scope."}},
+                "required": ["id", "revision"]}}},
+            "required": ["references"], "additionalProperties": False},
+    },
     {
         "name": "memory_lesson",
         "description": "Evaluate an accountable lesson using an observed condition and exception check, "
@@ -81,7 +108,7 @@ TOOLS: list[dict[str, Any]] = [
                 "key": {"type": "string", "description": "Stable slot id; a new value supersedes the old one."},
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "importance": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.5},
-                "pinned": {"type": "boolean", "description": "Always include in memory_context."},
+                "pinned": {"type": "boolean", "description": "Give this memory first priority in memory_context."},
                 "ttl_days": {"type": "number", "description": "Expire after N days (for temporary facts)."},
                 "source": {"type": "string", "description": "Who/what produced this memory."},
                 "agent": {"type": "string", "description": "Name of the agent saving this (e.g. 'codex'). "
@@ -93,10 +120,25 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "memory_ask",
+        "description": "Find complete current records by keyword and cite their IDs. No generation or remote "
+                       "services. Check status before answering: found, needs_review, no_match or over_budget.",
+        "inputSchema": {"type": "object", "properties": {
+            "query": {"type": "string", "maxLength": 4000},
+            "scope": _SCOPE,
+            "inherit": {"type": "boolean", "default": True, "description": "Include authorized parent scopes."},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5},
+            "budget_tokens": {"type": "integer", "minimum": 1, "maximum": MAX_BUDGET_TOKENS, "default": 800,
+                              "description": "Estimated token limit on the cited answer."}},
+            "required": ["query"], "additionalProperties": False},
+    },
+    {
         "name": "memory_recall",
         "description": "Search memories by relevance (keyword + fuzzy + semantic when configured), "
         "weighted by recency and importance. Pass `as_of` for a time-travel query: what was "
-        "believed at that moment, including versions superseded since.",
+        "believed at that moment, including versions superseded since. Check needs_recheck before relying on "
+        "a decision. With a saved-time range "
+        "and an empty query, results are newest first.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -107,11 +149,16 @@ TOOLS: list[dict[str, Any]] = [
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "k": {"type": "integer", "default": 8, "minimum": 1, "maximum": MAX_K},
                 "budget_tokens": {"type": "integer", "minimum": 1, "maximum": MAX_BUDGET_TOKENS,
-                                  "description": "Pack results to fit this many tokens."},
+                                  "description": "Fit whole results within this many estimated tokens. "
+                                  "Index mode counts the previews, excluding the cost footer."},
                 "as_of": {"type": ["number", "string"],
                           "description": "Time-travel query: the answer as it was at this moment, including "
                           "versions superseded since. A unix timestamp or an ISO 8601 date/datetime "
                           "('2026-03-01' or '2026-03-01T12:30:00Z'; a naive time is UTC)."},
+                "since": {"type": ["number", "string"],
+                          "description": "Saved at or after this Unix or ISO 8601 time (UTC by default)."},
+                "until": {"type": ["number", "string"],
+                          "description": "Saved before this Unix or ISO 8601 time (UTC by default)."},
                 "detail": {"type": "string", "enum": ["full", "index"], "default": "full",
                            "description": "'index': one short line per hit with its id and the token "
                            "count of its full text; then fetch the ones you need with memory_get."},
@@ -121,7 +168,8 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "memory_get",
-        "description": "Full text of memories by id or memory://scope/key URI, e.g. from memory_recall detail='index'.",
+        "description": "Fetch memories by id or memory://scope/key URI, up to 4000 characters each. "
+        "If a group is too large, fetch remaining_ids in the next call.",
         "inputSchema": {
             "type": "object",
             "properties": {"ids": {"type": "array", "items": {"type": "string"}, "minItems": 1,
@@ -144,7 +192,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "memory_blocks",
-        "description": "Manage named always-in-prompt core memory blocks (e.g. 'user', 'project', 'rules') with live character and token budgets.",
+        "description": "Read or edit named pinned notes. Get the current revision before editing, or use expect_new to reserve a name. Delete purges earlier versions in that scope too.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -152,7 +200,12 @@ TOOLS: list[dict[str, Any]] = [
                 "name": {"type": "string", "description": "Block name such as 'user', 'project', or 'rules'."},
                 "scope": _SCOPE,
                 "content": {"type": "string", "description": "Block text for set/append."},
-                "max_chars": {"type": "integer", "default": 1200, "minimum": 64, "maximum": 4000},
+                "max_chars": {"type": "integer", "minimum": 64, "maximum": 4000,
+                              "description": "Default 1200 for new blocks. Omit to keep the current limit."},
+                "expected_revision": _EXPECTED,
+                "expect_new": {"type": "boolean", "description": "Refuse to replace an existing block."},
+                "inherit": {"type": "boolean", "description": "Include readable parent scopes when listing."},
+                "agent": {"type": "string", "description": "Name of the agent making the change."},
             },
         },
     },
@@ -176,6 +229,11 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "scope": _SCOPE,
                 "query": {"type": "string", "description": "Current task, to bias toward relevant memories."},
+                "inherit": {"type": "boolean", "default": True, "description": "Include parent scopes."},
+                "include_background": {"type": "boolean", "default": True,
+                                       "description": "Set false for pins and task matches only."},
+                "include_references": {"type": "boolean", "default": False,
+                                       "description": "Report prompt token use and the id, revision, scope and section of each included record."},
                 "budget_tokens": {"type": "integer", "default": 1200, "minimum": 1, "maximum": MAX_BUDGET_TOKENS},
             },
         },
@@ -215,10 +273,16 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "memory_history",
-        "description": "All versions of a fact (by id, or by scope+key), oldest first.",
+        "description": "One version path by id or versions of a scope+key, oldest first. Set parents=true with an "
+                       "id for a page of the records it directly replaced in its scope, latest replacement first.",
         "inputSchema": {
             "type": "object",
-            "properties": {"id": {"type": "string"}, "scope": _SCOPE, "key": {"type": "string"}},
+            "properties": {"id": {"type": "string"}, "scope": _SCOPE, "key": {"type": "string"},
+                           "parents": {"type": "boolean", "default": False},
+                           "limit": {"type": "integer", "minimum": 1, "maximum": 100,
+                                     "description": "Parents per page (default 20)."},
+                           "offset": {"type": "integer", "minimum": 0,
+                                      "description": "Use next_offset from the last page of parents."}},
         },
     },
     {
@@ -276,29 +340,49 @@ TOOLS: list[dict[str, Any]] = [
 # Only a launcher-named client can publish or inspect local workflow receipts.
 # Keep the same schemas and permissions across stdio, CLI and the Hermes dispatcher.
 _WORKFLOW_ARGS = {
-    "memory_handoff": {"offer": {"id", "expected_sha256"}, "accept": {"id"}, "submit": {"id", "content"},
-                       "verify": {"id", "artifact_id"}, "resume": set()},
-    "memory_decision": {"record": {"id", "basis"}, "inspect": {"id"}, "recheck": set()},
+    "memory_handoff": {
+        "offer": {"id", "expected_sha256"}, "offer_review": {"id"}, "list": set(), "resume": set(),
+        "accept": {"id"}, "submit": {"id", "content"}, "verify": {"id", "artifact_id"},
+        "approve": {"id", "artifact_id", "sha256"}, "reject": {"id", "artifact_id", "sha256"},
+    },
+    "memory_decision": {"record": {"id", "basis"}, "inspect": {"id"}, "recheck": set(), "list": set(),
+                        "impact": {"id"}},
+    "memory_checkpoint": {"save": {"name"}, "list": set(), "changes": {"name"}, "drop": {"name"}},
+    "memory_restore": {"preview": {"id"}, "apply": {"id", "token"}},
 }
-_WORKFLOW_READS = {"resume", "inspect", "recheck"}
+_WORKFLOW_READS = {"resume", "inspect", "impact", "recheck", "list", "changes", "preview"}
 _TERM = {"type": "object", "properties": {
     "source_id": {"type": "string"}, "rule": {"enum": ["receipt", "same_text", "at_least"]},
     "minimum": {"type": "integer"}}, "required": ["source_id"], "additionalProperties": False}
+_PAGE = {"limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT},
+         "offset": {"type": "integer", "minimum": 0}}
 WORKFLOW_TOOLS = [
     {"name": name, "description": description, "inputSchema": {
         "type": "object", "properties": {
             "operation": {"type": "string", "enum": list(_WORKFLOW_ARGS[name])},
-            "scope": _SCOPE, "id": {"type": "string", "description": "Existing task or decision memory ID."},
-            **properties}, "required": ["operation"], "additionalProperties": False}}
+            "scope": _PROJECT_SCOPE, **properties}, "required": ["operation"], "additionalProperties": False}}
     for name, description, properties in (
-        ("memory_handoff", "Offer a task with its expected digest, resume, accept, submit UTF-8 text, "
-         "or independently verify one saved artifact.", {
-             "expected_sha256": {"type": "string"}, "artifact_id": {"type": "string"},
-             "content": {"type": "string", "maxLength": 4000}}),
-        ("memory_decision", "Record alternative sufficient groups of source checks. Inspect current support "
-         "or recheck supported-to-unsupported changes after a cursor or by changed receipt.", {
-             "basis": {"type": "array", "items": {"type": "array", "items": _TERM}},
-             "changed_id": {"type": "string"}, "after": {"type": "integer", "minimum": 0}}))
+        ("memory_handoff", "List open tasks and next actions. Offer a task with a known digest (offer), or "
+         "ask another client to write a draft (offer_review). Accept and submit UTF-8 text. Independently "
+         "verify a digest, or resume a draft and use its artifact_id and sha256 to approve or reject as requester.", {
+             "id": {"type": "string"}, "expected_sha256": {"type": "string"}, "artifact_id": {"type": "string"},
+             "sha256": {"type": "string"}, "content": {"type": "string", "maxLength": 4000},
+             "feedback": {"type": "string", "maxLength": 1000, "description": "Requested changes on rejection."},
+             "state": {"type": "string", "enum": ["open", "done", "all"]}, **_PAGE}),
+        ("memory_decision", "Record sufficient groups of source checks. List current blockers, inspect a basis "
+         "or recheck past losses. Use impact with a source ID to preview which decisions and handoffs would "
+         "lose or regain support on withdrawal or replacement. Impact changes nothing.", {
+             "id": {"type": "string"}, "basis": {"type": "array", "items": {"type": "array", "items": _TERM}},
+             "replace_with": {"type": "string", "description": "Impact only. Existing same-scope replacement ID."},
+             "changed_id": {"type": "string"}, "after": {"type": "integer", "minimum": 0},
+             "state": {"type": "string", "enum": ["blocked", "supported", "all"]}, **_PAGE}),
+        ("memory_checkpoint", "Save a private checkpoint or list yours. Use changes to compare current records "
+         "with a checkpoint. Use drop to remove one. Saving an existing name returns its original state. No memory text is copied.", {
+             "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$"}, **_PAGE}),
+        ("memory_restore", "Preview an older version by ID, then apply only the reviewed token to copy its "
+         "text into a fresh version. Never restores forgotten memories. Use only for a requested correction.", {
+             "id": {"type": "string", "description": "Earlier retained version in this exact scope."},
+             "token": {"type": "string", "description": "Token returned by preview."}}))
 ]
 
 
@@ -307,7 +391,8 @@ def workflow_write(name, args):
                                        or args["operation"] not in _WORKFLOW_READS)
 
 
-_READONLY = {"memory_recall", "memory_get", "memory_timeline", "memory_graph", "memory_context",
+_READONLY = {"memory_resume", "memory_ask", "memory_check_citations", "memory_recall", "memory_get",
+             "memory_timeline", "memory_graph", "memory_context",
              "memory_history", "memory_stats", "memory_conflicts", "memory_dream", "memory_why"}
 for _t in TOOLS:
     _t["annotations"] = {"readOnlyHint": _t["name"] in _READONLY, "destructiveHint": _t["name"] == "memory_forget"}
@@ -336,7 +421,7 @@ def _sanitize_restricted_dict(d: dict, store: MemoryStore | None, allowed) -> No
         if "conflicts_with" in meta:
             visible = [cid for cid in (meta.get("conflicts_with") or ())
                        if store is not None and (cm := store.get(str(cid))) is not None
-                       and not cm.deleted_at and allowed(cm.scope)]
+                       and cm.deleted_at is None and allowed(cm.scope)]
             if visible:
                 meta["conflicts_with"] = visible
             else:
@@ -345,12 +430,12 @@ def _sanitize_restricted_dict(d: dict, store: MemoryStore | None, allowed) -> No
             cb = meta["corrected_by"]
             if isinstance(cb, str):
                 cm = store.get(cb) if store is not None else None
-                if cm is None or cm.deleted_at or not allowed(cm.scope):
+                if cm is None or cm.deleted_at is not None or not allowed(cm.scope):
                     meta.pop("corrected_by", None)
             elif isinstance(cb, list):
                 visible = [cid for cid in cb
                            if store is not None and (cm := store.get(str(cid))) is not None
-                           and not cm.deleted_at and allowed(cm.scope)]
+                           and cm.deleted_at is None and allowed(cm.scope)]
                 if visible:
                     meta["corrected_by"] = visible
                 else:
@@ -360,36 +445,42 @@ def _sanitize_restricted_dict(d: dict, store: MemoryStore | None, allowed) -> No
     if "conflicts_with" in d:
         visible = [cid for cid in (d.get("conflicts_with") or ())
                    if store is not None and (cm := store.get(str(cid))) is not None
-                   and not cm.deleted_at and allowed(cm.scope)]
+                   and cm.deleted_at is None and allowed(cm.scope)]
         if visible:
             d["conflicts_with"] = visible
         else:
             d.pop("conflicts_with", None)
 
 
-def _clip_dicts(mems, *, store: MemoryStore | None = None, allowed=None) -> list[dict]:
-    """Compact dicts for the structured half of a reply, bounded like the text half."""
+def _memory_dict(m: Memory, max_chars: int, *, store: MemoryStore | None = None, allowed=None) -> dict:
     from . import provenance as _prov
 
-    out, used = [], 2  # brackets around the result list
+    d = m.to_dict(compact=True)
+    if getattr(m, "_hide_successor", False):
+        d.pop("superseded_by", None)
+    # The compact form strips the lesson's search projection and hides gated steps.
+    d["content"] = _clip(d.get("content", ""), max_chars)
+    d["origin"] = _prov.effective_origin(m.meta, m.source, m.kind)
+    if m.agent:
+        d["agent"] = m.agent
+    d["revision"] = m.revision
+    if via := getattr(m, "_context_of", None):
+        d["context_of"] = via  # the reply to this question hit; it need not share query words
+    if (m.meta or {}).get("conflicts_with"):
+        d["conflicts_with"] = list(m.meta["conflicts_with"])
+    _sanitize_restricted_dict(d, store, allowed)
+    if _lessons.fields(m.kind, m.meta) and _item_chars(d) > MAX_TOOL_OUTPUT_CHARS:
+        d.get("meta", {}).pop("lesson", None)
+        d["lesson_omitted"] = True
+    return d
+
+
+def _clip_dicts(mems, *, store: MemoryStore | None = None, allowed=None) -> list[dict]:
+    """Compact dicts for the structured half of a reply, bounded like the text half."""
+    out, used = [], 0
     for m in mems:
-        d = m.to_dict(compact=True)
-        d["content"] = _clip(d.get("content", ""))
-        d["origin"] = _prov.effective_origin(m.meta, m.source, m.kind)
-        if m.agent:
-            d["agent"] = m.agent
-        d["revision"] = m.revision
-        if via := getattr(m, "_context_of", None):
-            d["context_of"] = via  # the reply to this question hit; it need not share query words
-        if (m.meta or {}).get("conflicts_with"):
-            d["conflicts_with"] = list(m.meta["conflicts_with"])
-        _sanitize_restricted_dict(d, store, allowed)
-        size = len(json.dumps(d))
-        if size + 2 > MAX_TOOL_OUTPUT_CHARS and _lessons.fields(m.kind, m.meta):
-            d.get("meta", {}).pop("lesson", None)
-            d["lesson_omitted"] = True
-            size = len(json.dumps(d))
-        used += size + (2 if out else 0)
+        d = _memory_dict(m, MAX_TOOL_ITEM_CHARS, store=store, allowed=allowed)
+        used += _item_chars(d)
         if used > MAX_TOOL_OUTPUT_CHARS:
             break
         out.append(d)
@@ -413,7 +504,7 @@ def _clip_receipt(r: dict) -> dict:
 
 
 def why_reply(store: MemoryStore, groups: list[tuple[str, list[str]]],
-              notes: dict[str, str] | None = None, allowed=None) -> tuple[str, dict]:
+              notes: dict[str, str] | None = None, allowed=None, *, include_import_path=False) -> tuple[str, dict]:
     """memory_why text and data for ``(label, ids)`` groups, bounded like other tool replies.
 
     Each text field is clipped to MAX_TOOL_ITEM_CHARS. Receipts and missing ids stop at
@@ -430,7 +521,7 @@ def why_reply(store: MemoryStore, groups: list[tuple[str, list[str]]],
     for label, ids in groups:
         if not ids:
             continue
-        _, data = _receipt.explain(store, ids, allowed)
+        _, data = _receipt.explain(store, ids, allowed, include_import_path=include_import_path)
         shown: list[dict] = []
         gone: list[str] = []
         for item in [_clip_receipt(r) for r in data["receipts"]] + [_clip(i) for i in data["missing"]]:
@@ -511,26 +602,31 @@ def clean_agent(value: Any) -> str | None:
     return text or None
 
 
+def _memory_line(m: Memory, max_chars: int) -> str:
+    bits = [_rendering.prompt_label(m.kind), _rendering.prompt_label(m.scope)]
+    if m.kind == "candidate":
+        bits = [f"candidate:{_rendering.prompt_label(m.meta.get('candidate_kind', '?'))},"
+                " unreviewed, not injected", _rendering.prompt_label(m.scope)]
+    if getattr(m, "_needs_recheck", False):
+        bits.append("needs_recheck")
+    if m.key:
+        bits.append(f"key={_clip(_rendering.prompt_label(m.key))}")
+    if m.superseded_by and not getattr(m, "_hide_successor", False):
+        bits.append(f"superseded_by={_rendering.prompt_label(m.superseded_by)}")
+    if m.created_at:
+        day = _day_of(m.created_at)
+        bits.append(f"{_clip(_rendering.prompt_label(m.agent), 64)} · {day}" if m.agent else day)
+    if _lessons.fields(m.kind, m.meta):
+        content = _rendering.memory_content(m, max_chars=max_chars)
+    else:
+        content = _temporal.with_saved_note(m.content, m.created_at, display_content=_clip(m.content, max_chars))
+    return f"[{_rendering.prompt_label(m.id)}] ({', '.join(bits)}) {content}"
+
+
 def _fmt(mems) -> str:
     if not mems:
         return "No memories found."
-    lines = []
-    for m in mems:
-        bits = [_rendering.prompt_label(m.kind), _rendering.prompt_label(m.scope)]
-        if m.kind == "candidate":
-            bits = [f"candidate:{_rendering.prompt_label(m.meta.get('candidate_kind', '?'))},"
-                    " unreviewed, not injected", _rendering.prompt_label(m.scope)]
-        if m.key:
-            bits.append(f"key={_rendering.prompt_label(m.key)}")
-        if m.superseded_by:
-            bits.append(f"superseded_by={_rendering.prompt_label(m.superseded_by)}")
-        if m.created_at:
-            day = _day_of(m.created_at)
-            bits.append(f"{_clip(_rendering.prompt_label(m.agent), 64)} · {day}" if m.agent else day)
-        content = _temporal.with_saved_note(m.content, m.created_at, display_content=_clip(m.content))
-        if _lessons.fields(m.kind, m.meta):
-            content = _rendering.memory_content(m, max_chars=MAX_TOOL_ITEM_CHARS)
-        lines.append(f"[{_rendering.prompt_label(m.id)}] ({', '.join(bits)}) {content}")
+    lines = [_memory_line(m, MAX_TOOL_ITEM_CHARS) for m in mems]
     text = "\n".join(lines)
     if len(text) > MAX_TOOL_OUTPUT_CHARS:
         text = text[:MAX_TOOL_OUTPUT_CHARS] + f"\n... [truncated, {len(lines)} results; narrow the query or lower k]"
@@ -546,34 +642,137 @@ def _summary(content: str, n: int = INDEX_SUMMARY_CHARS) -> str:
     return line if len(line) <= n else line[: n - 1].rstrip() + "…"
 
 
-def full_tokens(m) -> int:
-    """Token count of ``m`` as a full-detail recall or memory_get prints it (the same counter as
-    ``budget_tokens``). Deterministic: the same memory always costs the same."""
-    return _text.estimate_tokens(_fmt([m]))
+def full_tokens(m: Memory) -> int:
+    """Cost of fetching this memory alone with memory_get, excluding its footer."""
+    return _text.estimate_tokens(_memory_line(m, MAX_MEMORY_CHARS))
 
 
-def _fmt_index(mems) -> str:
-    if not mems:
-        return "No memories found."
-    lines = []
+def _index_row(m: Memory) -> tuple[str, dict]:
+    kind = (f"candidate:{_rendering.prompt_label(m.meta.get('candidate_kind', '?'))}"
+            if m.kind == "candidate" else _rendering.prompt_label(m.kind))
+    summary = _summary(_lessons.summary(m.content, m.kind, m.meta))
+    tokens = full_tokens(m)
+    row = {"id": m.id, "kind": m.kind, "scope": m.scope, "summary": summary, "tokens": tokens}
+    if getattr(m, "_needs_recheck", False):
+        kind += ", needs_recheck"
+        row["needs_recheck"] = True
+    line = (f"[{_rendering.prompt_label(m.id)}] ({kind}, {_rendering.prompt_label(m.scope)})"
+            f" {summary} · {tokens} tokens")
+    return line, row
+
+
+def _item_chars(value: dict | str, *, ensure_ascii: bool = True) -> int:
+    # Two characters pay for the array brackets or the next comma and space.
+    return len(json.dumps(value, ensure_ascii=ensure_ascii)) + 2
+
+
+def _pack_rows(mems: list[Memory], *, detail: str, budget_tokens: int | None = None,
+               suffix: str = "", json_budget: bool = False,
+               store: MemoryStore | None = None, allowed=None,
+               missing: tuple[str, ...] | list[str] = ()) -> tuple[str, list[dict], dict[str, int]]:
+    """Admit a whole row to both reply formats or leave it for a later call."""
+    limit = MAX_TOOL_OUTPUT_CHARS - len(suffix)
+    structured_limit = MAX_TOOL_OUTPUT_CHARS
+    if detail == "parents":
+        limit -= 128  # leave room for counts and the continuation offset
+        structured_limit -= 128
+    if budget_tokens is not None:
+        if json_budget:
+            structured_limit = min(structured_limit, budget_tokens * 4)
+        else:
+            limit = min(limit, budget_tokens * 4)
+    max_chars = MAX_MEMORY_CHARS if detail == "get" else MAX_TOOL_ITEM_CHARS
+    ascii_json = not json_budget and detail != "get"
+    lines, rows, shown = [], [], set()
+    prices = {}
+    chars = structured = 0
+    if detail == "get":
+        # Each requested id either stays in missing/remaining_ids or is
+        # replaced by the full record when it fits on this page.
+        structured = (sum(_item_chars(mid, ensure_ascii=False) for mid in missing)
+                      + sum(_item_chars(m.id, ensure_ascii=False) for m in mems))
+        if structured > structured_limit:
+            raise ValueError("memory_get references exceed the reply limit. Split the list into smaller batches.")
     for m in mems:
-        kind = (f"candidate:{_rendering.prompt_label(m.meta.get('candidate_kind', '?'))}"
-                if m.kind == "candidate" else _rendering.prompt_label(m.kind))
-        summary = _summary(_lessons.summary(m.content, m.kind, m.meta))
-        lines.append(f"[{_rendering.prompt_label(m.id)}] ({kind}, {_rendering.prompt_label(m.scope)})"
-                     f" {summary} · {full_tokens(m)} tokens")
+        if (via := getattr(m, "_context_of", None)) and via not in shown:
+            continue
+        if chars >= limit or structured >= structured_limit or len(rows) >= MAX_K:
+            break
+        if detail == "index":
+            line, row = _index_row(m)
+            prices[m.id] = row["tokens"]
+        else:
+            line = _memory_line(m, max_chars)
+        length = chars + bool(lines) + len(line)
+        if length <= limit:
+            if detail == "get":
+                structured -= _item_chars(m.id, ensure_ascii=False)
+            if detail == "index":
+                row["revision"] = m.revision
+            else:
+                row = _memory_dict(m, max_chars, store=store, allowed=allowed)
+            size = _item_chars(row, ensure_ascii=ascii_json)
+            row_limit = structured_limit if detail == "parents" else MAX_TOOL_OUTPUT_CHARS
+            if size > row_limit and detail != "index":
+                # A large source, tag list or metadata object must not make
+                # the same id reappear on every page of an explicit fetch.
+                row = {k: row[k] for k in ("id", "scope", "kind", "content", "revision", "origin",
+                                           "created_at", "superseded_by", "context_of", "lesson_omitted",
+                                           "needs_recheck") if k in row}
+                row["metadata_omitted"] = True
+                size = _item_chars(row, ensure_ascii=ascii_json)
+            if structured + size <= structured_limit:
+                lines.append(line)
+                rows.append(row)
+                shown.add(m.id)
+                chars, structured = length, structured + size
+                continue
+        if detail in ("get", "parents"):
+            break  # The next page starts with the first unreturned record.
+    if detail == "parents":
+        return "\n".join(lines) or "No earlier records found.", rows, {}
+    omitted = {m.id: prices.get(m.id) or full_tokens(m) for m in mems if m.id not in shown}
     text = "\n".join(lines)
-    if len(text) > MAX_TOOL_OUTPUT_CHARS:
-        text = text[:MAX_TOOL_OUTPUT_CHARS] + f"\n... [truncated, {len(lines)} results; narrow the query or lower k]"
-    return text
+    if not lines:
+        empty = "No memories fit." if omitted else "No memories found."
+        text = empty if len(empty) <= limit else ""
+    elif omitted and detail == "full" and budget_tokens is None:
+        text += f"\n... [truncated, {len(omitted)} more results; narrow the query or lower k]"
+    return text + suffix, rows, omitted
 
 
-def recall_cost(text: str, shown, more) -> dict:
+def predecessor_reply(store, mid, *, scope=None, allowed=None, limit=20, offset=0):
+    """Use the same contiguous pages for CLI, HTTP and agent reads."""
+    mems, total = store.predecessors(mid, scope=scope, allowed=allowed, limit=limit, offset=offset)
+    text, rows, _ = _pack_rows(mems, detail="parents", store=store, allowed=allowed)
+    if mems and not rows:
+        raise ValueError("a predecessor exceeds the tool reply limit. Open the record in Studio")
+    end = offset + len(rows)
+    more = end < total
+    if more:
+        text += f"\nShowing {offset + 1}–{end} of {total} direct predecessors. Next offset {end}."
+    return text, {"versions": rows, "total": total, "more": more, "next_offset": end if more else None}
+
+
+def index_reply(mems: list[Memory], more: list[Memory], *, budget_tokens: int | None = None,
+                as_json: bool = False) -> tuple[str, dict]:
+    """Pack ranked previews instead of charging the full statements to the index budget."""
+    text, index, omitted = _pack_rows(mems, detail="index", budget_tokens=budget_tokens, json_budget=as_json)
+    if as_json:
+        text = json.dumps(index, ensure_ascii=False)
+    cost = recall_cost(text, index, more, omitted=omitted)
+    data = {"index": index, "cost": cost}
+    return (json.dumps(data, ensure_ascii=False) if as_json else f"{text}\n{cost_footer(cost)}"), data
+
+
+def recall_cost(text: str, shown, more=(), *, omitted: dict[str, int] | None = None) -> dict:
     """Token accounting for a recall reply. ``shown_tokens`` counts ``text`` exactly as returned
     (before the footer); ``more`` are the other matches the same search ranked (its candidate pool,
     not every row that shares a word) and ``more_tokens`` what they would cost in full."""
+    omitted = omitted or {}
     return {"shown_tokens": _text.estimate_tokens(text), "shown": len(shown),
-            "more": len(more), "more_tokens": sum(full_tokens(m) for m in more),
+            "more": len(more) + len(omitted),
+            "more_tokens": sum(full_tokens(m) for m in more) + sum(omitted.values()),
             "counter": "chars/4, as budget_tokens"}
 
 
@@ -616,10 +815,13 @@ class Server:
         # session fields, and the MCP client name, are never treated as identity.
         self.reporter = None
         self.scope_guard = scope_guard
+        self.profile_user_scope: str | None = None
         self.allow_private = allow_private
         self.client_name: str | None = None  # from initialize.clientInfo.name
         self.client = _clients.clean_id(client) if client else None
         self._grants: _clients.Grants | None = None  # snapshot for the current call
+        self.workflow_writes = not store.read_only
+        self.local_import_paths = True
         self.touch = True  # recall bookkeeping (access counts); off for read-only callers
 
     def _scope_ok(self, scope: str) -> bool:
@@ -653,6 +855,11 @@ class Server:
 
     def _write_ok(self, scope: str) -> bool:
         return self._scope_ok(scope) and (not self.client or self.grants().can_write(scope))
+
+    def _block_write_ok(self, scope: str) -> bool:
+        # Blocks select a version before embedding and check it again in the final write.
+        self._grants = None
+        return self._write_ok(scope)
 
     def _check_writes(self, name: str, a: dict) -> None:
         """Owner grants for a launcher-named client: every scope a write tool would change."""
@@ -724,10 +931,11 @@ class Server:
         return succ is None or not self._scope_ok(succ.scope)
 
     def _hide_successor(self, m):
-        """``m`` without a ``superseded_by`` id that points outside this server's readable scopes (display only)."""
+        """Hide an unreadable successor on display without changing the row's revision."""
         if self._succ_hidden(m.superseded_by):
-            from dataclasses import replace
-            return replace(m, superseded_by=None)
+            from copy import copy
+            m = copy(m)
+            m._hide_successor = True
         return m
 
     def _forget_by_query(self, a: dict) -> tuple[str, dict]:
@@ -798,9 +1006,51 @@ class Server:
     def _read_scope(self, args: dict) -> str | list[str]:
         return args.get("scope") or self.read_scopes
 
+    def _project_tool(self, name, scope, args):
+        from .project import Project
+        from .project_cli import citation_summary, resume_text
+
+        project = Project(self.store, scope, self.client, read_only=not self.workflow_writes)
+        self._require_scopes(project.scope)
+        op = args.get("operation")
+        if name == "memory_resume":
+            if args.keys() - {"scope", "limit", "since"}:
+                raise ValueError("resume accepts only scope, limit and since")
+            if "since" in args and not self.client:
+                raise PermissionError("reading a checkpoint requires a launcher-configured client")
+            data = project.resume(since=args.get("since"), limit=args.get("limit", 5))
+            text = _rendering.INJECT_LEAD + "\n" + resume_text(data)
+            if len(json.dumps(data, ensure_ascii=False)) > MAX_TOOL_OUTPUT_CHARS:
+                raise ValueError("project report exceeds the reply budget. Use a smaller limit.")
+            return text, data
+        if name == "memory_check_citations":
+            if args.keys() - _ARG_NAMES[name]:
+                raise ValueError("citations accepts only scope and references")
+            data = project.check_citations(args.get("references"))
+        elif op == "save":
+            data = project.checkpoint(args["name"])
+        elif op == "list":
+            data = project.checkpoints()
+        elif op == "drop":
+            data = project.drop_checkpoint(args["name"])
+        elif op == "changes":
+            data = project.changes(args["name"], limit=args.get("limit", 20), offset=args.get("offset", 0))
+        elif op == "preview":
+            data = project.preview_restore(args["id"])
+        elif op == "apply":
+            agent = self.reporter()[0] if self.reporter else self.client_name
+            data = project.restore(args["id"], args["token"], agent=agent)
+        else:
+            raise ValueError("unknown operation")
+        text = json.dumps(data, ensure_ascii=False)
+        if len(text) > MAX_TOOL_OUTPUT_CHARS:
+            raise ValueError("project result exceeds the reply budget. Use the local CLI to inspect it.")
+        if name == "memory_check_citations":
+            text = citation_summary(data)
+        return text, data
+
     def _workflow(self, name, args):
-        from . import decisions, handoff
-        from .schema import _execute_schema
+        from . import handoff
 
         if not self.client:
             raise PermissionError("this operation requires a launcher-configured client")
@@ -810,45 +1060,70 @@ class Server:
         if not isinstance(op, str) or op not in _WORKFLOW_ARGS[name]:
             raise ValueError("unknown operation")
         required = _WORKFLOW_ARGS[name][op]
-        optional = {"resume": {"id", "artifact_id"}, "recheck": {"changed_id", "after"}}.get(op, set())
+        optional = {"resume": {"id", "artifact_id"}, "recheck": {"changed_id", "after"},
+                    "impact": {"replace_with", "limit", "offset"},
+                    "changes": {"limit", "offset"}, "reject": {"feedback"}}.get(op, set())
+        if op == "list" and name in ("memory_handoff", "memory_decision"):
+            optional = {"state", "limit", "offset"}
         if not required <= args.keys() or args.keys() - required - optional - {"scope", "operation"}:
             raise ValueError(f"invalid arguments for {op}; required fields: {', '.join(sorted(required))}")
         scope = args.get("scope", self.write_scope)
         if not isinstance(scope, str) or not scope:
             raise ValueError("expected one exact scope")
+        if name in ("memory_checkpoint", "memory_restore"):
+            return self._project_tool(name, scope, args)
         write = workflow_write(name, args)
         with self.store.transaction() if write else self.store._snapshot():
             # Refresh under the same DB lock/snapshot as the operation.
             self._grants = _clients.load_or_deny(self.store, self.client)
             self._require_scopes(scope)
             if write:
+                if not self.workflow_writes:
+                    raise PermissionError("workflow writes are disabled")
                 self._require_write(scope)
-            if op != "recheck":
-                has_table = bool(self.store._q(
-                    "SELECT 1 FROM sqlite_master WHERE name='decision_terms' AND type='table'"
-                ))
-                if not has_table and not write:
+            if op not in ("recheck", "list", "impact") and not decisions.installed(self.store):
+                if not write:
                     raise ValueError("no workflow records in this scope")
-                if write and (not has_table or self.store._q(
-                    "SELECT count(*) FROM sqlite_master WHERE type='trigger' "
-                    "AND name IN ('decision_expire','handoff_subject_edit')"
-                )[0][0] < 2):
-                    _execute_schema(self.store._conn, handoff.SCHEMA + decisions.SCHEMA)
-            if name == "memory_handoff":
+                decisions.install(self.store._conn)
+            if op == "list":
+                options = {k: args[k] for k in optional if k in args}
+                if name == "memory_handoff":
+                    data = handoff.inbox(self.store, scope, self.client,
+                                         writable=self.workflow_writes and self._write_ok(scope), **options)
+                else:
+                    data = decisions.review_queue(self.store, scope, **options)
+            elif name == "memory_handoff":
                 data = handoff.run(self.store, scope, self.client, op, args)
             elif op == "record":
                 data = decisions.record(self.store, scope, args["id"], args["basis"])
             elif op == "inspect":
                 data = decisions.inspect(self.store, scope, args["id"])
+            elif op == "impact":
+                if "replace_with" in args and not isinstance(args["replace_with"], str):
+                    raise ValueError("replace_with must be a memory ID")
+                data = decisions.impact(self.store, scope, args["id"], **{k: args[k] for k in optional if k in args})
             else:
                 data = decisions.recheck(self.store, scope, args.get("changed_id"), args.get("after", 0))
         return json.dumps(data, ensure_ascii=False), data
 
     def call_tool(self, name: str, a: dict[str, Any]) -> tuple[str, Any]:
         self._grants = None  # read the owner's grants again: a revoke applies to this call
+        if not isinstance(a, dict):
+            raise ValueError("expected a tool argument object")
         try:
             if name in _WORKFLOW_ARGS:
                 return self._workflow(name, a)
+            read_blocks = name == "memory_blocks" and (a.get("action") or "list") in ("get", "list")
+            if read_blocks or name in ("memory_ask", "memory_recall", "memory_get", "memory_timeline",
+                                      "memory_history", "memory_why"):
+                with self.store._snapshot():
+                    self._check_writes(name, a)
+                    text, data = self._call_tool(name, a)
+                if self.touch and not self.client and (name == "memory_get" or
+                        (name == "memory_recall" and a.get("as_of") is None)):
+                    shown = data.get("index", data.get("memories", ()))
+                    self.store._touch([row["id"] for row in shown])
+                return text, data
             self._check_writes(name, a)
             return self._call_tool(name, a)
         except RevisionConflict as exc:
@@ -856,11 +1131,41 @@ class Server:
                 raise RevisionConflict(exc.memory_id, exc.current, exc.expected, None) from None
             raise
 
+    def _ask(self, args):
+        from . import answers
+
+        if args.keys() - _ARG_NAMES["memory_ask"]:
+            raise ValueError("unexpected argument to memory_ask")
+        if "scope" in args and (not isinstance(args["scope"], str) or not args["scope"].strip(" /")):
+            raise ValueError("expected a nonempty scope")
+        if type(args.get("inherit", True)) is not bool:
+            raise ValueError("inherit must be a boolean")
+        scope, inherit = self._guarded_read(args)
+        _, exact = self.store._scope_filter(scope, inherit)
+        data = answers.ask(self.store, args["query"], scope=exact, inherit=False, limit=args.get("limit", 5),
+                           budget_tokens=args.get("budget_tokens", 800), profile_user_scope=self.profile_user_scope)
+        return answers.render(data), data
+
     def _call_tool(self, name: str, a: dict[str, Any]) -> tuple[str, Any]:
         if name in ("memory_remember", "memory_update") and len(str(a.get("content") or "")) > MAX_MEMORY_CHARS:
             raise ValueError(f"memory too long ({len(str(a['content']))} chars, max {MAX_MEMORY_CHARS}): "
                              "save a short summary, or split it into separate facts")
         s = self.store
+        if name in ("memory_resume", "memory_check_citations"):
+            return self._project_tool(name, a.get("scope", self.write_scope), a)
+        if name == "memory_ask":
+            return self._ask(a)
+        if name == "memory_history":
+            if type(a.get("parents", False)) is not bool:
+                raise ValueError("parents must be a boolean")
+            if a.get("parents"):
+                if "key" in a or a.keys() - _ARG_NAMES[name]:
+                    raise ValueError("parents requires an id and no key")
+                allowed = self._scope_ok if self._restricted() or not self.local_import_paths else None
+                return predecessor_reply(s, a.get("id"), scope=a.get("scope"), allowed=allowed,
+                                         limit=a.get("limit", 20), offset=a.get("offset", 0))
+            if "limit" in a or "offset" in a:
+                raise ValueError("limit and offset require parents=true")
         if name in ("memory_update", "memory_forget", "memory_history", "memory_why", "memory_feedback",
                     "memory_lesson"):
             self._check_ids(name, a)
@@ -920,49 +1225,58 @@ class Server:
             detail = str(a.get("detail") or "full")
             if detail not in ("full", "index"):
                 raise ValueError(f"detail must be 'full' or 'index', got {detail!r}")
+            budget = _budget(a.get("budget_tokens"))
+            window = {field: parse_as_of(a.get(field), field=field) for field in ("as_of", "since", "until")}
             rest: list = []  # what else ranked, from the same search; only counted, never shown
             mems = s.recall(
                 a.get("query", ""), scope=scope, inherit=inherit, kinds=a.get("kinds"),
-                tags=a.get("tags"), k=_clamp_int(a.get("k", 8), 1, MAX_K), budget_tokens=_budget(a.get("budget_tokens")),
-                as_of=parse_as_of(a.get("as_of")),
-                touch=self.touch and not self.client, rest=rest,
+                tags=a.get("tags"), k=_clamp_int(a.get("k", 8), 1, MAX_K),
+                budget_tokens=budget, defer_budget=True, touch=False, rest=rest, **window,
             )
-            kept = {m.id for m in s.abstain_weak(a.get("query", ""), mems + rest, scope=scope, inherit=inherit)}
-            mems = [m for m in mems if m.id in kept]
-            more = [m for m in rest if m.id in kept]
+            kept = {m.id for m in s.abstain_weak(a.get("query", ""), mems + rest, scope=scope,
+                                                 inherit=inherit, **window)}
+            mems = [self._hide_successor(m) for m in mems if m.id in kept]
+            more = [self._hide_successor(m) for m in rest if m.id in kept]
+            if window["as_of"] is None:
+                decisions.mark_results(s, mems + more)
             if detail == "index":
-                text = _fmt_index(mems)
-                cost = recall_cost(text, mems, more)
-                index = [{"id": m.id, "kind": m.kind, "scope": m.scope,
-                          "summary": _summary(_lessons.summary(m.content, m.kind, m.meta)),
-                          "tokens": full_tokens(m), "revision": m.revision} for m in mems]
-                return f"{text}\n{cost_footer(cost)}", {"index": index, "cost": cost}
-            text = _fmt(mems)
+                return index_reply(mems, more, budget_tokens=budget)
             allowed = self._scope_ok if self._restricted() else None
-            return text, {**_memory_results(mems, store=s, allowed=allowed), "cost": recall_cost(text, mems, more)}
+            text, shown, omitted = _pack_rows(mems, detail="full", budget_tokens=budget, store=s, allowed=allowed)
+            data = {"memories": shown, "cost": recall_cost(text, shown, more, omitted=omitted)}
+            if omitted:
+                data["omitted"] = len(omitted)
+            return text, data
         if name == "memory_get":
             ids = a.get("ids")
             if isinstance(ids, str):
                 ids = [ids]
             if not isinstance(ids, (list, tuple)) or not ids:
                 raise ValueError("memory_get needs ids: a list of memory ids")
-            ids = list(dict.fromkeys(str(i) for i in ids))[:MAX_K]
-            found, missing = [], []
+            if len(ids) > MAX_K:
+                raise ValueError(f"memory_get accepts up to {MAX_K} ids per call. Split the list into batches.")
+            ids = list(dict.fromkeys(str(i) for i in ids))
+            found, missing = {}, []
             default_sc = self._scope({}) if not self._restricted() else None
             for mid in ids:
                 m = s.resolve_uri(mid, default_scope=default_sc, allowed=self._scope_ok)
-                if m is None or m.deleted_at or not self._scope_ok(m.scope):
+                if m is None or m.deleted_at is not None or not self._scope_ok(m.scope):
                     missing.append(mid)  # unreadable is reported like absent: no existence oracle
                 else:
-                    found.append(self._hide_successor(m))
-            if self.touch:
-                s._touch([m.id for m in found])
-            text = _fmt(found)
-            if missing:
-                text += f"\nnot found: {', '.join(_clip(i, 64) for i in missing)}"
+                    found[m.id] = self._hide_successor(m)
+            suffix = f"\nnot found: {', '.join(_clip(i, 64) for i in missing)}" if missing else ""
             allowed = self._scope_ok if self._restricted() else None
-            data = {**_memory_results(found, store=s, allowed=allowed), "missing": missing,
-                    "cost": recall_cost(text, found, [])}
+            decisions.mark_results(s, found.values())
+            text, shown, omitted = _pack_rows(list(found.values()), detail="get", suffix=suffix,
+                                              missing=missing, store=s, allowed=allowed)
+            if omitted and not shown:
+                raise ValueError("No record fits this memory_get reply. Split the list or use teresis get with the id.")
+            data = {"memories": shown, "missing": missing}
+            if omitted:
+                data["remaining_ids"] = list(omitted)
+                data["omitted"] = len(omitted)
+                text += f"\n... [{len(omitted)} more; fetch remaining_ids with memory_get]"
+            data["cost"] = recall_cost(text, shown, omitted=omitted)
             return f"{text}\n~{data['cost']['shown_tokens']:,} tokens shown", data
         if name == "memory_timeline":
             ref = str(a.get("id") or "").strip()
@@ -971,18 +1285,34 @@ class Server:
             before = _clamp_int(a.get("before", 3), 0, 20)
             after = _clamp_int(a.get("after", 3), 0, 20)
             anchor = s.resolve_uri(ref, allowed=self._scope_ok)
-            if anchor is None or anchor.deleted_at or not self._scope_ok(anchor.scope):
+            if anchor is None or anchor.deleted_at is not None or not self._scope_ok(anchor.scope):
                 return "No matching memory in scope.", {"memories": [], "anchor_id": None}
             mems = s.timeline(anchor.id, before=before, after=after, allowed=self._scope_ok)
             if not mems:
                 return "No matching memory in scope.", {"memories": [], "anchor_id": None}
             mems = [self._hide_successor(m) for m in mems]
+            decisions.mark_results(s, mems)
             allowed = self._scope_ok if self._restricted() else None
             return _fmt(mems), {**_memory_results(mems, store=s, allowed=allowed), "anchor_id": anchor.id}
         if name == "memory_blocks":
-            action = str(a.get("action") or "list")
+            from .blocks import clean_scope
+
+            if a.keys() - _ARG_NAMES[name]:
+                raise ValueError("unexpected argument to memory_blocks")
+            if "scope" in a:
+                a = {**a, "scope": clean_scope(a["scope"])}
+            action = a.get("action", "list")
+            if "expected_revision" in a and (not isinstance(a["expected_revision"], str)
+                                             or not a["expected_revision"].strip()):
+                raise ValueError("expected_revision must be a nonempty string")
+            if "expect_new" in a and action not in ("set", "append"):
+                raise ValueError("expect_new requires set or append")
+            if "max_chars" in a and a["max_chars"] is None:
+                raise ValueError("max_chars must be an integer")
+            if type(a.get("inherit", True)) is not bool:
+                raise ValueError("inherit must be a boolean")
             if action == "list":
-                scope, inherit = self._guarded_read({"scope": a.get("scope")})
+                scope, inherit = self._guarded_read(a)
                 blocks = s.list_blocks(scope, inherit=inherit, allowed=self._scope_ok)
                 if not blocks:
                     return "No core blocks set yet.", {"blocks": []}
@@ -992,29 +1322,19 @@ class Server:
                     for b in blocks
                 )
                 return text, {"blocks": blocks}
-            bname = str(a.get("name") or "").strip()
-            if not bname:
+            bname = a.get("name")
+            if not isinstance(bname, str) or not bname.strip():
                 raise ValueError(f"memory_blocks action={action!r} needs name")
-            sc = self._scope(a)
+            sc = a["scope"] if "scope" in a else clean_scope(self.write_scope)
             if action == "get":
                 self._require_scopes(sc)
-                m = s.resolve_uri(f"memory://{sc}/block.{s._clean_block_name(bname)}", allowed=self._scope_ok)
-                if m is None or m.deleted_at or not self._scope_ok(m.scope):
+                b = s.get_block(bname, scope=sc, allowed=self._scope_ok)
+                if b is None:
                     return f"Block '{bname}' not found.", {"block": None}
-                b = s._block_dict(m)
                 return (f"[{_rendering.prompt_label(b['name'])}] ({b['chars']}/{b['max_chars']} chars,"
-                        f" ~{b['tokens']} tok)\n{b['content']}", {"block": b})
+                        f" ~{b['tokens']} tok, revision {b['revision']})\n{b['content']}", {"block": b})
             if action in ("set", "append"):
                 self._require_scopes(sc)
-                content = str(a.get("content") or "")
-                combined = content
-                if action == "append":
-                    cur = s.resolve_uri(f"memory://{sc}/block.{s._clean_block_name(bname)}", allowed=self._scope_ok)
-                    if cur is not None and cur.content:
-                        combined = f"{cur.content}\n{content.strip()}" if content.strip() else cur.content
-                hit = _threats.first_threat(content) or _threats.first_threat(combined)
-                if hit:
-                    raise ValueError(_threats.rejection_message(hit))
                 meta = {"origin": "assistant-tool", "trust": "assistant"}
                 agent = self._agent(a)
                 if agent:
@@ -1022,16 +1342,17 @@ class Server:
                 if self.client:
                     meta["client"] = self.client
                 b = s.set_block(
-                    bname, content, scope=sc,
-                    max_chars=_clamp_int(a.get("max_chars", 1200), 64, MAX_MEMORY_CHARS),
-                    append=(action == "append"),
+                    bname, a.get("content"), scope=sc, allowed=self._block_write_ok,
+                    max_chars=a.get("max_chars"), expected_revision=a.get("expected_revision"),
+                    expect_new=a.get("expect_new", False), append=(action == "append"),
                     source=f"agent:{agent}" if agent else "assistant:block",
                     meta=meta,
                 )
                 return f"{b['status']} block '{b['name']}' ({b['chars']}/{b['max_chars']} chars, ~{b['tokens']} tok)", {"block": b}
             if action == "delete":
                 self._require_scopes(sc)
-                n = s.delete_block(bname, scope=sc, allowed=self._write_ok)
+                n = s.delete_block(bname, scope=sc, allowed=self._block_write_ok,
+                                   expected_revision=a.get("expected_revision"))
                 return f"deleted {n} block{'s' if n != 1 else ''}", {"deleted": n}
             raise ValueError(f"unknown memory_blocks action {action!r}")
         if name == "memory_graph":
@@ -1075,11 +1396,13 @@ class Server:
                     for r in rels[:15])
             return ("\n".join(lines) or "No entities or relations in scope."), {"entities": entities, "relations": rels}
         if name == "memory_context":
-            scope, inherit = self._guarded_read({"scope": a.get("scope")})
-            block = s.context(scope, query=a.get("query", ""),
-                              budget_tokens=_clamp_int(a.get("budget_tokens", 1200), 1, MAX_BUDGET_TOKENS),
-                              inherit=inherit, touch=self.touch and not self.client)
-            return block or "No memories in this scope yet.", {"context": block}
+            scope, inherit = self._guarded_read(a)
+            budget = _clamp_int(a.get("budget_tokens", 1200), 1, MAX_BUDGET_TOKENS)
+            refs = [] if a.get("include_references") else None
+            block = s.context(scope, query=a.get("query", ""), budget_tokens=budget, inherit=inherit,
+                              include_background=a.get("include_background", True), references=refs,
+                              profile_user_scope=self.profile_user_scope, touch=self.touch and not self.client)
+            return block or "No memories fit this context.", _rendering.context_data(block, budget, refs)
         if name == "memory_update":
             changes = {k: a[k] for k in ("importance", "pinned", "tags") if k in a}
             if "importance" in changes:
@@ -1105,17 +1428,17 @@ class Server:
             return f"forgot {n} memor{'y' if n == 1 else 'ies'}", {"forgotten": n}
         if name == "memory_history":
             mems = s.history(a.get("id"), scope=a.get("scope"), key=a.get("key"), allowed=self._scope_ok)
+            mems = [self._hide_successor(m) for m in mems]
+            decisions.mark_results(s, mems)
             allowed = self._scope_ok if self._restricted() else None
-            result = _memory_results(mems, "versions", store=s, allowed=allowed)
-            for d, m in zip(result["versions"], mems):
-                if self._succ_hidden(m.superseded_by):
-                    d.pop("superseded_by", None)
-            return _fmt([self._hide_successor(m) for m in mems]), result
+            return _fmt(mems), _memory_results(mems, "versions", store=s, allowed=allowed)
         if name == "memory_why":
             ids = [str(i) for i in (a.get("ids") or [])] + ([str(a["id"])] if a.get("id") else [])
             if not ids:
                 raise ValueError("memory_why needs an id")
-            return why_reply(s, [("", ids)], allowed=self._scope_ok if self._restricted() else None)
+            guard = self._scope_ok if self._restricted() or not self.local_import_paths else None
+            return why_reply(s, [("", ids)], allowed=guard,
+                             include_import_path=self.local_import_paths and not self.client and not self.scope_guard)
         if name == "memory_feedback":
             for f in ("agent", "session"):
                 if f in a and not isinstance(a[f], str):
@@ -1271,5 +1594,8 @@ class Server:
                     continue
                 resp = bad if bad is not None else self.handle(msg)
             if resp is not None:
-                out.write(json.dumps(resp) + "\n")
+                try:
+                    out.write(json.dumps(resp, ensure_ascii=False) + "\n")
+                except UnicodeEncodeError:  # a caller supplied a non-UTF-8 stream
+                    out.write(json.dumps(resp) + "\n")
                 out.flush()

@@ -34,6 +34,34 @@ class ReceiptTests(StoreMixin, unittest.TestCase):
         self.assertEqual(r_old["status"], "superseded")
         self.assertEqual(r_old["superseded_by"], new)
 
+    def test_receipt_only_reads_the_three_nearest_accessible_predecessors(self):
+        self.store.import_([dict(id=f"r{i}", scope="hermes/private" if i == 20 else SCOPE,
+                                 created_at=i + 1, content=f"Station {i}",
+                                 superseded_by=f"r{i + 1}" if i < 99 else None) for i in range(100)])
+        for mid, earlier in (("r0", []), ("r35", ["r32", "r33", "r34"]), ("r23", ["r21", "r22"]),
+                             ("r99", ["r96", "r97", "r98"])):
+            statements = []
+            self.store._conn.set_trace_callback(statements.append)
+            try:
+                r = _receipt.receipt(self.store, mid, allowed=lambda name: name == SCOPE)
+            finally:
+                self.store._conn.set_trace_callback(None)
+            self.assertEqual([v["id"] for v in r["replaced"]], earlier)
+            reads = [q for q in statements if "FROM memories " in q]
+            self.assertLessEqual(len(reads), 6)
+        self.assertEqual([m.id for m in self.store.history("r21", allowed=lambda name: name == SCOPE)],
+                         [f"r{i}" for i in range(21, 100)])
+
+    def test_lesson_receipts_hide_search_suffixes_including_prior_versions(self):
+        lesson = {"trigger": "Red light", "steps": ["Retired procedure"]}
+        old = self.store.remember("Look at the manual", kind="lesson", key="manual", meta={"lesson": lesson})
+        new = self.store.remember("Use the checklist", kind="lesson", key="manual",
+                                  meta={"lesson": {"trigger": "Green light", "steps": ["Current procedure"]}})
+        self.assertEqual(_receipt.receipt(self.store, old.id)["content"], "Look at the manual")
+        current = _receipt.receipt(self.store, new.id)
+        self.assertEqual(current["content"], "Use the checklist")
+        self.assertEqual(current["replaced"][0]["content"], "Look at the manual")
+
     def test_origin_wording_platform_profile(self):
         mid = self.store.remember("Tea over coffee", scope="user",
                                   meta={"origin": "user-typed", "platform": "telegram",

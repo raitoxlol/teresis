@@ -9,7 +9,6 @@ import sqlite3
 from collections import Counter, OrderedDict
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import Any, Sequence
 
 from .schema import _PORTER_TOKENIZER
@@ -37,19 +36,19 @@ _INDEX_TERM_MAX_CHARS = 128
 # Visible rows from which document counts say how common a word really is (see ``_idf``).
 _ROBERTSON_MIN_ROWS = 100
 
-_ASCII_WORD = re.compile(r"[a-z0-9]+")
-
-
-@lru_cache(maxsize=65_536)
-def _cached_stem(word: str) -> str:
-    return T.porter_stem(word)
+# FTS5 treats ASCII punctuation (including underscores) as word boundaries.
+_ASCII_TOKENS = bytes(i if i < 128 and chr(i).isalnum() else ord(" ") for i in range(256)).lower()
 
 
 def _ascii_fts_terms(text: str) -> list[str]:
     """Exact match for SQLite FTS5 ``porter unicode61`` on pure ASCII text, without scratch SQL."""
     if not text:
         return []
-    return [_cached_stem(w) for w in _ASCII_WORD.findall(text.lower())]
+    # No Porter suffix ends in a digit. Share short tokens like dates across rows,
+    # but keep long, mostly unique identifiers out of the word cache.
+    stem = T.porter_stem
+    words = text.encode("ascii").translate(_ASCII_TOKENS).decode("ascii").split()
+    return [w if len(w) > 4 and w[-1].isdigit() else stem(w) for w in words]
 
 # Conversational query-framing stems (Porter-stemmed) that frequently appear in questions
 # ("what activities did X participate in recently?") without carrying technical or topic identity;

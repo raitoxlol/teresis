@@ -7,7 +7,7 @@ Every number here comes from a script in [`bench/`](../bench) with its result fi
 - [Fair multi-provider benchmark](#fair-multi-provider-benchmark)
 - [LongMemEval](#head-to-head-longmemeval) · [LoCoMo retrieval](#head-to-head-locomo) · [LoCoMo answers](#locomo-answer-accuracy-mem0-paper-method)
 - [Corrections](#corrections) · [Integrity](#integrity-does-memory-stay-honest) · [200-fact E2E](#head-to-head-200-fact-e2e-including-llm-backed-mem0-infertrue)
-- [Built-in benchmark](#built-in-benchmark)
+- [Built-in benchmark](#built-in-benchmark) · [Local workloads](#local-workloads)
 
 ## Benchmarks at a glance
 
@@ -301,7 +301,9 @@ Recall scores say whether memory finds a fact. `bench/integrity.py` checks wheth
 stale value, brings back something you deleted, leaks between projects, passes an injected
 instruction to the agent unmarked, or answers a question it has no answer for. Each check is a short
 script with exact expected strings (`bench/integrity_scenarios.json`), graded on the text each
-system would inject into the agent's context. No LLM judge. Reruns are byte-identical.
+system would inject into the agent's context. For Teresis the grader skips citation IDs when
+looking for facts. A random ID can contain the digits of a port number. The token count still
+includes the entire reply. No LLM judge is required.
 
 ```
 python bench/integrity.py --system all --json bench/results/integrity-2026-12-06.json
@@ -375,3 +377,48 @@ similarity.
 Caveat: the fixture was written by the author and the lexical defaults were tuned on it. Treat the
 numbers as regression guards and relative comparisons, not as a public leaderboard score.
 
+## Local workloads
+
+Run [`bench/local_workloads.py`](../bench/local_workloads.py) in a fresh process for each case.
+The script uses a temporary SQLite file and works offline.
+
+```bash
+for task in reads project concurrent conflicts digest transfer backfill vectors; do
+    PYTHONPATH=src python3 bench/local_workloads.py --case "$task" --repeats 3
+done
+```
+
+The default mixed store contains 20,000 records, including 16,000 conversation turns.
+`reads` measures a 120-token prompt, a timeline around the middle record and the review queue.
+Compare `context_records` with `context_accesses` to check that only displayed records receive
+credit. `digest` uses the same records. `conflicts` asks for 20 pairs from 2,000 deliberately
+similar statements. Both cases report a checksum for comparing results across builds.
+
+`project` uses a separate set of station records and a unique venue. It measures a single
+cited answer, a query matching every station, Resume, a fresh checkpoint and a comparison
+after four changes. It checks the cited ID against a competing parent-scope record and verifies
+one addition, revision, edit and unavailable row. Each timed checkpoint starts without an
+earlier mark. Dropping the previous mark is outside the timing. For a larger run, use
+`PYTHONPATH=src python3 bench/local_workloads.py --case project --rows 50000 --repeats 5`.
+
+`concurrent` measures a checkpoint save and a block edit in a second project on the
+same database. After 1,000 SQLite instructions in the save, a second connection starts
+the edit. `editor_ms` includes time waiting for the writer. `checkpoint_ms` includes
+any retry needed to save a consistent view. The script checks the saved count and the
+edited text after both finish. Thread scheduling can affect short runs.
+
+`transfer` measures the preparation of one scope's sync payload before encryption.
+`backfill` measures local indexing with synthetic two-dimensional vectors. It excludes
+model and network time. Use `--rows` to change the store size.
+
+`vectors` runs a 256-dimensional search with the five winning records at the end of the
+input. The script checks their order on each run. Use `--rows 20000` to measure a warm
+index and `--rows 30000` to exercise the streaming path. Run it once with a standard
+installation and once with the optional `fast` extra. The `numpy` field records which path
+ran. For comparisons, use the same number of BLAS threads in both revisions.
+
+The medians exclude setup and one warm-up. On Linux, `peak_process_mib` includes setup.
+`peak_python_mib` measures traced allocations during a separate warmed operation. It excludes
+memory already retained by an index and may omit native-library allocations. To compare
+revisions, use the same interpreter, script and inputs, and change `PYTHONPATH` to point
+to each revision's `src` directory.

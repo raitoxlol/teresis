@@ -8,95 +8,295 @@ import os
 import re
 import shlex
 import sqlite3
+import stat
 import sys
 import tempfile
-from dataclasses import replace
+from copy import copy
+from pathlib import Path
 
 from . import __version__
 from . import clients as _clients
 from . import dream
 from . import lessons as _lessons
+from . import project_cli
 from . import rendering as _rendering
 from .diff import word_diff
+from .schema import check_database_overlap, check_output_path
 from .store import MemoryStore, default_db_path, scope_chain
 from .temporal import parse_as_of
 from .text import error_text
 
 
-def _print_mems(mems, as_json: bool, show_diff: bool = False) -> None:
-    if as_json:
-        print(json.dumps([m.to_dict(compact=True) for m in mems], indent=2))
-        return
-    if not mems:
-        print("(no memories)")
+def _memory_text(m, previous=None) -> str:
+    meta = f"{m.kind} · {m.scope}" + (f" · key={m.key}" if m.key else "")
+    score = f" · {m.score:.3f}" if m.score is not None else ""
+    state = " · SUPERSEDED" if m.superseded_by else (" · DELETED" if m.deleted_at is not None else "")
+    if getattr(m, "_needs_recheck", False):
+        state += " · needs_recheck"
+    content = m.content
+    if _lessons.fields(m.kind, m.meta):
+        content = _rendering.memory_content(m).replace("\n", "\n  ")
+    text = f"{m.id}  [{meta}{score}{state}]\n    {content}"
+    if previous is not None:
+        changes = word_diff(_lessons.summary(previous.content, previous.kind, previous.meta),
+                            _lessons.summary(m.content, m.kind, m.meta))
+        if changes:
+            text += f"\n    diff: {changes}"
+    if m.why:
+        text += f"\n    why: {m.why}"
+    return text
+
+
+def _print_mems(mems, as_json: bool, show_diff: bool = False, *, budget: int | None = None) -> list[str]:
+    def compact(m):
+        row = m.to_dict(compact=True)
+        if getattr(m, "_hide_successor", False):
+            row.pop("superseded_by", None)
+        return row
+
+    if as_json and budget is None:
+        print(json.dumps([compact(m) for m in mems], indent=2))
+        return [m.id for m in mems]
+    shown, lines = [], []
+    used = 3 if as_json else 0  # array brackets and the final newline
     previous = None
     for m in mems:
-        meta = f"{m.kind} · {m.scope}" + (f" · key={m.key}" if m.key else "")
-        score = f" · {m.score:.3f}" if m.score is not None else ""
-        state = " · SUPERSEDED" if m.superseded_by else (" · DELETED" if m.deleted_at else "")
-        content = m.content
-        if _lessons.fields(m.kind, m.meta):
-            content = _rendering.memory_content(m).replace("\n", "\n  ")
-        print(f"{m.id}  [{meta}{score}{state}]\n    {content}")
-        if show_diff and previous is not None:
-            changes = word_diff(previous.content, m.content)
-            if changes:
-                print(f"    diff: {changes}")
+        if (via := getattr(m, "_context_of", None)) and via not in shown:
+            continue
+        if as_json:
+            text = json.dumps(compact(m), ensure_ascii=False)
+        else:
+            text = _memory_text(m, previous if show_diff else None)
+        cost = len(text) + (0 if as_json and not lines else 1)
+        if budget is not None and used + cost > budget * 4:
+            continue
+        used += cost
+        if as_json:
+            lines.append(text)
+        else:
+            print(text)
+        shown.append(m.id)
         previous = m
-        if m.why:
-            print(f"    why: {m.why}")
+    if as_json:
+        print("[" + ",".join(lines) + "]")
+    elif not shown:
+        message = "(no memories fit)" if mems else "(no memories)"
+        if budget is None or len(message) + 1 <= budget * 4:
+            print(message)
+    return shown
 
 
 def _visible_versions(store, mems, allowed):
     if allowed is None:
         return mems
+    from .mcp import _sanitize_restricted_dict
+
     out = []
     for m in mems:
-        successor = store.get(m.superseded_by) if m.superseded_by else None
-        superseded_by = None if (m.superseded_by and (successor is None or not allowed(successor.scope))) else m.superseded_by
-        meta = dict(m.meta) if isinstance(m.meta, dict) else {}
-        for k in ("source_file", "vault_path", "vault_root"):
-            meta.pop(k, None)
-        if "conflicts_with" in meta:
-            visible = [cid for cid in (meta.get("conflicts_with") or ())
-                       if (cm := store.get(str(cid))) is not None and not cm.deleted_at and allowed(cm.scope)]
-            if visible:
-                meta["conflicts_with"] = visible
-            else:
-                meta.pop("conflicts_with", None)
-        if "corrected_by" in meta:
-            cb = meta["corrected_by"]
-            if isinstance(cb, str):
-                cm = store.get(cb)
-                if cm is None or cm.deleted_at or not allowed(cm.scope):
-                    meta.pop("corrected_by", None)
-            elif isinstance(cb, list):
-                visible = [cid for cid in cb
-                           if (cm := store.get(str(cid))) is not None and not cm.deleted_at and allowed(cm.scope)]
-                if visible:
-                    meta["corrected_by"] = visible
-                else:
-                    meta.pop("corrected_by", None)
-        out.append(replace(m, superseded_by=superseded_by, meta=meta))
+        # Keep the actual lifecycle and revision for lesson display and index costs.
+        visible = copy(m)
+        if m.superseded_by:
+            successor = store.get(m.superseded_by)
+            visible._hide_successor = successor is None or not allowed(successor.scope)
+        row = {"meta": dict(m.meta) if isinstance(m.meta, dict) else {}}
+        _sanitize_restricted_dict(row, store, allowed)
+        visible.meta = row.get("meta", {})
+        out.append(visible)
     return out
 
 
 def _open_store(args):
     """MemoryStore for ``args.db``, or raise a user-readable error (never a traceback)."""
     try:
+        if args.cmd == "ui" and args.demo:
+            from .demo import open_demo
+
+            return open_demo()
+        if args.cmd == "conflicts" and args.reopen:
+            path = Path(args.db) if args.db else default_db_path()
+            if not path.exists():
+                raise ValueError("no database to reopen this pair in")
+            return MemoryStore(path, embedder=None, reranker=None)
+        if (args.cmd in ("ask", "why", "get", "timeline", "history", "conflicts", "resume", "changes", "citations")
+                or (args.cmd == "handoff" and args.operation in ("list", "resume"))
+                or (args.cmd == "blocks" and args.action in ("list", "get"))
+                or (args.cmd == "decision" and args.operation != "record")
+                or (args.cmd == "checkpoint" and args.operation == "list")
+                or (args.cmd == "restore" and args.apply is None)):
+            path = Path(args.db) if args.db else default_db_path()
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                info = None
+            if info is None or (stat.S_ISREG(info.st_mode) and info.st_size == 0):
+                return MemoryStore(":memory:", embedder=None, reranker=None)
+            return MemoryStore(path, read_only=True, embedder=None, reranker=None)
         if args.cmd == "dream":
             return MemoryStore(args.db, read_only=True, embedder=None, reranker=None)
+        if args.cmd in ("checkpoint", "decision", "handoff") or (args.cmd == "blocks" and args.action == "delete"):
+            return MemoryStore(args.db, embedder=None, reranker=None)
         return MemoryStore(args.db)
     except OSError as exc:
         raise ValueError(f"cannot open database {args.db or default_db_path()}: {error_text(exc)}") from None
 
 
+def _read_scopes(store, args, grants, default=None):
+    scope, inherit = args.scope, not args.no_inherit
+    if not grants:
+        return scope if scope is not None else default, inherit
+    if scope is not None:
+        scope = _clients.clean_scope(scope)
+        if not grants.can_read(scope):
+            raise PermissionError("scope is outside this client's read grants")
+    _, exact = store._scope_filter([scope] if scope else grants.scopes, inherit)
+    return [s for s in exact if grants.can_read(s)], False
+
+
+def _read_records(store, args) -> int:
+    from . import decisions
+
+    missing, more = [], []
+    with store._snapshot():
+        grants = _clients.load(store, args.acting_client) if args.acting_client is not None else None
+        allowed = grants.can_read if grants else None
+        if args.cmd == "recall":
+            if args.k < 1 or (args.budget is not None and args.budget < 1):
+                raise ValueError("--k and --budget must be positive")
+            scope, inherit = _read_scopes(store, args, grants)
+            mems = store.recall(
+                args.query, scope=scope, inherit=inherit, k=args.k, kinds=args.kind,
+                tags=args.tag, budget_tokens=args.budget, defer_budget=True, as_of=args.as_of,
+                since=args.since, until=args.until, explain=args.explain, rest=more if args.index else None,
+                touch=False)
+        elif args.cmd == "get":
+            mems = []
+            for ref in dict.fromkeys(args.ids):
+                m = store.resolve_uri(ref, allowed=allowed)
+                if m is None or m.deleted_at is not None:
+                    missing.append(ref)
+                else:
+                    mems.append(m)
+        elif args.cmd == "timeline":
+            mems = store.timeline(args.id, before=args.before, after=args.after, allowed=allowed)
+        else:
+            scope = args.scope
+            if grants and scope is not None:
+                scope = _clients.clean_scope(scope)
+                if not allowed(scope):
+                    raise PermissionError("scope is outside this client's read grants")
+            if args.parents:
+                from .mcp import predecessor_reply
+
+                if not args.id or args.key is not None:
+                    raise ValueError("--parents requires an id and no --key")
+                text, data = predecessor_reply(store, args.id, scope=scope, allowed=allowed,
+                                               limit=20 if args.limit is None else args.limit, offset=args.offset or 0)
+                print(json.dumps(data, indent=2) if args.json else text)
+                return 0
+            if args.limit is not None or args.offset is not None:
+                raise ValueError("--limit and --offset require --parents")
+            mems = store.history(args.id, scope=scope, key=args.key, allowed=allowed)
+        mems = _visible_versions(store, mems, allowed)
+        more = _visible_versions(store, more, allowed)
+        if args.cmd != "recall" or args.as_of is None:
+            decisions.mark_results(store, mems + more)
+
+    if args.cmd == "recall" and args.index:
+        from .mcp import index_reply
+
+        text, data = index_reply(mems, more, budget_tokens=args.budget, as_json=args.json)
+        print(text)
+        shown = [row["id"] for row in data["index"]]
+    else:
+        shown = _print_mems(mems, args.json, show_diff=args.cmd == "history" and not args.no_diff,
+                            budget=args.budget if args.cmd == "recall" else None)
+    if grants is None and args.cmd == "recall" and args.as_of is None:
+        store._touch(shown)
+    if missing:
+        print(f"not found: {', '.join(missing)}", file=sys.stderr)
+        return 1
+    return 1 if args.cmd == "history" and not mems else 0
+
+
+def _block_command(store, args) -> int:
+    from . import blocks
+
+    action = args.action
+    if action != "list" and not args.name:
+        raise ValueError(f"blocks {action} needs a block name")
+    if action != "list" and args.no_inherit:
+        raise ValueError("--no-inherit is for blocks list")
+    if action not in ("set", "append") and (args.expect_new or args.max_chars is not None):
+        raise ValueError("--expect-new and --max-chars require blocks set or append")
+    client = _clients.clean_id(args.acting_client) if args.acting_client is not None else None
+    scope = blocks.clean_scope(args.scope)
+    if client:
+        scope = _clients.clean_scope(scope)
+    if action in ("list", "get"):
+        if args.expected_revision is not None:
+            raise ValueError("--expected-revision requires blocks set, append or delete")
+        with store._snapshot():
+            allowed = _clients.load(store, client).can_read if client else None
+            if allowed and not allowed(scope):
+                raise PermissionError("scope is outside this client's read grants")
+            if action == "get":
+                item = store.get_block(args.name, scope=scope, allowed=allowed)
+                if item is None:
+                    raise ValueError(f"not found: {args.name}")
+                records = [item]
+            else:
+                records = store.list_blocks(scope, inherit=not args.no_inherit, allowed=allowed)
+        if args.json:
+            print(json.dumps(records[0] if action == "get" else records, indent=2))
+        elif not records:
+            print("no core blocks")
+        else:
+            for b in records:
+                print(f"[{b['name']}] ({b['scope']} · {b['chars']}/{b['max_chars']} chars · ~{b['tokens']} tok"
+                      f" · revision {b['revision']})\n  {b['content']}")
+        return 0
+
+    # The store calls this again under the final writer lock after preparing the vector.
+    def may_write(target):
+        return client is None or _clients.load(store, client).can_write(target)
+
+    if action == "delete":
+        print(store.delete_block(args.name, scope=scope, allowed=may_write, expected_revision=args.expected_revision))
+        return 0
+    meta = ({"origin": "assistant-tool", "trust": "assistant", "client": client} if client
+            else {"origin": "user-explicit-tool", "trust": "human"})
+    b = store.set_block(args.name, args.content, scope=scope, max_chars=args.max_chars, append=action == "append",
+                        expected_revision=args.expected_revision, expect_new=args.expect_new, allowed=may_write, meta=meta)
+    print(json.dumps(b, indent=2) if args.json else
+          f"{b['status']} block {b['name']} ({b['chars']}/{b['max_chars']} chars · revision {b['revision']})")
+    return 0
+
+
+def _cited_read(store, args) -> int:
+    from . import answers, receipt
+
+    with store._snapshot():
+        grants = _clients.load(store, args.acting_client) if args.acting_client is not None else None
+        if args.cmd == "why":
+            text, data = receipt.explain(store, args.ids, allowed=grants.can_read if grants else None)
+        else:
+            scope, inherit = _read_scopes(store, args, grants, default="global")
+            data = store.ask(args.query, scope=scope, inherit=inherit, limit=args.limit, budget_tokens=args.budget)
+            text = answers.render(data)
+    print(json.dumps(data, indent=2) if args.json else text)
+    return 1 if args.cmd == "why" and not data["receipts"] else 0
+
+
+def _selected_profile_user(scopes):
+    return next((s for s in scopes if re.fullmatch(r"hermes/[^/]+/user(/[^/]+)?", s)), None)
+
+
 def _user_model(args) -> int:
     """`teresis user`: the standing memory every non-trivial packet opens with, in injection order."""
-    from pathlib import Path
 
     from . import evidence as _evidence
-    from . import provenance as _prov
+    from . import decisions
+    from .hermes import authorized_read_scopes
 
     path = Path(args.db) if args.db else default_db_path()
     if str(path) != ":memory:" and not path.exists():
@@ -109,20 +309,25 @@ def _user_model(args) -> int:
         print(f"teresis: {error_text(exc)}", file=sys.stderr)
         return 1
     try:
-        rows = store.standing(scopes, inherit=True, limit=200)
+        profile = _selected_profile_user(scopes)
+        exact = authorized_read_scopes(scopes)
+        with store._snapshot():
+            rows = store.standing(exact, inherit=False, limit=200, profile_user_scope=profile,
+                                  shadowed_user_keys=store.user_fallback_keys(exact, profile))
+            states = decisions.live_states(store, exact)
         cap = _evidence.MAX_CORE
         if not rows:
             print("no standing memory yet — pin a memory or save keyed facts in the user scope")
             return 0
-        print(f"{len(rows)} standing row(s), in the order packets include them (cap {cap} per turn):\n")
+        print(f"{len(rows)} standing row(s) in priority order (cap {cap} per turn):\n")
         for n, m in enumerate(rows, 1):
-            ok, why = _prov.injectable(m.kind, m.content, m.meta, m.source)
+            why = _evidence.NEEDS_RECHECK if states.get(m.id) is False else _evidence.trust_gate(m)
             key = f" {m.key}" if m.key else ""
             pin = "pinned" if m.pinned else "user-scope"
-            gate = "injected" if ok else f"BLOCKED: {why}"
+            gate = f"BLOCKED: {why}" if why else "eligible"
             print(f"  {n}. [{m.kind}{key}] ({pin}, {gate}) {m.content[:100]}")
         if len(rows) > cap:
-            print(f"\nonly the first {cap} enter any one packet; unpin or delete the rest to trim the core")
+            print(f"\nup to {cap} eligible rows fit in the standing section of a packet")
         return 0
     finally:
         store.close()
@@ -130,7 +335,6 @@ def _user_model(args) -> int:
 
 def _packet(args) -> int:
     """`teresis packet`: build the prefetch packet for a query without writing to the store."""
-    from pathlib import Path
 
     from . import evidence as _evidence
     from .hermes import DEFAULTS, _is_trivial, authorized_read_scopes
@@ -157,7 +361,7 @@ def _packet(args) -> int:
             options=opts, inherit=False, trivial=_is_trivial,
             # Like Hermes: a selected profile USER scope (hermes/<profile>/user) takes precedence
             # over the shared ``user`` scope, whatever the write scope is.
-            profile_user_scope=next((s for s in scopes if re.fullmatch(r"hermes/[^/]+/user(/[^/]+)?", s)), None))
+            profile_user_scope=_selected_profile_user(scopes))
     except (KeyError, ValueError, RuntimeError, sqlite3.Error) as exc:
         print(f"teresis: {error_text(exc)}", file=sys.stderr)
         return 1
@@ -175,31 +379,50 @@ def _packet(args) -> int:
     return 0
 
 
+def _sync_command(args) -> int:
+    from contextlib import nullcontext
+
+    from . import sync
+
+    db = Path(args.db) if args.db else default_db_path()
+    if args.sync_cmd == "merge":
+        print(json.dumps(sync.merge_database(Path(args.src), db, dry_run=args.dry_run)))
+    elif args.sync_cmd in ("import", "pull"):
+        pw = sync.passphrase(args.key_env)
+        if args.sync_cmd == "import":
+            inp = Path(args.inp)
+            check_database_overlap(inp, db)
+            records = sync.read_bundle(inp, pw)
+        else:
+            inp = Path(args.inp) if args.inp else None
+            records = sync.pull_bundle(args.src, inp, pw, database=db)
+        print(json.dumps(sync.merge_into(db, records, dry_run=args.dry_run)))
+    else:
+        pw = sync.passphrase(args.key_env, confirm=True)
+        with (nullcontext() if args.out else tempfile.TemporaryDirectory()) as tmp:
+            out = Path(args.out) if args.out else Path(tmp) / "teresis-sync.json"
+            check_output_path(out, db)
+            with MemoryStore(db, embedder=None, reranker=None) as store:
+                print(json.dumps(sync.export_bundle(store, out, pw, getattr(args, "scope", None))))
+            if args.sync_cmd == "push":
+                sync.push(out, args.to)
+    return 0
+
+
 def _backup(args) -> int:
     """`teresis backup`: a consistent snapshot of the whole SQLite file (vectors, links, history),
     taken with the online backup API so agents can keep writing while it runs."""
     import os
-    from pathlib import Path
 
     path = Path(args.db) if args.db else default_db_path()
     if not path.exists():
         print(f"teresis: no database at {path}", file=sys.stderr)
         return 1
     out = Path(args.out)
-    if out.is_symlink():
-        print(f"teresis: refusing to write backup through symlink {out}", file=sys.stderr)
-        return 1
-    try:  # never replace the live database, --force or not: it is the thing being backed up
-        same = os.path.lexists(out) and os.path.samefile(path, out)
-    except OSError:
-        same = False
-    if same or out.resolve() == path.resolve():
-        print(f"teresis: backup target {out} is the database itself", file=sys.stderr)
-        return 1
-    if os.path.lexists(out) and not args.force:
-        print(f"teresis: {out} already exists (pass --force to overwrite it)", file=sys.stderr)
-        return 1
     try:  # write to a fresh temporary neighbour first, so the target never halves a failure
+        check_output_path(out, path)
+        if os.path.lexists(out) and not args.force:
+            raise ValueError(f"{out} already exists (pass --force to overwrite it)")
         out.parent.mkdir(parents=True, exist_ok=True)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         tmp = None
@@ -233,13 +456,42 @@ def _backup(args) -> int:
             for suffix in ("-wal", "-shm"):  # sidecars of the temporary copy, never of the target
                 Path(f"{tmp}{suffix}").unlink(missing_ok=True)
             raise
-    except (OSError, ValueError, sqlite3.Error) as exc:
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
         print(f"teresis: backup failed: {error_text(exc)}", file=sys.stderr)
         return 1
     size = out.stat().st_size
     payload = {"path": str(out), "bytes": size, "quick_check": "ok"}
     print(json.dumps(payload) if args.json else f"backup → {out} ({size / 1024:.0f} KB, quick_check ok)")
     return 0
+
+
+def _conflicts(store, args):
+    from . import dismissals
+
+    if args.reopen:
+        if not dismissals.reopen(store, *args.reopen, args.token, scope=args.scope):
+            raise ValueError("this pair changed. Check conflicts --kept before reopening")
+        print(json.dumps({"reopened": True}) if args.json else "Reopened pair. Both memories stay active.")
+        return
+
+    if args.kept:
+        kept, _ = dismissals.page(store, args.scope, limit=args.limit, offset=args.offset or 0)
+        pairs = [{"dismissed_at": p.dismissed_at, "token": p.token,
+                  "newer": p.newer.to_dict(compact=True), "older": p.older.to_dict(compact=True)}
+                 for p in kept]
+    else:
+        pairs = store.conflicts(args.scope or None, limit=args.limit)
+    if args.json:
+        print(json.dumps(pairs, indent=2))
+    elif not pairs:
+        print("No kept pairs." if args.kept else "No likely conflicts.")
+    else:
+        for pair in pairs:
+            a, b = pair["newer"], pair["older"]
+            label = "kept" if args.kept else f"{pair['similarity']:.2f}"
+            print(f"{label}  [{a['id']}] {a['content']}\n      vs [{b['id']}] {b['content']}")
+            if args.kept:
+                print("      " + shlex.join(["--reopen", a["id"], b["id"], "--token", pair["token"]]))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -255,6 +507,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="use owner-granted scopes for direct memory and vault commands")
     p.add_argument("--version", action="version", version=f"teresis {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
+    project_cli.add_parsers(sub, common)
 
     r = sub.add_parser("remember", help="store a memory", parents=[common])
     r.add_argument("content")
@@ -283,6 +536,14 @@ def build_parser() -> argparse.ArgumentParser:
     le.add_argument("--exception-present", action=argparse.BooleanOptionalAction, default=None)
     le.add_argument("--expected-revision", help="check this revision before revoking")
 
+    ask = sub.add_parser("ask", help="look up current evidence with dates and source IDs", parents=[common])
+    ask.add_argument("query")
+    ask.add_argument("-s", "--scope", help="search scope (default global or the client's granted scopes)")
+    ask.add_argument("--no-inherit", action="store_true", help="skip parent scopes")
+    ask.add_argument("--budget", type=int, default=800, help="estimated tokens in the answer (1–4000)")
+    ask.add_argument("--limit", type=int, default=5, help="maximum number of complete records (1–10)")
+    ask.add_argument("--client", dest="project_client", metavar="ID", help="registered local client ID")
+
     q = sub.add_parser("recall", help="search memories", parents=[common])
     q.add_argument("query", nargs="?", default="")
     q.add_argument("-s", "--scope")
@@ -290,9 +551,11 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("-n", "--k", type=int, default=8)
     q.add_argument("--kind", action="append")
     q.add_argument("-t", "--tag", action="append")
-    q.add_argument("--budget", type=int, help="token budget")
+    q.add_argument("--budget", type=int, help="fit whole results within this estimated token count")
     q.add_argument("--as-of", type=parse_as_of,
                    help="unix time or ISO 8601 date/datetime (naive = UTC)")
+    q.add_argument("--since", type=parse_as_of, help="saved at or after this Unix or ISO time (UTC by default)")
+    q.add_argument("--until", type=parse_as_of, help="saved before this Unix or ISO time (UTC by default)")
     q.add_argument("--explain", action="store_true")
     q.add_argument("--index", action="store_true",
                    help="one short line per hit with its token cost; read the ones you want with `get`")
@@ -303,17 +566,24 @@ def build_parser() -> argparse.ArgumentParser:
     tl.add_argument("id")
     tl.add_argument("--before", type=int, default=3)
     tl.add_argument("--after", type=int, default=3)
-    bl = sub.add_parser("blocks", help="named always-in-prompt core memory blocks", parents=[common])
+    bl = sub.add_parser("blocks", help="named pinned memory blocks", parents=[common])
     bl.add_argument("action", nargs="?", default="list", choices=["list", "get", "set", "append", "delete"])
     bl.add_argument("name", nargs="?")
     bl.add_argument("content", nargs="?")
     bl.add_argument("-s", "--scope", default="user")
-    bl.add_argument("--max-chars", type=int, default=1200)
+    bl.add_argument("--client", dest="project_client", metavar="ID", help="use this client's read or write grants")
+    bl.add_argument("--no-inherit", action="store_true", help="list only the exact scope")
+    bl.add_argument("--max-chars", type=int, help="64 to 4000 characters. Defaults to the existing limit or 1200")
+    guard = bl.add_mutually_exclusive_group()
+    guard.add_argument("--expect-new", action="store_true", help="fail if this name is already in use")
+    guard.add_argument("--expected-revision", metavar="REVISION", help="edit or delete only the version from get")
 
     c = sub.add_parser("context", help="prompt-ready memory block", parents=[common])
     c.add_argument("-s", "--scope", default="global")
     c.add_argument("-q", "--query", default="")
-    c.add_argument("--budget", type=int, default=1200)
+    c.add_argument("--budget", type=int, default=1200, help="estimated token cap for the whole prompt")
+    c.add_argument("--no-inherit", action="store_true", help="only use the exact scope")
+    c.add_argument("--no-background", action="store_true", help="only include pins and task matches")
 
     u = sub.add_parser("update", help="revise a memory (new version)", parents=[common])
     u.add_argument("id")
@@ -332,9 +602,13 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("-s", "--scope")
     h.add_argument("--key")
     h.add_argument("--no-diff", action="store_true", help="hide word changes between versions")
+    h.add_argument("--parents", action="store_true", help="show records this id directly replaced in its scope")
+    h.add_argument("--limit", type=int, help="parents per page (1–100, default 20)")
+    h.add_argument("--offset", type=int, help="parents to skip")
 
     w2 = sub.add_parser("why", help="explain where a memory came from", parents=[common])
     w2.add_argument("ids", nargs="+")
+    w2.add_argument("--client", dest="project_client", metavar="ID", help="registered local client ID")
 
     pk = sub.add_parser("packet", help="show what Hermes prefetch would inject for a query (read-only)",
                         parents=[common])
@@ -382,19 +656,27 @@ def build_parser() -> argparse.ArgumentParser:
                    help="hold this server to the owner's grants for client ID (see `teresis clients`); "
                         "set it in that agent's MCP config, not from the agent")
 
-    for command, operations in (("handoff", ["offer", "resume", "accept", "submit", "verify"]),
-                                ("decision", ["record", "inspect", "recheck"])):
+    for command, operations in (("handoff", ["offer", "offer_review", "list", "resume", "accept", "submit",
+                                              "verify", "approve", "reject"]),
+                                ("decision", ["record", "inspect", "recheck", "list", "impact"])):
         w = sub.add_parser(command, help=f"named-client {command} receipts", parents=[common])
         w.add_argument("operation", choices=operations)
-        w.add_argument("id", nargs="?", help="task or decision memory ID")
+        w.add_argument("id", nargs="?", help="task or decision memory ID, or the source ID for impact")
         w.add_argument("--client", required=True, help="registered local client ID")
-        w.add_argument("--scope", required=True, help="exact receipt scope")
+        w.add_argument("-s", "--scope", required=True, help="exact receipt scope")
+        w.add_argument("--limit", type=int, help="maximum rows per page (1–100)")
+        w.add_argument("--offset", type=int, help="number of rows to skip")
         if command == "handoff":
+            w.add_argument("--state", choices=["open", "done", "all"], help="tasks to list (default open)")
             w.add_argument("--expected-sha256", help="accepted UTF-8 artifact digest")
             w.add_argument("--artifact-id", help="artifact receipt to verify or inspect")
             w.add_argument("--content", help="UTF-8 text artifact to submit")
+            w.add_argument("--sha256", help="digest of the draft you reviewed")
+            w.add_argument("--feedback", help="requested changes when rejecting a draft")
         else:
+            w.add_argument("--state", choices=["blocked", "supported", "all"], help="current decisions to list")
             w.add_argument("--basis", type=json.loads, help="JSON array of alternative groups of source checks")
+            w.add_argument("--replace-with", help="for impact, preview keeping this ID instead of withdrawing the source")
             w.add_argument("--changed-id", help="previous or replacement source receipt")
             w.add_argument("--after", type=int, help="exclusive recheck cursor")
 
@@ -459,10 +741,12 @@ def build_parser() -> argparse.ArgumentParser:
     rv.add_argument("action", nargs="?", default="list", choices=["list", "promote", "reject"])
     rv.add_argument("ids", nargs="*", help="memory ids (or unique prefixes of 6+ characters)")
 
-    ui = sub.add_parser("ui", help="open a local memory inspector in the browser", parents=[common])
+    ui = sub.add_parser("ui", help="open Teresis Studio, the local memory inspector", parents=[common])
     ui.add_argument("--host", default="127.0.0.1")
     ui.add_argument("--port", type=int, default=7878)
     ui.add_argument("--no-browser", action="store_true")
+    ui.add_argument("--demo", action="store_true",
+                    help="practice in a disposable sample database, ignoring --db and TERESIS_DB")
 
     st = sub.add_parser("setup", help="pin supported desktop MCP launchers to this store", parents=[common])
     st.add_argument("--home", default=None, help="home directory to configure (default ~)")
@@ -474,7 +758,7 @@ def build_parser() -> argparse.ArgumentParser:
     dr = sub.add_parser("doctor", help="probe the DB and check saved launcher configuration", parents=[common])
     dr.add_argument("--home", default=None)
     dr.add_argument("--embed", action="store_true", help="also ping the configured embedder")
-    dr.add_argument("--proof", action="store_true", help="run a live remember -> recall -> cleanup latency check")
+    dr.add_argument("--proof", action="store_true", help="report write and recall timings for the rolled-back probe")
 
     sy = sub.add_parser("sync", help="encrypted multi-machine sync")
     sy_sub = sy.add_subparsers(dest="sync_cmd", required=True)
@@ -528,7 +812,12 @@ def build_parser() -> argparse.ArgumentParser:
     li.add_argument("id")
     cf = sub.add_parser("conflicts", help="list likely contradictions for cleanup", parents=[common])
     cf.add_argument("-s", "--scope")
-    cf.add_argument("--limit", type=int, default=20)
+    cf.add_argument("--limit", type=int, help="pairs to show (default 20)")
+    cf.add_argument("--offset", type=int, help="kept pairs to skip")
+    mode = cf.add_mutually_exclusive_group()
+    mode.add_argument("--kept", action="store_true", help="list active pairs marked Keep both")
+    mode.add_argument("--reopen", nargs=2, metavar=("ID_A", "ID_B"), help="allow warnings again for a kept pair")
+    cf.add_argument("--token", help="review token from --kept, required with --reopen")
     dr = sub.add_parser("dream", help="propose memory cleanup and review (read-only)", parents=[common])
     dr.add_argument("-s", "--scope", help="only this exact scope")
     dr.add_argument("--days", type=int, default=dream.DEFAULT_DAYS, help="window for changed facts (default 7)")
@@ -539,18 +828,29 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     p = build_parser()
     args = p.parse_args(argv)
+    if getattr(args, "project_client", None) is not None:
+        if args.acting_client is not None:
+            p.error("specify --client only once")
+        args.acting_client = args.project_client
     if args.acting_client is not None and args.cmd not in (
+            *project_cli.COMMANDS, "ask", "why", "blocks",
             "remember", "recall", "get", "timeline", "context", "update", "forget", "history", "vault", "review",
             "lesson"):
         p.error(f"--client cannot be used with {args.cmd}; MCP launchers use serve --client ID")
+    if args.cmd == "conflicts":
+        if bool(args.reopen) != (args.token is not None):
+            p.error("--reopen and --token must be used together")
+        if args.offset is not None and not args.kept:
+            p.error("--offset requires --kept")
+        if args.limit is not None and args.reopen:
+            p.error("--limit cannot be used with --reopen")
+        if args.limit is None:
+            args.limit = 20
     if args.cmd == "bench":
         from .bench import main as bench_main
 
         return bench_main(scale=args.scale, as_json=args.json)
     if args.cmd == "hermes":
-        import os
-        from pathlib import Path
-
         from .hermes_setup import import_memories, install
 
         if args.home is not None and not str(args.home).strip():
@@ -640,8 +940,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "setup":
-        from pathlib import Path
-
         from .doctor import setup
 
         rows = setup(None if not args.home else Path(args.home), db=args.db,
@@ -654,8 +952,6 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{r['status']:12} {r['name']:14} {r['detail']}")
         return 1 if any(r["status"] in {"failed", "partial"} for r in rows) else 0
     if args.cmd == "doctor":
-        from pathlib import Path
-
         from .doctor import run_doctor
 
         res = run_doctor(args.db, home=None if not args.home else Path(args.home), embed=args.embed, proof=args.proof)
@@ -683,11 +979,19 @@ def main(argv: list[str] | None = None) -> int:
         return _backup(args)
 
     try:
+        if args.cmd == "sync":
+            return _sync_command(args)
         store = _open_store(args)
-    except (KeyError, ValueError, RuntimeError, sqlite3.Error) as exc:
+    except (KeyError, ValueError, RuntimeError, OSError, sqlite3.Error) as exc:
         print(f"teresis: {error_text(exc)}", file=sys.stderr)
         return 1
     try:
+        if args.cmd == "blocks":
+            return _block_command(store, args)
+        if args.cmd in ("ask", "why"):
+            return _cited_read(store, args)
+        if args.cmd in ("recall", "get", "timeline", "history"):
+            return _read_records(store, args)
         grants = _clients.load(store, args.acting_client) if args.acting_client is not None else None
         can_read = grants.can_read if grants else None
         can_write = grants.can_write if grants else None
@@ -708,7 +1012,14 @@ def main(argv: list[str] | None = None) -> int:
                 raise PermissionError("memory is outside this client's scopes")
             if not can_write(target.scope):
                 raise PermissionError("scope is outside this client's write grants")
-        if args.cmd == "remember":
+        if args.cmd in project_cli.COMMANDS:
+            from .project import Project
+
+            if scope is None:
+                scope = grants.scopes[0] if grants and grants.scopes else "global"
+            # A CLI report describes the client's next invocation, even on a read-only connection.
+            return project_cli.run(Project(store, scope, args.acting_client, read_only=False), args)
+        elif args.cmd == "remember":
             lesson = {field: getattr(args, field) for field in ("trigger", "steps", "checks", "why", "dead_ends")
                       if getattr(args, field) is not None}
             accountable = {"when": args.when, "how": args.how, "source": args.lesson_source,
@@ -743,84 +1054,15 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  {label}: {value}")
                 if result.get("reason"):
                     print(result["reason"])
-        elif args.cmd == "recall":
-            more: list = []
-            inherit = not args.no_inherit
-            if grants:
-                scopes = [scope] if scope else grants.scopes
-                scope = list(dict.fromkeys(s for root in scopes for s in (scope_chain(root) if inherit else [root])
-                                           if can_read(s)))
-                inherit = False
-            mems = store.recall(
-                args.query, scope=scope, inherit=inherit, k=args.k, kinds=args.kind,
-                tags=args.tag, budget_tokens=args.budget, as_of=args.as_of, explain=args.explain, rest=more,
-                touch=grants is None,
-            )
-            mems = _visible_versions(store, mems, can_read)
-            if args.index:
-                from . import mcp as _mcp
-
-                text = _mcp._fmt_index(mems)
-                cost = _mcp.recall_cost(text, mems, more)
-                if args.json:
-                    print(json.dumps({"index": [{"id": m.id, "kind": m.kind, "scope": m.scope,
-                                                 "summary": _mcp._summary(_lessons.summary(m.content, m.kind, m.meta)),
-                                                 "tokens": _mcp.full_tokens(m)} for m in mems],
-                                      "cost": cost}, indent=2))
-                else:
-                    print(f"{text}\n{_mcp.cost_footer(cost)}")
-            else:
-                _print_mems(mems, args.json)
-        elif args.cmd == "get":
-            found, missing = [], []
-            for ref in dict.fromkeys(args.ids):
-                m = store.resolve_uri(ref, allowed=can_read)
-                if m and not m.deleted_at:
-                    found.append(m)
-                else:
-                    missing.append(ref)
-            _print_mems(_visible_versions(store, found, can_read), args.json)
-            if missing:
-                print(f"not found: {', '.join(missing)}", file=sys.stderr)
-                return 1
-        elif args.cmd == "timeline":
-            mems = store.timeline(args.id, before=args.before, after=args.after, allowed=can_read)
-            _print_mems(_visible_versions(store, mems, can_read), args.json)
-        elif args.cmd == "blocks":
-            if args.action == "list":
-                blocks = store.list_blocks(args.scope if args.scope else None)
-                if args.json:
-                    print(json.dumps(blocks, indent=2))
-                elif not blocks:
-                    print("no core blocks")
-                else:
-                    for b in blocks:
-                        print(f"[{b['name']}] ({b['scope']} · {b['chars']}/{b['max_chars']} chars · ~{b['tokens']} tok)\n  {b['content']}")
-            elif args.action == "get":
-                if not args.name:
-                    p.error("blocks get needs a block name")
-                m = store.resolve_uri(f"memory://{args.scope}/block.{store._clean_block_name(args.name)}")
-                if m is None or m.deleted_at:
-                    print(f"not found: {args.name}", file=sys.stderr)
-                    return 1
-                b = store._block_dict(m)
-                print(json.dumps(b, indent=2) if args.json else f"[{b['name']}] ({b['chars']}/{b['max_chars']} chars)\n{b['content']}")
-            elif args.action in ("set", "append"):
-                if not args.name or args.content is None:
-                    p.error(f"blocks {args.action} needs name and content")
-                b = store.set_block(args.name, args.content, scope=args.scope, max_chars=args.max_chars,
-                                    append=(args.action == "append"),
-                                    meta={"origin": "user-explicit-tool", "trust": "human"})
-                print(json.dumps(b, indent=2) if args.json else f"{b['status']} block {b['name']} ({b['chars']}/{b['max_chars']} chars)")
-            elif args.action == "delete":
-                if not args.name:
-                    p.error("blocks delete needs a block name")
-                print(store.delete_block(args.name, scope=args.scope))
         elif args.cmd == "context":
-            if grants:
+            inherit = not args.no_inherit
+            if grants and inherit:
                 scope = [s for s in scope_chain(scope) if can_read(s)]
-            print(store.context(scope, query=args.query, budget_tokens=args.budget, inherit=grants is None,
-                                touch=grants is None))
+                inherit = False
+            refs = [] if args.json else None
+            block = store.context(scope, query=args.query, budget_tokens=args.budget, inherit=inherit,
+                                  include_background=not args.no_background, references=refs, touch=grants is None)
+            print(json.dumps(_rendering.context_data(block, args.budget, refs), indent=2) if args.json else block)
         elif args.cmd == "update":
             changes = {}
             if args.importance is not None:
@@ -839,18 +1081,6 @@ def main(argv: list[str] | None = None) -> int:
             removed = store.forget(args.id, scope=scope, key=args.key, hard=args.hard, allowed=can_write)
             print(removed)
             if not removed:
-                return 1
-        elif args.cmd == "history":
-            versions = store.history(args.id, scope=scope, key=args.key, allowed=can_read)
-            _print_mems(_visible_versions(store, versions, can_read), args.json, show_diff=not args.no_diff)
-            if not versions:
-                return 1
-        elif args.cmd == "why":
-            from . import receipt as _receipt
-
-            text, data = _receipt.explain(store, args.ids)
-            print(text if not args.json else json.dumps(data, indent=2))
-            if not data["receipts"]:
                 return 1
         elif args.cmd == "relations":
             if args.action == "rebuild":
@@ -875,8 +1105,10 @@ def main(argv: list[str] | None = None) -> int:
             from .clients import clean_id
 
             server = Server(store, default_scope=args.scope, client=clean_id(args.client))
+            if args.cmd == "handoff" and args.operation == "list":
+                server.workflow_writes = True  # Show the actions the client's grants permit next.
             fields = ("operation", "scope", "id", "expected_sha256", "artifact_id", "content",
-                      "basis", "changed_id", "after")
+                      "basis", "changed_id", "replace_with", "after", "state", "limit", "offset", "sha256", "feedback")
             payload = {k: getattr(args, k) for k in fields if getattr(args, k, None) is not None}
             _, result = server.call_tool("memory_" + args.cmd, payload)
             print(json.dumps(result, indent=None if args.json else 2, ensure_ascii=False))
@@ -957,7 +1189,7 @@ def main(argv: list[str] | None = None) -> int:
             flagged = []
             now = store.clock()
             for rec in store.export():
-                if rec.get("deleted_at") or rec.get("superseded_by"):
+                if rec.get("deleted_at") is not None or rec.get("superseded_by") is not None:
                     continue
                 kind, meta, source = rec.get("kind") or "", rec.get("meta") or {}, rec.get("source") or ""
                 reviewed = meta.get("promoted_by") in {"review", "ui-review"}
@@ -993,16 +1225,17 @@ def main(argv: list[str] | None = None) -> int:
                     for row in flagged:
                         print(f"{row['id']}  [{row['reason']}] {row['content'][:160]}")
         elif args.cmd == "export":
-            excluded = 0
-            for rec in store.export(portable=True):
-                if rec.get("deleted_at") and not args.include_deleted:
-                    excluded += 1
-                    continue
-                sys.stdout.write(json.dumps(rec) + "\n")
             from . import sync as _sync
 
-            for t in _sync.tombstone_records(store):
-                sys.stdout.write(json.dumps(t) + "\n")
+            excluded = 0
+            with store._snapshot():
+                for rec in store.export(portable=True):
+                    if rec.get("deleted_at") is not None and not args.include_deleted:
+                        excluded += 1
+                        continue
+                    sys.stdout.write(json.dumps(rec) + "\n")
+                for t in _sync.tombstone_records(store):
+                    sys.stdout.write(json.dumps(t) + "\n")
             if excluded:
                 print(f"note: {excluded} soft-deleted memor{'y' if excluded == 1 else 'ies'} not exported "
                       "(they cannot be restored from this file); pass --include-deleted to keep them",
@@ -1012,38 +1245,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "ui":
             from .ui import serve
 
-            serve(store, host=args.host, port=args.port, open_browser=not args.no_browser)
-        elif args.cmd == "sync":
-            from pathlib import Path
-
-            from . import sync as _sync
-
-            if args.sync_cmd == "export":
-                pw = _sync.passphrase(args.key_env, confirm=True)
-                print(json.dumps(_sync.export_bundle(store, Path(args.out), pw, args.scope)))
-            elif args.sync_cmd == "import":
-                pw = _sync.passphrase(args.key_env)
-                recs = _sync.read_bundle(Path(args.inp), pw)
-                print(json.dumps(_sync.merge(store, recs, dry_run=args.dry_run)))
-            elif args.sync_cmd == "merge":
-                other = MemoryStore(args.src, embedder=None)
-                try:
-                    recs = list(other.export(portable=True)) + _sync.tombstone_records(other)
-                finally:
-                    other.close()
-                print(json.dumps(_sync.merge(store, recs, dry_run=args.dry_run)))
-            elif args.sync_cmd == "push":
-                pw = _sync.passphrase(args.key_env, confirm=True)
-                out = Path(args.out) if args.out else Path(tempfile.mkdtemp()) / "teresis-sync.json"
-                info = _sync.export_bundle(store, out, pw)
-                print(json.dumps(info))
-                _sync.push(out, args.to)
-            else:  # pull
-                pw = _sync.passphrase(args.key_env)
-                inp = Path(args.inp) if args.inp else Path(tempfile.mkdtemp()) / "teresis-sync.json"
-                _sync.pull(args.src, inp)
-                recs = _sync.read_bundle(inp, pw)
-                print(json.dumps(_sync.merge(store, recs, dry_run=args.dry_run)))
+            serve(store, host=args.host, port=args.port, open_browser=not args.no_browser, demo=args.demo)
         elif args.cmd == "vault":
             from . import vault as _vault
 
@@ -1100,15 +1302,7 @@ def main(argv: list[str] | None = None) -> int:
             report = dream.digest(store, scope=args.scope or None, days=args.days, limit=args.limit)
             print(json.dumps(report, indent=2) if args.json else dream.format_text(report))
         elif args.cmd == "conflicts":
-            pairs = store.conflicts(args.scope or None, limit=args.limit)
-            if args.json:
-                print(json.dumps(pairs, indent=2))
-            elif not pairs:
-                print("No likely conflicts.")
-            else:
-                for pair in pairs:
-                    print(f"{pair['similarity']:.2f}  [{pair['newer']['id']}] {pair['newer']['content']}\n"
-                          f"      vs [{pair['older']['id']}] {pair['older']['content']}")
+            _conflicts(store, args)
         elif args.cmd == "links":
             for e in store.entities_for(args.id):
                 mark = " explicit" if e["explicit"] else ""

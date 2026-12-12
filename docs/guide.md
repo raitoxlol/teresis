@@ -3,7 +3,7 @@
 The full reference for the CLI, the memory inspector, Hermes, MCP, HTTP, Python, embeddings and maintenance.
 Start with the [README](../README.md) for install.
 
-Contents: [CLI basics](#using-teresis) · [Memory Studio](#inspect-it-teresis-ui) · [Setup and doctor](#wire-every-agent-at-once-teresis-setup--teresis-doctor) ·
+Contents: [CLI basics](#using-teresis) · [Resume and Ask](#return-to-a-project) · [Memory Studio](#inspect-it-teresis-ui) · [Setup and doctor](#wire-every-agent-at-once-teresis-setup--teresis-doctor) ·
 [Entities](#entities-and-multi-hop-recall) · [Relations](#typed-relations) · [Sync](#sync-between-machines-teresis-sync) ·
 [Hermes Agent](#hermes-agent) · [Prefetch](#prefetch-what-gets-injected) · [MCP](#mcp-claude-code-codex-cursor-omp-) ·
 [HTTP](#http-anything-else) · [Python](#python) · [Embeddings](#embeddings-optional) · [Reranker](#optional-local-reranker) ·
@@ -26,27 +26,253 @@ of `teresis ...`.
 
 The database defaults to `$TERESIS_DB`, else `~/.local/share/teresis/memory.db`.
 
-## Inspect it: `teresis ui`
+### Find what you saved during a period
 
-A local, read-mostly inspector over the same SQLite file — no server, no build step, binds to
-`127.0.0.1`:
+To see current memories saved in March, newest first, omit the search text. Add a query to
+rank matches by relevance within the same period.
 
 ```bash
+teresis recall -s project/atlas --since 2026-03-01 --until 2026-04-01
+teresis recall "migration" -s project/atlas --since 2026-03-01 --until 2026-04-01 --index --budget 120
+```
+
+`--since` includes the start. `--until` excludes the end. Both accept Unix seconds or an ISO 8601
+date or time. Teresis uses UTC when you omit the time zone. The range applies to the creation
+time of each version. A pin, a later read or a date mentioned in the text does not move it.
+
+By default you see current records. Add `--as-of` to search the versions that were active at a
+particular instant. Historical reads leave access counts unchanged.
+
+### Build a prompt for one task
+
+Pin a short project note, check its size and request a prompt for a migration task.
+
+```bash
+teresis blocks set review "Atlas migrations need a rollback plan." -s project/atlas
+teresis blocks list -s project/atlas
+teresis context -s project/atlas -q "fix the migration" --no-inherit --no-background --budget 300 --json
+```
+
+`--no-inherit` selects only `project/atlas`. `--no-background` keeps pins and task matches.
+Without a query, this combination returns only pins from that project. The budget covers the
+wrapper, headings, record lines and citations. A pin gets first priority. If a line cannot fit,
+Teresis skips it and tries the next record. If a block is missing, `blocks get review -s project/atlas`
+shows the saved text even when it is too large for the requested prompt.
+
+The JSON reply contains `context`, `tokens`, `budget_tokens` and `references`. Each reference
+gives the `id`, `revision`, `scope` and `section` in prompt order. Sections are `standing`,
+`relevant` and `background`. If nothing fits, the prompt is empty and the token count is zero.
+Only records in the prompt receive access credit. Reads by named clients leave counts unchanged.
+
+### Edit a shared block
+
+Use **Blocks → New block** in Studio to pin a note. Open it and choose **Edit block** to
+replace the text or change its character limit. **Add a line** appends text after a newline.
+The counter includes the newline and counts each Unicode code point once. When a second tab
+saves first, Studio keeps your unsaved draft in the form. Copy the draft before closing the
+form, then refresh and review the new version.
+
+In a terminal, read the `review` block from the example above and append only if it
+still has that revision.
+
+```bash
+revision=$(teresis blocks get review -s project/atlas --json | \
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["revision"])')
+teresis blocks append review "Test the rollback on a copy first." -s project/atlas --expected-revision "$revision"
+teresis blocks list -s project/atlas --no-inherit
+```
+
+- `blocks set NAME TEXT --expect-new` reserves a free name. Names are lowercase and spaces
+  become hyphens. The default scope is `user`. A list includes readable parent scopes unless
+  you use `--no-inherit`. Get, set, append and delete address just one scope.
+- New blocks allow 1,200 characters. Supply `--max-chars` from 64 to 4,000 to change the
+  limit. Later writes keep the chosen limit. A change to the text or limit creates a version.
+  Use `blocks` for named notes. The `block.` key prefix is reserved for them.
+- Use `--expected-revision` with `set`, `append` or `delete` to refuse a stale write. A
+  delete permanently removes all block versions with this name in this scope, including
+  ones you previously forgot. Studio’s **Forget** removes a block from active recall and
+  keeps its history. A newly created block can reuse the name.
+- For agents, pass `action` and `name` to `memory_blocks`. Use `expect_new: true` to create,
+  `expected_revision` from `get` to edit, and `inherit: false` for an exact `list`.
+  In Python, `store.get_block`, `store.set_block` and `store.delete_block` accept the same
+  name and scope. Pass `append=True` to `set_block` to add a line.
+
+## Return to a project
+
+A checkpoint marks the records visible to you in one exact scope. Run this example in a
+fresh database. Keep `TERESIS_DB` set when you come back in another terminal.
+
+```bash
+export TERESIS_DB="$(mktemp -d)/atlas.db"
+teresis remember "We meet at North Pier on Friday." -s project/atlas --key meeting
+teresis checkpoint save before-trip -s project/atlas
+
+teresis remember "We meet at North Pier on Saturday." -s project/atlas --key meeting
+teresis remember "The last ferry leaves at 6 pm." -s project/atlas
+teresis resume -s project/atlas --since before-trip
+teresis changes before-trip -s project/atlas --limit 10 --offset 0 --json
+teresis resume -s project/atlas --since before-trip --markdown
+```
+
+The meeting is a revision and the ferry is an addition. An in-place change, such as pinning
+a memory, counts as an edit. Unavailable records contribute only to a count. You see the
+current result of all changes since the checkpoint. Use `history` to follow individual versions.
+
+- `resume` starts with pinned and recent records. `--limit` sets the number per section
+  (1–8, default 5). A [named client](#owner-control-which-agents-may-read-or-write-what)
+  also gets blocked decisions, open handoffs and the next action it can take.
+- `changes` lists up to 20 changes by default. Use `next_offset` from `--json` for the
+  next page. `--limit` accepts 1–100. Add `--markdown` to either command to copy selected
+  previews with IDs and revisions. Check the text before sharing it. Copies leave the
+  database and survive a later forget.
+- `checkpoint list -s project/atlas` shows your saved names. A repeated save returns the
+  original mark. To reuse the name, run `teresis checkpoint drop before-trip -s project/atlas`
+  first. Each scope holds eight marks for the owner and eight per named client. Names start
+  with an ASCII letter or digit and allow letters, digits, `.`, `_` and `-` up to 48 characters.
+- Marks hold IDs and checksums locally. They cannot recover forgotten text. A hard forget
+  removes membership in the mark. A full SQLite backup includes checkpoints. JSONL and sync
+  leave them behind.
+
+### Ask for evidence
+
+```bash
+teresis ask "Where do we meet?" -s project/atlas --no-inherit
+teresis ask "When does the last ferry leave?" -s project/atlas --limit 3 --budget 500 --json
+```
+
+Ask quotes complete current records with dates and IDs using local keyword search. It
+doesn't call a model or update access counts. Use the returned ID with `teresis why ID`
+to inspect its receipt. For a broader search, including typos and optional embeddings,
+use `recall`. With a project scope, Ask includes readable parents by default. Use
+`--no-inherit` for the exact project. Resume and checkpoint comparisons always use one exact scope.
+
+| JSON status | What to do |
+| --- | --- |
+| `found` | Check the cited record, scope and revision before relying on it. |
+| `needs_review` | Compare the possible disagreement. A competing group that cannot fit stays out of the reply as a whole. |
+| `no_match` | Try a distinctive word, place or key from the record. |
+| `over_budget` | Increase `--budget` or open the record through Recall. |
+
+Ask considers up to 50 direct candidates and follows related alternatives up to 100 records
+in total. It can flag explicit conflicts and some exact value disagreements. It cannot detect
+every contradiction or establish that a record is true. `--limit` accepts 1–10 records
+(default 5). `--budget` accepts 1–4,000 estimated tokens (default 800).
+
+### Check a saved brief
+
+Keep a copy of the Atlas handover. Run the second command now, then again after you
+restore Friday’s meeting below. You can also pipe a report to `teresis citations`.
+
+```bash
+teresis resume -s project/atlas --markdown > "${TERESIS_DB}.md"
+teresis citations "${TERESIS_DB}.md" -s project/atlas --json
+```
+
+A check compares **versions**. It cannot authenticate a document, verify its wording or
+prove a claim. Keep the original file private. Pasted text and files are read without
+creating memories. An existing copy can still contain text you later forget.
+
+| Result | Meaning |
+| --- | --- |
+| `current` | The cited ID and revision still match. |
+| `edited` | The ID is unchanged but its revision differs, for example after a pin. |
+| `replaced` | A newer record is visible. Open `current_id` to inspect it. |
+| `unavailable` | The record or a required link is missing, expired, withheld or outside this exact scope. Only the position is returned. |
+
+Reports keep the original order and any duplicates. The exit code is 0 when every
+reference is current. If any have changed or are unavailable, the command prints the
+report and exits 1. Invalid input exits 1 with a diagnostic and no report.
+
+Use `resume` or `changes` with `--markdown` or `--json`, a cited `ask` answer, `context --json`,
+or a JSON list of `id` and `revision` pairs with optional `scope`. Supply 1–50 references
+in at most 262,144 characters. Only the references in that report are checked, including
+the selected page of a longer comparison. Use `--no-inherit` when asking a question
+if you want every citation to come from one project.
+
+### Restore a previous value
+
+```bash
+teresis history -s project/atlas --key meeting
+teresis restore "$older_id" -s project/atlas --json
+# After inspecting the current and selected text, use the token from that preview.
+teresis restore "$older_id" -s project/atlas --apply "$token"
+```
+
+Set `older_id` to the ID of the retained Friday version. A preview is read-only. Applying
+it writes a new version with the current key, kind, tags, pin and importance, using the
+earliest applicable expiry. Saturday stays in history. If the chain or its controls change,
+preview again. Teresis refuses expired, deleted, ambiguous or unsafe versions and histories
+managed by review, native capture, structured lessons, blocks or workflow contracts.
+
+## Inspect it: `teresis ui`
+
+Teresis Studio runs a local server on `127.0.0.1` and serves its own fonts and artwork.
+
+```bash
+teresis ui --demo          # temporary practice project, separate from TERESIS_DB
 teresis ui                 # http://127.0.0.1:7878/
 teresis ui --port 7900 --no-browser
 ```
 
-Browse by scope, search with the real recall engine, open a memory to see its versions and
-entities, then pin, edit (new version) or forget it. Writes need
-`Authorization: Bearer $TERESIS_UI_TOKEN` when that variable is set.
+Start in **Resume**. Select a scope, save a checkpoint and use **Compare** to see changes.
+Choose a project path such as `project/field-guide` for new memories. If a scope contains
+spaces, use **Browse this scope** to open the existing records.
+**Copy brief** and **Copy changes** place just the displayed previews and references on your
+clipboard. **Ask** opens matching records with their citations. Use **Copy citations** to
+keep the evidence and any disagreement warning together as an indented Markdown code block.
+On **Resume**, choose **Check citations** and paste a saved report. Open a changed
+reference to see the current record and its history.
 
-The **Review** lane lists quarantined auto-captured memories with their origin, trust,
-corroboration and time to expiry. The **Conflicts** lane pairs likely contradictions side by side
-with their overlap score, scope and timestamps so you can open either memory and inspect its history.
-**Keep newer** or **Keep older** supersedes the other one (its history stays visible), and
-**Not a conflict** hides that pair for good without touching either memory.
-**Promote** makes one a standing memory and **Reject** soft-deletes it; candidates are never injected into agent prompts before that review. When the
-server starts with rows waiting, `teresis ui` prints the count in the terminal.
+Use **Browse** or **Recall** to open any version, inspect its entities, pin it, edit it or
+forget it. From a version history, choose **Preview restore** to compare two values before
+saving. If a second tab changed the record first, refresh and review the newer version.
+When `TERESIS_UI_TOKEN` is set, enter it in Studio to read or change the database. Direct
+API clients pass `Authorization: Bearer $TERESIS_UI_TOKEN`.
+
+**Review** lists auto-captured memories with their origin, trust, corroboration and time to
+expiry. **Promote** makes one a standing memory and **Reject** soft-deletes it. Candidates
+stay out of agent prompts until you promote them. When there are records waiting for review,
+`teresis ui` prints the count at startup.
+
+### Resolve a disagreement
+
+When Ask shows two competing records, use **Compare pair**. Select either memory to inspect
+its source and history. Keeping one marks the other as replaced after you confirm. To find an
+earlier record, choose **Browse → Include past versions**.
+**Keep both** leaves both memories active and hides the warning for this pair.
+
+**Conflicts** also suggests pairs by word overlap among the latest 2,000 active records.
+Use **Keep newer** or **Keep older** to choose one. **Not a conflict** keeps both.
+
+To allow warnings again, choose **Conflicts → Kept both** and **Reopen pair**. Both records
+must still be active. Reopening allows the usual matching rules to flag them again. It doesn't
+edit either memory. You can also list kept pairs from the owner CLI.
+
+```bash
+teresis conflicts --kept -s project/atlas
+```
+
+After reading the pair, append its printed `--reopen ID_A ID_B --token TOKEN` arguments
+to `teresis conflicts -s project/atlas`. If the pair changed, list it again before deciding.
+These choices stay in the local database. JSONL and sync omit them.
+
+### Follow a merge
+
+A single record can replace more than one earlier account. In Studio, open the kept
+record and select **Replaced records** to see every input. Open one to follow its own
+history. **Back to records** returns to the same page. For long paths, Studio loads up to
+20 versions on each side of the selected record. Use **Older versions** or **Newer versions**
+to move along the path.
+
+`teresis history ID` follows one path. Use `teresis history ID --parents` for all direct
+predecessors, most recently replaced first. Pass `--limit 10 --offset 0 --json` for a
+page. Continue from `next_offset` while `more` is true. The result includes retained
+records from the same scope and skips forgotten ones. It shows a preview of long text.
+A merge can make a restore ambiguous. In that case you can inspect each record, but
+Teresis will refuse to restore across the merge.
+
+In Python, `store.history(ID, window=20)` limits each side of the path.
+`store.predecessors(ID, limit=10)` returns a page of memories and the total.
 
 ## Wire every agent at once: `teresis setup` + `teresis doctor`
 
@@ -71,8 +297,10 @@ Use the explicit profile command below to select Teresis and pin the same absolu
 exits nonzero if any selected client failed or is partial. Use `--only claude-code,cursor,codex`
 for desktop MCP wiring alone.
 
-`doctor` performs a write/recall/forget probe, checks the graph and optional embedder, and verifies
-the saved desktop launcher targets that DB. For Hermes it reads `$HERMES_HOME` (or `~/.hermes`) and
+`doctor` writes a temporary fact, recalls it and rolls back the transaction. The probe leaves
+no fact or deletion record in the store. Add `--proof` to see the write and recall times.
+The command also checks the graph, the optional embedder and the saved desktop launcher.
+For Hermes it reads `$HERMES_HOME` (or `~/.hermes`) and
 each profile under it: a profile that selects Teresis passes when its plugin files are not older
 than the CLI and its database opens at a supported schema, and a stale copy fails with the
 command that refreshes it. A profile with the plugin installed but not selected fails only when no
@@ -126,16 +354,28 @@ rule cannot assign a tuple, nothing is stored.
 ```bash
 export TERESIS_SYNC_KEY="$(openssl rand -hex 32)"   # same value on every machine
 teresis sync export --out teresis.bundle.json
+teresis sync export --scope project/atlas --out atlas.bundle.json
+teresis sync import --in atlas.bundle.json --dry-run
 teresis sync push --to <host>:/srv/teresis.bundle.json
 teresis sync pull --from <host>:/srv/teresis.bundle.json
 teresis sync merge --from ~/backup/memory.db        # plain SQLite, no passphrase
 ```
 
+Repeat `--scope` to export several exact scopes. Scoped exports include the corresponding
+deletion records. The export reads both from one database snapshot.
+
+`sync merge` opens the source database read-only. For `merge`, `import` and `pull`, `--dry-run`
+reports proposed changes without creating or upgrading the destination database. The counts
+account for repeated IDs and competing values for the same key within the incoming batch.
+
+If you pass `--in PATH` to `pull`, Teresis saves the downloaded bundle there after checking
+it, even during a dry run. Backup and sync refuse to write through a symlink or over the
+active database or its SQLite sidecar files.
+
 Bundles are PBKDF2-HMAC-SHA256 -> ChaCha20 -> HMAC-SHA256 (encrypt-then-MAC), implemented on the
 standard library alone; a wrong passphrase or a single flipped byte fails the MAC. Merging is
 deterministic and idempotent: memories match by `id` and resolve by `updated_at`, and a keyed slot
-that exists under two ids keeps the newer value while both histories survive. `--dry-run` reports
-what would change. A bundle is untrusted input even when the MAC passes: credential-shaped spans are
+that exists under two ids keeps the newer value while both histories survive. A bundle is untrusted input even when the MAC passes: credential-shaped spans are
 redacted before anything is stored, and human-tier provenance (`user-typed`, `user-explicit-tool`)
 is clamped to the import tier — the peer's claim is kept losslessly as `peer_origin`/`peer_trust`,
 where it feeds receipts and the version checksum (so every copy of one version hashes identically
@@ -357,21 +597,56 @@ claude mcp add teresis -- env PYTHONPATH=/path/to/teresis/src python3 -m teresis
 
 Repeat `--scope` as needed: writes go to the first scope, and recall searches all of them plus their parents.
 
-Tools: `memory_remember`, `memory_recall`, `memory_get`, `memory_context`, `memory_update`, `memory_forget`,
-`memory_history`, `memory_why`, `memory_feedback`, `memory_conflicts`, `memory_stats`. The server
-sends usage instructions in `initialize`. `memory_recall` takes an optional `as_of` (a unix
-timestamp or an ISO 8601 date/datetime, naive means UTC) for time-travel queries: what was
-believed at that moment, including versions superseded since — the CLI's `recall --as-of` over
-MCP. Numeric tool arguments are clamped to the ranges declared in the tool schemas.
+The server sends usage instructions in `initialize`. Use `tools/list` for the tools and schemas
+available to this launch. Start with `memory_resume` for project highlights or `memory_ask`
+for cited evidence. Pass the `items` from an answer or the `references` from a context as
+`references` to `memory_check_citations`. It checks one exact scope, even for inherited answers.
+A named client can pass `since` to `memory_resume` and use these tools.
 
-Recall index first to see the cost before you pay it. `memory_recall` with `detail="index"` returns
-one line per hit: id, kind, scope, the first 80 characters, and the token count of its full text.
-Fetch the ones you need with `memory_get(ids)`. Every recall reply carries a `cost` field
-(`shown_tokens`, `more`, `more_tokens`); index replies also end with a line like
-`~180 tokens shown; 7 more matches (~1,400 tokens)`. "More" counts the other candidates the same
-search ranked, not every row that shares a word. Counts use the same deterministic counter as
-`budget_tokens` (characters / 4), so the same memory always costs the same. The default reply text is
-unchanged. On the CLI: `teresis recall QUERY --index`, then `teresis get ID...`.
+| Tool | Operations |
+| --- | --- |
+| `memory_checkpoint` | `save`, `list`, `changes`, `drop`. All except `list` take a checkpoint `name`. |
+| `memory_restore` | `preview` takes the older `id`. `apply` takes that `id` and the reviewed `token`. |
+| `memory_handoff` | [Offer, find, accept, submit and review work](#handing-a-task-to-another-client). |
+| `memory_decision` | [Record a basis, preview impact or inspect current and past support](#rechecking-decisions-after-a-source-changes). |
+
+For merged history, send `{"id": "ID", "parents": true}` to `memory_history`.
+Each page returns `versions`, `total`, `more` and `next_offset`. Use the returned offset,
+since a large record can fill the reply before the requested limit is reached.
+
+`memory_recall` accepts `since`, `until` and `as_of`
+with the same [time rules as the CLI](#find-what-you-saved-during-a-period). Use `"query": ""`
+with a saved-time range to browse newest first.
+
+For a short list of previews, call `memory_recall` with these arguments.
+
+```json
+{"query":"migration","scope":"project/atlas","detail":"index","budget_tokens":120}
+```
+
+Each line gives an ID, kind, scope, a summary of up to 80 characters and the estimated cost of
+fetching that record alone. The index budget counts the preview lines, excluding the cost footer.
+Every recall reply reports `cost.shown_tokens`, `cost.more` and `cost.more_tokens`. The last two
+count the other candidates in the same ranking pass and estimate the cost of fetching them.
+Teresis estimates one token per four characters, rounded up.
+
+Fetch up to 100 IDs per `memory_get` call. It returns up to 4,000 characters per record.
+If the group exceeds the reply limit, pass `remaining_ids` as `ids` in the next call.
+If the references themselves exceed the reply limit, split them into smaller groups.
+If the complete record exceeds the reply limit, Teresis can omit optional metadata and set `metadata_omitted: true`.
+On the CLI, run `teresis recall QUERY --index` and then `teresis get ID...`.
+With `--index --json`, the budget covers the serialized `index` array. The `cost` object
+is separate. Plain recall counts labels and any `--explain` details. With `--json` alone,
+the budget covers the full JSON array.
+
+For [focused context](#build-a-prompt-for-one-task), pass `inherit: false` and
+`include_background: false` to `memory_context`. Set `include_references: true` to include
+the token counts and references in the structured reply.
+
+To inspect nearby records, pass an `id` and optional `before` and `after` counts to
+`memory_timeline`. Neighbors come from the same scope. For dialogue stored in Hermes,
+Teresis checks the original message in the bound profile. If the message has gone away,
+the timeline skips it. A missing anchor gives an empty window.
 
 ## Owner control: which agents may read or write what
 
@@ -428,10 +703,11 @@ picks for itself, and they never select grants.
 
 What is not: this is enforcement at Teresis' entry points inside one OS account, not an OS security
 boundary. A process running as your user can open the SQLite file directly or edit its own launch
-config. Use separate database files and OS permissions when that matters. The CLI is the owner's
-tool and is not restricted. The HTTP API has a single shared token and no per-client identity, so
-`teresis http` is not covered. Launches without `--client` (or without a Hermes `client`) behave as
-before. Grants are local: export and sync do not carry them.
+config. Use separate database files and OS permissions when that matters. The owner CLI can opt into these grants
+with `teresis --client ID` before a supported command. For `ask`, `why`, `resume`, `changes`,
+`citations`, `blocks`, `checkpoint` and `restore`, the flag can also follow the command. `handoff` and `decision`
+require `--client ID` after the command. HTTP uses a shared token and has no client identity.
+Export and sync omit grants.
 
 ### Handing a task to another client
 
@@ -456,8 +732,37 @@ Use the `artifact_id` from submission for verification. An offer starts as `plan
 Submission reads the saved text back before returning `artifact_verified`. Verification saves
 `task_verified` or `failed`. A failed check exits 1 in the CLI and permits the worker to
 submit corrected bytes. A retry with identical bytes finds the same artifact and check.
-Resume accepts an explicit task ID, or discovers the task when the scope has exactly one
-active offer. Add `--artifact-id` to read a particular attempt, including an earlier failure.
+Use `handoff list` to see open work and your next action without reading artifact text.
+`--state done` lists completed items. `--state all` lists both. `resume` accepts an explicit
+task ID. With no ID it selects the only pending task, or the sole completed task if that
+is the only offer. Use `--artifact-id` to read a particular attempt, including an earlier failure.
+
+#### Review a draft
+
+When you need to read the result before deciding, offer the task for review. A different
+client must accept and submit it. You can inspect the exact saved draft with `resume`.
+
+```sh
+teresis handoff offer_review "$task" --client owner -s project/atlas
+teresis handoff list --client worker -s project/atlas
+teresis handoff accept "$task" --client worker -s project/atlas
+teresis handoff submit "$task" --content "$draft" --client worker -s project/atlas
+teresis handoff resume "$task" --client owner -s project/atlas --json
+```
+
+Only the offering client can approve or reject the current draft. Read the content and
+take both `artifact_id` and `sha256` from the reviewed result. Choose one action.
+
+```sh
+teresis handoff approve "$task" --client owner -s project/atlas \
+  --artifact-id "$artifact" --sha256 "$sha256"
+
+teresis handoff reject "$task" --client owner -s project/atlas \
+  --artifact-id "$artifact" --sha256 "$sha256" --feedback "Include the return ferry time."
+```
+
+After rejection the worker can resume, read the feedback and submit a revised draft.
+An earlier approval command cannot approve different bytes.
 
 ### Rechecking decisions after a source changes
 
@@ -469,6 +774,9 @@ For example, a hall with at least 80 seats or a separate approval receipt can su
 basis=$(printf '[[{"source_id":"%s","rule":"at_least","minimum":80}],[{"source_id":"%s"}]]' "$seats" "$approval")
 teresis decision record "$booking" --basis "$basis" --client owner --scope project/atlas
 teresis decision inspect "$booking" --client reader --scope project/atlas
+teresis decision list --state blocked --client reader --scope project/atlas
+teresis decision impact "$seats" --client reader --scope project/atlas
+teresis decision impact "$seats" --replace-with "$other_count" --client reader --scope project/atlas
 teresis decision recheck --changed-id "$changed" --client reader --scope project/atlas
 ```
 
@@ -484,7 +792,17 @@ checks. A hard-forgotten source leaves its ID in the change receipt. Hard-forget
 subject removes its local basis, change history, offer and submitted artifacts. To declare a
 different basis, revise the subject and record the basis on its new ID.
 
-`inspect` reports current support. `recheck` reports transitions from supported to unsupported
+`impact` is a read-only preview. It shows directly dependent decisions and handoffs that
+would lose or regain support, followed by those whose support would stay the same. By
+default it models withdrawal. `--replace-with` tests a different live record in the same
+scope. The original receipt rule still requires the original ID.
+
+`list` checks live support, including expiry without a write. It defaults to `blocked`.
+Choose `--state supported` or `--state all` to see recovered subjects. `inspect` gives the
+status of each check. A blocked subject is marked `needs_recheck` on current direct reads
+and stays out of Ask, automatic guidance and project highlights until supported again.
+
+`recheck` reports recorded transitions from supported to unsupported
 and names the subject, previous source and replacement source IDs. A withdrawal has a null
 replacement. Filter by either source ID or pass `--after <cursor>` to read the next page.
 A handoff whose basis fails remains inspectable and requires a supported basis before work
@@ -492,7 +810,9 @@ can continue.
 
 Named stdio MCP and Hermes clients use `memory_handoff` and `memory_decision`. The
 `operation` field selects the CLI verb and JSON field names use underscores. Read grants
-cover resume, inspect and recheck. Every other operation requires write access. The
+cover list, resume, inspect, impact and recheck, along with checkpoint comparisons and
+restore previews. Saving or dropping a checkpoint, applying a restore and changing work
+or its basis require write access. The
 launcher's client identity and the exact scope are checked in the same database transaction
 as the operation. Workflow records live alongside grants in local SQLite tables. A full
 database backup includes them.
@@ -506,7 +826,10 @@ curl -s localhost:7077/tools/memory_recall -H "Authorization: Bearer $TERESIS_HT
      -H 'Content-Type: application/json' -d '{"query":"deploy"}'
 ```
 
-It uses the same tool names and arguments as MCP. It binds to 127.0.0.1 by default.
+HTTP exposes the tools available to an unnamed MCP launch, including `memory_ask`,
+`memory_check_citations` and project highlights through `memory_resume`. Named workflows and private checkpoints
+require stdio MCP or Hermes. HTTP binds to 127.0.0.1 by default. Use `--port 0` to let the
+operating system choose a free port. Teresis prints the address when it starts.
 
 ## Python
 
@@ -516,13 +839,26 @@ m = MemoryStore()                                   # or MemoryStore("path.db", 
 m.remember("User prefers terse answers", scope="user", kind="preference", importance=0.8)
 m.remember("Editor is Neovim", scope="user", key="user.editor")      # supersedes older value
 hits = m.recall("how should I answer", scope=["project/atlas", "user"])
-print(m.context(["project/atlas", "user"], query="writing a reply"))
+recent = m.recall(scope="project/atlas", since=1772323200, until=1775001600)
+refs = []
+print(m.context(["project/atlas", "user"], query="writing a reply", budget_tokens=300,
+                include_background=False, references=refs))
+print(refs)
+m.close()
 ```
+
+Use `store.project("project/atlas")` to work in a single exact scope. Its `ask`,
+`check_citations`, `checkpoint`, `checkpoints`, `changes`, `resume`, `drop_checkpoint`, `preview_restore` and
+`restore` methods use the same records as the CLI. With an owner-configured `client=`,
+`project.impact(source_id)` also previews decision support. Run the
+[project example](../examples/project_resume.py) to try this across two connections
+using an isolated temporary file.
 
 Scope inheritance follows the path: `project/atlas/agent-x` → `project/atlas` → `project` → `global`.
 `user` is a sibling scope. To search it together with a project, pass `scope=["project/atlas", "user"]`.
-Scopes are namespaces, not access control: anyone who can open the database file or reach the MCP or
-HTTP server can read every scope, so use separate `db_path` files when you need isolation.
+Direct Python and CLI access uses the database owner's permissions. For agents that use MCP,
+configure [client grants](#owner-control-which-agents-may-read-or-write-what).
+Use separate database files when agents can open the SQLite file directly.
 
 ## Embeddings (optional)
 
@@ -533,6 +869,15 @@ teresis embed                                                              # bac
 ```
 
 If the embedder is down, writes still succeed without a vector, and `teresis embed` backfills them later.
+
+Vector search matches the configured model and query dimensions. The optional `fast` extra
+loads NumPy on the first vector calculation. A store can retain up to four search indexes
+with a combined 256 MiB of packed vectors. A search over more than 25,000 matching rows,
+or a set too large for the cache, uses batches. These limits cover vector data. Account for
+record IDs, SQLite, the first batch and temporary results separately.
+
+Local reports including `get`, `timeline`, `history`, `resume`, `ask`, `changes`, `citations`,
+`blocks list` and `blocks get` can run without loading an embedding or reranking provider.
 
 ## Optional local reranker
 
@@ -619,9 +964,13 @@ operators.
 
 ### Cleanup
 
-`teresis maintain` hard-deletes expired memories and memories soft-deleted more than 30 days ago, then
-optimizes the FTS indexes. `teresis export > backup.jsonl` and `teresis import < backup.jsonl` round-trip
-the full history.
+`teresis maintain` hard-deletes expired memories and memories soft-deleted at least 30 days ago.
+It also removes relation records whose supporting memories were deleted by earlier versions.
+
+`teresis export > backup.jsonl` writes the memories, their version history and hard-delete
+records from one snapshot. It skips soft-deleted records by default. Use `teresis export
+--include-deleted > backup.jsonl` to keep those records too. Restore the file with
+`teresis import < backup.jsonl`.
 
 `teresis backup --out backup.db` snapshots the whole SQLite file with SQLite's online backup API, so the
 copy is consistent even while agents keep writing — and lossless where the JSONL round-trip drops vectors

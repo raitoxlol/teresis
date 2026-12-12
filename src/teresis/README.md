@@ -90,6 +90,21 @@ provider starts.
 
 `shared` resolves the way the standalone CLI and MCP server do, in the environment Hermes runs in: `$TERESIS_DB` if set, else `$XDG_DATA_HOME/teresis/memory.db`, else `~/.local/share/teresis/memory.db`.
 
+## Pick up a project
+
+Ask Hermes to call `memory_resume` with an exact scope for pinned and recent facts, or
+`memory_ask` with a question for dated, cited records. Ask uses local search even if embeddings
+are configured. On `needs_review`, inspect the sources together before using either value.
+To check citations from an earlier answer, pass its `items` as `references` to
+`memory_check_citations` with the original scope. This checks saved versions only.
+
+A profile configured with `plugins.teresis.client` can use `memory_checkpoint` to mark
+a project and pass that name as `since` to `memory_resume`. The report also shows blocked
+decisions and open handoffs. Use `memory_decision` to inspect a blocker and `memory_handoff`
+to read the current task. `memory_restore` can preview a retained earlier version. Apply
+the token only after reviewing both values. Each operation checks the current grants and
+the profile's scope settings. Write operations also require a writable profile.
+
 ## Data, network and processes
 
 - The provider reads Hermes profile settings and opens the profile's SQLite file outside the

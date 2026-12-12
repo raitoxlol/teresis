@@ -186,7 +186,7 @@ class Checker:
     def _older(self, fact) -> list:
         if fact.id not in self._versions:
             chain = self._store.history(scope=fact.scope, key=fact.key)
-            self._versions[fact.id] = [v for v in chain if v.id != fact.id and v.superseded_by and not v.deleted_at]
+            self._versions[fact.id] = [v for v in chain if v.id != fact.id and v.superseded_by and v.deleted_at is None]
         return self._versions[fact.id]
 
     def _match(self, episode, body: str, claim) -> Optional[StaleSpan]:

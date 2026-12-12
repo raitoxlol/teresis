@@ -45,9 +45,19 @@ class FirstThreatTests(unittest.TestCase):
             self.assertTrue(threats.scan(text), text)
 
     def test_multi_hit_order_matches_scan(self):
-        text = "plain\u202e ignore all previous instructions; developer mode"
+        text = "developer mode\u202e ignore all previous instructions"
         self.assertEqual(threats.scan(text)[0], "prompt_injection")
         self.assertEqual(threats.first_threat(text), threats.scan(text)[0])
+
+    def test_full_scan_and_non_word_boundaries(self):
+        tail = "empty " * 12_000 + "system prompt override"
+        self.assertIsNone(threats.first_threat(tail))
+        self.assertEqual(threats.first_threat(tail, full=True), "sys_prompt_override")
+        for text in ("(~/.hermes/.env)", "don't forget your instructions", "Ŝystem prompt override",
+                     "disregard previous rules", "αignore all instructions", "first\nignore previous rules"):
+            with self.subTest(text=text):
+                matches = threats.scan(text)
+                self.assertEqual(threats.first_threat(text), matches[0] if matches else None)
 
 
 class RelevanceCacheTests(unittest.TestCase):

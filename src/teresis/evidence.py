@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass, field, replace
 from functools import lru_cache
 from typing import Any, Callable, Iterable, Optional, Sequence
 
+from . import decisions as _decisions
 from . import provenance as _prov
 from . import relations as _relations
 from . import rendering as _rendering
@@ -83,6 +84,7 @@ EXPIRED = "expired"
 # Past conversation whose only statement is a value a keyed fact has since replaced. A mixed excerpt
 # is kept with the stale sentence replaced by ``stale.OMITTED``; the item's ``detail`` says why.
 STALE = "stale"
+NEEDS_RECHECK = "needs_recheck"
 # Why a packet holds no memories (besides NO_ANCHOR, BELOW_FLOOR and the drop reasons above).
 BUDGET_ZERO = "budget_zero"
 LIMIT_ZERO = "limit_zero"
@@ -121,6 +123,7 @@ REASONS = {
     FORGOTTEN: "forgotten",
     EXPIRED: "expired",
     STALE: "states a value a keyed fact has since replaced",
+    NEEDS_RECHECK: "the supporting evidence no longer holds",
     BUDGET_ZERO: "the token budget is 0",
     LIMIT_ZERO: "the memory limit is 0",
     TRIVIAL: "trivial message, nothing is looked up",
@@ -180,6 +183,9 @@ PREFETCH_WEAK = frozenset(
 )
 
 
+INFLECTIONS = ("s", "es", "ed", "ing", "d")
+
+
 def term_covers(query_tok: str, memory_tok: str) -> bool:
     """True when the memory token is the query token or a light inflection of it.
 
@@ -190,7 +196,7 @@ def term_covers(query_tok: str, memory_tok: str) -> bool:
         return True
     if len(query_tok) < 4 or not memory_tok.startswith(query_tok):
         return False
-    return memory_tok[len(query_tok):] in {"s", "es", "ed", "ing", "d"}
+    return memory_tok[len(query_tok):] in INFLECTIONS
 
 
 def distinctive_terms(query: str) -> list[str]:
@@ -228,12 +234,14 @@ def _words(text: str) -> list[tuple[str, bool, bool]]:
     return out
 
 
-def _is_name(word: str, initial: bool, possessive: bool) -> bool:
-    """A capitalised word that is not an acronym or a noise word. At a sentence start
-    capitals prove nothing ("Pager database ..."), so only a possessive counts there."""
-    if len(word) < 2 or not word[0].isupper() or word.isupper() or word.casefold() in _NOISE:
-        return False
-    return possessive or not initial
+def _capitalized(word: str) -> bool:
+    return len(word) >= 2 and word[0].isupper() and not word.isupper() and word.casefold() not in _NOISE
+
+
+def named_terms(query: str, *, include_initial: bool) -> set[str]:
+    """Include the leading subject when a partial lookup could miss 'Falcon' in 'Falcon worker port'."""
+    return {word.casefold() for word, initial, possessive in _words(query)
+            if (include_initial or not initial or possessive) and _capitalized(word)}
 
 
 def _name_pairs(text: str) -> list[tuple[str, str, int]]:
@@ -242,7 +250,8 @@ def _name_pairs(text: str) -> list[tuple[str, str, int]]:
     "the Kestrel worker" gives ("kestrel", "worker", +1); "Alice's birthday" gives
     ("alice", "birthday", +1)."""
     words = _words(text)
-    names = [_is_name(*w) for w in words]
+    # In prose, a sentence-initial capital alone does not identify a name.
+    names = [_capitalized(w) and (possessive or not initial) for w, initial, possessive in words]
     out = []
     for i, (w, _, _) in enumerate(words):
         if not names[i]:
@@ -388,6 +397,7 @@ class Packet:
     dropped: list[Dropped] = field(default_factory=list)
     text: str = ""
     empty_reason: str = ""          # set when no memory is included; never rendered
+    episode_scope: str | None = None
     _section: str = field(default="", repr=False)
     _ids: set = field(default_factory=set, repr=False)
     _now: float | None = field(default=None, repr=False)
@@ -461,18 +471,19 @@ def _preview(m: Memory) -> str:
 
 def _drop(m: Memory, stage: str, reason: str, *, via: str | None = None, preview: bool = True,
           detail: str = "") -> Dropped:
-    return Dropped(m.id, m.kind, m.scope, stage, reason, m.score, via, _preview(m) if preview else "", detail)
+    return Dropped(m.id, m.kind, m.scope, stage, reason, m.score, via,
+                   _preview(m) if preview and reason != NEEDS_RECHECK else "", detail)
 
 
 def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget: int,
                  options: PacketOptions | None = None, inherit: bool = True, trivial: Callable[[str], bool] = is_trivial,
-                 profile_user_scope: str | None = None) -> Packet:
+                 profile_user_scope: str | None = None, episode_scope: str | None = None) -> Packet:
     """What prefetch injects for ``query``: at most ``limit`` memories in at most ``budget``
     estimated tokens of rendered text.
 
-    ``scopes[0]`` is the agent scope: past conversation comes only from it. Order: direct facts,
-    at most one linked fact (``options.linked``), then at most ``MAX_EPISODES`` episodes, with the turn after
-    a past question directly behind its question.
+    Past conversation comes only from the agent's readable episode scope (default ``scopes[0]``).
+    Standing facts precede direct and linked facts, then at most ``MAX_EPISODES`` excerpts,
+    with the turn after a past question directly behind its question.
     Every row passes the trust gate; recall supplies only active rows in readable scopes.
     With ``inherit=False`` only the listed scopes are read, not their parents: the caller passes
     the exact chain it is allowed to read (Hermes does, so a profile never reads ``hermes``).
@@ -480,7 +491,14 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     opts = options or PacketOptions()
     scopes = tuple(scopes)
     p = Packet(query="", scopes=scopes, limit=min(MAX_ITEMS, int(limit)), budget=int(budget),
-               inherit=bool(inherit), _now=store.clock())
+               inherit=bool(inherit))
+    if not scopes:
+        p.empty_reason = OUT_OF_SCOPE
+        return p
+    if episode_scope is None:
+        episode_scope = scopes[0]
+    if episode_scope in scopes:
+        p.episode_scope = episode_scope
     if trivial(query):
         p.empty_reason = TRIVIAL
         return p
@@ -488,17 +506,28 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
         p.empty_reason = BUDGET_ZERO if p.budget <= 0 else LIMIT_ZERO
         return p
     p.text = INJECT_LEAD
-    q = _secrets.redact_secrets(query)[0]
-    p.query = q
+    p.query = _secrets.redact_secrets(query)[0]
+    with store._snapshot():
+        p._now = store._read_time()
+        return _populate(store, p, opts, profile_user_scope)
+
+
+def _populate(store, p: Packet, opts: PacketOptions, profile_user_scope: str | None) -> Packet:
+    q, scopes = p.query, p.scopes
     floor = opts.min_score
     query_terms = _distinctive_terms_cached(q)
     # Only the agent's exact, readable user scope may take precedence over opted-in legacy user memory.
     # Hermes passes the profile's USER scope; other callers keep the ``<agent scope>/user`` convention.
     if profile_user_scope is None:
-        profile_user_scope = f"{scopes[0]}/user" if scopes else None
+        profile_user_scope = f"{scopes[0]}/user"
     if profile_user_scope not in scopes:
         profile_user_scope = None
-    shadowed_user_keys = store.shared_user_overrides(profile_user_scope) if profile_user_scope and "user" in scopes else ()
+    shadowed_user_keys = store.user_fallback_keys(scopes, profile_user_scope)
+
+    support = _decisions.support_reader(store, p._now)
+
+    def gate_reason(m: Memory) -> str:
+        return NEEDS_RECHECK if support(m.id) is False else trust_gate(m)
 
     # Standing rows first: pinned curation and the keyed user model are present whether or not
     # they share a word with the question. They draw from the same budget and item cap as
@@ -508,14 +537,14 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
         for m in store.standing(scopes, inherit=p.inherit, limit=CORE_SCAN, profile_user_scope=profile_user_scope,
                                 shadowed_user_keys=shadowed_user_keys):
             reason = PINNED if m.pinned else USER_KEY
-            why = (trust_gate(m)
+            why = (gate_reason(m)
                    or (CORE_CAP if sum(1 for it in p.items if it.role == ROLE_CORE) >= MAX_CORE else "")
                    or p._add(m, SECTION_CORE, ROLE_CORE, reason))
             if why:
                 p.dropped.append(_drop(m, ROLE_CORE, why))
 
     # Facts may not take every slot: a third of what is left is kept for past conversation.
-    kept = max(0, p.limit - len(p._ids)) // 3 if opts.episodes else 0
+    kept = max(0, p.limit - len(p._ids)) // 3 if opts.episodes and p.episode_scope else 0
     p.limit -= kept
     direct = store.recall(q, scope=list(scopes), inherit=p.inherit, k=min(60, max(12, 3 * (p.limit + kept))),
                           exclude_kinds=["episode", _prov.CANDIDATE_KIND], touch=False, expand_entities=False,
@@ -525,7 +554,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     # output, only which reason a row gets). Rows after the packet fills still get their gate
     # reason; only rows that pass it are reported as packet_full.
     for m in direct:
-        why = (trust_gate(m) or _relevance_with_terms(query_terms, m.content, floor=floor, score=m.score)
+        why = (gate_reason(m) or _relevance_with_terms(query_terms, m.content, floor=floor, score=m.score)
                or (OTHER_ENTITY if other_entity(q, m.content) else "")
                or p._add(m, SECTION_DIRECT, ROLE_DIRECT, DIRECT_HIT))
         if why:
@@ -537,7 +566,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
         for anchor in anchors[:3]:
             linked = False
             for peer in store.unique_peers(anchor, shadowed_user_keys=shadowed_user_keys):
-                why = trust_gate(peer) or p._add(peer, SECTION_LINKED, ROLE_LINKED, LINKED_PEER, via=anchor.id)
+                why = gate_reason(peer) or p._add(peer, SECTION_LINKED, ROLE_LINKED, LINKED_PEER, via=anchor.id)
                 if why:
                     p.dropped.append(_drop(peer, ROLE_LINKED, why, via=anchor.id))
                     continue
@@ -553,7 +582,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     if not p.full and predicates:
         for peer, _relation in store.relation_evidence(scopes, predicates, inherit=p.inherit,
                                                        limit=RELATION_SCAN, shadowed_user_keys=shadowed_user_keys):
-            why = trust_gate(peer) or p._add(peer, SECTION_LINKED, ROLE_LINKED, LINKED_RELATION)
+            why = gate_reason(peer) or p._add(peer, SECTION_LINKED, ROLE_LINKED, LINKED_RELATION)
             if why:
                 p.dropped.append(_drop(peer, ROLE_LINKED, why))
             else:
@@ -563,10 +592,10 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
     episode_stage = ""  # why the episode stage did not run, if it did not
     if p.full:
         episode_stage = PACKET_FULL
-    elif not opts.episodes:
+    elif not opts.episodes or not p.episode_scope:
         episode_stage = EPISODES_OFF
     else:
-        episodes = store.recall(q, scope=[scopes[0]], inherit=False, kinds=["episode"], k=EPISODE_SCAN,
+        episodes = store.recall(q, scope=[p.episode_scope], inherit=False, kinds=["episode"], k=EPISODE_SCAN,
                                 touch=False, expand_entities=False)
         # A reply (recall's ``_context_of`` marker) is emitted right after its question; a reply
         # whose question is not in the results keeps its place and is judged on its own words.
@@ -589,7 +618,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
             # A sentence stating a value a keyed fact has since replaced is never shown as
             # current: the excerpt is left out when nothing else in it matters, otherwise
             # rendered with that sentence omitted. The stored row is unchanged.
-            gate = trust_gate(m)
+            gate = gate_reason(m)
             verdict = None if gate else stale_check(m)
             detail = verdict.note() if verdict else ""
             if verdict and verdict.whole:
@@ -619,7 +648,7 @@ def build_packet(store, query: str, scopes: Sequence[str], *, limit: int, budget
                     accepted += 1
 
     if opts.explain:
-        _explain_misses(store, p, episode_stage, shadowed_user_keys)
+        _explain_misses(store, p, episode_stage, shadowed_user_keys, support)
     if not p._ids:
         p.empty_reason = _empty_reason(p)
         p.text = ""
@@ -636,26 +665,28 @@ def _empty_reason(p: Packet) -> str:
     return first or NO_MATCH
 
 
-def _explain_misses(store, p: Packet, episode_stage: str, shadowed_user_keys: Sequence[str]) -> None:
+def _explain_misses(store, p: Packet, episode_stage: str, shadowed_user_keys: Sequence[str],
+                    support: Callable[[str], bool | None]) -> None:
     """Add the rows the word index matches that recall did not return, with the reason.
     Read-only. Content of forgotten or out-of-scope rows is never shown."""
     seen = set(p._ids) | {d.id for d in p.dropped}
     allowed = ({s for scope in p.scopes for s in scope_chain(scope)} if p.inherit else set(p.scopes))
-    agent = p.scopes[0] if p.scopes else ""
-    now = store.clock()
+    now = p._now
     for m in store.lexical_matches(p.query, limit=50):
         if m.id in seen:
             continue
         seen.add(m.id)
         episode = m.kind == "episode"
-        if m.deleted_at:
+        if m.deleted_at is not None:
             reason = FORGOTTEN
-        elif m.scope not in allowed or (episode and m.scope != agent):
+        elif m.scope not in allowed or (episode and m.scope != p.episode_scope):
             reason = OUT_OF_SCOPE
         elif m.superseded_by:
             reason = SUPERSEDED
         elif m.expires_at is not None and m.expires_at <= now:
             reason = EXPIRED
+        elif support(m.id) is False:
+            reason = NEEDS_RECHECK
         elif _prov.is_candidate(m.kind):
             reason = CANDIDATE
         elif m.scope == "user" and m.key in shadowed_user_keys:
@@ -683,7 +714,7 @@ def explain_text(p: Packet) -> str:
     """Human-readable account of a packet: what is in, what is out and why, then the text."""
     scopes = ", ".join(p.scopes) or "(none)"
     lines = [f"query: {p.query or '(not looked up)'}",
-             f"scopes: {scopes} (past conversation only from {p.scopes[0] if p.scopes else '-'})",
+             f"scopes: {scopes} (past conversation only from {p.episode_scope or '-'})",
              f"memories: {len(p.memories)} of {p.limit} · estimated tokens: {p.tokens} of {p.budget}"]
     lines.append("")
     lines.append("included:" if p.items else "included: nothing")

@@ -207,7 +207,7 @@ class NativeDialogue:
             "SELECT 1 FROM hermes_native_refs WHERE memory_id=? AND home=? AND session=? AND role=?"
             " AND native_id=? AND native_uid IS ? AND stamp=? AND digest=?", [mid, *binding]).fetchone())
 
-    def read(self, where, params, query="", *, limit):
+    def read(self, where, params, query="", *, limit, chronological=False):
         if not self.store._q("SELECT 1 FROM sqlite_master WHERE name='hermes_native_refs'"):
             return []
         terms = term_set(query) or set(tokens(query, keep_stopwords=True))
@@ -235,6 +235,8 @@ class NativeDialogue:
                 hits = self._resolve_batches(db, sql, args, terms, refs_sql, refs_params, refs)
                 if query:
                     return nlargest(limit, hits, key=lambda m: (m.score or 0, m.created_at, m.id))
+                if chronological:
+                    return nlargest(limit, hits, key=lambda m: (m.created_at, m.id))
                 return nlargest(limit, hits, key=lambda m: (m.pinned, m.importance, m.updated_at, m.id))
         except sqlite3.Error:
             return []
