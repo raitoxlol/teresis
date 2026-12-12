@@ -16,7 +16,7 @@ import uuid
 from weakref import WeakValueDictionary
 from bisect import bisect_right
 from collections import Counter, OrderedDict
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import replace
 from itertools import chain, islice
 from pathlib import Path
@@ -473,9 +473,13 @@ class MemoryStore:
                 self._conn.execute("ROLLBACK")
             raise
 
+    def _write(self) -> AbstractContextManager[sqlite3.Connection]:
+        """Reserve the writer immediately. Nested writes use a savepoint."""
+        return self._transaction(deferred=False)
+
     @contextmanager
-    def _write(self) -> Iterator[sqlite3.Connection]:
-        """One write transaction; re-entrant, a nested use is a savepoint of the outer one."""
+    def _transaction(self, *, deferred: bool) -> Iterator[sqlite3.Connection]:
+        """Only defer for a caller that can replay a failed read-to-write upgrade."""
         with self._lock:
             if self.read_only:
                 raise sqlite3.OperationalError("memory database is read-only (its file or directory is not writable)")
@@ -483,7 +487,8 @@ class MemoryStore:
             nested = self._tx_depth > 0
             scrub_before = self._pending_scrub
             sp = f"teresis_sp{self._tx_depth}"
-            self._begin(f"SAVEPOINT {sp}" if nested else "BEGIN IMMEDIATE")
+            begin = "BEGIN DEFERRED" if deferred else "BEGIN IMMEDIATE"
+            self._begin(f"SAVEPOINT {sp}" if nested else begin)
             self._tx_depth += 1
             adding = not nested and not self._link_explicit
             try:

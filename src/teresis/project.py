@@ -28,11 +28,11 @@ class Project:
             object.__setattr__(self, "client", clients.clean_id(self.client))
 
     @contextmanager
-    def _access(self, *, write=False):
+    def _access(self, *, write=False, deferred=False):
         writable = not (self.store.read_only if self.read_only is None else self.read_only)
         if write and (not writable or self.store.read_only):
             raise PermissionError("project writes are disabled")
-        with self.store.transaction() if write else self.store._snapshot():
+        with self.store._transaction(deferred=deferred) if write else self.store._snapshot():
             if self.client:
                 grants = clients.load_or_deny(self.store, self.client)
                 if not grants.can_read(self.scope):
@@ -54,8 +54,7 @@ class Project:
 
     def checkpoint(self, name: str) -> dict:
         """Save an immutable mark or return the existing one on retry."""
-        with self._access(write=True):
-            return checkpoints.save(self.store, self.scope, name, client=self.client)
+        return checkpoints.save(self, name)
 
     def checkpoints(self) -> dict:
         with self._access():

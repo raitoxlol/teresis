@@ -10,8 +10,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 from collections import Counter
-from itertools import islice
+from itertools import chain, islice
+from typing import TYPE_CHECKING
 
 from . import clients, lessons, rendering, secrets
 from .facts import ScopeFacts, eligible_record, safe_label
@@ -19,6 +21,10 @@ from .memory import Memory
 from .schema import _execute_schema
 from .store import _corrections
 
+if TYPE_CHECKING:
+    from .project import Project
+
+_STAGE_LIMIT = 65_536
 _ITEM_BUDGET = 18_000  # leave space for the checkpoint and totals in tool replies
 _encode = json.JSONEncoder(ensure_ascii=False).encode
 
@@ -151,27 +157,55 @@ class _Projection(ScopeFacts):
         return counts
 
 
-def save(store, scope, name, *, client=None) -> dict:
-    """Save once. Retrying an existing name returns the original immutable checkpoint."""
+def save(project: Project, name: str) -> dict:
+    """Let other WAL writers work during the scan. Acquire the writer before publishing."""
     _validate_name(name)
-    actor = _actor(client)
-    with store.transaction() as conn:
-        _execute_schema(conn, _SCHEMA)
+    staged = {}
+    standalone = False
+    try:
+        with project._access(write=True, deferred=True):
+            # A savepoint cannot upgrade its caller's transaction or replay it.
+            standalone = project.store._tx_depth == 1
+            return _save(project, name, stage=staged if standalone else None)
+    except sqlite3.OperationalError as exc:
+        # SQLite refuses to upgrade an outdated snapshot. Python 3.10 lacks error codes.
+        code = getattr(exc, "sqlite_errorname", None)
+        busy = code in ("SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT") if code else str(exc) == "database is locked"
+        if not standalone or not busy:
+            raise
+    # Take the writer once, even under steady traffic. Repeat the grant check,
+    # clock, name, capacity and membership reads. Only reuse exact content scans.
+    with project._access(write=True):
+        return _save(project, name, verified=staged)
+
+
+def _save(project: Project, name: str, *, stage=None, verified=None):
+    store, scope, actor = project.store, project.scope, _actor(project.client)
+    conn = store._conn
+    before = verified
+    if _installed(conn):
         if row := _find(conn, actor, scope, name):
             return _header(row)
         count = conn.execute("SELECT count(*) FROM checkpoints WHERE client=? AND scope=?", (actor, scope))
         if count.fetchone()[0] >= 8:
             raise ValueError("this scope already has 8 checkpoints for this client. Drop one before saving another.")
-        previous = conn.execute("SELECT id FROM checkpoints WHERE client=? AND scope=? ORDER BY id DESC LIMIT 1",
-                                (actor, scope)).fetchone()
-        before = _members(conn, previous[0]) if previous else None
-        view = _Projection(store, scope, bulk=True)
-        cid = conn.execute("INSERT INTO checkpoints(client,scope,name,saved_at,size) VALUES(?,?,?,?,0)",
-                           (actor, scope, name, view.now)).lastrowid
-        size = conn.executemany("INSERT INTO checkpoint_members VALUES(?,?,?)",
-                                ((cid, mid, digest) for mid, digest in view.members(before))).rowcount
-        conn.execute("UPDATE checkpoints SET size=? WHERE id=?", (size, cid))
-        return _header(_find(conn, actor, scope, name))
+        if not before:
+            previous = conn.execute("SELECT id FROM checkpoints WHERE client=? AND scope=? ORDER BY id DESC LIMIT 1",
+                                    (actor, scope)).fetchone()
+            before = _members(conn, previous[0]) if previous else None
+    view = _Projection(store, scope, bulk=True)
+    members = view.members(before)
+    if stage is not None:
+        # Only stage IDs and digests. Stream the rest under the writer to cap extra memory.
+        stage.update(islice(members, _STAGE_LIMIT))
+        members = chain(stage.items(), members)
+    _execute_schema(conn, _SCHEMA)
+    cid = conn.execute("INSERT INTO checkpoints(client,scope,name,saved_at,size) VALUES(?,?,?,?,0)",
+                       (actor, scope, name, view.now)).lastrowid
+    size = conn.executemany("INSERT INTO checkpoint_members VALUES(?,?,?)",
+                            ((cid, mid, digest) for mid, digest in members)).rowcount
+    conn.execute("UPDATE checkpoints SET size=? WHERE id=?", (size, cid))
+    return _header(_find(conn, actor, scope, name))
 
 
 def saved_scopes(store, *, client=None) -> list[str]:

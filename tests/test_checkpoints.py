@@ -32,7 +32,7 @@ class CheckpointTests(unittest.TestCase):
         return self.store.remember(text, scope=SCOPE, **options).id
 
     def save(self, name="pause", **options):
-        return checkpoints.save(self.store, SCOPE, name, **options)
+        return self.store.project(SCOPE, **options).checkpoint(name)
 
     def changes(self, name="pause", **options):
         return checkpoints.changes(self.store, SCOPE, name, **options)
@@ -74,6 +74,7 @@ class CheckpointTests(unittest.TestCase):
         writes = s._conn.total_changes
         self.assertEqual(self.save(), first)
         self.assertEqual(s._conn.total_changes, writes)
+        clients.grant(s, "owner", SCOPE, write=True)
         other = self.save(client="owner")
         self.assertEqual(other["size"], 1)
         self.assertEqual(checkpoints.list_saved(s, SCOPE, client="OWNER")["checkpoints"], [other])
@@ -91,7 +92,7 @@ class CheckpointTests(unittest.TestCase):
         def save(_):
             with self.open_store() as store:
                 gate.wait(timeout=5)
-                return checkpoints.save(store, SCOPE, "team")
+                return store.project(SCOPE).checkpoint("team")
 
         with ThreadPoolExecutor(2) as pool:
             one, two = pool.map(save, range(2))
@@ -162,6 +163,66 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(mark["size"], 2)
         self.assertEqual(project.changes("pause")["counts"]["added"], 1)
 
+    def test_retry_observes_a_newly_filled_last_slot(self):
+        self.add("Already here")
+        for i in range(7):
+            self.save(f"slot{i}")
+        with self.during_scan(lambda other: other.project(SCOPE).checkpoint("winner")):
+            with self.assertRaisesRegex(ValueError, "8 checkpoints"):
+                self.save("late")
+        marks = self.store.project(SCOPE).checkpoints()["checkpoints"]
+        self.assertEqual(len(marks), 8)
+        self.assertEqual(marks[0]["name"], "winner")
+
+    def test_a_digest_cannot_hide_new_review_requirements_or_a_correction_on_retry(self):
+        self.add("Meet at the pier", meta={"corrected_by": "fix"})
+        mid = self.add("A note for review.")
+        rev = self.store.get(mid).revision
+
+        def update(other):
+            other.update(mid, meta={"review_only": True})
+            other.import_([{"id": "fix", "scope": SCOPE, "content": "Meet at the gate", "created_at": 1}])
+
+        with self.during_scan(update):
+            self.assertEqual(self.save()["size"], 1)
+        self.assertEqual(self.store.get(mid).revision, rev)
+        self.assertEqual([r[0] for r in self.store._q("SELECT memory_id FROM checkpoint_members")], ["fix"])
+
+    def test_streamed_tail_is_complete_and_rolls_back_on_interruption(self):
+        ids = {self.add(f"Archive entry {n}", key=f"entry{n}") for n in range(7)}
+        digest = checkpoints._digest
+        seen = []
+
+        def fail_in_tail(row):
+            seen.append(row["id"])
+            if len(seen) == 5:
+                self.assertEqual(self.store._q("SELECT count(*) FROM checkpoint_members")[0][0], 4)
+                raise KeyboardInterrupt
+            return digest(row)
+
+        with patch.object(checkpoints, "_STAGE_LIMIT", 3):
+            with patch.object(checkpoints, "_digest", fail_in_tail), self.assertRaises(KeyboardInterrupt):
+                self.save()
+            self.assertFalse(self.store._conn.in_transaction)
+            self.assertFalse(self.store._q("SELECT 1 FROM sqlite_master WHERE name LIKE 'checkpoint%'"))
+            self.assertEqual(self.save()["size"], len(ids))
+        self.assertEqual({row[0] for row in self.store._q("SELECT memory_id FROM checkpoint_members")}, ids)
+
+    def test_busy_retries_are_bounded_and_never_replay_an_outer_transaction(self):
+        self.add("A bounded retry")
+        for nested, expected in ((False, 2), (True, 1)):
+            with self.subTest(nested=nested), patch.object(
+                checkpoints, "_execute_schema", side_effect=sqlite3.OperationalError("database is locked")
+            ) as install:
+                with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                    if nested:
+                        with self.store.transaction():
+                            self.save()
+                    else:
+                        self.save()
+                self.assertEqual(install.call_count, expected)
+                self.assertFalse(self.store._conn.in_transaction)
+
     def test_storage_errors_are_not_retried(self):
         self.add("Interrupted scan")
         with patch.object(checkpoints, "_digest", side_effect=sqlite3.OperationalError("interrupted")) as digest:
@@ -177,7 +238,7 @@ class CheckpointTests(unittest.TestCase):
         self.add("One fact")
         self.save("personal")
         self.save("saved", client="owner")
-        checkpoints.save(s, SCOPE + "/sub", "another", client="owner")
+        s.project(SCOPE + "/sub", client="owner").checkpoint("another")
         self.assertTrue(clients.remove(s, "OWNER"))
         clients.grant(s, "owner", "project", write=True)
         self.assertFalse(checkpoints.list_saved(s, SCOPE, client="owner")["checkpoints"])
