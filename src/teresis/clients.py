@@ -139,6 +139,8 @@ def remove(store, client: str) -> bool:
         return False
     with store._write() as con:
         con.execute("DELETE FROM client_grants WHERE client=?", [c])
+        if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='checkpoints'").fetchone():
+            con.execute("DELETE FROM checkpoints WHERE client=?", [c])
         return con.execute("DELETE FROM clients WHERE id=?", [c]).rowcount > 0
 
 
