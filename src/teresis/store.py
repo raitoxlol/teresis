@@ -15,6 +15,8 @@ import uuid
 from collections import Counter, OrderedDict
 from contextlib import contextmanager
 from dataclasses import replace
+from heapq import merge
+from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
@@ -66,8 +68,10 @@ from .schema import (  # noqa: F401
     _PORTER_TOKENIZER,
     SCHEMA,
     SCHEMA_VERSION,
+    _CONTEXT_KIND,
     _add_link_explicit,
     _execute_schema,
+    _read_indexes,
     default_db_path,
 )
 from .scopes import (  # noqa: F401
@@ -297,6 +301,7 @@ class MemoryStore:
                     try:
                         _ensure_openable(c, self.path)  # re-check under the same lock/transaction as DDL and stamp
                         _execute_schema(c, SCHEMA)
+                        _read_indexes(c)
                         c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                     except BaseException:
                         if c.in_transaction:
@@ -305,14 +310,12 @@ class MemoryStore:
                     c.execute("COMMIT")
             else:
                 try:
-                    if not c.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='ix_mem_superseded'").fetchone():
-                        c.execute("CREATE INDEX IF NOT EXISTS ix_mem_superseded ON memories(superseded_by, created_at)"
-                                  " WHERE superseded_by IS NOT NULL")
-                    if not c.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='ix_mem_episode_time'").fetchone():
-                        c.execute("CREATE INDEX IF NOT EXISTS ix_mem_episode_time ON memories(scope, created_at)"
-                                  " WHERE kind='episode'")
+                    c.execute("PRAGMA busy_timeout=0")
+                    _read_indexes(c)
                 except sqlite3.OperationalError:
                     pass  # read-only or busy: the indexes are an optimisation only
+                finally:
+                    c.execute(f"PRAGMA busy_timeout={int(self._busy * 1000)}")
                 try:
                     c.execute("SELECT 1 FROM memories LIMIT 1").fetchall()  # also proves the file is readable here
                 except sqlite3.OperationalError:
@@ -623,13 +626,13 @@ class MemoryStore:
             rows = c.execute(
                 f"SELECT m.* FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
                 f"WHERE memories_fts MATCH ? AND m.scope=? AND m.kind=? AND {active} "
-                f"ORDER BY m.created_at DESC LIMIT 10",
+                f"ORDER BY m.created_at DESC, m.rowid LIMIT 10",
                 [q, scope, kind, *active_params],
             ).fetchall()
         if not rows:
             rows = c.execute(
                 f"SELECT m.* FROM memories m WHERE scope=? AND kind=? AND {active} "
-                f"ORDER BY created_at DESC LIMIT 10",
+                f"ORDER BY m.created_at DESC, m.rowid LIMIT 10",
                 [scope, kind, *active_params],
             ).fetchall()
         if not rows:
@@ -684,7 +687,7 @@ class MemoryStore:
         subjects = [T.term_set(content[:m.start(1)]) - verbs - rejected for m in moves]
         rows = c.execute(
             f"SELECT m.* FROM memories m WHERE m.scope=? AND m.id<>? AND m.kind NOT IN ('episode', 'candidate') "
-            f"AND {active} ORDER BY m.created_at DESC LIMIT 500", [scope, new_id, *active_params]).fetchall()
+            f"AND {active} ORDER BY m.created_at DESC, m.rowid LIMIT 500", [scope, new_id, *active_params]).fetchall()
         linked = []
         for row in rows:
             terms = T.term_set(row["content"])
@@ -1257,15 +1260,15 @@ class MemoryStore:
         active, aparams = self._active_sql("m")
         prev_rows = self._q(
             f"SELECT * FROM memories m WHERE m.scope=? AND {active}"
-            " AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))"
+            " AND (m.created_at, m.id) < (?, ?)"
             " ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
-            [anchor.scope, *aparams, anchor.created_at, anchor.created_at, anchor.id, before],
+            [anchor.scope, *aparams, anchor.created_at, anchor.id, before],
         ) if before else []
         next_rows = self._q(
             f"SELECT * FROM memories m WHERE m.scope=? AND {active}"
-            " AND (m.created_at > ? OR (m.created_at = ? AND m.id > ?))"
+            " AND (m.created_at, m.id) > (?, ?)"
             " ORDER BY m.created_at ASC, m.id ASC LIMIT ?",
-            [anchor.scope, *aparams, anchor.created_at, anchor.created_at, anchor.id, after],
+            [anchor.scope, *aparams, anchor.created_at, anchor.id, after],
         ) if after else []
         return [Memory.from_row(r) for r in reversed(prev_rows)] + [anchor] + [Memory.from_row(r) for r in next_rows]
 
@@ -1421,6 +1424,19 @@ class MemoryStore:
             return f"{sql} AND {fallback}", [*allowed, *params]
         return sql, allowed
 
+    def _recall_window(self, as_of: float | None, since: float | None, until: float | None) -> tuple[str, list[Any]]:
+        where, params = self._active_sql("m", as_of)
+        for field, bound, op in (("since", since, ">="), ("until", until, "<")):
+            if bound is None:
+                continue
+            if isinstance(bound, bool) or not math.isfinite(bound):
+                raise ValueError(f"{field} must be a finite Unix timestamp")
+            where += f" AND m.created_at {op} ?"
+            params.append(bound)
+        if since is not None and until is not None and since >= until:
+            raise ValueError("since must be earlier than until")
+        return where, params
+
     def recall(
         self,
         query: str = "",
@@ -1433,12 +1449,15 @@ class MemoryStore:
         k: int = 8,
         budget_tokens: int | None = None,
         as_of: float | None = None,
+        since: float | None = None,
+        until: float | None = None,
         touch: bool = True,
         explain: bool = False,
         lexical_only: bool = False,
         expand_entities: bool = True,
         rest: list[Memory] | None = None,
         shadowed_user_keys: Sequence[str] = (),
+        defer_budget: bool = False,
     ) -> list[Memory]:
         """Hybrid retrieval: BM25 (Porter) + trigram fuzzy + optional vectors, fused by per-channel normalized scores,
         then re-weighted by recency, importance, reinforcement and pinning.
@@ -1446,13 +1465,17 @@ class MemoryStore:
         ``scope='project/x'`` also searches parents ('project', 'global') unless ``inherit=False``.
         ``budget_tokens`` packs the best memories that fit, instead of a fixed ``k``.
         ``as_of`` (unix time) answers "what did I believe then?" including superseded versions.
+        ``since`` (inclusive) and ``until`` (exclusive) filter by the version's creation time
+        in Unix seconds. With a time range and no query, the newest records come first.
         ``expand_entities=False`` disables one-hop entity expansion.
         ``rest`` (a list) receives the ranked matches that were not returned, best first, from the
         same ranking pass, so a caller can say what else matched without searching twice.
+        ``defer_budget`` lets a renderer with a token budget receive the ordered candidates
+        before packing. The renderer then selects and credits the rows it displays.
         ``shadowed_user_keys`` hides shared ``user`` rows with a profile counterpart during prefetch.
         """
         w = self.w
-        active, aparams = self._active_sql("m", as_of)
+        active, aparams = self._recall_window(as_of, since, until)
         scope_sql, sparams = self._scope_filter(scope, inherit,
                                                shadowed_user_keys=shadowed_user_keys if as_of is None else ())
         extra, eparams = "", []
@@ -1470,10 +1493,18 @@ class MemoryStore:
         n = max(w.candidates, k * 3)
 
         query = (query or "").strip()
+        unpacked = defer_budget and budget_tokens is not None
         if not query:
-            return self._browse(base_where, base_params, k, budget_tokens, touch, rest)
+            # Current, scoped reads can bind one scope per cursor. Profile
+            # fallbacks include extra parameters and need the full predicate.
+            if scope is not None and as_of is None and not shadowed_user_keys:
+                scopes, where, params = sparams, active + extra, [*aparams, *eparams]
+            else:
+                scopes, where, params = None, base_where, base_params
+            return self._browse(where, params, k, budget_tokens, touch and as_of is None, rest,
+                                scopes=scopes, chronological=since is not None or until is not None, unpacked=unpacked)
 
-        now = as_of or self.clock()
+        now = self.clock() if as_of is None else as_of
         tw = _temporal.parse_time_window(query, now) if w.temporal > 0 else None
         subs = T.sub_queries(query) if w.sub_query > 0 else []
 
@@ -1523,6 +1554,8 @@ class MemoryStore:
         scored = self._demote_corrected(scored)
         if w.mmr > 0:
             scored = self._mmr(scored, w.mmr)
+        if unpacked:
+            return scored
         out = self._pack(scored, k, budget_tokens)
         if w.neighbor > 0 and any(getattr(m, "_context_of", None) for m in out):
             # A reply is context: never return it without its question. Refill a fixed-k result.
@@ -2000,7 +2033,8 @@ class MemoryStore:
 
     def abstain_weak(self, query: str, mems: list[Memory], *, min_terms: float = 0.34,
                      min_weight: float = 0.15, scope: str | Sequence[str] | None = None,
-                     inherit: bool = True) -> list[Memory]:
+                     inherit: bool = True, as_of: float | None = None,
+                     since: float | None = None, until: float | None = None) -> list[Memory]:
         """Drop lexical hits that only share filler with the question.
 
         A hit is dropped when it holds under ``min_terms`` of the query's meaningful terms AND those
@@ -2014,7 +2048,7 @@ class MemoryStore:
             q_terms.setdefault(T._stem(tok), tok)
         if len(q_terms) < 3:
             return mems
-        active, aparams = self._active_sql("m")
+        active, aparams = self._recall_window(as_of, since, until)
         if scope is not None:
             scope_sql, sparams = self._scope_filter(scope, inherit)
             active, aparams = f"{active} AND {scope_sql}", [*aparams, *sparams]
@@ -2096,13 +2130,40 @@ class MemoryStore:
                     max_sim[i] = s
         return [head[i] for i in picked] + tail
 
-    def _browse(self, where, params, k, budget_tokens, touch, rest=None) -> list[Memory]:
+    @staticmethod
+    def _ordered_rows(c: sqlite3.Connection, scopes: Sequence[str], where: str, params: Sequence[Any], *,
+                      chronological: bool = False, prompt_only: bool = False) -> Iterator[sqlite3.Row]:
+        # One cursor per index range. SQLite can otherwise sort every matching
+        # row before producing even a short prompt, especially after ANALYZE.
+        sql = f"SELECT m.*, m.rowid FROM memories m WHERE m.scope=? AND {where}"
+        if chronological:
+            sql += " ORDER BY m.created_at DESC, m.id DESC"
+            streams = (c.execute(sql, [scope, *params]) for scope in scopes)
+            return merge(*streams, key=lambda r: (r["created_at"], r["id"]), reverse=True)
+
+        groups = (1,) if prompt_only else (0, 1)
+        sql += (f" AND {_CONTEXT_KIND}=?"
+                " ORDER BY m.pinned DESC, m.importance DESC, m.updated_at DESC, m.rowid")
+        streams = (c.execute(sql, [scope, *params, group]) for scope in scopes for group in groups)
+        return merge(*streams, key=lambda r: (-r["pinned"], -r["importance"], -r["updated_at"],
+                                              r["scope"], r["rowid"]))
+
+    def _browse(self, where, params, k, budget_tokens, touch, rest=None, *,
+                scopes=None, chronological=False, unpacked=False) -> list[Memory]:
         limit = max(k, 200 if budget_tokens else k)
         if rest is not None:
             limit = max(limit, k * 3, 60)  # the same pool size a ranked search considers
-        rows = self._q(f"SELECT * FROM memories m WHERE {where} ORDER BY pinned DESC, importance DESC, "
-                       f"updated_at DESC LIMIT ?", [*params, limit])
+        if scopes is not None:
+            with self._snapshot() as c:
+                rows = list(islice(self._ordered_rows(c, scopes, where, params, chronological=chronological),
+                                   None if limit < 0 else limit))
+        else:
+            order = ("created_at DESC, id DESC" if chronological else
+                     "pinned DESC, importance DESC, updated_at DESC, scope, rowid")
+            rows = self._q(f"SELECT * FROM memories m WHERE {where} ORDER BY {order} LIMIT ?", [*params, limit])
         mems = [Memory.from_row(r) for r in rows]
+        if unpacked:
+            return mems
         out = self._pack(mems if budget_tokens else mems[:k], k, budget_tokens)
         if touch:
             self._touch([m.id for m in out])
@@ -2179,90 +2240,88 @@ class MemoryStore:
         )
         return [Memory.from_row(r) for r in rows]
 
-    def context(self, scope: str | Sequence[str] = "global", *, query: str = "", budget_tokens: int = 1200, inherit: bool = True,
-                exclude_kinds: Sequence[str] = ("episode", "candidate"), touch: bool = True) -> str:
-        """A ready-to-inject prompt block: standing profile + task-relevant + background memories within a token budget."""
-        active, aparams = self._active_sql("m")
-        scope_sql, sparams = self._scope_filter(scope, inherit)
-        label_scope = _rendering.prompt_label(scope if isinstance(scope, str) else ",".join(scope))
-        pinned_rows = self._q(
-            f"SELECT * FROM memories m WHERE m.pinned=1 AND {active} AND {scope_sql} ORDER BY importance DESC",
-            [*aparams, *sparams],
-        )
+    def context(
+        self, scope: str | Sequence[str] = "global", *, query: str = "", budget_tokens: int = 1200,
+        inherit: bool = True, exclude_kinds: Sequence[str] = ("episode", "candidate"), touch: bool = True,
+        include_background: bool = True, references: list[dict[str, str]] | None = None,
+    ) -> str:
+        """Build a prompt of whole records, counting the wrapper, headings and citations.
+
+        Pins get first choice. Disable background to return only pins and task matches.
+        If supplied, references receives the id, revision, scope and section of each
+        included record, in prompt order. Only these records get access credit.
+        """
+        label = _rendering.prompt_label(scope if isinstance(scope, str) else ",".join(scope))
+        opening = f'<memory scope="{label}">\n{_rendering.INJECT_LEAD}'
+        closing = "\n</memory>"
+        if T.estimate_tokens(opening + closing) >= budget_tokens:
+            return ""
 
         def injectable(m: Memory) -> bool:
             return _prov.injectable(m.kind, m.content, m.meta, m.source)[0]
 
-        standing: dict[str, Memory] = {}
-        for r in pinned_rows:
-            m = Memory.from_row(r)
-            if injectable(m):
-                standing[m.id] = m
+        query = (query or "").strip()
+        hits = []
+        if query:
+            matches = self.recall(query, scope=scope, inherit=inherit, k=50,
+                                  exclude_kinds=exclude_kinds, touch=False)
+            hits = [m for m in self.abstain_weak(query, matches, scope=scope, inherit=inherit) if injectable(m)]
+            if not hits:
+                opening += "\n" + _rendering.NO_MATCH_NOTE
 
-        relevant: dict[str, Memory] = {}
-        background: dict[str, Memory] = {}
-        query_str = (query or "").strip()
-        no_match = False
+        # estimate_tokens rounds up once for the entire prompt. Pack in characters
+        # so several short lines do not each pay for a partly used token.
+        remaining = budget_tokens * 4 - len(opening) - len(closing)
+        fragments = [opening]
+        chosen: set[str] = set()
+        min_line = len("\n- [] Recorded:  (id )")
 
-        if query_str:
-            raw_hits = self.recall(query_str, scope=scope, inherit=inherit, k=50, exclude_kinds=exclude_kinds, touch=touch)
-            kept_hits = [m for m in self.abstain_weak(query_str, raw_hits, scope=scope, inherit=inherit) if injectable(m)]
-            if not kept_hits:
-                no_match = True
-        else:
-            kept_hits = []
+        def fill(section: str, heading: str, memories: Iterable[Memory]) -> None:
+            nonlocal remaining
+            prefix = f"\n{heading}:" if heading else ""
+            if remaining < len(prefix) + min_line:
+                return
+            for m in memories:
+                if m.id in chosen or (m.meta or {}).get("corrected_by") in chosen:
+                    continue
+                line = _rendering.recorded_line(m, max_chars=1200, show_source=True)
+                fragment = f"{prefix}\n{line}"
+                if len(fragment) > remaining:
+                    continue
+                fragments.append(fragment)
+                remaining -= len(fragment)
+                prefix = ""
+                chosen.add(m.id)
+                if references is not None:
+                    references.append({"id": m.id, "scope": m.scope, "section": section, "revision": m.revision})
+                if remaining < min_line:
+                    return
 
-        def line_cost(m: Memory) -> int:
-            return T.estimate_tokens(_rendering.recorded_line(m, max_chars=1200, show_source=True)) + 1
+        active, aparams = self._active_sql()
+        _, scopes = self._scope_filter(scope, inherit)
+        prompt_only = tuple(exclude_kinds or ()) == ("episode", "candidate")
+        if exclude_kinds and not prompt_only:
+            active += f" AND m.kind NOT IN ({','.join('?' * len(exclude_kinds))})"
+            aparams.extend(exclude_kinds)
 
-        note_cost = (T.estimate_tokens(_rendering.NO_MATCH_NOTE) + 1) if no_match else 0
-        fixed_cost = T.estimate_tokens(
-            f"<memory scope=\"{label_scope}\">\n{_rendering.INJECT_LEAD}\nStanding profile:\nRelevant to task:\n</memory>"
-        ) + 1 + note_cost
+        def candidates(c: sqlite3.Connection, pinned: bool) -> Iterator[Memory]:
+            rows = self._ordered_rows(c, scopes, f"m.pinned=? AND {active}", [pinned, *aparams],
+                                      prompt_only=prompt_only)
+            for row in rows if pinned else islice(rows, 200):
+                if row["id"] not in chosen and injectable(m := Memory.from_row(row)):
+                    yield m
 
-        def all_chosen() -> set[str]:
-            return set(standing) | set(relevant) | set(background)
+        with self._snapshot() as c:
+            fill("standing", "Standing profile", candidates(c, True))
+            fill("relevant", "Relevant to task", hits)
+            if include_background:
+                fill("background", "Background" if chosen else "", candidates(c, False))
 
-        def used_tokens() -> int:
-            return fixed_cost + sum(line_cost(m) for grp in (standing, relevant, background) for m in grp.values())
-
-        def fill(target: dict[str, Memory], mems: list[Memory]) -> None:
-            used = used_tokens()
-            seen = all_chosen()
-            for m in mems:
-                if not injectable(m) or (m.meta or {}).get("corrected_by") in seen:
-                    continue  # its correction is already in the block: the old statement would contradict it
-                cost = line_cost(m)
-                if m.id not in seen and used + cost <= budget_tokens:
-                    target[m.id] = m
-                    seen.add(m.id)
-                    used += cost
-
-        if kept_hits:
-            fill(relevant, kept_hits)
-        fill(background, self.recall("", scope=scope, inherit=inherit, k=200, exclude_kinds=exclude_kinds, touch=touch))
-
-        if not (standing or relevant or background):
+        if not chosen:
             return ""
-
-        lines = [f"<memory scope=\"{label_scope}\">", _rendering.INJECT_LEAD]
-        if no_match:
-            lines.append(_rendering.NO_MATCH_NOTE)
-        if standing:
-            lines.append("Standing profile:")
-            for m in standing.values():
-                lines.append(_rendering.recorded_line(m, max_chars=1200, show_source=True))
-        if relevant:
-            lines.append("Relevant to task:")
-            for m in relevant.values():
-                lines.append(_rendering.recorded_line(m, max_chars=1200, show_source=True))
-        if background:
-            if standing or relevant:
-                lines.append("Background:")
-            for m in background.values():
-                lines.append(_rendering.recorded_line(m, max_chars=1200, show_source=True))
-        lines.append("</memory>")
-        return "\n".join(lines)
+        if touch:
+            self._touch(list(chosen))
+        return "".join(fragments) + closing
 
     def find(self, content: str, *, scope: str | None = None) -> Memory | None:
         """The active memory whose normalized content equals ``content`` (newest first)."""

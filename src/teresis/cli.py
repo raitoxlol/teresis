@@ -264,7 +264,7 @@ def build_parser() -> argparse.ArgumentParser:
     tl.add_argument("id")
     tl.add_argument("--before", type=int, default=3)
     tl.add_argument("--after", type=int, default=3)
-    bl = sub.add_parser("blocks", help="named always-in-prompt core memory blocks", parents=[common])
+    bl = sub.add_parser("blocks", help="named pinned memory blocks", parents=[common])
     bl.add_argument("action", nargs="?", default="list", choices=["list", "get", "set", "append", "delete"])
     bl.add_argument("name", nargs="?")
     bl.add_argument("content", nargs="?")
@@ -274,7 +274,9 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("context", help="prompt-ready memory block", parents=[common])
     c.add_argument("-s", "--scope", default="global")
     c.add_argument("-q", "--query", default="")
-    c.add_argument("--budget", type=int, default=1200)
+    c.add_argument("--budget", type=int, default=1200, help="estimated token cap for the whole prompt")
+    c.add_argument("--no-inherit", action="store_true", help="only use the exact scope")
+    c.add_argument("--no-background", action="store_true", help="only include pins and task matches")
 
     u = sub.add_parser("update", help="revise a memory (new version)", parents=[common])
     u.add_argument("id")
@@ -705,7 +707,13 @@ def main(argv: list[str] | None = None) -> int:
                     p.error("blocks delete needs a block name")
                 print(store.delete_block(args.name, scope=args.scope))
         elif args.cmd == "context":
-            print(store.context(args.scope, query=args.query, budget_tokens=args.budget))
+            from .rendering import context_data
+
+            refs = [] if args.json else None
+            block = store.context(args.scope, query=args.query, budget_tokens=args.budget,
+                                  inherit=not args.no_inherit, include_background=not args.no_background,
+                                  references=refs)
+            print(json.dumps(context_data(block, args.budget, refs), indent=2) if args.json else block)
         elif args.cmd == "update":
             changes = {}
             if args.importance is not None:

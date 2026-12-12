@@ -9,6 +9,25 @@ from pathlib import Path
 SCHEMA_VERSION = 4
 _PORTER_TOKENIZER = "tokenize='porter unicode61 remove_diacritics 2'"
 
+# These indexes can be added to older stores without changing their file format.
+_ACTIVE = "WHERE superseded_by IS NULL AND deleted_at IS NULL"
+_CONTEXT_KIND = "(kind NOT IN ('episode', 'candidate'))"
+_READ_INDEXES = {
+    "ix_mem_superseded": "(superseded_by, created_at) WHERE superseded_by IS NOT NULL",
+    "ix_mem_episode_time": "(scope, created_at) WHERE kind='episode'",
+    "ix_mem_timeline": f"(scope, created_at, id) {_ACTIVE}",
+    "ix_mem_browse": f"(scope, {_CONTEXT_KIND}, pinned DESC, importance DESC, updated_at DESC) {_ACTIVE}",
+    "ix_mem_expiry": "(expires_at) WHERE expires_at IS NOT NULL",
+}
+
+
+def _read_indexes(conn: sqlite3.Connection) -> None:
+    existing = {row[1] for row in conn.execute("PRAGMA index_list(memories)")}
+    for name, definition in _READ_INDEXES.items():
+        if name not in existing:
+            conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON memories{definition}")
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS memories (
     id            TEXT PRIMARY KEY,
@@ -31,11 +50,8 @@ CREATE TABLE IF NOT EXISTS memories (
     superseded_at REAL,
     deleted_at    REAL
 );
-CREATE INDEX IF NOT EXISTS ix_mem_scope_active ON memories(scope) WHERE superseded_by IS NULL AND deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS ix_mem_key ON memories(scope, key) WHERE key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_mem_hash ON memories(scope, content_hash);
-CREATE INDEX IF NOT EXISTS ix_mem_superseded ON memories(superseded_by, created_at) WHERE superseded_by IS NOT NULL;
-CREATE INDEX IF NOT EXISTS ix_mem_episode_time ON memories(scope, created_at) WHERE kind='episode';
 
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     content, tags, key, content='memories', content_rowid='rowid',

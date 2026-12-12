@@ -1,0 +1,167 @@
+"""Bound the SQLite work for small reads without depending on machine speed."""
+
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from teresis import MemoryStore
+
+
+class IndexedReads(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = Path(tmp.name) / "memory.db"
+        self.s = MemoryStore(self.db, embedder=None, reranker=None, clock=lambda: 10_000)
+        self.addCleanup(self.s.close)
+
+    def test_timeline_orders_ties_and_skips_hidden_rows_on_both_sides(self):
+        self.s.import_([
+            {"id": mid, "scope": "user", "content": f"Entry {mid}", "created_at": 100, **attrs}
+            for mid, attrs in (
+                ("a", {}), ("b", {"expires_at": 101}), ("c", {}), ("d", {"scope": "other"}),
+                ("e", {}), ("f", {"deleted_at": 101}), ("g", {"superseded_by": "h"}), ("h", {}),
+            )
+        ])
+        got = self.s.timeline("e", before=2, after=1)
+        self.assertEqual([m.id for m in got], ["a", "c", "e", "h"])
+        self.assertEqual([m.id for m in self.s.timeline("e", before=0, after=0)], ["e"])
+
+    def test_small_window_and_warm_recall_skip_unrelated_rows(self):
+        s = self.s
+        s.import_({"id": f"r{i}", "scope": "logs", "content": f"Daily record {i}", "created_at": i + 1}
+                  for i in range(3000))
+        s.remember("Atlantic dolphins", scope="user", key="topic")
+        s.recall("dolphins", scope="user", touch=False)
+
+        # Interrupt after 10,000 VM instructions. Even a single table scan on
+        # this fixture exceeds that, while the two index seeks take far less.
+        for action, expected in (
+            (lambda: s.timeline("r1500", before=1, after=1), ["Daily record 1499", "Daily record 1500", "Daily record 1501"]),
+            (lambda: s.recall("dolphins", scope="user", touch=False), ["Atlantic dolphins"]),
+        ):
+            with self.subTest(expected=expected):
+                s._conn.set_progress_handler(lambda: 1, 10_000)
+                try:
+                    self.assertEqual([m.content for m in action()], expected)
+                finally:
+                    s._conn.set_progress_handler(None, 0)
+
+    def test_older_database_is_readable_during_index_install_and_on_reopen(self):
+        hit = self.s.remember("Dolphin survey").id
+        self.s.close()
+        owner = sqlite3.connect(self.db, isolation_level=None)
+        self.addCleanup(owner.close)
+        owner.execute("DROP INDEX ix_mem_timeline")
+        owner.execute("BEGIN IMMEDIATE")
+        with MemoryStore(self.db, busy_timeout=0, embedder=None, reranker=None) as busy:
+            self.assertEqual([m.content for m in busy.timeline(hit)], ["Dolphin survey"])
+        owner.rollback()
+        with MemoryStore(self.db, embedder=None, reranker=None) as reopened:
+            self.assertEqual([m.content for m in reopened.timeline(hit)], ["Dolphin survey"])
+            self.assertIn("ix_mem_timeline", {r[1] for r in owner.execute("PRAGMA index_list(memories)")})
+
+    def test_correction_window_keeps_insertion_order_for_a_tied_import(self):
+        s = self.s
+        s.import_({"id": f"m{i:04}", "scope": "global", "kind": "preference", "created_at": 100,
+                   "content": f"Reading page {i}" if i else "My editor is Vim."} for i in range(501))
+        update = s.remember("Actually my editor is Helix, not Vim.")
+        self.assertEqual(s.get("m0000").meta.get("corrected_by"), update.id)
+        self.assertEqual(s.get(update.id).meta["conflicts_with"], ["m0000"])
+
+    def test_short_context_reads_the_front_of_each_inherited_scope(self):
+        s = self.s
+        scopes = ["global", "project", "project/red"]
+        s.import_({"id": f"r{i:06}", "scope": scopes[i % 3], "content": f"Daily record {i}",
+                   "created_at": i + 1, "updated_at": i + 1} for i in range(3000))
+        refs = []
+        s._conn.set_progress_handler(lambda: 1, 10_000)
+        try:
+            s.context("project/red", budget_tokens=120, references=refs, touch=False)
+        finally:
+            s._conn.set_progress_handler(None, 0)
+        self.assertGreaterEqual(len(refs), 3)
+        self.assertEqual([r["id"] for r in refs], [f"r{i:06}" for i in range(2999, 2999 - len(refs), -1)])
+
+    def test_long_conversation_does_not_bury_the_only_standing_fact(self):
+        s = self.s
+        s.import_({"id": f"r{i}", "scope": "user", "created_at": i + 1,
+                   "kind": "episode" if i else "fact", "content": f"Log entry {i}"} for i in range(3000))
+        for analyzed in (False, True):
+            if analyzed:
+                s._conn.execute("ANALYZE")
+            with self.subTest(analyzed=analyzed):
+                refs, custom, steps = [], [], []
+                s._conn.set_progress_handler(lambda: steps.append(1), 100)
+                try:
+                    s.context("user", references=refs, touch=False)
+                    s.context("user", exclude_kinds=("candidate",), budget_tokens=120, references=custom, touch=False)
+                    recent = s.recall(scope="user", k=2, touch=False)
+                    dated = s.recall(scope="user", k=2, since=1, touch=False)
+                finally:
+                    s._conn.set_progress_handler(None, 0)
+                self.assertLess(len(steps), 100)
+                self.assertEqual([r["id"] for r in refs], ["r0"])
+                self.assertEqual(custom[0]["id"], "r2999")
+                for rows in (recent, dated):
+                    self.assertEqual([m.id for m in rows], ["r2999", "r2998"])
+
+    def test_browse_breaks_ties_in_insertion_order_across_kinds(self):
+        self.s.import_({"id": mid, "scope": "user", "content": f"Entry {mid}", "kind": kind, "created_at": 10}
+                       for mid, kind in [("c", "fact"), ("b", "episode"), ("a", "note")])
+        self.assertEqual([m.id for m in self.s.recall(scope="user", touch=False)], ["c", "b", "a"])
+
+    def test_browse_merges_scopes_before_limiting_and_keeps_filters(self):
+        s = self.s
+        s.import_({"id": mid, "scope": scope, "content": f"Note {mid}", "created_at": when,
+                   "tags": [tag], "importance": priority, "pinned": mid == "c"}
+                  for mid, scope, when, tag, priority in (
+                      ("a", "user", 20, "blue", 0.7), ("b", "global", 30, "blue", 0.8),
+                      ("c", "user", 10, "blue", 0.6), ("d", "user", 40, "red", 1),
+                      ("e", "private", 50, "blue", 1)))
+        for options, expected in (({}, ["c", "b"]), ({"since": 10}, ["b", "a"]), ({"inherit": False}, ["c", "a"])):
+            got = s.recall(scope="user", k=2, tags=["blue"], touch=False, **options)
+            self.assertEqual([m.id for m in got], expected)
+        self.assertEqual(s.recall(scope=[]), [])
+
+    def test_embedding_batches_do_not_rescan_completed_rows(self):
+        class Local:
+            name = "stub"
+
+            def embed(self, texts):
+                return [[1.0, 0.0]] * len(texts)
+
+        s = self.s
+        s.import_({"id": f"r{i}", "scope": "user", "content": f"Fact {i}", "created_at": i + 1}
+                  for i in range(512))
+        s.embedder = Local()
+        steps = []
+        s._conn.set_progress_handler(lambda: steps.append(1), 1000)
+        try:
+            self.assertEqual(s.embed_missing(batch=4), 512)
+        finally:
+            s._conn.set_progress_handler(None, 0)
+        self.assertLess(len(steps), 150)  # re-reading each completed prefix costs over 500k instructions
+        self.assertEqual(s.embed_missing(batch=4), 0)
+
+    def test_snapshot_export_materializes_one_row_at_a_time(self):
+        s = self.s
+        s.import_({"id": f"r{i}", "scope": "user", "content": f"Fact {i}", "created_at": i + 1}
+                  for i in range(128))
+        seen = []
+
+        def counted(cursor, row):
+            seen.append(1)
+            return sqlite3.Row(cursor, row)
+
+        with s._snapshot() as c:
+            c.row_factory = counted
+            try:
+                records = s.export()
+                first = next(records)
+                self.assertEqual(first["id"], "r0")
+                self.assertEqual(len(seen), 1)
+                self.assertEqual(sum(1 for _ in records), 127)
+            finally:
+                c.row_factory = sqlite3.Row

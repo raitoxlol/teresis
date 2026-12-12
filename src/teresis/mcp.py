@@ -63,7 +63,7 @@ TOOLS: list[dict[str, Any]] = [
                 "key": {"type": "string", "description": "Stable slot id; a new value supersedes the old one."},
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "importance": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.5},
-                "pinned": {"type": "boolean", "description": "Always include in memory_context."},
+                "pinned": {"type": "boolean", "description": "Give this memory first priority in memory_context."},
                 "ttl_days": {"type": "number", "description": "Expire after N days (for temporary facts)."},
                 "source": {"type": "string", "description": "Who/what produced this memory."},
                 "agent": {"type": "string", "description": "Name of the agent saving this (e.g. 'codex'). "
@@ -124,7 +124,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "memory_blocks",
-        "description": "Manage named always-in-prompt core memory blocks (e.g. 'user', 'project', 'rules') with live character and token budgets.",
+        "description": "Manage pinned core memory blocks (e.g. 'user', 'project', 'rules') with character and token budgets.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -156,6 +156,11 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "scope": _SCOPE,
                 "query": {"type": "string", "description": "Current task, to bias toward relevant memories."},
+                "inherit": {"type": "boolean", "default": True, "description": "Include parent scopes."},
+                "include_background": {"type": "boolean", "default": True,
+                                       "description": "Set false for pins and task matches only."},
+                "include_references": {"type": "boolean", "default": False,
+                                       "description": "Report prompt token use and the id, revision, scope and section of each included record."},
                 "budget_tokens": {"type": "integer", "default": 1200, "minimum": 1, "maximum": MAX_BUDGET_TOKENS},
             },
         },
@@ -878,11 +883,12 @@ class Server:
                     for r in rels[:15])
             return ("\n".join(lines) or "No entities or relations in scope."), {"entities": entities, "relations": rels}
         if name == "memory_context":
-            scope, inherit = self._guarded_read({"scope": a.get("scope")})
-            block = s.context(scope, query=a.get("query", ""),
-                              budget_tokens=_clamp_int(a.get("budget_tokens", 1200), 1, MAX_BUDGET_TOKENS),
-                              inherit=inherit, touch=self.touch)
-            return block or "No memories in this scope yet.", {"context": block}
+            scope, inherit = self._guarded_read(a)
+            budget = _clamp_int(a.get("budget_tokens", 1200), 1, MAX_BUDGET_TOKENS)
+            refs = [] if a.get("include_references") else None
+            block = s.context(scope, query=a.get("query", ""), budget_tokens=budget, inherit=inherit,
+                              include_background=a.get("include_background", True), references=refs, touch=self.touch)
+            return block or "No memories fit this context.", _rendering.context_data(block, budget, refs)
         if name == "memory_update":
             changes = {k: a[k] for k in ("importance", "pinned", "tags") if k in a}
             if "importance" in changes:
