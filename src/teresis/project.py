@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from . import checkpoints, clients, decisions, handoff, provenance, restore
+from . import checkpoints, clients, decisions, handoff, provenance, reference_check, restore
 
 if TYPE_CHECKING:
     from .store import MemoryStore
@@ -47,6 +47,11 @@ class Project:
         """Quote complete matching records from this exact project with source IDs."""
         with self._access():
             return self.store.ask(query, scope=self.scope, inherit=False, limit=limit, budget_tokens=budget_tokens)
+
+    def check_citations(self, references: list[dict]) -> dict:
+        """Compare cited IDs and revisions with the records visible now in this exact scope."""
+        with self._access():
+            return reference_check.check(self.store, self.scope, references)
 
     def checkpoint(self, name: str) -> dict:
         """Save an immutable mark or return the existing one on retry."""
