@@ -183,6 +183,9 @@ PREFETCH_WEAK = frozenset(
 )
 
 
+INFLECTIONS = ("s", "es", "ed", "ing", "d")
+
+
 def term_covers(query_tok: str, memory_tok: str) -> bool:
     """True when the memory token is the query token or a light inflection of it.
 
@@ -193,7 +196,7 @@ def term_covers(query_tok: str, memory_tok: str) -> bool:
         return True
     if len(query_tok) < 4 or not memory_tok.startswith(query_tok):
         return False
-    return memory_tok[len(query_tok):] in {"s", "es", "ed", "ing", "d"}
+    return memory_tok[len(query_tok):] in INFLECTIONS
 
 
 def distinctive_terms(query: str) -> list[str]:
@@ -231,17 +234,13 @@ def _words(text: str) -> list[tuple[str, bool, bool]]:
     return out
 
 
-def _is_name(word: str, initial: bool, possessive: bool) -> bool:
-    """A capitalised word that is not an acronym or a noise word. At a sentence start
-    capitals prove nothing ("Pager database ..."), so only a possessive counts there."""
-    if len(word) < 2 or not word[0].isupper() or word.isupper() or word.casefold() in _NOISE:
-        return False
-    return possessive or not initial
+def _capitalized(word: str) -> bool:
+    return len(word) >= 2 and word[0].isupper() and not word.isupper() and word.casefold() not in _NOISE
 
 
 def named_terms(query: str) -> set[str]:
-    """Names an answer should substantiate directly in the cited record."""
-    return {word.casefold() for word, initial, possessive in _words(query) if _is_name(word, initial, possessive)}
+    """A short lookup can start with its subject, as in 'Falcon worker port'."""
+    return {word.casefold() for word, _, _ in _words(query) if _capitalized(word)}
 
 
 def _name_pairs(text: str) -> list[tuple[str, str, int]]:
@@ -250,7 +249,8 @@ def _name_pairs(text: str) -> list[tuple[str, str, int]]:
     "the Kestrel worker" gives ("kestrel", "worker", +1); "Alice's birthday" gives
     ("alice", "birthday", +1)."""
     words = _words(text)
-    names = [_is_name(*w) for w in words]
+    # In prose, a sentence-initial capital alone does not identify a name.
+    names = [_capitalized(w) and (possessive or not initial) for w, initial, possessive in words]
     out = []
     for i, (w, _, _) in enumerate(words):
         if not names[i]:

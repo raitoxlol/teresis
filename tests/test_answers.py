@@ -77,11 +77,51 @@ class AnswerTests(unittest.TestCase):
                 self.assertEqual(self.ask(q), dict(status="no_match", text="", items=[], conflicts=[],
                                                     tokens=0, budget_tokens=800))
 
+    def test_tag_only_hits_cannot_crowd_out_a_complete_answer(self):
+        actual = self.add("Garnet is our archive tier. " + "Regular storage is under review. " * 21,
+                          importance=0.1)
+        self.store.import_([{"scope": "global", "id": str(i), "content": f"Unrelated {i}", "importance": 1.0,
+                             "created_at": i, "tags": ["garnet"], "pinned": True} for i in range(100)])
+        self.assertEqual([item["id"] for item in self.ask("Garnet")["items"]], [actual])
+
+    def test_sparse_questions_need_no_scope_wide_index_build(self):
+        self.store.import_([{"scope": "global", "id": str(i), "content": f"Station {i} has electric wagons.",
+                             "created_at": i} for i in range(1500)])
+        mid = self.add("Hesperides ballroom opens at noon.", key="ballroom")
+        conn = self.store._conn
+        conn.set_progress_handler(lambda: 1, 15_000)
+        try:
+            for query, expected in (("Hesperides", mid), ("Station 1324", "1324"), ("ballroom open", mid),
+                                    ("Hesperides ballroom noon", mid)):
+                self.assertEqual([item["id"] for item in self.ask(query)["items"]], [expected])
+        finally:
+            conn.set_progress_handler(None, 0)
+
+    def test_prioritize_matches_on_more_visible_words_and_keep_the_source_id(self):
+        launch = self.add("Saturday is the spring launch date.")
+        self.add("We use the spring launch checklist.", pinned=True)
+        result = self.ask("What is the spring launch date?", limit=1)
+        self.assertEqual([i["id"] for i in result["items"]], [launch])
+
     def test_require_the_named_subject_even_at_the_start_of_the_record(self):
         self.add("Kestrel worker listens on port 6600.")
         self.assertEqual(self.ask("Which port does the Falcon worker listen on?")["status"], "no_match")
         self.assertEqual(self.ask("Which port does the Kestrel worker listen on?")["status"], "found")
         self.assertEqual(self.ask("Which port does the worker listen on?")["status"], "found")
+        self.assertEqual(self.ask("Falcon worker port")["status"], "no_match")
+        match = self.add("The Falcon worker uses port 4400.")
+        self.assertEqual([r["id"] for r in self.ask("Falcon worker port")["items"]], [match])
+
+    def test_original_unicode_spelling_can_still_find_its_folded_term(self):
+        self.add("Die Straße ist ruhig.")
+        self.assertEqual(self.ask("Straße")["status"], "found")
+
+    def test_technical_version_questions_need_a_version_in_visible_evidence(self):
+        self.add("We use Python to run tests.")
+        self.assertEqual(self.ask("Which Python version?")["status"], "no_match")
+        mid = self.add("Use Python 3.12.1 for building.")
+        self.assertEqual([r["id"] for r in self.ask("Which Python version?")["items"]], [mid])
+        self.assertEqual(self.ask("Which Ruby version?")["status"], "no_match")
 
     def test_configuring_an_embedder_cannot_strengthen_lexical_evidence(self):
         self.add("The team launch date is March.")

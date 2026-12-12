@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, replace
 from itertools import combinations
 
-from . import claims, evidence, lessons, provenance, rendering, secrets, text, threats
+from . import claims, evidence, hermes_capture, lessons, provenance, rendering, secrets, text, threats
 from .facts import ScopeFacts, safe_label
 from .memory import Memory
 from .store import _corrections, _pair
@@ -55,9 +56,13 @@ def _words(m):
     return text.tokens(visible) + text.tokens(re.sub(r"[._/-]", " ", m.key or ""))
 
 
-def _relevant(names, terms, m):
+def _relevant(names, terms, m, version):
     words = _words(m)
     if names and names.isdisjoint(words):
+        return False
+    if version and "version" not in words and not any(
+            before in terms and re.fullmatch(r"v?\d+(?:\.\d+)*", value)
+            for before, value in zip(words, words[1:])):
         return False
     matches = sum(any(evidence.term_covers(q, w) for w in words) for q in terms)
     return matches >= min(2, len(terms))
@@ -135,11 +140,56 @@ def _peers(store, frontier):
                 yield Memory.from_row(row)
 
 
+def _match_term(term, spellings):
+    # Porter folds many, but not all, of the inflections that term_covers accepts.
+    forms = {text.porter_stem(term): term}
+    if len(term) >= 4:
+        for suffix in evidence.INFLECTIONS:
+            forms.setdefault(text.porter_stem(term + suffix), term + suffix)
+    if term in spellings:
+        forms[spellings[term]] = spellings[term]
+    return "{content key}:(" + " OR ".join(f'"{word}"' for word in forms.values()) + ")"
+
+
+def _candidates(store, query, terms, scopes, shadow):
+    """Find evidence using only visible words. Keep the full lexical ranker for complex input."""
+    if len(terms) > 12 or not all(t.isalnum() for t in terms):
+        return store.recall(" ".join(terms), scope=scopes, inherit=False, k=50, exclude_kinds=("episode", "candidate"),
+                            touch=False, expand_entities=False, lexical_only=True, shadowed_user_keys=shadow)
+
+    # Short questions require every term. Longer ones need at least two and
+    # favor records that match more. Never use corpus-wide BM25 across grants.
+    # Unicode61 and Python do not fold every character the same way (Straße).
+    spellings = {}
+    if not query.isascii():
+        for word in re.findall(r"[^\W_]+", query):
+            folded = unicodedata.normalize("NFKC", word).casefold()
+            if folded != word.lower():
+                spellings[folded] = word
+    probes = [_match_term(t, spellings) for t in terms]
+    if len(probes) <= 2:
+        hits = "SELECT rowid AS rid, 1 AS coverage FROM memories_fts WHERE memories_fts MATCH ?"
+        probes = [" AND ".join(probes)]
+    else:
+        rows = " UNION ALL ".join("SELECT rowid AS rid FROM memories_fts WHERE memories_fts MATCH ?" for _ in probes)
+        hits = f"SELECT rid, count(*) AS coverage FROM ({rows}) GROUP BY rid HAVING count(*)>=2"
+    active, times = store._active_sql()
+    allowed, params = store._scope_filter(scopes, False, shadowed_user_keys=shadow)
+    rows = store._conn.execute(f"""
+        SELECT m.* FROM ({hits}) f CROSS JOIN memories m ON m.rowid=f.rid
+        WHERE {active} AND {allowed} AND m.kind NOT IN ('episode','candidate','capture') AND m.source IS NOT ?
+        ORDER BY f.coverage DESC, m.pinned DESC, m.importance DESC, m.created_at DESC, m.rowid
+        LIMIT 50""", [*probes, *times, *params, hermes_capture.NATIVE])
+    return [Memory.from_row(row) for row in rows]
+
+
 def _collect(store, query, terms, scopes, profile):
     shadow = store.user_fallback_keys(scopes, profile)
+    version = "version" in terms and len(terms) > 1
+    if version:
+        terms = [t for t in terms if t != "version"]
     needle = " ".join(terms)
-    hits = store.recall(needle, scope=scopes, inherit=False, k=50, exclude_kinds=("episode", "candidate"),
-                        touch=False, expand_entities=False, lexical_only=True, shadowed_user_keys=shadow)
+    hits = _candidates(store, query, terms, scopes, shadow)
     views = {}
 
     def project(m):
@@ -157,7 +207,7 @@ def _collect(store, query, terms, scopes, profile):
     strong = store.abstain_weak(needle, [r.memory for r in visible.values()], scope=scopes,
                                 inherit=False, lexical_only=True)
     names = evidence.named_terms(query).intersection(terms)
-    records = {m.id: visible[m.id] for m in strong if _relevant(names, terms, m)}
+    records = {m.id: visible[m.id] for m in strong if _relevant(names, terms, m, version)}
     if not records:
         return [], {}
 

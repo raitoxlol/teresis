@@ -2562,6 +2562,10 @@ class MemoryStore:
             q_terms.setdefault(T._stem(tok), tok)
         if len(q_terms) < 3:
             return mems
+        shared_terms = [q_terms.keys() & T.term_set(m.content + " " + " ".join(m.tags) + " " + (m.key or ""))
+                        for m in mems]
+        if all(len(shared) / len(q_terms) >= min_terms for shared in shared_terms):
+            return mems  # no IDF score can disqualify a strong literal match
         active, aparams = self._recall_window(as_of, since, until)
         if scope is not None:
             scope_sql, sparams = self._scope_filter(scope, inherit)
@@ -2577,8 +2581,7 @@ class MemoryStore:
             idf[stem] = math.log((total + 1) / (df + 0.5))
         whole = sum(max(v, 0.0) for v in idf.values()) or 1.0
         kept: set[str] = set()
-        for m in mems:
-            shared = set(q_terms) & T.term_set(m.content + " " + " ".join(m.tags) + " " + (m.key or ""))
+        for m, shared in zip(mems, shared_terms):
             cover = len(shared) / len(q_terms)
             weight = sum(max(idf[t], 0.0) for t in shared) / whole
             if cover < min_terms and weight < min_weight:
