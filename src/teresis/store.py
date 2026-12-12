@@ -104,13 +104,25 @@ def _newer_schema_error(found: int, path: os.PathLike | str | None = None) -> sq
 
 
 def _ensure_openable(conn: sqlite3.Connection, path: os.PathLike | str | None = None) -> int:
-    """Refuse to open a store written by a newer teresis: proceeding would run
-    this build's schema/DDL against it and silently relabel a newer file.
-    Returns the stored schema version."""
+    """Accept a new file or a readable Teresis schema before changing any journal or table."""
     found = _read_user_version(conn)
     if found > SCHEMA_VERSION:
         raise _newer_schema_error(found, path)
-    return found
+    has_memories, populated = conn.execute(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'),"
+        " EXISTS(SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*')"
+    ).fetchone()
+    if has_memories:
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(memories)")}
+        if {"id", "scope", "kind", "content", "content_hash", "created_at", "updated_at"} <= columns:
+            return found
+    elif not found and not populated:
+        return 0
+    # Another process may have upgraded the schema between the version and table reads.
+    current = _read_user_version(conn)
+    if current > SCHEMA_VERSION:
+        raise _newer_schema_error(current, path)
+    raise sqlite3.DatabaseError(f"{path or 'this database'} has no compatible Teresis memories table")
 
 
 # Which rows are live "now" (the one bound value is the current time).
@@ -420,7 +432,7 @@ class MemoryStore:
     atomic_write = _write
 
     @contextmanager
-    def _snapshot(self) -> Iterator[None]:
+    def _snapshot(self) -> Iterator[sqlite3.Connection]:
         """Several reads of one database state (a read transaction, or a savepoint of the write
         transaction already open). Nothing inside may write."""
         with self._lock:
@@ -429,7 +441,7 @@ class MemoryStore:
             self._conn.execute("SAVEPOINT teresis_read")
             self._snapshot_depth += 1
             try:
-                yield
+                yield self._conn
             finally:
                 self._snapshot_depth -= 1
                 if self._conn.in_transaction:  # a fatal error may already have ended it
@@ -2930,8 +2942,16 @@ class MemoryStore:
 
     def export(self, *, scope: str | Sequence[str] | None = None) -> Iterator[dict[str, Any]]:
         where, params = self._scope_filter(scope, False)
-        for r in self._q(f"SELECT m.* FROM memories m WHERE {where} ORDER BY created_at", params):
-            yield Memory.from_row(r).to_dict()
+        with self._lock:
+            self._ensure_fresh()
+            cursor = self._conn.execute(
+                f"SELECT m.* FROM memories m WHERE {where} ORDER BY m.created_at, m.rowid", params)
+            # A caller-owned snapshot keeps the cursor valid. Standalone callers
+            # can pause iteration across writes or even close the store.
+            rows = cursor if self._snapshot_depth else cursor.fetchall()
+        for row in rows:
+            # Each row owns newly decoded tags and metadata. No deep copy needed.
+            yield vars(Memory.from_row(row))
 
     def import_(self, records: Iterable[dict[str, Any]]) -> int:
         """Restore an export verbatim (ids, history and timestamps preserved)."""

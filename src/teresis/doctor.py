@@ -437,23 +437,6 @@ def _check_sqlite() -> Check:
     return Check("sqlite-fts5", hit == 1, f"{sqlite3.sqlite_version} with FTS5 + trigram", fatal=True)
 
 
-def _check_store(db: Path) -> Check:
-    try:
-        store = MemoryStore(db, embedder=None)
-    except Exception as exc:
-        return Check("store", False, str(exc), fatal=True)
-    try:
-        res = store.remember("doctor probe: teresis can write and read", scope="__doctor__", kind="event",
-                             importance=0.1, source="teresis doctor")
-        hits = store.recall("doctor probe write read", scope="__doctor__", k=3, touch=False)
-        found = any(m.id == res.id for m in hits)
-        store.forget(res.id, hard=True)
-        return Check("store", found, f"round trip ok at {db}" if found else "wrote a probe but recall missed it",
-                     fatal=True)
-    finally:
-        store.close()
-
-
 def _check_db(db: Path) -> Check:
     if not db.exists():
         return Check("db-file", False, f"{db} does not exist yet (created on first write)")
@@ -733,52 +716,54 @@ def _client_registered(db: Path, client: str) -> bool:
 
 
 def live_proof(db: str | os.PathLike | None = None) -> dict[str, Any]:
-    """Run a clean remember -> recall -> hard-delete round trip and report measured latency."""
+    """Exercise remember and recall in the live store without committing a probe or a tombstone."""
     path = _db_path(db)
     token = uuid.uuid4().hex[:12]
-    scope = "_teresis_proof"
+    scope = f"_teresis_proof/{token}"
     fact = f"Teresis live proof check {token} succeeded."
-    store = MemoryStore(path, embedder=None)
-    try:
-        t0 = time.perf_counter()
-        saved = store.remember(fact, scope=scope, kind="fact", source="teresis:doctor-proof")
-        write_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        t1 = time.perf_counter()
-        hits = store.recall(f"live proof check {token}", scope=scope, inherit=False, k=3, touch=False)
-        recall_ms = round((time.perf_counter() - t1) * 1000.0, 2)
-        found = any(h.id == saved.id and token in h.content for h in hits)
-        store.forget(saved.id, hard=True)
-        still_present = store.get(saved.id) is not None
-        ok = bool(found and not still_present)
+    with MemoryStore(path, embedder=None, reranker=None) as store:
+        with store.transaction() as conn:
+            conn.execute("SAVEPOINT doctor_probe")
+            t0 = time.perf_counter()
+            saved = store.remember(fact, scope=scope, kind="fact", source="teresis:doctor-proof")
+            write_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            t1 = time.perf_counter()
+            hits = store.recall(f"live proof check {token}", scope=scope, inherit=False, k=3, touch=False)
+            recall_ms = round((time.perf_counter() - t1) * 1000.0, 2)
+            found = any(h.id == saved.id and token in h.content for h in hits)
+            conn.execute("ROLLBACK TO doctor_probe")
+            conn.execute("RELEASE doctor_probe")
+        cleaned = store.get(saved.id) is None
         return {
-            "ok": ok,
+            "ok": found and cleaned,
             "db": str(path),
             "write_ms": write_ms,
             "recall_ms": recall_ms,
-            "cleaned": not still_present,
+            "cleaned": cleaned,
         }
-    finally:
-        store.close()
 
 
 def run_doctor(db: str | os.PathLike | None = None, *, home: Path | None = None, embed: bool = False,
                proof: bool = False) -> dict[str, Any]:
     path = _db_path(db)
-    checks: list[Check] = [_check_python(), _check_sqlite(), _check_store(path), _check_db(path),
-                           _check_db_permissions(path)]
+    checks = [_check_python(), _check_sqlite()]
+    try:
+        pr = live_proof(path)
+        ok = pr["ok"]
+        detail = f"round trip ok at {path}" if ok else "wrote a probe but recall missed it"
+        if not pr["cleaned"]:
+            detail = "the probe was still present after rollback"
+        timing = f"remember ({pr['write_ms']} ms) -> recall ({pr['recall_ms']} ms) -> rolled back"
+    except Exception as exc:
+        ok, detail = False, str(exc)
+    checks.extend([Check("store", ok, detail, fatal=True), _check_db(path), _check_db_permissions(path)])
     if proof:
-        try:
-            pr = live_proof(path)
-            checks.append(Check("live_proof", pr["ok"],
-                                f"remember ({pr['write_ms']} ms) -> recall ({pr['recall_ms']} ms) -> deleted cleanly"))
-        except Exception as exc:
-            checks.append(Check("live_proof", False, str(exc)))
+        checks.append(Check("live_proof", ok, timing if ok else detail))
     if embed:
         checks.append(_check_embedder())
     try:
-        store = MemoryStore(path, embedder=None)
-        stats = store.stats()
-        store.close()
+        with MemoryStore(path, embedder=None, reranker=None) as store:
+            stats = store.stats()
         checks.append(Check("graph", True, f"{stats.get('entities', 0)} entities, {stats.get('links', 0)} links"))
     except Exception as exc:
         checks.append(Check("graph", False, str(exc)))

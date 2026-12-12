@@ -134,3 +134,21 @@ def default_db_path() -> Path:
         return Path(env).expanduser()
     base = os.environ.get("XDG_DATA_HOME") or os.path.join(Path.home(), ".local", "share")
     return Path(base) / "teresis" / "memory.db"
+
+
+def check_output_path(out: Path, db: Path | None) -> None:
+    """A backup or bundle must never replace a live SQLite file, even via an alias."""
+    if out.is_symlink():
+        raise ValueError(f"refusing to write through symlink {out}")
+    if db is None or str(db) == ":memory:":
+        return
+    target = out.resolve()
+    for base in {db.resolve(), db.parent.resolve() / db.name}:
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            protected = Path(f"{base}{suffix}")
+            try:
+                if target == protected or target.samefile(protected):
+                    what = "a database sidecar" if suffix else "the database itself"
+                    raise ValueError(f"output {out} is {what}")
+            except FileNotFoundError:
+                continue

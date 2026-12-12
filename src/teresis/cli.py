@@ -134,31 +134,51 @@ def _packet(args) -> int:
     return 0
 
 
+def _sync_command(args) -> int:
+    from contextlib import nullcontext
+    from pathlib import Path
+
+    from . import sync
+
+    db = Path(args.db) if args.db else default_db_path()
+    if args.sync_cmd == "merge":
+        print(json.dumps(sync.merge_database(Path(args.src), db, dry_run=args.dry_run)))
+    elif args.sync_cmd in ("import", "pull"):
+        pw = sync.passphrase(args.key_env)
+        if args.sync_cmd == "import":
+            records = sync.read_bundle(Path(args.inp), pw)
+        else:
+            inp = Path(args.inp) if args.inp else None
+            records = sync.pull_bundle(args.src, inp, pw, database=db)
+        print(json.dumps(sync.merge_into(db, records, dry_run=args.dry_run)))
+    else:
+        pw = sync.passphrase(args.key_env, confirm=True)
+        with (nullcontext() if args.out else tempfile.TemporaryDirectory()) as tmp:
+            out = Path(args.out) if args.out else Path(tmp) / "teresis-sync.json"
+            with MemoryStore(db, embedder=None, reranker=None) as store:
+                print(json.dumps(sync.export_bundle(store, out, pw, getattr(args, "scope", None))))
+            if args.sync_cmd == "push":
+                sync.push(out, args.to)
+    return 0
+
+
 def _backup(args) -> int:
     """`teresis backup`: a consistent snapshot of the whole SQLite file (vectors, links, history),
     taken with the online backup API so agents can keep writing while it runs."""
     import os
     from pathlib import Path
 
+    from .schema import check_output_path
+
     path = Path(args.db) if args.db else default_db_path()
     if not path.exists():
         print(f"teresis: no database at {path}", file=sys.stderr)
         return 1
     out = Path(args.out)
-    if out.is_symlink():
-        print(f"teresis: refusing to write backup through symlink {out}", file=sys.stderr)
-        return 1
-    try:  # never replace the live database, --force or not: it is the thing being backed up
-        same = os.path.lexists(out) and os.path.samefile(path, out)
-    except OSError:
-        same = False
-    if same or out.resolve() == path.resolve():
-        print(f"teresis: backup target {out} is the database itself", file=sys.stderr)
-        return 1
-    if os.path.lexists(out) and not args.force:
-        print(f"teresis: {out} already exists (pass --force to overwrite it)", file=sys.stderr)
-        return 1
     try:  # write to a fresh temporary neighbour first, so the target never halves a failure
+        check_output_path(out, path)
+        if os.path.lexists(out) and not args.force:
+            raise ValueError(f"{out} already exists (pass --force to overwrite it)")
         out.parent.mkdir(parents=True, exist_ok=True)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         tmp = None
@@ -192,7 +212,7 @@ def _backup(args) -> int:
             for suffix in ("-wal", "-shm"):  # sidecars of the temporary copy, never of the target
                 Path(f"{tmp}{suffix}").unlink(missing_ok=True)
             raise
-    except (OSError, ValueError, sqlite3.Error) as exc:
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
         print(f"teresis: backup failed: {error_text(exc)}", file=sys.stderr)
         return 1
     size = out.stat().st_size
@@ -399,7 +419,7 @@ def build_parser() -> argparse.ArgumentParser:
     dr = sub.add_parser("doctor", help="probe the DB and check saved launcher configuration", parents=[common])
     dr.add_argument("--home", default=None)
     dr.add_argument("--embed", action="store_true", help="also ping the configured embedder")
-    dr.add_argument("--proof", action="store_true", help="run a live remember -> recall -> cleanup latency check")
+    dr.add_argument("--proof", action="store_true", help="report write and recall timings for the rolled-back probe")
 
     sy = sub.add_parser("sync", help="encrypted multi-machine sync")
     sy_sub = sy.add_subparsers(dest="sync_cmd", required=True)
@@ -604,8 +624,10 @@ def main(argv: list[str] | None = None) -> int:
         return _backup(args)
 
     try:
+        if args.cmd == "sync":
+            return _sync_command(args)
         store = _open_store(args)
-    except (KeyError, ValueError, RuntimeError, sqlite3.Error) as exc:
+    except (KeyError, ValueError, RuntimeError, OSError, sqlite3.Error) as exc:
         print(f"teresis: {error_text(exc)}", file=sys.stderr)
         return 1
     try:
@@ -837,16 +859,17 @@ def main(argv: list[str] | None = None) -> int:
                     for row in flagged:
                         print(f"{row['id']}  [{row['reason']}] {row['content'][:160]}")
         elif args.cmd == "export":
-            excluded = 0
-            for rec in store.export():
-                if rec.get("deleted_at") and not args.include_deleted:
-                    excluded += 1
-                    continue
-                sys.stdout.write(json.dumps(rec) + "\n")
             from . import sync as _sync
 
-            for t in _sync.tombstone_records(store):
-                sys.stdout.write(json.dumps(t) + "\n")
+            excluded = 0
+            with store._snapshot():
+                for rec in store.export():
+                    if rec.get("deleted_at") is not None and not args.include_deleted:
+                        excluded += 1
+                        continue
+                    sys.stdout.write(json.dumps(rec) + "\n")
+                for t in _sync.tombstone_records(store):
+                    sys.stdout.write(json.dumps(t) + "\n")
             if excluded:
                 print(f"note: {excluded} soft-deleted memor{'y' if excluded == 1 else 'ies'} not exported "
                       "(they cannot be restored from this file); pass --include-deleted to keep them",
@@ -857,37 +880,6 @@ def main(argv: list[str] | None = None) -> int:
             from .ui import serve
 
             serve(store, host=args.host, port=args.port, open_browser=not args.no_browser)
-        elif args.cmd == "sync":
-            from pathlib import Path
-
-            from . import sync as _sync
-
-            if args.sync_cmd == "export":
-                pw = _sync.passphrase(args.key_env, confirm=True)
-                print(json.dumps(_sync.export_bundle(store, Path(args.out), pw, args.scope)))
-            elif args.sync_cmd == "import":
-                pw = _sync.passphrase(args.key_env)
-                recs = _sync.read_bundle(Path(args.inp), pw)
-                print(json.dumps(_sync.merge(store, recs, dry_run=args.dry_run)))
-            elif args.sync_cmd == "merge":
-                other = MemoryStore(args.src, embedder=None)
-                try:
-                    recs = list(other.export()) + _sync.tombstone_records(other)
-                finally:
-                    other.close()
-                print(json.dumps(_sync.merge(store, recs, dry_run=args.dry_run)))
-            elif args.sync_cmd == "push":
-                pw = _sync.passphrase(args.key_env, confirm=True)
-                out = Path(args.out) if args.out else Path(tempfile.mkdtemp()) / "teresis-sync.json"
-                info = _sync.export_bundle(store, out, pw)
-                print(json.dumps(info))
-                _sync.push(out, args.to)
-            else:  # pull
-                pw = _sync.passphrase(args.key_env)
-                inp = Path(args.inp) if args.inp else Path(tempfile.mkdtemp()) / "teresis-sync.json"
-                _sync.pull(args.src, inp)
-                recs = _sync.read_bundle(inp, pw)
-                print(json.dumps(_sync.merge(store, recs, dry_run=args.dry_run)))
         elif args.cmd == "vault":
             from . import vault as _vault
 
