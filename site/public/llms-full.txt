@@ -28,9 +28,9 @@ hermes --profile default memory status
 
 Check for `Provider: teresis` and start a new session. The provider can return relevant memories before a reply. It skips trivial prompts. Hermes keeps its built-in memory. Teresis mirrors updates made with the built-in memory tool.
 
-First CLI activation imports existing MEMORY.md and USER.md entries without moving the originals. Add `--no-import-existing` to skip the import. For a separate Markdown vault, preview the import with `teresis vault import /path/to/notes --dry-run`.
+On a fresh install, CLI activation imports existing MEMORY.md and USER.md entries without moving the originals. Add `--no-import-existing` to skip the import. If `teresis setup` already copied the plugin files, add `--import-existing` to the activation command to copy the notes. For a separate Markdown vault, preview the import with `teresis vault import /path/to/notes --dry-run`.
 
-First CLI activation also saves subsequent conversation turns. Add `--no-capture-turns` to prevent or stop that capture. Omitting both capture flags keeps an existing setting. This does not erase prior records or change Hermes's own chat history.
+On a fresh install, CLI activation also saves subsequent conversation turns by default. Add `--no-capture-turns` to prevent or stop that capture. Omitting both capture flags keeps an existing setting. This does not erase prior records or change Hermes's own chat history.
 
 See the [Hermes setup and privacy guide](https://www.raitox.tech/teresis/hermes-agent-memory).
 

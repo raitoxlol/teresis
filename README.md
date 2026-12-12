@@ -33,8 +33,8 @@ On macOS or Linux, install with [Homebrew](https://brew.sh).
 brew install raitoxlol/tap/teresis
 ```
 
-**Hermes Agent** can recall relevant facts before it replies. First activation copies existing
-`MEMORY.md` and `USER.md` notes into Teresis and saves subsequent turns locally. The originals
+**Hermes Agent** can recall relevant facts before it replies. On a fresh CLI install, activation copies
+existing `MEMORY.md` and `USER.md` notes into Teresis and saves subsequent turns locally. The originals
 stay in place. Add `--no-capture-turns` to skip recording conversations in Teresis.
 
 ```bash

@@ -77,7 +77,7 @@ const matrix = [
 const choices = [
   {
     name: 'Mem0 for extracting facts',
-    body: 'Use Mem0 when you want a model to decide what to extract from conversations. Its current open-source algorithm adds new extracted facts. Our published tests used an older version, so check your own update workflow.',
+    body: 'Use Mem0 when you want a model to choose which facts to keep from conversations. Our retrieval comparison used Mem0 2.2.1 with extraction turned off, so it cannot tell you how well Mem0 chooses those facts.',
     label: 'Mem0 extraction changes',
     href: 'https://docs.mem0.ai/migration/oss-v2-to-v3',
   },
@@ -180,7 +180,7 @@ const localMatrix = [
   {
     question: 'LoCoMo retrieval in our test',
     teresis: '69.3% with no model',
-    basic: '52.1% using the index only',
+    basic: '52.1% with Basic Memory 1.0 hybrid search',
     official: 'Not evaluated',
     engram: 'Not evaluated',
     holographic: '56.2% for the plugin tested',

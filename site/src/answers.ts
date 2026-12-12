@@ -40,11 +40,11 @@ export const ANSWERS: AnswerPageData[] = [
     how: [
       {
         title: 'Keep your existing notes',
-        body: 'First CLI activation imports \`MEMORY.md\` and \`USER.md\` and leaves both files in place. Add \`--no-import-existing\` to skip the copy. Teresis follows later changes made through the built-in memory tool.',
+        body: 'On a fresh install, CLI activation imports \`MEMORY.md\` and \`USER.md\` and leaves both files in place. Add \`--no-import-existing\` to skip the copy. If \`teresis setup\` already copied the plugin files, add \`--import-existing\` to the activation command to bring your notes across.',
       },
       {
         title: 'Choose what to record',
-        body: 'The CLI turns capture on at first activation unless you opt out. You can run the activation command above again to turn it off. Omit both capture flags to keep your current setting. The marketplace plugin alone starts with capture off.',
+        body: 'The CLI turns capture on for a fresh install unless you opt out. You can run the activation command above again to turn it off. Omit both capture flags to keep your current setting. The marketplace plugin alone starts with capture off.',
       },
       {
         title: 'Try a decision in a new chat',
@@ -67,7 +67,7 @@ export const ANSWERS: AnswerPageData[] = [
     },
     limits: [
       'For a few standing preferences, try the built-in Hermes notes first. Add Teresis for searchable facts, corrections and version history. It skips trivial prompts and can miss paraphrases.',
-      'With turn capture off, deliberately saved facts remain available. Turning it off leaves old records in place. It does not disable other Hermes features or change what your model provider receives.',
+      'With turn capture off, Teresis still mirrors deliberate saves through the built-in memory tool. Turning it off leaves old records in place. It does not disable other Hermes features or change what your model provider receives.',
       'Teresis costs $0. Local search needs no GPU, embedding model or API key. Recalled text still uses model context and optional hosted embeddings may incur charges.',
       'The CLI respects existing database paths and will not replace another active external provider. The marketplace pins a separate version. Choose one install method for a profile.',
     ],

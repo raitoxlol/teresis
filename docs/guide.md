@@ -422,7 +422,7 @@ teresis hermes install --activate --profile default
 hermes --profile default memory status
 ```
 
-First activation through this CLI saves subsequent conversation turns in the profile database.
+On a fresh install, activating Teresis through this CLI saves future turns in the profile database.
 Add `--no-capture-turns` to keep that off or to turn it off on an existing install.
 Use `--capture-turns` to turn it on. Omitting both flags preserves an existing setting.
 This controls future Teresis captures. It leaves older records and Hermes’s own session history alone.
@@ -441,12 +441,27 @@ Teresis DB pin, or a deliberately disabled plugin. Use the same path you gave `t
 for other agents.
 
 Without `--db`, activation reuses the profile's configured database or pins
-`$HERMES_HOME/teresis/memory.db`. On first activation it copies existing `MEMORY.md` and
+`$HERMES_HOME/teresis/memory.db`. On a fresh install it copies existing `MEMORY.md` and
 `USER.md` entries into Teresis and leaves both files in place.
 Use `--no-import-existing` to leave those files out of the Teresis store. Start a new Hermes session
 after activation. Hermes's built-in memory remains active.
 
-For file-only installation:
+### Already ran `teresis setup` and saw a partial Hermes install?
+
+Plain `teresis setup` can copy the plugin files before you select the provider. The CLI then sees
+an existing install. Activation alone skips the automatic note import and keeps the capture
+setting. To import existing notes and leave turn capture off, use this command on a CLI-managed
+profile. For a new shared setup, add the same `--db` path used by your desktop clients.
+
+```bash
+teresis hermes install --activate --profile default --import-existing --no-capture-turns
+hermes --profile default memory status
+```
+
+Start a new Hermes session. For a plugin installed from the marketplace, use Hermes’s own
+setup instead.
+
+### File-only and marketplace installs
 
 ```bash
 teresis hermes install          # copies to $HERMES_HOME/plugins/teresis
@@ -470,7 +485,7 @@ For an Obsidian vault or another directory of Markdown notes, use the separate
 Review the proposed changes and scopes before removing `--dry-run`. A note under
 `clientA/estimate.md` imports into `clientA`. Hermes needs access to that scope to recall it.
 
-What the provider does on each Hermes hook:
+### What happens on each Hermes hook
 
 | Hook | Behavior |
 | --- | --- |

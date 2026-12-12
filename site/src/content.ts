@@ -12,11 +12,11 @@ export const FAQ = [
   },
   {
     q: "Does Teresis replace Hermes's built-in memory?",
-    a: 'No. On first CLI activation Teresis copies entries from `MEMORY.md` and `USER.md` and leaves the originals in place. It follows changes made with the built-in memory tool. Use `--no-import-existing` to skip the initial copy.',
+    a: 'No. On a fresh install, CLI activation copies entries from `MEMORY.md` and `USER.md` and leaves the originals in place. It follows changes made with the built-in memory tool. Use `--no-import-existing` to skip the initial copy.',
   },
   {
     q: 'Does Teresis save my Hermes conversations?',
-    a: 'First CLI activation saves future turns locally by default. Add `--no-capture-turns` to prevent or stop that capture. This leaves earlier records and Hermes’s own chat history alone.',
+    a: 'On a fresh install, CLI activation saves future turns locally by default. Add `--no-capture-turns` to prevent or stop that capture. This leaves earlier records and Hermes’s own chat history alone.',
     link: {label: 'Set up Hermes without turn capture', href: 'hermes-agent-memory'},
   },
   {

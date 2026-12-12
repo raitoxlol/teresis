@@ -67,7 +67,7 @@ function Keeps() {
               </ul>
             </div>
             <h3>Keep your Hermes notes</h3>
-            <p>First activation copies MEMORY.md and USER.md. Both originals stay in place. <a className="link" href={`${BASE}hermes-agent-memory`}>Control what gets saved</a></p>
+            <p>A fresh CLI install copies MEMORY.md and USER.md on activation. Both originals stay in place. <a className="link" href={`${BASE}hermes-agent-memory`}>Control what gets saved</a></p>
           </article>
           <article className="keep span-4">
             <div className="keep__art" aria-hidden="true">
@@ -113,7 +113,7 @@ function Install() {
             {method === 'Hermes Agent' ? (
               <>
                 <p>Run these commands with Homebrew. Look for <code className="nowrap">Provider: teresis</code>, then start a new session.</p>
-                <p>First activation saves turns locally. Check the box to stop future capture.</p>
+                <p>A new install saves turns locally by default. Check the box to stop future capture.</p>
                 <label className="capture">
                   <input type="checkbox" checked={skipTurns} onChange={(event) => setSkipTurns(event.target.checked)} />
                   Turn off conversation capture
