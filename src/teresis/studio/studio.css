@@ -200,7 +200,7 @@ dl { display: grid; grid-template-columns: minmax(100px, 34%) 1fr; font-size: 16
 dt { color: var(--muted); }
 .versions { list-style: none; padding: 0; }
 .versions li { margin-top: 12px; padding: 16px; border: 1px solid var(--rule); border-radius: 16px; }
-.versions li > * + * { margin-top: 12px; }
+.versions li > * + *, .versions + .older { margin-top: 12px; }
 .versions del { color: var(--muted); }
 .versions ins { color: var(--highlight); text-decoration: none; }
 #toast {

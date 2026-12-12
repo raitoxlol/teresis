@@ -1715,12 +1715,15 @@ class MemoryStore:
         return earlier
 
     def history(self, memory_id: str | None = None, *, scope: str | None = None, key: str | None = None,
-                allowed: Callable[[str], bool] | None = None) -> list[Memory]:
+                allowed: Callable[[str], bool] | None = None, window: int | None = None) -> list[Memory]:
         """One path through a fact's versions, or every version of a scope and key, oldest first.
 
+        With an ID, ``window`` limits how many links to follow on each side of the ID.
         Use ``predecessors`` to follow each branch after a merge.
         ``allowed`` (a scope predicate) stops the walk at a version the caller may not read, so a
         chain that crosses into another profile's scope is never followed."""
+        if window is not None and (type(window) is not int or window < 0 or (scope and key)):
+            raise ValueError("window requires a memory ID and a nonnegative integer")
         ok = (lambda m: m is not None) if allowed is None else (lambda m: m is not None and allowed(m.scope))
         if scope and key:
             rows = self._q("SELECT * FROM memories WHERE scope=? AND key=? ORDER BY created_at", [scope.strip("/"), key])
@@ -1731,10 +1734,13 @@ class MemoryStore:
             cur = self.get(memory_id)
             if not ok(cur):
                 return []
-            chain = self._earlier_versions(cur.id, allowed)
+            chain = self._earlier_versions(cur.id, allowed, limit=window)
             chain.append(cur)
             seen = {m.id for m in chain}
+            stop = len(chain) + window if window is not None else None
             while cur.superseded_by and cur.superseded_by not in seen:
+                if stop is not None and len(chain) >= stop:
+                    break
                 cur = self.get(cur.superseded_by)
                 if not ok(cur):
                     break

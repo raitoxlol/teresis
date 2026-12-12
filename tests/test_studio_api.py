@@ -336,6 +336,61 @@ class StudioApiTests(unittest.TestCase):
         self.request("memories/" + permit + "/pin", {"expected_revision": self.store.get(permit).revision}, status=409)
         self.assertEqual(writes, self.store._conn.total_changes)
 
+    def test_detail_window_links_older_and_newer_versions_without_walking_the_whole_path(self):
+        self.store.import_([dict(id=f"r{i}", created_at=i + 1, scope=SCOPE, content=f"Station {i}",
+                                 superseded_by=f"r{i + 1}" if i < 299 else None) for i in range(300)])
+        path = "memories/r184?window="
+        for bad in ("0", "-1", "51", "one"):
+            self.request(path + bad, status=400)
+        queries = []
+        self.store._conn.set_trace_callback(queries.append)
+        try:
+            detail = self.request(path + "2")
+        finally:
+            self.store._conn.set_trace_callback(None)
+        self.assertLess(sum("FROM memories " in stmt for stmt in queries), 30)
+        self.assertEqual(detail["memory"]["id"], "r184")
+        self.assertEqual([r["id"] for r in detail["history"]], [f"r{i}" for i in range(182, 187)])
+        self.assertEqual(detail["older_id"], "r181")
+        self.assertEqual(detail["newer_id"], "r187")
+        oldest = self.request("memories/r0?window=3")
+        self.assertIsNone(oldest["older_id"])
+        self.assertEqual(oldest["newer_id"], "r4")
+        latest = self.request("memories/r299?window=10")
+        self.assertIsNone(latest["newer_id"])
+        self.assertEqual(latest["older_id"], "r288")
+        self.assertEqual(len(self.request("memories/r299")["history"]), 300)
+
+    def test_merged_history_offers_each_path_without_diffing_sibling_records(self):
+        head = self.add("Collect tickets on board.")
+        left = self.add("Tickets are available from the kiosk.")
+        first = self.add("Use a printed ticket.")
+        right = self.store.update(first, "Use an electronic ticket.").id
+        self.store.resolve_conflict(head, left)
+        self.store.resolve_conflict(head, right)
+        next_id = self.store.update(head, "Show your ticket on board.").id
+        writes = self.store._conn.total_changes
+        detail = self.request("memories/" + next_id)
+        merged, current = detail["history"]
+        self.assertEqual((merged["id"], merged["parent_count"]), (head, 2))
+        self.assertNotIn("diff_html", merged)
+        self.assertIn("diff_html", current)
+        path = f"predecessors?id={head}&limit=1"
+        self.request(path, status=401, headers={"Authorization": ""})
+        for invalid in ("&offset=-1", "&limit_other=2", "&id=unknown", "&client=reader"):
+            self.request(path + invalid, status=400)
+        self.request(f"predecessors?id={head}&scope=project/private", status=404)
+        one = self.request(path)
+        two = self.request(path + "&offset=1")
+        self.assertEqual((one["total"], one["more"], one["next_offset"]), (2, True, 1))
+        self.assertEqual((two["more"], two["next_offset"]), (False, None))
+        self.assertEqual({row["id"] for row in one["items"] + two["items"]}, {left, right})
+        self.assertTrue(all(row["status"] == "superseded" for row in one["items"] + two["items"]))
+        earlier = self.request("memories/" + right)["history"]
+        self.assertEqual([row["id"] for row in earlier], [first, right, head, next_id])
+        self.assertNotIn("diff_html", earlier[2])
+        self.assertEqual(self.store._conn.total_changes, writes)
+
     def test_history_diff_compares_only_lesson_summaries(self):
         lesson = {"trigger": "Hidden trigger", "steps": ["Hidden step"]}
         old = self.add("Original <daily> plan", kind="lesson", meta={"lesson": lesson})

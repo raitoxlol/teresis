@@ -8,6 +8,7 @@
 - **Citation checks.** Recheck a saved brief, Ask answer or JSON report in Studio or with `teresis citations`. The `memory_check_citations` tool accepts IDs and revisions. Each reference is current, edited, replaced or unavailable. These checks never return the old text.
 - **Teresis Studio.** Try `teresis ui --demo` for a disposable practice project. Studio adds a project overview, Ask, checkpoint comparisons, copy controls and restore previews. It checks for intervening edits before committing changes.
 - **Conflict review.** Compare competing citations directly in Ask. Keep one version or keep both, then reopen a kept pair in Studio or the owner CLI. Reopening checks the current versions and the original dismissal.
+- **Merged histories.** Follow every direct predecessor of a kept memory with `history --parents` or `memory_history`. Studio lets you inspect each path separately and opens long histories in smaller sections.
 - **Version restore.** `teresis restore` previews an eligible earlier version. Apply its token to create a fresh version while preserving history, current controls and the earliest expiry.
 - **Agent handoffs.** Named clients can find open work, submit a text artifact and verify its exact digest or request a review. A requester approves or returns the exact draft they inspected.
 - **Decision support.** Record alternative groups of required sources, preview the effect of a withdrawal or replacement, and list live blockers. Direct recall flags unsupported decisions and handoffs. Prompt assembly skips them until support returns.

@@ -66,11 +66,10 @@ function showControls() {
   }
 }
 
-function paging(data) {
-  const {offset} = state;
+function paging(data, offset = state.offset, size = pageSize) {
   if (!offset && !data.more) return "";
   const button = (label, to, show) => `<button data-action="page" data-offset="${esc(to)}" ${show ? "" : "disabled"}>${label}</button>`;
-  return `<div class="paging">${button("Previous", Math.max(0, offset - pageSize), offset > 0)}
+  return `<div class="paging">${button("Previous", Math.max(0, offset - size), offset > 0)}
     <span>${data.items.length ? `${offset+1}–${offset+data.items.length}` : 0} of ${esc(data.total)}</span>
     ${button("Next", data.next_offset, data.more)}</div>`;
 }

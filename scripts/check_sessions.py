@@ -129,11 +129,13 @@ def exercise(home):
         refs = writer("ask", query="Where do we meet?")["items"]
         assert writer("check_citations", references=refs)["all_current"]
         old = writer("restore", operation="preview", id=first)
-        editor("remember", key="meeting", content="We meet at North Pier on Sunday.")
+        sunday = editor("remember", key="meeting", content="We meet at North Pier on Sunday.")["id"]
         writer("restore", operation="apply", id=first, token=old["token"], denied=True)
         new = writer("restore", operation="preview", id=first)
         restored = writer("restore", operation="apply", id=first, token=new["token"])
         assert writer("check_citations", references=refs)["items"][0]["current_id"] == restored["id"]
+        parents = writer("history", id=restored["id"], parents=True)
+        assert parents["total"] == 1 and parents["versions"][0]["id"] == sunday
 
         seats = editor("remember", content="90", key="seats")["id"]
         task = editor("remember", content="Print 80 invitations.")["id"]

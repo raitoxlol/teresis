@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import __version__, checkpoints, clients, decisions, dismissals, provenance, restore
+from . import __version__, checkpoints, clients, decisions, dismissals, predecessors, provenance, restore
 from . import lessons as _lessons
 from . import review as _review
 from .diff import word_diff_html
@@ -76,8 +76,9 @@ def _query(raw: str) -> dict[str, str]:
     fields = parse_qs(raw, keep_blank_values=True)
     if "client" in fields or "client_id" in fields:
         raise ValueError("the local inspector does not accept a client identity")
-    if len(fields.get("scope", ())) > 1:
-        raise ValueError("expected one scope")
+    for name in ("scope", "id"):
+        if len(fields.get(name, ())) > 1:
+            raise ValueError(f"expected one {name}")
     return {key: values[0] for key, values in fields.items() if values[0]}
 
 
@@ -159,6 +160,30 @@ def _project_post(store, path, body):
         if str(exc) in (restore._STALE, restore._UNAVAILABLE):
             raise _Conflict(restore._STALE) from exc
         raise
+
+
+def _version_rows(store, mid, window=None):
+    if window is not None and not 1 <= window <= 50:
+        raise ValueError("window must be between 1 and 50")
+    path = store.history(mid, window=window + 1 if window else None) if mid else []
+    if not path:
+        return [], None, None
+    parents = predecessors.counts(store, (m.id for m in path))
+    center = next(i for i, m in enumerate(path) if m.id == mid)
+    start = max(0, center - window) if window else 0
+    end = min(len(path), center + window + 1) if window else len(path)
+    older = path[start - 1].id if start else None
+    newer = path[end].id if end < len(path) else None
+    # A merge has several histories. Show the chosen path up to it, never
+    # present an arbitrary input as the only earlier value of the result.
+    for i in range(start, center + 1):
+        if parents.get(path[i].id, 0) > 1:
+            start, older = i, None
+    rows = _memory_rows(store, path[start:end])
+    for row in rows:
+        if (count := parents.get(row["id"], 0)) > 1:
+            row["parent_count"] = count
+    return rows, older, newer
 
 
 def _browse(store, qs, limit, offset, *, timeline=False):
@@ -435,8 +460,22 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
                         if not clients.is_project_scope(choice["scope"]):
                             choice["resumable"] = False
                     self._json(choices)
+                elif path == "/api/predecessors":
+                    _only_fields(qs, "id", "scope", "limit", "offset")
+                    offset = int(qs.get("offset", 0))
+                    try:
+                        with store._snapshot():
+                            rows, total = store.predecessors(qs.get("id"), scope=scope,
+                                                            limit=int(qs.get("limit", 20)), offset=offset)
+                            items = _memory_rows(store, rows)
+                    except KeyError:
+                        return self._error(404, "no such memory")
+                    end = offset + len(items)
+                    self._json({"items": items, "total": total, "more": end < total,
+                                "next_offset": end if end < total else None})
                 elif path.startswith("/api/memories/"):
-                    self._memory_detail(unquote(path.rsplit("/", 1)[-1]))
+                    window = int(qs["window"]) if "window" in qs else None
+                    self._memory_detail(unquote(path.rsplit("/", 1)[-1]), window)
                 elif path == "/api/recall":
                     kind = qs.get("kind")
                     limit = min(int(qs.get("limit", 25)), 100)
@@ -571,9 +610,9 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
             except Exception as exc:
                 self._error(500, error_text(exc))
 
-        def _memory_detail(self, mid: str) -> None:
+        def _memory_detail(self, mid: str, window: int | None) -> None:
             with store._snapshot():
-                history = _memory_rows(store, store.history(mid)) if mid else []
+                history, older_id, newer_id = _version_rows(store, mid, window)
                 if history:
                     memory = next(r.copy() for r in history if r["id"] == mid)
                     entities = store.entities_for(mid)
@@ -585,9 +624,11 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
             if not history:
                 return self._error(404, "no such memory")
             for older, newer in zip(history, history[1:]):
-                # The compact projection strips the indexed lesson procedure from both sides.
-                newer["diff_html"] = word_diff_html(older["content"], newer["content"])
-            self._json({"memory": memory, "entities": entities, "history": history, "receipt": why})
+                if "parent_count" not in newer:
+                    # The compact projection strips the indexed lesson procedure from both sides.
+                    newer["diff_html"] = word_diff_html(older["content"], newer["content"])
+            self._json({"memory": memory, "entities": entities, "history": history, "receipt": why,
+                        "older_id": older_id, "newer_id": newer_id})
 
     return Handler
 

@@ -119,6 +119,73 @@ async function cancelCitationCheck(p, brief) {
   await click(p, "Close");
 }
 
+async function checkMergedHistory(p) {
+  await p.evaluate(async () => {
+    async function send(path, body) {
+      const response = await fetch("/api/" + path, {method: "POST", headers: {
+        "Content-Type": "application/json", Authorization: "Bearer " + sessionStorage.getItem("teresis_token"),
+      }, body: JSON.stringify(body)});
+      if (!response.ok) throw new Error("Could not set up earlier records");
+      return response.json();
+    }
+    const scope = "project/atlas";
+    const head = await send("memories", {scope, content: "The final route goes via Cedar Avenue."});
+    for (let i = 1; i <= 12; i++) {
+      const old = await send("memories", {scope, key: "route." + i, content: "Earlier route " + i});
+      await send("conflicts/keep", {keep: head.id, other: old.id});
+    }
+    for (let i = 0; i < 26; i++) {
+      await send("memories", {scope, key: "depot", content: "Depot revision " + i});
+    }
+  });
+  await view(p, "browse");
+  await p.locator("#q").fill("Cedar Avenue");
+  await p.locator("#results .memory-row").filter({hasText: "Cedar Avenue"}).click();
+  const editor = p.locator("#panel");
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await p.route("**/api/predecessors?*", release, {times: 1});
+  await click(editor, "12 replaced records");
+  const pending = await held;
+  await click(editor, "Close");
+  await click(p, "New memory");
+  const response = p.waitForResponse("**/api/predecessors?*");
+  await pending.continue();
+  await (await response).finished();
+  await editor.locator("textarea").waitFor();
+  await click(editor, "Close");
+  await p.locator("#results .memory-row").filter({hasText: "Cedar Avenue"}).click();
+  await click(editor, "12 replaced records");
+  await click(editor, "Next");
+  await editor.locator(".paging").filter({hasText: "11–12 of 12"}).waitFor();
+  assert.equal(await editor.locator(".memory-row").count(), 2);
+  assert(await editor.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth));
+  const earlier = await editor.locator(".memory-row .content").first().textContent();
+  await editor.locator(".memory-row").first().click();
+  await editor.locator(".large").filter({hasText: earlier}).waitFor();
+  assert.equal(await button(editor, "Preview restore").count(), 0);
+  await click(editor, "Back to records");
+  await editor.locator(".paging").filter({hasText: "11–12 of 12"}).waitFor();
+  await click(editor, "Previous");
+  await editor.locator(".paging").filter({hasText: "1–10 of 12"}).waitFor();
+  const detailRequests = [];
+  const count = req => { if (req.url().includes("/api/memories/")) detailRequests.push(req.url()); };
+  p.on("request", count);
+  await click(editor, "Back to memory");
+  await editor.locator(".large").filter({hasText: "Cedar Avenue"}).waitFor();
+  p.off("request", count);
+  assert.equal(detailRequests.length, 1);
+  await click(editor, "Close");
+  await p.locator("#q").fill("Depot revision");
+  await p.locator("#results .memory-row").filter({hasText: "Depot revision 25"}).click();
+  await click(editor, "Older versions");
+  await editor.locator(".large").filter({hasText: "Depot revision 4"}).waitFor();
+  await click(editor, "Newer versions");
+  await editor.locator(".large").filter({hasText: "Depot revision 25"}).waitFor();
+  assert.equal(await editor.locator(".versions li").count(), 21);
+  await click(editor, "Close");
+}
+
 async function exercise(url) {
   const p = await openTab(url);
   const peer = await openTab(url);
@@ -323,6 +390,8 @@ async function exercise(url) {
   await p.locator("#results .summary").filter({hasText: "Memories · 20"}).waitFor();
   assert.equal(await p.locator(".memory-row").count(), 20);
 
+  await checkMergedHistory(p);
+
   // Older stores can contain scopes with spaces. Keep their records reachable in Browse.
   await p.evaluate(async () => {
     const response = await fetch("/api/memories", {method: "POST", headers: {
@@ -349,7 +418,7 @@ try {
   browser = await chromium.launch({executablePath: process.env.CHROMIUM});
   await exercise(url);
   assert(!(await readdir(dir)).some(f => f.startsWith("untouched.db")));
-  console.log("Studio OK · 2 sessions, 9 views, 5 widths, stale and successful restores, checkpoints, citations, conflict resolution, search, review and editing");
+  console.log("Studio OK · 2 sessions, 9 views, 5 widths, stale and successful restores, checkpoints, citations, conflict resolution, merged histories, search, review and editing");
 } finally {
   if (browser) await browser.close();
   server.kill("SIGINT");

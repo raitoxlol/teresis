@@ -248,7 +248,8 @@ document.addEventListener("click", e => {
   const button = e.target.closest("button");
   if (!button || button.disabled) return;
   if (button.dataset.conflictAction) return resolveConflict(button);
-  if (button.closest("dialog")) return;
+  // A dialog handler may already have replaced the clicked button.
+  if (e.composedPath().includes(panel)) return;
   const {view, open, entity, action} = button.dataset;
   if (view) navigate(view, button.dataset.query || "");
   else if (open) openMemory(open);

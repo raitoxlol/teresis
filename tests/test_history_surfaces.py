@@ -67,6 +67,16 @@ class ParentHistory(unittest.TestCase):
         legacy = json.loads(self.cli(self.right, "--json"))
         self.assertEqual([r["id"] for r in legacy], [self.first, self.right, self.head])
 
+    def test_version_window_clamps_both_directions_and_respects_access(self):
+        self.assertEqual([v.id for v in self.s.history(self.right, window=0)], [self.right])
+        self.assertEqual([v.id for v in self.s.history(self.right, window=1)], [self.first, self.right, self.head])
+        self.assertEqual(self.s.history(self.secret, allowed=lambda name: name == SCOPE, window=2), [])
+        for value in (-1, 0.25, True):
+            with self.assertRaises(ValueError):
+                self.s.history(self.right, window=value)
+        with self.assertRaises(ValueError):
+            self.s.history(scope=SCOPE, key="booking", window=1)
+
     def test_permissions_and_bad_queries(self):
         query = {"id": self.head, "parents": True}
         for args in ({"parents": True}, {"id": self.head, "limit": 1}, {**query, "key": "seat"},

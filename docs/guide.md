@@ -223,6 +223,24 @@ After reading the pair, append its printed `--reopen ID_A ID_B --token TOKEN` ar
 to `teresis conflicts -s project/atlas`. If the pair changed, list it again before deciding.
 These choices stay in the local database. JSONL and sync omit them.
 
+### Follow a merge
+
+A single record can replace more than one earlier account. In Studio, open the kept
+record and select **Replaced records** to see every input. Open one to follow its own
+history. **Back to records** returns to the same page. For long paths, Studio loads up to
+20 versions on each side of the selected record. Use **Older versions** or **Newer versions**
+to move along the path.
+
+`teresis history ID` follows one path. Use `teresis history ID --parents` for all direct
+predecessors, most recently replaced first. Pass `--limit 10 --offset 0 --json` for a
+page. Continue from `next_offset` while `more` is true. The result includes retained
+records from the same scope and skips forgotten ones. It shows a preview of long text.
+A merge can make a restore ambiguous. In that case you can inspect each record, but
+Teresis will refuse to restore across the merge.
+
+In Python, `store.history(ID, window=20)` limits each side of the path.
+`store.predecessors(ID, limit=10)` returns a page of memories and the total.
+
 ## Wire every agent at once: `teresis setup` + `teresis doctor`
 
 ```bash
@@ -559,6 +577,10 @@ A named client can pass `since` to `memory_resume` and use these tools.
 | `memory_handoff` | [Offer, find, accept, submit and review work](#handing-a-task-to-another-client). |
 | `memory_decision` | [Record a basis, preview impact or inspect current and past support](#rechecking-decisions-after-a-source-changes). |
 
+For merged history, send `{"id": "ID", "parents": true}` to `memory_history`.
+Each page returns `versions`, `total`, `more` and `next_offset`. Use the returned offset,
+since a large record can fill the reply before the requested limit is reached.
+
 `memory_recall` accepts `since`, `until` and `as_of`
 with the same [time rules as the CLI](#find-what-you-saved-during-a-period). Use `"query": ""`
 with a saved-time range to browse newest first.
@@ -773,7 +795,8 @@ curl -s localhost:7077/tools/memory_recall -H "Authorization: Bearer $TERESIS_HT
 
 HTTP exposes the tools available to an unnamed MCP launch, including `memory_ask`,
 `memory_check_citations` and project highlights through `memory_resume`. Named workflows and private checkpoints
-require stdio MCP or Hermes. HTTP binds to 127.0.0.1 by default.
+require stdio MCP or Hermes. HTTP binds to 127.0.0.1 by default. Use `--port 0` to let the
+operating system choose a free port. Teresis prints the address when it starts.
 
 ## Python
 

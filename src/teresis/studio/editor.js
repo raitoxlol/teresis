@@ -263,19 +263,55 @@ function showStats() {
     <p class="subtle">Teresis ${esc(stats.version)} · Press <kbd>/</kbd> to focus search.</p>`);
 }
 
-function versionRow(h, index) {
-  const offer = h.status === "superseded" && h.kind !== "episode" && !h.key?.startsWith("block.") && canResume(h.scope);
+function parentButton(m) {
+  return m.parent_count ? `<button data-parents="${esc(m.id)}" data-scope="${esc(m.scope)}">${m.parent_count} replaced records</button>` : "";
+}
+
+async function openParents(id, scope, offset = 0) {
+  const request = showPanel("Replaced records", "<p>Reading earlier versions…</p>");
+  const limit = 10;
+  try {
+    const data = await api("predecessors?" + new URLSearchParams({id, scope, limit, offset}));
+    if (request !== panelId || !panel.open) return;
+    const records = data.items.map(m => `<button class="memory-row" data-parent="${esc(m.id)}">
+      <span class="row-body"><span class="meta">${badge(m.kind)} Saved ${fmt(m.created_at)}
+        <code>${esc(m.id)}</code></span><span class="content clamp">${esc(m.content)}</span>
+      </span>${icon("right")}</button>`).join("");
+    showPanel("Replaced records", `<div class="section-head">
+      <p class="subtle">Replaced by <code>${esc(id)}</code></p>
+      <button data-open="${esc(id)}">Back to memory</button></div>
+      ${records || empty("No earlier records here")}${paging(data, offset, limit)}`);
+    panel.querySelectorAll("[data-parent]").forEach(button => {
+      button.onclick = () => openMemory(button.dataset.parent, "", () => openParents(id, scope, offset));
+    });
+    panel.querySelectorAll(".paging button").forEach(button => {
+      button.onclick = e => {
+        e.stopPropagation();
+        openParents(id, scope, Number(button.dataset.offset));
+      };
+    });
+  } catch (err) {
+    if (request !== panelId || !panel.open) return;
+    $("#detail").replaceChildren();
+    panelError(err);
+  }
+}
+
+function versionRow(h, index, lastMerge) {
+  const offer = index >= lastMerge && h.status === "superseded" && h.kind !== "episode" &&
+    !h.key?.startsWith("block.") && canResume(h.scope);
   return `<li>
     <div class="meta">${badge(statusLabel(h.status), h.status === "current")}${fmt(h.created_at, true)}</div>
     <p class="diff">${h.diff_html ?? esc(h.content)}</p>
+    ${parentButton(h)}
     ${offer ? `<button data-restore="${index}">Preview restore</button>` : ""}
   </li>`;
 }
 
-async function openMemory(id, notice = "") {
+async function openMemory(id, notice = "", back = null) {
   const request = showPanel("Memory", "<p>Reading memory…</p>");
   try {
-    const {memory: m, receipt, entities, history} = await api(memoryPath(id));
+    const {memory: m, receipt, entities, history, older_id, newer_id} = await api(memoryPath(id) + "?window=20");
     if (request !== panelId || !panel.open) return;
     const active = ["current", "candidate", "needs_recheck"].includes(m.status);
     const origin = receipt?.origin === "user-explicit-tool" ? "Saved by the user" : receipt?.said;
@@ -289,9 +325,14 @@ async function openMemory(id, notice = "") {
       <button id="pin">${m.pinned ? "Unpin" : "Pin"}</button><button id="forget" class="quiet">Forget</button></div>` : "";
     const warning = m.status === "needs_recheck" ? "Supporting evidence has changed. Check this decision before relying on it." :
       (receipt?.stale?.length || receipt?.stale_whole ? "Newer records may have replaced information in this conversation." : "");
-    const versions = history.length > 1 ? `<section><h3>Versions · ${history.length}</h3>
-      <ol class="versions">${history.map(versionRow).reverse().join("")}</ol></section>` : "";
+    const lastMerge = history.reduce((last, row, i) => row.parent_count ? i : last, -1);
+    const label = older_id || newer_id ? "Nearby versions" : `Versions · ${history.length}`;
+    const versions = history.length > 1 ? `<section><div class="section-head"><h3>${label}</h3>
+      ${newer_id ? `<button data-open="${esc(newer_id)}">Newer versions</button>` : ""}</div>
+      <ol class="versions">${history.map((v, i) => versionRow(v, i, lastMerge)).reverse().join("")}</ol>
+      ${older_id ? `<button class="older" data-open="${esc(older_id)}">Older versions</button>` : ""}</section>` : parentButton(m);
     showPanel("Memory", `<div class="stack">
+      ${back ? '<div><button id="back">Back to records</button></div>' : ""}
       ${notice ? `<p class="subtle" role="status">${esc(notice)}</p>` : ""}
       <div class="meta">${badge(m.kind)}${badge(statusLabel(m.status), m.status === "current")}
         ${m.pinned ? badge("Pinned") : ""}${esc(m.scope)}</div>
@@ -321,6 +362,10 @@ async function openMemory(id, notice = "") {
         button.textContent = "Select the ID below";
       }
     };
+    if (back) $("#back").onclick = back;
+    panel.querySelectorAll("[data-parents]").forEach(button => {
+      button.onclick = () => openParents(button.dataset.parents, button.dataset.scope);
+    });
     panel.querySelectorAll("[data-restore]").forEach(button => {
       button.onclick = () => previewRestore(m.scope, history[button.dataset.restore].id);
     });
