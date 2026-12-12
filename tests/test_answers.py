@@ -272,6 +272,11 @@ class AnswerTests(unittest.TestCase):
                                              ("e", None, "Mercury uses port 3000"), ("f", None, "Atlas uses MySQL"),
                                              ("g", None, "Atlas uses SQLite")]])
         self.assertEqual(set(self.ask("Vim")["conflicts"][0]["ids"]), {"a", "b"})
+        for question in ("Is my editor Vim or Helix?", "Is my editor vim or helix?"):
+            compared = self.ask(question)
+            self.assertEqual(compared["status"], "needs_review")
+            self.assertEqual({m["id"] for m in compared["items"]}, {"a", "b"})
+        self.assertEqual(self.ask("Is my editor Vim or Emacs?")["status"], "no_match")
         result = self.ask("Atlas port")
         self.assertEqual(len(result["conflicts"]), 1)
         self.assertEqual(set(result["conflicts"][0]["ids"]), {"c", "d"})

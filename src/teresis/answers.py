@@ -49,11 +49,15 @@ def _project(view, m):
     return replace(m, content=body, tags=[])
 
 
-def _relevant(names, terms, m):
+def _words(m):
     # Tags and the lesson search suffix can retrieve a row but cannot justify citing it.
     visible = m.content + " " + (m.key or "")
-    words = text.tokens(visible) + text.tokens(re.sub(r"[._/-]", " ", m.key or ""))
-    if names and not names.issubset(words):
+    return text.tokens(visible) + text.tokens(re.sub(r"[._/-]", " ", m.key or ""))
+
+
+def _relevant(names, terms, m):
+    words = _words(m)
+    if names and names.isdisjoint(words):
         return False
     matches = sum(any(evidence.term_covers(q, w) for w in words) for q in terms)
     return matches >= min(2, len(terms))
@@ -176,6 +180,15 @@ def _collect(store, query, terms, scopes, profile):
     for a, b in combinations(records.values(), 2):
         if reason := _edge(a, b, dismissed):
             conflicts.append({"ids": [a.memory.id, b.memory.id], "reason": reason})
+
+    if len(names) > 1:
+        # "Is my editor Vim or Helix?" can name one value from each side.
+        keep = set()
+        for group in _groups(conflicts, records):
+            if names.issubset(word for mid in group for word in _words(records[mid].memory)):
+                keep.update(group)
+        records = {mid: r for mid, r in records.items() if mid in keep}
+        conflicts = [pair for pair in conflicts if pair["ids"][0] in keep]
 
     items = {}
     for mid, record in records.items():
