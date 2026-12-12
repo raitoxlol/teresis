@@ -689,6 +689,9 @@ class MemoryStore:
                     return RememberResult(_capture_id, "withdrawn" if previous[0] is not None else "duplicate")
             if replaces:
                 _check_revision(c, replaces, _expected_revision)
+            if (key or "").startswith("block."):
+                from . import blocks
+                blocks.check_slot(self, scope, key, replaces)
             # Explicit corrections must supersede the target even when their text exists elsewhere.
             dup = None if replaces or _capture_id else c.execute(
                 f"SELECT * FROM memories m WHERE scope=? AND content_hash=? AND kind=? AND {active}",
@@ -824,6 +827,8 @@ class MemoryStore:
         from . import claims
         matches = []
         for row in rows:
+            if row["pinned"] and (row["key"] or "").startswith("block."):
+                continue  # Only an explicit edit may replace a named block.
             if claims.relation(row["content"], content) == "correct":
                 strict = claims.relation(row["content"], content, allow_cue_relaxation=False) == "correct"
                 matches.append((row, strict))
@@ -988,6 +993,8 @@ class MemoryStore:
         new_seq = T.term_seq(content)
         new_pol = T.polarity(content)
         for row in rows:
+            if row["pinned"] and (row["key"] or "").startswith("block."):
+                continue
             if T.polarity(row["content"]) != new_pol:
                 continue
             old_terms = T.term_set(row["content"])

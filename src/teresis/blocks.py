@@ -28,8 +28,8 @@ def _name(value: str) -> str:
     return name
 
 
-def _scope(scope: str) -> str:
-    if not isinstance(scope, str) or not scope.strip(" /"):
+def clean_scope(scope: str) -> str:
+    if not isinstance(scope, str) or not scope.replace("/", "").strip():
         raise ValueError("expected a block scope")
     from .store import _BAD_SCOPE
 
@@ -84,8 +84,15 @@ def _record(store: MemoryStore, scope: str, name: str) -> Memory | None:
     return Memory.from_row(rows[0]) if rows else None
 
 
+def check_slot(store: MemoryStore, scope: str, key: str, replaces: str | None) -> None:
+    """A normal keyed write cannot silently take over an existing block or vice versa."""
+    current = _record(store, scope, key[6:])
+    if current and current.id != replaces:
+        raise BlockConflict("this block key is in use. Edit the existing record or choose a new name")
+
+
 def get(store: MemoryStore, name: str, scope: str, allowed: Callable[[str], bool] | None):
-    scope = _scope(scope)
+    scope = clean_scope(scope)
     if allowed is not None and not allowed(scope):
         return None
     current = _record(store, scope, _name(name))
@@ -119,7 +126,7 @@ def _target(store, scope, name, allowed, expected_revision, expect_new=False):
 def save(store: MemoryStore, name: str, content: str, *, scope: str, max_chars: int | None, append: bool,
          source: str | None, meta: dict[str, Any] | None, allowed: Callable[[str], bool] | None,
          expected_revision: str | None, expect_new: bool):
-    scope, name = _scope(scope), _name(name)
+    scope, name = clean_scope(scope), _name(name)
     if type(expect_new) is not bool or type(append) is not bool:
         raise ValueError("expect_new and append must be booleans")
     if expect_new and expected_revision is not None:
@@ -160,10 +167,19 @@ def save(store: MemoryStore, name: str, content: str, *, scope: str, max_chars: 
 
 def delete(store: MemoryStore, name: str, scope: str, hard: bool,
            allowed: Callable[[str], bool] | None, expected_revision: str | None) -> int:
-    scope, name = _scope(scope), _name(name)
-    with store._write():
+    scope, name = clean_scope(scope), _name(name)
+    with store._write() as conn:
         current = _target(store, scope, name, allowed, expected_revision)
-        if not current:
+        if not hard:
+            return store.forget(current.id, expected_revision=current.revision) if current else 0
+        # Forgetting and reusing a name creates separate chains. Purge the named blocks,
+        # including forgotten versions, without following a merge into a different key.
+        rows = conn.execute("SELECT * FROM memories WHERE scope=? AND key=? AND pinned=1 AND kind='fact'",
+                            (scope, f"block.{name}"))
+        ids = [m.id for m in map(Memory.from_row, rows) if is_block(m)]
+        if not ids:
             return 0
-        return store.forget(current.id, hard=hard, expected_revision=current.revision,
-                            allowed=lambda other: other == scope)
+        count = store._hard_delete(conn, ids, cascade=False)
+        if count:
+            store._pending_scrub = True
+        return count

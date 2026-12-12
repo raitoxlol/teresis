@@ -1295,8 +1295,12 @@ class Server:
             allowed = self._scope_ok if self._restricted() else None
             return _fmt(mems), {**_memory_results(mems, store=s, allowed=allowed), "anchor_id": anchor.id}
         if name == "memory_blocks":
+            from .blocks import clean_scope
+
             if a.keys() - _ARG_NAMES[name]:
                 raise ValueError("unexpected argument to memory_blocks")
+            if "scope" in a:
+                a = {**a, "scope": clean_scope(a["scope"])}
             action = a.get("action", "list")
             if "expected_revision" in a and (not isinstance(a["expected_revision"], str)
                                              or not a["expected_revision"].strip()):
@@ -1321,10 +1325,7 @@ class Server:
             bname = a.get("name")
             if not isinstance(bname, str) or not bname.strip():
                 raise ValueError(f"memory_blocks action={action!r} needs name")
-            sc = self._scope(a)
-            if not isinstance(sc, str) or not sc.strip(" /"):
-                raise ValueError("expected a block scope")
-            sc = sc.strip("/")
+            sc = a["scope"] if "scope" in a else clean_scope(self.write_scope)
             if action == "get":
                 self._require_scopes(sc)
                 b = s.get_block(bname, scope=sc, allowed=self._scope_ok)

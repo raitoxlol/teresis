@@ -219,6 +219,8 @@ def _read_records(store, args) -> int:
 
 
 def _block_command(store, args) -> int:
+    from . import blocks
+
     action = args.action
     if action != "list" and not args.name:
         raise ValueError(f"blocks {action} needs a block name")
@@ -227,7 +229,9 @@ def _block_command(store, args) -> int:
     if action not in ("set", "append") and (args.expect_new or args.max_chars is not None):
         raise ValueError("--expect-new and --max-chars require blocks set or append")
     client = _clients.clean_id(args.acting_client) if args.acting_client is not None else None
-    scope = _clients.clean_scope(args.scope) if client else args.scope
+    scope = blocks.clean_scope(args.scope)
+    if client:
+        scope = _clients.clean_scope(scope)
     if action in ("list", "get"):
         if args.expected_revision is not None:
             raise ValueError("--expected-revision requires blocks set, append or delete")
@@ -241,7 +245,7 @@ def _block_command(store, args) -> int:
                     raise ValueError(f"not found: {args.name}")
                 records = [item]
             else:
-                records = store.list_blocks(scope or None, inherit=not args.no_inherit, allowed=allowed)
+                records = store.list_blocks(scope, inherit=not args.no_inherit, allowed=allowed)
         if args.json:
             print(json.dumps(records[0] if action == "get" else records, indent=2))
         elif not records:

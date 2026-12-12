@@ -281,3 +281,15 @@ class Blocks(unittest.TestCase):
         self.store.resolve_conflict(block["id"], other, action="keep")
         self.assertEqual(self.tool("delete")["deleted"], 1)
         self.assertIsNotNone(self.store.get(other))
+
+    def test_unkeyed_corrections_and_refinements_leave_named_blocks_in_place(self):
+        cases = (
+            ("database", "Atlas uses PostgreSQL 14", "Atlas now uses PostgreSQL 16"),
+            ("birds", "The listed birds are robins and eagles.", "The listed birds are robins and eagles plus herons."),
+        )
+        for name, original, other in cases:
+            with self.subTest(name=name):
+                first = self.store.set_block(name, original, scope=SCOPE)
+                self.store.remember(other, scope=SCOPE)
+                self.assertFalse(self.store.get(first["id"]).retired)
+                self.assertEqual(self.store.get_block(name, scope=SCOPE)["content"], original)
