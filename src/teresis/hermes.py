@@ -38,7 +38,7 @@ from . import review as _review
 from . import secrets as _secrets
 from . import threats as _threats
 from . import evidence as _evidence
-from .mcp import TOOLS, Server, why_reply
+from .mcp import TOOLS, WORKFLOW_TOOLS, Server, why_reply, workflow_write
 from .store import MemoryStore, default_db_path  # noqa: F401  (default_db_path kept for importers)
 # Disk-side setup helpers live in hermes_setup; re-exported so existing imports keep working.
 from .hermes_setup import (  # noqa: F401
@@ -352,8 +352,8 @@ def _min_score(config: Dict[str, Any], default: float = 0.45) -> float:
         return default
 
 
-def _openai_schemas() -> List[Dict[str, Any]]:
-    return [{"name": t["name"], "description": t["description"], "parameters": t["inputSchema"]} for t in TOOLS]
+def _openai_schemas(client=None) -> List[Dict[str, Any]]:
+    return [{"name": t["name"], "description": t["description"], "parameters": t["inputSchema"]} for t in (TOOLS + WORKFLOW_TOOLS if client else TOOLS)]
 
 
 class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
@@ -912,7 +912,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 
     # -- tools -------------------------------------------------------------
     def get_tool_schemas(self) -> List[Dict[str, Any]]:
-        return _openai_schemas()
+        return _openai_schemas(self._config.get("client"))
 
     def _why_packets(self) -> str:
         this_ids = list(self._last_ids)
@@ -995,7 +995,9 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         is_block_write = (tool_name == "memory_blocks"
                           and str((args or {}).get("action") or "list") not in ("list", "get"))
         is_revocation = tool_name == "memory_lesson" and (args or {}).get("action") == "revoke"
-        if (tool_name in _WRITE_TOOLS or is_block_write or is_revocation) and not self._write_enabled:
+        if not self._write_enabled and (
+            tool_name in _WRITE_TOOLS or is_block_write or is_revocation or workflow_write(tool_name, args)
+        ):
             return json.dumps({"error": "memory writes are disabled in this agent context (subagent/cron/flush)"})
         try:
             args = dict(args or {})

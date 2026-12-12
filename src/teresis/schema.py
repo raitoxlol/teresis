@@ -9,6 +9,46 @@ from pathlib import Path
 SCHEMA_VERSION = 4
 _PORTER_TOKENIZER = "tokenize='porter unicode61 remove_diacritics 2'"
 
+# Only integer row addresses survive in the change window, including after a hard delete.
+# A reader that falls behind the window rebuilds from its own visible snapshot.
+INDEX_CHANGE_WINDOW = 2048
+INDEX_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS index_changes (
+    seq INTEGER PRIMARY KEY,
+    rid INTEGER NOT NULL,
+    tag INTEGER NOT NULL DEFAULT (random()),
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE TRIGGER IF NOT EXISTS index_changes_trim AFTER INSERT ON index_changes BEGIN
+    DELETE FROM index_changes WHERE seq = new.seq - {INDEX_CHANGE_WINDOW};
+END;
+-- REPLACE can delete a different rowid without firing its DELETE trigger
+-- when recursive_triggers is off (SQLite's default on other connections).
+CREATE TRIGGER IF NOT EXISTS index_mem_replace BEFORE INSERT ON memories BEGIN
+    INSERT INTO index_changes(rid, deleted) SELECT rowid, 1 FROM memories WHERE id=new.id;
+END;
+CREATE TRIGGER IF NOT EXISTS index_mem_rekey BEFORE UPDATE OF id ON memories WHEN old.id IS NOT new.id BEGIN
+    INSERT INTO index_changes(rid, deleted) SELECT rowid, 1 FROM memories WHERE id=new.id;
+END;
+CREATE TRIGGER IF NOT EXISTS index_mem_insert AFTER INSERT ON memories BEGIN
+    INSERT INTO index_changes(rid) VALUES(new.rowid);
+END;
+CREATE TRIGGER IF NOT EXISTS index_mem_delete AFTER DELETE ON memories BEGIN
+    INSERT INTO index_changes(rid, deleted) VALUES(old.rowid, 1);
+END;
+CREATE TRIGGER IF NOT EXISTS index_mem_update AFTER UPDATE OF rowid, oid, _rowid_, id, scope, kind,
+    content, tags, key, expires_at, created_at, deleted_at, superseded_at, superseded_by ON memories
+WHEN old.rowid IS NOT new.rowid OR old.id IS NOT new.id OR old.scope IS NOT new.scope
+  OR old.kind IS NOT new.kind OR old.content IS NOT new.content OR old.tags IS NOT new.tags
+  OR old.key IS NOT new.key OR old.expires_at IS NOT new.expires_at
+  OR old.created_at IS NOT new.created_at OR old.deleted_at IS NOT new.deleted_at
+  OR old.superseded_at IS NOT new.superseded_at OR old.superseded_by IS NOT new.superseded_by
+BEGIN
+    INSERT INTO index_changes(rid, deleted) SELECT old.rowid, 1 WHERE old.rowid != new.rowid;
+    INSERT INTO index_changes(rid) VALUES(new.rowid);
+END;
+"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS memories (
     id            TEXT PRIMARY KEY,
@@ -103,7 +143,7 @@ CREATE TABLE IF NOT EXISTS relations (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS relations_unique ON relations(evidence_id, predicate, subject, object);
 CREATE INDEX IF NOT EXISTS relations_scope_pred ON relations(scope, predicate);
-"""
+""" + INDEX_SCHEMA
 
 
 def _add_link_explicit(conn: sqlite3.Connection) -> bool:
