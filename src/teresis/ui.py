@@ -789,7 +789,7 @@ def make_handler(store: MemoryStore, token: str | None = None):
                 if path.startswith("/api/memories/") and path.endswith("/promote"):
                     mid = unquote(path[len("/api/memories/"):-len("/promote")])
                     mem = store.get(mid)
-                    if mem is None or mem.deleted_at or mem.superseded_by:
+                    if mem is None or mem.retired:
                         return self._error(404, "no active memory")
                     if mid not in {row["id"] for row in _review.queue(store)}:
                         return self._error(409, "memory is not awaiting review")

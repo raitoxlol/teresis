@@ -645,7 +645,7 @@ def _explain_misses(store, p: Packet, episode_stage: str, shadowed_user_keys: Se
             continue
         seen.add(m.id)
         episode = m.kind == "episode"
-        if m.deleted_at:
+        if m.deleted_at is not None:
             reason = FORGOTTEN
         elif m.scope not in allowed or (episode and m.scope != agent):
             reason = OUT_OF_SCOPE

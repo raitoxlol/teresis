@@ -741,7 +741,7 @@ class MemoryStore:
         old = self.get(memory_id)
         if expected_revision is not None and old is not None and old.revision != str(expected_revision):
             raise RevisionConflict(memory_id, old.revision, str(expected_revision), old.superseded_by)
-        if old is None or old.superseded_by or old.deleted_at:
+        if old is None or old.retired:
             raise KeyError(f"no active memory {memory_id!r}")
         if content is None or content.strip() == old.content:
             if "expires_at" in changes and changes["expires_at"] is not None \
@@ -1194,7 +1194,7 @@ class MemoryStore:
         raw = (ref or "").strip()
         if not raw:
             return None
-        ok = (lambda m: m is not None and not m.deleted_at and (allowed is None or allowed(m.scope)))
+        ok = (lambda m: m is not None and m.deleted_at is None and (allowed is None or allowed(m.scope)))
         if not raw.startswith("memory://"):
             m = self.get(raw)
             return m if ok(m) else None
@@ -1234,7 +1234,7 @@ class MemoryStore:
                  allowed: Callable[[str], bool] | None = None) -> list[Memory]:
         """Chronological window of active memories around ``memory_id`` in the same scope."""
         anchor = self.resolve_uri(memory_id, allowed=allowed)
-        if anchor is None or anchor.deleted_at:
+        if anchor is None:
             return []
         before = max(0, min(50, int(before)))
         after = max(0, min(50, int(after)))
@@ -2325,8 +2325,7 @@ class MemoryStore:
         if keep_id == other_id:
             raise ValueError("conflict resolution needs two different memories")
         m_keep, m_other = self.get(keep_id), self.get(other_id)
-        if (m_keep is None or m_other is None or m_keep.deleted_at or m_other.deleted_at
-                or m_keep.superseded_by or m_other.superseded_by):
+        if m_keep is None or m_other is None or m_keep.retired or m_other.retired:
             raise KeyError("both memories must be active and different")
         if allowed is not None and not (allowed(m_keep.scope) and allowed(m_other.scope)):
             raise KeyError("both memories must be active and different")
@@ -2998,7 +2997,7 @@ class MemoryStore:
                             tgt = c.execute("SELECT superseded_by FROM memories WHERE id=?", [new_sup]).fetchone()
                             if tgt is not None and tgt["superseded_by"] == d["id"]:
                                 new_sup = None
-                        new_del = d.get("deleted_at") if not local["deleted_at"] else None
+                        new_del = d.get("deleted_at") if local["deleted_at"] is None else None
                         if new_sup or new_del is not None:
                             c.execute(
                                 "UPDATE memories SET superseded_by=COALESCE(superseded_by, ?),"

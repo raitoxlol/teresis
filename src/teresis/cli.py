@@ -29,7 +29,7 @@ def _print_mems(mems, as_json: bool, show_diff: bool = False) -> None:
     for m in mems:
         meta = f"{m.kind} · {m.scope}" + (f" · key={m.key}" if m.key else "")
         score = f" · {m.score:.3f}" if m.score is not None else ""
-        state = " · SUPERSEDED" if m.superseded_by else (" · DELETED" if m.deleted_at else "")
+        state = " · SUPERSEDED" if m.superseded_by else (" · DELETED" if m.deleted_at is not None else "")
         print(f"{m.id}  [{meta}{score}{state}]\n    {m.content}")
         if show_diff and previous is not None:
             changes = word_diff(previous.content, m.content)
@@ -666,7 +666,7 @@ def main(argv: list[str] | None = None) -> int:
                 if not args.name:
                     p.error("blocks get needs a block name")
                 m = store.resolve_uri(f"memory://{args.scope}/block.{store._clean_block_name(args.name)}")
-                if m is None or m.deleted_at:
+                if m is None or m.deleted_at is not None:
                     print(f"not found: {args.name}", file=sys.stderr)
                     return 1
                 b = store._block_dict(m)
@@ -801,7 +801,7 @@ def main(argv: list[str] | None = None) -> int:
             flagged = []
             now = store.clock()
             for rec in store.export():
-                if rec.get("deleted_at") or rec.get("superseded_by"):
+                if rec.get("deleted_at") is not None or rec.get("superseded_by") is not None:
                     continue
                 kind, meta, source = rec.get("kind") or "", rec.get("meta") or {}, rec.get("source") or ""
                 reviewed = meta.get("promoted_by") in {"review", "ui-review"}

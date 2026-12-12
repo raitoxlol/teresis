@@ -116,7 +116,7 @@ def add_sighting(meta: dict[str, Any], session_id: str, ts: float, *, cap: int =
 def promote(store: MemoryStore, memory_id: str, by: str = "review") -> Memory:
     """Turn a candidate (or unreviewed auto row) into a standing memory. Raises KeyError if not active."""
     mem = store.get(memory_id)
-    if mem is None or mem.deleted_at or mem.superseded_by:
+    if mem is None or mem.retired:
         raise KeyError(f"no active memory {memory_id!r}")
     kind = mem.meta.get("candidate_kind") or (mem.kind if not P.is_candidate(mem.kind) else "fact")
     changes: dict[str, Any] = {

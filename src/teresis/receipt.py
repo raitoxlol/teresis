@@ -33,7 +33,7 @@ def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
         return None
     meta = m.meta or {}
     origin = P.effective_origin(meta, m.source, m.kind)
-    if m.deleted_at:
+    if m.deleted_at is not None:
         status = "forgotten"
     elif m.superseded_by:
         status = "superseded"

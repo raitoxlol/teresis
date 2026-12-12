@@ -685,7 +685,7 @@ def _head(store: MemoryStore, memory_id: str) -> Memory | None:
     while cur is not None and cur.superseded_by and cur.id not in seen:
         seen.add(cur.id)
         cur = store.get(cur.superseded_by)
-    if cur is None or cur.superseded_by or cur.deleted_at:
+    if cur is None or cur.retired:
         return None
     return cur
 
@@ -702,7 +702,7 @@ def _forgotten(store: MemoryStore, memory_id: str) -> bool:
         if nxt is None:
             return store.is_tombstoned(m.superseded_by)
         m = nxt
-    return bool(m is not None and m.deleted_at)
+    return m is not None and m.deleted_at is not None
 
 
 def _first_created(store: MemoryStore, m: Memory) -> float:
@@ -929,7 +929,7 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
                 out["unchanged"] += 1
                 continue
             entry = {"id": mid, "path": rel, "content": body}
-            if (m is None or m.superseded_by or m.deleted_at
+            if (m is None or m.retired
                     or n.fm.get("revision") not in
                     (m.revision, *getattr(m, "legacy_revisions", (m.legacy_revision,)))):
                 entry["reason"] = ("no memory with this id in this database" if m is None else
@@ -1009,7 +1009,7 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
         if mid in seen_ids or not _safe_rel(info.get("path")):
             continue
         m = store.get(mid)
-        if m is None or m.superseded_by or m.deleted_at or not _in_scope(m.scope, scope):
+        if m is None or m.retired or not _in_scope(m.scope, scope):
             continue
         rel = str(info.get("path") or "")
         if rel and (_exists(root / rel) or _under(rel, bad_dirs)):

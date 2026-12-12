@@ -756,7 +756,7 @@ class Server:
             default_sc = self._scope({}) if not self._restricted() else None
             for mid in ids:
                 m = s.resolve_uri(mid, default_scope=default_sc, allowed=self._scope_ok)
-                if m is None or m.deleted_at or not self._scope_ok(m.scope):
+                if m is None or m.deleted_at is not None or not self._scope_ok(m.scope):
                     missing.append(mid)  # unreadable is reported like absent: no existence oracle
                 else:
                     found.append(self._hide_successor(m))
@@ -775,7 +775,7 @@ class Server:
             before = _clamp_int(a.get("before", 3), 0, 20)
             after = _clamp_int(a.get("after", 3), 0, 20)
             anchor = s.resolve_uri(ref, allowed=self._scope_ok)
-            if anchor is None or anchor.deleted_at or not self._scope_ok(anchor.scope):
+            if anchor is None or anchor.deleted_at is not None or not self._scope_ok(anchor.scope):
                 return "No matching memory in scope.", {"memories": [], "anchor_id": None}
             mems = s.timeline(anchor.id, before=before, after=after, allowed=self._scope_ok)
             if not mems:
@@ -802,7 +802,7 @@ class Server:
             if action == "get":
                 self._require_scopes(sc)
                 m = s.resolve_uri(f"memory://{sc}/block.{s._clean_block_name(bname)}", allowed=self._scope_ok)
-                if m is None or m.deleted_at or not self._scope_ok(m.scope):
+                if m is None or m.deleted_at is not None or not self._scope_ok(m.scope):
                     return f"Block '{bname}' not found.", {"block": None}
                 b = s._block_dict(m)
                 return (f"[{_rendering.prompt_label(b['name'])}] ({b['chars']}/{b['max_chars']} chars,"

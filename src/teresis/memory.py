@@ -34,7 +34,7 @@ def revision_of(memory_id: str, scope: str, kind: str, key: str | None, content:
     (third)."""
     tag_list = tags.split() if isinstance(tags, str) else list(tags or ())
     parts: list[Any] = [memory_id, scope, kind, key or "", content, sorted(tag_list), bool(pinned),
-                        superseded_by or "", bool(deleted_at)]
+                        superseded_by or "", deleted_at is not None]
     if importance is not None or provenance is not None:
         imp = float(importance if importance is not None else 0.5)
         # Values that round to 4 places hash exactly as before; any finer change still counts.
@@ -79,6 +79,11 @@ class Memory:
         d["meta"] = json.loads(d.get("meta") or "{}")
         d["pinned"] = bool(d.get("pinned"))
         return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
+
+    @property
+    def retired(self) -> bool:
+        """Replaced or deleted. Expiry is evaluated separately at the requested time."""
+        return self.superseded_by is not None or self.deleted_at is not None
 
     @property
     def agent(self) -> str | None:
@@ -133,7 +138,8 @@ class Memory:
             # across memories. Full form (export/restore) keeps them.
             from .strength import public_meta
             d["meta"] = public_meta(d.get("meta"))
-            d = {k: v for k, v in d.items() if v not in (None, [], {}, False, 0) or k in ("importance",)}
+            d = {k: v for k, v in d.items() if v not in (None, [], {}, False, 0)
+                 or k == "importance" or (v is not None and k in ("deleted_at", "superseded_at", "expires_at"))}
         return d
 
 
