@@ -1005,10 +1005,13 @@ Re-scores the top first-stage candidates with a local ONNX cross-encoder (no clo
 
 [Everett](https://www.raitox.tech/everett) coordinates coding-agent sessions. It is built to save
 every fact learned with `everett learn` (or the `everett_learn` MCP tool) to the Teresis `memory.db`,
-by default `~/.local/share/teresis/memory.db`, under scope `global` or `project/<name>`. Hermes,
-the Teresis CLI and the Teresis MCP server read the same file, so those facts are recallable from
-any MCP client wired to Teresis, and `everett recall` finds facts Teresis clients saved in the
-same scopes. Everett's compact 300-word core itself stays in its own files under
+by default `~/.local/share/teresis/memory.db`, under scope `global` or `project/<name>`. To share
+a fact, give the CLI, MCP server and Hermes provider the same database path and access to the
+scope where you saved it. Hermes normally uses a profile-specific file. See the
+[shared database example](#can-hermes-claude-code-and-codex-use-the-same-database) for `--db`
+and scope settings. `everett recall` can find facts saved to that file in matching scopes.
+
+Everett's compact 300-word core itself stays in its own files under
 `~/.everett/core/`. Everett writes with a Rust port of the store (keyword and fuzzy matching, no
 vectors); `EVERETT_MEMORY_DB` picks another path or `off`. See Everett's
 [memory docs](https://github.com/raitoxlol/everett/blob/main/docs/memory.md).

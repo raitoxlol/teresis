@@ -72,10 +72,10 @@ function Keeps() {
           <article className="keep span-4">
             <div className="keep__art" aria-hidden="true">
               <img className="keep__ground" src={`${BASE}art/backdrop-night.webp`} {...sources('backdrop-night', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
-              <div className="zero"><b>0</b><span>AI calls to save a fact</span></div>
+              <div className="zero"><b>0</b><span>LLM calls to save a fact</span></div>
             </div>
             <h3>Local memory in SQLite</h3>
-            <p>Teresis saves facts without calling a model. Your agent uses tokens when it reads them.</p>
+            <p>By default, saving a fact needs no model. Your agent uses tokens when it reads the fact.</p>
           </article>
         </div>
         <p className="keeps__proof" id="benchmarks">
@@ -92,6 +92,8 @@ const METHODS = ['Hermes Agent', 'MCP clients', 'Try with uv'] as const;
 function Install() {
   const [method, setMethod] = useState<typeof METHODS[number]>('Hermes Agent');
   const [skipTurns, setSkipTurns] = useState(false);
+  const [interactive, setInteractive] = useState(false);
+  useEffect(() => setInteractive(true), []);
   const commands = {
     'Hermes Agent': [BREW, `teresis hermes install --activate --profile default${skipTurns ? ' --no-capture-turns' : ''}`, 'hermes --profile default memory status'],
     'MCP clients': [BREW, SETUP_MCP, 'teresis doctor --proof'],
@@ -104,7 +106,7 @@ function Install() {
         <div className="grid">
           <div className="install__text span-5">
             <h2 id="install-title">Install <em>Teresis.</em></h2>
-            <p>Free and open source for macOS and Linux. No account or API key required.</p>
+            <p>Teresis costs $0 on macOS and Linux. Your agent’s model may cost extra.</p>
             <div className="methods" role="group" aria-label="Installation method">
               {METHODS.map((name) => (
                 <button key={name} type="button" onClick={() => setMethod(name)} aria-pressed={name === method}>{name}</button>
@@ -113,11 +115,15 @@ function Install() {
             {method === 'Hermes Agent' ? (
               <>
                 <p>Run these commands with Homebrew. Look for <code className="nowrap">Provider: teresis</code>, then start a new session.</p>
-                <p>A new install saves turns locally by default. Check the box to stop future capture.</p>
-                <label className="capture">
-                  <input type="checkbox" checked={skipTurns} onChange={(event) => setSkipTurns(event.target.checked)} />
-                  Turn off conversation capture
-                </label>
+                <p>A fresh install saves conversations locally by default.</p>
+                {interactive ? (
+                  <label className="capture">
+                    <input type="checkbox" checked={skipTurns} onChange={(event) => setSkipTurns(event.target.checked)} />
+                    Turn off conversation capture
+                  </label>
+                ) : (
+                  <p>To stop future capture, add <code>--no-capture-turns</code> to the second command.</p>
+                )}
               </>
             ) : method === 'MCP clients' ? (
               <p>Connect Claude Code, Codex and Cursor on this machine. Restart the clients, then <a className="link" href={`${BASE}claude-code-codex-shared-memory`}>test a shared fact</a>.</p>
