@@ -290,12 +290,14 @@ TOOLS: list[dict[str, Any]] = [
 _WORKFLOW_ARGS = {
     "memory_handoff": {"offer": {"id", "expected_sha256"}, "accept": {"id"}, "submit": {"id", "content"},
                        "verify": {"id", "artifact_id"}, "resume": set()},
-    "memory_decision": {"record": {"id", "basis"}, "inspect": {"id"}, "recheck": set()},
+    "memory_decision": {"record": {"id", "basis"}, "inspect": {"id"}, "recheck": set(), "list": set()},
 }
-_WORKFLOW_READS = {"resume", "inspect", "recheck"}
+_WORKFLOW_READS = {"resume", "inspect", "recheck", "list"}
 _TERM = {"type": "object", "properties": {
     "source_id": {"type": "string"}, "rule": {"enum": ["receipt", "same_text", "at_least"]},
     "minimum": {"type": "integer"}}, "required": ["source_id"], "additionalProperties": False}
+_PAGE = {"limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT},
+         "offset": {"type": "integer", "minimum": 0}}
 WORKFLOW_TOOLS = [
     {"name": name, "description": description, "inputSchema": {
         "type": "object", "properties": {
@@ -307,10 +309,11 @@ WORKFLOW_TOOLS = [
          "or independently verify one saved artifact.", {
              "expected_sha256": {"type": "string"}, "artifact_id": {"type": "string"},
              "content": {"type": "string", "maxLength": 4000}}),
-        ("memory_decision", "Record alternative sufficient groups of source checks. Inspect current support "
+        ("memory_decision", "Record sufficient sets of source checks. List live blockers including expiry, inspect a basis "
          "or recheck supported-to-unsupported changes after a cursor or by changed receipt.", {
              "basis": {"type": "array", "items": {"type": "array", "items": _TERM}},
-             "changed_id": {"type": "string"}, "after": {"type": "integer", "minimum": 0}}))
+             "changed_id": {"type": "string"}, "after": {"type": "integer", "minimum": 0},
+             "state": {"type": "string", "enum": ["blocked", "supported", "all"]}, **_PAGE}))
 ]
 
 
@@ -911,7 +914,8 @@ class Server:
         if not isinstance(op, str) or op not in _WORKFLOW_ARGS[name]:
             raise ValueError("unknown operation")
         required = _WORKFLOW_ARGS[name][op]
-        optional = {"resume": {"id", "artifact_id"}, "recheck": {"changed_id", "after"}}.get(op, set())
+        optional = {"resume": {"id", "artifact_id"}, "recheck": {"changed_id", "after"},
+                    "list": {"state", "limit", "offset"}}.get(op, set())
         if not required <= args.keys() or args.keys() - required - optional - {"scope", "operation"}:
             raise ValueError(f"invalid arguments for {op}; required fields: {', '.join(sorted(required))}")
         scope = args.get("scope", self.write_scope)
@@ -924,10 +928,8 @@ class Server:
             self._require_scopes(scope)
             if write:
                 self._require_write(scope)
-            if op != "recheck":
-                has_table = bool(self.store._q(
-                    "SELECT 1 FROM sqlite_master WHERE name='decision_terms' AND type='table'"
-                ))
+            if op not in ("recheck", "list"):
+                has_table = decisions.installed(self.store)
                 if not has_table and not write:
                     raise ValueError("no workflow records in this scope")
                 if write and (not has_table or self.store._q(
@@ -937,6 +939,8 @@ class Server:
                     _execute_schema(self.store._conn, handoff.SCHEMA + decisions.SCHEMA)
             if name == "memory_handoff":
                 data = handoff.run(self.store, scope, self.client, op, args)
+            elif op == "list":
+                data = decisions.review_queue(self.store, scope, **{k: args[k] for k in optional if k in args})
             elif op == "record":
                 data = decisions.record(self.store, scope, args["id"], args["basis"])
             elif op == "inspect":

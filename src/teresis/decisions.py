@@ -5,6 +5,8 @@ publishes its supported-to-unsupported transitions with the source receipts.
 """
 from __future__ import annotations
 
+import json
+
 from .handoff import live_memory
 
 # A number is a whole canonical signed 64-bit decimal, never SQLite's coercion
@@ -199,12 +201,61 @@ def record(store, scope, subject, groups):
     return inspect(store, scope, subject)
 
 
+def _checks(store, scope, subjects, now):
+    """Explain the predicates in decision_support without returning any source text."""
+    if not subjects:
+        return {}
+    rows = store._q(f"""
+        SELECT t.subject, t.group_no, t.anchor AS source_id, m.id AS current_id, t.rule, t.minimum,
+            CASE
+                WHEN m.id IS NULL OR m.deleted_at IS NOT NULL OR m.superseded_by IS NOT NULL THEN 'unavailable'
+                WHEN m.expires_at<=:now THEN 'expired'
+                WHEN ({_MATCH}) THEN 'met'
+                WHEN t.rule='receipt' THEN 'replaced'
+                WHEN t.rule='same_text' THEN 'different_text'
+                WHEN CAST(CAST(m.content AS INTEGER) AS TEXT)<>m.content THEN 'not_integer'
+                ELSE 'below_minimum'
+            END AS status
+        FROM decision_terms t JOIN memories s ON s.id=t.subject AND s.scope=:scope
+        LEFT JOIN memories m ON m.id=t.current_id AND m.scope=s.scope
+        LEFT JOIN memories anchor ON anchor.id=t.anchor AND anchor.scope=s.scope
+        WHERE t.subject IN (SELECT value FROM json_each(:subjects))
+        ORDER BY t.subject,t.group_no,t.position
+    """, {"scope": scope, "subjects": json.dumps(subjects), "now": now})
+    by_subject = {}
+    for row in rows:
+        term = dict(row)
+        by_subject.setdefault(term.pop("subject"), []).append(term)
+    return by_subject
+
+
 def inspect(store, scope, subject):
     live_memory(store, scope, subject)
-    terms = store._q("SELECT group_no,anchor AS source_id,m.id AS current_id,rule,minimum FROM decision_terms t "
-                     "LEFT JOIN memories m ON m.id=t.current_id AND m.scope=? "
-                     "WHERE subject=? ORDER BY group_no,position", (scope, subject))
-    return {"id": subject, "supported": support(store, subject), "terms": [dict(t) for t in terms]}
+    terms = _checks(store, scope, [subject], store.clock()).get(subject, [])
+    return {"id": subject, "supported": support(store, subject), "terms": terms}
+
+
+def review_queue(store, scope, *, state="blocked", limit=20, offset=0):
+    """Current obligations in one scope, including losses caused only by elapsed time."""
+    if state not in ("blocked", "supported", "all"):
+        raise ValueError("state must be blocked, supported or all")
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("limit must be an integer from 1 to 100")
+    if type(offset) is not int or not 0 <= offset < 2**63:
+        raise ValueError("offset must be a nonnegative integer")
+    now = store.clock()
+    states = live_states(store, [scope], now=now)
+    subjects = sorted((mid for mid, ok in states.items() if state == "all" or ok == (state == "supported")),
+                      key=lambda mid: (states[mid], mid))
+    page = subjects[offset:offset + limit]
+    checks = _checks(store, scope, [mid for mid in page if not states[mid]], now)
+    items = []
+    for mid in page:
+        failures = (t["status"] for t in checks.get(mid, ()) if t["status"] != "met")
+        items.append({"id": mid, "supported": states[mid], "reasons": list(dict.fromkeys(failures))})
+    end = offset + len(page)
+    more = end < len(subjects)
+    return {"items": items, "total": len(subjects), "more": more, "next_offset": end if more else None}
 
 
 def recheck(store, scope, changed_id=None, after=0):
