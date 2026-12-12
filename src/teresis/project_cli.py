@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import datetime, timezone
 
 from . import brief
 from .rendering import prompt_label
 
 
-COMMANDS = ("resume", "checkpoint", "changes", "restore")
+COMMANDS = ("resume", "checkpoint", "changes", "restore", "citations")
 
 
 def add_parsers(sub, common):
@@ -22,6 +23,10 @@ def add_parsers(sub, common):
     resume = command("resume", "return to a project with current facts, changes and open work")
     resume.add_argument("--since", metavar="NAME", help="compare with this private checkpoint")
     resume.add_argument("--limit", type=int, default=5, help="items per section (1–8)")
+
+    check = command("citations", "check cited IDs and revisions against one project")
+    check.add_argument("document", nargs="?", default="-",
+                       help="Teresis Markdown, Ask or JSON report (default stdin). Exits 1 on stale references.")
 
     mark = command("checkpoint", "save, list or drop private checkpoints")
     mark.add_argument("operation", choices=["save", "list", "drop"])
@@ -92,10 +97,39 @@ def resume_text(report):
     return "\n".join(lines)
 
 
-def run(project, args):
+def _check_document(project, path):
+    from . import citation_input
+
+    if path == "-":
+        if sys.stdin.isatty():
+            raise ValueError("provide a report file or pipe a Teresis report into citations")
+        document = sys.stdin.read(citation_input.MAX_CHARS + 1)
+    else:
+        with open(path, encoding="utf-8") as handle:
+            document = handle.read(citation_input.MAX_CHARS + 1)
+    return project.check_citations(citation_input.parse(document))
+
+
+def citation_summary(result):
+    counts = " · ".join(f"{n} {status}" for status, n in result["counts"].items())
+    return counts + "\nChecks cited versions only. Review the claims separately."
+
+
+def _citation_text(result):
+    lines = [citation_summary(result)]
+    for row in result["items"]:
+        current = f" · {row['current_id']} @ {row['current_revision']}" if "current_id" in row else ""
+        lines.append(f"{row['position']}. {row['status']}{current}")
+    return "\n".join(lines)
+
+
+def run(project, args) -> int:
     if getattr(args, "markdown", False) and args.json:
         raise ValueError("choose either --markdown or --json")
-    if args.cmd == "resume":
+    if args.cmd == "citations":
+        result = _check_document(project, args.document)
+        text = _citation_text(result)
+    elif args.cmd == "resume":
         result = project.resume(since=args.since, limit=args.limit)
         text = brief.resume_markdown(result) if args.markdown else resume_text(result)
     elif args.cmd == "changes":
@@ -125,3 +159,4 @@ def run(project, args):
         result = project.drop_checkpoint(args.name)
         text = f"Dropped {args.name}" if result["removed"] else "No such checkpoint."
     print(json.dumps(result, ensure_ascii=False) if args.json else text)
+    return 1 if args.cmd == "citations" and not result["all_current"] else 0

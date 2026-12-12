@@ -111,7 +111,7 @@ def _open_store(args):
             from .demo import open_demo
 
             return open_demo()
-        if (args.cmd in ("ask", "why", "changes")
+        if (args.cmd in ("ask", "why", "changes", "citations")
                 or (args.cmd == "decision" and args.operation != "record")
                 or (args.cmd == "checkpoint" and args.operation == "list")
                 or (args.cmd == "restore" and args.apply is None)):
@@ -883,7 +883,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd in project_cli.COMMANDS:
             if scope is None:
                 scope = grants.scopes[0] if grants and grants.scopes else "global"
-            project_cli.run(store.project(scope, client=args.acting_client), args)
+            return project_cli.run(store.project(scope, client=args.acting_client), args)
         elif args.cmd == "remember":
             lesson = {field: getattr(args, field) for field in ("trigger", "steps", "checks", "why", "dead_ends")
                       if getattr(args, field) is not None}

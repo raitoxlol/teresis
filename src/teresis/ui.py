@@ -121,8 +121,13 @@ def _project_read(store, path, qs):
     return result
 
 
-def _project_write(store, path, body):
+def _project_post(store, path, body):
     project = store.project(body.get("scope"))
+    if path == "/api/citations":
+        from .citation_input import parse
+
+        _only_fields(body, "scope", "text")
+        return project.check_citations(parse(body.get("text")))
     operation = body.get("operation")
     if path == "/api/checkpoints":
         _only_fields(body, "operation", "scope", "name")
@@ -459,10 +464,10 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
             path = url.path
             try:
                 body = self._body(length)
-                if path in ("/api/checkpoints", "/api/restore"):
+                if path in ("/api/checkpoints", "/api/restore", "/api/citations"):
                     if url.query:
                         raise ValueError("put the request fields in the JSON body")
-                    return self._json(_project_write(store, path, body))
+                    return self._json(_project_post(store, path, body))
                 if path.startswith("/api/memories/") and path.endswith("/promote"):
                     mid = unquote(path[len("/api/memories/"):-len("/promote")])
                     mem = store.get(mid)

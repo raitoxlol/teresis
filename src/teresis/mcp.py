@@ -32,6 +32,7 @@ _WEAK_STEMS = frozenset(_text._stem(w) for w in PREFETCH_WEAK) | frozenset(_text
 INSTRUCTIONS = """teresis is persistent long-term memory shared across sessions and agents.
 - Return to a project with memory_resume. Use memory_context for a prompt about a task.
 - Use memory_ask for dated, cited evidence. If it reports a conflict, check the sources before deciding.
+- Use memory_check_citations to see if saved IDs and revisions are still current in one scope.
 - Use memory_recall for a wider search, including older versions with as_of.
 - Save durable facts, user preferences, decisions, and lessons with memory_remember. One fact per call.
 - For facts that change over time, pass a stable `key` (e.g. "user.editor", "project.db"): the new value
@@ -60,6 +61,19 @@ TOOLS: list[dict[str, Any]] = [
             "scope": _SCOPE, "since": {"type": "string", "description": "Private checkpoint name."},
             "limit": {"type": "integer", "minimum": 1, "maximum": 8, "description": "Items per section."}},
             "additionalProperties": False},
+    },
+    {
+        "name": "memory_check_citations",
+        "description": "Check saved references against one exact scope. Returns current, edited, replaced "
+                       "or unavailable per position. Checks versions only. Review claims separately.",
+        "inputSchema": {"type": "object", "properties": {
+            "scope": _SCOPE,
+            "references": {"type": "array", "minItems": 1, "maxItems": 50, "items": {
+                "type": "object", "properties": {
+                    "id": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "revision": {"type": "string", "pattern": "^[0-9a-f]{16}$"}, "scope": _SCOPE},
+                "required": ["id", "revision"]}}},
+            "required": ["references"], "additionalProperties": False},
     },
     {
         "name": "memory_lesson",
@@ -364,7 +378,8 @@ def workflow_write(name, args):
                                        or args["operation"] not in _WORKFLOW_READS)
 
 
-_READONLY = {"memory_resume", "memory_ask", "memory_recall", "memory_get", "memory_timeline", "memory_graph", "memory_context",
+_READONLY = {"memory_resume", "memory_ask", "memory_check_citations", "memory_recall", "memory_get",
+             "memory_timeline", "memory_graph", "memory_context",
              "memory_history", "memory_stats", "memory_conflicts", "memory_dream", "memory_why"}
 for _t in TOOLS:
     _t["annotations"] = {"readOnlyHint": _t["name"] in _READONLY, "destructiveHint": _t["name"] == "memory_forget"}
@@ -956,7 +971,7 @@ class Server:
 
     def _project_tool(self, name, scope, args):
         from .project import Project
-        from .project_cli import resume_text
+        from .project_cli import citation_summary, resume_text
 
         project = Project(self.store, scope, self.client, read_only=not self.workflow_writes)
         self._require_scopes(project.scope)
@@ -971,7 +986,11 @@ class Server:
             if len(json.dumps(data, ensure_ascii=False)) > MAX_TOOL_OUTPUT_CHARS:
                 raise ValueError("project report exceeds the reply budget. Use a smaller limit.")
             return text, data
-        if op == "save":
+        if name == "memory_check_citations":
+            if args.keys() - _ARG_NAMES[name]:
+                raise ValueError("citations accepts only scope and references")
+            data = project.check_citations(args.get("references"))
+        elif op == "save":
             data = project.checkpoint(args["name"])
         elif op == "list":
             data = project.checkpoints()
@@ -989,6 +1008,8 @@ class Server:
         text = json.dumps(data, ensure_ascii=False)
         if len(text) > MAX_TOOL_OUTPUT_CHARS:
             raise ValueError("project result exceeds the reply budget. Use the local CLI to inspect it.")
+        if name == "memory_check_citations":
+            text = citation_summary(data)
         return text, data
 
     def _workflow(self, name, args):
@@ -1091,7 +1112,7 @@ class Server:
             raise ValueError(f"memory too long ({len(str(a['content']))} chars, max {MAX_MEMORY_CHARS}): "
                              "save a short summary, or split it into separate facts")
         s = self.store
-        if name == "memory_resume":
+        if name in ("memory_resume", "memory_check_citations"):
             return self._project_tool(name, a.get("scope", self.write_scope), a)
         if name == "memory_ask":
             return self._ask(a)

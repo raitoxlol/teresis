@@ -53,6 +53,20 @@ class StudioApiTests(unittest.TestCase):
     def add(self, content, scope=SCOPE, **fields):
         return self.store.remember(content, scope=scope, **fields).id
 
+    def test_citations_check_only_the_submitted_document_in_one_exact_scope(self):
+        mid = self.add("The ferry sails in the morning.")
+        answer = self.request(f"ask?scope={SCOPE}&q=ferry")
+        document = {"scope": SCOPE, "text": answer["text"]}
+        self.request("citations", document, headers={"Authorization": ""}, status=401)
+        self.request("citations?scope=global", document, status=400)
+        self.request("citations", {**document, "path": "never read"}, status=400)
+        self.request("citations", {**document, "text": "no citations"}, status=400)
+        self.assertTrue(self.request("citations", document)["all_current"])
+        self.store.forget(mid, hard=True)
+        data = self.request("citations", document)
+        self.assertEqual(data["items"], [{"position": 1, "status": "unavailable"}])
+        self.assertNotIn("ferry", json.dumps(data))
+
     def test_auth_origin_and_json_guards(self):
         mark = {"scope": SCOPE, "operation": "save", "name": "here"}
         for path, body in [(f"resume?scope={SCOPE}", None), (f"changes?scope={SCOPE}&name=here", None),
