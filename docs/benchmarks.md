@@ -383,7 +383,7 @@ Run [`bench/local_workloads.py`](../bench/local_workloads.py) in a fresh process
 The script uses a temporary SQLite file and works offline.
 
 ```bash
-for task in reads project conflicts digest transfer backfill vectors; do
+for task in reads project concurrent conflicts digest transfer backfill vectors; do
     PYTHONPATH=src python3 bench/local_workloads.py --case "$task" --repeats 3
 done
 ```
@@ -400,6 +400,12 @@ after four changes. It checks the cited ID against a competing parent-scope reco
 one addition, revision, edit and unavailable row. Each timed checkpoint starts without an
 earlier mark. Dropping the previous mark is outside the timing. For a larger run, use
 `PYTHONPATH=src python3 bench/local_workloads.py --case project --rows 50000 --repeats 5`.
+
+`concurrent` measures a checkpoint save and a block edit in a second project on the
+same database. After 1,000 SQLite instructions in the save, a second connection starts
+the edit. `editor_ms` includes time waiting for the writer. `checkpoint_ms` includes
+any retry needed to save a consistent view. The script checks the saved count and the
+edited text after both finish. Thread scheduling can affect short runs.
 
 `transfer` measures the preparation of one scope's sync payload before encryption.
 `backfill` measures local indexing with synthetic two-dimensional vectors. It excludes

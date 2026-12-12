@@ -1,7 +1,7 @@
 """Measure local memory operations with synthetic records and no model downloads.
 
 Run from the checkout with PYTHONPATH=src python bench/local_workloads.py.
-Use --case project, digest, conflicts, transfer, backfill or vectors for the other workloads.
+Use --case project, concurrent, digest, conflicts, transfer, backfill or vectors for the other workloads.
 Each case creates a temporary store. Timings exclude setup and one warm-up.
 """
 
@@ -45,7 +45,7 @@ def records(n, case):
         scope = SCOPE
         kind = "fact"
         key = None
-        if case == "project":
+        if case in ("project", "concurrent"):
             key = f"station.{i}"
             text = f"Station {i} has {i % 12 + 1} electric wagons for sample transport."
         elif case == "vectors":
@@ -163,6 +163,58 @@ def backfill(store, repeats):
     return {**metrics, "vectors": count}
 
 
+def concurrent_writes(store, n, repeats):
+    """Time an independent editor while a checkpoint scans a different project."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    project = store.project(SCOPE)
+    started = Event()
+    saves, edits = [], []
+
+    def signal():
+        if not started.is_set():
+            started.set()
+        return 0
+
+    def edit(text):
+        if not started.wait(30):
+            raise TimeoutError("checkpoint did not start")
+        start = time.perf_counter()
+        editor.set_block("status", text, scope="project/other")
+        return (time.perf_counter() - start) * 1000
+
+    with (
+        MemoryStore(store.path, embedder=None, reranker=None, clock=store.clock) as editor,
+        ThreadPoolExecutor(1) as pool,
+    ):
+        for i in range(repeats + 1):
+            text = f"Shipment {i} left the depot."
+            started.clear()
+            job = pool.submit(edit, text)
+            # Use SQLite's execution progress to start the editor, independent of machine speed.
+            store._conn.set_progress_handler(signal, 1000)
+            try:
+                start = time.perf_counter()
+                mark = project.checkpoint("loading")
+                elapsed = (time.perf_counter() - start) * 1000
+                if not started.is_set():
+                    raise ValueError("checkpoint too small to start the editor")
+            finally:
+                store._conn.set_progress_handler(None, 0)
+                started.set()
+            edit_ms = job.result()
+            if mark["size"] != n or store.get_block("status", scope="project/other")["content"] != text:
+                raise ValueError("missing checkpoint member or lost edit")
+            project.drop_checkpoint("loading")
+            if i:
+                saves.append(elapsed)
+                edits.append(edit_ms)
+
+    return {"checkpoint_ms": round(statistics.median(saves), 3),
+            "editor_ms": round(statistics.median(edits), 3)}
+
+
 def vector_reads(store, n, repeats):
     """Time vector retrieval alone. The best matches are in the final batch."""
     query = [1.0] + [0.0] * 255
@@ -204,6 +256,8 @@ def run(n, case, repeats):
             results = reads(store, n, repeats)
         elif case == "project":
             results = project_reads(store, n, repeats)
+        elif case == "concurrent":
+            results = concurrent_writes(store, n, repeats)
         elif case == "transfer":
             results = transfer(store, repeats)
         elif case == "vectors":
@@ -218,8 +272,8 @@ def run(n, case, repeats):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=("reads", "project", "digest", "conflicts", "transfer", "backfill", "vectors"),
-                        default="reads")
+    cases = ("reads", "project", "concurrent", "digest", "conflicts", "transfer", "backfill", "vectors")
+    parser.add_argument("--case", choices=cases, default="reads")
     parser.add_argument("--rows", type=int)
     parser.add_argument("--repeats", type=int, default=3)
     args = parser.parse_args()

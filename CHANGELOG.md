@@ -22,6 +22,7 @@
 
 ### Changed
 - Local reports including `resume`, `get`, `timeline` and `blocks list` open the database read-only and skip model setup. First reads leave missing or empty files untouched.
+- On a WAL database, a checkpoint can scan up to 65,536 visible records before reserving the writer. If another edit wins the race, the save rechecks grants and membership in a fresh transaction.
 - NumPy loads on the first vector calculation. Large searches stream matching rows in batches and smaller indexes share a 256 MiB vector allowance per store.
 - Short cited lookups use the full-text index and rank by the words visible to the reader. Trigram search avoids a separate index lookup for each candidate and gram. Source changes recheck only affected support groups. Ask and the conflict list skip unrelated dismissed pairs.
 - Prompt budgets cover headings, pins and citations. The recall index charges for previews. `memory_get` returns up to 4,000 characters per record and lists `remaining_ids` for the next call. Only displayed records receive access credit.
