@@ -601,6 +601,7 @@ class MemoryStore:
         _expected_revision: str | None = None,
         _any_scope: bool = False,
         _capture_id: str | None = None,
+        _prepared_embedding: tuple[str, bytes | None] | None = None,
         quarantine_only: bool = False,
     ) -> RememberResult:
         """Store a memory. Dedupes exact/near repeats and supersedes stale values.
@@ -646,11 +647,20 @@ class MemoryStore:
             if indexed != content:
                 meta[_lessons.SEARCH_PROJECTION] = True
         content = indexed
+        if kind == "fact" and pinned and (key or "").startswith("block."):
+            from . import blocks
+            blocks.check_length(content, blocks.budget(meta or {}))
         h = T.content_hash(content)
         now = self.clock()
         # A candidate is never embedded until it is approved, however it is written or edited.
-        vec = None if embedding_owner or quarantine_only or kind == _prov.CANDIDATE_KIND \
-            else self._embed_one(content)
+        if embedding_owner or quarantine_only or kind == _prov.CANDIDATE_KIND:
+            vec = None
+        elif _prepared_embedding is not None:
+            clean, vec = _prepared_embedding
+            if clean != content:
+                raise ValueError("prepared embedding does not match the stored text")
+        else:
+            vec = self._embed_one(content)
         active, active_params = self._active_sql("m")
 
         refined = False
@@ -994,6 +1004,8 @@ class MemoryStore:
         kind = changes.get("kind", old.kind)
         old_lesson = _lessons.fields(old.kind, old.meta)
         new_meta = {**old.meta, **changes.get("meta", {})}
+        if (old.key or "").startswith("block.") and new_meta.get("max_chars") != old.meta.get("max_chars"):
+            raise ValueError("use set_block to change max_chars and create a new version")
         effective_kind = _lessons.lesson_kind(kind, new_meta)
         if "lesson" in changes.get("meta", {}):
             changes["meta"] = _lessons.normalize_meta(effective_kind, changes["meta"])
@@ -1611,107 +1623,36 @@ class MemoryStore:
             return [*reversed(previous), anchor, *following]
 
     # ------------------------------------------------------------ core blocks
-    @staticmethod
-    def _clean_block_name(name: str) -> str:
-        clean = re.sub(r"[^\w.-]+", "-", (name or "").strip().lower(), flags=re.UNICODE).strip("-.")
-        if not clean:
-            raise ValueError("block name must be non-empty")
-        return clean
-
-    def _block_dict(self, m: Memory) -> dict[str, Any]:
-        meta = m.meta or {}
-        name = str(meta.get("block") or (m.key[len("block."):] if (m.key or "").startswith("block.") else (m.key or m.id)))
-        try:
-            max_chars = max(64, min(4000, int(meta.get("max_chars") or 1200)))
-        except (TypeError, ValueError):
-            max_chars = 1200
-        return {
-            "name": name,
-            "scope": m.scope,
-            "key": m.key,
-            "uri": f"memory://{m.scope}/{m.key}" if m.key and m.scope.split("/", 1)[0] != "id" else f"memory://id/{m.id}",
-            "id": m.id,
-            "content": m.content,
-            "chars": len(m.content),
-            "tokens": T.estimate_tokens(m.content),
-            "max_chars": max_chars,
-            "updated_at": m.updated_at,
-            "revision": m.revision,
-        }
-
-    def _block_record(self, scope: str, key: str) -> Memory | None:
-        # URI resolution tries shorter scopes for keys containing slashes. Here both parts are known.
-        active, params = self._active_sql()
-        rows = self._q(f"SELECT * FROM memories m WHERE m.scope=? AND m.key=? AND {active} LIMIT 2",
-                       [scope, key, *params])
-        if len(rows) > 1:
-            raise ValueError("multiple active memories use this block key. Resolve the conflict first")
-        if not rows or rows[0]["source"] == _capture.NATIVE:
-            return None
-        return Memory.from_row(rows[0])
-
     def get_block(self, name: str, *, scope: str = "user",
                   allowed: Callable[[str], bool] | None = None) -> dict[str, Any] | None:
         """Look up a block in one exact scope. Parent blocks are never inherited by name."""
-        sc = (scope or "user").strip("/") or "user"
-        if allowed is not None and not allowed(sc):
-            return None
-        block = self._block_record(sc, f"block.{self._clean_block_name(name)}")
-        return self._block_dict(block) if block else None
+        from . import blocks
+        return blocks.get(self, name, scope, allowed)
 
     def list_blocks(self, scope: str | Sequence[str] | None = None, *, inherit: bool = True,
                     allowed: Callable[[str], bool] | None = None) -> list[dict[str, Any]]:
-        """Named always-in-prompt core memory blocks with live character and token usage."""
-        active, aparams = self._active_sql("m")
-        scope_sql, sparams = self._scope_filter(scope, inherit)
-        rows = self._q(
-            f"SELECT * FROM memories m WHERE m.pinned=1 AND m.key LIKE 'block.%' AND {active} AND {scope_sql}"
-            " ORDER BY m.scope, m.key, m.updated_at DESC",
-            [*aparams, *sparams],
-        )
-        out = []
-        for r in rows:
-            m = Memory.from_row(r)
-            if allowed is not None and not allowed(m.scope):
-                continue
-            out.append(self._block_dict(m))
-        return out
+        """Named pinned blocks with live character and token usage."""
+        from . import blocks
+        return blocks.listing(self, scope, inherit, allowed)
 
-    def set_block(self, name: str, content: str, *, scope: str = "user", max_chars: int = 1200,
-                  append: bool = False, source: str | None = None,
-                  meta: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Create, replace, or append to a named core memory block (pinned, keyed, budget-checked)."""
-        bname = self._clean_block_name(name)
-        sc = (scope or "user").strip("/") or "user"
-        key = f"block.{bname}"
-        limit = max(64, min(4000, int(max_chars)))
-        text = (content or "").strip()
-        if append:
-            cur = self._block_record(sc, key)
-            if cur is not None and cur.content:
-                text = f"{cur.content}\n{text}" if text else cur.content
-                try:
-                    limit = max(64, min(4000, int((cur.meta or {}).get("max_chars") or limit)))
-                except (TypeError, ValueError):
-                    pass
-        if not text:
-            raise ValueError("block content must be non-empty")
-        if len(text) > limit:
-            raise ValueError(f"block '{bname}' is {len(text)} chars, exceeding max_chars={limit}")
-        merged_meta = dict(meta or {})
-        merged_meta.update({"block": bname, "max_chars": limit})
-        res = self.remember(text, scope=sc, kind="fact", key=key, importance=1.0, pinned=True,
-                            source=source, meta=merged_meta)
-        m = self.get(res.id)
-        out = self._block_dict(m) if m is not None else {"name": bname, "scope": sc, "key": key, "id": res.id}
-        out["status"] = res.status
-        return out
+    def set_block(self, name: str, content: str, *, scope: str = "user", max_chars: int | None = None,
+                  append: bool = False, source: str | None = None, meta: dict[str, Any] | None = None,
+                  expected_revision: str | None = None, expect_new: bool = False,
+                  allowed: Callable[[str], bool] | None = None) -> dict[str, Any]:
+        """Create, replace or append. Keep the previous budget unless a new one is supplied.
+
+        Use expect_new to reserve a free name, or supply the revision returned by get_block.
+        Even an unconditional append refuses to overwrite another edit made while embedding.
+        """
+        from . import blocks
+        return blocks.save(self, name, content, scope=scope, max_chars=max_chars, append=append, source=source,
+                           meta=meta, allowed=allowed, expected_revision=expected_revision, expect_new=expect_new)
 
     def delete_block(self, name: str, *, scope: str = "user", hard: bool = True,
-                     allowed: Callable[[str], bool] | None = None) -> int:
-        bname = self._clean_block_name(name)
-        sc = (scope or "user").strip("/") or "user"
-        return self.forget(scope=sc, key=f"block.{bname}", hard=hard, allowed=allowed)
+                     allowed: Callable[[str], bool] | None = None, expected_revision: str | None = None) -> int:
+        """Delete the named block and, for hard deletes, its earlier versions in this scope."""
+        from . import blocks
+        return blocks.delete(self, name, scope, hard, allowed, expected_revision)
 
     def predecessors(self, memory_id: str, *, scope: str | None = None, limit: int = 20, offset: int = 0,
                      allowed: Callable[[str], bool] | None = None) -> tuple[list[Memory], int]:

@@ -851,6 +851,11 @@ class Server:
     def _write_ok(self, scope: str) -> bool:
         return self._scope_ok(scope) and (not self.client or self.grants().can_write(scope))
 
+    def _block_write_ok(self, scope: str) -> bool:
+        # Blocks select a version before embedding and check it again in the final write.
+        self._grants = None
+        return self._write_ok(scope)
+
     def _check_writes(self, name: str, a: dict) -> None:
         """Owner grants for a launcher-named client: every scope a write tool would change."""
         if not self.client:
@@ -1103,7 +1108,9 @@ class Server:
         try:
             if name in _WORKFLOW_ARGS:
                 return self._workflow(name, a)
-            if name in ("memory_ask", "memory_recall", "memory_get", "memory_timeline", "memory_history", "memory_why"):
+            read_blocks = name == "memory_blocks" and (a.get("action") or "list") in ("get", "list")
+            if read_blocks or name in ("memory_ask", "memory_recall", "memory_get", "memory_timeline",
+                                      "memory_history", "memory_why"):
                 with self.store._snapshot():
                     self._check_writes(name, a)
                     text, data = self._call_tool(name, a)
@@ -1311,15 +1318,6 @@ class Server:
                         f" ~{b['tokens']} tok)\n{b['content']}", {"block": b})
             if action in ("set", "append"):
                 self._require_scopes(sc)
-                content = str(a.get("content") or "")
-                combined = content
-                if action == "append":
-                    cur = s.get_block(bname, scope=sc, allowed=self._scope_ok)
-                    if cur and cur["content"]:
-                        combined = f"{cur['content']}\n{content.strip()}" if content.strip() else cur["content"]
-                hit = _threats.first_threat(content) or _threats.first_threat(combined)
-                if hit:
-                    raise ValueError(_threats.rejection_message(hit))
                 meta = {"origin": "assistant-tool", "trust": "assistant"}
                 agent = self._agent(a)
                 if agent:
@@ -1327,8 +1325,8 @@ class Server:
                 if self.client:
                     meta["client"] = self.client
                 b = s.set_block(
-                    bname, content, scope=sc,
-                    max_chars=_clamp_int(a.get("max_chars", 1200), 64, MAX_MEMORY_CHARS),
+                    bname, a.get("content"), scope=sc, allowed=self._block_write_ok,
+                    max_chars=a.get("max_chars"),
                     append=(action == "append"),
                     source=f"agent:{agent}" if agent else "assistant:block",
                     meta=meta,
@@ -1336,7 +1334,7 @@ class Server:
                 return f"{b['status']} block '{b['name']}' ({b['chars']}/{b['max_chars']} chars, ~{b['tokens']} tok)", {"block": b}
             if action == "delete":
                 self._require_scopes(sc)
-                n = s.delete_block(bname, scope=sc, allowed=self._write_ok)
+                n = s.delete_block(bname, scope=sc, allowed=self._block_write_ok)
                 return f"deleted {n} block{'s' if n != 1 else ''}", {"deleted": n}
             raise ValueError(f"unknown memory_blocks action {action!r}")
         if name == "memory_graph":
