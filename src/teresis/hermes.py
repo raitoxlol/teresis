@@ -577,11 +577,12 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             budget = int(self._config['prefetch_budget_tokens'])
         except (TypeError, ValueError):
             budget = int(DEFAULTS['prefetch_budget_tokens'])
-        return _evidence.build_packet(self._store, query, self._authorized_read_scopes(),
-                                      limit=int(self._config['prefetch_k']), budget=budget,
-                                      options=self.packet_options(explain=explain),
-                                      inherit=False, trivial=_is_trivial,
-                                      profile_user_scope=self._profile_user_scope)
+        with self._store._snapshot():
+            return _evidence.build_packet(self._store, query, self._authorized_read_scopes(),
+                                          limit=int(self._config['prefetch_k']), budget=budget,
+                                          options=self.packet_options(explain=explain),
+                                          inherit=False, trivial=_is_trivial,
+                                          profile_user_scope=self._profile_user_scope, episode_scope=self._scope)
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         self._last_count = 0

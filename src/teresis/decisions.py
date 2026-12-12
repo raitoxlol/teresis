@@ -130,9 +130,31 @@ def settle(conn, now):
     conn.execute("DELETE FROM decision_impacts WHERE pending=1")
 
 
+def installed(store):
+    return bool(store._q("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decision_terms'"))
+
+
+def live_states(store, scopes, *, now=None) -> dict[str, bool]:
+    """Current support of active subjects in exact scopes. Absent IDs have no declared basis.
+
+    Recompute the support horizon at read time. An expiring source needs no write
+    to invalidate its decision, and another alternative can make it valid again.
+    """
+    if not scopes or not installed(store):
+        return {}
+    now = store.clock() if now is None else now
+    rows = store._q(
+        "SELECT s.id, EXISTS (SELECT 1 FROM decision_support d WHERE d.subject=s.id AND d.valid_until>?) "
+        "FROM (SELECT DISTINCT subject FROM decision_terms) t JOIN memories s ON s.id=t.subject "
+        f"WHERE s.scope IN ({','.join('?' * len(scopes))}) AND s.deleted_at IS NULL "
+        "AND s.superseded_by IS NULL AND (s.expires_at IS NULL OR s.expires_at>?)",
+        (now, *scopes, now))
+    return {mid: bool(ok) for mid, ok in rows}
+
+
 def support(store, subject):
     """None for no declared basis, otherwise the live support status."""
-    if not store._q("SELECT 1 FROM decision_terms WHERE subject=? LIMIT 1", (subject,)):
+    if not installed(store) or not store._q("SELECT 1 FROM decision_terms WHERE subject=? LIMIT 1", (subject,)):
         return None
     return bool(store._q("SELECT 1 FROM decision_support WHERE subject=? AND valid_until>? LIMIT 1", (subject, store.clock())))
 

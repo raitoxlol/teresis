@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import lessons
+from . import decisions, lessons
 from . import provenance as P
 from . import rendering as _rendering
 from .citation import citation
@@ -48,6 +48,8 @@ def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
         status = "expired"
     elif P.is_candidate(m.kind):
         status = "candidate"
+    elif decisions.support(store, m.id) is False:
+        status = "needs_recheck"
     else:
         status = "current"
     succ_id = m.superseded_by
@@ -107,6 +109,8 @@ def _lines(r: dict[str, Any], injected: str = "") -> list[str]:
     lines = [f"[{_rendering.prompt_label(r['id'])}] {_rendering.prompt_text(r['content'])}"]
     kind = _rendering.prompt_label(r["kind"] + (f" {r['key']}" if r.get("key") else ""))
     status = r["status"] + (f" (replaced by {r['superseded_by']})" if r.get("superseded_by") else "")
+    if r["status"] == "needs_recheck":
+        status += " (supporting evidence no longer holds)"
     if r["status"] == "candidate":
         status += " (unreviewed, never injected)"
     lines.append(f"- {kind} in {_rendering.prompt_label(r['scope'])}; status: {status}")

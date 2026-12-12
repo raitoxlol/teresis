@@ -2742,23 +2742,12 @@ class MemoryStore:
         if T.estimate_tokens(opening + closing) >= budget_tokens:
             return ""
 
+        from .decisions import live_states
+
         def injectable(m: Memory) -> bool:
-            return _prov.injectable(m.kind, m.content, m.meta, m.source)[0]
+            return states.get(m.id, True) and _prov.injectable(m.kind, m.content, m.meta, m.source)[0]
 
         query = (query or "").strip()
-        hits = []
-        parents = {}
-        if query:
-            matches = self.recall(query, scope=scope, inherit=inherit, k=50,
-                                  exclude_kinds=exclude_kinds, touch=False)
-            parents = {m.id: via for m in matches if (via := getattr(m, "_context_of", None))}
-            hits = [m for m in self.abstain_weak(query, matches, scope=scope, inherit=inherit) if injectable(m)]
-            if not hits:
-                opening += "\n" + _rendering.NO_MATCH_NOTE
-
-        # estimate_tokens rounds up once for the entire prompt. Pack in characters
-        # so several short lines do not each pay for a partly used token.
-        remaining = budget_tokens * 4 - len(opening) - len(closing)
         fragments = [opening]
         chosen: set[str] = set()
         min_line = len("\n- [] Recorded:  (id )")
@@ -2803,6 +2792,19 @@ class MemoryStore:
                     yield m
 
         with self._snapshot() as c:
+            states = live_states(self, scopes)
+            hits, parents = [], {}
+            if query:
+                matches = self.recall(query, scope=scope, inherit=inherit, k=50,
+                                      exclude_kinds=exclude_kinds, touch=False)
+                parents = {m.id: via for m in matches if (via := getattr(m, "_context_of", None))}
+                strong = self.abstain_weak(query, matches, scope=scope, inherit=inherit)
+                hits = [m for m in strong if injectable(m)]
+                if not hits:
+                    fragments[0] += "\n" + _rendering.NO_MATCH_NOTE
+
+            # Pack in characters so each short line doesn't pay for a partially used token.
+            remaining = budget_tokens * 4 - len(fragments[0]) - len(closing)
             fill("standing", "Standing profile", candidates(c, True))
             fill("relevant", "Relevant to task", hits)
             if include_background:
