@@ -1,4 +1,4 @@
-const kinds = ["fact", "preference", "decision", "procedure", "lesson", "event", "episode", "candidate", "block"];
+const kinds = ["fact", "preference", "decision", "procedure", "lesson", "event", "episode", "candidate"];
 const kindOptions = () => kinds.map(kind => `<option>${kind}</option>`).join("");
 const badge = (text, gold = false) => `<span class="badge${gold ? " gold" : ""}">${esc(text)}</span>`;
 const fmt = (time, full = false) => {

@@ -221,8 +221,9 @@ async function openMemory(id, notice = "") {
     const {memory: m, receipt, entities, history} = await api(memoryPath(id));
     if (request !== panelId || !panel.open) return;
     const active = ["current", "candidate", "needs_recheck"].includes(m.status);
+    const origin = receipt?.origin === "user-explicit-tool" ? "Saved by the user" : receipt?.said;
     const rows = [
-      ["ID", m.id], ["Scope", m.scope], ["Key", m.key], ["Source", m.source], ["Origin", receipt?.said],
+      ["ID", m.id], ["Scope", m.scope], ["Key", m.key], ["Source", m.source], ["Origin", origin],
       ["Trust", receipt?.trust], ["Agent", receipt?.agent], ["Importance", m.importance],
       ["Created", fmt(m.created_at, true)], ["Updated", fmt(m.updated_at, true)],
       ["Expires", m.expires_at != null ? fmt(m.expires_at, true) : null], ["Accesses", m.access_count ?? 0],

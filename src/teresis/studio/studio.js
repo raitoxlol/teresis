@@ -153,7 +153,15 @@ function showError(err) {
 async function load() {
   pendingRead?.abort();
   const {signal} = pendingRead = new AbortController();
-  const read = (path, params = {}) => api(path + "?" + new URLSearchParams({scope: state.scope, ...params}), {signal});
+  const read = async (path, params = {}) => {
+    const fetchPage = options => api(path + "?" + new URLSearchParams({scope: state.scope, ...options}), {signal});
+    const page = await fetchPage(params);
+    if (signal.aborted || !params.offset || page.items.length) return page;
+    // A change in another session, or resolving the last item, can empty the final page.
+    const total = page.total ?? page.counts.added + page.counts.revised + page.counts.edited;
+    state.offset = Math.max(0, Math.floor((total - 1) / pageSize) * pageSize);
+    return total ? fetchPage({...params, offset: state.offset}) : page;
+  };
   const results = $("#results");
   results.setAttribute("aria-busy", "true");
   results.inert = true;

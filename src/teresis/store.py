@@ -228,6 +228,16 @@ def _import_record(d: dict) -> dict:
     return out
 
 
+class AmbiguousKey(RevisionConflict):
+    """A conditional edit would retire another active version with the same key."""
+
+    def __init__(self, memory_id: str, revision: str):
+        self.memory_id = memory_id
+        self.current = self.expected = revision
+        self.superseded_by = None
+        ValueError.__init__(self, "another active memory uses this key. Resolve the conflicting values before editing")
+
+
 class MemoryStore:
     def __init__(
         self,
@@ -694,6 +704,10 @@ class MemoryStore:
                     f"SELECT id, expires_at FROM memories m WHERE scope=? AND key=? AND {active}", [scope, key, *active_params]
                 ).fetchall()
                 replaced += [r["id"] for r in rows]
+                # A single-record edit cannot retire another version of the same key.
+                # A vault move to a different key checks its destination separately.
+                if _expected_revision is not None and len(replaced) > 1 and replaces in replaced:
+                    raise AmbiguousKey(replaces, _expected_revision)
                 # A correction to a timed slot must not silently extend retention.
                 if ttl_days is None and not _expires_specified:
                     expiries = [r["expires_at"] for r in rows if r["expires_at"] is not None]
@@ -3117,6 +3131,12 @@ class MemoryStore:
             n = c.execute("INSERT OR IGNORE INTO conflict_dismissals(a, b, dismissed_at) VALUES (?,?,?)",
                           [a, b, self.clock()]).rowcount
         return bool(n)
+
+    def conflict_dismissed(self, id_a: str, id_b: str) -> bool:
+        """Check one pair, including a dismissal that left both memory revisions intact."""
+        if not self._q("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conflict_dismissals'"):
+            return False
+        return bool(self._q("SELECT 1 FROM conflict_dismissals WHERE a=? AND b=?", _pair(id_a, id_b)))
 
     def _dismissed_conflicts(self) -> set[tuple[str, str]]:
         if not self._q("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conflict_dismissals'"):

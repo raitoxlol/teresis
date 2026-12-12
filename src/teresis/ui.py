@@ -27,7 +27,7 @@ from .diff import word_diff_html
 from .http import _MAX_BODY, _is_loopback, browser_allowed, json_content_type
 from .receipt import receipt
 from .secrets import redact_secrets
-from .store import Memory, MemoryStore, RevisionConflict
+from .store import AmbiguousKey, Memory, MemoryStore, RevisionConflict
 from .text import error_text
 
 _STUDIO = importlib.resources.files(__package__) / "studio"
@@ -244,6 +244,7 @@ def _create_memory(store, body):
     )
     if not expect_new:
         return store.remember(content, **options)
+    store.project(scope)  # Conditional creates must be addressable from Resume.
     # Check the same normalized scope and scrubbed key remember() will write.
     with store.transaction() as conn:
         active, params = store._active_sql()
@@ -481,6 +482,8 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
                                 if (mem is None or mem.retired or mem.revision != revision
                                         or (mem.expires_at is not None and mem.expires_at <= store.clock())):
                                     raise _Conflict("memory changed, reload conflicts")
+                            if action == "keep" and any(expected) and store.conflict_dismissed(keep, other):
+                                raise _Conflict("this pair was already dismissed. Refresh the conflict list")
                             res = store.resolve_conflict(keep, other, action=action)
                     except KeyError as exc:
                         return self._error(404, str(exc).strip("'\""))
@@ -508,10 +511,10 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
                 if path == "/api/memories":
                     return self._json(_create_memory(store, body).to_dict())
                 self._error(404, "not found")
+            except (_Conflict, AmbiguousKey) as exc:
+                self._error(409, str(exc))
             except RevisionConflict:
                 self._error(409, "memory changed since it was reviewed")
-            except _Conflict as exc:
-                self._error(409, str(exc))
             except PermissionError as exc:
                 self._error(403, error_text(exc))
             except (KeyError, ValueError) as exc:

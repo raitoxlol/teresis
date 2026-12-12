@@ -138,6 +138,32 @@ class StudioApiTests(unittest.TestCase):
         self.assertEqual(self.store.stats()["total"], 1)
         self.assertEqual(self.request("memories", dict(body, key="other"))["status"], "created")
 
+    def test_conditional_edit_cannot_replace_a_competing_import(self):
+        mid = self.add("Atlas uses one ticket machine.", key="machines")
+        revision = self.store.get(mid).revision
+        self.store.import_([{"id": "peer", "content": "Atlas uses three ticket machines.",
+                             "scope": SCOPE, "key": "machines", "created_at": self.now}])
+        edit = {"content": "Atlas uses two ticket machines.", "expected_revision": revision}
+        self.request("memories/" + mid, edit, status=409)
+        self.assertFalse(self.store.get(mid).retired)
+        self.assertFalse(self.store.get("peer").retired)
+        self.assertEqual(self.store.stats()["total"], 2)
+
+    def test_conditional_create_uses_a_resumable_scope(self):
+        body = dict(content="Atlas departure", scope="project/Field Guide", expect_new=True)
+        self.request("memories", body, status=400)
+        self.assertEqual(self.store.stats()["total"], 0)
+        self.assertEqual(self.request("memories", dict(body, expect_new=False))["status"], "created")
+
+    def test_keep_cannot_undo_another_persons_dismissal(self):
+        a = self.add("The ferry terminal has a green ticket booth by the entrance.")
+        b = self.add("The ferry terminal has a blue ticket booth by the entrance.")
+        body = dict(keep=a, other=b, expected_keep_revision=self.store.get(a).revision,
+                    expected_other_revision=self.store.get(b).revision)
+        self.request("conflicts/dismiss", {"keep": b, "other": a})
+        self.request("conflicts/keep", body, status=409)
+        self.assertFalse(self.store.get(b).retired)
+
     def test_resume_and_headers_share_one_read_snapshot(self):
         self.add("Original plan")
         project = self.store.project(SCOPE)

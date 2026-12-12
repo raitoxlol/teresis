@@ -143,6 +143,23 @@ async function exercise(url) {
   }));
   await p.keyboard.press("Escape");
   await editor.waitFor({state: "hidden"});
+  // Remove the only row on page two. The first page should be reachable without a refresh.
+  await p.evaluate(async () => {
+    for (let i = 0; i < 21; i++) {
+      const response = await fetch("/api/memories", {method: "POST", headers: {
+        "Content-Type": "application/json", Authorization: "Bearer " + sessionStorage.getItem("teresis_token"),
+      }, body: JSON.stringify({scope: "project/atlas", key: "extra." + i, content: "Paging example " + i})});
+      if (!response.ok) throw new Error("Could not set up paging example");
+    }
+  });
+  await p.locator("#q").fill("Paging example");
+  await click(p, "Next");
+  await p.locator(".paging").filter({hasText: "21–21 of 21"}).waitFor();
+  await p.locator(".memory-row").click();
+  await click(p, "Forget");
+  await click(p, "Forget memory");
+  await p.locator("#results .summary").filter({hasText: "Memories · 20"}).waitFor();
+  assert.equal(await p.locator(".memory-row").count(), 20);
   assert.deepEqual(errors, []);
 }
 
