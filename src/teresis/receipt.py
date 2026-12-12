@@ -59,9 +59,7 @@ def receipt(store, memory_id: str, allowed=None, *, include_import_path=False) -
         succ = store.get(succ_id)
         if succ is None or not allowed(succ.scope):
             succ_id = None
-    chain = store.history(memory_id, allowed=allowed)
-    pos = next((i for i, v in enumerate(chain) if v.id == m.id), 0)
-    earlier = [v for v in chain[:pos] if v.id != m.id][-3:]
+    earlier = store._earlier_versions(m.id, allowed, limit=3)
     replaced = [{"id": v.id, "content": lessons.summary(v.content, v.kind, v.meta),
                  "created": day_of(v.created_at),
                  "until": day_of(v.superseded_at) if v.superseded_at is not None else None} for v in earlier]

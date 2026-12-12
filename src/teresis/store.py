@@ -1693,10 +1693,32 @@ class MemoryStore:
         sc = (scope or "user").strip("/") or "user"
         return self.forget(scope=sc, key=f"block.{bname}", hard=hard, allowed=allowed)
 
+    def predecessors(self, memory_id: str, *, scope: str | None = None, limit: int = 20, offset: int = 0,
+                     allowed: Callable[[str], bool] | None = None) -> tuple[list[Memory], int]:
+        """One page and total of the nondeleted records this version directly replaced in its scope."""
+        from . import predecessors
+
+        return predecessors.page(self, memory_id, scope=scope, allowed=allowed, limit=limit, offset=offset)
+
+    def _earlier_versions(self, mid: str, allowed, *, limit: int | None = None) -> list[Memory]:
+        """Walk one path back, stopping at the first unreadable predecessor."""
+        seen = {mid}
+        earlier = []
+        while limit is None or len(earlier) < limit:
+            rows = self._q("SELECT * FROM memories WHERE superseded_by=? ORDER BY created_at DESC LIMIT 1", [mid])
+            if not rows or rows[0]["id"] in seen or (allowed is not None and not allowed(rows[0]["scope"])):
+                break
+            mid = rows[0]["id"]
+            seen.add(mid)
+            earlier.append(Memory.from_row(rows[0]))
+        earlier.reverse()
+        return earlier
+
     def history(self, memory_id: str | None = None, *, scope: str | None = None, key: str | None = None,
                 allowed: Callable[[str], bool] | None = None) -> list[Memory]:
-        """All versions of a fact, oldest first.
+        """One path through a fact's versions, or every version of a scope and key, oldest first.
 
+        Use ``predecessors`` to follow each branch after a merge.
         ``allowed`` (a scope predicate) stops the walk at a version the caller may not read, so a
         chain that crosses into another profile's scope is never followed."""
         ok = (lambda m: m is not None) if allowed is None else (lambda m: m is not None and allowed(m.scope))
@@ -1705,27 +1727,20 @@ class MemoryStore:
             return [m for m in map(Memory.from_row, rows) if ok(m)]
         if not memory_id:
             raise ValueError("history needs an id, or scope and key")
-        chain: list[Memory] = []
-        seen: set[str] = set()
-        cur = self.get(memory_id)
-        if not ok(cur):
-            return []
-        # walk back to the root
-        while ok(cur) and cur.id not in seen:
-            seen.add(cur.id)
-            chain.insert(0, cur)
-            prev = self._q("SELECT * FROM memories WHERE superseded_by=? ORDER BY created_at DESC LIMIT 1", [cur.id])
-            cur = Memory.from_row(prev[0]) if prev else None
-        # walk forward
-        cur = chain[-1] if chain else None
-        while cur is not None and cur.superseded_by and cur.superseded_by not in seen:
-            nxt = self.get(cur.superseded_by)
-            if not ok(nxt):
-                break
-            seen.add(nxt.id)
-            chain.append(nxt)
-            cur = nxt
-        return chain
+        with self._snapshot():
+            cur = self.get(memory_id)
+            if not ok(cur):
+                return []
+            chain = self._earlier_versions(cur.id, allowed)
+            chain.append(cur)
+            seen = {m.id for m in chain}
+            while cur.superseded_by and cur.superseded_by not in seen:
+                cur = self.get(cur.superseded_by)
+                if not ok(cur):
+                    break
+                seen.add(cur.id)
+                chain.append(cur)
+            return chain
 
     def user_fallback_keys(self, scopes: Sequence[str], profile_user_scope: str | None) -> tuple[str, ...]:
         """Hide shared keys only if both the shared and exact profile scopes are readable."""
