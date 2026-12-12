@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import heapq
 import json
 import logging
 import math
@@ -12,9 +13,12 @@ from urllib.parse import quote
 import threading
 import time
 import uuid
+from weakref import WeakValueDictionary
+from bisect import bisect_right
 from collections import Counter, OrderedDict
 from contextlib import contextmanager
 from dataclasses import replace
+from itertools import chain, islice
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
@@ -66,6 +70,8 @@ from .schema import (  # noqa: F401
     _PORTER_TOKENIZER,
     SCHEMA,
     SCHEMA_VERSION,
+    INDEX_SCHEMA,
+    INDEX_CHANGE_WINDOW,
     _add_link_explicit,
     _execute_schema,
     default_db_path,
@@ -89,6 +95,20 @@ DAY = 86400.0
 def _pair(id_a: str, id_b: str) -> tuple[str, str]:
     """An unordered memory id pair in one stable order."""
     return (id_a, id_b) if id_a <= id_b else (id_b, id_a)
+
+
+def _rowid_runs(rowids):
+    """Coalesce nearby sorted rowids so FTS5 can seek past unrelated parts of the corpus."""
+    first = last = None
+    for rid in rowids:
+        if last is not None and rid - last > 256:
+            yield first, last
+            first = None
+        if first is None:
+            first = rid
+        last = rid
+    if first is not None:
+        yield first, last
 
 
 def _read_user_version(conn: sqlite3.Connection) -> int:
@@ -118,6 +138,7 @@ _LIVE_SQL = ("{a}.superseded_by IS NULL AND {a}.deleted_at IS NULL "
              "AND ({a}.expires_at IS NULL OR {a}.expires_at > ?)")
 
 
+_ASCII_WORDS = re.compile(r"[a-z0-9]+", re.ASCII)
 _BAD_SCOPE = re.compile('[\x00-\x1f\x7f"<>]')
 
 
@@ -217,7 +238,11 @@ class MemoryStore:
         self._term_cache = _TermCache()
         # (where, params, generation) -> ((visible rows, average length), {term: document count})
         self._stats_cache: OrderedDict[tuple, tuple[tuple[int, float], dict[str, int]]] = OrderedDict()
-        # (where, params, generation) -> ScopeIndex (strictly scope-local inverted index)
+        self._have_changes = False
+        self._last_change_head: tuple[int, int, int] | None = None
+        self._shared_docs = WeakValueDictionary()
+        self._write_masks: OrderedDict = OrderedDict()
+        # Each slot represents one SQL visibility predicate.
         self._scope_index_cache: OrderedDict[tuple, _classical.ScopeIndex] = OrderedDict()
         # (model, where, params, generation) -> VectorIndex (strictly scope-local unit-vector cache)
         self._vector_index_cache: OrderedDict[tuple, _embed.VectorIndex] = OrderedDict()
@@ -232,6 +257,7 @@ class MemoryStore:
             self._conn.row_factory = sqlite3.Row
             try:
                 _ensure_openable(self._conn, self.path)
+                self._have_changes = self._has_change_window(self._conn)
             except BaseException:
                 self._conn.close()
                 raise
@@ -341,8 +367,11 @@ class MemoryStore:
         except BaseException:
             c.close()
             raise
+        self._have_changes = self._has_change_window(self._conn)
         self._stats_cache.clear()  # change counters restart with every connection
         self._scope_index_cache.clear()
+        self._shared_docs.clear()
+        self._write_masks.clear()
         self._vector_index_cache.clear()
         self._touch_changes = 0
         self._ident = None if memory else self._file_ident()
@@ -369,6 +398,8 @@ class MemoryStore:
             self._index_terms.clear()
             self._stats_cache.clear()
             self._scope_index_cache.clear()
+            self._shared_docs.clear()
+            self._write_masks.clear()
             self._vector_index_cache.clear()
             self._conn.close()
             self._ident = None  # closed for good: a late caller must not reopen (or recreate) the file
@@ -395,6 +426,16 @@ class MemoryStore:
             try:
                 if not nested and not self._link_explicit:  # it could not be added on open
                     adding = _add_link_explicit(self._conn)
+                if not nested and (not self._have_changes or not self._has_change_window(self._conn)):
+                    if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='index_changes'").fetchone():
+                        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(index_changes)")}
+                        if not {"tag", "deleted"} <= cols:
+                            for trig in ("index_changes_trim", "index_mem_replace", "index_mem_rekey",
+                                         "index_mem_insert", "index_mem_delete", "index_mem_update"):
+                                self._conn.execute(f"DROP TRIGGER IF EXISTS {trig}")
+                            self._conn.execute("DROP TABLE index_changes")
+                    _execute_schema(self._conn, INDEX_SCHEMA)
+                    self._have_changes = False
                 if not nested and self._conn.execute(
                     "SELECT 1 FROM sqlite_master WHERE name='decision_terms' AND type='table'"
                 ).fetchone() and self._conn.execute(
@@ -421,6 +462,12 @@ class MemoryStore:
             else:
                 self._tx_depth -= 1
                 self._conn.execute(f"RELEASE {sp}" if nested else "COMMIT")
+                if not nested and not self._have_changes:
+                    self._scope_index_cache.clear()
+                    self._write_masks.clear()
+                    self._shared_docs.clear()
+                    self._last_change_head = None
+                    self._have_changes = True
                 if adding:
                     self._link_explicit = True
                 if not nested and self._pending_scrub:
@@ -619,20 +666,33 @@ class MemoryStore:
 
     def _claim_correction(self, c, content, scope, kind, active, active_params):
         q = T.fts_query(content)
+        recent = c.execute(
+            f"SELECT m.rowid, m.* FROM memories m WHERE scope=? AND kind=? AND {active} "
+            f"ORDER BY m.created_at DESC, m.rowid LIMIT 17", [scope, kind, *active_params]).fetchall()
+        # A literal ASCII token in an ASCII field is a witness for the Porter
+        # query (both sides stem identically). Check all other rows with FTS5.
+        literal = {word for word in (T.tokens(content) or T.tokens(content, keep_stopwords=True))
+                   if word.isascii() and word.isalnum()}
         rows = []
-        if q:
-            rows = c.execute(
-                f"SELECT m.* FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
-                f"WHERE memories_fts MATCH ? AND m.scope=? AND m.kind=? AND {active} "
-                f"ORDER BY m.created_at DESC LIMIT 10",
-                [q, scope, kind, *active_params],
-            ).fetchall()
+        if q and any(a["created_at"] == b["created_at"] for a, b in zip(recent, recent[1:])):
+            rows = self._legacy_write_rows(c, q, scope, kind, active, active_params, recent=True)
+        elif q:
+            for row in recent[:16]:
+                field = row["content"]
+                witness = literal and field.isascii() and "\0" not in field and any(
+                    w in literal for w in _ASCII_WORDS.findall(field.lower()))
+                if witness or c.execute("SELECT 1 FROM memories_fts WHERE rowid=? AND memories_fts MATCH ?",
+                                        [row["rowid"], q]).fetchone():
+                    rows.append(row)
+                    if len(rows) == 10:
+                        break
+            if len(rows) < 10 and len(recent) > 16:
+                # A sparse query may match older rows. A range seek avoids
+                # testing every remaining row separately for that possibility.
+                rows = self._rank_write_candidates(c, q, scope, kind, active, active_params, recent=True)
         if not rows:
-            rows = c.execute(
-                f"SELECT m.* FROM memories m WHERE scope=? AND kind=? AND {active} "
-                f"ORDER BY created_at DESC LIMIT 10",
-                [scope, kind, *active_params],
-            ).fetchall()
+            rows = c.execute(f"SELECT m.* FROM memories m WHERE scope=? AND kind=? AND {active} "
+                             "ORDER BY created_at DESC LIMIT 10", [scope, kind, *active_params]).fetchall()
         if not rows:
             return None
         from . import claims
@@ -714,17 +774,92 @@ class MemoryStore:
             c.execute("UPDATE memories SET meta=? WHERE id=?", [json.dumps(mine), new_id])
         return linked
 
+    @staticmethod
+    def _term_mask(terms):
+        mask = 0
+        for term in terms:
+            mask |= 1 << (hash(term) % 512)
+        return mask
+
+    def _possible_duplicate(self, c, scope, kind, terms):
+        """Reject only if every active row provably fails both overlap thresholds.
+
+        Each occupied old bucket absent from the new mask proves at least one
+        missing old term. Collisions can only make this upper bound looser.
+        Both Jaccard and (for a refinement) containment are <= intersection / old size.
+        Expired rows are harmless extra witnesses. Nested transactions may include
+        rolled-back row versions, so only inspect/cache the pre-write snapshot.
+        """
+        threshold = min(self.w.dup_jaccard, self.w.refine_containment)
+        if self._tx_depth != 1 or not self._have_changes or not threshold > 0:
+            return True
+        head = self._change_head()
+        if head is None:
+            return True
+        key = (scope, kind)
+        cached = self._write_masks.get(key)
+        changed = self._changed_ids(cached[0], head) if cached else None
+        if cached and changed is None:
+            self._invalidate_change_caches()
+        masks = cached[1] if changed is not None else {}
+        if changed is None or changed:
+            predicate = "scope=? AND kind=? AND superseded_by IS NULL AND deleted_at IS NULL"
+            params = [scope, kind]
+            if changed is not None:
+                for rid in changed:
+                    masks.pop(rid, None)
+                predicate += " AND rowid IN (SELECT value FROM json_each(?))"
+                params.append(json.dumps(list(changed)))
+            for rid, content in c.execute(f"SELECT rowid, content FROM memories WHERE {predicate}", params):
+                old = T.term_set(content)
+                if old:
+                    masks[rid] = (len(old), self._term_mask(old))
+        self._write_masks[key] = head, masks
+        self._write_masks.move_to_end(key)
+        while len(self._write_masks) > 64:
+            self._write_masks.popitem(last=False)
+        absent = ~self._term_mask(terms)
+        return any((n - (mask & absent).bit_count()) / n >= threshold for n, mask in masks.values())
+
+    @staticmethod
+    def _legacy_write_rows(c, query, scope, kind, active, active_params, *, recent):
+        # The original SELECT leaves equal sort keys in the planner's visitation
+        # order. ANALYZE may select a scope/time index instead of the FTS cursor.
+        order = "m.created_at DESC LIMIT 10" if recent else "bm25(memories_fts) LIMIT 5"
+        return c.execute(f"SELECT m.* FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
+                         f"WHERE memories_fts MATCH ? AND m.scope=? AND m.kind=? AND {active} "
+                         f"ORDER BY {order}", [query, scope, kind, *active_params]).fetchall()
+
+    @staticmethod
+    def _rank_write_candidates(c, query, scope, kind, active, active_params, *, recent=False):
+        """Exact top-k by recency or native global BM25 among active scoped competitors.
+
+        Rows below the kth in their own rowid run cannot be in the overall
+        top k. The extra runner-up detects a tie across the cutoff.
+        """
+        scope_params = [scope, kind, *active_params]
+        visible = f"m.scope=? AND m.kind=? AND {active}"
+        rowids = c.execute(f"SELECT m.rowid FROM memories m WHERE {visible} ORDER BY m.rowid", scope_params)
+        runs = _rowid_runs(rid for rid, in rowids)
+        rank = "-m.created_at" if recent else "bm25(memories_fts)"
+        limit = 10 if recent else 5
+        sql = (f"SELECT m.*, m.rowid, {rank} AS write_rank FROM memories_fts f "
+               f"CROSS JOIN memories m ON m.rowid=f.rowid WHERE memories_fts MATCH ? "
+               f"AND f.rowid BETWEEN ? AND ? AND {visible} ORDER BY write_rank, m.rowid LIMIT {limit + 1}")
+        hits = (r for lo, hi in runs for r in c.execute(sql, [query, lo, hi, *scope_params]))
+        top = heapq.nsmallest(limit + 1, hits, key=lambda r: (r["write_rank"], r["rowid"]))
+        if any(a["write_rank"] == b["write_rank"] for a, b in zip(top, top[1:])):
+            return MemoryStore._legacy_write_rows(c, query, scope, kind, active, active_params, recent=recent)
+        return top[:limit]
+
     def _near_duplicate(self, c, content, scope, kind, active, active_params):
         q = T.fts_query(content)
         if not q:
             return None
-        rows = c.execute(
-            f"SELECT m.* FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
-            f"WHERE memories_fts MATCH ? AND m.scope=? AND m.kind=? AND {active} "
-            f"ORDER BY bm25(memories_fts) LIMIT 5",
-            [q, scope, kind, *active_params],
-        ).fetchall()
         new_terms = T.term_set(content)
+        if not self._possible_duplicate(c, scope, kind, new_terms):
+            return None
+        rows = self._rank_write_candidates(c, q, scope, kind, active, active_params)
         new_seq = T.term_seq(content)
         new_pol = T.polarity(content)
         for row in rows:
@@ -917,6 +1052,8 @@ class MemoryStore:
         self._index_terms.clear()
         self._stats_cache.clear()
         self._scope_index_cache.clear()
+        self._shared_docs.clear()
+        self._write_masks.clear()
         self._vector_index_cache.clear()
         return n
 
@@ -1603,22 +1740,7 @@ class MemoryStore:
             q_unique_len = len(dict.fromkeys(T.tokens(query or "")))
             run_trigram = w.trigram > 0 and (len(channels.get("fts", ())) < 8 or q_unique_len <= 6)
             if run_trigram and (tq := T.trigram_query(query, max_grams=24)):
-                grams = list(dict.fromkeys(tq.split(" OR ")))  # the quoted grams as trigram_query built them
-                need = max(1, math.ceil(w.min_trigram_overlap * len(grams) - 1e-9))
-                sub = " UNION ALL ".join("SELECT rowid FROM memories_tri WHERE memories_tri MATCH ?"
-                                        for _ in grams)
-                rows = self._q(
-                    f"SELECT m.id, m.rowid, c.n FROM (SELECT rowid, count(*) AS n FROM ({sub}) GROUP BY rowid"
-                    f" HAVING count(*) >= ?) c JOIN memories m ON m.rowid=c.rowid WHERE {base_where}",
-                    [*grams, need, *base_params],
-                )
-                tri: dict[str, tuple[float, int]] = {}
-                for r in rows:
-                    overlap = r["n"] / len(grams)
-                    if overlap >= w.min_trigram_overlap:
-                        tri[r["id"]] = (overlap, r["rowid"])
-                top = sorted(tri, key=lambda mid: (-tri[mid][0], tri[mid][1]))[:n]
-                channels["trigram"] = {mid: tri[mid][0] for mid in top}
+                channels["trigram"] = self._trigram_scores(tq, idx, base_where, base_params, n)
 
             if w.vector > 0 and self.embedder and qvec is not None:
                 vidx = self._get_vector_index(self.embedder.name, base_where, base_params)
@@ -1633,6 +1755,7 @@ class MemoryStore:
                     hits = _embed.top_k(qvec, [(r[0], r[1]) for r in vrows], n)
                 channels["vector"] = {mid: max(0.0, sim) for mid, sim in hits if sim >= w.min_cosine}
 
+            avgdl = idx.avgdl if idx is not None else 20.0
             winners = list(dict.fromkeys(mid for scores in channels.values() for mid in scores))
             for i in range(0, len(winners), 500):
                 chunk = winners[i:i + 500]
@@ -1641,7 +1764,6 @@ class MemoryStore:
 
         # Adaptive classical channel weights: sparse TF-IDF cosine shines strongest on longer docs,
         # while short conversational memories keep primary emphasis on BM25 + RM3 + phrase + trigram.
-        avgdl = idx.avgdl if idx is not None else 20.0
         cos_w = w.fts * (0.15 if avgdl <= 50.0 else min(0.45, 0.15 + 0.30 * ((avgdl - 50.0) / 100.0)))
         tri_w = w.trigram if not channels.get("fts") else (w.trigram * 0.55 if q_unique_len <= 6 else w.trigram * 0.10)
         weights = {
@@ -1691,6 +1813,52 @@ class MemoryStore:
         scored.sort(key=lambda m: m.score or 0, reverse=True)
         return scored
 
+    def _trigram_scores(self, tq, idx, base_where, base_params, n):
+        grams = list(dict.fromkeys(tq.split(" OR ")))
+        threshold = self.w.min_trigram_overlap
+        need = max(1, math.ceil(threshold * len(grams) - 1e-9))
+        hits = []
+        if idx is not None and tq.isascii():
+            # Each ASCII phrase is one three-character token. FTS5 gives a
+            # document one vote for substring membership, regardless of frequency.
+            needles = [g[1:-1] for g in grams]
+            native = []
+            for rid, doc in idx.docs.items():
+                if doc.ascii_lower is None:
+                    native.append((rid, doc.mid))
+                else:
+                    count = sum(g in doc.ascii_lower for g in needles)
+                    if count >= need:
+                        hits.append((-count, rid, doc.mid))
+            native.sort()
+        elif idx is not None:
+            native = sorted((rid, doc.mid) for rid, doc in idx.docs.items())
+        else:
+            native = self._conn.execute(f"SELECT m.rowid, m.id FROM memories m WHERE {base_where} ORDER BY m.rowid",
+                                        base_params)
+
+        best = heapq.nsmallest(n, chain(hits, self._native_trigram_hits(grams, native, need)))
+        return {mid: -neg / len(grams) for neg, _, mid in best if -neg / len(grams) >= threshold}
+
+    def _native_trigram_hits(self, grams, rows, need):
+        # Keep Unicode folding in FTS5. Stream even unindexed (>25k row)
+        # scopes with bounded memory. Only scoped rows enter the aggregate.
+        rows = iter(rows)
+        sub = " UNION ALL ".join("SELECT rowid FROM memories_tri WHERE memories_tri MATCH ? "
+                                "AND rowid BETWEEN ? AND ?" for _ in grams)
+        sql = (f"SELECT rowid, count(*) FROM ({sub}) WHERE rowid IN (SELECT value FROM json_each(?)) "
+               "GROUP BY rowid HAVING count(*) >= ?")
+        while batch := dict(islice(rows, 1024)):
+            rowids = list(batch)
+            start = 0
+            for lo, hi in _rowid_runs(rowids):
+                stop = bisect_right(rowids, hi, lo=start)
+                allowed = json.dumps(rowids[start:stop])
+                start = stop
+                params = [v for gram in grams for v in (gram, lo, hi)]
+                for rid, count in self._conn.execute(sql, [*params, allowed, need]):
+                    yield -count, rid, batch[rid]
+
     def active_lexical_matches(self, query: str, *, scope: str | Sequence[str] | None = None, inherit: bool = True,
                         exclude_kinds: Sequence[str] = ()) -> list[Memory]:
         """Every active memory in ``scope`` that matches ``query`` lexically (no cutoff), best first."""
@@ -1716,44 +1884,175 @@ class MemoryStore:
         """Build or reuse a strictly scope-local in-memory posting index for ``base_where``."""
         if self._tx_depth:
             return None
+        live = base_where.startswith(_LIVE_SQL.format(a="m"))
+        at = base_params[0] if live else None
         params = list(base_params)
-        if base_where.startswith(_LIVE_SQL.format(a="m")):
-            params[0] = self._q("SELECT count(*) FROM memories WHERE expires_at <= ?", [params[0]])[0][0]
-        generation = (self._conn.total_changes - self._touch_changes, self._q("PRAGMA data_version")[0][0])
+        generation = None
+        # Old read-only stores lack the optional change window. The ordinary
+        # generation key keeps them correct until a writer installs it.
+        if not self._have_changes and self._has_change_window(self._conn):
+            self._invalidate_change_caches()
+            self._have_changes = True
+        head = self._change_head() if self._have_changes else None
+        if self._have_changes and head is None:
+            # In-place restore replaced the file with a pre-journal snapshot.
+            self._invalidate_change_caches()
+            self._have_changes = False
+        if self._have_changes and head is not None:
+            key = (base_where, tuple(base_params[1:] if live else base_params))
+            self._sync_peer_purges(head, current_key=key)
+        else:
+            generation = (self._conn.total_changes - self._touch_changes, self._q("PRAGMA data_version")[0][0])
+            if live:
+                params[0] = self._expired_count(at)
+            key = (base_where, tuple(params), generation)
+        idx = self._scope_index_cache.get(key)
+        if idx is not None:
+            changed = self._changed_ids(idx.seq, head) if self._have_changes and head is not None else set()
+            if changed is not None:
+                if self._have_changes and live and at != idx.at:
+                    if at < idx.at:
+                        # A backward clock can reveal rows absent at build time.
+                        changed.update(r[0] for r in self._conn.execute(
+                            f"SELECT m.rowid FROM memories m WHERE {base_where} AND m.expires_at <= ?",
+                            [*base_params, idx.at]))
+                    else:
+                        changed.update(rid for rid, expiry in idx.expiries.items() if expiry <= at)
+                if changed:
+                    rows = self._index_rows(base_where, base_params, changed)
+                    self._update_index(idx, changed, rows)
+                idx.seq, idx.at = head, at
+                if 20 <= idx.total <= _classical._INDEX_MAX_ROWS:
+                    self._scope_index_cache.move_to_end(key)
+                    return idx
+            elif self._have_changes:
+                self._invalidate_change_caches()
+            self._scope_index_cache.pop(key, None)
+        if generation is None:
+            generation = (self._conn.total_changes - self._touch_changes, self._q("PRAGMA data_version")[0][0])
+        if live:
+            params[0] = self._expired_count(at)
         slot = (base_where, tuple(params), generation)
-        if (idx := self._scope_index_cache.get(slot)) is not None:
-            self._scope_index_cache.move_to_end(slot)
-            return idx
-        if (sc := self._stats_cache.get(slot)) is not None and (sc[0][0] < 20 or sc[0][0] > _classical._INDEX_MAX_ROWS):
-            self._stats_cache.move_to_end(slot)
-            return None
-        stat = self._q(
-            "SELECT count(*), avg(length(m.content) - length(replace(replace(m.content, ' ', ''),"
-            f" char(10), '')) + 1) FROM memories m WHERE {base_where}",
-            base_params,
-        )[0]
-        total = int(stat[0] or 0)
-        avgdl = float(stat[1] or 1.0) or 1.0
-        # Populate _stats_cache before returning even when total < 20 so _visible_stats never re-runs the aggregate.
-        if slot not in self._stats_cache:
-            self._stats_cache[slot] = ((total, avgdl), {})
+        cached = self._stats_cache.get(slot)
+        if cached is None:
+            stat = self._q(
+                "SELECT count(*), avg(length(m.content) - length(replace(replace(m.content, ' ', ''),"
+                f" char(10), '')) + 1) FROM memories m WHERE {base_where}", base_params)[0]
+            total = int(stat[0] or 0)
+            self._stats_cache[slot] = ((total, float(stat[1] or 1.0)), {})
             while len(self._stats_cache) > _STATS_MAX:
                 self._stats_cache.popitem(last=False)
+        else:
+            total = cached[0][0]
+            self._stats_cache.move_to_end(slot)
         if total < 20 or total > _classical._INDEX_MAX_ROWS:
             return None
-        rows = self._q(
-            f"SELECT m.id, m.rowid, m.content, m.tags, m.key FROM memories m WHERE {base_where} ORDER BY m.rowid",
-            base_params,
-        )
-        tokenize = _LazyIndexTokenizer()
-        try:
-            idx = _classical.ScopeIndex(rows, tokenize)
-        finally:
-            tokenize.close()
-        self._scope_index_cache[slot] = idx
-        while len(self._scope_index_cache) > 8:
+        idx = _classical.ScopeIndex()
+        self._update_index(idx, (), self._index_rows(base_where, base_params))
+        idx.seq, idx.at = head, at
+        self._scope_index_cache[key] = idx
+        while len(self._scope_index_cache) > 32 or sum(i.total for i in self._scope_index_cache.values()) > 96_000:
             self._scope_index_cache.popitem(last=False)
         return idx
+
+    def _invalidate_change_caches(self) -> None:
+        self._scope_index_cache.clear()
+        self._write_masks.clear()
+        self._shared_docs.clear()
+        self._stats_cache.clear()
+        self._last_change_head = None
+
+    @staticmethod
+    def _has_change_window(c):
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='index_mem_update'").fetchone() is None:
+            return False
+        cols = {r[1] for r in c.execute("PRAGMA table_info(index_changes)")}
+        return {"tag", "deleted"} <= cols
+
+    def _change_head(self):
+        try:
+            row = self._conn.execute("SELECT seq, tag FROM index_changes ORDER BY seq DESC LIMIT 1").fetchone()
+            dv = self._conn.execute("PRAGMA data_version").fetchone()[0]
+        except sqlite3.OperationalError:
+            return None
+        return (int(row[0]), int(row[1]), int(dv)) if row is not None else (0, 0, int(dv))
+
+    def _change_seq(self):
+        head = self._change_head()
+        return head[0] if head is not None else 0
+
+    def _changed_ids(self, previous, current):
+        if not isinstance(previous, tuple) or not isinstance(current, tuple):
+            return None
+        prev_seq, prev_tag, prev_dv = previous
+        curr_seq, curr_tag, curr_dv = current
+        if prev_seq == 0:
+            if curr_seq == 0:
+                return set() if curr_dv == prev_dv else None
+            if curr_dv != prev_dv or curr_seq > INDEX_CHANGE_WINDOW:
+                return None
+            try:
+                return {r[0] for r in self._conn.execute("SELECT rid FROM index_changes WHERE seq > 0")}
+            except sqlite3.OperationalError:
+                return None
+        if curr_seq < prev_seq or curr_seq - prev_seq > INDEX_CHANGE_WINDOW:
+            return None
+        try:
+            anchor = self._conn.execute("SELECT tag FROM index_changes WHERE seq = ?", [prev_seq]).fetchone()
+            if anchor is None or int(anchor[0]) != prev_tag:
+                return None
+            if curr_seq == prev_seq:
+                return set() if curr_tag == prev_tag else None
+            return {r[0] for r in self._conn.execute("SELECT rid FROM index_changes WHERE seq > ?", [prev_seq])}
+        except sqlite3.OperationalError:
+            return None
+
+    def _sync_peer_purges(self, head, *, current_key=None) -> None:
+        prev = self._last_change_head
+        self._last_change_head = head
+        if prev is None or prev == head:
+            return
+        changed = self._changed_ids(prev, head)
+        if changed is None:
+            self._invalidate_change_caches()
+            self._last_change_head = head
+            return
+        if not changed or (not self._scope_index_cache and not self._write_masks and not self._shared_docs):
+            return
+        prev_seq = prev[0]
+        purged = {r[0] for r in self._conn.execute(
+            "SELECT rid FROM index_changes WHERE seq > ? AND deleted = 1", [prev_seq],
+        )}
+        if not purged:
+            return
+        for rid in purged:
+            self._shared_docs.pop(rid, None)
+        for _, masks in self._write_masks.values():
+            for rid in purged:
+                masks.pop(rid, None)
+        for k, other in list(self._scope_index_cache.items()):
+            if k != current_key and any(rid in other.docs for rid in purged):
+                del self._scope_index_cache[k]
+
+    def _expired_count(self, at):
+        return self._conn.execute("SELECT count(*) FROM memories WHERE expires_at <= ?", [at]).fetchone()[0]
+
+    def _index_rows(self, where, params, changed=None):
+        if changed is not None:
+            where += " AND m.rowid IN (SELECT value FROM json_each(?))"
+            params = [*params, json.dumps(list(changed))]
+        return self._q(f"SELECT m.id, m.rowid, m.content, m.tags, m.key, m.expires_at FROM memories m WHERE {where} ORDER BY m.rowid",
+                       params)
+
+    def _update_index(self, idx, changed, rows):
+        tokenize = _LazyIndexTokenizer()
+        try:
+            idx.update(changed, rows, tokenize, self._shared_docs)
+        except BaseException:
+            self._scope_index_cache.clear()  # a partial update may not be reused
+            raise
+        finally:
+            tokenize.close()
 
     def _get_vector_index(self, model: str, base_where: str, base_params: list[Any]) -> _embed.VectorIndex | None:
         """Build or reuse a strictly scope-local in-memory vector matrix for ``base_where``."""
@@ -1855,28 +2154,27 @@ class MemoryStore:
         if not raw_bm25:
             return {}, {}, {}, {}
 
-        mids = idx.mids
-        rowids = idx.rowids
-        top_idx = sorted(raw_bm25, key=lambda i: (-raw_bm25[i], rowids[i]))[: max(n, 48)]
-        fts_ch = {mids[i]: raw_bm25[i] for i in top_idx[:n]}
+        docs = idx.docs
+        top_idx = sorted(raw_bm25, key=lambda i: (-raw_bm25[i], i))[: max(n, 48)]
+        fts_ch = {docs[i].mid: raw_bm25[i] for i in top_idx[:n]}
 
         # Scope-local L2-normalized sublinear TF-IDF cosine (pure unigram sparse vector geometry).
         cos_raw = idx.tfidf_cosine(cos_qtf)
         if cos_raw:
-            top_cos = sorted(cos_raw, key=lambda i: (-cos_raw[i], rowids[i]))[:n]
-            cos_ch = {mids[i]: cos_raw[i] for i in top_cos}
+            top_cos = sorted(cos_raw, key=lambda i: (-cos_raw[i], i))[:n]
+            cos_ch = {docs[i].mid: cos_raw[i] for i in top_cos}
         else:
             cos_ch = {}
 
         # IDF-weighted phrase proximity over top 40 BM25 hits (strictly scope-local, < 2 ms).
         p_raw = _classical.phrase_scores(raw_query, top_idx[:40], idx)
-        phrase_ch = {mids[i]: s for i, s in p_raw.items()}
+        phrase_ch = {docs[i].mid: s for i, s in p_raw.items()}
 
         # Scope-local RM3 pseudo-relevance feedback scored via Okapi BM25 over idx.
         rm3_raw = _classical.rm3_scores(q_stems, raw_bm25, idx, k_docs=8, k_terms=10, k1=1.2, b=b)
         if rm3_raw:
-            top_rm3 = sorted(rm3_raw, key=lambda i: (-rm3_raw[i], rowids[i]))[:n]
-            rm3_ch = {mids[i]: rm3_raw[i] for i in top_rm3}
+            top_rm3 = sorted(rm3_raw, key=lambda i: (-rm3_raw[i], i))[:n]
+            rm3_ch = {docs[i].mid: rm3_raw[i] for i in top_rm3}
         else:
             rm3_ch = {}
         return fts_ch, cos_ch, phrase_ch, rm3_ch
