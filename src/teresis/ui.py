@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import __version__, checkpoints, clients, decisions, dismissals, predecessors, provenance, restore
+from . import __version__, blocks, checkpoints, clients, decisions, dismissals, predecessors, provenance, restore
 from . import lessons as _lessons
 from . import review as _review
 from .diff import word_diff_html
@@ -68,7 +68,10 @@ def _memory_rows(store: MemoryStore, memories: list[Memory]) -> list[dict[str, A
             status = "needs_recheck"
         else:
             status = "current"
-        rows.append(dict(m.to_dict(compact=True), revision=m.revision, status=status))
+        row = dict(m.to_dict(compact=True), revision=m.revision, status=status)
+        if blocks.is_block(m):
+            row["block"] = {"name": m.key[6:], "max_chars": blocks.budget(m.meta)}
+        rows.append(row)
     return rows
 
 
@@ -284,6 +287,25 @@ def _tags(value: Any) -> list[str]:
     return value
 
 
+def _save_block(store, body):
+    _only_fields(body, "scope", "name", "content", "max_chars", "append", "expect_new", "expected_revision")
+    scope = _string(body.get("scope"), "scope")
+    if not scope or scope.strip("/") != scope:
+        raise ValueError("choose one exact scope")
+    expected = _string(body.get("expected_revision"), "expected_revision")
+    creating = body.get("expect_new", False)
+    if not creating and (not expected or not expected.strip()):
+        raise ValueError("provide the revision to edit or choose a new name")
+    if creating and "expected_revision" in body:
+        raise ValueError("use either expect_new or expected_revision")
+    saved = store.set_block(
+        body.get("name"), body.get("content"), scope=scope, max_chars=body.get("max_chars"),
+        append=body.get("append", False), expect_new=creating, expected_revision=expected,
+        meta={"origin": "user-explicit-tool", "trust": "human"},
+    )
+    return {"block": saved}
+
+
 def _create_memory(store, body):
     expect_new = body.get("expect_new", False)
     if not isinstance(expect_new, bool):
@@ -291,6 +313,8 @@ def _create_memory(store, body):
     content = _string(body.get("content"), "content") or ""
     scope = (_string(body.get("scope"), "scope") or "").strip("/") or "global"
     key = _string(body.get("key"), "key") or None
+    if key and key.startswith("block."):
+        raise ValueError("open Blocks to create a named block")
     options = dict(
         scope=scope, key=key, kind=_string(body.get("kind"), "kind") or "fact",
         importance=0.5 if body.get("importance") is None else _importance(body["importance"]),
@@ -328,7 +352,9 @@ def _update_memory(store, mid, body, *, pin=False):
             changes["pinned"] = bool(body["pinned"])
         if body.get("tags") is not None:
             changes["tags"] = _tags(body["tags"])
-    current = store.get(mid) if content is not None or expected is not None else None
+    current = store.get(mid)
+    if current and blocks.is_block(current):
+        raise ValueError("use Edit block to change this pinned memory")
     if expected is not None and (current is None or current.retired or
                                  (current.expires_at is not None and current.expires_at <= store.clock())):
         raise _Conflict("this memory is no longer active")
@@ -522,9 +548,11 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
             path = url.path
             try:
                 body = self._body(length)
-                if path in ("/api/checkpoints", "/api/restore", "/api/citations"):
+                if path in ("/api/checkpoints", "/api/restore", "/api/citations", "/api/blocks"):
                     if url.query:
                         raise ValueError("put the request fields in the JSON body")
+                    if path == "/api/blocks":
+                        return self._json(_save_block(store, body))
                     return self._json(_project_post(store, path, body))
                 if path.startswith("/api/memories/") and path.endswith("/promote"):
                     mid = unquote(path[len("/api/memories/"):-len("/promote")])
@@ -599,7 +627,7 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
                 if path == "/api/memories":
                     return self._json(_create_memory(store, body).to_dict())
                 self._error(404, "not found")
-            except (_Conflict, AmbiguousKey) as exc:
+            except (_Conflict, AmbiguousKey, blocks.BlockConflict) as exc:
                 self._error(409, str(exc))
             except RevisionConflict:
                 self._error(409, "memory changed since it was reviewed")

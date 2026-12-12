@@ -186,6 +186,54 @@ async function checkMergedHistory(p) {
   await click(editor, "Close");
 }
 
+async function checkBlocks(p, peer) {
+  await view(p, "blocks");
+  await click(p, "New block");
+  const form = p.locator("#detail form");
+  assert(await p.locator("#panel").evaluate(el => el.scrollWidth <= el.clientWidth));
+  await form.getByLabel("Name").fill("Route Notes");
+  await form.getByLabel("Scope").fill("project/atlas");
+  const budget = form.getByLabel("Character limit");
+  await budget.fill("64");
+  await form.getByLabel("Block text").fill("🚢".repeat(65));
+  assert.equal(await form.locator("output").textContent(), "1 over the limit");
+  assert(await button(p, "Save block").isDisabled());
+  await form.getByLabel("Block text").fill("Bring tickets 🚢");
+  assert.equal(await form.locator("output").textContent(), "49 characters left");
+  await click(p, "Save block");
+  await click(p, "Edit block");
+  await form.getByLabel("Block text").fill("Keep my unsaved draft.");
+  await view(peer, "blocks");
+  await peer.locator("#scope").selectOption("project/atlas");
+  await ready(peer);
+  await peer.locator(".memory-row").filter({hasText: "route-notes"}).click();
+  await click(peer, "Add a line");
+  await peer.getByLabel("New text").fill("Leave by six.");
+  assert.equal(await peer.locator("#usage").textContent(), "35 characters left");
+  await click(peer, "Append to block");
+  await peer.locator(".large").filter({hasText: "Leave by six."}).waitFor();
+  await click(p, "Save block");
+  await p.locator("#error").waitFor();
+  assert.match(await p.locator("#error").textContent(), /changed/);
+  assert.equal(await form.getByLabel("Block text").inputValue(), "Keep my unsaved draft.");
+  await click(p, "Cancel");
+  await click(peer, "Edit block");
+  await peer.getByLabel("Character limit").fill("128");
+  await click(peer, "Save block");
+  await peer.locator(".large").filter({hasText: "Leave by six."}).waitFor();
+  assert.equal(await peer.locator(".versions li").count(), 3);
+  await click(peer, "Close");
+  await click(p, "Refresh");
+  await p.locator(".memory-row").filter({hasText: "29/128 characters"}).waitFor();
+  await click(p, "New block");
+  await form.getByLabel("Name").fill("route-notes");
+  await form.getByLabel("Block text").fill("Cannot replace it.");
+  await click(p, "Save block");
+  await p.locator("#error").waitFor();
+  assert.match(await p.locator("#error").textContent(), /already exists/);
+  await click(p, "Cancel");
+}
+
 async function exercise(url) {
   const p = await openTab(url);
   const peer = await openTab(url);
@@ -391,6 +439,7 @@ async function exercise(url) {
   assert.equal(await p.locator(".memory-row").count(), 20);
 
   await checkMergedHistory(p);
+  await checkBlocks(p, peer);
 
   // Older stores can contain scopes with spaces. Keep their records reachable in Browse.
   await p.evaluate(async () => {
@@ -418,7 +467,7 @@ try {
   browser = await chromium.launch({executablePath: process.env.CHROMIUM});
   await exercise(url);
   assert(!(await readdir(dir)).some(f => f.startsWith("untouched.db")));
-  console.log("Studio OK · 2 sessions, 9 views, 5 widths, stale and successful restores, checkpoints, citations, conflict resolution, merged histories, search, review and editing");
+  console.log("Studio OK · 2 sessions, 9 views, 5 widths, stale and successful restores, checkpoints, citations, conflict resolution, merged histories, concurrent block edits, search and review");
 } finally {
   if (browser) await browser.close();
   server.kill("SIGINT");

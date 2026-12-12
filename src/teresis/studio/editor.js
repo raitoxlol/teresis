@@ -141,6 +141,63 @@ function dropCheckpoint(name) {
   });
 }
 
+function followNewScope(scope) {
+  if (state.scope && scope !== state.scope) {
+    Object.assign(state, {scope, query: "", offset: 0, kind: "", mark: ""});
+    scopeOptions();
+    showControls();
+  }
+}
+
+function editBlock(m, append = false) {
+  const title = !m ? "New block" : append ? "Add a line" : "Edit block";
+  const options = scopes.map(r => `<option value="${esc(r.scope)}"></option>`).join("");
+  const setup = m
+    ? `<p>Editing <strong>${esc(m.block.name)}</strong> in <code>${esc(m.scope)}</code>. Earlier versions stay in history.</p>`
+    : `<div class="columns">
+        <label>Name<input name="name" required autofocus autocomplete="off" placeholder="e.g. writing style"></label>
+        <label>Scope<input name="scope" value="${esc(state.scope || "user")}" list="scopes" autocomplete="off" required></label>
+        <datalist id="scopes">${options}</datalist>
+      </div>
+      <p class="subtle">Blocks are pinned in their scope. Names use lowercase letters and spaces become hyphens.</p>`;
+  const start = m && !append ? m.content : "";
+  const prefix = append ? m.content + "\n" : "";
+  actionForm(title, `${setup}
+    ${append ? `<blockquote>${esc(m.content)}</blockquote>` : ""}
+    <label>${append ? "New text" : "Block text"}
+      <textarea name="content" rows="${append ? 3 : 5}" ${m ? "autofocus" : ""} required
+        aria-describedby="usage">${esc(start)}</textarea>
+    </label>
+    <div class="columns budget">
+      <label>Character limit<input type="number" name="limit" min="64" max="4000" required
+        value="${m?.block.max_chars ?? 1200}"></label>
+      <output id="usage" class="subtle" aria-live="polite"></output>
+    </div>`, append ? "Append to block" : "Save block", async fields => {
+    const content = fields.get("content").trim();
+    if (!content) throw new Error("Enter some text for this block.");
+    const target = m ? {scope: m.scope, name: m.block.name, expected_revision: m.revision}
+      : {scope: fields.get("scope").trim().replace(/^\/+|\/+$/g, ""), name: fields.get("name").trim(), expect_new: true};
+    const {block} = await post("blocks", {...target, content, max_chars: Number(fields.get("limit")), append});
+    if (!m) followNewScope(block.scope);
+    const message = block.status === "duplicate" ? "No changes" : "Block saved";
+    return {open: block.id, message: message + (block.content !== prefix + content ? " · Check the saved text" : "")};
+  });
+  const form = $("#detail form");
+  const usage = $("#usage");
+  function count() {
+    const limit = form.elements.limit;
+    const used = Array.from(prefix + form.elements.content.value.trim()).length;
+    const left = limit.valueAsNumber - used;
+    const over = !limit.validity.valid || left < 0;
+    usage.textContent = !limit.validity.valid ? "Choose 64 to 4,000 characters." :
+      left < 0 ? `${-left} over the limit` : left === 1 ? "1 character left" : `${left} characters left`;
+    usage.classList.toggle("warning", over);
+    form.querySelector("[type=submit]").disabled = over;
+  }
+  form.oninput = count;
+  count();
+}
+
 function editMemory(m) {
   const active = m?.scope || state.scope || "global";
   const types = ["fact", "preference", "decision", "procedure", "lesson", "event"];
@@ -169,11 +226,7 @@ function editMemory(m) {
       body.expect_new = true;
     }
     const saved = await post(m ? memoryPath(m.id) : "memories", body);
-    if (!m && state.scope && body.scope !== state.scope) {
-      Object.assign(state, {scope: body.scope, query: "", offset: 0, kind: "", mark: ""});
-      scopeOptions();
-      showControls();
-    }
+    if (!m) followNewScope(body.scope);
     const note = saved.redacted?.length ? " · Secret values removed" : "";
     return {open: saved.id, message: "Memory saved" + note};
   });
@@ -303,7 +356,8 @@ function versionRow(h, index, lastMerge) {
   const offer = index >= lastMerge && h.status === "superseded" && h.kind !== "episode" &&
     !h.key?.startsWith("block.") && canResume(h.scope);
   return `<li>
-    <div class="meta">${badge(statusLabel(h.status), h.status === "current")}${fmt(h.created_at, true)}</div>
+    <div class="meta">${badge(statusLabel(h.status), h.status === "current")}${fmt(h.created_at, true)}
+      ${h.block ? ` · ${esc(h.block.max_chars)} character limit` : ""}</div>
     <p class="diff">${h.diff_html ?? esc(h.content)}</p>
     ${parentButton(h)}
     ${offer ? `<button data-restore="${index}">Preview restore</button>` : ""}
@@ -323,8 +377,10 @@ async function openMemory(id, notice = "", back = null) {
       ["Created", fmt(m.created_at, true)], ["Updated", fmt(m.updated_at, true)],
       ["Expires", m.expires_at != null ? fmt(m.expires_at, true) : null], ["Accesses", m.access_count ?? 0],
     ];
-    const controls = active ? `<div class="actions"><button id="edit" class="primary">Edit</button>
-      <button id="pin">${m.pinned ? "Unpin" : "Pin"}</button><button id="forget" class="quiet">Forget</button></div>` : "";
+    const controls = active ? `<div class="actions">
+      <button id="edit" class="primary">${m.block ? "Edit block" : "Edit"}</button>
+      ${m.block ? '<button id="append">Add a line</button>' : `<button id="pin">${m.pinned ? "Unpin" : "Pin"}</button>`}
+      <button id="forget" class="quiet">Forget</button></div>` : "";
     const warning = m.status === "needs_recheck" ? "Supporting evidence has changed. Check this decision before relying on it." :
       (receipt?.stale?.length || receipt?.stale_whole ? "Newer records may have replaced information in this conversation." : "");
     const lastMerge = history.reduce((last, row, i) => "parent_count" in row ? i : last, -1);
@@ -333,13 +389,14 @@ async function openMemory(id, notice = "", back = null) {
       ${newer_id ? `<button data-open="${esc(newer_id)}">Newer versions</button>` : ""}</div>
       <ol class="versions">${history.map((v, i) => versionRow(v, i, lastMerge)).reverse().join("")}</ol>
       ${older_id ? `<button class="older" data-open="${esc(older_id)}">Older versions</button>` : ""}</section>` : parentButton(m);
-    showPanel("Memory", `<div class="stack">
+    showPanel(m.block ? `Block · ${m.block.name}` : "Memory", `<div class="stack">
       ${back ? '<div><button id="back">Back to records</button></div>' : ""}
       ${notice ? `<p class="subtle" role="status">${esc(notice)}</p>` : ""}
       <div class="meta">${badge(m.kind)}${badge(statusLabel(m.status), m.status === "current")}
         ${m.pinned ? badge("Pinned") : ""}${esc(m.scope)}</div>
       ${warning ? `<p class="warning">${esc(warning)}</p>` : ""}
       <p class="content large">${esc(m.content)}</p>
+      ${m.block ? `<p class="subtle">${Array.from(m.content).length}/${esc(m.block.max_chars)} characters</p>` : ""}
       ${m.tags?.length ? `<div class="meta">${m.tags.map(t => badge(t)).join("")}</div>` : ""}
       ${controls}
       ${versions}
@@ -348,9 +405,10 @@ async function openMemory(id, notice = "", back = null) {
       ${entityChips(entities)}
     </div>`);
     if (active) {
-      $("#edit").onclick = () => editMemory(m);
+      $("#edit").onclick = () => m.block ? editBlock(m) : editMemory(m);
       $("#forget").onclick = () => forgetMemory(m);
-      $("#pin").onclick = () => commit(async () => {
+      if (m.block) $("#append").onclick = () => editBlock(m, true);
+      else $("#pin").onclick = () => commit(async () => {
         await post(memoryPath(id) + "/pin", {pinned: !m.pinned, expected_revision: m.revision});
         return {message: m.pinned ? "Memory unpinned" : "Memory pinned", open: id};
       });

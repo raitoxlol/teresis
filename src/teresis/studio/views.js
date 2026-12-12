@@ -13,6 +13,9 @@ const statusLabel = value => ({needs_recheck: "Needs a check", superseded: "Repl
 
 function showControls() {
   const {view, query} = state;
+  const create = view === "blocks" ? "New block" : "New memory";
+  $("#new").setAttribute("aria-label", create);
+  $("#new span:last-child").textContent = create;
   const ask = view === "resume" || view === "ask";
   const search = ask || view === "recall";
   const filters = !ask && view !== "blocks" && view !== "graph";
@@ -241,10 +244,12 @@ async function renderView(read) {
   if (view === "ask") return askView(read);
   if (view === "blocks") {
     const {blocks} = await read("blocks");
-    return blocks.map(b => `<button class="memory-row" data-open="${esc(b.id)}">
+    if (!blocks.length) return empty("No blocks yet", "Use New block to pin a short note for this scope.");
+    return summary("Pinned notes get priority when a prompt has room. Open a block to edit it or add a line.") +
+      blocks.map(b => `<button class="memory-row" data-open="${esc(b.id)}">
       <span class="row-body"><strong>${esc(b.name)}</strong><span class="content">${esc(b.content)}</span>
       <span class="meta">${esc(b.uri)} · ${esc(b.chars)}/${esc(b.max_chars)} characters · ~${esc(b.tokens)} tokens · ${fmt(b.updated_at)}</span>
-    </span>${icon("right")}</button>`).join("") || empty("No core blocks yet", 'Create one with teresis blocks set user "…"');
+    </span>${icon("right")}</button>`).join("");
   }
   if (view === "graph") {
     const data = await read("graph", {q: query, limit: 50});

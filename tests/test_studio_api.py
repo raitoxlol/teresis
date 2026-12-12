@@ -53,6 +53,45 @@ class StudioApiTests(unittest.TestCase):
     def add(self, content, scope=SCOPE, **fields):
         return self.store.remember(content, scope=scope, **fields).id
 
+    def test_blocks_are_conditional_and_history_keeps_each_budget(self):
+        fields = {"name": "Reading list", "scope": SCOPE, "content": "Field notes 🚢", "max_chars": 90}
+        initial = self.request("blocks", {**fields, "expect_new": True})["block"]
+        self.assertEqual(initial["name"], "reading-list")
+        self.assertEqual(initial["chars"], len(fields["content"]))
+        self.request("blocks", {**fields, "expect_new": True}, status=409)
+        self.assertEqual(self.request(f"blocks?scope={SCOPE}")["blocks"][0]["id"], initial["id"])
+        edit = {**fields, "expected_revision": initial["revision"], "append": True, "content": "Take the ferry."}
+        self.request("blocks", {**edit, "content": "x" * 90}, status=400)
+        updated = self.request("blocks", {**edit, "max_chars": 100})["block"]
+        self.assertEqual(updated["content"], fields["content"] + "\nTake the ferry.")
+        self.request("blocks", edit, status=409)
+        detail = self.request("memories/" + updated["id"])
+        self.assertEqual(detail["memory"]["block"]["name"], "reading-list")
+        self.assertEqual([v["block"]["max_chars"] for v in detail["history"]], [90, 100])
+        self.assertEqual(self.store.get_block("reading-list", scope=SCOPE)["id"], updated["id"])
+
+    def test_block_editor_rejects_unconditional_changes_and_alternate_forms(self):
+        fields = {"name": "notes", "scope": SCOPE, "content": "The trail is marked."}
+        for invalid in ({}, {"expect_new": False}, {"expected_revision": ""}, {"expected_revision": None},
+                        {"expect_new": "true"}, {"expect_new": True, "max_chars": True},
+                        {"expect_new": True, "append": "false"}, {"expect_new": True, "max_chars": 63},
+                        {"expect_new": True, "scope": ""}, {"expect_new": True, "scope": f"/{SCOPE}"},
+                        {"expect_new": True, "client": "reader"}, {"expect_new": True, "expected_revision": "old"}):
+            with self.subTest(invalid=invalid):
+                self.request("blocks", {**fields, **invalid}, status=400)
+        create = {**fields, "expect_new": True}
+        self.request("blocks", create, headers={"Authorization": ""}, status=401)
+        self.request("blocks?scope=other", create, status=400)
+        self.assertFalse(self.store.list_blocks())
+        self.request("memories", {"scope": SCOPE, "key": "block.notes", "content": "First"}, status=400)
+        block = self.request("blocks", create)["block"]
+        path = "memories/" + block["id"]
+        self.request(path, {"content": "Other", "expected_revision": block["revision"]}, status=400)
+        self.request(path + "/pin", {"pinned": False, "expected_revision": block["revision"]}, status=400)
+        self.request(path + "/forget", {"expected_revision": block["revision"]})
+        self.assertFalse(self.store.list_blocks())
+        self.request("blocks", {**fields, "expected_revision": block["revision"]}, status=409)
+
     def test_citations_check_only_the_submitted_document_in_one_exact_scope(self):
         mid = self.add("The ferry sails in the morning.")
         answer = self.request(f"ask?scope={SCOPE}&q=ferry")

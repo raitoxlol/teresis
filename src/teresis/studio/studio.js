@@ -213,7 +213,7 @@ $("#scope").onchange = e => {
   load();
 };
 $("#refresh").onclick = refresh;
-$("#new").onclick = () => editMemory();
+$("#new").onclick = () => state.view === "blocks" ? editBlock() : editMemory();
 $("#info").onclick = () => {
   setMenu(false);
   if (stats) showStats();
