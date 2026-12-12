@@ -593,6 +593,25 @@ class EmbedBackfillTests(unittest.TestCase):
 
 
 class HttpTests(unittest.TestCase):
+    def test_port_zero_reports_the_bound_address(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        from teresis.http import serve
+
+        addresses = []
+
+        def record_address(server):
+            addresses.append(server.server_address)
+
+        out = io.StringIO()
+        with MemoryStore(":memory:", embedder=None) as store, redirect_stdout(out), \
+                patch.object(ThreadingHTTPServer, "serve_forever", record_address):
+            serve(store, port=0)
+        (host, port), = addresses
+        self.assertGreater(port, 0)
+        self.assertIn(f"http://{host}:{port}", out.getvalue())
+
     def test_http_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:
             store = MemoryStore(Path(d) / "m.db", embedder=None)
@@ -606,9 +625,11 @@ class HttpTests(unittest.TestCase):
                                              headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
                 try:
                     with urllib.request.urlopen(req) as r:
+                        self.assertEqual(r.headers.get("Cache-Control"), "no-store")
                         return r.status, json.loads(r.read())
                 except urllib.error.HTTPError as e:
                     with e:
+                        self.assertEqual(e.headers.get("Cache-Control"), "no-store")
                         return e.code, json.loads(e.read())
 
             self.assertEqual(call("/health")[0], 200)
