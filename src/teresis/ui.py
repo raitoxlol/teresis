@@ -40,7 +40,7 @@ _INDEX = ((_STUDIO / "index.html").read_text(encoding="utf-8")
           .replace("{{style}}", _STYLE).replace("{{script}}", _SCRIPT))
 _ASSETS = {
     "teresis-mark.svg": "image/svg+xml", "teresis-lockup.svg": "image/svg+xml",
-    "backdrop-day-640.webp": "image/webp", "still-faq-640.webp": "image/webp",
+    "backdrop-day-640.webp": "image/webp",
     "allo.woff2": "font/woff2", "fragment-mono.woff2": "font/woff2",
     "cormorant-garamond.woff2": "font/woff2", "cormorant-garamond-italic.woff2": "font/woff2",
 }
