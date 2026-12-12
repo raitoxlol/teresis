@@ -41,6 +41,7 @@ jobs:
           /tmp/smoke-venv/bin/teresis --version
           /tmp/smoke-venv/bin/teresis stats --db /tmp/smoke.db --json
           /tmp/smoke-venv/bin/python examples/project_resume.py
+          /tmp/smoke-venv/bin/python scripts/check_sessions.py
       - name: Build release assets and smoke-test teresis.pyz
         run: |
           python scripts/build_release.py --out /tmp/release
@@ -48,6 +49,7 @@ jobs:
           mkdir -p /tmp/pyz-home
           python /tmp/release/teresis.pyz hermes install --home /tmp/pyz-home
           test -f /tmp/pyz-home/plugins/teresis/plugin.yaml
+          python scripts/check_sessions.py /tmp/release/teresis.pyz
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
