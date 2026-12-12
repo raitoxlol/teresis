@@ -1,15 +1,13 @@
 // The same answers appear in the visible FAQ and in the prerendered graph.
 import {GUIDE} from './data';
 
-export const FAQ = [
-  {
-    q: 'What is Teresis?',
-    a: 'Teresis is an open-source memory provider for Hermes Agent and an MCP server for coding assistants. It stores facts, preferences and decisions in a local SQLite file. A fact saved with a key can change without losing its history.',
-  },
-  {
-    q: 'How much does Teresis cost?',
-    a: 'Teresis costs $0. The Apache 2.0 license covers the Hermes plugin, MCP server, CLI and Python library. There is no subscription or hosting fee. Your agent still uses model tokens, and optional hosted embeddings can cost extra.',
-  },
+export const WHAT_IS = {
+  q: 'What is Teresis?',
+  a: 'Teresis is an open-source memory provider for Hermes Agent. It stores facts and preferences in a local SQLite file. Update a fact with the same key and scope to keep its history. Claude Code, Codex and Cursor can use Teresis through its MCP server.',
+};
+
+// These four questions follow the install instructions on the homepage.
+export const HOME_FAQ = [
   {
     q: "Does Teresis replace Hermes's built-in memory?",
     a: 'No. On a fresh install, CLI activation copies entries from `MEMORY.md` and `USER.md` and leaves the originals in place. It follows changes made with the built-in memory tool. Use `--no-import-existing` to skip the initial copy.',
@@ -28,6 +26,15 @@ export const FAQ = [
     a: 'No. Teresis saves and searches facts on a laptop CPU with SQLite. It makes no LLM calls to save a fact. Optional embeddings can help when a question uses different words from the saved text.',
     link: {label: 'Run memory without a model', href: 'memory-without-llm'},
   },
+];
+
+export const FAQ: {q: string; a: string; link?: {label: string; href: string}}[] = [
+  WHAT_IS,
+  {
+    q: 'How much does Teresis cost?',
+    a: 'Teresis costs $0. The Apache 2.0 license covers the Hermes plugin, MCP server, CLI and Python library. There is no subscription or hosting fee. Your agent still uses model tokens, and optional hosted embeddings can cost extra.',
+  },
+  ...HOME_FAQ,
   {
     q: 'Which coding agents does Teresis work with?',
     a: 'Claude Code, Codex and Cursor can use the same local file over MCP. Run `teresis setup --only claude-code,codex,cursor`, then `teresis doctor --proof` and restart your clients. Hermes uses a separate provider and defaults to a profile-specific file.',
@@ -57,12 +64,4 @@ export const FAQ = [
     a: 'There is no hosted Teresis service. To share across machines, use `teresis sync` to exchange encrypted bundles through storage you control. You manage transfers and backups.',
     link: {label: 'How sync works', href: `${GUIDE}#sync-between-machines-teresis-sync`},
   },
-];
-
-// The four shown on the home page. /questions has them all.
-export const HOME_FAQ = [
-  "Does Teresis replace Hermes's built-in memory?",
-  'Does Teresis save my Hermes conversations?',
-  'Does Teresis send my data anywhere?',
-  'Do I need a GPU, API key, or extra model?',
 ];

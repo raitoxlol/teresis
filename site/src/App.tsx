@@ -1,5 +1,5 @@
 import {useEffect, useState, type CSSProperties} from 'react';
-import {FAQ, HOME_FAQ} from './content';
+import {FAQ, HOME_FAQ, WHAT_IS} from './content';
 import {BREW, RELEASE, SETUP_MCP, UVX} from './data';
 import {MemoryDemo} from './MemoryDemo';
 import {useMeadow} from './MeadowArt';
@@ -26,6 +26,20 @@ function Hero() {
         <div role="group" aria-label="Meadow controls">
           {meadow.plant}
           {meadow.pause}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function WhatIs() {
+  return (
+    <section id="what-is" aria-labelledby="what-is-title">
+      <div className="wrap grid">
+        <h2 className="span-5" id="what-is-title">{WHAT_IS.q}</h2>
+        <div className="span-7 measure t-lead">
+          <p>{WHAT_IS.a}</p>
+          <p className="what-is__install">Install with Homebrew <code>{BREW}</code></p>
         </div>
       </div>
     </section>
@@ -149,7 +163,6 @@ function Install() {
 }
 
 function Questions() {
-  const shown = HOME_FAQ.map((question) => FAQ.find((item) => item.q === question)!);
   return (
     <section className="section questions" id="questions" aria-labelledby="questions-title" style={screens(1, 2)}>
       <div className="wrap">
@@ -160,7 +173,7 @@ function Questions() {
             <img src={`${BASE}art/still-faq.webp`} {...sources('still-faq', '(max-width: 1023px) 90vw, 519px')} alt="" width="753" height="595" loading="lazy" />
           </div>
           <div className="faq span-7">
-            {shown.map((item) => <div className="faq__item" key={item.q}><h3>{item.q}</h3><p><Inline text={item.a} /></p></div>)}
+            {HOME_FAQ.map((item) => <div className="faq__item" key={item.q}><h3>{item.q}</h3><p><Inline text={item.a} /></p></div>)}
           </div>
         </div>
       </div>
@@ -199,6 +212,7 @@ export function App() {
       <SiteNav home />
       <main id="top">
         <Hero />
+        <WhatIs />
         <MemoryDemo />
         <Keeps />
         <Install />

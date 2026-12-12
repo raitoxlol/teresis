@@ -12,7 +12,7 @@ if (!template.includes(rootMarker)) {
 }
 
 const serverEntry = pathToFileURL(resolve(root, 'dist-server/entry-server.js')).href;
-const {renderHome, renderCompare, renderBenchmarks, renderQuestions, renderAnswer, ANSWERS, FAQ, HOME_FAQ, RELEASE} = await import(serverEntry);
+const {renderHome, renderCompare, renderBenchmarks, renderQuestions, renderAnswer, ANSWERS, FAQ, HOME_FAQ, WHAT_IS, RELEASE} = await import(serverEntry);
 const asFaq = (items) => items.map(({q, a}) => ({question: q, answer: a.replace(/`/g, '')}));
 
 function inject(templateHtml, appHtml) {
@@ -102,7 +102,7 @@ function addHead(html, markup) {
   return html.replace('</head>', `${markup}\n</head>`);
 }
 
-const homeHtml = addHead(inject(template, renderHome()), jsonLd({url: HOME_URL, name: homeTitle, description: homeDescription, faq: asFaq(HOME_FAQ.map((question) => FAQ.find((item) => item.q === question)))}));
+const homeHtml = addHead(inject(template, renderHome()), jsonLd({url: HOME_URL, name: homeTitle, description: homeDescription, faq: asFaq([WHAT_IS, ...HOME_FAQ])}));
 writeFileSync(templatePath, homeHtml);
 
 const escapeAttr = (text) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

@@ -77,6 +77,11 @@ html[data-buttons="pill"] .hero .btn--secondary:hover{background:white}
   .hero .btn-row{--btn-h:46px;margin-top:18px}
 }
 
+/* The definition fits its text. The demo below it gets a full screen. */
+main>#what-is{height:auto;min-height:0;padding-bottom:0}
+.what-is__install{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-2) var(--s-3);margin-top:var(--s-4);font-size:var(--t-body);color:var(--muted)}
+.what-is__install code{max-width:100%;padding:4px clamp(4px,1vw,8px);border-radius:var(--r-sm);font-size:.9em;overflow-wrap:anywhere;color:var(--ink);background:var(--p-surface);user-select:all}
+
 /* ---------------------------------------------------------------- shared memory demo */
 .share__head{align-items:start;margin-bottom:var(--s-6)}
 .share__head>p{padding-right:max(0px,100% - 52ch);font-size:var(--t-lead);line-height:1.5;color:var(--muted)}
