@@ -413,6 +413,10 @@ class MemoryStore:
 
     def _ensure_fresh(self) -> None:
         """Follow the path: if the file was deleted or replaced (restore, manual move), reopen it."""
+        if self._tx_depth:
+            if not self._conn.in_transaction:
+                raise sqlite3.OperationalError("SQLite rolled back the active write transaction")
+            return
         if self._ident is None or self.read_only or self._snapshot_depth:
             return
         if self._file_ident() != self._ident:
@@ -451,9 +455,9 @@ class MemoryStore:
         with self._lock:
             if self.read_only:
                 raise sqlite3.OperationalError("memory database is read-only (its file or directory is not writable)")
+            self._ensure_fresh()
             nested = self._tx_depth > 0
-            if not nested:
-                self._ensure_fresh()
+            scrub_before = self._pending_scrub
             sp = f"teresis_sp{self._tx_depth}"
             self._conn.execute(f"SAVEPOINT {sp}" if nested else "BEGIN IMMEDIATE")
             self._tx_depth += 1
@@ -477,36 +481,40 @@ class MemoryStore:
                     from . import decisions
                     decisions.install(self._conn)
                 yield self._conn
+                self._ensure_fresh()
                 if not nested and self._conn.execute(
                     "SELECT 1 FROM sqlite_master WHERE name='decision_pending' AND type='index'"
                 ).fetchone():
                     from .decisions import settle
                     settle(self._conn, self.clock())
-            except BaseException:
-                self._tx_depth -= 1
-                if nested:
-                    self._conn.execute(f"ROLLBACK TO {sp}")
-                    self._conn.execute(f"RELEASE {sp}")
-                else:
-                    self._conn.execute("ROLLBACK")
-                    self._pending_scrub = False
-                raise
-            else:
-                self._tx_depth -= 1
                 self._conn.execute(f"RELEASE {sp}" if nested else "COMMIT")
-                if not nested and not self._have_changes:
-                    self._scope_index_cache.clear()
-                    self._write_masks.clear()
-                    self._shared_docs.clear()
-                    self._last_change_head = None
-                    self._have_changes = True
-                if adding:
-                    self._link_explicit = True
-                if not nested and self._pending_scrub:
-                    self._pending_scrub = False
-                    self._scrub_indexes()
-                elif not nested and self._wal_scrub_pending:
-                    self._checkpoint_truncate()
+            except BaseException:
+                self._pending_scrub = scrub_before
+                # Interrupts and ON CONFLICT ROLLBACK may have ended the entire transaction.
+                if self._conn.in_transaction:
+                    if nested:
+                        self._conn.execute(f"ROLLBACK TO {sp}")
+                        self._conn.execute(f"RELEASE {sp}")
+                    else:
+                        self._conn.execute("ROLLBACK")
+                raise
+            finally:
+                self._tx_depth -= 1
+            if nested:
+                return
+            if not self._have_changes:
+                self._scope_index_cache.clear()
+                self._write_masks.clear()
+                self._shared_docs.clear()
+                self._last_change_head = None
+                self._have_changes = True
+            if adding:
+                self._link_explicit = True
+            if self._pending_scrub:
+                self._pending_scrub = False
+                self._scrub_indexes()
+            elif self._wal_scrub_pending:
+                self._checkpoint_truncate()
 
     transaction = _write
     atomic_write = _write
@@ -516,8 +524,7 @@ class MemoryStore:
         """Several reads of one database state (a read transaction, or a savepoint of the write
         transaction already open). Nothing inside may write."""
         with self._lock:
-            if not self._tx_depth:
-                self._ensure_fresh()
+            self._ensure_fresh()
             self._conn.execute("SAVEPOINT teresis_read")
             self._snapshot_depth += 1
             try:

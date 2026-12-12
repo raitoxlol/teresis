@@ -347,3 +347,62 @@ class OperationalSafetyTests(unittest.TestCase):
                 records = [json.loads(line) for line in sync._payload(store).splitlines()]
             self.assertEqual([r.get("id") for r in records], [mid])
             self.assertEqual([r["id"] for r in writer.tombstones()], [mid])
+
+
+class TransactionFailureTests(unittest.TestCase):
+    def setUp(self):
+        self.store = MemoryStore(":memory:", embedder=None, reranker=None)
+        self.addCleanup(self.store.close)
+        with self.store.transaction() as conn:
+            conn.execute("CREATE TEMP TABLE parent(id INTEGER PRIMARY KEY)")
+            conn.execute("INSERT INTO parent VALUES(1)")
+            conn.execute("CREATE TEMP TABLE child(id REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)")
+
+    def test_automatic_rollback_preserves_the_sqlite_error_at_either_depth(self):
+        for nested in (False, True):
+            with self.subTest(nested=nested), self.assertRaisesRegex(sqlite3.IntegrityError, "UNIQUE"):
+                with self.store.transaction() as conn:
+                    self.store.remember("Part of a failed write")
+                    if nested:
+                        with self.store.transaction():
+                            conn.execute("INSERT OR ROLLBACK INTO parent VALUES(1)")
+                    else:
+                        conn.execute("INSERT OR ROLLBACK INTO parent VALUES(1)")
+            self.assertEqual(list(self.store.export()), [])
+        self.store.remember("The next write works")
+
+    def test_catching_a_fatal_error_cannot_turn_nested_writes_into_commits(self):
+        with self.assertRaisesRegex(sqlite3.OperationalError, "rolled back"):
+            with self.store.transaction() as conn:
+                with self.assertRaises(sqlite3.Error), self.store.transaction():
+                    conn.execute("INSERT OR ROLLBACK INTO parent VALUES(1)")
+                with self.assertRaisesRegex(sqlite3.OperationalError, "rolled back"):
+                    self.store.remember("This would be an independent commit")
+        self.assertEqual(list(self.store.export()), [])
+
+    def test_failed_commit_rolls_back_before_reusing_the_store(self):
+        mid = self.store.remember("Retain if the commit fails").id
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "FOREIGN KEY"):
+            with self.store.transaction() as conn:
+                self.store.forget(mid, hard=True)
+                conn.execute("INSERT INTO child VALUES(2)")
+        self.assertFalse(conn.in_transaction)
+        self.assertEqual(self.store.get(mid).content, "Retain if the commit fails")
+        self.assertFalse(self.store._pending_scrub)
+        self.store.remember("The next write works")
+
+    def test_nested_rollback_discards_only_its_own_scrub_request(self):
+        first = self.store.remember("First record").id
+        second = self.store.remember("Second record").id
+        with self.store.transaction():
+            with self.assertRaises(RuntimeError), self.store.transaction():
+                self.store.forget(first, hard=True)
+                raise RuntimeError()
+            self.assertFalse(self.store._pending_scrub)
+            self.store.forget(second, hard=True)
+            with self.assertRaises(RuntimeError), self.store.transaction():
+                self.store.forget(first, hard=True)
+                raise RuntimeError()
+            self.assertTrue(self.store._pending_scrub)
+        self.assertIsNotNone(self.store.get(first))
+        self.assertIsNone(self.store.get(second))
