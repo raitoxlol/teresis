@@ -299,8 +299,9 @@ Use the explicit profile command below to select Teresis and pin the same absolu
 exits nonzero if any selected client failed or is partial. Use `--only claude-code,cursor,codex`
 for desktop MCP wiring alone.
 
-`doctor` writes a temporary fact, recalls it and rolls back the transaction. The probe leaves
-no fact or deletion record in the store. Add `--proof` to see the write and recall times.
+`doctor` writes and recalls a temporary fact. The 0.7 probe rolls back the transaction,
+leaving no fact or deletion record. The v0.6.5 CLI removes the test fact with a hard delete.
+Add `--proof` to see the write and recall times.
 The command also checks the graph, the optional embedder and the saved desktop launcher.
 For Hermes it reads `$HERMES_HOME` (or `~/.hermes`) and
 each profile under it: a profile that selects Teresis passes when its plugin files are not older
@@ -949,24 +950,25 @@ Use separate database files when agents can open the SQLite file directly.
 ### Project tools in the 0.7 source tree
 
 For saved-time filters, context references and project checkpoints, use a 0.7 checkout.
-Run the following example from its root with `PYTHONPATH=src python3`.
+Run this in-memory example from the repository root with `PYTHONPATH=src python3`.
 
 ```python
+from time import time
 from teresis import MemoryStore
 
-m = MemoryStore("atlas.db", embedder=None)
-m.remember("User prefers terse answers", scope="user", kind="preference", importance=0.8)
-m.remember("Editor is Neovim", scope="user", key="user.editor")      # supersedes older value
-hits = m.recall("how should I answer", scope=["project/atlas", "user"])
-recent = m.recall(scope="project/atlas", since=1772323200, until=1775001600)
-refs = []
-print(m.context(["project/atlas", "user"], query="writing a reply", budget_tokens=300,
-                include_background=False, references=refs))
-print(refs)
-m.close()
+with MemoryStore(":memory:", embedder=None, reranker=None) as store:
+    store.remember("User prefers terse answers", scope="user", kind="preference", importance=0.8)
+    store.remember("Editor is Neovim", scope="project/atlas", key="atlas.editor")
+    scopes = ["project/atlas", "user"]
+    recent = store.recall(scope="project/atlas", since=time() - 86400)
+    print([hit.content for hit in recent])  # ['Editor is Neovim']
+    refs = []
+    print(store.context(scopes, query="terse answers", budget_tokens=300,
+                        include_background=False, references=refs))
+    print(refs)
 ```
 
-Use `store.project("project/atlas")` to work in a single exact scope. Its `ask`,
+Inside the `with` block, use `store.project("project/atlas")` to work in a single exact scope. Its `ask`,
 `check_citations`, `checkpoint`, `checkpoints`, `changes`, `resume`, `drop_checkpoint`, `preview_restore` and
 `restore` methods use the same records as the CLI. With an owner-configured `client=`,
 `project.impact(source_id)` also previews decision support. Run the
