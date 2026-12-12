@@ -1,0 +1,81 @@
+"""Review, maintenance and vault reads agree on revision, visibility and retirement."""
+
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from teresis import MemoryStore, dream, review, vault
+from teresis.store import DAY, RevisionConflict
+
+LESSON = {"trigger": "The amber lamp flashes", "steps": ["Read the gauge"], "checks": ["Verify the level"]}
+
+
+class ReviewIntegration(unittest.TestCase):
+    def setUp(self):
+        self.now = 0.0
+        self.store = MemoryStore(":memory:", clock=lambda: self.now, embedder=None, reranker=None)
+        self.addCleanup(self.store.close)
+
+    def test_scoped_queue_keeps_revision_and_reviewer_only_details(self):
+        mid = self.store.remember(
+            "Inspect the pump", scope="team", kind="candidate", key="pump", source="hermes:session-end",
+            tags=["candidate", "equipment"], pinned=True, importance=0.123456, ttl_days=14,
+            meta={"candidate_kind": "lesson", "lesson": LESSON, "author": "Ada", "embedding_owner": "owner-a"},
+        ).id
+        self.store.remember("Private note", kind="candidate", scope="team/private")
+        self.now = DAY
+        with patch.object(self.store, "export", side_effect=AssertionError("full export")):
+            row, = review.queue(self.store, allowed=lambda s: s == "team")
+            report = review.report(self.store)
+            digest = dream.digest(self.store, scope="team")
+        self.assertEqual((row["id"], row["content"], row["age_days"]), (mid, "Inspect the pump", 1))
+        self.assertEqual(row["lesson"], LESSON)
+        self.assertEqual(row["revision"], self.store.get(mid).revision)
+        candidate, = digest["candidates"]
+        self.assertEqual(candidate["content"], "Inspect the pump")
+        for view in (row, report, digest):
+            self.assertNotIn("owner-a", str(view))
+        for view in (report, digest):
+            self.assertNotIn("Read the gauge", str(view))
+        with self.assertRaises(PermissionError):
+            review.promote(self.store, mid, by="corroboration")
+        self.store.update(mid, pinned=False)
+        with self.assertRaises(RevisionConflict):
+            review.promote(self.store, mid, expected_revision=row["revision"])
+        current, = review.queue(self.store, allowed=lambda s: s == "team")
+        promoted = review.promote(self.store, mid, expected_revision=current["revision"])
+        self.assertEqual(promoted.kind, "lesson")
+        self.assertEqual(promoted.meta["lesson"], LESSON)
+
+    def test_epoch_deletion_blocks_vault_restore_and_hides_lesson_steps(self):
+        mid = self.store.remember("Inspect the pump", scope="team", kind="lesson", meta={"lesson": LESSON}).id
+        with tempfile.TemporaryDirectory() as root:
+            vault.export(self.store, root)
+            self.store.forget(mid)
+            self.assertTrue(vault._forgotten(self.store, mid, allowed=lambda scope: scope == "team"))
+            self.assertFalse(vault._forgotten(self.store, mid, allowed=lambda scope: scope == "other"))
+            blocked, = vault.plan(self.store, root)["blocked_forgotten"]
+            self.assertEqual(blocked["id"], mid)
+        mem = self.store.get(mid)
+        self.assertTrue(mem.retired)
+        self.assertEqual(mem.to_dict()["meta"]["lesson"], LESSON)
+        compact = mem.to_dict(compact=True)
+        self.assertEqual(compact["deleted_at"], 0)
+        self.assertEqual(compact["meta"]["lesson"], {"trigger": LESSON["trigger"]})
+        self.assertEqual(compact["content"], "Inspect the pump")
+        with self.assertRaises(KeyError):
+            review.promote(self.store, mid)
+
+    def test_dream_summarizes_projected_text_in_duplicates_and_history(self):
+        self.now = DAY
+        self.store.remember("Inspect the pump", kind="lesson", key="pump", meta={"lesson": LESSON})
+        self.store.remember("Replace the pump", kind="lesson", key="pump", meta={"lesson": LESSON})
+        duplicate = self.store.remember("Inspect the gauge", kind="candidate",
+                                        meta={"candidate_kind": "lesson", "lesson": LESSON})
+        self.store.import_([{**self.store.get(duplicate.id).to_dict(), "id": "second"}])
+        digest = dream.digest(self.store)
+        change, = digest["changes"]
+        self.assertEqual([change[k]["content"] for k in ("older", "newer")], ["Inspect the pump", "Replace the pump"])
+        pair, = digest["duplicates"]
+        self.assertEqual([pair[k]["content"] for k in ("older", "newer")], ["Inspect the gauge"] * 2)
+        self.assertNotIn("Read the gauge", str(digest))

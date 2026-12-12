@@ -82,6 +82,25 @@ class OperationalSafetyTests(unittest.TestCase):
                     self.assertIn("database", err)
                     self.assertFalse(output.exists())
 
+    def test_sync_checks_inputs_and_outputs_before_sqlite_can_remove_them(self):
+        peer, bundle = self.home / "peer.db", self.home / "bundle"
+        with MemoryStore(peer) as store:
+            store.remember("Preserve this record")
+            sync.export_bundle(store, bundle, "test-only")
+        for action, option, source in (("merge", "--from", peer), ("import", "--in", bundle),
+                                       ("export", "--out", bundle)):
+            for suffix in ("-wal", "-shm", "-journal"):
+                other = Path(f"{self.db}{suffix}")
+                with self.subTest(action=action, suffix=suffix):
+                    data = source.read_bytes()
+                    other.write_bytes(data)
+                    code, _, err = self.run_cli("sync", action, option, other)
+                    self.assertEqual(code, 1)
+                    self.assertIn("database", err)
+                    self.assertTrue(other.exists() and other.read_bytes() == data)
+                    self.assertFalse(self.db.exists())
+                    other.unlink()
+
     def test_pull_cannot_overwrite_database_or_follow_symlinks(self):
         with MemoryStore(self.db) as store:
             store.remember("Keep this fact")

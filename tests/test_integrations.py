@@ -617,6 +617,14 @@ class HttpTests(unittest.TestCase):
             code, body = call("/tools/memory_recall", {"query": "port"})
             self.assertEqual(code, 200)
             self.assertEqual(body["memories"][0]["content"], "Port is 4000")
+            note = "記録" * 2000
+            mid = store.remember(note, scope="project/x").id
+            request = urllib.request.Request(base + "/tools/memory_get", data=json.dumps({"ids": [mid]}).encode(),
+                                             headers={"Authorization": "Bearer tok", "Content-Type": "application/json"})
+            with urllib.request.urlopen(request) as response:
+                raw_reply = response.read()
+            self.assertIn(note.encode(), raw_reply)
+            self.assertEqual(json.loads(raw_reply)["memories"][0]["content"], note)
             self.assertEqual(call("/tools/nope", {})[0], 404)
             self.assertEqual(call("/tools/memory_update", {"id": "missing", "content": "x"})[0], 400)
 

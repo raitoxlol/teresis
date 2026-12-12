@@ -37,6 +37,10 @@ making new ones.
 A white page, deep green ink, and a meadow that is alive. The interface is crisp and the nature
 behind it is soft. Words are plain. Each screen has one thing to look at.
 
+Let people discover that Teresis pays attention. A visitor plants a flower on the first screen
+and finds it in the same place at the end. They change how they take their tea and the next
+reply gets it right. Give a detail a second appearance only when it shows what Teresis remembers.
+
 ## Colour
 
 | Token | Value | Use |
@@ -54,7 +58,7 @@ Sky blue, peach and night teal appear only inside the art. They are never text o
 
 ## Type
 
-- **Cormorant** for headings, regular weight. Large and calm.
+- **Cormorant Garamond** for headings, regular weight. Pair upright type with its true italic for the word that carries the line.
 - **Allo** for everything you read.
 - **Fragment Mono** for code, and for the characters the grass is made of.
 - **Jost** only inside the logo, which is outlined vector.
@@ -76,6 +80,8 @@ the same picture.
 | Asset | Where | Use it for |
 | --- | --- | --- |
 | Living meadow | [`site/src/meadow.ts`](site/src/meadow.ts), [`MeadowArt.tsx`](site/src/MeadowArt.tsx), `site/public/art/meadow-*.webp`, `map-*.webp` | The one big moment: top and bottom of a page. Clouds drift, the grass moves, a click plants a flower. |
+| `foreground.webp` | `site/public/art/` | The nearest daisies and lotus flowers, painted from the meadow kit. Keep the centre low for new flowers. |
+| `butterfly.svg` | `site/public/art/` | A small ochre butterfly drawn on the lotus grid. It rests beside the headline and visits a newly planted flower. |
 | `backdrop-meadow.webp` (2000×900) | `site/public/art/` | Wide panels with several cards. Pale sky. |
 | `backdrop-day.webp` (1200×1200) | `site/public/art/` | Behind one card or a code window. |
 | `backdrop-dusk.webp` (1200×1200) | `site/public/art/` | The same, warmer. Second card in a row. |
@@ -94,9 +100,10 @@ From `site/`, with Playwright and a Chromium:
 ```bash
 export PLAYWRIGHT=/path/to/node_modules/playwright CHROMIUM=/usr/bin/chromium
 node scripts/art/paint.mjs       # the meadow
-node scripts/art/backdrops.mjs   # the soft-focus backdrops
-node scripts/art/card.mjs  http://localhost:4173/teresis/   # link preview (needs `npm run preview`)
+node scripts/art/backdrops.mjs   # soft-focus scenes and foreground (or use --foreground alone)
 node scripts/art/stills.mjs http://localhost:5173/teresis/  # still crop (needs `npm run dev`)
+sh scripts/art/responsive.sh     # smaller panels and portrait demo crop, with ImageMagick 7
+node scripts/art/card.mjs        # link preview from the latest `npm run build`
 ```
 
 A new mood is one entry in `MOODS` in [`site/scripts/art/backdrops.js`](site/scripts/art/backdrops.js)
@@ -119,9 +126,11 @@ Styles live in [`site/src/styles.css`](site/src/styles.css).
 
 ## Motion
 
-The meadow moves; the rest of the page is still, apart from one scroll moment where a headline
-assembles. Moving art has a pause button, stops off screen and draws a single still frame when the
-visitor asks for reduced motion. Without WebGL the painting shows as a picture.
+The meadow moves. Planting a flower brings the butterfly down to it. The closing scene remembers
+the same flowers. Their positions stay in this browser between visits when storage is available.
+One headline assembles on scroll. Moving art has a pause button, stops off screen and draws a
+single still frame when the visitor asks for reduced motion. Without WebGL the painting shows
+as a picture.
 
 ## Words
 

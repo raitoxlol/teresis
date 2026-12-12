@@ -47,6 +47,31 @@ class ContextBudgetTests(unittest.TestCase):
         s.context(query=query, budget_tokens=2000, touch=False)
         self.assertEqual(sum(r["access_count"] for r in s.export()), 2)
 
+    def test_imported_correction_lists_skip_only_when_a_correction_is_visible(self):
+        s = self.store
+        fix = s.remember("Atlas moved to Bergen.", key="office", pinned=True)
+        old = s.remember("Atlas started in Oslo.", key="past",
+                         meta={"corrected_by": ["outside", fix.id, {}]})
+        self.assertIn(fix.id, s.context(query="Atlas"))
+        self.assertNotIn(old.id, s.context())
+        s.forget(fix.id)
+        self.assertIn(old.id, s.context(query="Atlas"))
+
+    def test_expanded_reply_requires_its_question_even_if_the_question_is_too_long(self):
+        s = self.store
+        episode = {"kind": "episode", "meta": {"session_id": "one"}}
+        question = s.remember("Which database backs the Atlas migration " + "in this release " * 35 + "?", **episode)
+        answer = s.remember("PostgreSQL", **episode)
+        refs = []
+        args = {"query": "Atlas migration", "exclude_kinds": ("candidate",), "references": refs}
+        for background in (False, True):
+            self.assertEqual(s.context(**args, budget_tokens=80, include_background=background), "")
+            self.assertEqual(refs, [])
+            self.assertEqual(s.get(answer.id).access_count, 0)
+        prompt = s.context(**args, budget_tokens=300, include_background=False)
+        self.assertIn("PostgreSQL", prompt)
+        self.assertEqual([r["id"] for r in refs], [question.id, answer.id])
+
     def test_exact_fit_counts_the_wrapper_note_and_line_breaks(self):
         s = self.store
         s.remember("Use UTC for reports.", pinned=True, source="user:setup")

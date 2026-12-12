@@ -3,6 +3,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 from teresis import MemoryStore, sync
 from teresis import embed
@@ -95,13 +96,23 @@ class DerivedRecords(unittest.TestCase):
 
     def test_peer_edit_invalidates_an_in_flight_embedding(self):
         s = self.s
-        mid = s.remember("Alina owns ProjectAurora", embedding_owner="worker").id
+        mid = s.remember("Alina owns ProjectAurora", kind="episode", scope="hermes/team",
+                         meta={"profile": "team", "capture_id": "thread"}, embedding_owner="worker").id
         self.assertEqual(s.pending_embeddings("worker"), [(mid, "Alina owns ProjectAurora")])
         rec = next(s.export())
         sync.merge(s, [{**rec, "content": "Lara owns ProjectJuniper", "updated_at": self.now + 1}])
-        s.complete_embeddings("worker", "sample", [(mid, embed.pack([1.0, 0.0]))])
+        s.complete_embeddings("worker", "sample", [(mid, "Alina owns ProjectAurora", embed.pack([1.0, 0.0]))])
         self.assertEqual(s.get(mid).content, "Lara owns ProjectJuniper")
         self.assertEqual(s.stats()["vectors"], 0)
+        self.assertEqual(s.pending_embeddings("worker"), [(mid, "Lara owns ProjectJuniper")])
+        self.assertEqual(s.pending_embeddings("other"), [])
+        s.embedder = Mock()
+        s.embedder.name = "other"
+        self.assertEqual(s.embed_missing(), 0)
+        s.embedder.embed.assert_not_called()
+        s.complete_embeddings("worker", "sample", [(mid, "Lara owns ProjectJuniper", embed.pack([0.0, 1.0]))])
+        self.assertEqual(s.pending_embeddings("worker"), [])
+        self.assertEqual(s.stats()["vectors"], 1)
 
     def test_backfill_checks_the_actual_content_again_after_embedding(self):
         s = self.s

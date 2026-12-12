@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Added
+- Structured lessons in CLI, MCP and vault notes. Accountable lessons carry a condition, procedure, verification, source and optional exception. Evaluation releases the procedure when the observed condition matches and any exception is ruled out. A revoked lesson leaves active recall.
+- Opt-in Hermes session-end learning queues human claims and recurring corrections for local review. Sync and JSONL transfer proposals. A full SQLite backup preserves local approval and vectors. The Hermes profile that captured a proposal indexes it after approval.
 - **Owner control of agent clients.** `teresis clients grant|revoke|remove|list|show` keeps per-client read or write grants on scopes in the store. A launch held to them names the client in owner-written config: `teresis serve --client <id>` over MCP stdio, or `plugins.teresis.client` in a Hermes profile. Every tool call and Hermes hook is checked against grants read fresh per call, so a revoke applies to the next call. Self-reported names (`clientInfo`, `agent`) never select grants. Hermes profile privacy still applies on top. Not covered: the HTTP API (no per-client identity), the owner CLI, and direct access to the SQLite file. `teresis setup` keeps a launcher's `--client` and scopes when it re-pins Claude Code, Cursor or Codex, and refuses to rewrite one whose client option it cannot read exactly. `teresis doctor` reports the client and flags an unregistered one. For Claude Code it also reads project-local launchers (`projects.<path>.mcpServers`): it never adds or keeps an unnamed user-scope launcher next to a named project launcher, or next to launchers for different clients; it refuses with the `claude mcp` commands to fix it. Launches without a client id are unchanged. See the guide.
 - **Recall by saved date.** Use `--since` and `--until` with `teresis recall`, or pass `since` and `until` to `memory_recall` or `MemoryStore.recall`. An empty query lists the newest versions first within the range.
 - **Focused context.** Use `context --no-inherit --no-background --json` for pins and task matches in one scope, with token counts, IDs and revisions. The same controls are available through `memory_context` and Python.
@@ -13,6 +15,8 @@
 - JSONL and scoped sync exports read records and deletions from a single snapshot. Embedding backfill resumes after each batch.
 
 ### Fixed
+- Timelines skip unavailable Hermes messages. Receipts omit search-only lesson text. Compact replies hide internal review and embedding state.
+- Large Unicode statements fit in `memory_get` alongside missing IDs when the combined reply fits. JSONL restores keep capture aliases in the accepted scope and report the actual insert count.
 - Hard deletion removes extracted relations. `maintain` clears orphaned relations left by earlier versions. Sync edits invalidate stale search data, and a late embedding cannot replace a newer version's data.
 - `doctor` rolls back its probe. Opening an unrelated SQLite file fails before migrations. Sync previews leave destination databases untouched, and a plain merge reads the source without upgrading it.
 - Backup and sync reject output paths that would overwrite the active database or its journal files. `sync pull` checks the bundle before replacing a saved copy.

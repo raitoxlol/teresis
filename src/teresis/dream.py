@@ -10,7 +10,7 @@ from collections import Counter, defaultdict
 from itertools import islice
 from typing import Any, Callable, Sequence
 
-from . import review
+from . import lessons, review
 from .store import DAY, MemoryStore
 from .text import jaccard, same_order, term_seq
 
@@ -24,8 +24,12 @@ SECTIONS = {
 }
 
 
-def _summary(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
-    return {field: row[field] for field in ("id", "scope", "content")}
+def _summary(row: sqlite3.Row | dict[str, Any], prefix: str = "") -> dict[str, Any]:
+    content = row[prefix + "content"]
+    # Conflict pairs already have compact content. SQL rows still carry the search projection.
+    if isinstance(row, sqlite3.Row) and (kind := row[prefix + "kind"]) in ("lesson", "candidate"):
+        content = lessons.summary(content, kind, json.loads(row[prefix + "meta"] or "{}"))
+    return {"id": row[prefix + "id"], "scope": row["scope"], "content": content}
 
 
 def _duplicates(rows: list[sqlite3.Row], limit: int,
@@ -80,18 +84,15 @@ def digest(store: MemoryStore, *, scope: str | Sequence[str] | None = None,
         active, active_params = store._active_sql()
         now, = active_params
         since = now - min(days, sys.float_info.max) * DAY
-        scope_sql, params = store._scope_filter(scope, False)
-        if allowed is not None:
-            scopes = store._q(f"SELECT DISTINCT m.scope FROM memories m WHERE {scope_sql}", params)
-            scope_sql = "m.scope IN (SELECT value FROM json_each(?))"
-            params = [json.dumps([r[0] for r in scopes if allowed(r[0])])]
+        scope_sql, params = review.scope_filter(store, scope, allowed)
         rows = store._q(
             "SELECT id, scope, kind, key, content, source, meta, created_at, expires_at FROM memories m"
             f" WHERE {active} AND m.kind != 'episode' AND {scope_sql}"
             " ORDER BY m.created_at DESC, m.id DESC", [*active_params, *params],
         )
         changes = store._q(
-            "SELECT m.id, m.scope, m.key, m.content, m.superseded_at, n.id AS new_id, n.content AS new_content"
+            "SELECT m.id, m.scope, m.key, m.kind, m.meta, m.content, m.superseded_at,"
+            " n.id AS new_id, n.kind AS new_kind, n.meta AS new_meta, n.content AS new_content"
             " FROM memories m JOIN memories n ON m.superseded_by=n.id AND m.scope=n.scope AND m.key=n.key"
             f" WHERE {scope_sql} AND m.key != '' AND m.content != n.content"
             " AND m.deleted_at IS NULL AND n.deleted_at IS NULL AND m.superseded_at BETWEEN ? AND ?"
@@ -113,7 +114,7 @@ def digest(store: MemoryStore, *, scope: str | Sequence[str] | None = None,
         for pair in pairs
     ]
     recent = [
-        {"older": _summary(r), "newer": {"id": r["new_id"], "scope": r["scope"], "content": r["new_content"]},
+        {"older": _summary(r), "newer": _summary(r, "new_"),
          "key": r["key"], "changed_at": r["superseded_at"],
          "next_command": command("history", f'--scope={r["scope"]}', f'--key={r["key"]}')}
         for r in changes

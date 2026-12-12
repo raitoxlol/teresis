@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import lessons
 from . import provenance as P
 from . import rendering as _rendering
 from .citation import citation
@@ -18,6 +19,8 @@ _SAID = {
     P.USER_TYPED: "you said this",
     P.USER_TOOL: "saved from the command line",
     P.ASSISTANT_TOOL: "the assistant saved this",
+    P.ASSISTANT_TURN: "reported by the assistant",
+    P.TOOL_RESULT: "observed tool output",
     P.IMPORT: "imported from Hermes memory files",
     P.AUTO_CANDIDATE: "picked up automatically from conversation",
     P.SYSTEM_TURN: "from an automated turn, not typed by a person",
@@ -31,6 +34,10 @@ def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
     m = store.get(memory_id)
     if m is None or (allowed is not None and not allowed(m.scope)):
         return None
+    if m.source == "hermes:native-dialogue":
+        m = store.resolve_uri(memory_id, allowed=allowed)
+        if m is None:
+            return None
     meta = m.meta or {}
     origin = P.effective_origin(meta, m.source, m.kind)
     if m.deleted_at is not None:
@@ -51,8 +58,9 @@ def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
     chain = store.history(memory_id, allowed=allowed)
     pos = next((i for i, v in enumerate(chain) if v.id == m.id), 0)
     earlier = [v for v in chain[:pos] if v.id != m.id][-3:]
-    replaced = [{"id": v.id, "content": v.content, "created": day_of(v.created_at),
-                 "until": day_of(v.superseded_at) if v.superseded_at else None} for v in earlier]
+    replaced = [{"id": v.id, "content": lessons.summary(v.content, v.kind, v.meta),
+                 "created": day_of(v.created_at),
+                 "until": day_of(v.superseded_at) if v.superseded_at is not None else None} for v in earlier]
     stale: list[dict[str, Any]] = []
     stale_whole = False
     if m.kind == "episode" and status == "current":
@@ -68,7 +76,7 @@ def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
             stale_whole = verdict.whole
     return {
         "id": m.id,
-        "content": m.content,
+        "content": lessons.summary(m.content, m.kind, m.meta),
         "kind": m.kind,
         "key": m.key,
         "scope": m.scope,

@@ -62,7 +62,7 @@ shows the saved text even when it is too large for the requested prompt.
 The JSON reply contains `context`, `tokens`, `budget_tokens` and `references`. Each reference
 gives the `id`, `revision`, `scope` and `section` in prompt order. Sections are `standing`,
 `relevant` and `background`. If nothing fits, the prompt is empty and the token count is zero.
-Only records in the prompt receive access credit.
+Only records in the prompt receive access credit. Reads by named clients leave counts unchanged.
 
 ## Inspect it: `teresis ui`
 
@@ -242,7 +242,7 @@ What the provider does on each Hermes hook:
 | `prefetch` | Recall over `hermes/<profile>`, `hermes/<profile>/user`, `global`, and explicitly selected shared scopes, injected before each turn. Trivial prompts ("ok", "thanks", slash commands) skip recall. |
 | `sync_turn` | `capture_turns` saves episodes (on after a first `teresis hermes install --activate`, otherwise off); opt-in `auto_extract` extracts stated preferences, rules and decisions from qualifying human turns. |
 | `on_memory_write` | Mirrors Hermes' built-in `memory` tool. `add` → remember, `replace` → new version of the matching memory, `remove` → forget. |
-| `on_pre_compress` | Off by default. `pre_compress_checkpoint` opts into a metadata-only episode; extraction is separately opt-in. |
+| `on_pre_compress` | Off by default. `pre_compress_checkpoint` saves direct user and assistant evidence. Required API v2 checkpoints commit together or raise so Hermes keeps the transcript. |
 | `on_delegation` | Off by default; `capture_delegations` opts into recording task and result as an episode. |
 | subagent / cron / flush | Read-only. Write tools return an error, and the hooks do not save anything. |
 
@@ -259,8 +259,9 @@ Config goes under `plugins.teresis` in `config.yaml`:
 | `embed_auth` / `embed_timeout` | `profile` / `120` | OpenAI-compatible auth uses an optional Hermes-scoped `TERESIS_EMBED_KEY`; `none` sends no bearer. Timeout is seconds and covers indexing; a search waits at most 4 seconds, then uses words alone for a minute. |
 | `rerank` / `rerank_model` | `""` | Optional local ONNX cross-encoder (`fastembed` / `Xenova/ms-marco-MiniLM-L-6-v2`). |
 | `capture_turns` | `false`, or `true` after a first `install --activate` | Save turns as episodes. Needed for recall and prefetch of past conversation, including the reply after a question. Turn on with `teresis hermes install --activate --profile <name> --capture-turns`. |
+| `tool_receipt_names` | `""` | Comma-separated exact tool names, e.g. `check_suite`. A matching tool call and result can save one unambiguous outcome line (up to 512 UTF-8 bytes) with the session, call ID, tool and observation time. Secret-bearing lines are skipped. |
 | `capture_delegations` | `false` | Save delegation tasks and results as episodes |
-| `pre_compress_checkpoint` | `false` | Save metadata-only compaction checkpoints |
+| `pre_compress_checkpoint` | `false` | Save permitted direct dialogue before compression. Tool results are available through the separate turn hook. |
 | `episode_ttl_days` | `0` | Days to keep saved turns. `0` keeps them until you delete them. |
 | `auto_extract` | `false` | Rule-based; precision over recall. See [Auto-capture trust](#auto-capture-trust). |
 | `extract_on_pre_compress` | `false` | Compaction summaries are model-written, so extraction there is off. If you turn it on, rows land in the candidate quarantine only. |
@@ -409,7 +410,7 @@ claude mcp add teresis -- env PYTHONPATH=/path/to/teresis/src python3 -m teresis
 Repeat `--scope` as needed: writes go to the first scope, and recall searches all of them plus their parents.
 
 Tools: `memory_remember`, `memory_recall`, `memory_get`, `memory_context`, `memory_update`, `memory_forget`,
-`memory_history`, `memory_why`, `memory_feedback`, `memory_conflicts`, `memory_stats`. The server
+`memory_history`, `memory_timeline`, `memory_why`, `memory_feedback`, `memory_conflicts`, `memory_stats`. The server
 sends usage instructions in `initialize`. `memory_recall` accepts `since`, `until` and `as_of`
 with the same [time rules as the CLI](#find-what-you-saved-during-a-period). Use `"query": ""`
 with a saved-time range to browse newest first.
@@ -438,6 +439,11 @@ the budget covers the full JSON array.
 For [focused context](#build-a-prompt-for-one-task), pass `inherit: false` and
 `include_background: false` to `memory_context`. Set `include_references: true` to include
 the token counts and references in the structured reply.
+
+To inspect nearby records, pass an `id` and optional `before` and `after` counts to
+`memory_timeline`. Neighbors come from the same scope. For dialogue stored in Hermes,
+Teresis checks the original message in the bound profile. If the message has gone away,
+the timeline skips it. A missing anchor gives an empty window.
 
 ## Owner control: which agents may read or write what
 
@@ -498,6 +504,70 @@ config. Use separate database files and OS permissions when that matters. The CL
 tool and is not restricted. The HTTP API has a single shared token and no per-client identity, so
 `teresis http` is not covered. Launches without `--client` (or without a Hermes `client`) behave as
 before. Grants are local: export and sync do not carry them.
+
+### Handing a task to another client
+
+A named client can offer an existing task memory and declare the SHA-256 digest of the
+accepted UTF-8 output. A worker resumes the offer, accepts it, and saves its artifact in
+SQLite. A separate named verifier hashes the saved bytes and compares them with the offer.
+This contract suits tasks with a known exact output. Whitespace and trailing newlines count.
+An external action such as sending mail has its own delivery semantics.
+
+With the owner, worker and verifier granted write access to the same scope, use the task
+memory ID and the expected digest in these commands.
+
+```sh
+teresis handoff offer  "$task" --expected-sha256 "$digest" --client owner    --scope project/atlas
+teresis handoff resume                                    --client worker   --scope project/atlas
+teresis handoff accept "$task"                            --client worker   --scope project/atlas
+teresis handoff submit "$task" --content "$result"        --client worker   --scope project/atlas
+teresis handoff verify "$task" --artifact-id "$artifact"  --client verifier --scope project/atlas
+```
+
+Use the `artifact_id` from submission for verification. An offer starts as `planned`.
+Submission reads the saved text back before returning `artifact_verified`. Verification saves
+`task_verified` or `failed`. A failed check exits 1 in the CLI and permits the worker to
+submit corrected bytes. A retry with identical bytes finds the same artifact and check.
+Resume accepts an explicit task ID, or discovers the task when the scope has exactly one
+active offer. Add `--artifact-id` to read a particular attempt, including an earlier failure.
+
+### Rechecking decisions after a source changes
+
+Record the basis against an existing decision memory or handoff ID. Each inner array
+contains requirements that must all hold. Any one complete inner array supports the decision.
+For example, a hall with at least 80 seats or a separate approval receipt can support a booking.
+
+```sh
+basis=$(printf '[[{"source_id":"%s","rule":"at_least","minimum":80}],[{"source_id":"%s"}]]' "$seats" "$approval")
+teresis decision record "$booking" --basis "$basis" --client owner --scope project/atlas
+teresis decision inspect "$booking" --client reader --scope project/atlas
+teresis decision recheck --changed-id "$changed" --client reader --scope project/atlas
+```
+
+| Source rule | Requirement |
+| --- | --- |
+| `receipt` (default) | The original source receipt still stands. Superseding or withdrawing it breaks this check. |
+| `same_text` | The current source has the exact text of the original receipt. |
+| `at_least` | The current source text is a canonical signed 64-bit decimal integer at or above `minimum`. |
+
+Record live sources in the subject's exact scope. At least one group must hold at recording
+time. A content correction or keyed replacement follows the same-scope successor for value
+checks. A hard-forgotten source leaves its ID in the change receipt. Hard-forgetting the
+subject removes its local basis, change history, offer and submitted artifacts. To declare a
+different basis, revise the subject and record the basis on its new ID.
+
+`inspect` reports current support. `recheck` reports transitions from supported to unsupported
+and names the subject, previous source and replacement source IDs. A withdrawal has a null
+replacement. Filter by either source ID or pass `--after <cursor>` to read the next page.
+A handoff whose basis fails remains inspectable and requires a supported basis before work
+can continue.
+
+Named stdio MCP and Hermes clients use `memory_handoff` and `memory_decision`. The
+`operation` field selects the CLI verb and JSON field names use underscores. Read grants
+cover resume, inspect and recheck. Every other operation requires write access. The
+launcher's client identity and the exact scope are checked in the same database transaction
+as the operation. Workflow records live alongside grants in local SQLite tables. A full
+database backup includes them.
 
 ## HTTP (anything else)
 
@@ -583,7 +653,19 @@ A phrase denylist always loses to new wrapper text, so auto-capture is an allowl
    - the same claim is seen in 2+ distinct sessions on 2+ distinct days, or
    - you promote it in the **Review** lane of `teresis ui`, or run `teresis review promote <id>`.
 4. **Automatic injection** (`prefetch` and `memory_context`) injects only non-candidates, never an unreviewed auto-extracted row, and never a row that matches the system/injected detector, promoted or not.
-5. **Compaction.** `on_pre_compress` never creates durable rows by default. It writes a metadata-only checkpoint episode.
+5. **Compaction.** Opt-in checkpoints retain direct dialogue as episodes with unverified authorship. System messages, marked summaries, tool calls and tool output are excluded.
+
+With turn capture enabled, user and assistant messages have separate source IDs. When the profile’s
+Hermes SQLite history contains an exact, identifiable message, Teresis stores a reference. Hermes
+recall resolves it against the same profile, session, row, timestamp and content digest. Removing or
+editing that native row removes its evidence from subsequent reads. If a reference cannot be bound
+at capture time, the enabled hook stores the complete permitted text. Prompt excerpts have a separate
+budget. Anonymous identical dialogue in one session can be indistinguishable without host message IDs.
+
+Delegation episodes and explicitly enabled tool receipts are independent copies. Forgetting a captured
+source removes it and keeps its content-free replay guard, including when a caller requests a soft
+delete. Separately saved standing memories have their own IDs and retention. Native bindings stay
+local to the capturing profile.
 
 ```bash
 teresis ui                          # Review lane: promote or reject in the browser

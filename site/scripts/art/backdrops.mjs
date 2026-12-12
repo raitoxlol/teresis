@@ -24,7 +24,14 @@ await page.evaluate(async ([d, f]) => {
   document.fonts.add(await face.load());
 }, [lotusD, font]);
 for (const file of ['paint.js', 'backdrops.js']) await page.addScriptTag({content: readFileSync(resolve(here, file), 'utf8')});
+const flowers = await page.evaluate(() => {
+  const canvas = document.getElementById('c');
+  window.teresisBackdrop.foreground(canvas);
+  return canvas.toDataURL('image/webp', .78);
+});
+writeFileSync(resolve(out, 'foreground.webp'), Buffer.from(flowers.split(',')[1], 'base64'));
 for (const [name, [w, h, seed]] of Object.entries(BACKDROPS)) {
+  if (process.argv.includes('--foreground')) break;
   const url = await page.evaluate((args) => {
     const canvas = document.getElementById('c');
     window.teresisBackdrop.backdrop(canvas, ...args);

@@ -67,7 +67,7 @@ def make_handler(server: Server, token: str | None):
             pass
 
         def _send(self, code: int, body: dict) -> None:
-            data = json.dumps(body, default=str).encode()
+            data = json.dumps(body, default=str, ensure_ascii=False).encode("utf-8", errors="backslashreplace")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))

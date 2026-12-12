@@ -4,6 +4,7 @@ import multiprocessing as mp
 import os
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from teresis import MemoryStore, scope_chain
@@ -331,8 +332,7 @@ class SecretScrubTests(unittest.TestCase):
 
 class McpTests(unittest.TestCase):
     def test_protocol_roundtrip(self):
-        with tempfile.TemporaryDirectory() as d:
-            store = MemoryStore(Path(d) / "m.db", embedder=None)
+        with tempfile.TemporaryDirectory() as d, closing(MemoryStore(Path(d) / "m.db", embedder=None)) as store:
             reqs = [
                 {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
                 {"jsonrpc": "2.0", "method": "notifications/initialized"},
@@ -350,14 +350,18 @@ class McpTests(unittest.TestCase):
             resps = [json.loads(line) for line in out.getvalue().splitlines()]
             by_id = {r["id"]: r for r in resps}
             self.assertEqual(by_id[1]["result"]["protocolVersion"], "2025-06-18")
-            self.assertEqual(len(by_id[2]["result"]["tools"]), 15)
+            self.assertCountEqual([tool["name"] for tool in by_id[2]["result"]["tools"]], [
+                "memory_remember", "memory_recall", "memory_get", "memory_timeline", "memory_blocks",
+                "memory_graph", "memory_context", "memory_update", "memory_forget", "memory_history",
+                "memory_why", "memory_feedback", "memory_conflicts", "memory_dream", "memory_stats",
+                "memory_lesson",
+            ])
             self.assertIn("created", by_id[3]["result"]["content"][0]["text"])
             self.assertIn("PostgreSQL", by_id[4]["result"]["content"][0]["text"])
             self.assertTrue(by_id[5]["result"]["isError"])
             self.assertEqual(by_id[6]["error"]["code"], -32601)
             self.assertEqual(by_id[None]["error"]["code"], -32700)
             self.assertEqual(len(resps), 7)  # notification got no response
-            store.close()
 
 
 if __name__ == "__main__":

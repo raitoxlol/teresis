@@ -1,4 +1,4 @@
-import {SubPage} from './Pages';
+import {PageIntro, SubPage} from './Pages';
 
 const BASE = import.meta.env.BASE_URL;
 const GITHUB = 'https://github.com/raitoxlol/teresis';
@@ -200,10 +200,10 @@ export function ComparePage() {
       <div className="compare-main">
         <section className="compare-hero" aria-labelledby="compare-title">
           <div className="wrap">
-            <p className="compare-kicker">Open comparison</p>
-            <h1 id="compare-title">How Teresis compares to Mem0, Zep, Letta and others</h1>
-            <p className="compare-lead">Teresis brings together the best ideas from modern agent memory — core blocks, version history, clean scopes, entity links, and a local studio — in one fast local file with no cloud account needed.</p>
-            <p className="compare-lead compare-lead--small">Every memory tool takes a different approach, and we respect what each one does well. Below is a fair, side-by-side comparison — including Mem0, Honcho, Supermemory, Zep, Letta, Basic Memory, and Holographic — backed by outside public retrieval tests and live integrity checks.</p>
+            <PageIntro mood="dusk">
+              <h1 id="compare-title">How Teresis compares to Mem0, Zep, Letta and others</h1>
+              <p className="compare-lead">Compare where each tool stores your data, how it handles corrections and how well it retrieves past conversations.</p>
+            </PageIntro>
           </div>
         </section>
 
@@ -230,7 +230,7 @@ export function ComparePage() {
               <h2 id="matrix-title">The comparison matrix</h2>
               <p>“—” means we have not tested it in this repo yet. Everything else is verified here.</p>
             </div>
-            <div className="compare-table-wrap">
+            <div className="compare-table-wrap" tabIndex={0}>
               <table className="compare-table">
                 <thead>
                   <tr><th scope="col">Question</th><th scope="col">Teresis</th><th scope="col">Mem0</th><th scope="col">Zep/Graphiti</th><th scope="col">Letta</th></tr>
@@ -257,7 +257,7 @@ export function ComparePage() {
               <h2 id="local-title">Local and MCP-first alternatives</h2>
               <p>Smaller tools that also run on your machine. Facts come from each project's own README or docs; “not stated” means the source does not say.</p>
             </div>
-            <div className="compare-table-wrap">
+            <div className="compare-table-wrap" tabIndex={0}>
               <table className="compare-table compare-table--wide">
                 <thead>
                   <tr><th scope="col">Question</th><th scope="col">Teresis</th><th scope="col">Basic Memory</th><th scope="col">Official MCP memory server</th><th scope="col">Engram</th><th scope="col">Holographic (Hermes)</th><th scope="col">Mnemosyne (Hermes)</th></tr>

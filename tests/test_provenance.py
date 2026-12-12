@@ -101,7 +101,8 @@ class TrustGateTests(Base):
         p.sync_turn(text, "ok", session_id="s-1")
         self.assertEqual(len(durable(p._store)), 1)
         eps = [m for m in p._store.export() if m["kind"] == "episode"]
-        self.assertTrue(eps and all(m["meta"]["trust"] == "human" for m in eps))
+        self.assertEqual({(m["meta"]["role"], m["meta"]["trust"]) for m in eps},
+                         {("user", "human"), ("assistant", "assistant")})
 
     def test_extra_authors_and_platforms_are_configurable(self):
         text = "I prefer short answers from now on."
@@ -169,9 +170,11 @@ class PreCompressTests(Base):
         p = self.provider(pre_compress_checkpoint=True, capture_delegations=True)
         p.on_pre_compress(self.MESSAGES)
         p.on_delegation('audit dependencies', 'two outdated packages', child_session_id='child')
-        (cp,) = [m for m in p._store.export() if m["source"] == "hermes:pre-compress"]
-        self.assertEqual(cp["kind"], "episode")
-        self.assertNotIn("pnpm", cp["content"])
+        checkpoints = [m for m in p._store.export() if m["source"] == "hermes:pre-compress"]
+        self.assertTrue(checkpoints)
+        self.assertTrue(all(m["kind"] == "episode" and m["meta"]["trust"] == "system" for m in checkpoints))
+        self.assertNotIn(COMPACTION, str(checkpoints))
+        self.assertNotIn(SYSTEM_RULES, str(checkpoints))
         (delegation,) = [m for m in p._store.export() if m["source"] == "hermes:delegation"]
         self.assertIn('two outdated packages', delegation['content'])
 

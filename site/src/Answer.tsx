@@ -1,5 +1,5 @@
 import type {AnswerPageData} from './answers';
-import {SubPage} from './Pages';
+import {PageIntro, SubPage} from './Pages';
 import {BASE, external, Inline} from './Shell';
 
 function href(target: string) {
@@ -22,12 +22,14 @@ export function AnswerPage({page}: {page: AnswerPageData}) {
       <div className="compare-main answer-main">
         <section className="compare-hero answer-hero" aria-labelledby="answer-title">
           <div className="wrap">
-            <p className="compare-kicker"><a href={BASE}>Teresis</a> · Question</p>
-            <h1 id="answer-title">{page.question}</h1>
-            <div className="answer-lead">
-              <p><Inline text={page.answer[0]} /></p>
-              <p><Inline text={page.answer[1]} /></p>
-            </div>
+            <PageIntro mood="meadow">
+              <p className="compare-kicker"><a href={BASE}>Teresis</a> · Question</p>
+              <h1 id="answer-title">{page.question}</h1>
+              <div className="answer-lead">
+                <p><Inline text={page.answer[0]} /></p>
+                <p><Inline text={page.answer[1]} /></p>
+              </div>
+            </PageIntro>
             <div className="code-window answer-command" data-ui="code">
               <div className="code-window-bar">
                 <span>{page.command.label}</span>

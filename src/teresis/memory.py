@@ -9,6 +9,8 @@ import sqlite3
 from dataclasses import asdict, dataclass, field
 from typing import Any, Sequence
 
+from . import lessons
+
 
 def claim_hash_of(value: Any) -> str | None:
     """A peer's or backup's ``claim_hash``, only when it is the opaque 32-hex form (never text)."""
@@ -25,7 +27,8 @@ _WRITE_PROVENANCE = frozenset({"origin", "trust", "agent", "author", "platform",
 def revision_of(memory_id: str, scope: str, kind: str, key: str | None, content: str, tags: Any,
                 pinned: Any, superseded_by: str | None, deleted_at: float | None, *,
                 importance: float | None = None, provenance: Sequence[Any] | None = None,
-                round_importance: bool = False, expiry_author: tuple[float | None, Any] | None = None) -> str:
+                round_importance: bool = False, expiry_author: tuple[float | None, Any] | None = None,
+                lesson: dict[str, Any] | None = None) -> str:
     """Stable checksum revision of one memory row (see ``Memory.revision``).
 
     The older formats are kept so a revision saved by an earlier release, e.g. in an exported vault
@@ -43,6 +46,8 @@ def revision_of(memory_id: str, scope: str, kind: str, key: str | None, content:
     if expiry_author is not None:
         expires_at, author = expiry_author
         parts += [None if expires_at is None else float(expires_at), str(author or "")]
+    if lesson:
+        parts.append(sorted(lesson.items()))
     raw = json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
@@ -116,7 +121,10 @@ class Memory:
         Recall bookkeeping (access counts, last access) does not change it, so two agents that
         read the same version see the same revision, and any real change gives a new one."""
         meta = self.meta if isinstance(self.meta, dict) else {}
-        return self._revision(expiry_author=(self.expires_at, meta.get("author")))
+        fields = lessons.fields(self.kind, meta)
+        if fields:
+            fields = {**fields, lessons.SEARCH_PROJECTION: meta.get(lessons.SEARCH_PROJECTION) is True}
+        return self._revision(expiry_author=(self.expires_at, meta.get("author")), lesson=fields)
 
     @property
     def legacy_revision(self) -> str:
@@ -126,18 +134,28 @@ class Memory:
     @property
     def legacy_revisions(self) -> tuple[str, ...]:
         """This row's revision in every earlier format, oldest first: without importance and
-        provenance; with importance rounded to 4 places; with exact importance. None of them
-        covers expiry or author."""
-        return tuple(dict.fromkeys((self.legacy_revision, self._revision(round_importance=True),
-                                    self._revision())))
+        provenance; with importance rounded to 4 places; with exact importance. Structured lessons
+        can also recognize the revision recorded before their fields were included."""
+        hashes = [self.legacy_revision, self._revision(round_importance=True), self._revision()]
+        if lessons.fields(self.kind, self.meta):
+            hashes.append(self._revision(expiry_author=(self.expires_at, self.meta.get("author"))))
+        return tuple(dict.fromkeys(hashes))
 
     def to_dict(self, compact: bool = False) -> dict[str, Any]:
         d = asdict(self)
         if compact:
-            # Reader-facing form: reporter tags become counts, so no reply can link a reporter
-            # across memories. Full form (export/restore) keeps them.
+            # Export keeps ownership and approval state. Reader replies get public provenance.
             from .strength import public_meta
+            d["content"] = lessons.summary(self.content, self.kind, self.meta)
             d["meta"] = public_meta(d.get("meta"))
+            if isinstance(d["meta"], dict):
+                for name in ("embedding_owner", "local_review", "local_review_successor"):
+                    d["meta"].pop(name, None)
+            if lessons.lesson_kind(self.kind, self.meta) == "lesson" and isinstance(d["meta"], dict):
+                d["meta"].pop(lessons.SEARCH_PROJECTION, None)
+                if fields := lessons.fields(self.kind, self.meta):
+                    d["meta"]["lesson"] = lessons.display_fields(
+                        fields, active=self.kind != "candidate" and not self.retired)
             d = {k: v for k, v in d.items() if v not in (None, [], {}, False, 0)
                  or k == "importance" or (v is not None and k in ("deleted_at", "superseded_at", "expires_at"))}
         return d

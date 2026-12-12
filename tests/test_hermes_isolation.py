@@ -12,7 +12,7 @@ from pathlib import Path
 from threading import Event, Thread
 from unittest.mock import patch
 
-from teresis import embed
+from teresis import clients, embed
 from teresis.hermes import TeresisMemoryProvider
 from teresis.store import MemoryStore
 
@@ -186,6 +186,31 @@ class HermesIsolationTests(unittest.TestCase):
         self.assertTrue(any("lilac" in text for text in calls["birch"]))
         self.assertFalse(any("juniper" in text or "cobalt" in text for text in calls["birch"]))
 
+    def test_revoked_client_cannot_commit_or_resume_pending_capture_embeddings(self):
+        settings = {"client": "runner", "embed": "ollama", "embed_model": "synthetic", "auto_extract": False}
+        p = self.provider("atlas", **settings)
+        clients.grant(p._store, "runner", p._scope, write=True)
+        finished = Event()
+        accepted = self.egress.side_effect
+
+        def revoke_during_request(*args, **kwargs):
+            clients.revoke(p._store, "runner")
+            finished.set()
+            return accepted(*args, **kwargs)
+
+        self.egress.side_effect = revoke_during_request
+        p.sync_turn("The Atlas marker is cobalt.", "Understood.")
+        self.assertTrue(finished.wait(3))
+        owner = p._capture_indexer.owner
+        p.shutdown()
+        self.egress.reset_mock()
+        restarted = self.provider("atlas", **settings)
+        restarted.shutdown()
+        self.egress.assert_not_called()
+        with MemoryStore(self.Homes["atlas"] / "synthetic.db", embedder=None) as store:
+            self.assertEqual(store.stats()["vectors"], 0)
+            self.assertTrue(store.pending_embeddings(owner))
+
     def test_rejected_capture_does_not_block_later_vectors(self):
         settings = {"embed": "openai", "embed_model": "synthetic",
                     "embed_url": "https://atlas.invalid/v1", "auto_extract": False}
@@ -207,7 +232,7 @@ class HermesIsolationTests(unittest.TestCase):
             unavailable.shutdown()
             unavailable_indexer.thread.join(5)
         self.egress.assert_called_once()
-        self.assertEqual(len(self.egress.call_args.args[1]["input"]), 2)
+        self.assertEqual(len(self.egress.call_args.args[1]["input"]), 3)  # two requests and their identical reply
         self.egress.reset_mock()
 
         def post(url, body, headers, **kwargs):
@@ -218,7 +243,7 @@ class HermesIsolationTests(unittest.TestCase):
         self.egress.side_effect = post
         restarted = self.provider("atlas", **settings)
         deadline = time.monotonic() + 3
-        while restarted._store.stats()["vectors"] != 1:
+        while restarted._store.stats()["vectors"] != 2:
             self.assertLess(time.monotonic(), deadline, "healthy capture never received a vector")
             time.sleep(0.01)
         self.assertTrue(restarted._store.recall("cobalt", lexical_only=True))
@@ -231,7 +256,7 @@ class HermesIsolationTests(unittest.TestCase):
         self.egress.side_effect = accepted
         recovered = self.provider("atlas", **settings)
         deadline = time.monotonic() + 3
-        while recovered._store.stats()["vectors"] != 2:
+        while recovered._store.stats()["vectors"] != 3:
             self.assertLess(time.monotonic(), deadline, "rejected capture never retried")
             time.sleep(0.01)
         self.assertEqual(recovered._store.pending_embeddings(indexer.owner), [])

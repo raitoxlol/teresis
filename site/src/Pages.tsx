@@ -8,7 +8,7 @@ import {
   QA_METRICS, QA_NOTE, QA_ROWS, REPORTED_NOTE, REPORTED_ROWS, RESULTS_URL,
   type BenchRow, type Metric,
 } from './data';
-import {external, FooterLinks, Inline, SiteNav} from './Shell';
+import {BASE, external, FooterLinks, Inline, SiteNav} from './Shell';
 
 export function SubPage({current, children}: {current?: 'benchmarks' | 'compare' | 'questions'; children: ReactNode}) {
   return (
@@ -20,12 +20,24 @@ export function SubPage({current, children}: {current?: 'benchmarks' | 'compare'
   );
 }
 
+// Use the three times of day from the home page as chapter illustrations.
+export function PageIntro({mood, children}: {mood: 'day' | 'dusk' | 'night' | 'meadow'; children: ReactNode}) {
+  return (
+    <div className="page-intro">
+      <div>{children}</div>
+      <img src={`${BASE}art/backdrop-${mood}.webp`} alt="" width={mood === 'meadow' ? 2000 : 1200} height={mood === 'meadow' ? 900 : 1200} />
+    </div>
+  );
+}
+
 export function QuestionsPage() {
   return (
     <SubPage current="questions">
       <div className="page__head wrap">
-        <h1>Questions about Teresis</h1>
-        <p>What it stores, what it needs and where your data stays.</p>
+        <PageIntro mood="day">
+          <h1>Questions about <em>Teresis.</em></h1>
+          <p>What it stores, which agents can share it and where your data stays.</p>
+        </PageIntro>
       </div>
       <div className="wrap">
         <div className="grid">
@@ -67,9 +79,11 @@ export function BenchmarksPage() {
   return (
     <SubPage current="benchmarks">
       <div className="page__head wrap">
-        <h1>Teresis benchmarks</h1>
-        <p>Retrieval, answer accuracy and corrections, each with what it does and does not measure.</p>
-        <p><a className="link" href={RESULTS_URL} {...external(RESULTS_URL)}>Read the result files on GitHub</a></p>
+        <PageIntro mood="night">
+          <h1>Teresis <em>benchmarks.</em></h1>
+          <p>How often does Teresis find the right passage, answer a question or recall a correction?</p>
+          <p><a className="link" href={RESULTS_URL} {...external(RESULTS_URL)}>Read the result files on GitHub</a></p>
+        </PageIntro>
       </div>
       <Table title="LoCoMo retrieval" rows={LOCOMO_ROWS} metrics={LOCOMO_METRICS} note={LOCOMO_NOTE} />
       <Table title="LongMemEval retrieval" rows={LONGMEMEVAL_ROWS} metrics={LONGMEMEVAL_METRICS} note={LONGMEMEVAL_NOTE} />

@@ -152,6 +152,17 @@ def _same_frame(a, b) -> bool:
     return len(shared) >= MIN_SHARED and (a.frame <= b.frame or b.frame <= a.frame)
 
 
+# On ASCII this is exactly a value-like _WORD token: an ASCII digit or
+# underscore, or an internal joiner between two word characters.
+_ASCII_VALUE = re.compile(r"[0-9_]|\w[-.:/@](?=\w)", re.ASCII)
+
+
+def _has_value_token(text: str) -> bool:
+    if text.isascii():
+        return _ASCII_VALUE.search(text) is not None
+    return any(_value_like(w) for w in _words(text))
+
+
 class Checker:
     """Checks episodes against the keyed facts readable from ``scopes``. Reads lazily, at most
     once per packet, and only when an excerpt holds a recognised slot. Never writes."""
@@ -231,7 +242,7 @@ class Checker:
         """The stale sentences in ``episode``, or None when it has none."""
         parts = [s for s in _SPLIT.split(episode.content or "") if s.strip()]
         statements = [(s, _statement(s)) for s in parts]
-        valued = any(_value_like(w) for s in parts for w in _words(s))
+        valued = any(_has_value_token(s) for s in parts)
         if not valued and not any(st for _, st in statements):
             return None
         hits: list[Optional[StaleSpan]] = []
@@ -239,7 +250,7 @@ class Checker:
             hit = self._match(episode, *st) if st else None
             if hit is None and valued:
                 body = _plain(sentence)
-                if body and any(_value_like(w) for w in _words(body)):
+                if body and _has_value_token(body):
                     hit = self._swap_match(episode, body)
             hits.append(hit)
         flagged = [h for h in hits if h]
@@ -255,7 +266,7 @@ class Checker:
                 keep.append(sentence)
         # A leftover sentence that names some other value is information, not an acknowledgement.
         whole = all(_statement(s) is None and len(T.tokens(_ROLE.sub("", s))) <= ACK_TOKENS
-                    and not any(_value_like(w) for w in _words(_ROLE.sub("", s))) for s in keep)
+                    and not _has_value_token(_ROLE.sub("", s)) for s in keep)
         redacted = episode.content
         for s in spans:
             redacted = redacted.replace(s.span, OMITTED, 1)

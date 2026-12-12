@@ -34,6 +34,16 @@ class ReceiptTests(StoreMixin, unittest.TestCase):
         self.assertEqual(r_old["status"], "superseded")
         self.assertEqual(r_old["superseded_by"], new)
 
+    def test_lesson_receipts_hide_search_suffixes_including_prior_versions(self):
+        lesson = {"trigger": "Red light", "steps": ["Retired procedure"]}
+        old = self.store.remember("Look at the manual", kind="lesson", key="manual", meta={"lesson": lesson})
+        new = self.store.remember("Use the checklist", kind="lesson", key="manual",
+                                  meta={"lesson": {"trigger": "Green light", "steps": ["Current procedure"]}})
+        self.assertEqual(_receipt.receipt(self.store, old.id)["content"], "Look at the manual")
+        current = _receipt.receipt(self.store, new.id)
+        self.assertEqual(current["content"], "Use the checklist")
+        self.assertEqual(current["replaced"][0]["content"], "Look at the manual")
+
     def test_origin_wording_platform_profile(self):
         mid = self.store.remember("Tea over coffee", scope="user",
                                   meta={"origin": "user-typed", "platform": "telegram",

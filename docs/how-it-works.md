@@ -54,9 +54,10 @@ space for the wrapper and adds a section heading only when a record in that sect
 A record that is both pinned and relevant appears once.
 
 The browse index groups conversation turns and review candidates separately so the default
-prompt can skip them, even after a long conversation. The timeline index locates a record
-by scope, creation time and ID. These indexes use extra disk space. Teresis adds them on
-a writable open and can still read the store if another writer delays installation.
+prompt can skip them, even after a long conversation. The timeline index seeks by scope
+and creation time. For equal timestamps, timeline reads use the ID to order records.
+The extra indexes take disk space and add work to writes. Teresis adds them on a writable
+open and can still read the store if another writer delays installation.
 
 ## What it borrows from other memory providers
 
