@@ -42,6 +42,11 @@ jobs:
           /tmp/smoke-venv/bin/teresis stats --db /tmp/smoke.db --json
           /tmp/smoke-venv/bin/python examples/project_resume.py
           /tmp/smoke-venv/bin/python scripts/check_sessions.py
+      - name: Check the installed vector accelerator
+        run: |
+          /tmp/smoke-venv/bin/python -m pip install 'numpy>=1.24'
+          /tmp/smoke-venv/bin/python -c 'from teresis import embed; assert embed._numpy() is not None'
+          /tmp/smoke-venv/bin/python -W error::ResourceWarning -m unittest discover -s tests -p 'test_vector*.py' -v
       - name: Build release assets and smoke-test teresis.pyz
         run: |
           python scripts/build_release.py --out /tmp/release
