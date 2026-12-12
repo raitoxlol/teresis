@@ -204,6 +204,22 @@ class IncrementalIndexTests(unittest.TestCase):
                         actual = self.s._trigram_scores(tq, idx, where, params, 30)
                     self.assertEqual(list(actual.items()), expected[:30], (text, threshold))
 
+    def test_sparse_trigram_lookup_seeks_a_range_and_filters_its_hits(self):
+        self.s.import_([{"id": str(i), "scope": "project/a" if i % 2 else "project/b",
+                         "content": "Hesperides" if i in (40, 41) else f"Sample wagon {i}", "created_at": i}
+                        for i in range(1024)])
+        grams = T.trigram_query("hesperides").split(" OR ")
+        c = self.s._conn
+        rows = c.execute("SELECT rowid, id FROM memories WHERE scope='project/a' ORDER BY rowid").fetchall()
+        # A seek per gram is cheap. A separate FTS5 lookup for every row and
+        # gram would exceed this many SQLite instructions even on a small store.
+        c.set_progress_handler(lambda: 1, 100_000)
+        try:
+            hits = list(self.s._native_trigram_hits(grams, rows, len(grams)))
+        finally:
+            c.set_progress_handler(None, 0)
+        self.assertEqual([(count, mid) for count, _, mid in hits], [(-len(grams), "41")])
+
     def test_trigram_stops_when_overlap_is_impossible(self):
         probes = []
 

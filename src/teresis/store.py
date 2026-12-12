@@ -2097,7 +2097,9 @@ class MemoryStore:
         rows = iter(rows)
         sub = " UNION ALL ".join("SELECT rowid FROM memories_tri WHERE memories_tri MATCH ? "
                                 "AND rowid BETWEEN ? AND ?" for _ in grams)
-        sql = (f"SELECT rowid, count(*) FROM ({sub}) WHERE rowid IN (SELECT value FROM json_each(?)) "
+        # Unary + keeps SQLite from pushing the allowlist into FTS5 as one
+        # equality lookup per row and gram. Seek the range, then filter hits.
+        sql = (f"SELECT rowid, count(*) FROM ({sub}) WHERE +rowid IN (SELECT value FROM json_each(?)) "
                "GROUP BY rowid HAVING count(*) >= ?")
         while batch := dict(islice(rows, 1024)):
             rowids = list(batch)
