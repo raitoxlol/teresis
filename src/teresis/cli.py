@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import sqlite3
+import stat
 import sys
 import tempfile
 from copy import copy
@@ -122,7 +123,11 @@ def _open_store(args):
                 or (args.cmd == "checkpoint" and args.operation == "list")
                 or (args.cmd == "restore" and args.apply is None)):
             path = Path(args.db) if args.db else default_db_path()
-            if not path.exists():
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                info = None
+            if info is None or (stat.S_ISREG(info.st_mode) and info.st_size == 0):
                 return MemoryStore(":memory:", embedder=None, reranker=None)
             return MemoryStore(path, read_only=True, embedder=None, reranker=None)
         if args.cmd == "dream":

@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -34,6 +35,70 @@ class ReportOpens(unittest.TestCase):
         self.assertFalse(self.path.exists())
         self.assertIn("registered", self.report("resume", "--client", "agent", ok=False))
         self.assertFalse(self.path.exists())
+
+    def test_a_zero_byte_file_stays_empty_and_an_unrelated_database_is_refused(self):
+        self.path.touch()
+        self.assertEqual(self.report("resume", "-s", SCOPE)["highlights"], [])
+        self.assertEqual(self.report("timeline", "absent"), [])
+        self.assertIn("not found", self.report("get", "absent", ok=False))
+        self.assertEqual(self.path.stat().st_size, 0)
+        conn = sqlite3.connect(self.path)
+        try:
+            conn.execute("CREATE TABLE other (id)")
+        finally:
+            conn.close()
+        before = self.path.read_bytes()
+        self.assertIn("no compatible", self.report("resume", "-s", SCOPE, ok=False))
+        self.assertEqual(self.path.read_bytes(), before)
+
+    @unittest.skipIf(os.name != "posix" or os.geteuid() == 0, "needs enforced directory permissions")
+    def test_closed_wal_in_a_read_only_directory_still_serves_guarded_reports(self):
+        with MemoryStore(self.path, embedder=None, reranker=None) as store:
+            clients.grant(store, "reader", SCOPE)
+            task = store.remember("Write a bird guide", scope=SCOPE).id
+            other = store.remember("Other project", scope="project/other").id
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+        before = self.path.read_bytes()
+        self.path.chmod(0o444)
+        self.path.parent.chmod(0o555)
+        self.addCleanup(self.path.parent.chmod, 0o755)
+        self.assertEqual(self.report("get", task)[0]["id"], task)
+        self.assertEqual(self.report("timeline", task)[0]["id"], task)
+        self.assertEqual(self.report("resume", "--client", "reader", "-s", SCOPE)["highlights"][0]["id"], task)
+        self.assertEqual(self.report("handoff", "list", "-s", SCOPE, "--client", "reader")["items"], [])
+        self.assertIn("not found", self.report("--client", "reader", "get", other, ok=False))
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+        self.assertEqual(self.path.read_bytes(), before)
+
+    @unittest.skipIf(os.name != "posix" or os.geteuid() == 0, "needs enforced directory permissions")
+    def test_fallback_refuses_to_ignore_a_wal_without_shared_memory(self):
+        source = self.path.with_suffix(".source")
+        with MemoryStore(source, embedder=None, reranker=None) as store:
+            clients.grant(store, "reader", SCOPE)
+            store.remember("Private notes", scope=SCOPE)
+            store._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            clients.revoke(store, "reader")
+            self.path.write_bytes(source.read_bytes())
+            Path(str(self.path) + "-wal").write_bytes(Path(str(source) + "-wal").read_bytes())
+        self.path.chmod(0o444)
+        self.path.parent.chmod(0o555)
+        self.addCleanup(self.path.parent.chmod, 0o755)
+        try:
+            reader = MemoryStore(self.path, read_only=True, embedder=None, reranker=None)
+        except sqlite3.OperationalError:
+            return  # This SQLite build cannot open the WAL without creating -shm.
+        with reader:
+            self.assertFalse(clients.load_or_deny(reader, "reader").can_read(SCOPE))
+
+    def test_an_active_wal_is_never_bypassed(self):
+        with MemoryStore(self.path, embedder=None, reranker=None) as store:
+            clients.grant(store, "reader", SCOPE)
+            store._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            task = store.remember("A new bird guide", scope=SCOPE).id
+            self.assertGreater(Path(str(self.path) + "-wal").stat().st_size, 0)
+            self.assertEqual(self.report("--client", "reader", "get", task)[0]["id"], task)
+            clients.revoke(store, "reader")
+            self.assertIn("not found", self.report("--client", "reader", "get", task, ok=False))
 
     def test_report_does_not_upgrade_database_or_require_models(self):
         with MemoryStore(self.path, embedder=None, reranker=None) as store:

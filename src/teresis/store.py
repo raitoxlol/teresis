@@ -10,7 +10,6 @@ import os
 import re
 import sqlite3
 import sys
-from urllib.parse import quote
 import threading
 import time
 import uuid
@@ -286,12 +285,11 @@ class MemoryStore:
         self.read_only = False
         self._ident: tuple[int, int] | None = None
         if read_only:
-            uri = f"{self.path.resolve().as_uri()}?mode=ro"
-            self._conn = sqlite3.connect(uri, uri=True, isolation_level=None,
-                                         check_same_thread=False, timeout=self._busy)
-            self._conn.row_factory = sqlite3.Row
             try:
-                _ensure_openable(self._conn, self.path)
+                self._conn = self._reader()
+            except sqlite3.OperationalError as exc:
+                self._conn = self._static_reader(exc)
+            try:
                 self._have_changes = self._has_change_window(self._conn)
             except BaseException:
                 self._conn.close()
@@ -310,12 +308,41 @@ class MemoryStore:
 
     def _connect(self, *, immutable: bool = False) -> sqlite3.Connection:
         if immutable:
-            uri = f"file:{quote(str(self.path))}?mode=ro&immutable=1"
+            uri = f"{self.path.resolve().as_uri()}?mode=ro&immutable=1"
             c = sqlite3.connect(uri, uri=True, isolation_level=None, check_same_thread=False, timeout=self._busy)
         else:
             c = sqlite3.connect(str(self.path), isolation_level=None, check_same_thread=False, timeout=self._busy)
         c.row_factory = sqlite3.Row
         return c
+
+    def _reader(self) -> sqlite3.Connection:
+        uri = f"{self.path.resolve().as_uri()}?mode=ro"
+        c = sqlite3.connect(uri, uri=True, isolation_level=None, check_same_thread=False, timeout=self._busy)
+        c.row_factory = sqlite3.Row
+        try:
+            _ensure_openable(c, self.path)
+            return c
+        except BaseException:
+            c.close()
+            raise
+
+    def _static_reader(self, error: sqlite3.OperationalError) -> sqlite3.Connection:
+        # A clean WAL database can still need permission to create -shm. Immutable
+        # mode skips recovery and locking, so never use it with a journal or live WAL.
+        message = str(error).lower()
+        path = self.path.resolve()
+        if (not any(s in message for s in ("readonly", "read-only", "unable to open"))
+                or not path.is_file() or (os.access(path, os.W_OK) and os.access(path.parent, os.W_OK))
+                or any(os.path.lexists(f"{path}{ext}") for ext in ("-wal", "-shm", "-journal"))):
+            raise error
+        c = self._connect(immutable=True)
+        try:
+            _ensure_openable(c, path)
+            c.execute("SELECT 1 FROM memories LIMIT 1").fetchall()
+            return c
+        except BaseException:
+            c.close()
+            raise
 
     def _open(self) -> None:
         """Open the database. A current-schema file takes no write lock, so a busy writer cannot stall
@@ -376,21 +403,9 @@ class MemoryStore:
             self.read_only = False
         except sqlite3.OperationalError as exc:
             c.close()
-            msg = str(exc).lower()
-            if memory or not self.path.exists() or not ("readonly" in msg or "unable to open" in msg or "read-only" in msg):
+            if memory:
                 raise
-            # The file exists but cannot be written (or its -shm cannot be created): serve reads only.
-            ro = self._connect(immutable=True)
-            try:
-                found = _read_user_version(ro)
-                if found <= SCHEMA_VERSION:
-                    ro.execute("SELECT 1 FROM memories LIMIT 1").fetchall()
-            except sqlite3.Error:
-                ro.close()
-                raise exc
-            if found > SCHEMA_VERSION:  # read-only does not make a newer file safe to read
-                ro.close()
-                raise _newer_schema_error(found, self.path)
+            ro = self._static_reader(exc)
             log.warning("teresis database %s is not writable; recall works, writes are refused", self.path)
             try:
                 self._link_explicit = any(r[1] == "explicit"
