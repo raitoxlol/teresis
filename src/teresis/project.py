@@ -43,6 +43,11 @@ class Project:
                     raise PermissionError("scope is outside this client's write grants")
             yield writable
 
+    def ask(self, query: str, *, limit: int = 5, budget_tokens: int = 800) -> dict:
+        """Quote complete matching records from this exact project with source IDs."""
+        with self._access():
+            return self.store.ask(query, scope=self.scope, inherit=False, limit=limit, budget_tokens=budget_tokens)
+
     def checkpoint(self, name: str) -> dict:
         """Save an immutable mark or return the existing one on retry."""
         with self._access(write=True):

@@ -103,8 +103,7 @@ def _peers(store, direct):
 
 
 def _collect(store, query, terms, scopes, profile):
-    shadow = (store.shared_user_overrides(profile)
-              if profile and profile != "user" and profile in scopes and "user" in scopes else ())
+    shadow = store.user_fallback_keys(scopes, profile)
     needle = " ".join(terms)
     hits = store.recall(needle, scope=scopes, inherit=False, k=50, exclude_kinds=("episode", "candidate"),
                         touch=False, expand_entities=False, lexical_only=True, shadowed_user_keys=shadow)
@@ -229,6 +228,15 @@ def _pack(conflicts, rows, limit, budget):
     return best
 
 
+def render(answer: dict) -> str:
+    """Give interactive callers a useful status when no complete record fit."""
+    if answer["text"]:
+        return answer["text"]
+    return {"no_match": "No clear match in the current memories.",
+            "over_budget": "No complete record fit. Increase the budget or try recall.",
+            "needs_review": _REVIEW}[answer["status"]]
+
+
 def ask(store, query, *, scope="global", inherit=True, limit=5, budget_tokens=800, profile_user_scope=None) -> dict:
     """Return cited evidence. The caller supplies one scope or an exact authorized list.
 
@@ -239,8 +247,8 @@ def ask(store, query, *, scope="global", inherit=True, limit=5, budget_tokens=80
         raise ValueError("limit must be an integer from 1 to 10")
     if type(budget_tokens) is not int or not 1 <= budget_tokens <= 4000:
         raise ValueError("budget_tokens must be an integer from 1 to 4000")
-    if not isinstance(query, str):
-        raise ValueError("query must be text")
+    if not isinstance(query, str) or len(query) > 4000:
+        raise ValueError("query must be text up to 4000 characters")
     if type(inherit) is not bool:
         raise ValueError("inherit must be a boolean")
     if not isinstance(scope, str) and (inherit or not isinstance(scope, (list, tuple))):

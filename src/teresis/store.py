@@ -1715,6 +1715,12 @@ class MemoryStore:
             cur = nxt
         return chain
 
+    def user_fallback_keys(self, scopes: Sequence[str], profile_user_scope: str | None) -> tuple[str, ...]:
+        """Hide shared keys only if both the shared and exact profile scopes are readable."""
+        if profile_user_scope and profile_user_scope != "user" and profile_user_scope in scopes and "user" in scopes:
+            return self.shared_user_overrides(profile_user_scope)
+        return ()
+
     def shared_user_overrides(self, profile_user_scope: str) -> tuple[str, ...]:
         """Shared keys with an active, injectable counterpart in this exact profile user scope."""
         active, params = self._active_sql("m")
@@ -2718,6 +2724,13 @@ class MemoryStore:
                 except sqlite3.Error:
                     pass
 
+    def ask(self, query: str, *, scope: str | Sequence[str] = "global", inherit: bool = True,
+            limit: int = 5, budget_tokens: int = 800) -> dict:
+        """Find current cited evidence locally. For an exact list of scopes, pass inherit=False."""
+        from .answers import ask
+
+        return ask(self, query, scope=scope, inherit=inherit, limit=limit, budget_tokens=budget_tokens)
+
     def project(self, scope: str, *, client: str | None = None):
         """Work with one exact project scope. A named client's grants are checked on every operation."""
         from .project import Project
@@ -2761,6 +2774,7 @@ class MemoryStore:
         self, scope: str | Sequence[str] = "global", *, query: str = "", budget_tokens: int = 1200,
         inherit: bool = True, exclude_kinds: Sequence[str] = ("episode", "candidate"), touch: bool = True,
         include_background: bool = True, references: list[dict[str, str]] | None = None,
+        profile_user_scope: str | None = None,
     ) -> str:
         """Build a prompt of whole records, counting the wrapper, headings and citations.
 
@@ -2819,6 +2833,11 @@ class MemoryStore:
             active += " AND m.source IS NOT ?"
             aparams.append(_capture.NATIVE)
             _, scopes = self._scope_filter(scope, inherit)
+            shadow = self.user_fallback_keys(scopes, profile_user_scope)
+            if shadow:
+                fallback, params = self._shared_user_fallback_sql(shadow)
+                active += " AND " + fallback
+                aparams.extend(params)
             prompt_only = tuple(exclude_kinds or ()) == ("episode", "candidate")
             if exclude_kinds and not prompt_only:
                 active += f" AND m.kind NOT IN ({','.join('?' * len(exclude_kinds))})"
@@ -2827,7 +2846,7 @@ class MemoryStore:
             states = live_states(self, scopes)
             hits, parents = [], {}
             if query:
-                matches = self.recall(query, scope=scope, inherit=inherit, k=50,
+                matches = self.recall(query, scope=scope, inherit=inherit, k=50, shadowed_user_keys=shadow,
                                       exclude_kinds=exclude_kinds, touch=False)
                 parents = {m.id: via for m in matches if (via := getattr(m, "_context_of", None))}
                 strong = self.abstain_weak(query, matches, scope=scope, inherit=inherit)
@@ -2842,7 +2861,8 @@ class MemoryStore:
             if include_background:
                 background = candidates(c, False)
                 if self.native_dialogue and "episode" not in (exclude_kinds or ()):
-                    rows = self.recall("", scope=scope, inherit=inherit, k=200, exclude_kinds=exclude_kinds, touch=False)
+                    rows = self.recall("", scope=scope, inherit=inherit, k=200, shadowed_user_keys=shadow,
+                                       exclude_kinds=exclude_kinds, touch=False)
                     background = (m for m in rows if injectable(m))
                 fill("background", "Background" if chosen else "", background)
 

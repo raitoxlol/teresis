@@ -92,7 +92,7 @@ def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
         "profile": meta.get("profile") or None,
         "author": meta.get("author") or None,
         "agent": m.agent,
-        "source_file": meta.get("source_file") or None,
+        "source_file": (meta.get("source_file") or None) if allowed is None else None,
         "session_id": meta.get("session_id") or None,
         "citation": citation(m),
         "created": day_of(m.created_at),

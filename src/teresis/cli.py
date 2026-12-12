@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import tempfile
 from copy import copy
+from pathlib import Path
 
 from . import __version__
 from . import clients as _clients
@@ -108,6 +109,11 @@ def _open_store(args):
             from .demo import open_demo
 
             return open_demo()
+        if args.cmd == "ask":
+            path = Path(args.db) if args.db else default_db_path()
+            if not path.exists():
+                return MemoryStore(":memory:", embedder=None, reranker=None)
+            return MemoryStore(path, read_only=True, embedder=None, reranker=None)
         if args.cmd == "dream":
             return MemoryStore(args.db, read_only=True, embedder=None, reranker=None)
         return MemoryStore(args.db)
@@ -115,9 +121,29 @@ def _open_store(args):
         raise ValueError(f"cannot open database {args.db or default_db_path()}: {error_text(exc)}") from None
 
 
+def _cited_read(store, args) -> int:
+    from . import answers, receipt
+
+    with store._snapshot():
+        grants = _clients.load(store, args.acting_client) if args.acting_client is not None else None
+        if args.cmd == "why":
+            text, data = receipt.explain(store, args.ids, allowed=grants.can_read if grants else None)
+        else:
+            scope, inherit = args.scope or "global", not args.no_inherit
+            if grants:
+                if args.scope is not None and not grants.can_read(scope):
+                    raise PermissionError("scope is outside this client's read grants")
+                roots = [scope] if args.scope is not None else grants.scopes
+                _, exact = store._scope_filter(roots, inherit)
+                scope, inherit = [s for s in exact if grants.can_read(s)], False
+            data = store.ask(args.query, scope=scope, inherit=inherit, limit=args.limit, budget_tokens=args.budget)
+            text = answers.render(data)
+    print(json.dumps(data, indent=2) if args.json else text)
+    return 1 if args.cmd == "why" and not data["receipts"] else 0
+
+
 def _user_model(args) -> int:
     """`teresis user`: the standing memory every non-trivial packet opens with, in injection order."""
-    from pathlib import Path
 
     from . import evidence as _evidence
     from . import provenance as _prov
@@ -154,7 +180,6 @@ def _user_model(args) -> int:
 
 def _packet(args) -> int:
     """`teresis packet`: build the prefetch packet for a query without writing to the store."""
-    from pathlib import Path
 
     from . import evidence as _evidence
     from .hermes import DEFAULTS, _is_trivial, authorized_read_scopes
@@ -201,7 +226,6 @@ def _packet(args) -> int:
 
 def _sync_command(args) -> int:
     from contextlib import nullcontext
-    from pathlib import Path
 
     from . import sync
 
@@ -234,7 +258,6 @@ def _backup(args) -> int:
     """`teresis backup`: a consistent snapshot of the whole SQLite file (vectors, links, history),
     taken with the online backup API so agents can keep writing while it runs."""
     import os
-    from pathlib import Path
 
     path = Path(args.db) if args.db else default_db_path()
     if not path.exists():
@@ -329,6 +352,14 @@ def build_parser() -> argparse.ArgumentParser:
     le.add_argument("--exception-present", action=argparse.BooleanOptionalAction, default=None)
     le.add_argument("--expected-revision", help="check this revision before revoking")
 
+    ask = sub.add_parser("ask", help="look up current evidence with dates and source IDs", parents=[common])
+    ask.add_argument("query")
+    ask.add_argument("-s", "--scope", help="search scope (default global or the client's granted scopes)")
+    ask.add_argument("--no-inherit", action="store_true", help="skip parent scopes")
+    ask.add_argument("--budget", type=int, default=800, help="estimated tokens in the answer (1–4000)")
+    ask.add_argument("--limit", type=int, default=5, help="maximum number of complete records (1–10)")
+    ask.add_argument("--client", dest="project_client", metavar="ID", help="registered local client ID")
+
     q = sub.add_parser("recall", help="search memories", parents=[common])
     q.add_argument("query", nargs="?", default="")
     q.add_argument("-s", "--scope")
@@ -385,6 +416,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     w2 = sub.add_parser("why", help="explain where a memory came from", parents=[common])
     w2.add_argument("ids", nargs="+")
+    w2.add_argument("--client", dest="project_client", metavar="ID", help="registered local client ID")
 
     pk = sub.add_parser("packet", help="show what Hermes prefetch would inject for a query (read-only)",
                         parents=[common])
@@ -598,12 +630,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     p = build_parser()
     args = p.parse_args(argv)
-    if args.cmd in project_cli.COMMANDS and args.project_client is not None:
+    if getattr(args, "project_client", None) is not None:
         if args.acting_client is not None:
             p.error("specify --client only once")
         args.acting_client = args.project_client
     if args.acting_client is not None and args.cmd not in (
-            *project_cli.COMMANDS,
+            *project_cli.COMMANDS, "ask", "why",
             "remember", "recall", "get", "timeline", "context", "update", "forget", "history", "vault", "review",
             "lesson"):
         p.error(f"--client cannot be used with {args.cmd}; MCP launchers use serve --client ID")
@@ -612,9 +644,6 @@ def main(argv: list[str] | None = None) -> int:
 
         return bench_main(scale=args.scale, as_json=args.json)
     if args.cmd == "hermes":
-        import os
-        from pathlib import Path
-
         from .hermes_setup import import_memories, install
 
         if args.home is not None and not str(args.home).strip():
@@ -704,8 +733,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "setup":
-        from pathlib import Path
-
         from .doctor import setup
 
         rows = setup(None if not args.home else Path(args.home), db=args.db,
@@ -718,8 +745,6 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{r['status']:12} {r['name']:14} {r['detail']}")
         return 1 if any(r["status"] in {"failed", "partial"} for r in rows) else 0
     if args.cmd == "doctor":
-        from pathlib import Path
-
         from .doctor import run_doctor
 
         res = run_doctor(args.db, home=None if not args.home else Path(args.home), embed=args.embed, proof=args.proof)
@@ -754,6 +779,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"teresis: {error_text(exc)}", file=sys.stderr)
         return 1
     try:
+        if args.cmd in ("ask", "why"):
+            return _cited_read(store, args)
         grants = _clients.load(store, args.acting_client) if args.acting_client is not None else None
         can_read = grants.can_read if grants else None
         can_write = grants.can_write if grants else None
@@ -918,13 +945,6 @@ def main(argv: list[str] | None = None) -> int:
             versions = store.history(args.id, scope=scope, key=args.key, allowed=can_read)
             _print_mems(_visible_versions(store, versions, can_read), args.json, show_diff=not args.no_diff)
             if not versions:
-                return 1
-        elif args.cmd == "why":
-            from . import receipt as _receipt
-
-            text, data = _receipt.explain(store, args.ids)
-            print(text if not args.json else json.dumps(data, indent=2))
-            if not data["receipts"]:
                 return 1
         elif args.cmd == "relations":
             if args.action == "rebuild":

@@ -516,7 +516,7 @@ def _populate(store, p: Packet, opts: PacketOptions, profile_user_scope: str | N
         profile_user_scope = f"{scopes[0]}/user"
     if profile_user_scope not in scopes:
         profile_user_scope = None
-    shadowed_user_keys = store.shared_user_overrides(profile_user_scope) if profile_user_scope and "user" in scopes else ()
+    shadowed_user_keys = store.user_fallback_keys(scopes, profile_user_scope)
 
     _, readable = store._scope_filter(scopes, p.inherit)
     states = _decisions.live_states(store, readable, now=p._now)

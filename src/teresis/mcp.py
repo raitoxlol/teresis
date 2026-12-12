@@ -30,7 +30,9 @@ _WEAK_STEMS = frozenset(_text._stem(w) for w in PREFETCH_WEAK) | frozenset(_text
     "another", "extra", "local", "global"))
 
 INSTRUCTIONS = """teresis is persistent long-term memory shared across sessions and agents.
-- At the start of a task call memory_context (or memory_recall with the task) for the relevant scope.
+- Return to a project with memory_resume. Use memory_context for a prompt about a task.
+- Use memory_ask for dated, cited evidence. If it reports a conflict, check the sources before deciding.
+- Use memory_recall for a wider search, including older versions with as_of.
 - Save durable facts, user preferences, decisions, and lessons with memory_remember. One fact per call.
 - For facts that change over time, pass a stable `key` (e.g. "user.editor", "project.db"): the new value
   supersedes the old one and history is kept.
@@ -100,6 +102,19 @@ TOOLS: list[dict[str, Any]] = [
             "if": {"required": ["lesson"]},
             "then": {"required": ["kind"], "properties": {"kind": {"const": "lesson"}}},
         },
+    },
+    {
+        "name": "memory_ask",
+        "description": "Find complete current records by keyword and cite their IDs. No generation or remote "
+                       "services. Check status before answering: found, needs_review, no_match or over_budget.",
+        "inputSchema": {"type": "object", "properties": {
+            "query": {"type": "string", "maxLength": 4000},
+            "scope": _SCOPE,
+            "inherit": {"type": "boolean", "default": True, "description": "Include authorized parent scopes."},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5},
+            "budget_tokens": {"type": "integer", "minimum": 1, "maximum": MAX_BUDGET_TOKENS, "default": 800,
+                              "description": "Estimated token limit on the cited answer."}},
+            "required": ["query"], "additionalProperties": False},
     },
     {
         "name": "memory_recall",
@@ -345,7 +360,7 @@ def workflow_write(name, args):
                                        or args["operation"] not in _WORKFLOW_READS)
 
 
-_READONLY = {"memory_resume", "memory_recall", "memory_get", "memory_timeline", "memory_graph", "memory_context",
+_READONLY = {"memory_resume", "memory_ask", "memory_recall", "memory_get", "memory_timeline", "memory_graph", "memory_context",
              "memory_history", "memory_stats", "memory_conflicts", "memory_dream", "memory_why"}
 for _t in TOOLS:
     _t["annotations"] = {"readOnlyHint": _t["name"] in _READONLY, "destructiveHint": _t["name"] == "memory_forget"}
@@ -742,6 +757,7 @@ class Server:
         # session fields, and the MCP client name, are never treated as identity.
         self.reporter = None
         self.scope_guard = scope_guard
+        self.profile_user_scope: str | None = None
         self.allow_private = allow_private
         self.client_name: str | None = None  # from initialize.clientInfo.name
         self.client = _clients.clean_id(client) if client else None
@@ -1023,15 +1039,36 @@ class Server:
 
     def call_tool(self, name: str, a: dict[str, Any]) -> tuple[str, Any]:
         self._grants = None  # read the owner's grants again: a revoke applies to this call
+        if not isinstance(a, dict):
+            raise ValueError("expected a tool argument object")
         try:
             if name in _WORKFLOW_ARGS:
                 return self._workflow(name, a)
+            if name == "memory_ask":
+                with self.store._snapshot():
+                    self._check_writes(name, a)
+                    return self._ask(a)
             self._check_writes(name, a)
             return self._call_tool(name, a)
         except RevisionConflict as exc:
             if exc.superseded_by and self._succ_hidden(exc.superseded_by):
                 raise RevisionConflict(exc.memory_id, exc.current, exc.expected, None) from None
             raise
+
+    def _ask(self, args):
+        from . import answers
+
+        if args.keys() - _ARG_NAMES["memory_ask"]:
+            raise ValueError("unexpected argument to memory_ask")
+        if "scope" in args and (not isinstance(args["scope"], str) or not args["scope"].strip(" /")):
+            raise ValueError("expected a nonempty scope")
+        if type(args.get("inherit", True)) is not bool:
+            raise ValueError("inherit must be a boolean")
+        scope, inherit = self._guarded_read(args)
+        _, exact = self.store._scope_filter(scope, inherit)
+        data = answers.ask(self.store, args["query"], scope=exact, inherit=False, limit=args.get("limit", 5),
+                           budget_tokens=args.get("budget_tokens", 800), profile_user_scope=self.profile_user_scope)
+        return answers.render(data), data
 
     def _call_tool(self, name: str, a: dict[str, Any]) -> tuple[str, Any]:
         if name in ("memory_remember", "memory_update") and len(str(a.get("content") or "")) > MAX_MEMORY_CHARS:
@@ -1271,7 +1308,7 @@ class Server:
             refs = [] if a.get("include_references") else None
             block = s.context(scope, query=a.get("query", ""), budget_tokens=budget, inherit=inherit,
                               include_background=a.get("include_background", True), references=refs,
-                              touch=self.touch and not self.client)
+                              profile_user_scope=self.profile_user_scope, touch=self.touch and not self.client)
             return block or "No memories fit this context.", _rendering.context_data(block, budget, refs)
         if name == "memory_update":
             changes = {k: a[k] for k in ("importance", "pinned", "tags") if k in a}
