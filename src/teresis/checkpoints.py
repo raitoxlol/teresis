@@ -13,7 +13,7 @@ import re
 from collections import Counter
 from itertools import islice
 
-from . import clients, decisions, hermes_capture, lessons, provenance, rendering, threats
+from . import clients, decisions, hermes_capture, lessons, provenance, rendering, secrets, threats
 from .memory import Memory
 from .schema import _execute_schema
 from .store import _corrections
@@ -58,23 +58,32 @@ def _header(row):
     return {key: row[key] for key in ("name", "scope", "saved_at", "size")}
 
 
-def _digest(memory):
-    # Source attribution is editable without changing the public revision.
-    data = json.dumps([memory.revision, memory.source], ensure_ascii=False)
-    return hashlib.sha256(data.encode()).digest()[:16]
+def _members(conn, checkpoint):
+    return dict(conn.execute("SELECT memory_id,digest FROM checkpoint_members WHERE checkpoint=?", (checkpoint,)))
+
+
+def _digest(row):
+    # Include everything that affects visibility, even local metadata outside
+    # the portable revision. Reading or touching a memory is not an edit.
+    data = [row["id"], row["kind"], row["key"], row["content"], row["tags"], row["meta"], row["source"],
+            row["importance"], row["pinned"], row["created_at"], row["expires_at"]]
+    return hashlib.sha256(json.dumps(data, ensure_ascii=False).encode()).digest()[:16]
 
 
 def _label(value, size):
-    label = rendering.trim(rendering.prompt_label(value), size)
-    return "" if threats.first_threat(label) or provenance.wrapper_shaped(label) else label
+    label = rendering.prompt_label(value)
+    if threats.first_threat(label) or provenance.wrapper_shaped(label) or secrets.contains_secret(label):
+        return ""
+    return rendering.trim(label, size)
 
 
 def preview(memory: Memory) -> dict:
     """A single-line summary of a caller-approved row, without lesson procedures or metadata."""
     content = lessons.summary(memory.content, memory.kind, memory.meta)
-    return {"id": _label(memory.id, 128), "revision": memory.revision,
+    content = rendering.prompt_text(secrets.redact_secrets(content)[0])
+    return {"id": memory.id, "revision": memory.revision,
             "kind": _label(memory.kind, 40), "key": _label(memory.key, 96) if memory.key else None,
-            "pinned": memory.pinned, "content": rendering.trim(rendering.prompt_text(content), 240),
+            "pinned": memory.pinned, "content": rendering.trim(content, 240),
             "created_at": memory.created_at}
 
 
@@ -91,7 +100,7 @@ class _Projection:
         return (self.states.get(m.id) is not False and m.kind not in ("episode", "candidate")
                 and m.source != hermes_capture.NATIVE and isinstance(m.meta, dict)
                 and not m.meta.get("capture_id") and not m.meta.get("native_digest")
-                and _label(m.id, 128) == m.id
+                and m.id and (re.fullmatch("[0-9a-f]{16}", m.id) or _label(m.id, 128) == m.id)
                 and provenance.injectable(m.kind, m.content, m.meta, m.source)[0])
 
     def _link(self, mid):
@@ -121,14 +130,28 @@ class _Projection:
                 return
         yield from sorted(tail, key=lambda row: (-row["created_at"], row["rowid"]))
 
-    def current(self, *, recent=0):
-        for row in self._rows(recent):
-            if not self._safe(m := Memory.from_row(row)):
+    def _visible(self, m):
+        # Heuristic corrections suppress old facts only while the correction is visible.
+        return self._safe(m) and not any((fix := self._link(mid)) and not fix.retired for mid in _corrections(m))
+
+    def highlights(self, limit):
+        for row in self._rows(limit):
+            if self._visible(m := Memory.from_row(row)):
+                yield preview(m)
+
+    def members(self, before=None):
+        for row in self._rows(0):
+            mid = row["id"]
+            if self.states.get(mid) is False:
                 continue
-            # Heuristic corrections can suppress an old fact but don't establish version history.
-            if any((fix := self._link(mid)) and not fix.retired for mid in _corrections(m)):
-                continue
-            yield m
+            digest = _digest(row)
+            # Unchanged members passed the content gate when saved. Lifecycle
+            # and support are checked above. Corrections can arrive independently.
+            if (before and before.get(mid) == digest
+                    and not json.loads(row["meta"] or "{}").get("corrected_by")):
+                yield mid, digest
+            elif self._visible(Memory.from_row(row)):
+                yield mid, digest
 
     def replacements(self, before, current):
         """Group saved predecessors at their visible endpoint, sharing tails and stopping at cycles."""
@@ -161,11 +184,14 @@ def save(store, scope, name, *, client=None) -> dict:
         count = conn.execute("SELECT count(*) FROM checkpoints WHERE client=? AND scope=?", (actor, scope))
         if count.fetchone()[0] >= 8:
             raise ValueError("this scope already has 8 checkpoints for this client. Drop one before saving another.")
+        previous = conn.execute("SELECT id FROM checkpoints WHERE client=? AND scope=? ORDER BY id DESC LIMIT 1",
+                                (actor, scope)).fetchone()
+        before = _members(conn, previous[0]) if previous else None
         view = _Projection(store, scope)
         cid = conn.execute("INSERT INTO checkpoints(client,scope,name,saved_at,size) VALUES(?,?,?,?,0)",
                            (actor, scope, name, view.now)).lastrowid
         size = conn.executemany("INSERT INTO checkpoint_members VALUES(?,?,?)",
-                                ((cid, m.id, _digest(m)) for m in view.current())).rowcount
+                                ((cid, mid, digest) for mid, digest in view.members(before))).rowcount
         conn.execute("UPDATE checkpoints SET size=? WHERE id=?", (size, cid))
         return _header(_find(conn, actor, scope, name))
 
@@ -196,8 +222,7 @@ def highlights(store, scope, *, limit=6) -> list[dict]:
     """Pins followed by recent memories, without requiring a saved checkpoint."""
     _validate_limit(limit)
     with store._snapshot():
-        rows = _Projection(store, scope).current(recent=limit)
-        return [preview(m) for m in islice(rows, limit)]
+        return list(islice(_Projection(store, scope).highlights(limit), limit))
 
 
 def changes(store, scope, name, *, client=None, limit=20, offset=0) -> dict:
@@ -211,10 +236,9 @@ def changes(store, scope, name, *, client=None, limit=20, offset=0) -> dict:
         mark = _installed(conn) and _find(conn, actor, scope, name)
         if not mark:
             raise ValueError("no such checkpoint in this scope for this client")
-        before = dict(conn.execute("SELECT memory_id,digest FROM checkpoint_members WHERE checkpoint=?",
-                                   (mark["id"],)))
+        before = _members(conn, mark["id"])
         view = _Projection(store, scope)
-        current = {m.id: _digest(m) if m.id in before else None for m in view.current()}
+        current = dict(view.members(before))
         predecessors = view.replacements(before, current)
         counts = {"added": 0, "revised": 0, "edited": 0,
                   "unavailable": mark["size"] - len(before) + predecessors[None]}
