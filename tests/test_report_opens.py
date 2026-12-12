@@ -34,6 +34,8 @@ class ReportOpens(unittest.TestCase):
         self.assertEqual(self.report("resume", "-s", SCOPE)["highlights"], [])
         self.assertFalse(self.path.exists())
         self.assertIn("registered", self.report("resume", "--client", "agent", ok=False))
+        self.assertEqual(self.report("blocks", "list"), [])
+        self.assertIn("not found", self.report("blocks", "get", "notes", ok=False))
         self.assertFalse(self.path.exists())
 
     def test_a_zero_byte_file_stays_empty_and_an_unrelated_database_is_refused(self):
@@ -111,6 +113,7 @@ class ReportOpens(unittest.TestCase):
                 self.assertEqual(self.report("resume", "-s", SCOPE)["highlights"][0]["id"], task)
                 self.assertEqual(self.report("get", task)[0]["id"], task)
                 self.assertEqual(self.report("timeline", task)[0]["id"], task)
+                self.assertEqual(self.report("blocks", "list", "-s", SCOPE), [])
                 for client, action in (("writer", "accept"), ("reader", "read"), ("editor", "wait")):
                     options = ["--client", client, "-s", SCOPE]
                     project = self.report("resume", *options)

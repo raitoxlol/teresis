@@ -192,7 +192,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "memory_blocks",
-        "description": "Manage pinned core memory blocks (e.g. 'user', 'project', 'rules') with character and token budgets.",
+        "description": "Read or edit named pinned notes. Get the current revision before editing, or use expect_new to reserve a name. Delete purges earlier versions in that scope too.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -200,7 +200,12 @@ TOOLS: list[dict[str, Any]] = [
                 "name": {"type": "string", "description": "Block name such as 'user', 'project', or 'rules'."},
                 "scope": _SCOPE,
                 "content": {"type": "string", "description": "Block text for set/append."},
-                "max_chars": {"type": "integer", "default": 1200, "minimum": 64, "maximum": 4000},
+                "max_chars": {"type": "integer", "minimum": 64, "maximum": 4000,
+                              "description": "Default 1200 for new blocks. Omit to keep the current limit."},
+                "expected_revision": _EXPECTED,
+                "expect_new": {"type": "boolean", "description": "Refuse to replace an existing block."},
+                "inherit": {"type": "boolean", "description": "Include readable parent scopes when listing."},
+                "agent": {"type": "string", "description": "Name of the agent making the change."},
             },
         },
     },
@@ -1290,9 +1295,20 @@ class Server:
             allowed = self._scope_ok if self._restricted() else None
             return _fmt(mems), {**_memory_results(mems, store=s, allowed=allowed), "anchor_id": anchor.id}
         if name == "memory_blocks":
-            action = str(a.get("action") or "list")
+            if a.keys() - _ARG_NAMES[name]:
+                raise ValueError("unexpected argument to memory_blocks")
+            action = a.get("action", "list")
+            if "expected_revision" in a and (not isinstance(a["expected_revision"], str)
+                                             or not a["expected_revision"].strip()):
+                raise ValueError("expected_revision must be a nonempty string")
+            if "expect_new" in a and action not in ("set", "append"):
+                raise ValueError("expect_new requires set or append")
+            if "max_chars" in a and a["max_chars"] is None:
+                raise ValueError("max_chars must be an integer")
+            if type(a.get("inherit", True)) is not bool:
+                raise ValueError("inherit must be a boolean")
             if action == "list":
-                scope, inherit = self._guarded_read({"scope": a.get("scope")})
+                scope, inherit = self._guarded_read(a)
                 blocks = s.list_blocks(scope, inherit=inherit, allowed=self._scope_ok)
                 if not blocks:
                     return "No core blocks set yet.", {"blocks": []}
@@ -1302,8 +1318,8 @@ class Server:
                     for b in blocks
                 )
                 return text, {"blocks": blocks}
-            bname = str(a.get("name") or "").strip()
-            if not bname:
+            bname = a.get("name")
+            if not isinstance(bname, str) or not bname.strip():
                 raise ValueError(f"memory_blocks action={action!r} needs name")
             sc = self._scope(a)
             if not isinstance(sc, str) or not sc.strip(" /"):
@@ -1315,7 +1331,7 @@ class Server:
                 if b is None:
                     return f"Block '{bname}' not found.", {"block": None}
                 return (f"[{_rendering.prompt_label(b['name'])}] ({b['chars']}/{b['max_chars']} chars,"
-                        f" ~{b['tokens']} tok)\n{b['content']}", {"block": b})
+                        f" ~{b['tokens']} tok, revision {b['revision']})\n{b['content']}", {"block": b})
             if action in ("set", "append"):
                 self._require_scopes(sc)
                 meta = {"origin": "assistant-tool", "trust": "assistant"}
@@ -1326,15 +1342,16 @@ class Server:
                     meta["client"] = self.client
                 b = s.set_block(
                     bname, a.get("content"), scope=sc, allowed=self._block_write_ok,
-                    max_chars=a.get("max_chars"),
-                    append=(action == "append"),
+                    max_chars=a.get("max_chars"), expected_revision=a.get("expected_revision"),
+                    expect_new=a.get("expect_new", False), append=(action == "append"),
                     source=f"agent:{agent}" if agent else "assistant:block",
                     meta=meta,
                 )
                 return f"{b['status']} block '{b['name']}' ({b['chars']}/{b['max_chars']} chars, ~{b['tokens']} tok)", {"block": b}
             if action == "delete":
                 self._require_scopes(sc)
-                n = s.delete_block(bname, scope=sc, allowed=self._block_write_ok)
+                n = s.delete_block(bname, scope=sc, allowed=self._block_write_ok,
+                                   expected_revision=a.get("expected_revision"))
                 return f"deleted {n} block{'s' if n != 1 else ''}", {"deleted": n}
             raise ValueError(f"unknown memory_blocks action {action!r}")
         if name == "memory_graph":

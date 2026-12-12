@@ -164,6 +164,24 @@ class HermesGrants(Base):
         self.addCleanup(p.shutdown)
         return p
 
+    def test_hermes_checks_block_revisions_and_reloads_its_grant(self):
+        scope = "hermes/alpha"
+        C.grant(self.s, "writer", scope, write=True)
+        profile = self.provider(client="writer")
+
+        def blocks(action, **fields):
+            return json.loads(profile.handle_tool_call("memory_blocks", {"action": action, "name": "notes", **fields}))
+
+        first = blocks("set", content="Travel light.", expect_new=True, max_chars=100)["block"]
+        self.assertEqual(first["scope"], scope)
+        self.assertEqual(self.s.get(first["id"]).agent, "hermes/alpha")
+        changed = blocks("append", content="Book a return.", expected_revision=first["revision"])["block"]
+        self.assertEqual(changed["max_chars"], 100)
+        self.assertIn("changed", blocks("delete", expected_revision=first["revision"])["error"])
+        C.revoke(self.s, "writer", scope)
+        self.assertIn("error", blocks("delete", expected_revision=changed["revision"]))
+        self.assertEqual(self.s.get_block("notes", scope=scope)["id"], changed["id"])
+
     def test_hermes_profile_held_to_its_grants(self):
         self.s.remember("Alpha profile note: the falcon gate is FG-1", scope="hermes/alpha")
         C.grant(self.s, "hermes-alpha", "hermes/alpha", write=True)

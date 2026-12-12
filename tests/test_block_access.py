@@ -176,3 +176,55 @@ class Blocks(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.tool("append", content="previous instructions.")
         self.assertEqual(self.store.get_block("notes", scope=SCOPE)["id"], first["id"])
+
+    def test_tool_requires_the_specified_version_and_preserves_a_custom_limit(self):
+        first = self.tool("set", content="Bring a pen.", max_chars=77, expect_new=True)["block"]
+        with self.assertRaisesRegex(ValueError, "exists"):
+            self.tool("set", content="Second attempt.", expect_new=True)
+        newer = self.tool("append", content="Bring paper.", expected_revision=first["revision"])["block"]
+        self.assertEqual(newer["max_chars"], 77)
+        for action in ("set", "append", "delete"):
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, "changed"):
+                self.tool(action, content="More", expected_revision=first["revision"])
+        self.assertEqual(self.tool("get")["block"]["id"], newer["id"])
+        self.assertEqual(self.tool("delete", expected_revision=newer["revision"])["deleted"], 2)
+
+    def test_bad_control_fields_never_downgrade_to_unconditional_tool_writes(self):
+        first = self.tool("set", content="Read first.")["block"]
+        for options in ({"expected_revision": None}, {"expected_revision": ""}, {"expected_revision": False},
+                        {"expect_new": "false"}, {"max_chars": 120.5}, {"max_chars": False}, {"max_chars": None},
+                        {"max_chars": 60}, {"max_chars": 4001}, {"expected_revison": first["revision"]}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                self.tool("set", content="Would replace.", **options)
+        with self.assertRaises(ValueError):
+            self.tool("delete", expect_new=True)
+        self.assertEqual(self.tool("get")["block"]["id"], first["id"])
+
+    def test_cli_and_tools_can_share_a_draft_without_writing_a_stale_copy(self):
+        here = ["-s", SCOPE, "--client", "writer"]
+        original = self.command("set", "notes", "Desk A.", *here, "--max-chars", "70", "--expect-new")
+        self.assertEqual(self.store.get(original["id"]).meta["client"], "writer")
+        self.assertEqual(self.command("get", "notes", *here)["id"], original["id"])
+        edited = self.tool("append", content="Now Desk B.")["block"]
+        stale = ["--expected-revision", original["revision"]]
+        self.assertIn("changed", self.command("set", "notes", "Desk C.", *here, *stale, ok=False))
+        self.assertIn("changed", self.command("delete", "notes", *here, *stale, ok=False))
+        updated = self.command("append", "notes", "New sign.", *here, "--expected-revision", edited["revision"])
+        self.assertEqual(updated["max_chars"], 70)
+        self.assertEqual(updated["content"], "Desk A.\nNow Desk B.\nNew sign.")
+        self.assertEqual(self.command("delete", "notes", *here, "--expected-revision", updated["revision"]), 3)
+
+    def test_named_cli_and_tool_lists_filter_parents_and_honor_exact_scope(self):
+        self.store.set_block("parent", "Leave this private.", scope="project")
+        local = self.tool("set", content="Atlas only.")["block"]
+        read = ["-s", SCOPE, "--client", "reader"]
+        self.assertEqual([b["id"] for b in self.command("list", *read)], [local["id"]])
+        self.assertIn("write", self.command("append", "notes", "More", *read, ok=False))
+        self.assertIn("write", self.command("delete", "notes", *read, ok=False))
+        clients.grant(self.store, "reader", "project")
+        self.assertEqual(len(self.command("list", *read)), 2)
+        self.assertEqual(len(self.command("list", *read, "--no-inherit")), 1)
+        owner = Server(self.store, SCOPE)
+        self.assertEqual(len(owner.call_tool("memory_blocks", {"action": "list"})[1]["blocks"]), 2)
+        exact = owner.call_tool("memory_blocks", {"action": "list", "inherit": False})[1]
+        self.assertEqual([b["id"] for b in exact["blocks"]], [local["id"]])

@@ -104,6 +104,11 @@ def check_http(cmd, env, references):
             assert "handoffs" not in request("/memory_resume", {})
             assert request("/memory_ask", {"query": "North Pier"})["status"] == "found"
             assert request("/memory_check_citations", {"references": references})["counts"]["replaced"] == 1
+            block = request("/memory_blocks", {"action": "get", "name": "printing"})["block"]
+            assert block["content"] == "Use A5 paper.\nPrint on both sides."
+            result = request("/memory_blocks", {"action": "append", "name": "printing", "content": "Use green ink.",
+                                                "expected_revision": block["revision"]})["block"]
+            assert result["max_chars"] == 80 and result["content"].endswith("\nUse green ink.")
         finally:
             proc.send_signal(signal.SIGINT)
 
@@ -162,13 +167,24 @@ def exercise(home):
         editor("handoff", operation="approve", denied=True, **version)
         assert editor("handoff", operation="approve", **next_version)["status"] == "approved"
         assert writer("resume")["handoffs"]["total"] == 0
+        first = editor("blocks", action="set", name="printing", content="Use A5 paper.",
+                       max_chars=80, expect_new=True)["block"]
+        current = writer("blocks", action="get", name="printing")["block"]
+        assert current["revision"] == first["revision"]
+        writer("blocks", action="append", name="printing", content="Print on both sides.",
+               expected_revision=current["revision"])
+        editor("blocks", action="delete", name="printing", expected_revision=first["revision"], denied=True)
         check_http(cmd, env, refs)
+        current = editor("blocks", action="get", name="printing")["block"]
+        assert current["content"].endswith("Use green ink.")
         owner("revoke", "writer", "--all")
+        writer("blocks", action="delete", name="printing", expected_revision=current["revision"], denied=True)
+        assert editor("blocks", action="delete", name="printing", expected_revision=current["revision"])["deleted"] == 3
         assert "North Pier" not in writer("check_citations", references=refs, denied=True)
         writer("resume", since="trip", denied=True)
         writer("remember", content="After revocation", denied=True)
         assert editor("ask", query="North Pier")["items"][0]["id"] == restored["id"]
-    print("Two live MCP launchers and HTTP passed with private checkpoints, stale writes, review and revocation.")
+    print("Two live MCP launchers and HTTP passed with private checkpoints, guarded blocks, stale writes, review and revocation.")
 
 
 if __name__ == "__main__":

@@ -119,6 +119,7 @@ def _open_store(args):
             return MemoryStore(path, embedder=None, reranker=None)
         if (args.cmd in ("ask", "why", "get", "timeline", "history", "conflicts", "resume", "changes", "citations")
                 or (args.cmd == "handoff" and args.operation in ("list", "resume"))
+                or (args.cmd == "blocks" and args.action in ("list", "get"))
                 or (args.cmd == "decision" and args.operation != "record")
                 or (args.cmd == "checkpoint" and args.operation == "list")
                 or (args.cmd == "restore" and args.apply is None)):
@@ -132,7 +133,7 @@ def _open_store(args):
             return MemoryStore(path, read_only=True, embedder=None, reranker=None)
         if args.cmd == "dream":
             return MemoryStore(args.db, read_only=True, embedder=None, reranker=None)
-        if args.cmd in ("checkpoint", "decision", "handoff"):
+        if args.cmd in ("checkpoint", "decision", "handoff") or (args.cmd == "blocks" and args.action == "delete"):
             return MemoryStore(args.db, embedder=None, reranker=None)
         return MemoryStore(args.db)
     except OSError as exc:
@@ -215,6 +216,56 @@ def _read_records(store, args) -> int:
         print(f"not found: {', '.join(missing)}", file=sys.stderr)
         return 1
     return 1 if args.cmd == "history" and not mems else 0
+
+
+def _block_command(store, args) -> int:
+    action = args.action
+    if action != "list" and not args.name:
+        raise ValueError(f"blocks {action} needs a block name")
+    if action != "list" and args.no_inherit:
+        raise ValueError("--no-inherit is for blocks list")
+    if action not in ("set", "append") and (args.expect_new or args.max_chars is not None):
+        raise ValueError("--expect-new and --max-chars require blocks set or append")
+    client = _clients.clean_id(args.acting_client) if args.acting_client is not None else None
+    scope = _clients.clean_scope(args.scope) if client else args.scope
+    if action in ("list", "get"):
+        if args.expected_revision is not None:
+            raise ValueError("--expected-revision requires blocks set, append or delete")
+        with store._snapshot():
+            allowed = _clients.load(store, client).can_read if client else None
+            if allowed and not allowed(scope):
+                raise PermissionError("scope is outside this client's read grants")
+            if action == "get":
+                item = store.get_block(args.name, scope=scope, allowed=allowed)
+                if item is None:
+                    raise ValueError(f"not found: {args.name}")
+                records = [item]
+            else:
+                records = store.list_blocks(scope or None, inherit=not args.no_inherit, allowed=allowed)
+        if args.json:
+            print(json.dumps(records[0] if action == "get" else records, indent=2))
+        elif not records:
+            print("no core blocks")
+        else:
+            for b in records:
+                print(f"[{b['name']}] ({b['scope']} · {b['chars']}/{b['max_chars']} chars · ~{b['tokens']} tok"
+                      f" · revision {b['revision']})\n  {b['content']}")
+        return 0
+
+    # The store calls this again under the final writer lock after preparing the vector.
+    def may_write(target):
+        return client is None or _clients.load(store, client).can_write(target)
+
+    if action == "delete":
+        print(store.delete_block(args.name, scope=scope, allowed=may_write, expected_revision=args.expected_revision))
+        return 0
+    meta = ({"origin": "assistant-tool", "trust": "assistant", "client": client} if client
+            else {"origin": "user-explicit-tool", "trust": "human"})
+    b = store.set_block(args.name, args.content, scope=scope, max_chars=args.max_chars, append=action == "append",
+                        expected_revision=args.expected_revision, expect_new=args.expect_new, allowed=may_write, meta=meta)
+    print(json.dumps(b, indent=2) if args.json else
+          f"{b['status']} block {b['name']} ({b['chars']}/{b['max_chars']} chars · revision {b['revision']})")
+    return 0
 
 
 def _cited_read(store, args) -> int:
@@ -516,7 +567,12 @@ def build_parser() -> argparse.ArgumentParser:
     bl.add_argument("name", nargs="?")
     bl.add_argument("content", nargs="?")
     bl.add_argument("-s", "--scope", default="user")
-    bl.add_argument("--max-chars", type=int, default=1200)
+    bl.add_argument("--client", dest="project_client", metavar="ID", help="use this client's read or write grants")
+    bl.add_argument("--no-inherit", action="store_true", help="list only the exact scope")
+    bl.add_argument("--max-chars", type=int, help="64 to 4000 characters. Defaults to the existing limit or 1200")
+    guard = bl.add_mutually_exclusive_group()
+    guard.add_argument("--expect-new", action="store_true", help="fail if this name is already in use")
+    guard.add_argument("--expected-revision", metavar="REVISION", help="edit or delete only the version from get")
 
     c = sub.add_parser("context", help="prompt-ready memory block", parents=[common])
     c.add_argument("-s", "--scope", default="global")
@@ -773,7 +829,7 @@ def main(argv: list[str] | None = None) -> int:
             p.error("specify --client only once")
         args.acting_client = args.project_client
     if args.acting_client is not None and args.cmd not in (
-            *project_cli.COMMANDS, "ask", "why",
+            *project_cli.COMMANDS, "ask", "why", "blocks",
             "remember", "recall", "get", "timeline", "context", "update", "forget", "history", "vault", "review",
             "lesson"):
         p.error(f"--client cannot be used with {args.cmd}; MCP launchers use serve --client ID")
@@ -926,6 +982,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"teresis: {error_text(exc)}", file=sys.stderr)
         return 1
     try:
+        if args.cmd == "blocks":
+            return _block_command(store, args)
         if args.cmd in ("ask", "why"):
             return _cited_read(store, args)
         if args.cmd in ("recall", "get", "timeline", "history"):
@@ -992,35 +1050,6 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  {label}: {value}")
                 if result.get("reason"):
                     print(result["reason"])
-        elif args.cmd == "blocks":
-            if args.action == "list":
-                blocks = store.list_blocks(args.scope if args.scope else None)
-                if args.json:
-                    print(json.dumps(blocks, indent=2))
-                elif not blocks:
-                    print("no core blocks")
-                else:
-                    for b in blocks:
-                        print(f"[{b['name']}] ({b['scope']} · {b['chars']}/{b['max_chars']} chars · ~{b['tokens']} tok)\n  {b['content']}")
-            elif args.action == "get":
-                if not args.name:
-                    p.error("blocks get needs a block name")
-                b = store.get_block(args.name, scope=args.scope)
-                if b is None:
-                    print(f"not found: {args.name}", file=sys.stderr)
-                    return 1
-                print(json.dumps(b, indent=2) if args.json else f"[{b['name']}] ({b['chars']}/{b['max_chars']} chars)\n{b['content']}")
-            elif args.action in ("set", "append"):
-                if not args.name or args.content is None:
-                    p.error(f"blocks {args.action} needs name and content")
-                b = store.set_block(args.name, args.content, scope=args.scope, max_chars=args.max_chars,
-                                    append=(args.action == "append"),
-                                    meta={"origin": "user-explicit-tool", "trust": "human"})
-                print(json.dumps(b, indent=2) if args.json else f"{b['status']} block {b['name']} ({b['chars']}/{b['max_chars']} chars)")
-            elif args.action == "delete":
-                if not args.name:
-                    p.error("blocks delete needs a block name")
-                print(store.delete_block(args.name, scope=args.scope))
         elif args.cmd == "context":
             inherit = not args.no_inherit
             if grants and inherit:
