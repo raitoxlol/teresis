@@ -395,7 +395,20 @@ class MemoryStore:
             try:
                 if not nested and not self._link_explicit:  # it could not be added on open
                     adding = _add_link_explicit(self._conn)
+                if not nested and self._conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='decision_terms' AND type='table'"
+                ).fetchone() and self._conn.execute(
+                    "SELECT count(*) FROM sqlite_master WHERE type='trigger' "
+                    "AND name IN ('decision_expire','handoff_subject_edit')"
+                ).fetchone()[0] < 2:
+                    from . import decisions as _decisions, handoff as _handoff
+                    _execute_schema(self._conn, _handoff.SCHEMA + _decisions.SCHEMA)
                 yield self._conn
+                if not nested and self._conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='decision_pending' AND type='index'"
+                ).fetchone():
+                    from .decisions import settle
+                    settle(self._conn, self.clock())
             except BaseException:
                 self._tx_depth -= 1
                 if nested:
