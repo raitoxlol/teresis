@@ -1,14 +1,11 @@
-import {Fragment, useEffect, useState, type CSSProperties, type FormEvent} from 'react';
+import {useEffect, useState, type CSSProperties} from 'react';
 import {FAQ, HOME_FAQ} from './content';
 import {RELEASE} from './data';
+import {MemoryDemo} from './MemoryDemo';
 import {useMeadow} from './MeadowArt';
 import {BASE, CopyButton, FooterLinks, Inline, SiteNav} from './Shell';
 
 const screens = (h: number, hm = h) => ({'--h': h, '--hm': hm}) as CSSProperties;
-
-const INSTALL_CODE = 'brew install raitoxlol/tap/teresis\nteresis hermes install --activate --profile default\nhermes --profile default memory status';
-const OTHERS_CODE = 'teresis setup';
-const UVX_CODE = 'uvx --from git+https://github.com/raitoxlol/teresis teresis --help';
 
 function Hero() {
   const meadow = useMeadow('hero');
@@ -18,128 +15,39 @@ function Hero() {
       <div className="wrap">
         <div className="hero-text">
           <div className="hero__c">
-            <h1 id="hero-title">Memory for Hermes Agent</h1>
-            <p className="hero__lead">Teresis plugs into Hermes as its memory. It recalls what matters before each reply and keeps it in a file on your computer. Free on macOS and Linux.</p>
+            <h1 id="hero-title" data-enter-whole>Your agents <em>remember.</em>{meadow.butterfly}</h1>
+            <p className="hero__lead">Teresis gives Hermes Agent local memory on macOS and Linux. You’re allowed to change your mind.</p>
             <div className="btn-row">
               <a className="btn btn--primary" href="#install">Install Teresis</a>
-              <a className="btn btn--secondary" href="#how">See how it works</a>
+              <a className="btn btn--secondary" href="#how">Try the demo</a>
             </div>
           </div>
         </div>
-        {meadow.pause}
+        <div role="group" aria-label="Meadow controls">
+          {meadow.plant}
+          {meadow.pause}
+        </div>
       </div>
     </section>
   );
 }
 
-// A small live demo. Nothing leaves the browser: the visitor's fact is kept in localStorage, so a
-// return visit still shows it.
-const FACT_KEY = 'teresis.fact.v2';
-
-function Agent({icon, name, children, order}: {icon: string; name: string; children: React.ReactNode; order: number}) {
-  return (
-    <article className="agent" style={{'--order': order} as CSSProperties}>
-      <div className="agent__bar">
-        <img loading="lazy" src={icon} alt="" width="22" height="22" />
-        <h3>{name}</h3>
-      </div>
-      <div className="agent__body">{children}</div>
-    </article>
-  );
+function sources(name: string, sizes: string) {
+  const src = `${BASE}art/${name}`;
+  return {srcSet: `${src}-640.webp 640w, ${src}.webp ${name === 'still-faq' ? 753 : 1200}w`, sizes};
 }
 
-function Share() {
-  const [fact, setFact] = useState('');
-  const [draft, setDraft] = useState('');
-  const [run, setRun] = useState(0);
-
-  useEffect(() => {
-    try {
-      setFact(window.localStorage.getItem(FACT_KEY)?.slice(0, 60) ?? '');
-    } catch {
-      // storage can be refused; the demo works without it
-    }
-  }, []);
-
-  function tell(event: FormEvent) {
-    event.preventDefault();
-    const clean = draft.replace(/\s+/g, ' ').trim().slice(0, 60);
-    if (!clean) return;
-    setFact(clean);
-    setDraft('');
-    setRun((count) => count + 1);
-    try {
-      window.localStorage.setItem(FACT_KEY, clean);
-    } catch {
-      // kept for this visit only
-    }
-  }
-
-  const said = fact || 'I use Neovim now';
-
-  return (
-    <section className="section share" id="how" aria-labelledby="how-title" style={screens(1, 2)}>
-      <div className="wrap">
-        <div className="share__head">
-          <h2 id="how-title">Hermes remembers what you say</h2>
-          <form className="share__form" onSubmit={tell} noValidate>
-            <label htmlFor="share-fact">Try it with a fact of your own</label>
-            <div>
-              <input id="share-fact" value={draft} onChange={(event) => setDraft(event.target.value)} maxLength={60} autoComplete="off" />
-              <button className="btn btn--secondary" type="submit">Add the fact</button>
-            </div>
-            <p className="sr-only" role="status">{run > 0 && `Added to the demo memory: ${fact}`}</p>
-          </form>
-        </div>
-        <div className="stage ui">
-          <img className="stage__ground" src={`${BASE}art/backdrop-meadow.webp`} alt="" width="2000" height="900" loading="lazy" />
-          <div className="share__row" key={run} data-run={run || undefined}>
-          <Agent icon={`${BASE}assets/icons/hermes-agent.svg`} name="Hermes Agent" order={0}>
-            <p className="bubble bubble--you">{said}</p>
-            <p className="bubble">Saved. I will remember that.</p>
-          </Agent>
-          <Agent icon={`${BASE}logos/teresis-mark.svg`} name="Teresis memory" order={1}>
-            <ul className="facts" aria-live="polite">
-              {fact && <li><span>{fact}</span><b>current</b></li>}
-              <li><span>I use Neovim now</span><b>current</b></li>
-              <li className="is-old"><span>I use VS Code</span><b>replaced</b></li>
-            </ul>
-            <p className="facts__key">Both editor facts are saved under <code>user.editor</code>.</p>
-          </Agent>
-          <Agent icon={`${BASE}assets/icons/hermes-agent.svg`} name="Hermes, a week later" order={2}>
-            <p className="bubble bubble--you">{fact ? 'What did I tell you?' : 'Which editor do I use?'}</p>
-            <p className="bubble">{fact ? `You told me: “${fact}”` : 'You use Neovim.'}</p>
-          </Agent>
-          </div>
-        </div>
-        <ul className="also">
-          <li>Also works with</li>
-          <li><img loading="lazy" src={`${BASE}assets/icons/claude-code.svg`} alt="" width="20" height="20" />Claude Code</li>
-          <li><img loading="lazy" src={`${BASE}assets/icons/codex.svg`} alt="" width="20" height="20" />Codex</li>
-          <li><img loading="lazy" src={`${BASE}assets/icons/cursor.svg`} alt="" width="20" height="20" />Cursor</li>
-          <li><img loading="lazy" src={`${BASE}assets/icons/mcp.svg`} alt="" width="20" height="20" />any MCP client</li>
-        </ul>
-      </div>
-    </section>
-  );
-}
+const CARD_SIZE = '(max-width: 639px) 90vw, (max-width: 1023px) 44vw, 411px';
 
 function Keeps() {
   return (
-    <section className="section keeps g2" id="local" data-moment="letters-assemble" aria-labelledby="keeps-title" style={screens(2)}>
+    <section className="section keeps" id="local" data-moment="letters-assemble" aria-labelledby="keeps-title" style={screens(1, 2)}>
       <div className="wrap">
-        <div className="group keeps__say">
-          <h2 className="mo-la__type" id="keeps-title">Tell Hermes once</h2>
-          <p className="mo-la__sub">In a new session or next month the fact comes back, and the version it replaced stays in its history.</p>
-          <p className="keeps__proof" id="benchmarks">
-            In a test of 1,536 questions, Teresis with no AI model had the right passage in its top five results 70% of the time. Mem0’s open-source hybrid search managed 56%.
-            {' '}<a className="link" href={`${BASE}benchmarks`}>See the benchmarks</a>
-          </p>
-        </div>
+        <h2 className="mo-la__type" id="keeps-title">Tell Hermes once.</h2>
         <div className="grid">
           <article className="keep span-4">
             <div className="keep__art" aria-hidden="true">
-              <img className="keep__ground" src={`${BASE}art/backdrop-day.webp`} alt="" width="1200" height="1200" loading="lazy" />
+              <img className="keep__ground" src={`${BASE}art/backdrop-day.webp`} {...sources('backdrop-day', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
               <div className="recall">
                 <p className="bubble bubble--you">Open my config</p>
                 <ul className="facts">
@@ -147,58 +55,86 @@ function Keeps() {
                 </ul>
               </div>
             </div>
-            <h3>Memory before each reply</h3>
-            <p>Before Hermes answers, Teresis finds the memories that fit your message and hands them over.</p>
+            <h3>What Hermes recalls</h3>
+            <p>Teresis finds relevant facts from earlier sessions before Hermes answers your message.</p>
           </article>
           <article className="keep span-4">
             <div className="keep__art" aria-hidden="true">
-              <img className="keep__ground" src={`${BASE}art/backdrop-dusk.webp`} alt="" width="1200" height="1200" loading="lazy" />
+              <img className="keep__ground" src={`${BASE}art/backdrop-dusk.webp`} {...sources('backdrop-dusk', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
               <ul className="scopes">
                 <li><code>MEMORY.md</code><b>imported</b></li>
                 <li><code>USER.md</code><b>imported</b></li>
               </ul>
             </div>
-            <h3>Your Hermes notes come along</h3>
-            <p>The first install copies in your MEMORY.md and USER.md. Hermes keeps its own memory, and no file is moved.</p>
+            <h3>Keep your Hermes notes</h3>
+            <p>Teresis imports MEMORY.md and USER.md on first install. Both originals stay in place.</p>
           </article>
           <article className="keep span-4">
             <div className="keep__art" aria-hidden="true">
-              <img className="keep__ground" src={`${BASE}art/backdrop-night.webp`} alt="" width="1200" height="1200" loading="lazy" />
+              <img className="keep__ground" src={`${BASE}art/backdrop-night.webp`} {...sources('backdrop-night', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
               <div className="zero"><b>0</b><span>AI calls to save a fact</span></div>
             </div>
-            <h3>Memory written by plain rules</h3>
-            <p>Saving never calls a model, so it spends no tokens. There is no server to run, no account and no API key.</p>
+            <h3>Local memory in SQLite</h3>
+            <p>Teresis writes to one SQLite file on your machine. Saving a fact costs zero tokens.</p>
           </article>
         </div>
+        <p className="keeps__proof" id="benchmarks">
+          Teresis found a supporting passage in the top five results for 69.3% of 1,536 LoCoMo questions with no model.
+          {' '}<a className="link" href={`${BASE}benchmarks`}>See the benchmarks</a>
+        </p>
       </div>
     </section>
   );
 }
 
+const BREW = 'brew install raitoxlol/tap/teresis';
+const METHODS = ['Hermes Agent', 'MCP clients', 'Try with uv'] as const;
+
 function Install() {
+  const [method, setMethod] = useState<typeof METHODS[number]>('Hermes Agent');
+  const [skipTurns, setSkipTurns] = useState(false);
+  const commands = {
+    'Hermes Agent': [BREW, `teresis hermes install --activate --profile default${skipTurns ? ' --no-capture-turns' : ''}`, 'hermes --profile default memory status'],
+    'MCP clients': [BREW, 'teresis setup', 'teresis doctor --proof'],
+    'Try with uv': ['uvx --from git+https://github.com/raitoxlol/teresis teresis --help'],
+  }[method];
+
   return (
-    <section className="section install" id="install" aria-labelledby="install-title" style={screens(1, 1)}>
+    <section className="section install" id="install" aria-labelledby="install-title">
       <div className="wrap">
         <div className="grid">
           <div className="install__text span-5">
-            <h2 id="install-title">Install Teresis for Hermes</h2>
-            <p>Three lines on macOS or Linux. The last should answer <code className="nowrap">Provider: teresis</code>; then start a new Hermes session.</p>
-            <p>A first install also saves your conversations to the local file. Add <code className="nowrap">--no-capture-turns</code> to leave that off.</p>
-            <dl>
-              <dt>Claude Code, Codex or Cursor too</dt>
-              <dd><pre><code>{OTHERS_CODE}</code></pre></dd>
-              <dt>Without Homebrew</dt>
-              <dd><pre><code>{UVX_CODE}</code></pre></dd>
-            </dl>
-            <p><a className="link" href={RELEASE.url} target="_blank" rel="noopener noreferrer">Release notes for {RELEASE.version}</a></p>
+            <h2 id="install-title">Install <em>Teresis.</em></h2>
+            <p>Free and open source for macOS and Linux.</p>
+            <div className="methods" role="group" aria-label="Installation method">
+              {METHODS.map((name) => (
+                <button key={name} type="button" onClick={() => setMethod(name)} aria-pressed={name === method}>{name}</button>
+              ))}
+            </div>
+            {method === 'Hermes Agent' ? (
+              <>
+                <p>Run these commands with Homebrew. Look for <code className="nowrap">Provider: teresis</code>, then start a new session.</p>
+                <p>A first install saves conversations locally. Existing settings stay in place.</p>
+                <label className="capture">
+                  <input type="checkbox" checked={skipTurns} onChange={(event) => setSkipTurns(event.target.checked)} />
+                  Turn off conversation capture
+                </label>
+              </>
+            ) : method === 'MCP clients' ? (
+              <p>Use Homebrew to install Teresis. The setup command connects Claude Code, Codex and Cursor. The last command saves a test fact, recalls it and cleans up.</p>
+            ) : (
+              <p>Have uv installed? Run the CLI straight from GitHub to see the available commands before installing Teresis.</p>
+            )}
+            <a className="link" href={RELEASE.url} target="_blank" rel="noopener noreferrer">Release notes for {RELEASE.version}</a>
           </div>
           <div className="plot span-7">
-            <img className="plot__ground" src={`${BASE}art/backdrop-day.webp`} alt="" width="1200" height="1200" loading="lazy" />
+            <img className="plot__ground" src={`${BASE}art/backdrop-dusk.webp`} {...sources('backdrop-dusk', '(max-width: 1023px) 90vw, 736px')} alt="" width="1200" height="1200" loading="lazy" />
             <div className="terminal">
-              <div className="terminal__bar"><span>Terminal</span><CopyButton text={INSTALL_CODE} label="Copy the install commands" /></div>
-              <pre><code>{INSTALL_CODE.split('\n').map((line) => (
-                <span key={line}>{line.split(' ').map((word, i) => <Fragment key={i}>{i > 0 && ' '}<span className="nowrap">{word}</span></Fragment>)}</span>
-              ))}</code></pre>
+              <div className="terminal__bar">
+                <span>Terminal</span>
+                <CopyButton key={commands.join()} text={commands.join('\n')} label="Copy the install commands" />
+              </div>
+              <pre aria-live="polite"><code>{commands.map((line) => <span key={line}>{line}</span>)}</code></pre>
             </div>
           </div>
         </div>
@@ -214,9 +150,9 @@ function Questions() {
       <div className="wrap">
         <div className="grid">
           <div className="questions__head span-5">
-            <h2 id="questions-title">Questions about Teresis</h2>
+            <h2 id="questions-title">Questions about <em>Teresis.</em></h2>
             <a className="link" href={`${BASE}questions`}>Read all {FAQ.length} questions</a>
-            <img src={`${BASE}art/still-faq.webp`} alt="" width="753" height="595" loading="lazy" />
+            <img src={`${BASE}art/still-faq.webp`} {...sources('still-faq', '(max-width: 1023px) 90vw, 519px')} alt="" width="753" height="595" loading="lazy" />
           </div>
           <div className="faq span-7">
             {shown.map((item) => <div className="faq__item" key={item.q}><h3>{item.q}</h3><p><Inline text={item.a} /></p></div>)}
@@ -234,7 +170,11 @@ function Closing() {
       {meadow.layer}
       <div className="wrap">
         <div className="closing__say">
-          <h2 id="close-title">Give Hermes a longer memory</h2>
+          <h2 id="close-title">
+            {meadow.count === 0 ? <>Give Hermes a <em>longer memory.</em></>
+              : meadow.count === 1 ? <>Your flower is <em>still here.</em></>
+              : <>Your flowers are <em>still here.</em></>}
+          </h2>
           <a className="btn btn--primary" href="#install">Install Teresis</a>
           {meadow.pause}
         </div>
@@ -254,7 +194,7 @@ export function App() {
       <SiteNav home />
       <main id="top">
         <Hero />
-        <Share />
+        <MemoryDemo />
         <Keeps />
         <Install />
         <Questions />

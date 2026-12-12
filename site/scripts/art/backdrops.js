@@ -210,5 +210,37 @@ function backdrop(canvas, name, W, H, seed) {
   grain(g, W, H, name === 'night' ? 15 : 19);
 }
 
-window.teresisBackdrop = {backdrop, MOODS};
+// The nearest flowers sit in front of the ASCII field. Leave the middle low so
+// that daisies planted by a visitor can still be seen across the whole scene.
+function foreground(canvas) {
+  const W = canvas.width = 2400;
+  const H = canvas.height = 350;
+  const g = canvas.getContext('2d', {willReadFrequently: true});
+  const mood = MOODS.meadow;
+  setSeed(93);
+  const edge = (x) => Math.pow(Math.abs(2 * x / W - 1), 2);
+  for (const [blur, count, radius] of [[1.6, 100, 12], [1, 42, 23], [4, 16, 38]]) {
+    layer(g, W, H, blur, (c) => {
+      for (let i = 0; i < 900; i++) {
+        const x = range(-30, W + 30);
+        const length = range(.1, 1) * (65 + edge(x) * 180);
+        blade(c, x, H + 16, length, range(-.35, .45) * length, range(2, 10),
+          BLADE[0], ramp(BLADE, range(.32, .92)));
+      }
+      for (let i = 0; i < count; i++) {
+        const x = rnd() * W;
+        const y = H - range(0, 80 + edge(x) * 150);
+        flower(c, x, y, range(.5, 1.1) * radius, H, mood, rnd() < .24);
+      }
+    });
+  }
+  layer(g, W, H, 12, (c) => {
+    for (const [x, y, r] of [[24, 163, 92], [388, 344, 69], [1920, 320, 83], [2260, 142, 76], [2390, 234, 128]]) {
+      flower(c, x, y, r, H, mood, false);
+    }
+  });
+  grain(g, W, H, 17);
+}
+
+window.teresisBackdrop = {backdrop, foreground, MOODS};
 })();

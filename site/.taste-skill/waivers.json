@@ -1,4 +1,17 @@
 [
-  {"check": "assets", "target": "(the page)", "reason": "The only failed loads are Vercel's analytics scripts (/teresis/_vercel/...), which Vercel serves in production and a local preview server cannot."},
-  {"check": "container-edges", "target": "h2#close-title", "reason": "The close repeats the centred hero over the same two-sided meadow; set left, the words would run into the tall left bush."}
+  {
+    "check": "container-edges",
+    "target": "h2#close-title",
+    "reason": "The close repeats the centred hero over the same two-sided meadow; set left, the words would run into the tall left bush."
+  },
+  {
+    "check": "copy-actions",
+    "target": "button.meadow-plant",
+    "reason": "Plant a flower and Pause control the meadow at the foot of the scene. Only Install and Try the demo lead to product tasks."
+  },
+  {
+    "check": "tilt",
+    "target": "span.butterfly",
+    "reason": "The decorative butterfly rests at its natural landing angle between flights. The type and controls stay level."
+  }
 ]

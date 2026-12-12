@@ -61,10 +61,15 @@ export function SiteNav({home = false, current}: {home?: boolean; current?: 'ben
           <img src={`${BASE}logos/teresis-lockup.svg`} alt="Teresis" width="108" height="28" />
         </a>
         <nav className="nav__links" aria-label="Main">
-          <div className="nav__item"><a className="nav__link" href={to('how')}>Memory</a></div>
+          <div className="nav__item"><a className="nav__link" href={to('how')}>Demo</a></div>
           <div className="nav__item"><a className="nav__link" {...page('benchmarks')}>Benchmarks</a></div>
           <div className="nav__item"><a className="nav__link" {...page('compare')}>Compare</a></div>
-          <div className="nav__item"><a className="nav__link" href={GITHUB} {...external(GITHUB)}>GitHub</a></div>
+          <div className="nav__item"><a className="nav__link" {...page('questions')}>Questions</a></div>
+          <div className="nav__item"><a className="nav__link" href={GITHUB} {...external(GITHUB)}>GitHub
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+              <path d="M3 13 13 3M4 3h9v9" />
+            </svg>
+          </a></div>
         </nav>
         <div className="nav__actions"><a className="btn btn--primary" href={to('install')}>Install Teresis</a></div>
         <button className="nav__toggle" type="button" aria-expanded="false" aria-label="Menu">

@@ -5,5 +5,8 @@ import {injectSpeedInsights} from '@vercel/speed-insights';
 // the parent site's project. Route the scripts and their beacons through the /teresis prefix instead.
 const basePath = `${import.meta.env.BASE_URL}_vercel`;
 
-inject({basePath});
-injectSpeedInsights({basePath});
+// A local static build has no Vercel endpoints. Keep development visits out of analytics.
+if (!['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+  inject({basePath});
+  injectSpeedInsights({basePath});
+}

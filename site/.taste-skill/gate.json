@@ -1,57 +1,88 @@
 {
- "start": "2026-12-08T20:51:10.720Z",
- "round": 0,
+ "start": "2026-12-05T04:31:16.427Z",
+ "round": 1,
  "idle": 0,
  "errors": 0,
  "status": "pass",
  "history": [
   {
-   "at": "2026-12-08T20:55:38.244Z",
+   "at": "2026-12-12T01:36:28.757Z",
+   "mode": "manual",
+   "status": "fail",
+   "fails": 6,
+   "round": 1,
+   "reused": false,
+   "stopHookActive": false
+  },
+  {
+   "at": "2026-12-12T01:40:52.408Z",
    "mode": "manual",
    "status": "pass",
    "fails": 0,
-   "round": 0,
+   "round": 1,
    "reused": false,
    "stopHookActive": false
   }
  ],
  "max": 3,
  "marker": {
-  "page": null,
-  "url": "http://localhost:4199/teresis/",
-  "root": null,
+  "page": "dist-check/teresis/index.html",
+  "url": null,
+  "root": "dist-check",
   "kind": "software",
   "category": "local memory for AI agents",
   "primary": "Install Teresis",
   "rounds": 3,
-  "start": "2026-12-08T20:51:10.720Z",
+  "start": "2026-12-05T04:31:16.427Z",
   "by": "gate.mjs --start"
  },
  "manual": true,
- "fp": "e3e38a73dacb67b0",
- "page": "http://localhost:4199/teresis/",
+ "roundKey": "29d160bf21df9e64:d212fc09",
+ "roundFree": false,
+ "idleFree": false,
+ "blockKey": null,
+ "fp": "1833e357bdc3de61",
+ "page": "dist-check/teresis/index.html",
  "found": {
   "fails": [
    {
-    "check": "assets",
-    "where": "(the page)",
-    "msg": "the script _vercel/speed-insights/script.js did not load (404)",
-    "fix": "fix the path, or remove the reference",
+    "check": "copy-actions",
+    "where": "section#hero > div.wrap > div:nth-of-type(2) > button.meadow-plant \"Plant a flower\"",
+    "msg": "3 actions in the hero (\"Install Teresis\", \"Try the demo\", \"Plant a flower\"); at most 2",
+    "fix": "few actions, one wording: at most 2 in the hero, the main action word for word in nav, hero and close",
     "widths": [
-     1440
+     1440,
+     390
     ],
     "from": "consistency",
     "ids": [
-     "assets"
+     "copy-actions"
     ],
     "wheres": [
-     "(the page)"
+     "section#hero > div.wrap > div:nth-of-type(2) > button.meadow-plant \"Plant a flower\""
+    ]
+   },
+   {
+    "check": "tilt",
+    "where": "h1#hero-title > span.butterfly",
+    "msg": "rotated 29.0°",
+    "fix": "set it straight",
+    "widths": [
+     1440,
+     390
+    ],
+    "from": "consistency",
+    "ids": [
+     "tilt"
+    ],
+    "wheres": [
+     "h1#hero-title > span.butterfly"
     ]
    },
    {
     "check": "container-edges",
-    "where": "h2#close-title \"Give Hermes a longer memory\"",
-    "msg": "1 text block starts on a left line at x 284, 204px from the container's left: text starts on the container's left, or on one split line (x 623, 732, 841) (SR-6)",
+    "where": "h2#close-title \"Give Hermes a longer memory.\"",
+    "msg": "1 text block starts on a left line at x 302, 222px from the container's left: text starts on the container's left, or on one split line (x 623, 732, 841) (SR-6)",
     "fix": "start the text on the container's left, or on the one split line every split shares",
     "widths": [
      1440
@@ -61,15 +92,45 @@
      "container-edges"
     ],
     "wheres": [
-     "h2#close-title \"Give Hermes a longer memory\""
+     "h2#close-title \"Give Hermes a longer memory.\""
     ]
    }
   ],
   "warns": [
    {
+    "check": "nesting",
+    "where": "div.stage.ui > div.memory > div.memory__pane:nth-of-type(1) > form.share__form \"Your new note Save note Current note: I \"",
+    "msg": "the form sits 3 boxes deep: div.stage.ui > div.memory__pane:nth-of-type(1) > its fields",
+    "fix": "set the form on the section or on one card: its fields are the second box",
+    "widths": [
+     1440
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "copy-headings",
+    "where": "h2#how-title \"Change your mind.\"",
+    "msg": "\"Change your mind.\" names no product, part, place or section (the one brand line a page may have)",
+    "fix": "name the thing in every heading: the product, a part, the place or a section noun",
+    "widths": [
+     1440
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "copy-buttons",
+    "where": "section#hero > div.wrap > div:nth-of-type(2) > button.meadow-plant \"Plant a flower\"",
+    "msg": "\"Plant a flower\" does not start with a verb (book, buy, try, start, get, see...) (and 1 more like it: \"Recall previous note\")",
+    "fix": "label buttons with a verb and what the visitor gets (\"Book a room\", \"Start free trial\")",
+    "widths": [
+     1440
+    ],
+    "from": "consistency"
+   },
+   {
     "check": "section-gaps",
     "where": "section#hero / section#how",
-    "msg": "116px between these sections, -34% against the median 176px",
+    "msg": "110px between these sections, -35% against the median 170px",
     "fix": "use one gap between sections (all within 25% of each other)",
     "widths": [
      1440
@@ -79,7 +140,7 @@
    {
     "check": "section-gaps",
     "where": "section#install / section#questions",
-    "msg": "236px between these sections, +34% against the median 176px",
+    "msg": "230px between these sections, +35% against the median 170px",
     "fix": "use one gap between sections (all within 25% of each other)",
     "widths": [
      1440
@@ -88,8 +149,8 @@
    },
    {
     "check": "nav-labels",
-    "where": "div.wrap.nav__bar > nav.nav__links > div.nav__item:nth-of-type(1) > a.nav__link \"Memory\"",
-    "msg": "\"Memory\" opens a section headed \"Hermes remembers what you say\"",
+    "where": "div.wrap.nav__bar > nav.nav__links > div.nav__item:nth-of-type(1) > a.nav__link \"Demo\"",
+    "msg": "\"Demo\" opens a section headed \"Change your mind.\"",
     "fix": "name each nav link after the heading of the section it opens",
     "widths": [
      1440
@@ -108,10 +169,10 @@
     "from": "consistency"
    },
    {
-    "check": "fake-button",
-    "where": "div.share__row > article.agent:nth-of-type(1) > div.agent__body > p.bubble.bubble--you \"I use Neovim now\"",
-    "msg": "\"I use Neovim now\" looks like a button (round, fill #0c2b1f) but is not a link or a button",
-    "fix": "make it a real link or button, or drop its button look",
+    "check": "stranded-action",
+    "where": "section#hero > div.wrap > div:nth-of-type(2) > button.meadow-plant \"Plant a flower\"",
+    "msg": "stands 323px down from the nearest text of its block (\"Teresis gives Hermes Agent loc\")",
+    "fix": "put the button under or beside the text it belongs to",
     "widths": [
      1440,
      390
@@ -120,8 +181,8 @@
    },
    {
     "check": "copy-length",
-    "where": "section#questions \"Questions about Teresis\"",
-    "msg": "1 section over 90 words a screen outside the UI mocks (\"Questions about Teresis\" 146); 76 words a screen across the page (453 words in 6 screens): a tech page says it in about 80 or fewer",
+    "where": "section#questions \"Questions about Teresis.\"",
+    "msg": "1 section over 90 words a screen outside the UI mocks (\"Questions about Teresis.\" 146); 77 words a screen across the page (384 words in 5 screens): a tech page says it in about 80 or fewer",
     "fix": "cut every section to its heading, one line and the product UI: the UI says the rest; no second paragraph, no list of feature sentences",
     "widths": [
      1440
@@ -149,26 +210,6 @@
     "from": "consistency"
    },
    {
-    "check": "container-edges",
-    "where": "section#local > div.wrap > div.group.keeps__say > p.mo-la__sub \"In a new session or next month the fact \"",
-    "msg": "1 text block starts on a left line at x 504, 424px from the container's left: text starts on the container's left, or on one split line (x 623, 732, 841) (it is in a scroll scene: told as a WARN) (and 3 more like it: x 462, x 158, \"Tell Hermes once\") (SR-6)",
-    "fix": "start the text on the container's left, or on the one split line every split shares",
-    "widths": [
-     1440
-    ],
-    "from": "consistency"
-   },
-   {
-    "check": "container-edges",
-    "where": "h2#keeps-title \"Tell Hermes once\"",
-    "msg": "\"Tell Hermes once\" is set centred across 1280px, over half the 1280px container: text that wide is set left (it is in a scroll scene: told as a WARN) (SR-6)",
-    "fix": "set the text left (text-align: start)",
-    "widths": [
-     1440
-    ],
-    "from": "consistency"
-   },
-   {
     "check": "nav",
     "where": "div#root > header.nav.nav--centre > div.wrap.nav__bar > button.nav__toggle",
     "msg": "the nav is lopsided: its last item ends 13px inside the content's edge (366px), while its first starts on the other edge",
@@ -179,10 +220,20 @@
     "from": "consistency"
    },
    {
-    "check": "button-styles",
-    "where": "div.plot.span-7 > div.terminal > div.terminal__bar > button.btn.btn--secondary \"Copy\"",
-    "msg": "on the phone 3 buttons run the full width of their column, but 3 keep their own width, like \"Copy\" is 92px of 274px: one action in two sizes",
-    "fix": "give every button the same width rule on the phone: all full width, or all at their own width",
+    "check": "proximity",
+    "where": "section#how > div.wrap > div.stage.ui \"Change your mind. Try a correction. This\"",
+    "msg": "stacked at this width, the visual starts 22px under the text and buttons above it (\"Change your mind. Try a correc\"): it reads glued to them",
+    "fix": "give the stacked split the section's own gap between text and visual (40px or more on a phone)",
+    "widths": [
+     390
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "photo-set",
+    "where": "div.wrap > div.grid > div.plot.span-7 > img.plot__ground \"backdrop-dusk.webp\"",
+    "msg": "6 photographs in more than one look: lightness from 0.24 to 0.86; the odd one out is backdrop-dusk.webp",
+    "fix": "grade the photographs to one look (light, colour, warmth), or replace the odd one out",
     "widths": [
      390
     ],
@@ -191,8 +242,18 @@
    {
     "check": "photo-weight",
     "where": "section#how > div.wrap > div.stage.ui > img.stage__ground \"backdrop-meadow.webp\"",
-    "msg": "2 photographs are 3x or more wider than drawn on the phone, with no srcset: backdrop-meadow.webp is 2000px (457 KB) for a 342px frame; on a phone it arrives late and its frame shows only its ground until then",
+    "msg": "2 photographs are 3x or more wider than drawn on the phone, with no srcset: backdrop-meadow.webp is 2000px (291 KB) for a 342px frame; on a phone it arrives late and its frame shows only its ground until then",
     "fix": "give each photograph srcset and sizes (a 800px and a 1600px file), or a smaller file: the frame never shows empty",
+    "widths": [
+     390
+    ],
+    "from": "consistency"
+   },
+   {
+    "check": "visual-caption",
+    "where": "section#how > div.wrap > ul.also > li:nth-of-type(1) \"Also works with\"",
+    "msg": "a muted 15px line of 1 row sits 24px under the picture backdrop-meadow.webp: it reads as a caption: \"Also works with\"; no caption or description under any image, render or visual (house rule)",
+    "fix": "take the line away: no caption or description under, over or on any image, render or visual; a licence credit goes in one footer line",
     "widths": [
      390
     ],
@@ -201,33 +262,52 @@
   ],
   "crashed": [],
   "seconds": {
-   "consistency": 239,
-   "layout": 29
+   "consistency": 174,
+   "layout": 16
   }
  },
  "open": [],
  "waived": [
   {
-   "check": "assets",
-   "where": "(the page)",
-   "msg": "the script _vercel/speed-insights/script.js did not load (404)",
-   "fix": "fix the path, or remove the reference",
+   "check": "copy-actions",
+   "where": "section#hero > div.wrap > div:nth-of-type(2) > button.meadow-plant \"Plant a flower\"",
+   "msg": "3 actions in the hero (\"Install Teresis\", \"Try the demo\", \"Plant a flower\"); at most 2",
+   "fix": "few actions, one wording: at most 2 in the hero, the main action word for word in nav, hero and close",
    "widths": [
-    1440
+    1440,
+    390
    ],
    "from": "consistency",
    "ids": [
-    "assets"
+    "copy-actions"
    ],
    "wheres": [
-    "(the page)"
+    "section#hero > div.wrap > div:nth-of-type(2) > button.meadow-plant \"Plant a flower\""
    ],
-   "reason": "The only failed loads are Vercel's analytics scripts (/teresis/_vercel/...), which Vercel serves in production and a local preview server cannot."
+   "reason": "Plant a flower and Pause control the meadow at the foot of the scene. Only Install and Try the demo lead to product tasks."
+  },
+  {
+   "check": "tilt",
+   "where": "h1#hero-title > span.butterfly",
+   "msg": "rotated 29.0°",
+   "fix": "set it straight",
+   "widths": [
+    1440,
+    390
+   ],
+   "from": "consistency",
+   "ids": [
+    "tilt"
+   ],
+   "wheres": [
+    "h1#hero-title > span.butterfly"
+   ],
+   "reason": "The decorative butterfly rests at its natural landing angle between flights. The type and controls stay level."
   },
   {
    "check": "container-edges",
-   "where": "h2#close-title \"Give Hermes a longer memory\"",
-   "msg": "1 text block starts on a left line at x 284, 204px from the container's left: text starts on the container's left, or on one split line (x 623, 732, 841) (SR-6)",
+   "where": "h2#close-title \"Give Hermes a longer memory.\"",
+   "msg": "1 text block starts on a left line at x 302, 222px from the container's left: text starts on the container's left, or on one split line (x 623, 732, 841) (SR-6)",
    "fix": "start the text on the container's left, or on the one split line every split shares",
    "widths": [
     1440
@@ -237,11 +317,11 @@
     "container-edges"
    ],
    "wheres": [
-    "h2#close-title \"Give Hermes a longer memory\""
+    "h2#close-title \"Give Hermes a longer memory.\""
    ],
    "reason": "The close repeats the centred hero over the same two-sided meadow; set left, the words would run into the tall left bush."
   }
  ],
- "warnCount": 13,
- "at": "2026-12-08T20:55:38.245Z"
+ "warnCount": 16,
+ "at": "2026-12-12T01:40:52.409Z"
 }

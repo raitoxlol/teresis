@@ -11,13 +11,19 @@ export type MeadowOptions = {
   reach: number;
   /** cloud set: 'hero' fills the sky, 'close' keeps to the sides */
   sky: 'hero' | 'close';
+  onPlant: (x: number, y: number) => void;
+  onCount: (count: number) => void;
 };
 
-export type Meadow = {setPaused: (paused: boolean) => void; destroy: () => void};
+export type Meadow = {plant: () => void; setPaused: (paused: boolean) => void; destroy: () => void};
 
 const GLYPHS = ['\'', ',', ':', ';', '|', '/', '\\', '!', '(', ')', '*', '@', '&', '%', 'o', '8'];
 const FLOWERS_KEY = 'teresis.flowers.v1';
 const MAX_BLOOMS = 24;
+
+// Both ends of the page show the same garden, even when storage is disabled.
+let garden: number[][] | undefined;
+const listeners = new Set<() => void>();
 
 const VERT = `#version 300 es
 void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0.,1.);}`;
@@ -118,19 +124,23 @@ void main(){
   float flower=step(.5,data.b);
   // flowers the visitor planted, kept between visits
   float planted=0.;
+  float petal=0.,heart=0.;
   for(int i=0;i<${MAX_BLOOMS};i++){
-    if(uBloom[i].z<=0.)continue;
-    vec2 d=(centre-uBloom[i].xy)/uCell;
-    float r=length(d*vec2(1.,1.35));
-    if(r<2.4*uBloom[i].z&&(r<1.||hash(id+float(i))>.42))planted=r<1.?2.:1.;
+    if(uBloom[i].z<=0.)break;
+    vec2 d=(px-uBloom[i].xy)/(uCell.x*2.8);
+    if(dot(d,d)>1.1)continue;
+    float r=length(d);
+    float a=atan(d.y,d.x)*9.+float(i);
+    petal=max(petal,1.-smoothstep(.90,.99,r+.24*(1.-cos(a))));
+    heart=max(heart,1.-smoothstep(.26,.33,r));
+    planted=max(planted,1.-smoothstep(.1,1.,r));
   }
 
   float cover=cellTex.a;
   vec3 base=cellTex.rgb/max(cellTex.a,.001);
   float lum=dot(base,vec3(.3,.59,.11));
   float glyph;
-  if(planted>0.){glyph=planted>1.5?11.:10.;cover=1.;base=planted>1.5?vec3(.94,.7,.24):vec3(1.,.96,.86);}
-  else if(flower>.5){glyph=rnd<.72?10.:11.;base=mix(base,base.r>base.b*1.9?vec3(1.,.79,.33):vec3(1.,.97,.88),.55);}
+  if(flower>.5){glyph=rnd<.72?10.:11.;base=mix(base,base.r>base.b*1.9?vec3(1.,.79,.33):vec3(1.,.97,.88),.55);}
   else if(cover<.72){glyph=rnd<.5?0.:1.;}
   else if(data.g>.5){glyph=lum>.5?(rnd<.5?14.:12.):lum>.3?(rnd<.5?12.:13.):(rnd<.4?15.:13.);}
   else{
@@ -145,8 +155,8 @@ void main(){
 
   vec3 paint=fine.rgb/max(fine.a,.001);
   vec3 under=mix(paint,base,.2)*.8;
-  vec3 over=lum>.7&&flower+planted<.5?base*.66:screenBlend(base*1.34,vec3(.13,.17,.01));
-  if(flower+planted>.5){over=base;under=mix(under,base*.62,planted*.25);}
+  vec3 over=lum>.7&&flower<.5?base*.66:screenBlend(base*1.34,vec3(.13,.17,.01));
+  if(flower>.5){over=base;}
   vec3 land=mix(under,over,ink);
   // gusts catch the light as they cross
   land*=1.+smoothstep(.52,.86,g)*.17*(1.-flower)+touch*.2;
@@ -154,13 +164,15 @@ void main(){
   land=screenBlend(land,vec3(1.,.5,.2)*bloomInk*smoothstep(.45,.9,dot(over,vec3(.3,.59,.11)))*.6);
 
   float alpha=max(fine.a,ink*smoothstep(.04,.4,cover));
-  alpha=max(alpha,planted>0.?ink:0.);
   col=mix(col,land,alpha);
   col=screenBlend(col,vec3(1.,.4,.14)*smoothstep(.12,1.,halo)*mix(.2,.34,alpha));
 
   // a low wisp of cloud passes in front of the bushes
-  col=mix(col,mix(vec3(.84,.9,.91),vec3(1.),cl.a),cl.b*.84);
+  col=mix(col,mix(vec3(.84,.9,.91),vec3(1.),cl.a),cl.b*.6);
 
+  col=mix(col,vec3(1.,.96,.83),petal);
+  col=mix(col,vec3(.94,.64,.14),heart);
+  col=screenBlend(col,vec3(.9,.45,.13)*planted*.4);
   float grain=hash(px*uDpr*.5+fract(floor(uTime*18.)*.1317)*91.)-.5;
   col+=grain*mix(.032,.11,alpha)*smoothstep(.02,.2,uvView.y);
   o=vec4(col,1.);
@@ -238,7 +250,7 @@ function glyphAtlas(cellW: number, cellH: number) {
 function storedBlooms(): number[][] {
   try {
     const value = JSON.parse(window.localStorage.getItem(FLOWERS_KEY) ?? '[]');
-    return Array.isArray(value) ? value.filter((b) => Array.isArray(b) && b.every(Number.isFinite)).slice(-MAX_BLOOMS) : [];
+    return Array.isArray(value) ? value.filter((b) => Array.isArray(b) && b.length === 2 && b.every((n) => Number.isFinite(n) && n >= 0 && n <= 1)).slice(-MAX_BLOOMS) : [];
   } catch {
     return [];
   }
@@ -263,8 +275,7 @@ export async function mountMeadow(canvas: HTMLCanvasElement, options: MeadowOpti
   let cloudTexture: WebGLTexture | null = null;
   const frameBuffer = gl.createFramebuffer();
 
-  const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let paused = still;
+  let paused = false;
   let visible = true;
   let raf = 0;
   let last = 0;
@@ -274,7 +285,7 @@ export async function mountMeadow(canvas: HTMLCanvasElement, options: MeadowOpti
   const rect = [0, 0, 1, 1];
   const pointer = {x: -999, y: -999, power: 0, target: 0};
   // blooms are stored as shares of the painting, so they stay put at any size
-  let blooms = storedBlooms();
+  garden ??= storedBlooms();
 
   function resize() {
     // padding is room the page keeps clear under the drawing
@@ -284,12 +295,12 @@ export async function mountMeadow(canvas: HTMLCanvasElement, options: MeadowOpti
     if (!w || !h) return;
     view.w = w;
     view.h = h;
-    view.dpr = Math.min(1.75, window.devicePixelRatio || 1);
+    view.dpr = Math.min(1.5, window.devicePixelRatio || 1, Math.sqrt(1800000 / (w * h)));
     canvas.width = Math.round(w * view.dpr);
     canvas.height = Math.round(h * view.dpr);
 
-    const height = Math.max(w / options.ratio, Math.min(h * options.reach, (w * 1.2) / options.ratio));
-    const width = height * options.ratio;
+    const height = Math.min(h * options.reach, (w * 1.2) / options.ratio);
+    const width = Math.max(w, height * options.ratio);
     rect[0] = (w - width) / 2;
     rect[1] = h - height;
     rect[2] = width;
@@ -340,24 +351,32 @@ export async function mountMeadow(canvas: HTMLCanvasElement, options: MeadowOpti
     gl!.uniform1f(at(scene, 'uLevel'), Math.max(0, Math.log2((view.cw * art.naturalWidth) / rect[2])));
     gl!.uniform3f(at(scene, 'uPointer'), pointer.x, pointer.y, pointer.power);
     const planted = new Float32Array(MAX_BLOOMS * 3);
-    blooms.forEach(([u, v], i) => planted.set([rect[0] + u * rect[2], rect[1] + v * rect[3], 1], i * 3));
+    garden?.forEach(([u, v], i) => planted.set([rect[0] + u * rect[2], rect[1] + v * rect[3], 1], i * 3));
     gl!.uniform3fv(at(scene, 'uBloom'), planted);
     gl!.drawArrays(gl!.TRIANGLES, 0, 3);
   }
 
+  // Avoid queuing a backlog of full-screen draws on a slow GPU.
+  let pending: WebGLSync | null = null;
   function tick(now: number) {
     raf = 0;
-    if (paused || !visible || document.hidden) return;
+    if (paused || reduced.matches || !visible || document.hidden) return;
     if (now - last >= 32) {
+      if (pending && gl!.getSyncParameter(pending, gl!.SYNC_STATUS) === gl!.UNSIGNALED) {
+        raf = requestAnimationFrame(tick);
+        return;
+      }
+      gl!.deleteSync(pending);
       time += Math.min(.1, (now - last) / 1000);
       last = now;
       pointer.power += (pointer.target - pointer.power) * .12;
       draw();
+      pending = gl!.fenceSync(gl!.SYNC_GPU_COMMANDS_COMPLETE, 0);
     }
     raf = requestAnimationFrame(tick);
   }
   function start() {
-    if (!raf && !paused && visible) {
+    if (!raf && !paused && !reduced.matches && visible) {
       last = performance.now();
       raf = requestAnimationFrame(tick);
     }
@@ -375,29 +394,42 @@ export async function mountMeadow(canvas: HTMLCanvasElement, options: MeadowOpti
     pointer.target = 1;
   };
   const leave = () => { pointer.target = 0; };
-  const plant = (event: PointerEvent) => {
-    if ((event.target as Element).closest('a,button,input,label,form')) return;
+  const plantAtPointer = (event: PointerEvent) => {
+    if (event.button !== 0 || (event.target as Element).closest('a,button,input,label,form')) return;
     const {x, y} = local(event);
     const u = (x - rect[0]) / rect[2];
     const v = (y - rect[1]) / rect[3];
     // only the meadow takes flowers, never the sky
     if (u < 0 || u > 1 || v < .55 || v > 1) return;
-    blooms = [...blooms, [u, v]].slice(-MAX_BLOOMS);
+    plant(u, v);
+  };
+  function plant(u: number, v: number) {
+    garden = [...(garden ?? []), [u, v]].slice(-MAX_BLOOMS);
     try {
-      window.localStorage.setItem(FLOWERS_KEY, JSON.stringify(blooms));
+      window.localStorage.setItem(FLOWERS_KEY, JSON.stringify(garden));
     } catch {
       // private windows keep the flower for this visit only
     }
-    draw();
+    options.onPlant(rect[0] + u * rect[2], rect[1] + v * rect[3]);
+    listeners.forEach((refresh) => refresh());
+  }
+  const refresh = () => {
+    options.onCount(garden?.length ?? 0);
+    if (visible) draw();
   };
+  options.onCount(garden.length);
+  listeners.add(refresh);
   host.addEventListener('pointermove', move);
   host.addEventListener('pointerleave', leave);
-  host.addEventListener('pointerup', plant);
+  host.addEventListener('pointerup', plantAtPointer);
 
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+  reduced.addEventListener('change', start);
   const resizer = new ResizeObserver(resize);
   resizer.observe(canvas);
   const watcher = new IntersectionObserver(([entry]) => {
     visible = entry.isIntersecting;
+    if (paused || reduced.matches) refresh();
     start();
   });
   watcher.observe(canvas);
@@ -406,6 +438,10 @@ export async function mountMeadow(canvas: HTMLCanvasElement, options: MeadowOpti
   start();
 
   return {
+    plant() {
+      // Keep button-grown flowers above the controls and inside both crops.
+      plant(.23 + Math.random() * .54, .6 + Math.random() * .18);
+    },
     setPaused(next: boolean) {
       paused = next;
       if (next && raf) {
@@ -416,12 +452,15 @@ export async function mountMeadow(canvas: HTMLCanvasElement, options: MeadowOpti
     },
     destroy() {
       cancelAnimationFrame(raf);
+      gl!.deleteSync(pending);
+      reduced.removeEventListener('change', start);
+      listeners.delete(refresh);
       resizer.disconnect();
       watcher.disconnect();
       document.removeEventListener('visibilitychange', start);
       host.removeEventListener('pointermove', move);
       host.removeEventListener('pointerleave', leave);
-      host.removeEventListener('pointerup', plant);
+      host.removeEventListener('pointerup', plantAtPointer);
     },
   };
 }
