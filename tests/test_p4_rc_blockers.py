@@ -323,6 +323,34 @@ class LinkExplicitTests(_Base):
             self.assertIn("explicit", self.columns(s))
             self.assertTrue(s._link_explicit)
 
+    def test_interrupted_upgrade_cannot_leave_the_first_write_in_autocommit(self):
+        path = self.old_database()
+        blocker = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(blocker.close)
+        blocker.execute("BEGIN IMMEDIATE")
+        with MemoryStore(path, embedder=None, reranker=None, busy_timeout=0) as s:
+            blocker.execute("ROLLBACK")
+            before = list(s.export())
+
+            def interrupt_upgrade(sql):
+                if sql.startswith("ALTER TABLE memory_entities"):
+                    s._conn.set_progress_handler(interrupt_once, 1)
+
+            def interrupt_once():
+                s._conn.set_progress_handler(None, 0)
+                return 1
+
+            s._conn.set_trace_callback(interrupt_upgrade)
+            try:
+                with self.assertRaisesRegex(sqlite3.OperationalError, "interrupted"):
+                    s.remember("The interrupted write must disappear")
+            finally:
+                s._conn.set_trace_callback(None)
+                s._conn.set_progress_handler(None, 0)
+            self.assertEqual(list(s.export()), before)
+            s.remember("A later write retries the upgrade")
+            self.assertIn("explicit", self.columns(s))
+
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root ignores file modes")
     def test_read_only_old_database_still_recalls(self):
         path = self.old_database()

@@ -358,6 +358,33 @@ class TransactionFailureTests(unittest.TestCase):
             conn.execute("INSERT INTO parent VALUES(1)")
             conn.execute("CREATE TEMP TABLE child(id REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)")
 
+    def test_interrupted_entry_leaves_no_untracked_transaction(self):
+        conn = self.store._conn
+
+        def interrupt_once():
+            if not conn.in_transaction:
+                return 0
+            conn.set_progress_handler(None, 0)
+            return 1
+
+        for start in (self.store.transaction, self.store._snapshot):
+            with self.subTest(start=start.__name__):
+                conn.set_progress_handler(interrupt_once, 1)
+                try:
+                    with self.assertRaisesRegex(sqlite3.OperationalError, "interrupted"), start():
+                        conn.execute("SELECT count(*) FROM parent").fetchone()
+                finally:
+                    conn.set_progress_handler(None, 0)
+                self.assertFalse(conn.in_transaction)
+                self.store.remember("The connection is ready", key="ready")
+
+    def test_refused_write_keeps_an_existing_read_snapshot_open(self):
+        with self.store._snapshot() as conn:
+            with self.assertRaises(sqlite3.OperationalError):
+                self.store.remember("Do not commit this")
+            self.assertTrue(conn.in_transaction)
+        self.assertEqual(list(self.store.export()), [])
+
     def test_automatic_rollback_preserves_the_sqlite_error_at_either_depth(self):
         for nested in (False, True):
             with self.subTest(nested=nested), self.assertRaisesRegex(sqlite3.IntegrityError, "UNIQUE"):

@@ -164,14 +164,13 @@ CREATE INDEX IF NOT EXISTS relations_scope_pred ON relations(scope, predicate);
 """ + INDEX_SCHEMA
 
 
-def _add_link_explicit(conn: sqlite3.Connection) -> bool:
-    """Give a database created before ``memory_entities.explicit`` that column (no schema version
-    bump: older builds ignore it). False when it cannot be added now (read-only or busy)."""
+def _add_link_explicit(conn: sqlite3.Connection) -> None:
+    """Upgrade old databases. Only the opening probe may defer a failed migration."""
     try:
         conn.execute("ALTER TABLE memory_entities ADD COLUMN explicit INTEGER NOT NULL DEFAULT 0")
     except sqlite3.OperationalError as exc:
-        return "duplicate column" in str(exc).lower()
-    return True
+        if "duplicate column" not in str(exc).lower():
+            raise
 
 
 def _execute_schema(conn: sqlite3.Connection, schema: str) -> None:

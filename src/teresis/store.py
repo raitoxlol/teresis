@@ -369,8 +369,9 @@ class MemoryStore:
                 except sqlite3.DatabaseError as exc:  # damaged pages: stay up, every call reports the damage
                     log.warning("teresis database %s looks damaged (%s); continuing, run `teresis doctor`", self.path, exc)
             try:
-                self._link_explicit = _add_link_explicit(c)
-            except sqlite3.DatabaseError:  # damaged: reported above and by every call that reads it
+                _add_link_explicit(c)
+                self._link_explicit = True
+            except sqlite3.DatabaseError:  # Busy or read-only. A writer must finish the upgrade.
                 self._link_explicit = False
             self._conn = c
             self.read_only = False
@@ -449,6 +450,16 @@ class MemoryStore:
     def __exit__(self, *exc) -> None:
         self.close()
 
+    def _begin(self, statement: str) -> None:
+        """An interrupted BEGIN or SAVEPOINT can take effect before execute raises."""
+        active = self._conn.in_transaction
+        try:
+            self._conn.execute(statement)
+        except BaseException:
+            if not active and self._conn.in_transaction:
+                self._conn.execute("ROLLBACK")
+            raise
+
     @contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:
         """One write transaction; re-entrant, a nested use is a savepoint of the outer one."""
@@ -459,12 +470,12 @@ class MemoryStore:
             nested = self._tx_depth > 0
             scrub_before = self._pending_scrub
             sp = f"teresis_sp{self._tx_depth}"
-            self._conn.execute(f"SAVEPOINT {sp}" if nested else "BEGIN IMMEDIATE")
+            self._begin(f"SAVEPOINT {sp}" if nested else "BEGIN IMMEDIATE")
             self._tx_depth += 1
-            adding = False
+            adding = not nested and not self._link_explicit
             try:
-                if not nested and not self._link_explicit:  # it could not be added on open
-                    adding = _add_link_explicit(self._conn)
+                if adding:
+                    _add_link_explicit(self._conn)
                 if not nested and (not self._have_changes or not self._has_change_window(self._conn)):
                     if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='index_changes'").fetchone():
                         cols = {r[1] for r in self._conn.execute("PRAGMA table_info(index_changes)")}
@@ -525,7 +536,7 @@ class MemoryStore:
         transaction already open). Nothing inside may write."""
         with self._lock:
             self._ensure_fresh()
-            self._conn.execute("SAVEPOINT teresis_read")
+            self._begin("SAVEPOINT teresis_read")
             self._snapshot_depth += 1
             try:
                 yield self._conn
