@@ -19,7 +19,7 @@ class Project:
     store: MemoryStore
     scope: str
     client: str | None = None
-    read_only: bool = False
+    read_only: bool | None = None
 
     def __post_init__(self):
         if not clients.is_project_scope(self.scope):
@@ -29,8 +29,8 @@ class Project:
 
     @contextmanager
     def _access(self, *, write=False):
-        writable = not (self.read_only or self.store.read_only)
-        if write and not writable:
+        writable = not (self.store.read_only if self.read_only is None else self.read_only)
+        if write and (not writable or self.store.read_only):
             raise PermissionError("project writes are disabled")
         with self.store.transaction() if write else self.store._snapshot():
             if self.client:

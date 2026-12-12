@@ -116,7 +116,8 @@ def _open_store(args):
             if not path.exists():
                 raise ValueError("no database to reopen this pair in")
             return MemoryStore(path, embedder=None, reranker=None)
-        if (args.cmd in ("ask", "why", "changes", "citations", "conflicts", "history")
+        if (args.cmd in ("ask", "why", "get", "timeline", "history", "conflicts", "resume", "changes", "citations")
+                or (args.cmd == "handoff" and args.operation in ("list", "resume"))
                 or (args.cmd == "decision" and args.operation != "record")
                 or (args.cmd == "checkpoint" and args.operation == "list")
                 or (args.cmd == "restore" and args.apply is None)):
@@ -126,6 +127,8 @@ def _open_store(args):
             return MemoryStore(path, read_only=True, embedder=None, reranker=None)
         if args.cmd == "dream":
             return MemoryStore(args.db, read_only=True, embedder=None, reranker=None)
+        if args.cmd in ("checkpoint", "decision", "handoff"):
+            return MemoryStore(args.db, embedder=None, reranker=None)
         return MemoryStore(args.db)
     except OSError as exc:
         raise ValueError(f"cannot open database {args.db or default_db_path()}: {error_text(exc)}") from None
@@ -943,9 +946,12 @@ def main(argv: list[str] | None = None) -> int:
             if not can_write(target.scope):
                 raise PermissionError("scope is outside this client's write grants")
         if args.cmd in project_cli.COMMANDS:
+            from .project import Project
+
             if scope is None:
                 scope = grants.scopes[0] if grants and grants.scopes else "global"
-            return project_cli.run(store.project(scope, client=args.acting_client), args)
+            # A CLI report describes the client's next invocation, even on a read-only connection.
+            return project_cli.run(Project(store, scope, args.acting_client, read_only=False), args)
         elif args.cmd == "remember":
             lesson = {field: getattr(args, field) for field in ("trigger", "steps", "checks", "why", "dead_ends")
                       if getattr(args, field) is not None}
@@ -1062,6 +1068,8 @@ def main(argv: list[str] | None = None) -> int:
             from .clients import clean_id
 
             server = Server(store, default_scope=args.scope, client=clean_id(args.client))
+            if args.cmd == "handoff" and args.operation == "list":
+                server.workflow_writes = True  # Show the actions the client's grants permit next.
             fields = ("operation", "scope", "id", "expected_sha256", "artifact_id", "content",
                       "basis", "changed_id", "replace_with", "after", "state", "limit", "offset", "sha256", "feedback")
             payload = {k: getattr(args, k) for k in fields if getattr(args, k, None) is not None}
