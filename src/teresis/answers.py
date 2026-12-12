@@ -173,7 +173,9 @@ def _candidates(store, query, terms, scopes, shadow):
     # Unicode61 and Python do not fold every character the same way (Straße).
     spellings = {}
     if not query.isascii():
-        for word in re.findall(r"[^\W_]+", query):
+        for word in text._WORD.findall(query):
+            if word.lower().endswith(("'s", "’s")):
+                word = word[:-2]
             folded = unicodedata.normalize("NFKC", word).casefold()
             if folded != word.lower():
                 spellings[folded] = word

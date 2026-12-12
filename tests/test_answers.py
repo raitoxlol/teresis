@@ -136,6 +136,10 @@ class AnswerTests(unittest.TestCase):
     def test_original_unicode_spelling_can_still_find_its_folded_term(self):
         self.add("Die Straße ist ruhig.")
         self.assertEqual(self.ask("Straße")["status"], "found")
+        hotel = self.add("The Franz-Josef-Straße hotel is in Salzburg.")
+        for question in ("Franz-Josef-Straße", "Franz-Josef-Straße hotel", "Franz-Josef-Straße’s hotel"):
+            with self.subTest(question=question):
+                self.assertEqual([m["id"] for m in self.ask(question)["items"]], [hotel])
 
     def test_technical_version_questions_need_a_version_in_visible_evidence(self):
         self.add("We use Python to run tests.")
