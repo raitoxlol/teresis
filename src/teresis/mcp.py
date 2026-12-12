@@ -43,7 +43,8 @@ INSTRUCTIONS = """teresis is persistent long-term memory shared across sessions 
 
 _EXPECTED = {"type": "string", "description": "The `revision` you last read (from recall or history). "
              "If the memory changed since, the call is refused and nothing changes."}
-_SCOPE = {"type": "string", "description": "Scope path, e.g. 'global', 'user', 'project/acme'. Default 'global'."}
+_SCOPE = {"type": "string", "description": "Scope path, e.g. 'global', 'user', 'project/acme'."}
+_PROJECT_SCOPE = {"type": "string", "description": "One exact scope. Defaults to the first configured scope."}
 
 # Numeric tool arguments are clamped into these ranges the way the HTTP/UI layer clamps its list
 # limits: a negative count is meaningless and an oversized one is a reply the model cannot use.
@@ -58,7 +59,7 @@ TOOLS: list[dict[str, Any]] = [
         "description": "Return to one exact scope. See current pins and recent facts. Named clients also see "
                        "live blockers, task actions and optionally changes since their own named checkpoint.",
         "inputSchema": {"type": "object", "properties": {
-            "scope": _SCOPE, "since": {"type": "string", "description": "Private checkpoint name."},
+            "scope": _PROJECT_SCOPE, "since": {"type": "string", "description": "Private checkpoint name."},
             "limit": {"type": "integer", "minimum": 1, "maximum": 8, "description": "Items per section."}},
             "additionalProperties": False},
     },
@@ -67,11 +68,12 @@ TOOLS: list[dict[str, Any]] = [
         "description": "Check saved references against one exact scope. Returns current, edited, replaced "
                        "or unavailable per position. Checks versions only. Review claims separately.",
         "inputSchema": {"type": "object", "properties": {
-            "scope": _SCOPE,
+            "scope": _PROJECT_SCOPE,
             "references": {"type": "array", "minItems": 1, "maxItems": 50, "items": {
                 "type": "object", "properties": {
                     "id": {"type": "string", "minLength": 1, "maxLength": 128},
-                    "revision": {"type": "string", "pattern": "^[0-9a-f]{16}$"}, "scope": _SCOPE},
+                    "revision": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+                    "scope": {"type": "string", "description": "Original scope. Defaults to the selected scope."}},
                 "required": ["id", "revision"]}}},
             "required": ["references"], "additionalProperties": False},
     },
@@ -347,7 +349,7 @@ WORKFLOW_TOOLS = [
     {"name": name, "description": description, "inputSchema": {
         "type": "object", "properties": {
             "operation": {"type": "string", "enum": list(_WORKFLOW_ARGS[name])},
-            "scope": _SCOPE, **properties}, "required": ["operation"], "additionalProperties": False}}
+            "scope": _PROJECT_SCOPE, **properties}, "required": ["operation"], "additionalProperties": False}}
     for name, description, properties in (
         ("memory_handoff", "List open tasks and next actions. Offer a task with a known digest (offer), or "
          "ask another client to write a draft (offer_review). Accept and submit UTF-8 text. Independently "

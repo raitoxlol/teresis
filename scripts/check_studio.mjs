@@ -95,12 +95,14 @@ async function checkCitations(p, text, heading) {
 async function cancelCitationCheck(p, brief) {
   await click(p, "Check citations");
   const input = p.getByLabel("Brief, cited answer or JSON");
-  await input.fill("No references here.");
-  const invalid = p.waitForResponse("**/api/citations");
-  await click(p, "Check versions");
-  assert.equal((await invalid).status(), 400);
-  await p.locator("#error").waitFor();
-  assert.equal(await input.inputValue(), "No references here.");
+  for (const text of ["No references here.", brief.padEnd(262150) + "\n- Recent · stale"]) {
+    await input.fill(text);
+    const invalid = p.waitForResponse("**/api/citations");
+    await click(p, "Check versions");
+    assert.equal((await invalid).status(), 400);
+    await p.locator("#error").waitFor();
+    assert((await input.inputValue()) === text, "A pasted report was truncated");
+  }
   await input.fill(brief);
   let hold;
   const intercepted = new Promise(resolve => { hold = resolve; });

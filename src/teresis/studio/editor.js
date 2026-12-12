@@ -80,7 +80,7 @@ function checkCitations() {
     <p>Paste a Teresis report to compare up to 50 references with <code>${esc(scope)}</code>.
       Studio checks the versions locally and doesn’t save your text.</p>
     <label>Brief, cited answer or JSON
-      <textarea rows="6" maxlength="262144" spellcheck="false" autocomplete="off" required autofocus></textarea>
+      <textarea rows="6" spellcheck="false" autocomplete="off" required autofocus></textarea>
     </label>
     <div class="actions">
       <button type="button" data-cancel>Cancel</button>
