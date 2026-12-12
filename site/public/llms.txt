@@ -1,6 +1,6 @@
 # Teresis
 
-> Teresis is local long-term memory for AI agents: one SQLite file shared by Hermes, Claude Code, Codex and other MCP clients, with deterministic writes that make zero LLM calls. Latest release: v0.6.1 (2026-12-07). Free, Apache 2.0, no hosted tier.
+> Teresis is local long-term memory for AI agents: one SQLite file shared by Hermes, Claude Code, Codex and other MCP clients, with deterministic writes that make zero LLM calls. The latest release is v0.6.5 (2026-12-10). Free, Apache 2.0, no hosted tier.
 
 ## Product pages
 
@@ -30,6 +30,12 @@
 - Without Homebrew: `uvx --from git+https://github.com/raitoxlol/teresis teresis --help`
 - Wire agents to the shared memory: `teresis setup`
 - Teresis is not on PyPI. Install with Homebrew or uvx.
+
+## Preview in the 0.7 source tree
+
+- Try `PYTHONPATH=src python3 -m teresis ui --demo` in a 0.7 checkout. The practice project runs in memory and leaves the configured database closed.
+- `teresis ask` quotes current records with citations and flags possible conflicts. `teresis resume` and `teresis changes` can produce Markdown handovers.
+- Named clients can track checkpoint changes, review another agent's work and check which decisions depend on a source.
 
 ## Key facts
 

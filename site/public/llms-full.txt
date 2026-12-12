@@ -1,6 +1,6 @@
 # Teresis: full reference for language models
 
-> Teresis is local long-term memory for AI agents. It keeps facts, preferences and decisions in one SQLite file on your machine that Hermes, Claude Code, Codex and any MCP client can share. Writes make zero LLM calls. Latest release: v0.6.1 (2026-12-07). Apache 2.0, free, no hosted tier. Page last updated 2026-12-08.
+> Teresis is local long-term memory for AI agents. It keeps facts, preferences and decisions in one SQLite file on your machine that Hermes, Claude Code, Codex and any MCP client can share. Writes make zero LLM calls. The latest release is v0.6.5 (2026-12-10). Apache 2.0, free, no hosted tier. Page last updated 2026-12-12.
 
 Short index: https://www.raitox.tech/teresis/llms.txt. Product page: https://www.raitox.tech/teresis. Source: https://github.com/raitoxlol/teresis.
 
@@ -24,7 +24,7 @@ People who run coding agents (Hermes, Claude Code, Codex, Cursor and other MCP c
 ## How it works
 
 - One SQLite file, by default ~/.local/share/teresis/memory.db. Works with no model, no GPU and no API key.
-- Writes are deterministic: zero LLM calls. The agent decides what is worth remembering. There is no automatic summarization or extraction.
+- Saving memory makes zero LLM calls. Hermes can optionally propose facts for review. First-time activation with the CLI enables turn capture and imports existing memory files unless you opt out with `--no-capture-turns --no-import-existing`.
 - Recall uses BM25-style search with typo tolerance and, in v0.6.1, classical IR with no neural model (scope-local TF-IDF, phrase proximity, related-term expansion). Embeddings through Ollama or any OpenAI-compatible server are optional and add semantic recall.
 - Scopes are paths such as global, user and project/atlas. Recall reads a scope and its parents, never siblings, so one repository's facts do not appear in another.
 - Corrections: give a changing fact a stable key (for example atlas.database) and the next value saved under that key supersedes the old one. A cue such as "actually" or "no, use emacs" also supersedes without a key. A plain restatement with no cue keeps both facts and ranks the newer first. Superseded values stay in history and are available through time-travel recall (`as_of`).
@@ -35,6 +35,16 @@ People who run coding agents (Hermes, Claude Code, Codex, Cursor and other MCP c
 
 `memory_remember`, `memory_recall`, `memory_get`, `memory_context`, `memory_update`, `memory_forget`, `memory_history`, `memory_why`, `memory_feedback`, `memory_conflicts`, `memory_stats`. Register with `claude mcp add teresis -- teresis serve --scope project/atlas --scope user`, or run `teresis setup`.
 
+## Preview in the 0.7 source tree
+
+Run `PYTHONPATH=src python3 -m teresis ui --demo` in a 0.7 checkout for a disposable practice project. Use `tools/list` to discover the capabilities of an installed server.
+
+- `memory_ask` finds complete current records using local keyword search. Check the returned status (`found`, `no_match`, `over_budget` or `needs_review`). Keep any disagreement warning with the cited records. Use `memory_recall` for broader search.
+- `memory_resume` returns pinned and recent records from one exact scope. Named clients can include changes since their own checkpoint. Run `teresis resume --markdown` for a brief with IDs and revisions.
+- Named stdio MCP and Hermes clients can use `memory_checkpoint`, `memory_restore`, `memory_handoff` and `memory_decision` within their grants. The launcher supplies the client identity. HTTP has no per-client identity.
+- Checkpoints keep IDs and checksums locally. To restore a retained version, preview both values and apply the reviewed token. A restore creates a new version and preserves history. Forgotten text cannot be recovered.
+- A decision whose declared sources no longer support it is withheld from automatic guidance. Use `memory_decision` with `operation="impact"` before withdrawing a source or `operation="list"` to check current blockers.
+
 ## Evidence (with caveats)
 
 - Retrieval, LoCoMo, 1,536 questions, bench/results/fair-eval.json, retrieval only: Teresis with no model scored 0.693 recall_any@5. mem0 OSS hybrid with infer=False scored 0.564 and Honcho v3 scored 0.449. This measures retrieval, not answer generation.
@@ -44,7 +54,7 @@ People who run coding agents (Hermes, Claude Code, Codex, Cursor and other MCP c
 
 ## Limits
 
-- No automatic extraction or summarization. The agent chooses what to save.
+- Ask quotes matching records. It cannot infer a new fact or detect every contradiction.
 - Brute-force vector search is fine up to roughly 100k memories with numpy, and a few thousand without it.
 - There is no hosted Teresis service and no managed cloud sync.
 - mem0 with infer=True, Honcho and hosted services were not part of the integrity run because they need an LLM on every write, a server stack, or an API key.

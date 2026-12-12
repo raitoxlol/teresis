@@ -21,7 +21,7 @@
 machine**. It updates facts when they change, keeps their history, and keeps projects apart.
 No API key, no cloud account, no model download. Saving a memory never calls an LLM.
 
-[Quickstart](#quickstart) · [How it works](#how-it-works) · [Memory Studio](#see-what-your-agents-remember) ·
+[Quickstart](#quickstart) · [Try 0.7](#try-07) · [How it works](#how-it-works) · [Memory Studio](#see-what-your-agents-remember) ·
 [Benchmarks](#benchmarks) · [Guide](docs/guide.md) · [Compare](https://www.raitox.tech/teresis/compare)
 
 ## Quickstart
@@ -51,6 +51,24 @@ uvx --from git+https://github.com/raitoxlol/teresis teresis --help
 ```
 
 New to it? The [5-minute tester guide](docs/tester-guide.md) walks through a first session.
+
+## Try 0.7
+
+Pick up a project where another session left it. From a checkout of this branch, open a
+practice database with Python 3.10 or later.
+
+```bash
+PYTHONPATH=src python3 -m teresis ui --demo
+```
+
+In **Resume**, compare `before-fieldwork` to see the new Saturday meeting time.
+Ask **“When does the last ferry leave?”** and open the citation. Ask **“What color is the
+ticket booth?”** to see the two records that disagree. Changes disappear when you stop
+Studio. Your own database stays closed.
+
+For a real project, [save a checkpoint and compare changes](docs/guide.md#return-to-a-project),
+[review a draft from another agent](docs/guide.md#handing-a-task-to-another-client) or
+[check which decisions depend on a source](docs/guide.md#rechecking-decisions-after-a-source-changes).
 
 ## How it works
 
@@ -94,12 +112,12 @@ Design notes and the retrieval math are in [docs/how-it-works.md](docs/how-it-wo
 
 ## See what your agents remember
 
-`teresis ui` opens **Memory Studio**, a local inspector on `127.0.0.1`. Search with the real recall
-engine, open a memory to see every version, and pin, edit or forget it. The **Review** and
-**Conflicts** lanes let you approve auto-captured memories and settle contradictions.
+`teresis ui` opens **Teresis Studio** on `127.0.0.1`. Save a checkpoint, copy a project
+brief with cited previews or restore an earlier value as a new version. Use **Review** for
+auto-captured memories and **Conflicts** to compare possible contradictions.
 
 <p align="center">
-  <img src="docs/img/memory-studio.png" alt="Memory Studio showing a recall for 'atlas database', with the current fact and its superseded version" width="860">
+  <img src="docs/img/memory-studio.png" alt="Teresis Studio showing Atlas meeting details, recent notes and the before-fieldwork checkpoint" width="860">
 </p>
 
 ## Benchmarks
