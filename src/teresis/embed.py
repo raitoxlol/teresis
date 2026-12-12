@@ -18,7 +18,8 @@ import urllib.parse
 from array import array
 from functools import cache
 from ipaddress import ip_address
-from typing import Callable, Protocol, Sequence
+from itertools import islice
+from typing import Callable, Iterable, Protocol, Sequence
 
 
 @cache
@@ -175,86 +176,89 @@ def unpack(blob: bytes) -> array:
     return out
 
 
+# Bound the combined float32 payload of the store's resident matrices.
+VECTOR_CACHE_BYTES = 256 * 1024 * 1024
+_BATCH_BYTES = 2 * 1024 * 1024
+
+
 class VectorIndex:
     """Strictly scope-local in-memory unit-vector matrix for one visible snapshot."""
 
     __slots__ = ("mids", "dim", "_mat", "_vecs")
 
-    def __init__(self, rows: Sequence[tuple[str, bytes]]) -> None:
-        mids: list[str] = []
-        blobs: list[bytes] = []
-        dim = 0
+    def __init__(self, rows: Iterable[tuple[str, bytes]]) -> None:
+        self.mids: list[str] = []
+        self.dim = 0
+        self._vecs: list[array] = []
+        packed = bytearray()
+        np = None
         for mid, blob in rows:
             if not blob or len(blob) % 4:
                 continue
-            d = len(blob) // 4
-            if dim == 0:
-                dim = d
-            elif d != dim:
+            if not self.dim:
+                self.dim = len(blob) // 4
+                np = _numpy()
+            elif self.dim * 4 != len(blob):
                 continue
-            mids.append(mid)
-            blobs.append(blob)
-        self.mids = mids
-        self.dim = dim
-        if mids and (np := _numpy()) is not None:
-            self._mat = np.frombuffer(b"".join(blobs), dtype=np.float32).reshape(len(mids), dim)
-            self._vecs: list[array] = []
-        else:
-            self._mat = None
-            vecs: list[array] = []
-            for blob in blobs:
-                v = array("f")
-                v.frombytes(blob)
-                vecs.append(v)
-            self._vecs = vecs
+            self.mids.append(mid)
+            if np is None:
+                self._vecs.append(unpack(blob))
+            else:
+                packed.extend(blob)
+        self._mat = None if np is None else np.frombuffer(packed, dtype=np.float32).reshape(-1, self.dim)
+
+    @property
+    def nbytes(self) -> int:
+        return len(self.mids) * self.dim * 4
 
     def top_k(self, query: Sequence[float], k: int) -> list[tuple[str, float]]:
-        if not self.mids or k <= 0:
+        if not self.mids or k <= 0 or len(query) != self.dim:
             return []
         q = unpack(pack(query))
-        if len(q) != self.dim:
-            return []
-        n = len(self.mids)
-        take = min(k, n)
         if self._mat is not None:
             np = _numpy()
-            sims = self._mat @ np.frombuffer(q.tobytes(), dtype=np.float32)
-            if take < n:
-                part = np.argpartition(-sims, take - 1)[:take]
-                idx = part[np.argsort(-sims[part])]
+            sims = self._mat @ np.frombuffer(q, dtype=np.float32)
+            sims[~np.isfinite(sims)] = -np.inf
+            if k < len(self.mids):
+                # Break ties in input order, including ties across batches.
+                threshold = np.partition(sims, -k)[-k]
+                above = np.flatnonzero(sims > threshold)
+                tied = np.flatnonzero(sims == threshold)[:k - len(above)]
+                best = np.concatenate((above, tied))
+                order = best[np.argsort(-sims[best], kind="stable")]
             else:
-                idx = np.argsort(-sims)
-            mids = self.mids
-            return [(mids[int(i)], float(sims[int(i)])) for i in idx]
+                order = np.argsort(-sims, kind="stable")
+            return [(self.mids[i], float(sims[i])) for i in order if math.isfinite(sims[i])]
         mul = operator.mul
-        scored = ((sum(map(mul, q, v)), mid) for mid, v in zip(self.mids, self._vecs))
-        return [(mid, sim) for sim, mid in heapq.nlargest(take, scored)]
+        scored = ((mid, sum(map(mul, q, v))) for mid, v in zip(self.mids, self._vecs))
+        return heapq.nlargest(k, (r for r in scored if math.isfinite(r[1])), key=operator.itemgetter(1))
 
 
-def top_k(query: Sequence[float], rows: list[tuple[str, bytes]], k: int) -> list[tuple[str, float]]:
-    """Cosine similarity over unit vectors. Brute force: fine to ~100k memories."""
-    if not rows or k <= 0:
-        return []
-    q = unpack(pack(query))
-    take = min(k, len(rows))
-    if (np := _numpy()) is not None:
-        mat = np.frombuffer(b"".join(b for _, b in rows), dtype=np.float32).reshape(len(rows), -1)
-        sims = mat @ np.frombuffer(q.tobytes(), dtype=np.float32)
-        if take < len(rows):
-            part = np.argpartition(-sims, take - 1)[:take]
-            idx = part[np.argsort(-sims[part])]
-        else:
-            idx = np.argsort(-sims)
-        return [(rows[int(i)][0], float(sims[int(i)])) for i in idx]
-    mul = operator.mul
-    qlen = len(q)
-    scored = []
-    for mid, blob in rows:
-        v = unpack(blob)
-        if len(v) != qlen:
-            continue
-        scored.append((sum(map(mul, q, v)), mid))
-    return [(mid, sim) for sim, mid in heapq.nlargest(take, scored)]
+def rank_vectors(query: Sequence[float], rows: Iterable[tuple[str, bytes]], k: int, *,
+                 cache_rows: int) -> tuple[list[tuple[str, float]], VectorIndex | None]:
+    """Read one cursor. Retain a fitting index, otherwise keep just each batch's winners."""
+    width = len(query) * 4
+    if not width or k <= 0:
+        return [], None
+    valid = ((mid, blob) for mid, blob in rows if isinstance(blob, bytes) and len(blob) == width)
+    hits = []
+    limit = min(cache_rows, VECTOR_CACHE_BYTES // width)
+    while True:
+        size = limit or max(1, min(4096, _BATCH_BYTES // width))
+        index = VectorIndex(islice(valid, size + 1))
+        batch = index.top_k(query, k)
+        if limit and len(index.mids) <= limit:
+            return batch, index
+        hits = sorted(hits + batch, key=operator.itemgetter(1), reverse=True)[:k]
+        if len(index.mids) <= size:
+            return hits, None
+        del index
+        limit = 0
+
+
+def top_k(query: Sequence[float], rows: Iterable[tuple[str, bytes]], k: int) -> list[tuple[str, float]]:
+    """Cosine similarity over a stream of unit vectors."""
+    return rank_vectors(query, rows, k, cache_rows=0)[0]
 
 
 class Reranker(Protocol):

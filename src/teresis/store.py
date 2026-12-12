@@ -280,7 +280,7 @@ class MemoryStore:
         # Each slot represents one SQL visibility predicate.
         self._scope_index_cache: OrderedDict[tuple, _classical.ScopeIndex] = OrderedDict()
         # (model, where, params, generation) -> VectorIndex (strictly scope-local unit-vector cache)
-        self._vector_index_cache: OrderedDict[tuple, _embed.VectorIndex] = OrderedDict()
+        self._vector_index_cache: OrderedDict[tuple, _embed.VectorIndex | None] = OrderedDict()
         self._touch_changes = 0  # access_count writes: they cannot change any cached statistic
         self._busy = max(0.0, float(busy_timeout))
         self.read_only = False
@@ -2020,16 +2020,7 @@ class MemoryStore:
                 channels["trigram"] = self._trigram_scores(tq, idx, base_where, base_params, n)
 
             if w.vector > 0 and self.embedder and qvec is not None:
-                vidx = self._get_vector_index(self.embedder.name, base_where, base_params)
-                if vidx is not None:
-                    hits = vidx.top_k(qvec, n)
-                else:
-                    vrows = self._q(
-                        f"SELECT v.memory_id, v.vec FROM vectors v JOIN memories m ON m.id=v.memory_id "
-                        f"WHERE v.model=? AND {base_where}",
-                        [self.embedder.name, *base_params],
-                    )
-                    hits = _embed.top_k(qvec, [(r[0], r[1]) for r in vrows], n)
+                hits = self._vector_hits(self.embedder.name, qvec, base_where, base_params, n)
                 channels["vector"] = {mid: max(0.0, sim) for mid, sim in hits if sim >= w.min_cosine}
 
             avgdl = idx.avgdl if idx is not None else 20.0
@@ -2340,30 +2331,35 @@ class MemoryStore:
         finally:
             tokenize.close()
 
-    def _get_vector_index(self, model: str, base_where: str, base_params: list[Any]) -> _embed.VectorIndex | None:
-        """Build or reuse a strictly scope-local in-memory vector matrix for ``base_where``."""
-        if self._tx_depth:
-            return None
-        params = list(base_params)
-        if base_where.startswith(_LIVE_SQL.format(a="m")):
-            params[0] = self._q("SELECT count(*) FROM memories WHERE expires_at <= ?", [params[0]])[0][0]
-        generation = (self._conn.total_changes - self._touch_changes, self._q("PRAGMA data_version")[0][0])
-        slot = (model, base_where, tuple(params), generation)
-        if (vidx := self._vector_index_cache.get(slot)) is not None:
-            self._vector_index_cache.move_to_end(slot)
-            return vidx
-        vrows = self._q(
-            f"SELECT v.memory_id, v.vec FROM vectors v JOIN memories m ON m.id=v.memory_id "
-            f"WHERE v.model=? AND {base_where}",
-            [model, *base_params],
-        )
-        if len(vrows) > _classical._INDEX_MAX_ROWS:
-            return None
-        vidx = _embed.VectorIndex([(r[0], r[1]) for r in vrows])
-        self._vector_index_cache[slot] = vidx
-        while len(self._vector_index_cache) > 4:
-            self._vector_index_cache.popitem(last=False)
-        return vidx
+    def _vector_hits(self, model: str, query: Sequence[float], base_where: str, base_params: list[Any],
+                     k: int) -> list[tuple[str, float]]:
+        """Rank matching vectors in this snapshot. Never share a cache across dimensions."""
+        slot = None
+        if not self._tx_depth:
+            params = list(base_params)
+            if base_where.startswith(_LIVE_SQL.format(a="m")):
+                params[0] = self._expired_count(params[0])
+            generation = (self._conn.total_changes - self._touch_changes, self._q("PRAGMA data_version")[0][0])
+            slot = (model, len(query), base_where, tuple(params), generation)
+            if slot in self._vector_index_cache:
+                self._vector_index_cache.move_to_end(slot)
+                index = self._vector_index_cache[slot]
+                if index is not None:
+                    return index.top_k(query, k)
+                slot = None  # This snapshot already exceeded the cache limit.
+
+        rows = self._conn.execute(
+            "SELECT v.memory_id, v.vec FROM vectors v JOIN memories m ON m.id=v.memory_id "
+            f"WHERE v.model=? AND length(v.vec)=? AND typeof(v.vec)='blob' AND {base_where}",
+            [model, len(query) * 4, *base_params])
+        if slot is None:
+            return _embed.top_k(query, rows, k)
+        hits, index = _embed.rank_vectors(query, rows, k, cache_rows=_classical._INDEX_MAX_ROWS)
+        cache = self._vector_index_cache
+        cache[slot] = index
+        while len(cache) > 4 or sum(i.nbytes for i in cache.values() if i is not None) > _embed.VECTOR_CACHE_BYTES:
+            cache.popitem(last=False)
+        return hits
 
     def _rank_lexical_indexed(
         self,
