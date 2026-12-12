@@ -16,13 +16,19 @@ import operator
 import os
 import urllib.parse
 from array import array
+from functools import cache
 from ipaddress import ip_address
 from typing import Callable, Protocol, Sequence
 
-try:  # optional fast path
-    import numpy as _np  # type: ignore
-except Exception:  # pragma: no cover - numpy is optional
-    _np = None
+
+@cache
+def _numpy():
+    """Leave ordinary commands independent of the optional vector accelerator."""
+    try:
+        import numpy
+    except Exception:
+        return None
+    return numpy
 
 
 class Embedder(Protocol):
@@ -190,8 +196,8 @@ class VectorIndex:
             blobs.append(blob)
         self.mids = mids
         self.dim = dim
-        if _np is not None and mids:
-            self._mat = _np.frombuffer(b"".join(blobs), dtype=_np.float32).reshape(len(mids), dim)
+        if mids and (np := _numpy()) is not None:
+            self._mat = np.frombuffer(b"".join(blobs), dtype=np.float32).reshape(len(mids), dim)
             self._vecs: list[array] = []
         else:
             self._mat = None
@@ -211,12 +217,13 @@ class VectorIndex:
         n = len(self.mids)
         take = min(k, n)
         if self._mat is not None:
-            sims = self._mat @ _np.frombuffer(q.tobytes(), dtype=_np.float32)
+            np = _numpy()
+            sims = self._mat @ np.frombuffer(q.tobytes(), dtype=np.float32)
             if take < n:
-                part = _np.argpartition(-sims, take - 1)[:take]
-                idx = part[_np.argsort(-sims[part])]
+                part = np.argpartition(-sims, take - 1)[:take]
+                idx = part[np.argsort(-sims[part])]
             else:
-                idx = _np.argsort(-sims)
+                idx = np.argsort(-sims)
             mids = self.mids
             return [(mids[int(i)], float(sims[int(i)])) for i in idx]
         mul = operator.mul
@@ -230,14 +237,14 @@ def top_k(query: Sequence[float], rows: list[tuple[str, bytes]], k: int) -> list
         return []
     q = unpack(pack(query))
     take = min(k, len(rows))
-    if _np is not None:
-        mat = _np.frombuffer(b"".join(b for _, b in rows), dtype=_np.float32).reshape(len(rows), -1)
-        sims = mat @ _np.frombuffer(q.tobytes(), dtype=_np.float32)
+    if (np := _numpy()) is not None:
+        mat = np.frombuffer(b"".join(b for _, b in rows), dtype=np.float32).reshape(len(rows), -1)
+        sims = mat @ np.frombuffer(q.tobytes(), dtype=np.float32)
         if take < len(rows):
-            part = _np.argpartition(-sims, take - 1)[:take]
-            idx = part[_np.argsort(-sims[part])]
+            part = np.argpartition(-sims, take - 1)[:take]
+            idx = part[np.argsort(-sims[part])]
         else:
-            idx = _np.argsort(-sims)
+            idx = np.argsort(-sims)
         return [(rows[int(i)][0], float(sims[int(i)])) for i in idx]
     mul = operator.mul
     qlen = len(q)

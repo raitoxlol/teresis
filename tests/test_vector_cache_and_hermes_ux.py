@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,6 +23,27 @@ class _StubEmbedder:
 
 
 class VectorCacheAndFusionTests(unittest.TestCase):
+    def test_lexical_commands_do_not_import_the_optional_accelerator(self) -> None:
+        # Check even on a minimal installation, where the attempted import would fail silently.
+        probe = """
+import sys
+class Trace:
+    def find_spec(self, name, *args):
+        if name == 'numpy':
+            attempts.append(name)
+
+attempts = []
+sys.meta_path.insert(0, Trace())
+from teresis import cli, embed
+assert cli.main(['--db', ':memory:', 'resume']) == 0
+assert not attempts, attempts
+assert embed.top_k([1], [('record', embed.pack([1]))], 1) == [('record', 1.0)]
+assert attempts == ['numpy'], attempts
+"""
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+        subprocess.run([sys.executable, "-S", "-c", probe], env=env, check=True,
+                       stdout=subprocess.DEVNULL, timeout=15)
+
     def test_vector_index_is_scope_isolated_and_invalidates_on_write_and_forget(self) -> None:
         vecs = {
             "alpha secret": [1.0, 0.0, 0.0, 0.0],
