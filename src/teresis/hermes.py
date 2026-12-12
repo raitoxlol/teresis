@@ -495,6 +495,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                               client=self._client)
         # Feedback identity comes from this provider (profile + session), never from tool arguments.
         self._server.reporter = lambda: (f"hermes/{self._identity}", self._session_id)
+        self._server.workflow_writes = self._write_enabled and not self._store.read_only
         self._server.touch = self._write_enabled  # subagent/cron/flush recall writes no bookkeeping
         if embedder and self._write_enabled:
             try:  # approved while this profile was stopped, or learned before owners were recorded

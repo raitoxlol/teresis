@@ -426,21 +426,25 @@ def build_parser() -> argparse.ArgumentParser:
                    help="hold this server to the owner's grants for client ID (see `teresis clients`); "
                         "set it in that agent's MCP config, not from the agent")
 
-    for command, operations in (("handoff", ["offer", "resume", "accept", "submit", "verify"]),
+    for command, operations in (("handoff", ["offer", "offer_review", "list", "resume", "accept", "submit",
+                                              "verify", "approve", "reject"]),
                                 ("decision", ["record", "inspect", "recheck", "list"])):
         w = sub.add_parser(command, help=f"named-client {command} receipts", parents=[common])
         w.add_argument("operation", choices=operations)
         w.add_argument("id", nargs="?", help="task or decision memory ID")
         w.add_argument("--client", required=True, help="registered local client ID")
-        w.add_argument("--scope", required=True, help="exact receipt scope")
+        w.add_argument("-s", "--scope", required=True, help="exact receipt scope")
+        w.add_argument("--limit", type=int, help="maximum rows per page (1–100)")
+        w.add_argument("--offset", type=int, help="number of rows to skip")
         if command == "handoff":
+            w.add_argument("--state", choices=["open", "done", "all"], help="tasks to list (default open)")
             w.add_argument("--expected-sha256", help="accepted UTF-8 artifact digest")
             w.add_argument("--artifact-id", help="artifact receipt to verify or inspect")
             w.add_argument("--content", help="UTF-8 text artifact to submit")
+            w.add_argument("--sha256", help="digest of the draft you reviewed")
+            w.add_argument("--feedback", help="requested changes when rejecting a draft")
         else:
             w.add_argument("--state", choices=["blocked", "supported", "all"], help="current decisions to list")
-            w.add_argument("--limit", type=int, help="maximum rows per page (1–100)")
-            w.add_argument("--offset", type=int, help="number of rows to skip")
             w.add_argument("--basis", type=json.loads, help="JSON array of alternative groups of source checks")
             w.add_argument("--changed-id", help="previous or replacement source receipt")
             w.add_argument("--after", type=int, help="exclusive recheck cursor")
@@ -929,7 +933,7 @@ def main(argv: list[str] | None = None) -> int:
 
             server = Server(store, default_scope=args.scope, client=clean_id(args.client))
             fields = ("operation", "scope", "id", "expected_sha256", "artifact_id", "content",
-                      "basis", "changed_id", "after", "state", "limit", "offset")
+                      "basis", "changed_id", "after", "state", "limit", "offset", "sha256", "feedback")
             payload = {k: getattr(args, k) for k in fields if getattr(args, k, None) is not None}
             _, result = server.call_tool("memory_" + args.cmd, payload)
             print(json.dumps(result, indent=None if args.json else 2, ensure_ascii=False))

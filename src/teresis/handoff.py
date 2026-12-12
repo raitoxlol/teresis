@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import uuid
 
-from . import secrets, threats
+from . import hermes_capture, lessons, provenance, rendering, secrets, threats
+from .memory import Memory
 
 
+_ATTEMPTS = "CREATE INDEX IF NOT EXISTS handoff_attempts ON handoff_artifacts(task_id, attempt);"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS handoffs (
     task_id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
@@ -24,21 +27,88 @@ WHEN OLD.content<>NEW.content AND EXISTS (SELECT 1 FROM handoffs WHERE task_id=O
 BEGIN
     UPDATE handoffs SET task_sha256='' WHERE task_id=OLD.id;
 END;
+""" + _ATTEMPTS + "\n"
+
+_FEEDBACK = """
+CREATE TABLE IF NOT EXISTS handoff_feedback (
+    artifact_id TEXT PRIMARY KEY REFERENCES handoff_artifacts(artifact_id) ON DELETE CASCADE,
+    feedback TEXT NOT NULL
+)
 """
+
+# Digest offers always contain exactly 64 lowercase hex digits. For a review
+# offer the same non-null column instead binds the latest submission, so even
+# replacing both an artifact's content and its own hash invalidates approval.
+_REVIEW = "review:"
+_DONE = ("task_verified", "approved")
 
 
 def digest(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
+def _sha(value, name):
+    if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value):
+        raise ValueError(f"{name} must be a lowercase SHA-256 hex digest")
+    return value
+
+
 def live_memory(store, scope, memory_id):
     if not isinstance(memory_id, str) or not memory_id:
         raise ValueError("expected a memory ID")
     row = store.get(memory_id)
-    if (row is None or row.scope != scope or row.superseded_by or row.deleted_at is not None
+    if (row is None or row.scope != scope or row.superseded_by is not None or row.deleted_at is not None
             or (row.expires_at is not None and row.expires_at <= store.clock())):
         raise ValueError("no active memory with that ID in this scope")
     return row
+
+
+def _safe_task(task):
+    return (task.kind != "episode" and task.source != hermes_capture.NATIVE
+            and isinstance(task.meta, dict) and not task.meta.get("capture_id") and not task.meta.get("native_digest")
+            and 1 <= len(task.id) <= 128 and rendering.prompt_label(task.id) == task.id
+            and not threats.first_threat(task.id) and not provenance.wrapper_shaped(task.id)
+            and not secrets.contains_secret(task.id)
+            and provenance.injectable(task.kind, task.content, task.meta, task.source)[0]
+            and not secrets.contains_secret(task.content))
+
+
+def _task_text(task):
+    return lessons.summary(task.content, task.kind, task.meta)
+
+
+def _mode(offer):
+    return "review" if offer["expected_sha256"].startswith(_REVIEW) else "digest"
+
+
+def _binding(saved):
+    return _REVIEW + digest(f"{saved['artifact_id']}:{saved['sha256']}:{saved['status']}")
+
+
+def _bind(conn, offer, saved):
+    offer["expected_sha256"] = _binding(saved)
+    conn.execute("UPDATE handoffs SET expected_sha256=? WHERE task_id=?", (offer["expected_sha256"], offer["task_id"]))
+
+
+def _same_bytes(saved):
+    return isinstance(saved["content"], str) and digest(saved["content"]) == saved["sha256"]
+
+
+def _intact(offer, saved):
+    if not _same_bytes(saved):
+        return False
+    if saved["status"] == "failed":
+        return True  # A rejected attempt is no longer bound by the current offer.
+    review = _mode(offer) == "review"
+    if review and offer["expected_sha256"] != _binding(saved):
+        return False
+    if saved["status"] == "artifact_verified":
+        return saved["checked_by"] is None
+    if not saved["checked_by"] or saved["checked_by"] == offer["accepted_by"]:
+        return False
+    if review:
+        return saved["status"] == "approved" and saved["checked_by"] == offer["offered_by"]
+    return saved["status"] == "task_verified" and saved["sha256"] == offer["expected_sha256"]
 
 
 def _artifact(conn, task_id, *, artifact_id=None, sha=None):
@@ -55,39 +125,50 @@ def _artifact(conn, task_id, *, artifact_id=None, sha=None):
     return conn.execute(sql + " ORDER BY attempt DESC LIMIT 1", (task_id,)).fetchone()
 
 
-def _submit(conn, task_id, content):
+def _submit(conn, offer, content):
     if not isinstance(content, str) or not 1 <= len(content) <= 4000:
         raise ValueError("content must be 1 to 4000 characters")
-    if threats.first_threat(content) or secrets.redact_secrets(content)[1]:
+    if threats.first_threat(content) or secrets.contains_secret(content):
         raise ValueError("artifact refused by memory content checks")
+    task_id = offer["task_id"]
     sha = digest(content)
+    current = _artifact(conn, task_id)
+    if current and not _intact(offer, current) and current["status"] != "failed":
+        # An integrity failure reported by a read must also allow recovery by
+        # the submitting worker, without requiring approval of damaged bytes.
+        conn.execute("UPDATE handoff_artifacts SET status='failed' WHERE artifact_id=?", (current["artifact_id"],))
+        current = None
     prior = _artifact(conn, task_id, sha=sha)
     if prior:
-        if digest(prior["content"]) == sha:
+        if _same_bytes(prior):
             return prior
         if prior["status"] != "failed":
             raise ValueError("stored artifact failed digest readback")
         conn.execute("UPDATE handoff_artifacts SET sha256=? WHERE artifact_id=?",
                      (f"tampered:{prior['artifact_id']}", prior["artifact_id"]))
-    current = _artifact(conn, task_id)
     if current and current["status"] != "failed":
         raise ValueError("a different artifact is already awaiting verification or verified")
+    conn.execute(_ATTEMPTS)  # Also upgrade pre-inbox workflow databases on the next submission.
     aid = uuid.uuid4().hex
     conn.execute("INSERT INTO handoff_artifacts(artifact_id,task_id,content,sha256,status) "
                  "VALUES (?,?,?,?,'artifact_verified')", (aid, task_id, content, sha))
     saved = _artifact(conn, task_id, artifact_id=aid)
-    if digest(saved["content"]) != sha:
+    if saved["status"] != "artifact_verified" or saved["sha256"] != sha or not _same_bytes(saved):
         raise ValueError("stored artifact failed digest readback")
+    if _mode(offer) == "review":
+        _bind(conn, offer, saved)
     return saved
 
 
 def _verify(conn, offer, aid, client):
+    if _mode(offer) != "digest":
+        raise ValueError("review offers require approve or reject")
     if client == offer["accepted_by"]:
         raise PermissionError("verification requires a client other than the submitting worker")
     if not isinstance(aid, str):
         raise ValueError("expected an artifact ID")
     saved = _artifact(conn, offer["task_id"], artifact_id=aid)
-    live_ok = digest(saved["content"]) == saved["sha256"] == offer["expected_sha256"]
+    live_ok = _same_bytes(saved) and saved["sha256"] == offer["expected_sha256"]
     if saved["checked_by"] is None or (saved["status"] == "task_verified" and not live_ok):
         conn.execute("UPDATE handoff_artifacts SET checked_by=?, status=? WHERE artifact_id=?",
                      (client, "task_verified" if live_ok else "failed", aid))
@@ -95,38 +176,184 @@ def _verify(conn, offer, aid, client):
     return saved
 
 
+def _feedback(conn, aid):
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='handoff_feedback'").fetchone():
+        row = conn.execute("SELECT feedback FROM handoff_feedback WHERE artifact_id=?", (aid,)).fetchone()
+        if row:
+            return row["feedback"]
+    return None
+
+
+def _review(conn, offer, client, operation, args):
+    if _mode(offer) != "review":
+        raise ValueError("digest offers require verify")
+    if client != offer["offered_by"] or client == offer["accepted_by"] or not offer["accepted_by"]:
+        raise PermissionError("only the offering client may review another worker's artifact")
+    note = args.get("feedback")
+    if "feedback" in args:
+        if not isinstance(note, str) or not 1 <= len(note) <= 1000 or not note.strip():
+            raise ValueError("feedback must be 1 to 1000 characters")
+        if (threats.first_threat(note) or secrets.contains_secret(note) or provenance.structural_injected(note)
+                or provenance.wrapper_shaped(note) or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", note)):
+            raise ValueError("feedback refused by memory content checks")
+    aid = args.get("artifact_id")
+    if not isinstance(aid, str) or not aid:
+        raise ValueError("expected an artifact ID")
+    sha = _sha(args.get("sha256"), "sha256")
+    task_id = offer["task_id"]
+    saved = _artifact(conn, task_id, artifact_id=aid)
+    if saved["sha256"] != sha or not _intact(offer, saved):
+        raise ValueError("the stored artifact does not match the reviewed bytes")
+    status = "approved" if operation == "approve" else "failed"
+    if saved["checked_by"] == client and saved["status"] == status:
+        if operation == "reject" and note != _feedback(conn, aid):
+            raise ValueError("this artifact was rejected with different feedback")
+        return saved
+    if (saved["status"] != "artifact_verified" or saved["checked_by"] is not None
+            or _artifact(conn, task_id)["artifact_id"] != aid):
+        raise ValueError("only the current unreviewed artifact may be approved or rejected")
+    conn.execute("UPDATE handoff_artifacts SET checked_by=?, status=? WHERE artifact_id=?", (client, status, aid))
+    if note is not None:
+        conn.execute(_FEEDBACK)
+        conn.execute("INSERT INTO handoff_feedback VALUES (?,?)", (aid, note))
+    saved = _artifact(conn, task_id, artifact_id=aid)
+    if (saved["status"] != status or saved["checked_by"] != client or saved["sha256"] != sha
+            or not _same_bytes(saved) or (note is not None and _feedback(conn, aid) != note)):
+        raise ValueError("stored review failed readback")
+    _bind(conn, offer, saved)
+    return saved
+
+
+def _tasks(store, scope):
+    """Stream safe, current offers and their latest attempt in deterministic order."""
+    from .decisions import live_states
+
+    if not store._q("SELECT 1 FROM sqlite_master WHERE type='table' AND name='handoffs'"):
+        return
+    now = store.clock()
+    support = live_states(store, [scope], now=now)
+    rows = store._conn.execute("""
+        SELECT h.*, m.id, m.scope, m.kind, m.source, m.meta, m.content AS task,
+               a.artifact_id, a.content, a.sha256, a.status, a.checked_by
+        FROM handoffs h JOIN memories m ON h.task_id=m.id
+        LEFT JOIN handoff_artifacts a ON a.attempt=(
+            SELECT MAX(attempt) FROM handoff_artifacts WHERE task_id=h.task_id)
+        WHERE m.scope=? AND m.superseded_by IS NULL AND m.deleted_at IS NULL
+          AND (m.expires_at IS NULL OR m.expires_at>?)
+        ORDER BY m.created_at, m.id
+    """, (scope, now))
+    for row in rows:
+        if row["task_sha256"] != digest(row["task"]):
+            continue
+        task = Memory.from_row(dict(row, content=row["task"]))
+        if not _safe_task(task):
+            continue
+        status = "planned"
+        if row["artifact_id"] is not None:
+            status = row["status"] if _intact(row, row) else "failed"
+        blocked = support.get(task.id) is False
+        title = rendering.trim(rendering.prompt_text(_task_text(task)), 160)
+        if threats.first_threat(title) or secrets.contains_secret(title):
+            continue
+        yield {"id": task.id, "task": None if blocked else title,
+               "mode": _mode(row), "status": status, "accepted_by": row["accepted_by"],
+               "offered_by": row["offered_by"], "needs_recheck": blocked, "artifact_id": row["artifact_id"]}
+
+
+def _done(item):
+    return item["status"] in _DONE and not item["needs_recheck"]
+
+
+def _action(item, client, writable):
+    if item["needs_recheck"]:
+        return "inspect"
+    if _done(item):
+        return "done"
+    if not writable:
+        return "read"
+    worker = item["accepted_by"]
+    reviewer = item["mode"] == "review" and item["offered_by"] == client
+    if not worker:
+        return "wait" if reviewer else "accept"
+    if item["status"] == "artifact_verified":
+        if item["mode"] == "review":
+            return "review" if reviewer else "wait"
+        return "wait" if worker == client else "verify"
+    if worker == client:
+        return "retry" if item["status"] == "failed" else "submit"
+    return "wait"
+
+
+def inbox(store, scope, client, *, writable, state="open", limit=20, offset=0):
+    """Caller holds the grant-checked read snapshot. Never expose artifact text or digests."""
+    if state not in ("open", "done", "all"):
+        raise ValueError("state must be open, done or all")
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("limit must be an integer from 1 to 100")
+    if type(offset) is not int or not 0 <= offset < 2**63:
+        raise ValueError("offset must be a nonnegative integer")
+    items = []
+    total = used = 0
+    for item in _tasks(store, scope):
+        if state != "all" and _done(item) != (state == "done"):
+            continue
+        total += 1
+        if total <= offset or len(items) >= limit or used >= 18_000:
+            continue
+        item["action"] = _action(item, client, writable)
+        used += len(json.dumps(item, ensure_ascii=False)) + 2
+        if used <= 18_000:
+            items.append(item)
+    end = offset + len(items)
+    return {"items": items, "total": total, "more": end < total, "next_offset": end if end < total else None}
+
+
+def _implicit_id(store, scope):
+    pending = sole = None
+    for index, item in enumerate(_tasks(store, scope)):
+        sole = item["id"] if index == 0 else None
+        if not _done(item):
+            if pending is not None:
+                raise ValueError("multiple pending handoffs in scope; resume with an explicit id")
+            pending = item["id"]
+    if pending or sole:
+        return pending or sole
+    raise ValueError("resume without id requires one pending handoff or one active handoff in scope")
+
+
 def run(store, scope, client, operation, args):
     """Caller holds the grant-checked transaction. Retries bind to immutable IDs and bytes."""
     from .decisions import support
 
+    if "feedback" in args and operation != "reject":
+        raise ValueError("feedback is only accepted when rejecting an artifact")
     task_id = args.get("id")
     if operation == "resume" and task_id is None:
-        rows = store._q("SELECT m.id, m.content, h.task_sha256 FROM handoffs h JOIN memories m ON h.task_id=m.id "
-                        "WHERE m.scope=? AND m.superseded_by IS NULL AND m.deleted_at IS NULL "
-                        "AND (m.expires_at IS NULL OR m.expires_at>?) ORDER BY m.id",
-                        (scope, store.clock()))
-        active = [r["id"] for r in rows if r["task_sha256"] == digest(r["content"])]
-        if len(active) != 1:
-            raise ValueError("resume without id requires exactly one active handoff in scope")
-        task_id = active[0]
+        task_id = _implicit_id(store, scope)
     task = live_memory(store, scope, task_id)
+    if not _safe_task(task):
+        raise ValueError("no active task with that ID in this scope")
     conn = store._conn
-    if operation == "offer":
-        expected = args["expected_sha256"]
-        if not isinstance(expected, str) or not re.fullmatch("[0-9a-f]{64}", expected):
-            raise ValueError("expected_sha256 must be a lowercase SHA-256 hex digest")
+    if operation in ("offer", "offer_review"):
+        expected = _REVIEW if operation == "offer_review" else _sha(args.get("expected_sha256"), "expected_sha256")
         conn.execute("INSERT INTO handoffs(task_id,task_sha256,expected_sha256,offered_by) VALUES (?,?,?,?) "
                      "ON CONFLICT(task_id) DO NOTHING", (task_id, digest(task.content), expected, client))
     offer = conn.execute("SELECT * FROM handoffs WHERE task_id=?", (task_id,)).fetchone()
     if not offer or offer["task_sha256"] != digest(task.content):
         raise ValueError("no current handoff for this task text")
+    offer = dict(offer)
+    mode = _mode(offer)
     if operation == "offer" and offer["expected_sha256"] != expected:
         raise ValueError("this task already has a different acceptance digest")
+    if operation == "offer_review" and (mode != "review" or client != offer["offered_by"]):
+        raise ValueError("this task already has a different offer")
     supported = support(store, task_id)
-    if operation in ("accept", "submit", "verify") and supported is False:
+    if operation in ("accept", "submit", "verify", "approve", "reject") and supported is False:
         raise ValueError("the declared task basis needs recheck")
     worker = offer["accepted_by"]
     if operation == "accept":
+        if mode == "review" and client == offer["offered_by"]:
+            raise PermissionError("the offering client cannot accept its own review task")
         if worker and worker != client:
             raise ValueError("another worker already accepted this task")
         if worker is None:
@@ -136,18 +363,24 @@ def run(store, scope, client, operation, args):
     if operation == "submit":
         if worker != client:
             raise PermissionError("only the worker who accepted the task may submit its artifact")
-        current = _submit(conn, task_id, args["content"])
+        current = _submit(conn, offer, args["content"])
     elif operation == "verify":
         current = _verify(conn, offer, args["artifact_id"], client)
+    elif operation in ("approve", "reject"):
+        current = _review(conn, offer, client, operation, args)
     else:
         current = _artifact(conn, task_id, artifact_id=args.get("artifact_id"))
     if current:
         artifact = dict(current)
-        if (digest(artifact["content"]) != artifact["sha256"]
-                or (artifact["status"] == "task_verified" and artifact["sha256"] != offer["expected_sha256"])):
+        if not _intact(offer, artifact):
             artifact["status"] = "failed"
+            artifact.pop("content")
+        elif mode == "review" and artifact["status"] == "failed" and operation in ("submit", "resume", "reject"):
+            if note := _feedback(conn, artifact["artifact_id"]):
+                artifact["feedback"] = note
     else:
         artifact = {"status": "planned", "artifact_id": None}
-    return {"id": task_id, "task": task.content, "offered_by": offer["offered_by"],
-            "accepted_by": worker, "needs_recheck": supported is False, "expected_sha256": offer["expected_sha256"],
+    return {"id": task_id, "task": _task_text(task), "offered_by": offer["offered_by"], "mode": mode,
+            "accepted_by": worker, "needs_recheck": supported is False,
+            "expected_sha256": offer["expected_sha256"] if mode == "digest" else None,
             **artifact}

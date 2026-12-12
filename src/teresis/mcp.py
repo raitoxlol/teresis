@@ -288,8 +288,11 @@ TOOLS: list[dict[str, Any]] = [
 # Only a launcher-named client can publish or inspect local workflow receipts.
 # Keep the same schemas and permissions across stdio, CLI and the Hermes dispatcher.
 _WORKFLOW_ARGS = {
-    "memory_handoff": {"offer": {"id", "expected_sha256"}, "accept": {"id"}, "submit": {"id", "content"},
-                       "verify": {"id", "artifact_id"}, "resume": set()},
+    "memory_handoff": {
+        "offer": {"id", "expected_sha256"}, "offer_review": {"id"}, "list": set(), "resume": set(),
+        "accept": {"id"}, "submit": {"id", "content"}, "verify": {"id", "artifact_id"},
+        "approve": {"id", "artifact_id", "sha256"}, "reject": {"id", "artifact_id", "sha256"},
+    },
     "memory_decision": {"record": {"id", "basis"}, "inspect": {"id"}, "recheck": set(), "list": set()},
 }
 _WORKFLOW_READS = {"resume", "inspect", "recheck", "list"}
@@ -305,10 +308,13 @@ WORKFLOW_TOOLS = [
             "scope": _SCOPE, "id": {"type": "string", "description": "Existing task or decision memory ID."},
             **properties}, "required": ["operation"], "additionalProperties": False}}
     for name, description, properties in (
-        ("memory_handoff", "Offer a task with its expected digest, resume, accept, submit UTF-8 text, "
-         "or independently verify one saved artifact.", {
+        ("memory_handoff", "List open tasks and next actions. Offer a task with a known digest (offer), or "
+         "ask another client to write a draft (offer_review). Accept and submit UTF-8 text. Independently "
+         "verify a digest, or resume a draft and use its artifact_id and sha256 to approve or reject as requester.", {
              "expected_sha256": {"type": "string"}, "artifact_id": {"type": "string"},
-             "content": {"type": "string", "maxLength": 4000}}),
+             "sha256": {"type": "string"}, "content": {"type": "string", "maxLength": 4000},
+             "feedback": {"type": "string", "maxLength": 1000, "description": "Requested changes on rejection."},
+             "state": {"type": "string", "enum": ["open", "done", "all"]}, **_PAGE}),
         ("memory_decision", "Record sufficient sets of source checks. List live blockers including expiry, inspect a basis "
          "or recheck supported-to-unsupported changes after a cursor or by changed receipt.", {
              "basis": {"type": "array", "items": {"type": "array", "items": _TERM}},
@@ -723,6 +729,7 @@ class Server:
         self.client_name: str | None = None  # from initialize.clientInfo.name
         self.client = _clients.clean_id(client) if client else None
         self._grants: _clients.Grants | None = None  # snapshot for the current call
+        self.workflow_writes = not store.read_only
         self.touch = True  # recall bookkeeping (access counts); off for read-only callers
 
     def _scope_ok(self, scope: str) -> bool:
@@ -915,7 +922,7 @@ class Server:
             raise ValueError("unknown operation")
         required = _WORKFLOW_ARGS[name][op]
         optional = {"resume": {"id", "artifact_id"}, "recheck": {"changed_id", "after"},
-                    "list": {"state", "limit", "offset"}}.get(op, set())
+                    "list": {"state", "limit", "offset"}, "reject": {"feedback"}}.get(op, set())
         if not required <= args.keys() or args.keys() - required - optional - {"scope", "operation"}:
             raise ValueError(f"invalid arguments for {op}; required fields: {', '.join(sorted(required))}")
         scope = args.get("scope", self.write_scope)
@@ -927,6 +934,8 @@ class Server:
             self._grants = _clients.load_or_deny(self.store, self.client)
             self._require_scopes(scope)
             if write:
+                if not self.workflow_writes:
+                    raise PermissionError("workflow writes are disabled")
                 self._require_write(scope)
             if op not in ("recheck", "list"):
                 has_table = decisions.installed(self.store)
@@ -937,10 +946,15 @@ class Server:
                     "AND name IN ('decision_expire','handoff_subject_edit')"
                 )[0][0] < 2):
                     _execute_schema(self.store._conn, handoff.SCHEMA + decisions.SCHEMA)
-            if name == "memory_handoff":
+            if op == "list":
+                options = {k: args[k] for k in optional if k in args}
+                if name == "memory_handoff":
+                    data = handoff.inbox(self.store, scope, self.client,
+                                         writable=self.workflow_writes and self._write_ok(scope), **options)
+                else:
+                    data = decisions.review_queue(self.store, scope, **options)
+            elif name == "memory_handoff":
                 data = handoff.run(self.store, scope, self.client, op, args)
-            elif op == "list":
-                data = decisions.review_queue(self.store, scope, **{k: args[k] for k in optional if k in args})
             elif op == "record":
                 data = decisions.record(self.store, scope, args["id"], args["basis"])
             elif op == "inspect":
