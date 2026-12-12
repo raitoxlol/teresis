@@ -383,7 +383,7 @@ Run [`bench/local_workloads.py`](../bench/local_workloads.py) in a fresh process
 The script uses a temporary SQLite file and works offline.
 
 ```bash
-for task in reads project conflicts digest transfer backfill; do
+for task in reads project conflicts digest transfer backfill vectors; do
     PYTHONPATH=src python3 bench/local_workloads.py --case "$task" --repeats 3
 done
 ```
@@ -405,7 +405,14 @@ earlier mark. Dropping the previous mark is outside the timing. For a larger run
 `backfill` measures local indexing with synthetic two-dimensional vectors. It excludes
 model and network time. Use `--rows` to change the store size.
 
+`vectors` runs a 256-dimensional search with the five winning records at the end of the
+input. The script checks their order on each run. Use `--rows 20000` to measure a warm
+index and `--rows 30000` to exercise the streaming path. Run it once with a standard
+installation and once with the optional `fast` extra. The `numpy` field records which path
+ran. For comparisons, use the same number of BLAS threads in both revisions.
+
 The medians exclude setup and one warm-up. On Linux, `peak_process_mib` includes setup.
-`peak_python_mib` measures Python allocations during a separate payload run. To compare
+`peak_python_mib` measures traced allocations during a separate warmed operation. It excludes
+memory already retained by an index and may omit native-library allocations. To compare
 revisions, use the same interpreter, script and inputs, and change `PYTHONPATH` to point
 to each revision's `src` directory.

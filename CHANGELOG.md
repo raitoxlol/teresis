@@ -8,6 +8,7 @@
 - **Citation checks.** Recheck a saved brief, Ask answer or JSON report in Studio or with `teresis citations`. The `memory_check_citations` tool accepts IDs and revisions. Each reference is current, edited, replaced or unavailable. These checks never return the old text.
 - **Teresis Studio.** Try `teresis ui --demo` for a disposable practice project. Studio adds a project overview, Ask, checkpoint comparisons, copy controls and restore previews. It checks for intervening edits before committing changes.
 - **Conflict review.** Compare competing citations directly in Ask. Keep one version or keep both, then reopen a kept pair in Studio or the owner CLI. Reopening checks the current versions and the original dismissal.
+- **Shared block editing.** Create a pinned note, append a line or adjust its character budget in Studio. CLI, Python and agent clients can require a free name or check the current revision before saving. Named CLI clients can list and edit their own scopes.
 - **Merged histories.** Follow every direct predecessor of a kept memory with `history --parents` or `memory_history`. Studio lets you inspect each path separately and opens long histories in smaller sections.
 - **Version restore.** `teresis restore` previews an eligible earlier version. Apply its token to create a fresh version while preserving history, current controls and the earliest expiry.
 - **Agent handoffs.** Named clients can find open work, submit a text artifact and verify its exact digest or request a review. A requester approves or returns the exact draft they inspected.
@@ -20,6 +21,8 @@
 - **Focused context.** Use `context --no-inherit --no-background --json` for pins and task matches in one scope, with token counts, IDs and revisions. The same controls are available through `memory_context` and Python.
 
 ### Changed
+- Local reports including `resume`, `get`, `timeline` and `blocks list` open the database read-only and skip model setup. First reads leave missing or empty files untouched.
+- NumPy loads on the first vector calculation. Large searches stream matching rows in batches and smaller indexes share a 256 MiB vector allowance per store.
 - Short cited lookups use the full-text index and rank by the words visible to the reader. Trigram search avoids a separate index lookup for each candidate and gram. Source changes recheck only affected support groups. Ask and the conflict list skip unrelated dismissed pairs.
 - Prompt budgets cover headings, pins and citations. The recall index charges for previews. `memory_get` returns up to 4,000 characters per record and lists `remaining_ids` for the next call. Only displayed records receive access credit.
 - Timeline, context, review, conflict detection and digest generation do less work on large stores. Existing databases gain optional read indexes on the next writable open. The schema version stays at 4.
@@ -27,6 +30,8 @@
 - JSONL and scoped sync exports read records and deletions from a single snapshot. Embedding backfill resumes after each batch.
 
 ### Fixed
+- A block name always selects its exact scope. Appends respect the existing limit, check the combined text and refuse a changed block or a revoked grant after embedding.
+- Vector search keeps equal scores in input order across batches and skips stored vectors with a different dimension.
 - Timelines skip unavailable Hermes messages. Receipts omit search-only lesson text. Compact replies hide internal review and embedding state.
 - Large Unicode statements fit in `memory_get` alongside missing IDs when the combined reply fits. JSONL restores keep capture aliases in the accepted scope and report the actual insert count.
 - Hard deletion removes extracted relations. `maintain` clears orphaned relations left by earlier versions. Sync edits invalidate stale search data, and a late embedding cannot replace a newer version's data.

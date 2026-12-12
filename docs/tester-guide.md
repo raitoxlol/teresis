@@ -22,7 +22,15 @@ meeting was revised and two records were added. Open the North Pier meeting, use
 **Preview restore** and save Friday as a new version. Check that Saturday remains
 in the history. In **Ask**, try the ferry and ticket booth questions. The ferry has a
 cited departure time. The booth has two competing colours. Check that **Copy citations**
-keeps the warning with both records. Stop the server with Ctrl+C to discard the project.
+keeps the warning with both records.
+
+In **Blocks**, create a note called `route` with a limit of 64 characters. Try one extra
+character and check that the form keeps the text and disables **Save block**. Save a short
+note. Open it for editing in two tabs. Use **Add a line** in one tab, then try to save
+the older draft in the other. The older form should retain your text and report the change.
+Refresh and confirm that only the appended version was saved.
+
+Stop the server with Ctrl+C to discard the project.
 
 For the same workflow in a temporary SQLite file, run `python examples/project_resume.py`.
 

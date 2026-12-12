@@ -65,7 +65,7 @@ In **Resume**, compare `before-fieldwork` to see the new Saturday meeting time.
 Ask **“When does the last ferry leave?”** and open the citation. Ask **“What color is the
 ticket booth?”** to see the two records that disagree. Try **Copy brief**, edit the
 meeting, then paste the brief into **Check citations** to find the replacement.
-Changes disappear when you stop Studio. Your own database stays closed.
+Open **Blocks** to pin a travel note and add a line. Changes disappear when you stop Studio. Your own database stays closed.
 
 For a real project, [save a checkpoint and compare changes](docs/guide.md#return-to-a-project),
 [review a draft from another agent](docs/guide.md#handing-a-task-to-another-client) or
@@ -103,7 +103,7 @@ What you get:
 | **Search that forgives** | BM25 with stemming, plus trigram matching for typos (`postgress` finds PostgreSQL). |
 | **Optional meaning search** | Set `TERESIS_EMBED` to Ollama or any OpenAI-compatible server to match paraphrases. |
 | **Saved dates** | Use `recall --since 2026-03-01 --until 2026-04-01` to find versions saved in March. |
-| **Core blocks** | Pin named notes for a scope. `blocks list -s project/atlas` shows their contents and estimated token counts. |
+| **Core blocks** | [Edit shared notes](docs/guide.md#edit-a-shared-block) in Studio or from your agent. Check the character budget and keep another writer’s changes intact. |
 | **Prompt budgets** | `context --budget 800 --json` reports the included IDs and revisions. Pins get first priority. |
 | **Entities and relations** | Facts that name the same thing link up, so multi-hop questions work. |
 | **Safe by default** | API keys, tokens and passwords are redacted before storage. Recalled memory is marked as records, not instructions. |

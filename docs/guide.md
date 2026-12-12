@@ -64,6 +64,39 @@ gives the `id`, `revision`, `scope` and `section` in prompt order. Sections are 
 `relevant` and `background`. If nothing fits, the prompt is empty and the token count is zero.
 Only records in the prompt receive access credit. Reads by named clients leave counts unchanged.
 
+### Edit a shared block
+
+Use **Blocks → New block** in Studio to pin a note. Open it and choose **Edit block** to
+replace the text or change its character limit. **Add a line** appends text after a newline.
+The counter includes the newline and counts each Unicode code point once. When a second tab
+saves first, Studio keeps your unsaved draft in the form. Copy the draft before closing the
+form, then refresh and review the new version.
+
+In a terminal, read the `review` block from the example above and append only if it
+still has that revision.
+
+```bash
+revision=$(teresis blocks get review -s project/atlas --json | \
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["revision"])')
+teresis blocks append review "Test the rollback on a copy first." -s project/atlas --expected-revision "$revision"
+teresis blocks list -s project/atlas --no-inherit
+```
+
+- `blocks set NAME TEXT --expect-new` reserves a free name. Names are lowercase and spaces
+  become hyphens. The default scope is `user`. A list includes readable parent scopes unless
+  you use `--no-inherit`. Get, set, append and delete address just one scope.
+- New blocks allow 1,200 characters. Supply `--max-chars` from 64 to 4,000 to change the
+  limit. Later writes keep the chosen limit. A change to the text or limit creates a version.
+  Use `blocks` for named notes. The `block.` key prefix is reserved for them.
+- Use `--expected-revision` with `set`, `append` or `delete` to refuse a stale write. A
+  delete permanently removes all block versions with this name in this scope, including
+  ones you previously forgot. Studio’s **Forget** removes a block from active recall and
+  keeps its history. A newly created block can reuse the name.
+- For agents, pass `action` and `name` to `memory_blocks`. Use `expect_new: true` to create,
+  `expected_revision` from `get` to edit, and `inherit: false` for an exact `list`.
+  In Python, `store.get_block`, `store.set_block` and `store.delete_block` accept the same
+  name and scope. Pass `append=True` to `set_block` to add a line.
+
 ## Return to a project
 
 A checkpoint marks the records visible to you in one exact scope. Run this example in a
@@ -672,7 +705,7 @@ What is not: this is enforcement at Teresis' entry points inside one OS account,
 boundary. A process running as your user can open the SQLite file directly or edit its own launch
 config. Use separate database files and OS permissions when that matters. The owner CLI can opt into these grants
 with `teresis --client ID` before a supported command. For `ask`, `why`, `resume`, `changes`,
-`citations`, `checkpoint` and `restore`, the flag can also follow the command. `handoff` and `decision`
+`citations`, `blocks`, `checkpoint` and `restore`, the flag can also follow the command. `handoff` and `decision`
 require `--client ID` after the command. HTTP uses a shared token and has no client identity.
 Export and sync omit grants.
 
@@ -836,6 +869,15 @@ teresis embed                                                              # bac
 ```
 
 If the embedder is down, writes still succeed without a vector, and `teresis embed` backfills them later.
+
+Vector search matches the configured model and query dimensions. The optional `fast` extra
+loads NumPy on the first vector calculation. A store can retain up to four search indexes
+with a combined 256 MiB of packed vectors. A search over more than 25,000 matching rows,
+or a set too large for the cache, uses batches. These limits cover vector data. Account for
+record IDs, SQLite, the first batch and temporary results separately.
+
+Local reports including `get`, `timeline`, `history`, `resume`, `ask`, `changes`, `citations`,
+`blocks list` and `blocks get` can run without loading an embedding or reranking provider.
 
 ## Optional local reranker
 
