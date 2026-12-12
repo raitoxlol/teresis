@@ -272,6 +272,26 @@ class CaptureTests(unittest.TestCase):
         self.p.on_pre_compress([{"role": "user", "content": text}], require_checkpoint=True)
         self.assertFalse(self.call(self.p, "memory_recall", query="violet")["memories"])
 
+    def test_session_learning_skips_forgotten_turns_and_keeps_unseen_turns(self):
+        self.p._config.update(learn_on_session_end=True)
+        forgotten = "I prefer violet tickets for every Atlas review."
+        self.turn(forgotten, REPLY)
+        self.p._store.forget(self.found(forgotten, "violet").id, hard=True)
+        self.p.on_session_end([{"role": "user", "content": forgotten},
+                               {"role": "user", "content": "I prefer detailed headings."}])
+        candidates = [r["content"] for r in self.p._store.export() if r["kind"] == "candidate"]
+        self.assertEqual(candidates, ["I prefer detailed headings."])
+
+    def test_session_learning_skips_unavailable_native_turn(self):
+        self.p._config.update(learn_on_session_end=True)
+        text = "I prefer violet tickets for every Atlas review."
+        path = self.native_messages([("user", text)])
+        self.turn(text, REPLY)
+        self.assertEqual(self.found(text, "violet").source, "hermes:native-dialogue")
+        path.unlink()
+        self.p.on_session_end([{"role": "user", "content": text}])
+        self.assertFalse(any(r["kind"] == "candidate" for r in self.p._store.export()))
+
     def test_withdrawn_source_rejects_later_backup_and_peer_revision(self):
         self.turn(REQUEST, REPLY, messages=self.receipt(FAILURE))
         receipt = self.found(FAILURE, "amber")

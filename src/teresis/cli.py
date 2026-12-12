@@ -10,11 +10,15 @@ import shlex
 import sqlite3
 import sys
 import tempfile
+from dataclasses import replace
 
 from . import __version__
+from . import clients as _clients
 from . import dream
+from . import lessons as _lessons
+from . import rendering as _rendering
 from .diff import word_diff
-from .store import MemoryStore, default_db_path
+from .store import MemoryStore, default_db_path, scope_chain
 from .temporal import parse_as_of
 from .text import error_text
 
@@ -30,7 +34,10 @@ def _print_mems(mems, as_json: bool, show_diff: bool = False) -> None:
         meta = f"{m.kind} · {m.scope}" + (f" · key={m.key}" if m.key else "")
         score = f" · {m.score:.3f}" if m.score is not None else ""
         state = " · SUPERSEDED" if m.superseded_by else (" · DELETED" if m.deleted_at else "")
-        print(f"{m.id}  [{meta}{score}{state}]\n    {m.content}")
+        content = m.content
+        if _lessons.fields(m.kind, m.meta):
+            content = _rendering.memory_content(m).replace("\n", "\n  ")
+        print(f"{m.id}  [{meta}{score}{state}]\n    {content}")
         if show_diff and previous is not None:
             changes = word_diff(previous.content, m.content)
             if changes:
@@ -38,6 +45,40 @@ def _print_mems(mems, as_json: bool, show_diff: bool = False) -> None:
         previous = m
         if m.why:
             print(f"    why: {m.why}")
+
+
+def _visible_versions(store, mems, allowed):
+    if allowed is None:
+        return mems
+    out = []
+    for m in mems:
+        successor = store.get(m.superseded_by) if m.superseded_by else None
+        superseded_by = None if (m.superseded_by and (successor is None or not allowed(successor.scope))) else m.superseded_by
+        meta = dict(m.meta) if isinstance(m.meta, dict) else {}
+        for k in ("source_file", "vault_path", "vault_root"):
+            meta.pop(k, None)
+        if "conflicts_with" in meta:
+            visible = [cid for cid in (meta.get("conflicts_with") or ())
+                       if (cm := store.get(str(cid))) is not None and not cm.deleted_at and allowed(cm.scope)]
+            if visible:
+                meta["conflicts_with"] = visible
+            else:
+                meta.pop("conflicts_with", None)
+        if "corrected_by" in meta:
+            cb = meta["corrected_by"]
+            if isinstance(cb, str):
+                cm = store.get(cb)
+                if cm is None or cm.deleted_at or not allowed(cm.scope):
+                    meta.pop("corrected_by", None)
+            elif isinstance(cb, list):
+                visible = [cid for cid in cb
+                           if (cm := store.get(str(cid))) is not None and not cm.deleted_at and allowed(cm.scope)]
+                if visible:
+                    meta["corrected_by"] = visible
+                else:
+                    meta.pop("corrected_by", None)
+        out.append(replace(m, superseded_by=superseded_by, meta=meta))
+    return out
 
 
 def _open_store(args):
@@ -210,6 +251,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="teresis", description="Local long-term memory for agents.")
     p.add_argument("--db", default=None, help="database path (default $TERESIS_DB or ~/.local/share/teresis/memory.db)")
     p.add_argument("--json", action="store_true", default=False, help="machine-readable output")
+    p.add_argument("--client", dest="acting_client", metavar="ID",
+                   help="use owner-granted scopes for direct memory and vault commands")
     p.add_argument("--version", action="version", version=f"teresis {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -223,6 +266,22 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--pin", action="store_true")
     r.add_argument("--ttl-days", type=float)
     r.add_argument("--source")
+    r.add_argument("--trigger", help="when a lesson applies")
+    r.add_argument("--step", dest="steps", action="append", help="lesson step, repeat in order")
+    r.add_argument("--check", dest="checks", action="append", help="lesson verification, repeat as needed")
+    r.add_argument("--why", help="reasoning behind a lesson")
+    r.add_argument("--dead-end", dest="dead_ends", action="append", help="rejected lesson approach and its reason")
+    r.add_argument("--when", help="observed condition for an accountable lesson")
+    r.add_argument("--how", action="append", help="accountable lesson step, repeat in order")
+    r.add_argument("--lesson-source", help="evidence or citation for an accountable lesson")
+    r.add_argument("--exception", help="condition that blocks application of an accountable lesson")
+
+    le = sub.add_parser("lesson", help="evaluate or revoke a lesson", parents=[common])
+    le.add_argument("action", choices=["evaluate", "revoke"])
+    le.add_argument("id")
+    le.add_argument("--observed", default="", help="confirmed condition to match")
+    le.add_argument("--exception-present", action=argparse.BooleanOptionalAction, default=None)
+    le.add_argument("--expected-revision", help="check this revision before revoking")
 
     q = sub.add_parser("recall", help="search memories", parents=[common])
     q.add_argument("query", nargs="?", default="")
@@ -322,6 +381,22 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--client", metavar="ID",
                    help="hold this server to the owner's grants for client ID (see `teresis clients`); "
                         "set it in that agent's MCP config, not from the agent")
+
+    for command, operations in (("handoff", ["offer", "resume", "accept", "submit", "verify"]),
+                                ("decision", ["record", "inspect", "recheck"])):
+        w = sub.add_parser(command, help=f"named-client {command} receipts", parents=[common])
+        w.add_argument("operation", choices=operations)
+        w.add_argument("id", nargs="?", help="task or decision memory ID")
+        w.add_argument("--client", required=True, help="registered local client ID")
+        w.add_argument("--scope", required=True, help="exact receipt scope")
+        if command == "handoff":
+            w.add_argument("--expected-sha256", help="accepted UTF-8 artifact digest")
+            w.add_argument("--artifact-id", help="artifact receipt to verify or inspect")
+            w.add_argument("--content", help="UTF-8 text artifact to submit")
+        else:
+            w.add_argument("--basis", type=json.loads, help="JSON array of alternative groups of source checks")
+            w.add_argument("--changed-id", help="previous or replacement source receipt")
+            w.add_argument("--after", type=int, help="exclusive recheck cursor")
 
     cl = sub.add_parser("clients", help="owner control: which agent clients may read or write which scopes",
                         parents=[common])
@@ -464,6 +539,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     p = build_parser()
     args = p.parse_args(argv)
+    if args.acting_client is not None and args.cmd not in (
+            "remember", "recall", "get", "timeline", "context", "update", "forget", "history", "vault", "review",
+            "lesson"):
+        p.error(f"--client cannot be used with {args.cmd}; MCP launchers use serve --client ID")
     if args.cmd == "bench":
         from .bench import main as bench_main
 
@@ -609,20 +688,75 @@ def main(argv: list[str] | None = None) -> int:
         print(f"teresis: {error_text(exc)}", file=sys.stderr)
         return 1
     try:
+        grants = _clients.load(store, args.acting_client) if args.acting_client is not None else None
+        can_read = grants.can_read if grants else None
+        can_write = grants.can_write if grants else None
+        scope = getattr(args, "scope", None)
+        if grants and scope is not None:
+            scope = _clients.clean_scope(scope)
+            if not can_read(scope):
+                raise PermissionError("scope is outside this client's read grants")
+        if grants and args.cmd in ("remember", "forget", "vault"):
+            if args.cmd == "vault" and not scope:
+                raise ValueError("named client vault commands require --scope")
+            writing = args.cmd != "vault" or args.vault_cmd == "import"
+            if writing and scope is not None and not can_write(scope):
+                raise PermissionError("scope is outside this client's write grants")
+        if grants and args.cmd in ("update", "forget") and args.id:
+            target = store.get(args.id)
+            if target is None or not can_read(target.scope):
+                raise PermissionError("memory is outside this client's scopes")
+            if not can_write(target.scope):
+                raise PermissionError("scope is outside this client's write grants")
         if args.cmd == "remember":
+            lesson = {field: getattr(args, field) for field in ("trigger", "steps", "checks", "why", "dead_ends")
+                      if getattr(args, field) is not None}
+            accountable = {"when": args.when, "how": args.how, "source": args.lesson_source,
+                           "exception": args.exception}
+            if any(value is not None for value in accountable.values()):
+                lesson.update({field: value for field, value in accountable.items() if value is not None})
+                if "checks" in lesson:
+                    lesson["check"] = lesson.pop("checks")
+            meta = {"origin": "user-explicit-tool", "trust": "human"}
+            if grants:
+                meta = {"origin": "assistant-tool", "trust": "assistant", "client": grants.client}
+            if lesson:
+                meta["lesson"] = _lessons.normalize(args.kind, lesson)
             r = store.remember(
-                args.content, scope=args.scope, kind=args.kind, key=args.key, tags=args.tag,
+                args.content, scope=scope, kind=args.kind, key=args.key, tags=args.tag,
                 importance=args.importance, pinned=args.pin, ttl_days=args.ttl_days, source=args.source,
-                meta={"origin": "user-explicit-tool", "trust": "human"},
+                meta=meta,
             )
             print(json.dumps(r.to_dict()) if args.json else f"{r.status} {r.id}" +
                   (f" (replaced {', '.join(r.replaced)})" if r.replaced else ""))
+        elif args.cmd == "lesson":
+            if args.action == "evaluate":
+                result = store.evaluate_lesson(args.id, observed=args.observed,
+                                               exception_present=args.exception_present, allowed=can_read)
+            else:
+                result = store.revoke_lesson(args.id, expected_revision=args.expected_revision, allowed=can_write)
+            if args.json:
+                print(json.dumps(result))
+            else:
+                print(result["status"])
+                for label, value in _lessons.lines(result):
+                    print(f"  {label}: {value}")
+                if result.get("reason"):
+                    print(result["reason"])
         elif args.cmd == "recall":
             more: list = []
+            inherit = not args.no_inherit
+            if grants:
+                scopes = [scope] if scope else grants.scopes
+                scope = list(dict.fromkeys(s for root in scopes for s in (scope_chain(root) if inherit else [root])
+                                           if can_read(s)))
+                inherit = False
             mems = store.recall(
-                args.query, scope=args.scope, inherit=not args.no_inherit, k=args.k, kinds=args.kind,
+                args.query, scope=scope, inherit=inherit, k=args.k, kinds=args.kind,
                 tags=args.tag, budget_tokens=args.budget, as_of=args.as_of, explain=args.explain, rest=more,
+                touch=grants is None,
             )
+            mems = _visible_versions(store, mems, can_read)
             if args.index:
                 from . import mcp as _mcp
 
@@ -630,7 +764,7 @@ def main(argv: list[str] | None = None) -> int:
                 cost = _mcp.recall_cost(text, mems, more)
                 if args.json:
                     print(json.dumps({"index": [{"id": m.id, "kind": m.kind, "scope": m.scope,
-                                                 "summary": _mcp._summary(m.content),
+                                                 "summary": _mcp._summary(_lessons.summary(m.content, m.kind, m.meta)),
                                                  "tokens": _mcp.full_tokens(m)} for m in mems],
                                       "cost": cost}, indent=2))
                 else:
@@ -640,18 +774,18 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "get":
             found, missing = [], []
             for ref in dict.fromkeys(args.ids):
-                m = store.resolve_uri(ref)
+                m = store.resolve_uri(ref, allowed=can_read)
                 if m and not m.deleted_at:
                     found.append(m)
                 else:
                     missing.append(ref)
-            _print_mems(found, args.json)
+            _print_mems(_visible_versions(store, found, can_read), args.json)
             if missing:
                 print(f"not found: {', '.join(missing)}", file=sys.stderr)
                 return 1
         elif args.cmd == "timeline":
-            mems = store.timeline(args.id, before=args.before, after=args.after)
-            _print_mems(mems, args.json)
+            mems = store.timeline(args.id, before=args.before, after=args.after, allowed=can_read)
+            _print_mems(_visible_versions(store, mems, can_read), args.json)
         elif args.cmd == "blocks":
             if args.action == "list":
                 blocks = store.list_blocks(args.scope if args.scope else None)
@@ -683,7 +817,10 @@ def main(argv: list[str] | None = None) -> int:
                     p.error("blocks delete needs a block name")
                 print(store.delete_block(args.name, scope=args.scope))
         elif args.cmd == "context":
-            print(store.context(args.scope, query=args.query, budget_tokens=args.budget))
+            if grants:
+                scope = [s for s in scope_chain(scope) if can_read(s)]
+            print(store.context(scope, query=args.query, budget_tokens=args.budget, inherit=grants is None,
+                                touch=grants is None))
         elif args.cmd == "update":
             changes = {}
             if args.importance is not None:
@@ -691,18 +828,21 @@ def main(argv: list[str] | None = None) -> int:
             if args.pin is not None:
                 changes["pinned"] = args.pin
             cur = store.get(args.id) if args.content is not None else None
-            if cur is not None and args.content.strip() != cur.content:  # new text is written by the person
+            if cur is not None and args.content.strip() != _lessons.summary(cur.content, cur.kind, cur.meta):
                 changes["meta"] = {"origin": "user-explicit-tool", "trust": "human"}
+                if grants:
+                    changes["meta"] = {"origin": "assistant-tool", "trust": "assistant",
+                                       "client": grants.client, "agent": None}
             r = store.update(args.id, args.content, **changes)
             print(json.dumps(r.to_dict()) if args.json else f"{r.status} {r.id}")
         elif args.cmd == "forget":
-            removed = store.forget(args.id, scope=args.scope, key=args.key, hard=args.hard)
+            removed = store.forget(args.id, scope=scope, key=args.key, hard=args.hard, allowed=can_write)
             print(removed)
             if not removed:
                 return 1
         elif args.cmd == "history":
-            versions = store.history(args.id, scope=args.scope, key=args.key)
-            _print_mems(versions, args.json, show_diff=not args.no_diff)
+            versions = store.history(args.id, scope=scope, key=args.key, allowed=can_read)
+            _print_mems(_visible_versions(store, versions, can_read), args.json, show_diff=not args.no_diff)
             if not versions:
                 return 1
         elif args.cmd == "why":
@@ -730,8 +870,19 @@ def main(argv: list[str] | None = None) -> int:
                     for row in rows:
                         print(f"{row['subject']} -[{row['predicate']}]-> {row['object']}"
                               f"  (evidence {row['evidence_id']} · {row['scope']})")
+        elif args.cmd in ("handoff", "decision"):
+            from .mcp import Server
+            from .clients import clean_id
+
+            server = Server(store, default_scope=args.scope, client=clean_id(args.client))
+            fields = ("operation", "scope", "id", "expected_sha256", "artifact_id", "content",
+                      "basis", "changed_id", "after")
+            payload = {k: getattr(args, k) for k in fields if getattr(args, k, None) is not None}
+            _, result = server.call_tool("memory_" + args.cmd, payload)
+            print(json.dumps(result, indent=None if args.json else 2, ensure_ascii=False))
+            if args.operation == "verify" and result["status"] == "failed":
+                return 1
         elif args.cmd == "clients":
-            from . import clients as _clients
             c = args.clients_cmd
             if c == "list":
                 out = _clients.list_clients(store)
@@ -761,7 +912,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "review":
             from . import review as _review
 
-            items = _review.queue(store)
+            items = _review.queue(store, allowed=can_read)
             if args.action == "list":
                 if args.json:
                     print(json.dumps(items, indent=2))
@@ -774,9 +925,13 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"{it['id']}  [{it['intended_kind']} · {it['scope']} · origin={it['origin']} "
                               f"trust={it['trust']} src={it['source']} age={it['age_days']}d "
                               f"seen={it['sessions']}s/{it['days']}d{legacy}]\n    {it['content']}")
+                        if "days_to_expire" in it:
+                            print(f"    Expires in {it['days_to_expire']}d")
+                        for label, value in it.get("lesson_fields", ()):
+                            print(f"    {label}: {value}")
                     print("promote: teresis review promote <id>…   reject: teresis review reject <id>…")
             else:
-                known = [it["id"] for it in items]
+                known = {it["id"]: it["revision"] for it in items}
                 done, missing = [], []
                 for raw in args.ids:
                     hits = [i for i in known if i == raw or (len(raw) >= 6 and i.startswith(raw))]
@@ -784,9 +939,10 @@ def main(argv: list[str] | None = None) -> int:
                         missing.append(raw)
                         continue
                     if args.action == "promote":
-                        _review.promote(store, hits[0], by="review")
+                        _review.promote(store, hits[0], by="review", allowed=can_write,
+                                        expected_revision=known[hits[0]])
                     else:
-                        _review.reject(store, hits[0])
+                        _review.reject(store, hits[0], allowed=can_write, expected_revision=known[hits[0]])
                     done.append(hits[0])
                 payload = {"action": args.action, "done": done, "not_found": missing}
                 print(json.dumps(payload) if args.json else
@@ -838,7 +994,7 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"{row['id']}  [{row['reason']}] {row['content'][:160]}")
         elif args.cmd == "export":
             excluded = 0
-            for rec in store.export():
+            for rec in store.export(portable=True):
                 if rec.get("deleted_at") and not args.include_deleted:
                     excluded += 1
                     continue
@@ -872,7 +1028,7 @@ def main(argv: list[str] | None = None) -> int:
             elif args.sync_cmd == "merge":
                 other = MemoryStore(args.src, embedder=None)
                 try:
-                    recs = list(other.export()) + _sync.tombstone_records(other)
+                    recs = list(other.export(portable=True)) + _sync.tombstone_records(other)
                 finally:
                     other.close()
                 print(json.dumps(_sync.merge(store, recs, dry_run=args.dry_run)))
@@ -892,7 +1048,7 @@ def main(argv: list[str] | None = None) -> int:
             from . import vault as _vault
 
             if args.vault_cmd == "export":
-                rep_ = _vault.export(store, args.dir, scope=args.scope)
+                rep_ = _vault.export(store, args.dir, scope=scope, allowed=can_read)
                 if args.json:
                     print(json.dumps(rep_, indent=2))
                 else:
@@ -906,7 +1062,7 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"  kept {ke['path']}: {ke['reason']}")
             else:
                 res = _vault.import_(store, args.dir, dry_run=args.dry_run, accept_deletes=args.accept_deletes,
-                                     scope=args.scope)
+                                     scope=scope, client=grants)
                 if args.json:
                     print(json.dumps(res, indent=2))
                 else:
@@ -962,7 +1118,6 @@ def main(argv: list[str] | None = None) -> int:
 
             scopes = args.scope
             if args.client:
-                from . import clients as _clients
                 g = _clients.load(store, args.client)  # an unregistered client is refused before serving
                 scopes = scopes or g.scopes or ["global"]
             Server(store, default_scope=scopes or ["global"], allow_private=args.all_profiles,

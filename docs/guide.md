@@ -433,6 +433,70 @@ tool and is not restricted. The HTTP API has a single shared token and no per-cl
 `teresis http` is not covered. Launches without `--client` (or without a Hermes `client`) behave as
 before. Grants are local: export and sync do not carry them.
 
+### Handing a task to another client
+
+A named client can offer an existing task memory and declare the SHA-256 digest of the
+accepted UTF-8 output. A worker resumes the offer, accepts it, and saves its artifact in
+SQLite. A separate named verifier hashes the saved bytes and compares them with the offer.
+This contract suits tasks with a known exact output. Whitespace and trailing newlines count.
+An external action such as sending mail has its own delivery semantics.
+
+With the owner, worker and verifier granted write access to the same scope, use the task
+memory ID and the expected digest in these commands.
+
+```sh
+teresis handoff offer  "$task" --expected-sha256 "$digest" --client owner    --scope project/atlas
+teresis handoff resume                                    --client worker   --scope project/atlas
+teresis handoff accept "$task"                            --client worker   --scope project/atlas
+teresis handoff submit "$task" --content "$result"        --client worker   --scope project/atlas
+teresis handoff verify "$task" --artifact-id "$artifact"  --client verifier --scope project/atlas
+```
+
+Use the `artifact_id` from submission for verification. An offer starts as `planned`.
+Submission reads the saved text back before returning `artifact_verified`. Verification saves
+`task_verified` or `failed`. A failed check exits 1 in the CLI and permits the worker to
+submit corrected bytes. A retry with identical bytes finds the same artifact and check.
+Resume accepts an explicit task ID, or discovers the task when the scope has exactly one
+active offer. Add `--artifact-id` to read a particular attempt, including an earlier failure.
+
+### Rechecking decisions after a source changes
+
+Record the basis against an existing decision memory or handoff ID. Each inner array
+contains requirements that must all hold. Any one complete inner array supports the decision.
+For example, a hall with at least 80 seats or a separate approval receipt can support a booking.
+
+```sh
+basis=$(printf '[[{"source_id":"%s","rule":"at_least","minimum":80}],[{"source_id":"%s"}]]' "$seats" "$approval")
+teresis decision record "$booking" --basis "$basis" --client owner --scope project/atlas
+teresis decision inspect "$booking" --client reader --scope project/atlas
+teresis decision recheck --changed-id "$changed" --client reader --scope project/atlas
+```
+
+| Source rule | Requirement |
+| --- | --- |
+| `receipt` (default) | The original source receipt still stands. Superseding or withdrawing it breaks this check. |
+| `same_text` | The current source has the exact text of the original receipt. |
+| `at_least` | The current source text is a canonical signed 64-bit decimal integer at or above `minimum`. |
+
+Record live sources in the subject's exact scope. At least one group must hold at recording
+time. A content correction or keyed replacement follows the same-scope successor for value
+checks. A hard-forgotten source leaves its ID in the change receipt. Hard-forgetting the
+subject removes its local basis, change history, offer and submitted artifacts. To declare a
+different basis, revise the subject and record the basis on its new ID.
+
+`inspect` reports current support. `recheck` reports transitions from supported to unsupported
+and names the subject, previous source and replacement source IDs. A withdrawal has a null
+replacement. Filter by either source ID or pass `--after <cursor>` to read the next page.
+A handoff whose basis fails remains inspectable and requires a supported basis before work
+can continue.
+
+Named stdio MCP and Hermes clients use `memory_handoff` and `memory_decision`. The
+`operation` field selects the CLI verb and JSON field names use underscores. Read grants
+cover resume, inspect and recheck. Every other operation requires write access. The
+launcher's client identity and the exact scope are checked in the same database transaction
+as the operation. Workflow records live alongside grants in local SQLite tables. A full
+database backup includes them.
+
 ## HTTP (anything else)
 
 ```bash

@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable, Mapping
 
+from . import lessons as _lessons
 from . import threats as _threats
 from .extract import EXTRACT_SOURCES, _BLOCK_MARKERS, _MEMORY_BLOCK, _SYSTEM_SENTENCE
 
@@ -41,6 +42,10 @@ TRUST = {
     SYSTEM_TURN: "system",
     LEGACY: "legacy",
 }
+CORRECTION_CANDIDATE_SOURCE = "hermes:session-correction"
+# Sources whose candidates only a reviewer may approve.
+REVIEW_SOURCES = ("hermes:session-end", CORRECTION_CANDIDATE_SOURCE)
+REVIEWERS = ("review", "ui-review")
 CANDIDATE_KIND = "candidate"
 DEFAULT_CANDIDATE_TTL_DAYS = 14.0
 CANDIDATE_IMPORTANCE = 0.2
@@ -138,6 +143,63 @@ def _as_meta(meta: Any) -> Mapping[str, Any]:
     return meta if isinstance(meta, Mapping) else {}
 
 
+def requires_review(meta: Any, source: str | None) -> bool:
+    fields = _as_meta(meta)
+    return (bool(fields.get("review_only")) or isinstance(fields.get("local_review"), dict)
+            or source in REVIEW_SOURCES)
+
+
+def local_review(meta: Any) -> dict[str, Any] | None:
+    meta = _as_meta(meta)
+    state = meta.get("local_review")
+    if isinstance(state, dict) and meta.get("promoted_by") in REVIEWERS:
+        return state
+    return None
+
+
+def tombstone_review_marks(rec: dict[str, Any], scopes: Iterable[str]) -> set[tuple[str, str]]:
+    marked = rec.get("review_only_scopes")
+    if not isinstance(marked, list):
+        return set()
+    return {(str(rec["tombstone"]), scope) for scope in marked
+            if isinstance(scope, str) and scope and (not scopes or scope in scopes)}
+
+
+def deletion_covers_review(state: dict[str, Any], revisions: Iterable[str], cutoff: float | None) -> bool:
+    return state["revision"] in revisions or (cutoff is not None and state["updated_at"] <= cutoff)
+
+
+def pending_review(rec: dict[str, Any], *, local: bool = False) -> dict[str, Any]:
+    """The proposal as it appears outside the database that approved it."""
+    meta = dict(_as_meta(rec.get("meta")))
+    state = (local_review(meta) or {}) if local else {}
+    if rec.get("kind") and rec["kind"] != CANDIDATE_KIND:
+        meta.setdefault("candidate_kind", rec["kind"])
+    for field in ("local_review", "promoted_by", "promoted_at"):
+        meta.pop(field, None)
+    meta["review_only"] = True
+    tags = rec.get("tags") or []
+    tags = tags.split() if isinstance(tags, str) else tags
+    return {
+        **rec, "kind": CANDIDATE_KIND, "meta": meta,
+        "tags": list(dict.fromkeys([*tags, CANDIDATE_KIND])),
+        "importance": state.get("importance", rec.get("importance", CANDIDATE_IMPORTANCE)
+                                if rec.get("kind") == CANDIDATE_KIND else CANDIDATE_IMPORTANCE),
+        "expires_at": state.get("expires_at", rec.get("expires_at")),
+    }
+
+
+def portable_record(rec: dict[str, Any]) -> dict[str, Any]:
+    meta = _as_meta(rec.get("meta"))
+    if requires_review(meta, rec.get("source")):
+        rec = pending_review(rec, local=True)
+    successor = meta.get("local_review_successor")
+    if successor and successor == rec.get("superseded_by"):
+        rec = {**rec, "superseded_by": None, "superseded_at": None,
+               "meta": {k: v for k, v in rec["meta"].items() if k != "local_review_successor"}}
+    return rec
+
+
 def effective_origin(meta: Any, source: str | None, kind: str = "") -> str:
     """``meta.origin`` when present, else inferred from ``source`` for rows written before provenance."""
     origin = _as_meta(meta).get("origin")
@@ -176,10 +238,13 @@ def needs_review(kind: str, meta: Any, source: str | None) -> bool:
 
 def injectable(kind: str, content: str, meta: Any, source: str | None) -> tuple[bool, str]:
     """May this row be put in a prompt as a standing fact? Applies to promoted rows too."""
-    if is_candidate(kind):
+    if is_candidate(kind) or (requires_review(meta, source) and not local_review(meta)):
         return False, "candidate"
     m = _as_meta(meta)
-    if _threats.first_threat(content or "", full=bool(m.get("capture_id"))):
+    lesson = _lessons.fields(kind, m)
+    if _threats.first_threat(content or "", full=bool(m.get("capture_id"))) or any(
+            _threats.first_threat(value) or structural_injected(value) or wrapper_shaped(value)
+            for _, value in _lessons.lines(lesson)):
         return False, "threat"  # instruction-shaped text is never put in a prompt, whoever wrote it
     origin = effective_origin(meta, source, kind)
     if kind == "episode":

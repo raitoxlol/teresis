@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import time
 
+from . import lessons as _lessons
 from . import temporal as _temporal
 from . import threats as _threats
 
@@ -55,7 +56,12 @@ def trim(text: str, n: int) -> str:
 
 def memory_content(memory, *, max_chars: int | None = None) -> str:
     """Safe display text for one memory, preserving the relative-date saved note."""
-    safe = prompt_text(memory.content)
+    lesson = _lessons.fields(memory.kind, memory.meta)
+    safe = prompt_text(_lessons.summary(memory.content, memory.kind, memory.meta))
+    if lesson:
+        fields = _lessons.display_fields(
+            lesson, active=memory.kind != "candidate" and not (memory.deleted_at or memory.superseded_by))
+        safe += "".join(f"\n  {label}: {prompt_text(value)}" for label, value in _lessons.lines(fields))
     if (memory.meta or {}).get("capture_id"):
         if memory.source == "hermes:tool-receipt":
             safe = f"Tool {prompt_label(memory.meta.get('actor', ''))}: {safe}"

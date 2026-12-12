@@ -124,7 +124,7 @@ class NativeDialogue:
             return None
         return rows[0] if len(rows) == 1 else None
 
-    def source_id(self, db, session, role, body, msg, ref):
+    def source_id(self, db, session, role, body, msg, ref, *, record=True):
         """Bind retries with/without host identifiers to the same forgettable source.
 
         Only opaque keys survive forget. Distinct identified messages with identical words
@@ -139,7 +139,8 @@ class NativeDialogue:
                 keys.append(fingerprint(*prefix, field, value)[:16])
         if not keys and msg.get("timestamp") is not None:
             keys.append(fingerprint(*prefix, "timestamp", msg["timestamp"], anon)[:16])
-        _ensure_source_keys(db)
+        if record:
+            _ensure_source_keys(db)
         previous = db.execute("SELECT memory_id FROM hermes_source_keys WHERE key=? ORDER BY memory_id",
                               [anon]).fetchall()
         identified = db.execute("SELECT DISTINCT memory_id FROM hermes_source_keys WHERE key IN "
@@ -155,9 +156,27 @@ class NativeDialogue:
             mid = anon  # the first stable identifier for an anonymous capture
         else:
             mid = keys[0]
-        db.executemany("INSERT OR IGNORE INTO hermes_source_keys VALUES (?,?)",
-                       [(key, mid) for key in (anon, *keys)])
+        if record:
+            db.executemany("INSERT OR IGNORE INTO hermes_source_keys VALUES (?,?)",
+                           [(key, mid) for key in (anon, *keys)])
         return mid
+
+    def may_learn(self, db, session, body, msg):
+        """Respect prior withdrawals without registering a capture for an unseen turn."""
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='hermes_source_keys'").fetchone():
+            return True
+        ref = self.locate(session, "user", body, msg)
+        mid = self.source_id(db, session, "user", body, msg, ref, record=False)
+        if not mid or self.store._tombstoned(db, [mid]):
+            return False
+        row = self.store.get(mid)
+        if row is None:
+            return True
+        if row.scope != self.scope or row.superseded_by or row.deleted_at is not None:
+            return False
+        if row.expires_at is not None and row.expires_at <= self.store.clock():
+            return False
+        return row.source != NATIVE or self.store.resolve_uri(mid) is not None
 
     def register(self, db, mid, session, role, body, row):
         # Only a live hook can supply a binding. The backup's digest can veto a replay,
