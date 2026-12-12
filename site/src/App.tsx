@@ -1,6 +1,6 @@
 import {useEffect, useState, type CSSProperties} from 'react';
-import {FAQ, HOME_FAQ} from './content';
-import {RELEASE} from './data';
+import {FAQ, HOME_FAQ, WHAT_IS} from './content';
+import {BREW, RELEASE, SETUP_MCP, UVX} from './data';
 import {MemoryDemo} from './MemoryDemo';
 import {useMeadow} from './MeadowArt';
 import {BASE, CopyButton, FooterLinks, Inline, SiteNav} from './Shell';
@@ -16,7 +16,7 @@ function Hero() {
         <div className="hero-text">
           <div className="hero__c">
             <h1 id="hero-title" data-enter-whole>Your agents <em>remember.</em>{meadow.butterfly}</h1>
-            <p className="hero__lead">Teresis gives Hermes Agent local memory on macOS and Linux. You’re allowed to change your mind.</p>
+            <p className="hero__lead">Teresis gives Hermes Agent long-term memory in a local SQLite file. Change a fact and keep its history.</p>
             <div className="btn-row">
               <a className="btn btn--primary" href="#install">Install Teresis</a>
               <a className="btn btn--secondary" href="#how">Try the demo</a>
@@ -26,6 +26,20 @@ function Hero() {
         <div role="group" aria-label="Meadow controls">
           {meadow.plant}
           {meadow.pause}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function WhatIs() {
+  return (
+    <section id="what-is" aria-labelledby="what-is-title">
+      <div className="wrap grid">
+        <h2 className="span-5" id="what-is-title">{WHAT_IS.q}</h2>
+        <div className="span-7 measure t-lead">
+          <p>{WHAT_IS.a}</p>
+          <p className="what-is__install">Install with Homebrew <code>{BREW}</code></p>
         </div>
       </div>
     </section>
@@ -67,15 +81,15 @@ function Keeps() {
               </ul>
             </div>
             <h3>Keep your Hermes notes</h3>
-            <p>Teresis imports MEMORY.md and USER.md on first install. Both originals stay in place.</p>
+            <p>A fresh CLI install copies MEMORY.md and USER.md on activation. Both originals stay in place. <a className="link" href={`${BASE}hermes-agent-memory`}>Control what gets saved</a></p>
           </article>
           <article className="keep span-4">
             <div className="keep__art" aria-hidden="true">
               <img className="keep__ground" src={`${BASE}art/backdrop-night.webp`} {...sources('backdrop-night', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
-              <div className="zero"><b>0</b><span>AI calls to save a fact</span></div>
+              <div className="zero"><b>0</b><span>LLM calls to save a fact</span></div>
             </div>
             <h3>Local memory in SQLite</h3>
-            <p>Teresis writes to one SQLite file on your machine. Saving a fact costs zero tokens.</p>
+            <p>By default, saving a fact needs no model. Your agent uses tokens when it reads the fact.</p>
           </article>
         </div>
         <p className="keeps__proof" id="benchmarks">
@@ -87,16 +101,17 @@ function Keeps() {
   );
 }
 
-const BREW = 'brew install raitoxlol/tap/teresis';
 const METHODS = ['Hermes Agent', 'MCP clients', 'Try with uv'] as const;
 
 function Install() {
   const [method, setMethod] = useState<typeof METHODS[number]>('Hermes Agent');
   const [skipTurns, setSkipTurns] = useState(false);
+  const [interactive, setInteractive] = useState(false);
+  useEffect(() => setInteractive(true), []);
   const commands = {
     'Hermes Agent': [BREW, `teresis hermes install --activate --profile default${skipTurns ? ' --no-capture-turns' : ''}`, 'hermes --profile default memory status'],
-    'MCP clients': [BREW, 'teresis setup', 'teresis doctor --proof'],
-    'Try with uv': ['uvx --from git+https://github.com/raitoxlol/teresis teresis --help'],
+    'MCP clients': [BREW, SETUP_MCP, 'teresis doctor --proof'],
+    'Try with uv': [`${UVX} --help`],
   }[method];
 
   return (
@@ -105,7 +120,7 @@ function Install() {
         <div className="grid">
           <div className="install__text span-5">
             <h2 id="install-title">Install <em>Teresis.</em></h2>
-            <p>Free and open source for macOS and Linux.</p>
+            <p>Teresis costs $0 on macOS and Linux. Your agent’s model may cost extra.</p>
             <div className="methods" role="group" aria-label="Installation method">
               {METHODS.map((name) => (
                 <button key={name} type="button" onClick={() => setMethod(name)} aria-pressed={name === method}>{name}</button>
@@ -114,16 +129,20 @@ function Install() {
             {method === 'Hermes Agent' ? (
               <>
                 <p>Run these commands with Homebrew. Look for <code className="nowrap">Provider: teresis</code>, then start a new session.</p>
-                <p>A first install saves conversations locally. Existing settings stay in place.</p>
-                <label className="capture">
-                  <input type="checkbox" checked={skipTurns} onChange={(event) => setSkipTurns(event.target.checked)} />
-                  Turn off conversation capture
-                </label>
+                <p>A fresh install saves conversations locally by default.</p>
+                {interactive ? (
+                  <label className="capture">
+                    <input type="checkbox" checked={skipTurns} onChange={(event) => setSkipTurns(event.target.checked)} />
+                    Turn off conversation capture
+                  </label>
+                ) : (
+                  <p>To stop future capture, add <code>--no-capture-turns</code> to the second command.</p>
+                )}
               </>
             ) : method === 'MCP clients' ? (
-              <p>Use Homebrew to install Teresis. The setup command connects Claude Code, Codex and Cursor. The last command saves a test fact, recalls it and cleans up.</p>
+              <p>Connect Claude Code, Codex and Cursor on this machine. Restart the clients, then <a className="link" href={`${BASE}claude-code-codex-shared-memory`}>test a shared fact</a>.</p>
             ) : (
-              <p>Have uv installed? Run the CLI straight from GitHub to see the available commands before installing Teresis.</p>
+              <p>With uv and Git, try the release from GitHub without adding a permanent command to your system.</p>
             )}
             <a className="link" href={RELEASE.url} target="_blank" rel="noopener noreferrer">Release notes for {RELEASE.version}</a>
           </div>
@@ -144,7 +163,6 @@ function Install() {
 }
 
 function Questions() {
-  const shown = HOME_FAQ.map((question) => FAQ.find((item) => item.q === question)!);
   return (
     <section className="section questions" id="questions" aria-labelledby="questions-title" style={screens(1, 2)}>
       <div className="wrap">
@@ -155,7 +173,7 @@ function Questions() {
             <img src={`${BASE}art/still-faq.webp`} {...sources('still-faq', '(max-width: 1023px) 90vw, 519px')} alt="" width="753" height="595" loading="lazy" />
           </div>
           <div className="faq span-7">
-            {shown.map((item) => <div className="faq__item" key={item.q}><h3>{item.q}</h3><p><Inline text={item.a} /></p></div>)}
+            {HOME_FAQ.map((item) => <div className="faq__item" key={item.q}><h3>{item.q}</h3><p><Inline text={item.a} /></p></div>)}
           </div>
         </div>
       </div>
@@ -194,6 +212,7 @@ export function App() {
       <SiteNav home />
       <main id="top">
         <Hero />
+        <WhatIs />
         <MemoryDemo />
         <Keeps />
         <Install />

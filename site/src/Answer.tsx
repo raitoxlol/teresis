@@ -1,6 +1,6 @@
 import type {AnswerPageData} from './answers';
 import {PageIntro, SubPage} from './Pages';
-import {BASE, external, Inline} from './Shell';
+import {BASE, external, HOME, Inline} from './Shell';
 
 function href(target: string) {
   return /^https?:/.test(target) ? target : `${BASE}${target}`;
@@ -23,14 +23,14 @@ export function AnswerPage({page}: {page: AnswerPageData}) {
         <section className="compare-hero answer-hero" aria-labelledby="answer-title">
           <div className="wrap">
             <PageIntro mood="meadow">
-              <p className="compare-kicker"><a href={BASE}>Teresis</a> · Question</p>
+              <p className="compare-kicker"><a href={HOME}>Teresis</a> · Question</p>
               <h1 id="answer-title">{page.question}</h1>
               <div className="answer-lead">
                 <p><Inline text={page.answer[0]} /></p>
                 <p><Inline text={page.answer[1]} /></p>
               </div>
             </PageIntro>
-            <div className="code-window answer-command" data-ui="code">
+            <div className="code-window answer-command">
               <div className="code-window-bar">
                 <span>{page.command.label}</span>
                 <button className="btn btn--secondary copy-button" type="button" data-copy={page.command.code} aria-label={`Copy: ${page.command.label}`}>Copy</button>
@@ -48,7 +48,7 @@ export function AnswerPage({page}: {page: AnswerPageData}) {
                 <h2 id="output-title">What it looks like</h2>
                 <p>{page.output.label}. Real output from the Teresis CLI.</p>
               </div>
-              <div className="code-window" data-ui="code">
+              <div className="code-window">
                 <pre><code>{page.output.lines.map((line, index) => <span key={index}>{cli(line)}{index < page.output!.lines.length - 1 ? '\n' : ''}</span>)}</code></pre>
               </div>
             </div>
@@ -59,7 +59,7 @@ export function AnswerPage({page}: {page: AnswerPageData}) {
           <div className="wrap">
             <div className="compare-heading">
               <h2 id="how-title">How it works</h2>
-              <p>One local SQLite file, shared by Hermes, Claude Code, Codex and other MCP clients.</p>
+              <p>Agents can share a fact when they read the same SQLite file and scope.</p>
             </div>
             <div className="compare-choices">
               {page.how.map((item) => (
@@ -105,10 +105,10 @@ export function AnswerPage({page}: {page: AnswerPageData}) {
           <div className="wrap">
             <div className="compare-heading">
               <h2 id="related-title">Related</h2>
-              <p>Teresis is free and Apache 2.0. There is no hosted tier.</p>
+              <p>Teresis costs $0 and uses the Apache 2.0 license. There is no hosted plan.</p>
             </div>
             <ul className="answer-related">
-              <li><a href={BASE}>Teresis overview and install</a></li>
+              <li><a href={HOME}>Teresis overview and install</a></li>
               {page.related.map((link) => <li key={link.href}><a href={href(link.href)} {...external(link.href)}>{link.label}</a></li>)}
             </ul>
           </div>

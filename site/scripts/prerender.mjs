@@ -12,7 +12,7 @@ if (!template.includes(rootMarker)) {
 }
 
 const serverEntry = pathToFileURL(resolve(root, 'dist-server/entry-server.js')).href;
-const {renderHome, renderCompare, renderBenchmarks, renderQuestions, renderAnswer, ANSWERS, FAQ, HOME_FAQ, RELEASE} = await import(serverEntry);
+const {renderHome, renderCompare, renderBenchmarks, renderQuestions, renderAnswer, ANSWERS, FAQ, HOME_FAQ, WHAT_IS, RELEASE} = await import(serverEntry);
 const asFaq = (items) => items.map(({q, a}) => ({question: q, answer: a.replace(/`/g, '')}));
 
 function inject(templateHtml, appHtml) {
@@ -34,8 +34,10 @@ const SITE = 'https://www.raitox.tech/teresis';
 const HOME_URL = SITE;
 const COMPARE_URL = `${SITE}/compare`;
 const GITHUB = 'https://github.com/raitoxlol/teresis';
-const homeTitle = 'Teresis: local long-term memory for Hermes Agent';
-const homeDescription = 'Teresis is local long-term memory for Hermes Agent: facts recalled before each reply and kept in SQLite on your machine. Writes make zero LLM calls. Also works with Claude Code and Codex.';
+const homeTitle = template.match(/<title>([^<]+)<\/title>/)?.[1];
+const homeDescription = template.match(/<meta name="description" content="([^"]+)">/)?.[1];
+if (!homeTitle || !homeDescription) throw new Error('Missing home page title or description');
+const pageUrls = new Set([HOME_URL]);
 
 // One graph per page: the page itself, plus the application and its source code, which keep
 // stable ids so both pages describe the same entities.
@@ -54,20 +56,20 @@ function jsonLd({url, name, description, faq}) {
       '@type': 'SoftwareApplication',
       '@id': `${HOME_URL}#software`,
       name: 'Teresis',
-      description: 'Local long-term memory for Hermes Agent, also usable from Claude Code, Codex and other MCP clients. Memory lives in SQLite on your machine. Writes are deterministic and make zero LLM calls, and keyed facts keep their history.',
+      description: 'Teresis is a free, open-source memory provider for Hermes Agent and an MCP server for Claude Code, Codex and Cursor. It saves facts and their history in local SQLite without an LLM call.',
       url: HOME_URL,
       applicationCategory: 'DeveloperApplication',
-      operatingSystem: 'Linux, macOS, Windows',
+      operatingSystem: 'Linux, macOS',
       softwareRequirements: 'Python 3.10 or later',
       license: 'https://www.apache.org/licenses/LICENSE-2.0',
       isAccessibleForFree: true,
-      offers: {'@type': 'Offer', price: '0', priceCurrency: 'USD'},
+      offers: {'@type': 'Offer', price: 0, priceCurrency: 'USD'},
       image: `${SITE}/og-card.png`,
       softwareVersion: RELEASE.version.replace(/^v/, ''),
       dateModified: RELEASE.date,
       downloadUrl: `${GITHUB}/releases/latest`,
       installUrl: `${HOME_URL}#install`,
-      sameAs: [GITHUB],
+      sameAs: [GITHUB, 'https://hermesagent.com/marketplace/teresis'],
     },
     {
       '@type': 'SoftwareSourceCode',
@@ -100,7 +102,7 @@ function addHead(html, markup) {
   return html.replace('</head>', `${markup}\n</head>`);
 }
 
-const homeHtml = addHead(inject(template, renderHome()), jsonLd({url: HOME_URL, name: homeTitle, description: homeDescription, faq: asFaq(HOME_FAQ.map((question) => FAQ.find((item) => item.q === question)))}));
+const homeHtml = addHead(inject(template, renderHome()), jsonLd({url: HOME_URL, name: homeTitle, description: homeDescription, faq: asFaq([WHAT_IS, ...HOME_FAQ])}));
 writeFileSync(templatePath, homeHtml);
 
 const escapeAttr = (text) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -114,6 +116,8 @@ const copyScript = `<script>document.addEventListener('click',async(e)=>{const b
 // JSON-LD graph, and no React bundle. Public enhancement scripts (navigation, forms) remain.
 function staticPage({slug, title, description, appHtml, faq, copy}) {
   const url = `${SITE}/${slug}`;
+  if (pageUrls.has(url)) throw new Error(`Duplicate page URL: ${url}`);
+  pageUrls.add(url);
   const t = escapeAttr(title);
   const d = escapeAttr(description);
   let html = inject(template, appHtml);
@@ -143,8 +147,8 @@ function staticPage({slug, title, description, appHtml, faq, copy}) {
   return path;
 }
 
-const compareTitle = 'How Teresis compares to Mem0, Zep, Letta, Basic Memory and others';
-const compareDescription = 'A simple, open comparison of Teresis with Mem0, Zep, Letta, Basic Memory, the official MCP memory server, Engram, and Holographic across integrity, UX, and retrieval.';
+const compareTitle = 'Teresis vs Mem0, Zep, Basic Memory and Hermes memory plugins';
+const compareDescription = 'Compare free local agent memory with hosted tools. See which tools store notes, track changing facts or extract memories, with two retrieval tests.';
 const comparePath = staticPage({slug: 'compare', title: compareTitle, description: compareDescription, appHtml: renderCompare()});
 
 const benchmarksPath = staticPage({
@@ -155,15 +159,15 @@ const benchmarksPath = staticPage({
 });
 const questionsPath = staticPage({
   slug: 'questions',
-  title: 'Questions about Teresis: data, install, agents and cost',
-  description: 'Short answers on what Teresis stores, whether it sends data anywhere, what it needs to run, which agents it works with and how to install it.',
+  title: 'Teresis pricing, installation, privacy and supported agents',
+  description: 'Teresis costs $0. Learn what runs locally, when model costs apply and how to set up Hermes Agent, Claude Code, Codex or Cursor.',
   appHtml: renderQuestions(),
   faq: asFaq(FAQ),
 });
 
 const checks = [
   [templatePath, 'Tell Hermes once'],
-  [comparePath, 'How Teresis compares to Mem0, Zep, Letta and others'],
+  [comparePath, 'How does Teresis compare with other memory tools?'],
   [benchmarksPath, 'LoCoMo retrieval'],
   [questionsPath, 'Does Teresis send my data anywhere?'],
 ];
@@ -177,12 +181,23 @@ for (const page of ANSWERS) {
     faq: {question: page.question, answer},
     copy: true,
   });
-  checks.push([path, page.command.code.replace(/&/g, '&amp;').replace(/"/g, '&quot;')]);
+  checks.push([path, escapeAttr(page.command.code).replace(/'/g, '&#x27;')]);
 }
 
 for (const [file, needle] of checks) {
   const html = readFileSync(file, 'utf8');
   if (!html.includes(needle)) throw new Error(`${file} is missing expected prerendered text: ${needle}`);
+}
+
+// Keep public discovery files in step with the pages and release that were actually built.
+const sitemap = readFileSync(resolve(root, 'dist/sitemap.xml'), 'utf8');
+const listed = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1]);
+if (listed.length !== pageUrls.size || [...pageUrls].some((url) => !listed.includes(url))) {
+  throw new Error('sitemap.xml must list each prerendered canonical URL exactly once');
+}
+for (const file of ['llms.txt', 'llms-full.txt']) {
+  const text = readFileSync(resolve(root, 'dist', file), 'utf8');
+  if (!text.includes(RELEASE.url)) throw new Error(`Update the release link in ${file} to ${RELEASE.version}`);
 }
 
 console.log(`Prerendered ${checks.length} pages: ${checks.map(([file]) => file.replace(`${root}/`, '')).join(', ')}`);

@@ -134,8 +134,14 @@ export const E2E = {
   note: 'Answered excludes questions lost to transient HTTP 429 errors from the answer model (1 for Teresis no model, 7 for mem0, 2 for holographic).',
 };
 
-// The latest GitHub release. Update with each release (gh release list).
-export const RELEASE = {version: 'v0.6.5', date: '2026-12-10', url: 'https://github.com/raitoxlol/teresis/releases/tag/v0.6.5'};
+export const GITHUB = 'https://github.com/raitoxlol/teresis';
+export const GUIDE = `${GITHUB}/blob/main/docs/guide.md`;
+export const BENCHMARKS = `${GITHUB}/blob/main/docs/benchmarks.md`;
+export const RESULTS_URL = `${GITHUB}/tree/main/bench/results`;
 
-export const RESULTS_URL = 'https://github.com/raitoxlol/teresis/tree/main/bench/results';
-export const README_BENCH_URL = 'https://github.com/raitoxlol/teresis/blob/main/docs/benchmarks.md#head-to-head-longmemeval';
+// Latest published tag, independent of development versions.
+const version = 'v0.6.5';
+export const BREW = 'brew install raitoxlol/tap/teresis';
+export const UVX = `uvx --from git+https://github.com/raitoxlol/teresis.git@${version} teresis`;
+export const SETUP_MCP = 'teresis setup --only claude-code,codex,cursor';
+export const RELEASE = {version, date: '2026-12-10', url: `${GITHUB}/releases/tag/${version}`};

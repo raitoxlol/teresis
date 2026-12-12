@@ -6,7 +6,7 @@ import {BenchmarksPage, QuestionsPage} from './Pages';
 import {ANSWERS} from './answers';
 
 export {ANSWERS};
-export {FAQ, HOME_FAQ} from './content';
+export {FAQ, HOME_FAQ, WHAT_IS} from './content';
 export {RELEASE} from './data';
 
 export function renderHome() {
