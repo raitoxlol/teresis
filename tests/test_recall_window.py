@@ -1,11 +1,15 @@
 """Saved-time ranges are hard retrieval filters, independent of time travel."""
 
+import io
+import json
 import math
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from teresis import MemoryStore
+from teresis import MemoryStore, cli
+from teresis.mcp import Server
 from teresis.temporal import parse_as_of
 
 
@@ -84,3 +88,29 @@ class RecallWindowTests(unittest.TestCase):
         for args in (dict(since=2, until=1), dict(since=0, until=0), dict(since=math.inf), dict(until=math.nan)):
             with self.subTest(args=args), self.assertRaisesRegex(ValueError, "since|until"):
                 self.ids(**args)
+
+    def test_mcp_windows_apply_to_index_costs_and_respect_grants(self):
+        self.add(-1, "Larch before")
+        hit = self.add(0, "Larch rollout")
+        self.add(1, "Larch parent", scope="project")
+        self.add(3600, "Larch after")
+        server = Server(self.s, default_scope="project/red", scope_guard=lambda s: s == "project/red")
+        args = {"query": "larch", "since": "2026-03-01", "until": "2026-03-01T03:00:00+02:00"}
+        for detail, field in (("full", "memories"), ("index", "index")):
+            _, data = server.call_tool("memory_recall", dict(args, detail=detail))
+            self.assertEqual([m["id"] for m in data[field]], [hit])
+            self.assertEqual(data["cost"]["more"], 0)
+        for field in ("since", "until"):
+            with self.assertRaisesRegex(ValueError, field):
+                server.call_tool("memory_recall", {**args, field: "whenever"})
+
+    def test_cli_accepts_iso_and_unix_times(self):
+        self.add(-1, "Outside range")
+        hit = self.add(0, "Start of March")
+        self.add(86400, "Outside range again")
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli.main(["--db", str(self.path), "recall", "--since", str(self.t0),
+                             "--until", "2026-03-02", "--json"])
+        self.assertEqual((code, err.getvalue()), (0, ""))
+        self.assertEqual([m["id"] for m in json.loads(out.getvalue())], [hit])

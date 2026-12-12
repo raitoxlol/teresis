@@ -19,25 +19,49 @@ from .temporal import parse_as_of
 from .text import error_text
 
 
-def _print_mems(mems, as_json: bool, show_diff: bool = False) -> None:
-    if as_json:
+def _memory_text(m, previous=None) -> str:
+    meta = f"{m.kind} · {m.scope}" + (f" · key={m.key}" if m.key else "")
+    score = f" · {m.score:.3f}" if m.score is not None else ""
+    state = " · SUPERSEDED" if m.superseded_by else (" · DELETED" if m.deleted_at is not None else "")
+    text = f"{m.id}  [{meta}{score}{state}]\n    {m.content}"
+    if previous is not None and (changes := word_diff(previous.content, m.content)):
+        text += f"\n    diff: {changes}"
+    if m.why:
+        text += f"\n    why: {m.why}"
+    return text
+
+
+def _print_mems(mems, as_json: bool, show_diff: bool = False, *, budget: int | None = None) -> list[str]:
+    if as_json and budget is None:
         print(json.dumps([m.to_dict(compact=True) for m in mems], indent=2))
-        return
-    if not mems:
-        print("(no memories)")
+        return [m.id for m in mems]
+    shown, lines = [], []
+    used = 3 if as_json else 0  # array brackets and the final newline
     previous = None
     for m in mems:
-        meta = f"{m.kind} · {m.scope}" + (f" · key={m.key}" if m.key else "")
-        score = f" · {m.score:.3f}" if m.score is not None else ""
-        state = " · SUPERSEDED" if m.superseded_by else (" · DELETED" if m.deleted_at is not None else "")
-        print(f"{m.id}  [{meta}{score}{state}]\n    {m.content}")
-        if show_diff and previous is not None:
-            changes = word_diff(previous.content, m.content)
-            if changes:
-                print(f"    diff: {changes}")
+        if (via := getattr(m, "_context_of", None)) and via not in shown:
+            continue
+        if as_json:
+            text = json.dumps(m.to_dict(compact=True), ensure_ascii=False)
+        else:
+            text = _memory_text(m, previous if show_diff else None)
+        cost = len(text) + (0 if as_json and not lines else 1)
+        if budget is not None and used + cost > budget * 4:
+            continue
+        used += cost
+        if as_json:
+            lines.append(text)
+        else:
+            print(text)
+        shown.append(m.id)
         previous = m
-        if m.why:
-            print(f"    why: {m.why}")
+    if as_json:
+        print("[" + ",".join(lines) + "]")
+    elif not shown:
+        message = "(no memories fit)" if mems else "(no memories)"
+        if budget is None or len(message) + 1 <= budget * 4:
+            print(message)
+    return shown
 
 
 def _open_store(args):
@@ -251,9 +275,11 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("-n", "--k", type=int, default=8)
     q.add_argument("--kind", action="append")
     q.add_argument("-t", "--tag", action="append")
-    q.add_argument("--budget", type=int, help="token budget")
+    q.add_argument("--budget", type=int, help="fit whole results within this estimated token count")
     q.add_argument("--as-of", type=parse_as_of,
                    help="unix time or ISO 8601 date/datetime (naive = UTC)")
+    q.add_argument("--since", type=parse_as_of, help="saved at or after this Unix or ISO time (UTC by default)")
+    q.add_argument("--until", type=parse_as_of, help="saved before this Unix or ISO time (UTC by default)")
     q.add_argument("--explain", action="store_true")
     q.add_argument("--index", action="store_true",
                    help="one short line per hit with its token cost; read the ones you want with `get`")
@@ -642,30 +668,30 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(r.to_dict()) if args.json else f"{r.status} {r.id}" +
                   (f" (replaced {', '.join(r.replaced)})" if r.replaced else ""))
         elif args.cmd == "recall":
+            if args.k < 1 or (args.budget is not None and args.budget < 1):
+                raise ValueError("--k and --budget must be positive")
             more: list = []
             mems = store.recall(
                 args.query, scope=args.scope, inherit=not args.no_inherit, k=args.k, kinds=args.kind,
-                tags=args.tag, budget_tokens=args.budget, as_of=args.as_of, explain=args.explain, rest=more,
+                tags=args.tag, budget_tokens=args.budget, defer_budget=True, as_of=args.as_of,
+                since=args.since, until=args.until,
+                explain=args.explain, rest=more if args.index else None, touch=False,
             )
             if args.index:
                 from . import mcp as _mcp
 
-                text = _mcp._fmt_index(mems)
-                cost = _mcp.recall_cost(text, mems, more)
-                if args.json:
-                    print(json.dumps({"index": [{"id": m.id, "kind": m.kind, "scope": m.scope,
-                                                 "summary": _mcp._summary(m.content),
-                                                 "tokens": _mcp.full_tokens(m)} for m in mems],
-                                      "cost": cost}, indent=2))
-                else:
-                    print(f"{text}\n{_mcp.cost_footer(cost)}")
+                text, data = _mcp.index_reply(mems, more, budget_tokens=args.budget, as_json=args.json)
+                print(text)
+                shown = [row["id"] for row in data["index"]]
             else:
-                _print_mems(mems, args.json)
+                shown = _print_mems(mems, args.json, budget=args.budget)
+            if args.as_of is None:
+                store._touch(shown)
         elif args.cmd == "get":
             found, missing = [], []
             for ref in dict.fromkeys(args.ids):
                 m = store.resolve_uri(ref)
-                if m and not m.deleted_at:
+                if m is not None:
                     found.append(m)
                 else:
                     missing.append(ref)

@@ -15,7 +15,7 @@ from . import temporal as _temporal
 from . import text as _text
 from . import threats as _threats
 from .evidence import PREFETCH_WEAK
-from .store import MemoryStore, RevisionConflict
+from .store import Memory, MemoryStore, RevisionConflict
 
 SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
 
@@ -76,7 +76,8 @@ TOOLS: list[dict[str, Any]] = [
         "name": "memory_recall",
         "description": "Search memories by relevance (keyword + fuzzy + semantic when configured), "
         "weighted by recency and importance. Pass `as_of` for a time-travel query: what was "
-        "believed at that moment, including versions superseded since.",
+        "believed at that moment, including versions superseded since. With a saved-time range "
+        "and an empty query, results are newest first.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -87,11 +88,16 @@ TOOLS: list[dict[str, Any]] = [
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "k": {"type": "integer", "default": 8, "minimum": 1, "maximum": MAX_K},
                 "budget_tokens": {"type": "integer", "minimum": 1, "maximum": MAX_BUDGET_TOKENS,
-                                  "description": "Pack results to fit this many tokens."},
+                                  "description": "Fit whole results within this many estimated tokens. "
+                                  "Index mode counts the previews, excluding the cost footer."},
                 "as_of": {"type": ["number", "string"],
                           "description": "Time-travel query: the answer as it was at this moment, including "
                           "versions superseded since. A unix timestamp or an ISO 8601 date/datetime "
                           "('2026-03-01' or '2026-03-01T12:30:00Z'; a naive time is UTC)."},
+                "since": {"type": ["number", "string"],
+                          "description": "Saved at or after this Unix or ISO 8601 time (UTC by default)."},
+                "until": {"type": ["number", "string"],
+                          "description": "Saved before this Unix or ISO 8601 time (UTC by default)."},
                 "detail": {"type": "string", "enum": ["full", "index"], "default": "full",
                            "description": "'index': one short line per hit with its id and the token "
                            "count of its full text; then fetch the ones you need with memory_get."},
@@ -101,7 +107,8 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "memory_get",
-        "description": "Full text of memories by id or memory://scope/key URI, e.g. from memory_recall detail='index'.",
+        "description": "Fetch memories by id or memory://scope/key URI, up to 4000 characters each. "
+        "If a group is too large, fetch remaining_ids in the next call.",
         "inputSchema": {
             "type": "object",
             "properties": {"ids": {"type": "array", "items": {"type": "string"}, "minItems": 1,
@@ -276,22 +283,29 @@ def _clip(text: str, n: int = MAX_TOOL_ITEM_CHARS) -> str:
     return text if len(text) <= n else f"{text[:n]}... [truncated, {len(text)} chars]"
 
 
-def _clip_dicts(mems) -> list[dict]:
-    """Compact dicts for the structured half of a reply, bounded like the text half."""
+def _memory_dict(m: Memory, max_chars: int) -> dict:
     from . import provenance as _prov
 
+    d = m.to_dict(compact=True)
+    if getattr(m, "_hide_successor", False):
+        d.pop("superseded_by", None)
+    d["content"] = _clip(m.content, max_chars)
+    d["origin"] = _prov.effective_origin(m.meta, m.source, m.kind)
+    if m.agent:
+        d["agent"] = m.agent
+    d["revision"] = m.revision
+    if via := getattr(m, "_context_of", None):
+        d["context_of"] = via  # the reply to this question hit; it need not share query words
+    if (m.meta or {}).get("conflicts_with"):
+        d["conflicts_with"] = list(m.meta["conflicts_with"])
+    return d
+
+
+def _clip_dicts(mems) -> list[dict]:
+    """Compact dicts for the structured half of a reply, bounded like the text half."""
     out, used = [], 0
     for m in mems:
-        d = m.to_dict(compact=True)
-        d["content"] = _clip(d.get("content", ""))
-        d["origin"] = _prov.effective_origin(m.meta, m.source, m.kind)
-        if m.agent:
-            d["agent"] = m.agent
-        d["revision"] = m.revision
-        if via := getattr(m, "_context_of", None):
-            d["context_of"] = via  # the reply to this question hit; it need not share query words
-        if (m.meta or {}).get("conflicts_with"):
-            d["conflicts_with"] = list(m.meta["conflicts_with"])
+        d = _memory_dict(m, MAX_TOOL_ITEM_CHARS)
         used += len(d["content"]) + 200
         if used > MAX_TOOL_OUTPUT_CHARS:
             break
@@ -406,24 +420,26 @@ def clean_agent(value: Any) -> str | None:
     return text or None
 
 
+def _memory_line(m: Memory, max_chars: int) -> str:
+    bits = [_rendering.prompt_label(m.kind), _rendering.prompt_label(m.scope)]
+    if m.kind == "candidate":
+        bits = [f"candidate:{_rendering.prompt_label(m.meta.get('candidate_kind', '?'))},"
+                " unreviewed, not injected", _rendering.prompt_label(m.scope)]
+    if m.key:
+        bits.append(f"key={_clip(_rendering.prompt_label(m.key))}")
+    if m.superseded_by and not getattr(m, "_hide_successor", False):
+        bits.append(f"superseded_by={_rendering.prompt_label(m.superseded_by)}")
+    if m.created_at:
+        day = _day_of(m.created_at)
+        bits.append(f"{_clip(_rendering.prompt_label(m.agent), 64)} · {day}" if m.agent else day)
+    content = _temporal.with_saved_note(m.content, m.created_at, display_content=_clip(m.content, max_chars))
+    return f"[{_rendering.prompt_label(m.id)}] ({', '.join(bits)}) {content}"
+
+
 def _fmt(mems) -> str:
     if not mems:
         return "No memories found."
-    lines = []
-    for m in mems:
-        bits = [_rendering.prompt_label(m.kind), _rendering.prompt_label(m.scope)]
-        if m.kind == "candidate":
-            bits = [f"candidate:{_rendering.prompt_label(m.meta.get('candidate_kind', '?'))},"
-                    " unreviewed, not injected", _rendering.prompt_label(m.scope)]
-        if m.key:
-            bits.append(f"key={_rendering.prompt_label(m.key)}")
-        if m.superseded_by:
-            bits.append(f"superseded_by={_rendering.prompt_label(m.superseded_by)}")
-        if m.created_at:
-            day = _day_of(m.created_at)
-            bits.append(f"{_clip(_rendering.prompt_label(m.agent), 64)} · {day}" if m.agent else day)
-        content = _temporal.with_saved_note(m.content, m.created_at, display_content=_clip(m.content))
-        lines.append(f"[{_rendering.prompt_label(m.id)}] ({', '.join(bits)}) {content}")
+    lines = [_memory_line(m, MAX_TOOL_ITEM_CHARS) for m in mems]
     text = "\n".join(lines)
     if len(text) > MAX_TOOL_OUTPUT_CHARS:
         text = text[:MAX_TOOL_OUTPUT_CHARS] + f"\n... [truncated, {len(lines)} results; narrow the query or lower k]"
@@ -439,33 +455,109 @@ def _summary(content: str, n: int = INDEX_SUMMARY_CHARS) -> str:
     return line if len(line) <= n else line[: n - 1].rstrip() + "…"
 
 
-def full_tokens(m) -> int:
-    """Token count of ``m`` as a full-detail recall or memory_get prints it (the same counter as
-    ``budget_tokens``). Deterministic: the same memory always costs the same."""
-    return _text.estimate_tokens(_fmt([m]))
+def full_tokens(m: Memory) -> int:
+    """Cost of fetching this memory alone with memory_get, excluding its footer."""
+    return _text.estimate_tokens(_memory_line(m, MAX_MEMORY_CHARS))
 
 
-def _fmt_index(mems) -> str:
-    if not mems:
-        return "No memories found."
-    lines = []
+def _index_row(m: Memory) -> tuple[str, dict]:
+    kind = (f"candidate:{_rendering.prompt_label(m.meta.get('candidate_kind', '?'))}"
+            if m.kind == "candidate" else _rendering.prompt_label(m.kind))
+    summary, tokens = _summary(m.content), full_tokens(m)
+    line = (f"[{_rendering.prompt_label(m.id)}] ({kind}, {_rendering.prompt_label(m.scope)})"
+            f" {summary} · {tokens} tokens")
+    return line, {"id": m.id, "kind": m.kind, "scope": m.scope, "summary": summary, "tokens": tokens}
+
+
+def _item_chars(value: dict | str) -> int:
+    # Two characters pay for the array brackets or the next comma and space.
+    return len(json.dumps(value, ensure_ascii=False)) + 2
+
+
+def _pack_rows(mems: list[Memory], *, detail: str, budget_tokens: int | None = None,
+               suffix: str = "", json_budget: bool = False,
+               missing: tuple[str, ...] | list[str] = ()) -> tuple[str, list[dict], dict[str, int]]:
+    """Admit a whole row to both reply formats or leave it for a later call."""
+    limit = MAX_TOOL_OUTPUT_CHARS - len(suffix)
+    structured_limit = MAX_TOOL_OUTPUT_CHARS
+    if budget_tokens is not None:
+        if json_budget:
+            structured_limit = min(structured_limit, budget_tokens * 4)
+        else:
+            limit = min(limit, budget_tokens * 4)
+    max_chars = MAX_MEMORY_CHARS if detail == "get" else MAX_TOOL_ITEM_CHARS
+    lines, rows, shown = [], [], set()
+    prices = {}
+    chars = structured = 0
+    if detail == "get":
+        # Each requested id either stays in missing/remaining_ids or is
+        # replaced by the full record when it fits on this page.
+        structured = sum(_item_chars(mid) for mid in missing) + sum(_item_chars(m.id) for m in mems)
+        if structured > structured_limit:
+            raise ValueError("memory_get references exceed the reply limit. Split the list into smaller batches.")
     for m in mems:
-        kind = (f"candidate:{_rendering.prompt_label(m.meta.get('candidate_kind', '?'))}"
-                if m.kind == "candidate" else _rendering.prompt_label(m.kind))
-        lines.append(f"[{_rendering.prompt_label(m.id)}] ({kind}, {_rendering.prompt_label(m.scope)})"
-                     f" {_summary(m.content)} · {full_tokens(m)} tokens")
+        if (via := getattr(m, "_context_of", None)) and via not in shown:
+            continue
+        if chars >= limit or structured >= structured_limit or len(rows) >= MAX_K:
+            break
+        if detail == "index":
+            line, row = _index_row(m)
+            prices[m.id] = row["tokens"]
+        else:
+            line = _memory_line(m, max_chars)
+        length = chars + bool(lines) + len(line)
+        if length <= limit:
+            if detail == "get":
+                structured -= _item_chars(m.id)
+            if detail == "index":
+                row["revision"] = m.revision
+            else:
+                row = _memory_dict(m, max_chars)
+            size = _item_chars(row)
+            if size > MAX_TOOL_OUTPUT_CHARS and detail != "index":
+                # A large source, tag list or metadata object must not make
+                # the same id reappear on every page of an explicit fetch.
+                row = {k: row[k] for k in ("id", "scope", "kind", "content", "revision", "origin",
+                                           "created_at", "superseded_by", "context_of") if k in row}
+                row["metadata_omitted"] = True
+                size = _item_chars(row)
+            if structured + size <= structured_limit:
+                lines.append(line)
+                rows.append(row)
+                shown.add(m.id)
+                chars, structured = length, structured + size
+                continue
+        if detail == "get":
+            break  # remaining_ids is the unreturned tail of the caller's list
+    omitted = {m.id: prices.get(m.id) or full_tokens(m) for m in mems if m.id not in shown}
     text = "\n".join(lines)
-    if len(text) > MAX_TOOL_OUTPUT_CHARS:
-        text = text[:MAX_TOOL_OUTPUT_CHARS] + f"\n... [truncated, {len(lines)} results; narrow the query or lower k]"
-    return text
+    if not lines:
+        empty = "No memories fit." if omitted else "No memories found."
+        text = empty if len(empty) <= limit else ""
+    elif omitted and detail == "full" and budget_tokens is None:
+        text += f"\n... [truncated, {len(omitted)} more results; narrow the query or lower k]"
+    return text + suffix, rows, omitted
 
 
-def recall_cost(text: str, shown, more) -> dict:
+def index_reply(mems: list[Memory], more: list[Memory], *, budget_tokens: int | None = None,
+                as_json: bool = False) -> tuple[str, dict]:
+    """Pack ranked previews instead of charging the full statements to the index budget."""
+    text, index, omitted = _pack_rows(mems, detail="index", budget_tokens=budget_tokens, json_budget=as_json)
+    if as_json:
+        text = json.dumps(index, ensure_ascii=False)
+    cost = recall_cost(text, index, more, omitted=omitted)
+    data = {"index": index, "cost": cost}
+    return (json.dumps(data, ensure_ascii=False) if as_json else f"{text}\n{cost_footer(cost)}"), data
+
+
+def recall_cost(text: str, shown, more=(), *, omitted: dict[str, int] | None = None) -> dict:
     """Token accounting for a recall reply. ``shown_tokens`` counts ``text`` exactly as returned
     (before the footer); ``more`` are the other matches the same search ranked (its candidate pool,
     not every row that shares a word) and ``more_tokens`` what they would cost in full."""
+    omitted = omitted or {}
     return {"shown_tokens": _text.estimate_tokens(text), "shown": len(shown),
-            "more": len(more), "more_tokens": sum(full_tokens(m) for m in more),
+            "more": len(more) + len(omitted),
+            "more_tokens": sum(full_tokens(m) for m in more) + sum(omitted.values()),
             "counter": "chars/4, as budget_tokens"}
 
 
@@ -612,10 +704,11 @@ class Server:
         return succ is None or not self._scope_ok(succ.scope)
 
     def _hide_successor(self, m):
-        """``m`` without a ``superseded_by`` id that points outside this server's readable scopes (display only)."""
+        """Hide an unreadable successor on display without changing the row's revision."""
         if self._succ_hidden(m.superseded_by):
-            from dataclasses import replace
-            return replace(m, superseded_by=None)
+            from copy import copy
+            m = copy(m)
+            m._hide_successor = True
         return m
 
     def _forget_by_query(self, a: dict) -> tuple[str, dict]:
@@ -732,46 +825,55 @@ class Server:
             detail = str(a.get("detail") or "full")
             if detail not in ("full", "index"):
                 raise ValueError(f"detail must be 'full' or 'index', got {detail!r}")
+            budget = _budget(a.get("budget_tokens"))
+            window = {field: parse_as_of(a.get(field), field=field) for field in ("as_of", "since", "until")}
             rest: list = []  # what else ranked, from the same search; only counted, never shown
             mems = s.recall(
                 a.get("query", ""), scope=scope, inherit=inherit, kinds=a.get("kinds"),
-                tags=a.get("tags"), k=_clamp_int(a.get("k", 8), 1, MAX_K), budget_tokens=_budget(a.get("budget_tokens")),
-                as_of=parse_as_of(a.get("as_of")),
-                touch=self.touch, rest=rest,
+                tags=a.get("tags"), k=_clamp_int(a.get("k", 8), 1, MAX_K),
+                budget_tokens=budget, defer_budget=True, touch=False, rest=rest, **window,
             )
-            kept = {m.id for m in s.abstain_weak(a.get("query", ""), mems + rest, scope=scope, inherit=inherit)}
-            mems = [m for m in mems if m.id in kept]
-            more = [m for m in rest if m.id in kept]
+            kept = {m.id for m in s.abstain_weak(a.get("query", ""), mems + rest, scope=scope,
+                                                 inherit=inherit, **window)}
+            mems = [self._hide_successor(m) for m in mems if m.id in kept]
+            more = [self._hide_successor(m) for m in rest if m.id in kept]
             if detail == "index":
-                text = _fmt_index(mems)
-                cost = recall_cost(text, mems, more)
-                index = [{"id": m.id, "kind": m.kind, "scope": m.scope, "summary": _summary(m.content),
-                          "tokens": full_tokens(m), "revision": m.revision} for m in mems]
-                return f"{text}\n{cost_footer(cost)}", {"index": index, "cost": cost}
-            text = _fmt(mems)
-            return text, {"memories": _clip_dicts(mems), "cost": recall_cost(text, mems, more)}
+                text, data = index_reply(mems, more, budget_tokens=budget)
+                shown = data["index"]
+            else:
+                text, shown, omitted = _pack_rows(mems, detail="full", budget_tokens=budget)
+                data = {"memories": shown, "cost": recall_cost(text, shown, more, omitted=omitted)}
+            if self.touch and window["as_of"] is None:
+                s._touch([row["id"] for row in shown])
+            return text, data
         if name == "memory_get":
             ids = a.get("ids")
             if isinstance(ids, str):
                 ids = [ids]
             if not isinstance(ids, (list, tuple)) or not ids:
                 raise ValueError("memory_get needs ids: a list of memory ids")
-            ids = list(dict.fromkeys(str(i) for i in ids))[:MAX_K]
-            found, missing = [], []
+            if len(ids) > MAX_K:
+                raise ValueError(f"memory_get accepts up to {MAX_K} ids per call. Split the list into batches.")
+            ids = list(dict.fromkeys(str(i) for i in ids))
+            found, missing = {}, []
             default_sc = self._scope({}) if not self._restricted() else None
             for mid in ids:
                 m = s.resolve_uri(mid, default_scope=default_sc, allowed=self._scope_ok)
                 if m is None or m.deleted_at is not None or not self._scope_ok(m.scope):
                     missing.append(mid)  # unreadable is reported like absent: no existence oracle
                 else:
-                    found.append(self._hide_successor(m))
+                    found[m.id] = self._hide_successor(m)
+            suffix = f"\nnot found: {', '.join(_clip(i, 64) for i in missing)}" if missing else ""
+            text, shown, omitted = _pack_rows(list(found.values()), detail="get", suffix=suffix, missing=missing)
+            if omitted and not shown:
+                raise ValueError("No record fits this memory_get reply. Split the list or use teresis get with the id.")
             if self.touch:
-                s._touch([m.id for m in found])
-            text = _fmt(found)
-            if missing:
-                text += f"\nnot found: {', '.join(_clip(i, 64) for i in missing)}"
-            data = {"memories": _clip_dicts(found), "missing": missing,
-                    "cost": recall_cost(text, found, [])}
+                s._touch([row["id"] for row in shown])
+            data = {"memories": shown, "missing": missing}
+            if omitted:
+                data["remaining_ids"] = list(omitted)
+                text += f"\n... [{len(omitted)} more; fetch remaining_ids with memory_get]"
+            data["cost"] = recall_cost(text, shown, omitted=omitted)
             return f"{text}\n~{data['cost']['shown_tokens']:,} tokens shown", data
         if name == "memory_timeline":
             ref = str(a.get("id") or "").strip()
@@ -913,11 +1015,8 @@ class Server:
             return f"forgot {n} memor{'y' if n == 1 else 'ies'}", {"forgotten": n}
         if name == "memory_history":
             mems = s.history(a.get("id"), scope=a.get("scope"), key=a.get("key"), allowed=self._scope_ok)
-            versions = _clip_dicts(mems)
-            for d, m in zip(versions, mems):
-                if self._succ_hidden(m.superseded_by):
-                    d.pop("superseded_by", None)
-            return _fmt([self._hide_successor(m) for m in mems]), {"versions": versions}
+            mems = [self._hide_successor(m) for m in mems]
+            return _fmt(mems), {"versions": _clip_dicts(mems)}
         if name == "memory_why":
             ids = [str(i) for i in (a.get("ids") or [])] + ([str(a["id"])] if a.get("id") else [])
             if not ids:
