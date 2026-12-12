@@ -5,6 +5,7 @@
 ### Added
 - **Project resume.** `teresis resume` shows pins and recent facts in one scope. Save a private `checkpoint` and use `changes` to see additions, revisions and edits. Unavailable records contribute only to a count. Use `--markdown` on either report to share cited previews.
 - **Cited answers.** `teresis ask` returns current records, dates and source IDs using local keyword search. It flags possible disagreements, keeps competing values together and leaves weak matches out. Available in Studio, Python, MCP, HTTP and Hermes.
+- **Citation checks.** Recheck a saved brief, Ask answer or JSON report in Studio or with `teresis citations`. The `memory_check_citations` tool accepts IDs and revisions. Each reference is current, edited, replaced or unavailable. These checks never return the old text.
 - **Teresis Studio.** Try `teresis ui --demo` for a disposable practice project. Studio adds a project overview, Ask, checkpoint comparisons, copy controls and restore previews. It checks for intervening edits before committing changes.
 - **Version restore.** `teresis restore` previews an eligible earlier version. Apply its token to create a fresh version while preserving history, current controls and the earliest expiry.
 - **Agent handoffs.** Named clients can find open work, submit a text artifact and verify its exact digest or request a review. A requester approves or returns the exact draft they inspected.

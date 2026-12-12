@@ -34,7 +34,7 @@
 ## Preview in the 0.7 source tree
 
 - Try `PYTHONPATH=src python3 -m teresis ui --demo` in a 0.7 checkout. The practice project runs in memory and leaves the configured database closed.
-- `teresis ask` quotes current records with citations and flags possible conflicts. `teresis resume` and `teresis changes` can produce Markdown handovers.
+- `teresis ask` quotes current records with citations and flags possible conflicts. `teresis resume` and `teresis changes` can produce Markdown handovers. Use `teresis citations` to check saved versions.
 - Named clients can track checkpoint changes, review another agent's work and check which decisions depend on a source.
 
 ## Key facts

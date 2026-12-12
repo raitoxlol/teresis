@@ -63,8 +63,9 @@ PYTHONPATH=src python3 -m teresis ui --demo
 
 In **Resume**, compare `before-fieldwork` to see the new Saturday meeting time.
 Ask **“When does the last ferry leave?”** and open the citation. Ask **“What color is the
-ticket booth?”** to see the two records that disagree. Changes disappear when you stop
-Studio. Your own database stays closed.
+ticket booth?”** to see the two records that disagree. Try **Copy brief**, edit the
+meeting, then paste the brief into **Check citations** to find the replacement.
+Changes disappear when you stop Studio. Your own database stays closed.
 
 For a real project, [save a checkpoint and compare changes](docs/guide.md#return-to-a-project),
 [review a draft from another agent](docs/guide.md#handing-a-task-to-another-client) or
@@ -113,7 +114,8 @@ Design notes and the retrieval math are in [docs/how-it-works.md](docs/how-it-wo
 ## See what your agents remember
 
 `teresis ui` opens **Teresis Studio** on `127.0.0.1`. Save a checkpoint, copy a project
-brief with cited previews or restore an earlier value as a new version. Use **Review** for
+brief with cited previews, [check a saved brief](docs/guide.md#check-a-saved-brief) or
+restore an earlier value as a new version. Use **Review** for
 auto-captured memories and **Conflicts** to compare possible contradictions.
 
 <p align="center">

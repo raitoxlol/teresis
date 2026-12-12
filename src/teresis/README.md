@@ -95,6 +95,8 @@ provider starts.
 Ask Hermes to call `memory_resume` with an exact scope for pinned and recent facts, or
 `memory_ask` with a question for dated, cited records. Ask uses local search even if embeddings
 are configured. On `needs_review`, inspect the sources together before using either value.
+To check citations from an earlier answer, pass its `items` as `references` to
+`memory_check_citations` with the original scope. This checks saved versions only.
 
 A profile configured with `plugins.teresis.client` can use `memory_checkpoint` to mark
 a project and pass that name as `since` to `memory_resume`. The report also shows blocked

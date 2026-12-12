@@ -41,6 +41,7 @@ Run `PYTHONPATH=src python3 -m teresis ui --demo` in a 0.7 checkout for a dispos
 
 - `memory_ask` finds complete current records using local keyword search. Check the returned status (`found`, `no_match`, `over_budget` or `needs_review`). Keep any disagreement warning with the cited records. Use `memory_recall` for broader search.
 - `memory_resume` returns pinned and recent records from one exact scope. Named clients can include changes since their own checkpoint. Run `teresis resume --markdown` for a brief with IDs and revisions.
+- `memory_check_citations` checks 1–50 references in one exact scope. Pass the `items` from an answer as `references`. `teresis citations` accepts Markdown handovers, cited answers and JSON reports. These checks compare versions only.
 - Named stdio MCP and Hermes clients can use `memory_checkpoint`, `memory_restore`, `memory_handoff` and `memory_decision` within their grants. The launcher supplies the client identity. HTTP has no per-client identity.
 - Checkpoints keep IDs and checksums locally. To restore a retained version, preview both values and apply the reviewed token. A restore creates a new version and preserves history. Forgotten text cannot be recovered.
 - A decision whose declared sources no longer support it is withheld from automatic guidance. Use `memory_decision` with `operation="impact"` before withdrawing a source or `operation="list"` to check current blockers.

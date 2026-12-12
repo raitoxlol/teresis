@@ -20,13 +20,16 @@ def run(path: Path) -> None:
         changes = project.resume(since="before-trip")["changes"]
         for row in changes["items"]:
             print(row["change"], row["content"])
-        print(project.ask("Where do we meet?")["text"])
+        answer = project.ask("Where do we meet?")
+        print(answer["text"])
 
         # In a real app, show both versions and wait for the user to confirm.
         plan = project.preview_restore(original.id)
         print("Replacing", plan["current"]["content"], "with", plan["source"]["content"])
         result = project.restore(original.id, plan["token"])
         print("Versions kept", len(store.history(result["id"])))
+        report = project.check_citations(answer["items"])
+        print("Previous citation", report["items"][0]["status"])
         print(project.ask("Where do we meet?")["text"])
 
 

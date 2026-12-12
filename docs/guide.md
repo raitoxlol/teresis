@@ -125,6 +125,37 @@ in total. It can flag explicit conflicts and some exact value disagreements. It 
 every contradiction or establish that a record is true. `--limit` accepts 1–10 records
 (default 5). `--budget` accepts 1–4,000 estimated tokens (default 800).
 
+### Check a saved brief
+
+Keep a copy of the Atlas handover. Run the second command now, then again after you
+restore Friday’s meeting below. You can also pipe a report to `teresis citations`.
+
+```bash
+teresis resume -s project/atlas --markdown > "${TERESIS_DB}.md"
+teresis citations "${TERESIS_DB}.md" -s project/atlas --json
+```
+
+A check compares **versions**. It cannot authenticate a document, verify its wording or
+prove a claim. Keep the original file private. Pasted text and files are read without
+creating memories. An existing copy can still contain text you later forget.
+
+| Result | Meaning |
+| --- | --- |
+| `current` | The cited ID and revision still match. |
+| `edited` | The ID is unchanged but its revision differs, for example after a pin. |
+| `replaced` | A newer record is visible. Open `current_id` to inspect it. |
+| `unavailable` | The record or a required link is missing, expired, withheld or outside this exact scope. Only the position is returned. |
+
+Reports keep the original order and any duplicates. The exit code is 0 when every
+reference is current. If any have changed or are unavailable, the command prints the
+report and exits 1. Invalid input exits 1 with a diagnostic and no report.
+
+Use `resume` or `changes` with `--markdown` or `--json`, a cited `ask` answer, `context --json`,
+or a JSON list of `id` and `revision` pairs with optional `scope`. Supply 1–50 references
+in at most 262,144 characters. Only the references in that report are checked, including
+the selected page of a longer comparison. Use `--no-inherit` when asking a question
+if you want every citation to come from one project.
+
 ### Restore a previous value
 
 ```bash
@@ -154,6 +185,8 @@ Start in **Resume**. Select a scope, save a checkpoint and use **Compare** to se
 **Copy brief** and **Copy changes** place just the displayed previews and references on your
 clipboard. **Ask** opens matching records with their citations. Use **Copy citations** to
 keep the evidence and any disagreement warning together as an indented Markdown code block.
+On **Resume**, choose **Check citations** and paste a saved report. Open a changed
+reference to see the current record and its history.
 
 Use **Browse** or **Recall** to open any version, inspect its entities, pin it, edit it or
 forget it. From a version history, choose **Preview restore** to compare two values before
@@ -494,7 +527,9 @@ Repeat `--scope` as needed: writes go to the first scope, and recall searches al
 
 The server sends usage instructions in `initialize`. Use `tools/list` for the tools and schemas
 available to this launch. Start with `memory_resume` for project highlights or `memory_ask`
-for cited evidence. A named client can pass `since` to `memory_resume` and use these tools.
+for cited evidence. Pass the `items` from an answer or the `references` from a context as
+`references` to `memory_check_citations`. It checks one exact scope, even for inherited answers.
+A named client can pass `since` to `memory_resume` and use these tools.
 
 | Tool | Operations |
 | --- | --- |
@@ -594,7 +629,7 @@ What is not: this is enforcement at Teresis' entry points inside one OS account,
 boundary. A process running as your user can open the SQLite file directly or edit its own launch
 config. Use separate database files and OS permissions when that matters. The owner CLI can opt into these grants
 with `teresis --client ID` before a supported command. For `ask`, `why`, `resume`, `changes`,
-`checkpoint` and `restore`, the flag can also follow the command. `handoff` and `decision`
+`citations`, `checkpoint` and `restore`, the flag can also follow the command. `handoff` and `decision`
 require `--client ID` after the command. HTTP uses a shared token and has no client identity.
 Export and sync omit grants.
 
@@ -715,8 +750,8 @@ curl -s localhost:7077/tools/memory_recall -H "Authorization: Bearer $TERESIS_HT
      -H 'Content-Type: application/json' -d '{"query":"deploy"}'
 ```
 
-HTTP exposes the tools available to an unnamed MCP launch, including `memory_ask`
-and project highlights through `memory_resume`. Named workflows and private checkpoints
+HTTP exposes the tools available to an unnamed MCP launch, including `memory_ask`,
+`memory_check_citations` and project highlights through `memory_resume`. Named workflows and private checkpoints
 require stdio MCP or Hermes. HTTP binds to 127.0.0.1 by default.
 
 ## Python
@@ -736,7 +771,7 @@ m.close()
 ```
 
 Use `store.project("project/atlas")` to work in a single exact scope. Its `ask`,
-`checkpoint`, `checkpoints`, `changes`, `resume`, `drop_checkpoint`, `preview_restore` and
+`check_citations`, `checkpoint`, `checkpoints`, `changes`, `resume`, `drop_checkpoint`, `preview_restore` and
 `restore` methods use the same records as the CLI. With an owner-configured `client=`,
 `project.impact(source_id)` also previews decision support. Run the
 [project example](../examples/project_resume.py) to try this across two connections
