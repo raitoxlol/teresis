@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from teresis import MemoryStore, clients
+from teresis import MemoryStore, clients, decisions
 from teresis.mcp import Server
 
 
@@ -91,3 +91,42 @@ class ReviewQueueTests(unittest.TestCase):
         self.store.remember("Ballroom", scope=SCOPE, key="room")
         self.assertEqual(self.read()["items"][0]["reasons"], ["replaced"])
         self.assertFalse(self.read("inspect", id=subject)["supported"])
+
+    def seed_dependents(self, count):
+        venue = self.store.remember("Hall booked", scope=SCOPE).id
+        self.record("Notify staff", [{"source_id": venue}])
+        self.store.import_({"id": f"event{i}", "scope": SCOPE, "kind": "decision",
+                            "content": f"Event {i}", "created_at": i} for i in range(count))
+        with self.store.transaction() as conn:
+            conn.execute("INSERT INTO decision_terms SELECT id,0,0,?,?,'receipt',NULL FROM memories "
+                         "WHERE id GLOB 'event*'", (venue, venue))
+        return venue
+
+    def test_inspecting_a_single_decision_does_not_evaluate_every_other_basis(self):
+        self.seed_dependents(800)
+        self.store._conn.set_progress_handler(lambda: 1, 15_000)
+        try:
+            self.assertEqual(decisions.live_states(self.store, [SCOPE], subjects=["event1"]), {"event1": True})
+        finally:
+            self.store._conn.set_progress_handler(None, 0)
+
+    def check_withdrawal(self, analyze):
+        source = self.seed_dependents(400)
+        conn = self.store._conn
+        if analyze:
+            conn.execute("ANALYZE")
+        # Reject plans which scan all 401 groups for every affected subject.
+        conn.set_progress_handler(lambda: 1, 1_000_000)
+        try:
+            self.assertEqual(self.store.forget(source), 1)
+        finally:
+            conn.set_progress_handler(None, 0)
+        self.assertEqual(self.read()["total"], 401)
+        self.assertEqual(conn.execute("SELECT count(DISTINCT subject) FROM decision_impacts WHERE pending=0"
+                                      " AND previous_id=?", (source,)).fetchone()[0], 401)
+
+    def test_withdrawal_many_dependents(self):
+        self.check_withdrawal(analyze=False)
+
+    def test_withdrawal_many_dependents_after_analyze(self):
+        self.check_withdrawal(analyze=True)

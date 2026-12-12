@@ -473,12 +473,9 @@ class MemoryStore:
                     self._have_changes = False
                 if not nested and self._conn.execute(
                     "SELECT 1 FROM sqlite_master WHERE name='decision_terms' AND type='table'"
-                ).fetchone() and self._conn.execute(
-                    "SELECT count(*) FROM sqlite_master WHERE type='trigger' "
-                    "AND name IN ('decision_expire','handoff_subject_edit')"
-                ).fetchone()[0] < 2:
-                    from . import decisions as _decisions, handoff as _handoff
-                    _execute_schema(self._conn, _handoff.SCHEMA + _decisions.SCHEMA)
+                ).fetchone():
+                    from . import decisions
+                    decisions.install(self._conn)
                 yield self._conn
                 if not nested and self._conn.execute(
                     "SELECT 1 FROM sqlite_master WHERE name='decision_pending' AND type='index'"

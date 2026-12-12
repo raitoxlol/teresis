@@ -403,6 +403,21 @@ os._exit(22)
         self.assertEqual(ev[0]["previous_id"], src)
         self.assertIsNone(ev[0]["replacement_id"])
 
+    def test_upgrade_replaces_legacy_source_trigger_in_the_first_write(self):
+        source = self.memory("hall permit")
+        self.offer("copy")
+        self.record([{"source_id": source}])
+        conn = self.store._conn
+        conn.execute("DROP TRIGGER decision_change_v2")
+        conn.execute("""CREATE TRIGGER decision_change BEFORE UPDATE OF deleted_at ON memories
+                        BEGIN SELECT RAISE(ABORT, 'old trigger still installed'); END""")
+        self.assertTrue(self.call("decision", "inspect", id=self.task)["supported"])
+        self.assertTrue(conn.execute("SELECT 1 FROM sqlite_master WHERE name='decision_change'").fetchone())
+        self.store.forget(source)
+        self.assertEqual(len(self.events(changed_id=source)), 1)
+        self.assertFalse(self.call("decision", "inspect", id=self.task)["supported"])
+        self.assertFalse(conn.execute("SELECT 1 FROM sqlite_master WHERE name='decision_change'").fetchone())
+
     def test_upgrade_installs_missing_workflow_triggers_before_writes(self):
         from teresis.sync import merge
 

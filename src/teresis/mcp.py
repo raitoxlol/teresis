@@ -993,7 +993,6 @@ class Server:
 
     def _workflow(self, name, args):
         from . import handoff
-        from .schema import _execute_schema
 
         if not self.client:
             raise PermissionError("this operation requires a launcher-configured client")
@@ -1024,15 +1023,10 @@ class Server:
                 if not self.workflow_writes:
                     raise PermissionError("workflow writes are disabled")
                 self._require_write(scope)
-            if op not in ("recheck", "list", "impact"):
-                has_table = decisions.installed(self.store)
-                if not has_table and not write:
+            if op not in ("recheck", "list", "impact") and not decisions.installed(self.store):
+                if not write:
                     raise ValueError("no workflow records in this scope")
-                if write and (not has_table or self.store._q(
-                    "SELECT count(*) FROM sqlite_master WHERE type='trigger' "
-                    "AND name IN ('decision_expire','handoff_subject_edit')"
-                )[0][0] < 2):
-                    _execute_schema(self.store._conn, handoff.SCHEMA + decisions.SCHEMA)
+                decisions.install(self.store._conn)
             if op == "list":
                 options = {k: args[k] for k in optional if k in args}
                 if name == "memory_handoff":

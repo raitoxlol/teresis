@@ -52,6 +52,11 @@ CREATE VIEW IF NOT EXISTS decision_support AS {_sufficient_groups()};
 """
 
 
+# Restrict each aggregate to its caller's subject before grouping. Consulting
+# the whole view here can rescan every basis once per affected decision.
+_CURRENT = _sufficient_groups(where="WHERE t.subject=d.subject")
+
+
 def _change(name, event, when, affected, previous, successor, move=""):
     # Capture the pre-change support horizon without copying source text or consulting a wall clock.
     row = "NEW" if event == "INSERT" else "OLD"
@@ -60,9 +65,9 @@ def _change(name, event, when, affected, previous, successor, move=""):
     WHEN ({when}) AND EXISTS (SELECT 1 FROM decision_terms WHERE {affected})
     BEGIN
         INSERT INTO decision_impacts(subject,previous_id,replacement_id,pending,supported_until)
-            SELECT DISTINCT t.subject, {previous}, {successor}, 1,
-                (SELECT MAX(valid_until) FROM decision_support WHERE subject=t.subject)
-            FROM decision_terms t JOIN memories s ON s.id=t.subject
+            SELECT DISTINCT d.subject, {previous}, {successor}, 1,
+                (SELECT MAX(valid_until) FROM ({_CURRENT}))
+            FROM decision_terms d JOIN memories s ON s.id=d.subject
             WHERE ({affected}) AND s.scope={row}.scope;
         {move}
     END;
@@ -72,7 +77,7 @@ def _change(name, event, when, affected, previous, successor, move=""):
 _OWN = "EXISTS (SELECT 1 FROM memories WHERE id=decision_terms.subject AND scope=OLD.scope)"
 _NEXT = "CASE WHEN NEW.deleted_at IS NULL THEN NEW.superseded_by END"
 _WITHDRAWN = "current_id=OLD.id OR (anchor=OLD.id AND rule='same_text' AND current_id IS NOT NULL)"
-SCHEMA += _change("change", "UPDATE OF superseded_by,deleted_at",
+SCHEMA += _change("change_v2", "UPDATE OF superseded_by,deleted_at",
                   "OLD.deleted_at IS NULL AND OLD.superseded_by IS NULL "
                   "AND (NEW.superseded_by IS NOT NULL OR NEW.deleted_at IS NOT NULL)",
                   "current_id=OLD.id", "OLD.id", _NEXT,
@@ -102,14 +107,28 @@ END;
 """
 
 
+def install(conn):
+    """Install workflow receipts or replace the first generation of source triggers in place."""
+    from . import handoff
+    from .schema import _execute_schema
+
+    if conn.execute("SELECT count(*) FROM sqlite_master WHERE type='trigger' AND "
+                    "name IN ('decision_change_v2','decision_expire','handoff_subject_edit')").fetchone()[0] == 3:
+        return
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='decision_change'").fetchone():
+        for event in ("change", "expire", "forget", "withdraw_anchor", "edit", "arrival"):
+            conn.execute(f"DROP TRIGGER IF EXISTS decision_{event}")
+    _execute_schema(conn, handoff.SCHEMA + SCHEMA)
+
+
 # One event per subject per transaction. The first mutation supplies the baseline.
 # The last mutation with a still-sufficient group supplies the causal receipt.
-_LOSSES = """
-    SELECT MAX(i.seq) FROM decision_impacts i WHERE i.pending=1 AND i.supported_until>:now
+_LOSSES = f"""
+    SELECT MAX(d.seq) FROM decision_impacts d WHERE d.pending=1 AND d.supported_until>:now
         AND (SELECT first.supported_until FROM decision_impacts first
-             WHERE first.pending=1 AND first.subject=i.subject ORDER BY first.seq LIMIT 1)>:now
-        AND NOT EXISTS (SELECT 1 FROM decision_support WHERE subject=i.subject AND valid_until>:now)
-    GROUP BY i.subject
+             WHERE first.pending=1 AND first.subject=d.subject ORDER BY first.seq LIMIT 1)>:now
+        AND NOT EXISTS (SELECT 1 FROM ({_CURRENT}) WHERE valid_until>:now)
+    GROUP BY d.subject
 """
 
 
@@ -161,8 +180,8 @@ def live_states(store, scopes, *, now=None, subjects=None) -> dict[str, bool]:
         selected += " WHERE subject IN (SELECT value FROM json_each(?))"
         params.append(json.dumps(subjects))
     rows = store._q(
-        "SELECT s.id, EXISTS (SELECT 1 FROM decision_support d WHERE d.subject=s.id AND d.valid_until>?) "
-        f"FROM ({selected}) t CROSS JOIN memories s ON s.id=t.subject "
+        f"SELECT s.id, EXISTS (SELECT 1 FROM ({_CURRENT}) WHERE valid_until>?) "
+        f"FROM ({selected}) d CROSS JOIN memories s ON s.id=d.subject "
         f"WHERE s.scope IN ({','.join('?' * len(scopes))}) AND s.deleted_at IS NULL "
         "AND s.superseded_by IS NULL AND (s.expires_at IS NULL OR s.expires_at>?)",
         (now, *params, *scopes, now))
@@ -268,9 +287,6 @@ def _validate_page(limit, offset):
 
 _EFFECTS = {(True, False): "would_block", (False, True): "would_recover",
             (True, True): "still_supported", (False, False): "still_blocked"}
-# Put the subject filter inside both aggregates. SQLite can scan the entire
-# support view for a correlated lookup when the filter is outside the GROUP BY.
-_CURRENT = _sufficient_groups(where="WHERE t.subject=d.subject")
 _PROJECTED = _sufficient_groups("CASE WHEN t.current_id=:id THEN :replacement ELSE t.current_id END",
                                 "WHERE t.subject=d.subject")
 _IMPACT = f"""
