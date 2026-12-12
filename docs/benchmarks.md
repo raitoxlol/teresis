@@ -383,7 +383,7 @@ Run [`bench/local_workloads.py`](../bench/local_workloads.py) in a fresh process
 The script uses a temporary SQLite file and works offline.
 
 ```bash
-for task in reads conflicts digest transfer backfill; do
+for task in reads project conflicts digest transfer backfill; do
     PYTHONPATH=src python3 bench/local_workloads.py --case "$task" --repeats 3
 done
 ```
@@ -393,6 +393,13 @@ The default mixed store contains 20,000 records, including 16,000 conversation t
 Compare `context_records` with `context_accesses` to check that only displayed records receive
 credit. `digest` uses the same records. `conflicts` asks for 20 pairs from 2,000 deliberately
 similar statements. Both cases report a checksum for comparing results across builds.
+
+`project` uses a separate set of station records and a unique venue. It measures a single
+cited answer, a query matching every station, Resume, a fresh checkpoint and a comparison
+after four changes. It checks the cited ID against a competing parent-scope record and verifies
+one addition, revision, edit and unavailable row. Each timed checkpoint starts without an
+earlier mark. Dropping the previous mark is outside the timing. For a larger run, use
+`PYTHONPATH=src python3 bench/local_workloads.py --case project --rows 50000 --repeats 5`.
 
 `transfer` measures the preparation of one scope's sync payload before encryption.
 `backfill` measures local indexing with synthetic two-dimensional vectors. It excludes

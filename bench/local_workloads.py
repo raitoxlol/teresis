@@ -1,7 +1,7 @@
 """Measure local memory operations with synthetic records and no model downloads.
 
 Run from the checkout with PYTHONPATH=src python bench/local_workloads.py.
-Use --case digest, conflicts, transfer or backfill for the other workloads.
+Use --case project, digest, conflicts, transfer or backfill for the other workloads.
 Each case creates a temporary store. Timings exclude setup and one warm-up.
 """
 
@@ -44,7 +44,11 @@ def records(n, case):
     for i in range(n):
         scope = SCOPE
         kind = "fact"
-        if case == "conflicts":
+        key = None
+        if case == "project":
+            key = f"station.{i}"
+            text = f"Station {i} has {i % 12 + 1} electric wagons for sample transport."
+        elif case == "conflicts":
             text = f"Queued Atlas server status changed last night to build {i}"
         elif case in ("backfill", "transfer"):
             scope = "project/red" if i % 100 == 0 else SCOPE
@@ -54,9 +58,10 @@ def records(n, case):
             text = f"Atlas build {i} finished on runner {i % 19}. "
             if kind == "episode":
                 text += "Review the build output and the deployment logs. " * 4
+            elif kind == "fact":
+                key = f"build.{i}"
         yield {
-            "id": f"mem{i:06}", "scope": scope, "kind": kind,
-            "key": f"build.{i}" if kind == "fact" and case in ("reads", "digest") else None,
+            "id": f"mem{i:06}", "scope": scope, "kind": kind, "key": key,
             "content": text, "created_at": 1_700_000_000 + i,
         }
 
@@ -78,6 +83,35 @@ def reads(store, n, repeats):
         "pinned_context_tokens": estimate_tokens(pinned) if pinned else 0,
         "timeline_ids": [m.id for m in neighbors], "review_rows": len(queue),
     }
+
+
+def project_reads(store, n, repeats):
+    project = store.project(SCOPE)
+    mid = store.remember("Hesperides ballroom opens at noon.", scope=SCOPE, key="ballroom").id
+    store.remember("Hesperides ballroom opens at 4 pm.", scope="global", pinned=True)
+    result, single = timed(lambda: project.ask("Hesperides"), repeats)
+    if [r["id"] for r in result["items"]] != [mid]:
+        raise ValueError("exact project answer changed")
+    result, broad = timed(lambda: project.ask("electric wagons"), repeats)
+    if result["status"] != "found" or len(result["items"]) != 5:
+        raise ValueError("broad answer changed")
+    overview, resume = timed(project.resume, repeats)
+    if overview["highlights"][0]["id"] != mid:
+        raise ValueError("newest highlight missing")
+
+    mark, save = timed(lambda: project.checkpoint("departure"), repeats,
+                       prepare=lambda: project.drop_checkpoint("departure"))
+    if mark["size"] != n + 1:
+        raise ValueError("unexpected checkpoint size")
+    store.update(mid, "Hesperides ballroom opens at 1 pm.")
+    store.update("mem000001", pinned=True)
+    store.forget("mem000002")
+    store.remember("The return ferry leaves at 6 pm.", scope=SCOPE)
+    report, changes = timed(lambda: project.changes("departure"), repeats)
+    if report["counts"] != {"added": 1, "revised": 1, "edited": 1, "unavailable": 1}:
+        raise ValueError(f"unexpected changes: {report['counts']}")
+    return {"ask_single": single, "ask_common": broad, "resume": resume,
+            "checkpoint": save, "changes": changes, "counts": report["counts"]}
 
 
 def maintenance(store, case, repeats):
@@ -134,6 +168,8 @@ def run(n, case, repeats):
         store.import_(records(n, case))
         if case == "reads":
             results = reads(store, n, repeats)
+        elif case == "project":
+            results = project_reads(store, n, repeats)
         elif case == "transfer":
             results = transfer(store, repeats)
         elif case == "backfill":
@@ -146,7 +182,8 @@ def run(n, case, repeats):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=("reads", "digest", "conflicts", "transfer", "backfill"), default="reads")
+    parser.add_argument("--case", choices=("reads", "project", "digest", "conflicts", "transfer", "backfill"),
+                        default="reads")
     parser.add_argument("--rows", type=int)
     parser.add_argument("--repeats", type=int, default=3)
     args = parser.parse_args()
