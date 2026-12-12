@@ -44,10 +44,11 @@ def _ascii_fts_terms(text: str) -> list[str]:
     """Exact match for SQLite FTS5 ``porter unicode61`` on pure ASCII text, without scratch SQL."""
     if not text:
         return []
-    # No Porter suffix ends in a digit. Avoid caching a distinct stem for every build ID.
+    # No Porter suffix ends in a digit. Share short tokens like dates across rows,
+    # but keep long, mostly unique identifiers out of the word cache.
     stem = T.porter_stem
     words = text.encode("ascii").translate(_ASCII_TOKENS).decode("ascii").split()
-    return [w if w[-1].isdigit() else stem(w) for w in words]
+    return [w if len(w) > 4 and w[-1].isdigit() else stem(w) for w in words]
 
 # Conversational query-framing stems (Porter-stemmed) that frequently appear in questions
 # ("what activities did X participate in recently?") without carrying technical or topic identity;

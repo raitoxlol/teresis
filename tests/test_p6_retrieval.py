@@ -130,12 +130,14 @@ class PorterStems(_Case):
             self.assertEqual([ranking._ascii_fts_terms(p) for p in phrases], tokenize(phrases))
 
     def test_ascii_identifiers_match_sqlite_without_filling_the_word_cache(self):
-        phrases = [f"Build #{n} server{n} finished at 12:00 on 2026-12-10" for n in range(500)]
+        phrases = [f"Build #{100000 + n} server{n} finished at 12:00 on 2026-12-10" for n in range(500)]
         with ranking._index_tokenizer() as tokenize:
             expected = tokenize(phrases)
         T.porter_stem.cache_clear()
-        self.assertEqual([ranking._ascii_fts_terms(p) for p in phrases], expected)
-        self.assertLessEqual(T.porter_stem.cache_info().currsize, 4)
+        actual = [ranking._ascii_fts_terms(p) for p in phrases]
+        self.assertEqual(actual, expected)
+        self.assertIs(actual[0][-3], actual[1][-3])  # repeated year
+        self.assertLessEqual(T.porter_stem.cache_info().currsize, 10)
 
     def test_hard_forget_drops_cached_words(self):
         mid = self.add("The zorblatting schedule changed")
