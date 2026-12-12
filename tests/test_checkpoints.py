@@ -6,6 +6,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
+from unittest.mock import patch
 
 from teresis import MemoryStore, checkpoints, clients, decisions, handoff, sync
 from teresis.hermes_capture import NATIVE
@@ -244,6 +245,17 @@ class CheckpointTests(unittest.TestCase):
         row = s._q("SELECT * FROM checkpoint_members")[0]
         self.assertEqual(row.keys(), ["checkpoint", "memory_id", "digest"])
         self.assertEqual(len(row["digest"]), 16)
+
+    def test_old_checkpoint_cannot_reintroduce_a_newly_excluded_capture(self):
+        old = self.add("Previous timetable.")
+        capture = self.add("Unreviewed timetable.", source="hermes:tool-receipt")
+        with patch.object(checkpoints.ScopeFacts, "allows", return_value=True):
+            self.assertEqual(self.save()["size"], 2)
+        self.store.supersede(old, capture)
+        delta = self.changes()
+        self.assertEqual(delta["items"], [])
+        self.assertEqual(delta["counts"]["unavailable"], 2)
+        self.assertEqual(self.save("today")["size"], 0)
 
     def test_hidden_rows_and_lesson_fields_never_enter_previews(self):
         s = self.store

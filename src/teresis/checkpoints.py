@@ -14,7 +14,7 @@ from collections import Counter
 from itertools import islice
 
 from . import clients, lessons, rendering, secrets
-from .facts import ScopeFacts, safe_label
+from .facts import ScopeFacts, eligible_record, safe_label
 from .memory import Memory
 from .schema import _execute_schema
 from .store import _corrections
@@ -119,11 +119,13 @@ class _Projection(ScopeFacts):
             digest = _digest(row)
             raw = row["meta"]
             meta = json.loads(raw) if raw and raw != "{}" else {}
-            # Unchanged members passed the content gate when saved. Lifecycle
-            # and support are checked above. Corrections can arrive independently.
-            if before and before.get(mid) == digest and not meta.get("corrected_by"):
-                yield mid, digest
-                continue
+            # The digest certifies the content scan, never current capture eligibility.
+            if before and before.get(mid) == digest:
+                if not eligible_record(row["kind"], row["source"], meta):
+                    continue
+                if not meta.get("corrected_by"):
+                    yield mid, digest
+                    continue
             # Only disclosure fields are needed. Full records are loaded for the requested page.
             m = Memory(mid, self.scope, row["kind"], row["content"], source=row["source"], meta=meta)
             if self._visible(m):

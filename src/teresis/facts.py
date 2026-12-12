@@ -13,6 +13,12 @@ def safe_label(value, size):
     return rendering.trim(label, size)
 
 
+def eligible_record(kind, source, meta):
+    return (kind.casefold() not in ("episode", "candidate", "capture")
+            and source not in (hermes_capture.NATIVE, "hermes:tool-receipt", "hermes:pre-compress")
+            and isinstance(meta, dict) and "capture_id" not in meta and "native_digest" not in meta)
+
+
 class ScopeFacts:
     """Apply the same clock, scope and disclosure checks to reads, saves and links."""
 
@@ -23,9 +29,7 @@ class ScopeFacts:
         self.states = decisions.live_states(store, [scope], now=self.now)
 
     def allows(self, m):
-        return (self.states.get(m.id) is not False and m.kind.casefold() not in ("episode", "candidate", "capture")
-                and m.source not in (hermes_capture.NATIVE, "hermes:tool-receipt", "hermes:pre-compress")
-                and isinstance(m.meta, dict) and "capture_id" not in m.meta and "native_digest" not in m.meta
+        return (self.states.get(m.id) is not False and eligible_record(m.kind, m.source, m.meta)
                 and m.id and (re.fullmatch("[0-9a-f]{16}", m.id) or safe_label(m.id, 128) == m.id)
                 and provenance.injectable(m.kind, m.content, m.meta, m.source)[0])
 
