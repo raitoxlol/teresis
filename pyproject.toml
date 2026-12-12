@@ -41,4 +41,4 @@ teresis = "teresis.hermes"
 where = ["src"]
 
 [tool.setuptools.package-data]
-teresis = ["plugin.yaml", "README.md"]
+teresis = ["plugin.yaml", "README.md", "studio/*"]

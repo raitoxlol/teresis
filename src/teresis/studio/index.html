@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>teresis · memory inspector</title>
+<style>{{style}}</style>
+</head>
+<body>
+<header>
+  <div class="mark">T</div>
+  <div class="brand">teresis<small id="ver"></small></div>
+  <div class="tabs">
+    <button id="tabBrowse" class="on">Browse</button>
+    <button id="tabSearch">Recall</button>
+    <button id="tabBlocks">Blocks</button>
+    <button id="tabTimeline">Timeline</button>
+    <button id="tabGraph">Graph</button>
+    <button id="tabReview">Review <span class="tabcount" id="reviewCount" hidden>0</span></button>
+    <button id="tabConflicts">Conflicts <span class="tabcount" id="conflictCount" hidden>0</span></button>
+  </div>
+  <input id="q" type="search" placeholder="Search memories…" />
+  <select id="scope"><option value="">all scopes</option></select>
+  <select id="kind">
+    <option value="">all kinds</option>
+    <option>fact</option><option>preference</option><option>decision</option>
+    <option>procedure</option><option>lesson</option><option>event</option><option>episode</option>
+  </select>
+  <div class="spacer"></div>
+  <div class="stats" id="stats"></div>
+</header>
+<main>
+  <section class="list">
+    <div id="rows"></div>
+    <div id="entities"></div>
+  </section>
+  <aside class="detail" id="detail"><div class="empty">Select a memory to inspect it.</div></aside>
+</main>
+<div class="toast" id="toast"></div>
+<script>{{script}}</script>
+</body>
+</html>
