@@ -58,6 +58,18 @@ class AskSurfaces(unittest.TestCase):
         self.assertNotIn("/private/", json.dumps(why))
         self.assertEqual(self.store.get(self.note).access_count, 0)
 
+    def test_hermes_import_path_is_local_to_the_owner(self):
+        path = "/private/other-profile/memories/MEMORY.md"
+        mid = self.store.remember("Use a navy raincoat.", scope=SCOPE, source="hermes:import:MEMORY.md",
+                                  meta={"origin": "import", "trust": "import", "source_file": path}).id
+        self.assertIn(path, str(Server(self.store, SCOPE).call_tool("memory_why", {"id": mid})))
+        for server in (Server(self.store, SCOPE, client="reader"),
+                       Server(self.store, SCOPE, scope_guard=lambda scope: scope == SCOPE)):
+            text, data = server.call_tool("memory_why", {"id": mid})
+            self.assertNotIn(path, text + json.dumps(data))
+            self.assertEqual(data["receipts"][0]["origin"], "import")
+        self.assertNotIn(path, str(self.command("why", mid, "--client", "reader", "--json")))
+
     def test_scope_expansion_and_live_grants(self):
         reader = Server(self.store, SCOPE, client="reader")
         owner = Server(self.store, [SCOPE, "shared"], allow_private=True)

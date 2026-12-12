@@ -473,7 +473,7 @@ def _clip_receipt(r: dict) -> dict:
 
 
 def why_reply(store: MemoryStore, groups: list[tuple[str, list[str]]],
-              notes: dict[str, str] | None = None, allowed=None) -> tuple[str, dict]:
+              notes: dict[str, str] | None = None, allowed=None, *, include_import_path=False) -> tuple[str, dict]:
     """memory_why text and data for ``(label, ids)`` groups, bounded like other tool replies.
 
     Each text field is clipped to MAX_TOOL_ITEM_CHARS. Receipts and missing ids stop at
@@ -490,7 +490,7 @@ def why_reply(store: MemoryStore, groups: list[tuple[str, list[str]]],
     for label, ids in groups:
         if not ids:
             continue
-        _, data = _receipt.explain(store, ids, allowed)
+        _, data = _receipt.explain(store, ids, allowed, include_import_path=include_import_path)
         shown: list[dict] = []
         gone: list[str] = []
         for item in [_clip_receipt(r) for r in data["receipts"]] + [_clip(i) for i in data["missing"]]:
@@ -771,6 +771,7 @@ class Server:
         self.client = _clients.clean_id(client) if client else None
         self._grants: _clients.Grants | None = None  # snapshot for the current call
         self.workflow_writes = not store.read_only
+        self.local_import_paths = True
         self.touch = True  # recall bookkeeping (access counts); off for read-only callers
 
     def _scope_ok(self, scope: str) -> bool:
@@ -1356,7 +1357,9 @@ class Server:
             ids = [str(i) for i in (a.get("ids") or [])] + ([str(a["id"])] if a.get("id") else [])
             if not ids:
                 raise ValueError("memory_why needs an id")
-            return why_reply(s, [("", ids)], allowed=self._scope_ok if self._restricted() else None)
+            guard = self._scope_ok if self._restricted() or not self.local_import_paths else None
+            return why_reply(s, [("", ids)], allowed=guard,
+                             include_import_path=self.local_import_paths and not self.client and not self.scope_guard)
         if name == "memory_feedback":
             for f in ("agent", "session"):
                 if f in a and not isinstance(a[f], str):

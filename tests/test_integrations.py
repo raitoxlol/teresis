@@ -617,6 +617,13 @@ class HttpTests(unittest.TestCase):
             code, body = call("/tools/memory_recall", {"query": "port"})
             self.assertEqual(code, 200)
             self.assertEqual(body["memories"][0]["content"], "Port is 4000")
+            imported = store.remember("The ferry leaves at noon.", scope="project/x",
+                                      source="hermes:import:MEMORY.md",
+                                      meta={"origin": "import", "source_file": "/private/home/MEMORY.md"})
+            code, body = call("/tools/memory_why", {"id": imported.id})
+            self.assertEqual(code, 200)
+            self.assertNotIn("/private/home", json.dumps(body))
+            self.assertEqual(body["receipts"][0]["origin"], "import")
             note = "記録" * 2000
             mid = store.remember(note, scope="project/x").id
             request = urllib.request.Request(base + "/tools/memory_get", data=json.dumps({"ids": [mid]}).encode(),

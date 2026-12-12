@@ -9,6 +9,7 @@ Binds to 127.0.0.1 by default. Set TERESIS_HTTP_TOKEN to require `Authorization:
 
 from __future__ import annotations
 
+import copy
 import hmac
 import ipaddress
 import json
@@ -60,6 +61,9 @@ def json_content_type(headers) -> bool:
 
 
 def make_handler(server: Server, token: str | None):
+    server = copy.copy(server)
+    server.local_import_paths = False
+
     class Handler(BaseHTTPRequestHandler):
         server_version = f"teresis/{__version__}"
 
