@@ -136,7 +136,7 @@ def installed(store):
     return bool(store._q("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decision_terms'"))
 
 
-def live_states(store, scopes, *, now=None) -> dict[str, bool]:
+def live_states(store, scopes, *, now=None, subjects=None) -> dict[str, bool]:
     """Current support of active subjects in exact scopes. Absent IDs have no declared basis.
 
     Recompute the support horizon at read time. An expiring source needs no write
@@ -147,13 +147,26 @@ def live_states(store, scopes, *, now=None) -> dict[str, bool]:
     now = store._read_time() if now is None else now
     # Start with declared subjects. The opposite join order scans every ordinary
     # fact in a project even when it has only one decision.
+    selected = "SELECT DISTINCT subject FROM decision_terms"
+    params = []
+    if subjects is not None:
+        selected += " WHERE subject IN (SELECT value FROM json_each(?))"
+        params.append(json.dumps(subjects))
     rows = store._q(
         "SELECT s.id, EXISTS (SELECT 1 FROM decision_support d WHERE d.subject=s.id AND d.valid_until>?) "
-        "FROM (SELECT DISTINCT subject FROM decision_terms) t CROSS JOIN memories s ON s.id=t.subject "
+        f"FROM ({selected}) t CROSS JOIN memories s ON s.id=t.subject "
         f"WHERE s.scope IN ({','.join('?' * len(scopes))}) AND s.deleted_at IS NULL "
         "AND s.superseded_by IS NULL AND (s.expires_at IS NULL OR s.expires_at>?)",
-        (now, *scopes, now))
+        (now, *params, *scopes, now))
     return {mid: bool(ok) for mid, ok in rows}
+
+
+def mark_results(store, rows):
+    """Flag fresh direct lookup results before rendering. Never store today's verdict in a record."""
+    states = live_states(store, {m.scope for m in rows}, subjects=[m.id for m in rows])
+    for m in rows:
+        if states.get(m.id) is False:
+            m._needs_recheck = True
 
 
 def support(store, subject):

@@ -30,6 +30,8 @@ def _memory_text(m, previous=None) -> str:
     meta = f"{m.kind} · {m.scope}" + (f" · key={m.key}" if m.key else "")
     score = f" · {m.score:.3f}" if m.score is not None else ""
     state = " · SUPERSEDED" if m.superseded_by else (" · DELETED" if m.deleted_at is not None else "")
+    if getattr(m, "_needs_recheck", False):
+        state += " · needs_recheck"
     content = m.content
     if _lessons.fields(m.kind, m.meta):
         content = _rendering.memory_content(m).replace("\n", "\n  ")
@@ -121,6 +123,73 @@ def _open_store(args):
         raise ValueError(f"cannot open database {args.db or default_db_path()}: {error_text(exc)}") from None
 
 
+def _read_scopes(store, args, grants, default=None):
+    scope, inherit = args.scope, not args.no_inherit
+    if not grants:
+        return scope if scope is not None else default, inherit
+    if scope is not None:
+        scope = _clients.clean_scope(scope)
+        if not grants.can_read(scope):
+            raise PermissionError("scope is outside this client's read grants")
+    _, exact = store._scope_filter([scope] if scope else grants.scopes, inherit)
+    return [s for s in exact if grants.can_read(s)], False
+
+
+def _read_records(store, args) -> int:
+    from . import decisions
+
+    missing, more = [], []
+    with store._snapshot():
+        grants = _clients.load(store, args.acting_client) if args.acting_client is not None else None
+        allowed = grants.can_read if grants else None
+        if args.cmd == "recall":
+            if args.k < 1 or (args.budget is not None and args.budget < 1):
+                raise ValueError("--k and --budget must be positive")
+            scope, inherit = _read_scopes(store, args, grants)
+            mems = store.recall(
+                args.query, scope=scope, inherit=inherit, k=args.k, kinds=args.kind,
+                tags=args.tag, budget_tokens=args.budget, defer_budget=True, as_of=args.as_of,
+                since=args.since, until=args.until, explain=args.explain, rest=more if args.index else None,
+                touch=False)
+        elif args.cmd == "get":
+            mems = []
+            for ref in dict.fromkeys(args.ids):
+                m = store.resolve_uri(ref, allowed=allowed)
+                if m is None or m.deleted_at is not None:
+                    missing.append(ref)
+                else:
+                    mems.append(m)
+        elif args.cmd == "timeline":
+            mems = store.timeline(args.id, before=args.before, after=args.after, allowed=allowed)
+        else:
+            scope = args.scope
+            if grants and scope is not None:
+                scope = _clients.clean_scope(scope)
+                if not allowed(scope):
+                    raise PermissionError("scope is outside this client's read grants")
+            mems = store.history(args.id, scope=scope, key=args.key, allowed=allowed)
+        mems = _visible_versions(store, mems, allowed)
+        more = _visible_versions(store, more, allowed)
+        if args.cmd != "recall" or args.as_of is None:
+            decisions.mark_results(store, mems + more)
+
+    if args.cmd == "recall" and args.index:
+        from .mcp import index_reply
+
+        text, data = index_reply(mems, more, budget_tokens=args.budget, as_json=args.json)
+        print(text)
+        shown = [row["id"] for row in data["index"]]
+    else:
+        shown = _print_mems(mems, args.json, show_diff=args.cmd == "history" and not args.no_diff,
+                            budget=args.budget if args.cmd == "recall" else None)
+    if grants is None and args.cmd == "recall" and args.as_of is None:
+        store._touch(shown)
+    if missing:
+        print(f"not found: {', '.join(missing)}", file=sys.stderr)
+        return 1
+    return 1 if args.cmd == "history" and not mems else 0
+
+
 def _cited_read(store, args) -> int:
     from . import answers, receipt
 
@@ -129,24 +198,23 @@ def _cited_read(store, args) -> int:
         if args.cmd == "why":
             text, data = receipt.explain(store, args.ids, allowed=grants.can_read if grants else None)
         else:
-            scope, inherit = args.scope or "global", not args.no_inherit
-            if grants:
-                if args.scope is not None and not grants.can_read(scope):
-                    raise PermissionError("scope is outside this client's read grants")
-                roots = [scope] if args.scope is not None else grants.scopes
-                _, exact = store._scope_filter(roots, inherit)
-                scope, inherit = [s for s in exact if grants.can_read(s)], False
+            scope, inherit = _read_scopes(store, args, grants, default="global")
             data = store.ask(args.query, scope=scope, inherit=inherit, limit=args.limit, budget_tokens=args.budget)
             text = answers.render(data)
     print(json.dumps(data, indent=2) if args.json else text)
     return 1 if args.cmd == "why" and not data["receipts"] else 0
 
 
+def _selected_profile_user(scopes):
+    return next((s for s in scopes if re.fullmatch(r"hermes/[^/]+/user(/[^/]+)?", s)), None)
+
+
 def _user_model(args) -> int:
     """`teresis user`: the standing memory every non-trivial packet opens with, in injection order."""
 
     from . import evidence as _evidence
-    from . import provenance as _prov
+    from . import decisions
+    from .hermes import authorized_read_scopes
 
     path = Path(args.db) if args.db else default_db_path()
     if str(path) != ":memory:" and not path.exists():
@@ -159,20 +227,25 @@ def _user_model(args) -> int:
         print(f"teresis: {error_text(exc)}", file=sys.stderr)
         return 1
     try:
-        rows = store.standing(scopes, inherit=True, limit=200)
+        profile = _selected_profile_user(scopes)
+        exact = authorized_read_scopes(scopes)
+        with store._snapshot():
+            rows = store.standing(exact, inherit=False, limit=200, profile_user_scope=profile,
+                                  shadowed_user_keys=store.user_fallback_keys(exact, profile))
+            states = decisions.live_states(store, exact)
         cap = _evidence.MAX_CORE
         if not rows:
             print("no standing memory yet — pin a memory or save keyed facts in the user scope")
             return 0
-        print(f"{len(rows)} standing row(s), in the order packets include them (cap {cap} per turn):\n")
+        print(f"{len(rows)} standing row(s) in priority order (cap {cap} per turn):\n")
         for n, m in enumerate(rows, 1):
-            ok, why = _prov.injectable(m.kind, m.content, m.meta, m.source)
+            why = _evidence.NEEDS_RECHECK if states.get(m.id) is False else _evidence.trust_gate(m)
             key = f" {m.key}" if m.key else ""
             pin = "pinned" if m.pinned else "user-scope"
-            gate = "injected" if ok else f"BLOCKED: {why}"
+            gate = f"BLOCKED: {why}" if why else "eligible"
             print(f"  {n}. [{m.kind}{key}] ({pin}, {gate}) {m.content[:100]}")
         if len(rows) > cap:
-            print(f"\nonly the first {cap} enter any one packet; unpin or delete the rest to trim the core")
+            print(f"\nup to {cap} eligible rows fit in the standing section of a packet")
         return 0
     finally:
         store.close()
@@ -206,7 +279,7 @@ def _packet(args) -> int:
             options=opts, inherit=False, trivial=_is_trivial,
             # Like Hermes: a selected profile USER scope (hermes/<profile>/user) takes precedence
             # over the shared ``user`` scope, whatever the write scope is.
-            profile_user_scope=next((s for s in scopes if re.fullmatch(r"hermes/[^/]+/user(/[^/]+)?", s)), None))
+            profile_user_scope=_selected_profile_user(scopes))
     except (KeyError, ValueError, RuntimeError, sqlite3.Error) as exc:
         print(f"teresis: {error_text(exc)}", file=sys.stderr)
         return 1
@@ -781,6 +854,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.cmd in ("ask", "why"):
             return _cited_read(store, args)
+        if args.cmd in ("recall", "get", "timeline", "history"):
+            return _read_records(store, args)
         grants = _clients.load(store, args.acting_client) if args.acting_client is not None else None
         can_read = grants.can_read if grants else None
         can_write = grants.can_write if grants else None
@@ -840,49 +915,6 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  {label}: {value}")
                 if result.get("reason"):
                     print(result["reason"])
-        elif args.cmd == "recall":
-            if args.k < 1 or (args.budget is not None and args.budget < 1):
-                raise ValueError("--k and --budget must be positive")
-            more: list = []
-            inherit = not args.no_inherit
-            if grants:
-                scopes = [scope] if scope else grants.scopes
-                scope = list(dict.fromkeys(s for root in scopes for s in (scope_chain(root) if inherit else [root])
-                                           if can_read(s)))
-                inherit = False
-            mems = store.recall(
-                args.query, scope=scope, inherit=inherit, k=args.k, kinds=args.kind,
-                tags=args.tag, budget_tokens=args.budget, defer_budget=True, as_of=args.as_of,
-                since=args.since, until=args.until,
-                explain=args.explain, rest=more if args.index else None, touch=False,
-            )
-            mems = _visible_versions(store, mems, can_read)
-            if args.index:
-                from . import mcp as _mcp
-
-                more = _visible_versions(store, more, can_read)
-                text, data = _mcp.index_reply(mems, more, budget_tokens=args.budget, as_json=args.json)
-                print(text)
-                shown = [row["id"] for row in data["index"]]
-            else:
-                shown = _print_mems(mems, args.json, budget=args.budget)
-            if grants is None and args.as_of is None:
-                store._touch(shown)
-        elif args.cmd == "get":
-            found, missing = [], []
-            for ref in dict.fromkeys(args.ids):
-                m = store.resolve_uri(ref, allowed=can_read)
-                if m is not None and m.deleted_at is None:
-                    found.append(m)
-                else:
-                    missing.append(ref)
-            _print_mems(_visible_versions(store, found, can_read), args.json)
-            if missing:
-                print(f"not found: {', '.join(missing)}", file=sys.stderr)
-                return 1
-        elif args.cmd == "timeline":
-            mems = store.timeline(args.id, before=args.before, after=args.after, allowed=can_read)
-            _print_mems(_visible_versions(store, mems, can_read), args.json)
         elif args.cmd == "blocks":
             if args.action == "list":
                 blocks = store.list_blocks(args.scope if args.scope else None)
@@ -940,11 +972,6 @@ def main(argv: list[str] | None = None) -> int:
             removed = store.forget(args.id, scope=scope, key=args.key, hard=args.hard, allowed=can_write)
             print(removed)
             if not removed:
-                return 1
-        elif args.cmd == "history":
-            versions = store.history(args.id, scope=scope, key=args.key, allowed=can_read)
-            _print_mems(_visible_versions(store, versions, can_read), args.json, show_diff=not args.no_diff)
-            if not versions:
                 return 1
         elif args.cmd == "relations":
             if args.action == "rebuild":

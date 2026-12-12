@@ -53,7 +53,7 @@ class _Conflict(Exception):
 def _memory_rows(store: MemoryStore, memories: list[Memory]) -> list[dict[str, Any]]:
     """Match receipt statuses with one clock and one support query for the entire page."""
     now = store._read_time()
-    states = decisions.live_states(store, {m.scope for m in memories}, now=now)
+    states = decisions.live_states(store, {m.scope for m in memories}, now=now, subjects=[m.id for m in memories])
     rows = []
     for m in memories:
         if m.deleted_at is not None:

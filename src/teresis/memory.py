@@ -147,6 +147,8 @@ class Memory:
             # Export keeps ownership and approval state. Reader replies get public provenance.
             from .strength import public_meta
             d["content"] = lessons.summary(self.content, self.kind, self.meta)
+            if getattr(self, "_needs_recheck", False):
+                d["needs_recheck"] = True
             d["meta"] = public_meta(d.get("meta"))
             if isinstance(d["meta"], dict):
                 for name in ("embedding_owner", "local_review", "local_review_successor"):

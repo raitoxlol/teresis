@@ -9,7 +9,7 @@ from typing import Any, Callable, TextIO
 
 from . import __version__
 from . import clients as _clients
-from . import dream
+from . import decisions, dream
 from . import lessons as _lessons
 from . import rendering as _rendering
 from . import temporal as _temporal
@@ -120,7 +120,8 @@ TOOLS: list[dict[str, Any]] = [
         "name": "memory_recall",
         "description": "Search memories by relevance (keyword + fuzzy + semantic when configured), "
         "weighted by recency and importance. Pass `as_of` for a time-travel query: what was "
-        "believed at that moment, including versions superseded since. With a saved-time range "
+        "believed at that moment, including versions superseded since. Check needs_recheck before relying on "
+        "a decision. With a saved-time range "
         "and an empty query, results are newest first.",
         "inputSchema": {
             "type": "object",
@@ -575,6 +576,8 @@ def _memory_line(m: Memory, max_chars: int) -> str:
     if m.kind == "candidate":
         bits = [f"candidate:{_rendering.prompt_label(m.meta.get('candidate_kind', '?'))},"
                 " unreviewed, not injected", _rendering.prompt_label(m.scope)]
+    if getattr(m, "_needs_recheck", False):
+        bits.append("needs_recheck")
     if m.key:
         bits.append(f"key={_clip(_rendering.prompt_label(m.key))}")
     if m.superseded_by and not getattr(m, "_hide_successor", False):
@@ -618,9 +621,13 @@ def _index_row(m: Memory) -> tuple[str, dict]:
             if m.kind == "candidate" else _rendering.prompt_label(m.kind))
     summary = _summary(_lessons.summary(m.content, m.kind, m.meta))
     tokens = full_tokens(m)
+    row = {"id": m.id, "kind": m.kind, "scope": m.scope, "summary": summary, "tokens": tokens}
+    if getattr(m, "_needs_recheck", False):
+        kind += ", needs_recheck"
+        row["needs_recheck"] = True
     line = (f"[{_rendering.prompt_label(m.id)}] ({kind}, {_rendering.prompt_label(m.scope)})"
             f" {summary} · {tokens} tokens")
-    return line, {"id": m.id, "kind": m.kind, "scope": m.scope, "summary": summary, "tokens": tokens}
+    return line, row
 
 
 def _item_chars(value: dict | str, *, ensure_ascii: bool = True) -> int:
@@ -675,7 +682,8 @@ def _pack_rows(mems: list[Memory], *, detail: str, budget_tokens: int | None = N
                 # A large source, tag list or metadata object must not make
                 # the same id reappear on every page of an explicit fetch.
                 row = {k: row[k] for k in ("id", "scope", "kind", "content", "revision", "origin",
-                                           "created_at", "superseded_by", "context_of", "lesson_omitted") if k in row}
+                                           "created_at", "superseded_by", "context_of", "lesson_omitted",
+                                           "needs_recheck") if k in row}
                 row["metadata_omitted"] = True
                 size = _item_chars(row, ensure_ascii=ascii_json)
             if structured + size <= structured_limit:
@@ -980,7 +988,7 @@ class Server:
         return text, data
 
     def _workflow(self, name, args):
-        from . import decisions, handoff
+        from . import handoff
         from .schema import _execute_schema
 
         if not self.client:
@@ -1044,10 +1052,15 @@ class Server:
         try:
             if name in _WORKFLOW_ARGS:
                 return self._workflow(name, a)
-            if name == "memory_ask":
+            if name in ("memory_ask", "memory_recall", "memory_get", "memory_timeline", "memory_history", "memory_why"):
                 with self.store._snapshot():
                     self._check_writes(name, a)
-                    return self._ask(a)
+                    text, data = self._call_tool(name, a)
+                if self.touch and not self.client and (name == "memory_get" or
+                        (name == "memory_recall" and a.get("as_of") is None)):
+                    shown = data.get("index", data.get("memories", ()))
+                    self.store._touch([row["id"] for row in shown])
+                return text, data
             self._check_writes(name, a)
             return self._call_tool(name, a)
         except RevisionConflict as exc:
@@ -1077,6 +1090,8 @@ class Server:
         s = self.store
         if name == "memory_resume":
             return self._project_tool(name, a.get("scope", self.write_scope), a)
+        if name == "memory_ask":
+            return self._ask(a)
         if name in ("memory_update", "memory_forget", "memory_history", "memory_why", "memory_feedback",
                     "memory_lesson"):
             self._check_ids(name, a)
@@ -1148,17 +1163,15 @@ class Server:
                                                  inherit=inherit, **window)}
             mems = [self._hide_successor(m) for m in mems if m.id in kept]
             more = [self._hide_successor(m) for m in rest if m.id in kept]
+            if window["as_of"] is None:
+                decisions.mark_results(s, mems + more)
             if detail == "index":
-                text, data = index_reply(mems, more, budget_tokens=budget)
-                shown = data["index"]
-            else:
-                allowed = self._scope_ok if self._restricted() else None
-                text, shown, omitted = _pack_rows(mems, detail="full", budget_tokens=budget, store=s, allowed=allowed)
-                data = {"memories": shown, "cost": recall_cost(text, shown, more, omitted=omitted)}
-                if omitted:
-                    data["omitted"] = len(omitted)
-            if self.touch and not self.client and window["as_of"] is None:
-                s._touch([row["id"] for row in shown])
+                return index_reply(mems, more, budget_tokens=budget)
+            allowed = self._scope_ok if self._restricted() else None
+            text, shown, omitted = _pack_rows(mems, detail="full", budget_tokens=budget, store=s, allowed=allowed)
+            data = {"memories": shown, "cost": recall_cost(text, shown, more, omitted=omitted)}
+            if omitted:
+                data["omitted"] = len(omitted)
             return text, data
         if name == "memory_get":
             ids = a.get("ids")
@@ -1179,12 +1192,11 @@ class Server:
                     found[m.id] = self._hide_successor(m)
             suffix = f"\nnot found: {', '.join(_clip(i, 64) for i in missing)}" if missing else ""
             allowed = self._scope_ok if self._restricted() else None
+            decisions.mark_results(s, found.values())
             text, shown, omitted = _pack_rows(list(found.values()), detail="get", suffix=suffix,
                                               missing=missing, store=s, allowed=allowed)
             if omitted and not shown:
                 raise ValueError("No record fits this memory_get reply. Split the list or use teresis get with the id.")
-            if self.touch and not self.client:
-                s._touch([row["id"] for row in shown])
             data = {"memories": shown, "missing": missing}
             if omitted:
                 data["remaining_ids"] = list(omitted)
@@ -1205,6 +1217,7 @@ class Server:
             if not mems:
                 return "No matching memory in scope.", {"memories": [], "anchor_id": None}
             mems = [self._hide_successor(m) for m in mems]
+            decisions.mark_results(s, mems)
             allowed = self._scope_ok if self._restricted() else None
             return _fmt(mems), {**_memory_results(mems, store=s, allowed=allowed), "anchor_id": anchor.id}
         if name == "memory_blocks":
@@ -1336,6 +1349,7 @@ class Server:
         if name == "memory_history":
             mems = s.history(a.get("id"), scope=a.get("scope"), key=a.get("key"), allowed=self._scope_ok)
             mems = [self._hide_successor(m) for m in mems]
+            decisions.mark_results(s, mems)
             allowed = self._scope_ok if self._restricted() else None
             return _fmt(mems), _memory_results(mems, "versions", store=s, allowed=allowed)
         if name == "memory_why":
