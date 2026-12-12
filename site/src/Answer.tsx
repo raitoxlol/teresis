@@ -1,6 +1,6 @@
 import type {AnswerPageData} from './answers';
 import {PageIntro, SubPage} from './Pages';
-import {BASE, external, Inline} from './Shell';
+import {BASE, external, HOME, Inline} from './Shell';
 
 function href(target: string) {
   return /^https?:/.test(target) ? target : `${BASE}${target}`;
@@ -23,7 +23,7 @@ export function AnswerPage({page}: {page: AnswerPageData}) {
         <section className="compare-hero answer-hero" aria-labelledby="answer-title">
           <div className="wrap">
             <PageIntro mood="meadow">
-              <p className="compare-kicker"><a href={BASE}>Teresis</a> · Question</p>
+              <p className="compare-kicker"><a href={HOME}>Teresis</a> · Question</p>
               <h1 id="answer-title">{page.question}</h1>
               <div className="answer-lead">
                 <p><Inline text={page.answer[0]} /></p>
@@ -108,7 +108,7 @@ export function AnswerPage({page}: {page: AnswerPageData}) {
               <p>Teresis is free and Apache 2.0. There is no hosted tier.</p>
             </div>
             <ul className="answer-related">
-              <li><a href={BASE}>Teresis overview and install</a></li>
+              <li><a href={HOME}>Teresis overview and install</a></li>
               {page.related.map((link) => <li key={link.href}><a href={href(link.href)} {...external(link.href)}>{link.label}</a></li>)}
             </ul>
           </div>

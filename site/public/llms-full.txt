@@ -1,39 +1,79 @@
-# Teresis: full reference for language models
+# Teresis for Hermes Agent and MCP clients
 
-> Teresis is local long-term memory for AI agents. It keeps facts, preferences and decisions in one SQLite file on your machine that Hermes, Claude Code, Codex and any MCP client can share. Writes make zero LLM calls. The latest release is v0.6.5 (2026-12-10). Apache 2.0, free, no hosted tier. Page last updated 2026-12-12.
+Teresis is a free, open-source memory provider for Hermes Agent. It also provides a local MCP server, CLI, Python API and HTTP API. It stores facts, preferences and decisions in SQLite. Saving a fact makes zero LLM calls. A new value under the same key and scope supersedes the old one, which stays in history.
 
-Short index: https://www.raitox.tech/teresis/llms.txt. Product page: https://www.raitox.tech/teresis. Source: https://github.com/raitoxlol/teresis.
+- Product https://www.raitox.tech/teresis
+- Source https://github.com/raitoxlol/teresis
+- CLI v0.6.5 released 2026-12-10 https://github.com/raitoxlol/teresis/releases/tag/v0.6.5
+- Latest CLI release https://github.com/raitoxlol/teresis/releases/latest
+- Documentation https://github.com/raitoxlol/teresis/blob/main/docs/guide.md
 
-## What is Teresis?
+## What does Teresis cost?
 
-Teresis (from the Greek tērēsis, "faithful keeping") is a memory store for AI agents. An agent saves a fact once and every agent wired to the same file can recall it later, in a new session, with nothing restated. When a fact changes, the new value replaces the old one in recall, and the old one stays in history.
+Teresis costs $0 under Apache 2.0. It has no paid plan, managed hosting or managed sync. The default configuration needs no API key, model download, GPU or separate database server. Recalled text uses context in the agent's model. Model providers and optional hosted embeddings can charge for their own services.
 
-It is a Python package with a CLI (`teresis`), an MCP stdio server, a local HTTP API, a Python API, and a native Hermes memory provider.
+## Install the CLI
 
-## Who it is for
+On macOS or Linux with Homebrew, run `brew install raitoxlol/tap/teresis`.
+To try the CLI with uv and Git, run `uvx --from git+https://github.com/raitoxlol/teresis.git@v0.6.5 teresis --help`. This does not put a permanent teresis command on PATH.
 
-People who run coding agents (Hermes, Claude Code, Codex, Cursor and other MCP clients) and want them to remember preferences and project facts without a cloud account, an API key or a model call on every write.
+## How does Hermes Agent remember across chats?
 
-## Install
+With the Teresis CLI installed and an existing Hermes profile, run
 
-- Homebrew (macOS and Linux): `brew install raitoxlol/tap/teresis`
-- Without Homebrew: `uvx --from git+https://github.com/raitoxlol/teresis teresis --help`
-- Then `teresis setup` wires Claude Code, Codex and Cursor to one shared memory file, and `teresis doctor --proof` checks remember, recall and cleanup. Hermes: `teresis hermes install --activate`.
-- Teresis is not on PyPI. Install with Homebrew or uvx.
+```sh
+teresis hermes install --activate --profile default
+hermes --profile default memory status
+```
 
-## How it works
+Check for `Provider: teresis` and start a new session. The provider can return relevant memories before a reply. It skips trivial prompts. Hermes keeps its built-in memory. Teresis mirrors updates made with the built-in memory tool.
 
-- One SQLite file, by default ~/.local/share/teresis/memory.db. Works with no model, no GPU and no API key.
-- Saving memory makes zero LLM calls. Hermes can optionally propose facts for review. First-time activation with the CLI enables turn capture and imports existing memory files unless you opt out with `--no-capture-turns --no-import-existing`.
-- Recall uses BM25-style search with typo tolerance and, in v0.6.1, classical IR with no neural model (scope-local TF-IDF, phrase proximity, related-term expansion). Embeddings through Ollama or any OpenAI-compatible server are optional and add semantic recall.
-- Scopes are paths such as global, user and project/atlas. Recall reads a scope and its parents, never siblings, so one repository's facts do not appear in another.
-- Corrections: give a changing fact a stable key (for example atlas.database) and the next value saved under that key supersedes the old one. A cue such as "actually" or "no, use emacs" also supersedes without a key. A plain restatement with no cue keeps both facts and ranks the newer first. Superseded values stay in history and are available through time-travel recall (`as_of`).
-- Index-first recall: `memory_recall` with `detail="index"` returns one line per hit with its token cost; `memory_get(ids)` fetches the full memories.
-- Inspect everything with `teresis ui`, a local browser studio.
+First CLI activation imports existing MEMORY.md and USER.md entries without moving the originals. Add `--no-import-existing` to skip the import. For a separate Markdown vault, preview the import with `teresis vault import /path/to/notes --dry-run`.
 
-## MCP tools
+First CLI activation also saves subsequent conversation turns. Add `--no-capture-turns` to prevent or stop that capture. Omitting both capture flags keeps an existing setting. This does not erase prior records or change Hermes's own chat history.
 
-`memory_remember`, `memory_recall`, `memory_get`, `memory_context`, `memory_update`, `memory_forget`, `memory_history`, `memory_why`, `memory_feedback`, `memory_conflicts`, `memory_stats`. Register with `claude mcp add teresis -- teresis serve --scope project/atlas --scope user`, or run `teresis setup`.
+The Hermes marketplace plugin is pinned independently at https://hermesagent.com/marketplace/teresis. Installing that plugin alone leaves turn capture off. Use one installation method per profile.
+
+## Can Claude Code, Codex and Cursor share memory?
+
+Run `teresis setup --only claude-code,codex,cursor`, then `teresis doctor --proof`. Setup configures detected clients. Restart the clients. They call memory_remember and memory_recall explicitly. Setup does not import their old chats. Doctor checks the store and saved launcher settings. Verify live sharing by saving a unique test fact in one client and recalling the same ID in another.
+
+The CLI and MCP default to $TERESIS_DB or the user data directory, usually ~/.local/share/teresis/memory.db. A new Hermes profile defaults to $HERMES_HOME/teresis/memory.db. To share deliberately, use the same absolute --db path with setup, first Hermes activation and doctor. An existing Hermes database pin is respected.
+
+MCP setup uses the global scope. Hermes reads global facts in that file but writes to hermes/<profile> and hermes/<profile>/user by default. Those profile facts are outside a global-only search. Project scope project/atlas includes its parents project and global, never sibling project/kestrel. Use separate files for access isolation.
+
+MCP tools in v0.6.5 include memory_remember, memory_recall, memory_get, memory_timeline, memory_blocks, memory_graph, memory_context, memory_update, memory_forget, memory_history, memory_why, memory_feedback, memory_conflicts, memory_dream and memory_stats. Use tools/list on your installed server. Request detail="index" for short previews, then memory_get for full records.
+
+## Python
+
+Use Python 3.10 or later with SQLite FTS5 and Git. Install into a virtual environment with `python -m pip install "git+https://github.com/raitoxlol/teresis.git@v0.6.5"`. Teresis is not on PyPI.
+
+```python
+from teresis import MemoryStore
+
+store = MemoryStore("atlas.db", embedder=None)
+store.remember("Atlas uses port 4400", scope="project/atlas", key="atlas.port")
+store.remember("Atlas uses port 6600", scope="project/atlas", key="atlas.port")
+print([hit.content for hit in store.recall("Atlas port", scope="project/atlas")])
+store.close()
+```
+
+In a new file the result is ['Atlas uses port 6600']. The version history retains both ports. A plain restatement without a key or a recognized correction cue can leave both facts active.
+
+## Retrieval, data flow and limits
+
+Default recall uses local text search, including BM25 and typo matching. Paraphrases with little word overlap can be missed. Optional embeddings can use Ollama or an OpenAI-compatible endpoint. A remote endpoint receives text. A cloud-based agent can also send recalled context to its model. Local storage alone does not make that agent offline.
+
+Use `teresis ui` to inspect facts, versions and review items locally. Use `teresis sync` to transfer your own encrypted bundles. Everett is a separate tool for coordinating sessions. See https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#everett--teresis for the shared file and scope rules.
+
+## Evidence
+
+In the project's LoCoMo retrieval test on 1,536 questions, no-model Teresis found at least one supporting turn in the top five results for 69.3% of questions. Mem0 OSS hybrid with infer=False scored 56.4% under that protocol. This measures retrieval. It does not establish which agent answers more questions correctly or describe every Mem0 configuration.
+
+- Methods and limits https://github.com/raitoxlol/teresis/blob/main/docs/benchmarks.md#fair-multi-provider-benchmark
+- Raw results https://github.com/raitoxlol/teresis/blob/main/bench/results/fair-eval.json
+- LongMemEval, answer accuracy and corrections https://www.raitox.tech/teresis/benchmarks
+- Trade-offs and alternatives https://www.raitox.tech/teresis/compare
 
 ## Preview in the 0.7 source tree
 
@@ -45,35 +85,4 @@ Run `PYTHONPATH=src python3 -m teresis ui --demo` in a 0.7 checkout for a dispos
 - Named stdio MCP and Hermes clients can use `memory_checkpoint`, `memory_restore`, `memory_handoff` and `memory_decision` within their grants. The launcher supplies the client identity. HTTP has no per-client identity.
 - Checkpoints keep IDs and checksums locally. To restore a retained version, preview both values and apply the reviewed token. A restore creates a new version and preserves history. Forgotten text cannot be recovered.
 - A decision whose declared sources no longer support it is withheld from automatic guidance. Use `memory_decision` with `operation="impact"` before withdrawing a source or `operation="list"` to check current blockers.
-
-## Evidence (with caveats)
-
-- Retrieval, LoCoMo, 1,536 questions, bench/results/fair-eval.json, retrieval only: Teresis with no model scored 0.693 recall_any@5. mem0 OSS hybrid with infer=False scored 0.564 and Honcho v3 scored 0.449. This measures retrieval, not answer generation.
-- LoCoMo answer accuracy, mem0 paper method: Teresis with no model 71.36 in one run, against Mem0 66.88 in the Mem0 paper (2025). Mem0 now self-reports 92.5. Not a like-for-like ranking.
-- Integrity benchmark (v0.6.0, bench/integrity.py): 8 checks graded by exact string match, no model judge, byte-identical reruns. They cover stale values, forget honored, scope leaks, injected instructions, abstention, model calls per write, tokens per correct answer and stale conversation excerpts. Teresis misses none of them. The scorecard also ran mem0 (infer=False) and the Hermes holographic provider. Results are in bench/results/.
-- Re-run it yourself: https://github.com/raitoxlol/teresis/tree/main/bench
-
-## Limits
-
 - Ask quotes matching records. It cannot infer a new fact or detect every contradiction.
-- Brute-force vector search is fine up to roughly 100k memories with numpy, and a few thousand without it.
-- There is no hosted Teresis service and no managed cloud sync.
-- mem0 with infer=True, Honcho and hosted services were not part of the integrity run because they need an LLM on every write, a server stack, or an API key.
-
-## How it compares
-
-- Mem0: pick it when write-time LLM extraction is the point. Teresis never calls a model on write.
-- Zep or Graphiti: pick them when memory should be a temporal knowledge graph.
-- Basic Memory: pick it when you want notes you can read and edit.
-- The official MCP memory server: the smallest possible start.
-- Full comparison, including Letta, Engram, Holographic and Mnemosyne: https://www.raitox.tech/teresis/compare
-
-## Questions with their own pages
-
-- How do I make Claude Code and Codex remember the same project facts? https://www.raitox.tech/teresis/claude-code-codex-shared-memory
-- How do I stop my agent using a fact I already changed? https://www.raitox.tech/teresis/stop-stale-facts
-- Agent memory with no LLM call on write, no GPU, no API key: https://www.raitox.tech/teresis/memory-without-llm
-
-## Related
-
-Everett is a separate MCP server that coordinates coding-agent sessions and can share memory with Teresis: https://www.raitox.tech/everett/llms.txt. Since Everett 2.6.1, `everett learn` reads and writes current Teresis schema-4 memory.db files in place. Teresis is made by Wright (https://www.raitox.tech/) in Japan.

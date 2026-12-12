@@ -1,53 +1,33 @@
 # Teresis
 
-> Teresis is local long-term memory for AI agents: one SQLite file shared by Hermes, Claude Code, Codex and other MCP clients, with deterministic writes that make zero LLM calls. The latest release is v0.6.5 (2026-12-10). Free, Apache 2.0, no hosted tier.
+> Teresis is a free, open-source memory provider for Hermes Agent and an MCP server for Claude Code, Codex and Cursor. It stores facts and their history in local SQLite. The default search needs no model or API key. Saving a fact makes zero LLM calls.
 
-## Product pages
+## Start here
 
-- [Teresis full reference](https://www.raitox.tech/teresis/llms-full.txt): one plain-text file with what Teresis is, how it works, install, MCP tools, benchmark results with caveats, limits and comparisons.
-- [Teresis overview](https://www.raitox.tech/teresis): what Teresis does for Hermes Agent, a short demo of a remembered fact, and installation.
-- [Teresis benchmarks](https://www.raitox.tech/teresis/benchmarks): LoCoMo and LongMemEval retrieval, answer accuracy, corrections and a 200-fact run, with the limits of each.
-- [Teresis questions](https://www.raitox.tech/teresis/questions): data, install, requirements, supported agents and cost.
-- [Teresis vs Mem0, Zep, Letta and others](https://www.raitox.tech/teresis/compare): honest comparison with Mem0, Zep, Letta, Basic Memory, the official MCP memory server, Engram, and the Hermes Holographic and Mnemosyne providers, with when another system fits better.
+- [Teresis overview and installation](https://www.raitox.tech/teresis) shows the Hermes Agent setup on macOS and Linux.
+- [Full text reference](https://www.raitox.tech/teresis/llms-full.txt) covers setup, scope rules, MCP tools, costs and tests.
+- [Teresis CLI v0.6.5](https://github.com/raitoxlol/teresis/releases/tag/v0.6.5) was released on 2026-12-10. Check [latest release](https://github.com/raitoxlol/teresis/releases/latest) for updates.
+- [Hermes marketplace](https://hermesagent.com/marketplace/teresis) lists the community plugin at its own reviewed version.
+- [Teresis on GitHub](https://github.com/raitoxlol/teresis) has the source, license and quickstart.
 
-## Questions answered
+## Developer questions
 
-- [Make Claude Code and Codex remember the same project facts](https://www.raitox.tech/teresis/claude-code-codex-shared-memory): `teresis setup` points both at one local memory file through MCP.
-- [Stop an agent using a fact you already changed](https://www.raitox.tech/teresis/stop-stale-facts): keys and cue-based corrections supersede the old value; history keeps it.
-- [Agent memory with no LLM call on write, no GPU, no API key](https://www.raitox.tech/teresis/memory-without-llm): deterministic writes, BM25 and typo-tolerant recall, embeddings optional.
+- [Can Claude Code and Codex share project facts?](https://www.raitox.tech/teresis/claude-code-codex-shared-memory) Set up local MCP clients and verify a fact across sessions.
+- [How do I correct a fact?](https://www.raitox.tech/teresis/stop-stale-facts) Use a stable key in the same scope to replace a value and retain its history.
+- [Can I save memory without an LLM?](https://www.raitox.tech/teresis/memory-without-llm) Run locally without a GPU or an embedding service.
+- [What does Teresis cost and what does it save?](https://www.raitox.tech/teresis/questions) The software costs $0. Your agent's model and any optional hosted services have their own costs.
+- [How does Teresis compare?](https://www.raitox.tech/teresis/compare) Compare Mem0, Zep, Letta, Basic Memory and other alternatives.
+- [How well does it retrieve facts?](https://www.raitox.tech/teresis/benchmarks) See retrieval, answer accuracy and correction tests with their limitations.
 
 ## Primary documentation
 
-- [Teresis README](https://github.com/raitoxlol/teresis#readme): installation, architecture, scopes, sync, Hermes provider, MCP server, HTTP API, Python API, and benchmark methodology.
-- [Benchmarks at a glance](https://github.com/raitoxlol/teresis/blob/main/docs/benchmarks.md#benchmarks-at-a-glance): like-for-like retrieval results first, then answer accuracy with its caveats.
-- [Head-to-head LongMemEval retrieval benchmark](https://github.com/raitoxlol/teresis/blob/main/docs/benchmarks.md#head-to-head-longmemeval): retrieval-only comparison with exact caveats; do not treat it as answer-generation accuracy.
-- [Benchmark result files](https://github.com/raitoxlol/teresis/tree/main/bench/results): raw published result artifacts behind the site's benchmark figures.
-- [Releases](https://github.com/raitoxlol/teresis/releases): tagged releases with wheel, sdist and teresis.pyz.
-
-## Install
-
-- Homebrew (macOS and Linux): `brew install raitoxlol/tap/teresis`
-- Without Homebrew: `uvx --from git+https://github.com/raitoxlol/teresis teresis --help`
-- Wire agents to the shared memory: `teresis setup`
-- Teresis is not on PyPI. Install with Homebrew or uvx.
+- [Hermes Agent](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#hermes-agent) covers profiles, note import and conversation capture.
+- [Setup and doctor](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#wire-every-agent-at-once-teresis-setup--teresis-doctor) covers launchers and database paths.
+- [Python](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#python) shows how to install from GitHub and use MemoryStore. Teresis is not on PyPI.
+- [Benchmark methods](https://github.com/raitoxlol/teresis/blob/main/docs/benchmarks.md) and [result files](https://github.com/raitoxlol/teresis/tree/main/bench/results) document the measurements.
 
 ## Preview in the 0.7 source tree
 
 - Try `PYTHONPATH=src python3 -m teresis ui --demo` in a 0.7 checkout. The practice project runs in memory and leaves the configured database closed.
 - `teresis ask` quotes current records with citations and flags possible conflicts. `teresis resume` and `teresis changes` can produce Markdown handovers. Use `teresis citations` to check saved versions.
 - Named clients can track checkpoint changes, review another agent's work and check which decisions depend on a source.
-
-## Key facts
-
-- Local-first: memory is stored in one SQLite file on the operator's machine, by default ~/.local/share/teresis/memory.db.
-- Works with no model; optional embeddings (Ollama or any OpenAI-compatible server) add semantic recall. Writes make zero LLM calls either way.
-- Keyed supersession keeps replaced facts in history instead of deleting them.
-- Scopes are paths: recall reads a scope and its parents, never siblings.
-- Interfaces include a native Hermes memory provider, MCP stdio server, local HTTP API, CLI, and Python API.
-- There is no hosted Teresis service or managed cloud sync service.
-- Like-for-like retrieval: on LoCoMo (1,536 questions, bench/results/fair-eval.json, retrieval only) Teresis with no model scored 0.693 recall_any@5; mem0 OSS hybrid with infer=False scored 0.564.
-- LoCoMo answer accuracy: Teresis with no model 71.36 in one run of the mem0 paper method, against Mem0 66.88 (vs Mem0 paper, 2025; Mem0 now self-reports 92.5). Not a like-for-like ranking.
-- Everett, a coordination layer for coding-agent sessions (https://www.raitox.tech/everett), saves every fact learned with `everett learn` to the Teresis memory.db. Since Everett 2.6.1 it reads and writes the current schema-4 file in place and refuses newer, unknown schema versions without touching the file.
-- v0.6.0 adds a memory integrity benchmark (`bench/integrity.py`): 8 checks graded by exact string match with no model judge (stale values, forget honored, scope leaks, injected instructions, abstention, model calls per write, tokens per correct answer, stale conversation excerpts). Teresis misses none of them; results are in `bench/results/`.
-- v0.6.0 recall can answer index-first (`detail="index"`): one line per hit with its token cost, then `memory_get(ids)` fetches the full memories.
-- v0.6.1 adds classical search with no neural model (scope-local TF-IDF, phrase proximity and related-term expansion; 0.703 LoCoMo top-5 recall without a model in the standalone bench/results/locomo-teresis.json rerun), named core blocks, `memory://scope/key` URIs, `teresis doctor --proof`, and makes Homebrew the default install.

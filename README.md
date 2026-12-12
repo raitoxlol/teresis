@@ -5,8 +5,8 @@
 </p>
 
 <p align="center">
-  <b>Shared local memory for your AI agents.</b><br>
-  Tell Hermes, Claude Code, Codex or Cursor something once. Every agent remembers it.
+  <b>Local memory for Hermes Agent.</b><br>
+  Also works with Claude Code, Codex, Cursor and other MCP clients.
 </p>
 
 <p align="center">
@@ -17,40 +17,76 @@
   <a href="https://www.raitox.tech/teresis"><img alt="Website" src="https://img.shields.io/badge/site-raitox.tech%2Fteresis-d9af5b"></a>
 </p>
 
-*τήρησις* ("faithful keeping"). Teresis keeps what your agents learn in **one SQLite file on your
-machine**. It updates facts when they change, keeps their history, and keeps projects apart.
-No API key, no cloud account, no model download. Saving a memory never calls an LLM.
+[Teresis](https://www.raitox.tech/teresis) is a free, open-source memory provider for Hermes Agent
+and an MCP server for coding assistants. It saves facts in **one SQLite file on your machine**.
+Give a changing fact a key and Teresis recalls the latest value while keeping its history.
+No API key, cloud account or model download is required. Saving a memory never calls an LLM.
 
-[Quickstart](#quickstart) · [Try 0.7](#try-07) · [How it works](#how-it-works) · [Memory Studio](#see-what-your-agents-remember) ·
+[Quickstart](#quickstart) · [Python](#python) · [Try 0.7](#try-07) · [How it works](#how-it-works) · [Memory Studio](#see-what-your-agents-remember) ·
 [Benchmarks](#benchmarks) · [Guide](docs/guide.md) · [Compare](https://www.raitox.tech/teresis/compare)
 
 ## Quickstart
 
-Install with [Homebrew](https://brew.sh) on macOS or Linux, then wire your agents:
+On macOS or Linux, install with [Homebrew](https://brew.sh).
 
 ```bash
 brew install raitoxlol/tap/teresis
-teresis setup && teresis doctor --proof
 ```
 
-`teresis setup` points Claude Code, Codex and Cursor at one shared memory file. `teresis doctor --proof`
-reports how long it takes to save and recall a test fact. The probe rolls back without leaving a memory or a deletion record.
-
-**Using Hermes Agent?** One command makes Teresis its memory provider and imports your existing
-`MEMORY.md` and `USER.md`:
+**Hermes Agent** can recall relevant facts before it replies. First activation copies existing
+`MEMORY.md` and `USER.md` notes into Teresis and saves subsequent turns locally. The originals
+stay in place. Add `--no-capture-turns` to skip recording conversations in Teresis.
 
 ```bash
 teresis hermes install --activate --profile default
 hermes --profile default memory status   # look for "Provider: teresis"
 ```
 
-**No Homebrew?** Run it straight from GitHub with [uv](https://docs.astral.sh/uv/):
+Start a new Hermes session. [See the profile settings](docs/guide.md#hermes-agent).
+
+**Claude Code, Codex and Cursor** can share one local file through MCP. Run setup for the
+installed clients and restart them. The proof checks the saved launchers and reports how long
+it takes to save and recall a test fact. In the 0.7 source tree, the probe rolls back without
+leaving a memory or a deletion record.
 
 ```bash
-uvx --from git+https://github.com/raitoxlol/teresis teresis --help
+teresis setup --only claude-code,codex,cursor
+teresis doctor --proof
 ```
 
-New to it? The [5-minute tester guide](docs/tester-guide.md) walks through a first session.
+Hermes uses its own file by default. To share with MCP clients, give both setup and first
+activation the same absolute `--db` path. Only facts in scopes both clients read are shared.
+[Check the result across two clients](https://www.raitox.tech/teresis/claude-code-codex-shared-memory).
+
+**Try the CLI with [uv](https://docs.astral.sh/uv/)** without a permanent install.
+
+```bash
+uvx --from git+https://github.com/raitoxlol/teresis.git@v0.6.5 teresis --help
+```
+
+The [5-minute tester guide](docs/tester-guide.md) walks through a first session.
+
+## Python
+
+Use Python 3.10 or later and Git. Install in your virtual environment from the
+[release tag](https://github.com/raitoxlol/teresis/releases/tag/v0.6.5). Teresis is not on PyPI.
+
+```bash
+python -m pip install "git+https://github.com/raitoxlol/teresis.git@v0.6.5"
+```
+
+```python
+from teresis import MemoryStore
+
+store = MemoryStore("atlas.db", embedder=None)
+store.remember("Atlas uses port 4400", scope="project/atlas", key="atlas.port")
+store.remember("Atlas uses port 6600", scope="project/atlas", key="atlas.port")
+hits = store.recall("Atlas port", scope="project/atlas")
+print([hit.content for hit in hits])  # ['Atlas uses port 6600']
+store.close()
+```
+
+The [Python guide](docs/guide.md#python) shows how to reopen the file and inspect both versions.
 
 ## Try 0.7
 
@@ -77,7 +113,7 @@ For a real project, [save a checkpoint and compare changes](docs/guide.md#return
   <img src="docs/img/architecture.svg" alt="Hermes, Claude Code, Codex, Cursor and your own scripts reach one memory.db through the Hermes provider, MCP server, HTTP API, CLI or Python API" width="860">
 </p>
 
-Every agent reads and writes the same file, so a fact saved in one is there in the next. A fact
+An agent can recall a fact another saved in the same file and scope. A fact
 saved with a `key` is a slot: a new value replaces the old one, and the old one stays in history.
 
 ```console
@@ -164,8 +200,9 @@ and the [fair multi-provider run](docs/benchmarks.md#fair-multi-provider-benchma
 | CLI | [`teresis remember / recall / context / history`](docs/guide.md#using-teresis) |
 | Several machines | [`teresis sync`](docs/guide.md#sync-between-machines-teresis-sync) |
 
-The database lives at `$TERESIS_DB`, or `~/.local/share/teresis/memory.db` by default. The
-[guide](docs/guide.md) covers every command, embeddings, the reranker, auto-capture review and cleanup.
+The standalone CLI uses `$TERESIS_DB` or the user data directory, usually
+`~/.local/share/teresis/memory.db`. The [guide](docs/guide.md) covers every command,
+embeddings, the reranker, auto-capture review and cleanup.
 
 ## Limits
 
@@ -192,3 +229,5 @@ python3 docs/img/charts.py   # redraw the README charts
 ## License
 
 Apache 2.0. See [LICENSE](LICENSE).
+
+The name Teresis comes from *τήρησις* (“faithful keeping”).

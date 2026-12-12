@@ -1,10 +1,11 @@
 // The header, footer and small parts every page shares.
 import {useEffect, useRef, useState} from 'react';
 import {ANSWERS} from './answers';
-import {RESULTS_URL} from './data';
+import {GITHUB, GUIDE, RESULTS_URL} from './data';
 
 export const BASE = import.meta.env.BASE_URL;
-export const GITHUB = 'https://github.com/raitoxlol/teresis';
+// Assets use Vite's trailing slash. The public host redirects /teresis/ to /teresis.
+export const HOME = BASE.replace(/\/$/, '') || '/';
 export const LICENSE = `${GITHUB}/blob/main/LICENSE`;
 
 export function external(target: string) {
@@ -51,13 +52,13 @@ export function CopyButton({text, label = 'Copy commands'}: {text: string; label
 
 // system.js (loaded on every page) opens and closes the phone menu.
 export function SiteNav({home = false, current}: {home?: boolean; current?: 'benchmarks' | 'compare' | 'questions'}) {
-  const to = (hash: string) => (home ? `#${hash}` : `${BASE}#${hash}`);
+  const to = (hash: string) => (home ? `#${hash}` : `${HOME}#${hash}`);
   const page = (name: 'benchmarks' | 'compare' | 'questions') => ({href: `${BASE}${name}`, 'aria-current': current === name ? ('page' as const) : undefined});
   return (
     <header className="nav nav--centre">
       <div className="wrap nav__bar">
         <a className="skip-link" href="#top">Skip to content</a>
-        <a className="nav__logo" href={home ? '#top' : BASE} aria-label="Teresis home">
+        <a className="nav__logo" href={home ? '#top' : HOME} aria-label="Teresis home">
           <img src={`${BASE}logos/teresis-lockup.svg`} alt="Teresis" width="108" height="28" />
         </a>
         <nav className="nav__links" aria-label="Main">
@@ -81,7 +82,7 @@ export function SiteNav({home = false, current}: {home?: boolean; current?: 'ben
 }
 
 export function FooterLinks({home = false}: {home?: boolean}) {
-  const to = (hash: string) => (home ? `#${hash}` : `${BASE}#${hash}`);
+  const to = (hash: string) => (home ? `#${hash}` : `${HOME}#${hash}`);
   return (
     <div className="foot">
       <div className="grid">
@@ -116,7 +117,7 @@ export function FooterLinks({home = false}: {home?: boolean}) {
           <a href={GITHUB} {...external(GITHUB)}>GitHub</a>
           <a href={LICENSE} {...external(LICENSE)}>Apache 2.0 license</a>
           <a href={RESULTS_URL} {...external(RESULTS_URL)}>Result files</a>
-          <a href={`${GITHUB}#everett--teresis`} {...external(GITHUB)}>Everett + Teresis</a>
+          <a href={`${GUIDE}#everett--teresis`} {...external(GITHUB)}>Everett + Teresis</a>
         </div>
       </div>
       <p className="foot__legal">Teresis is free and open source. Product names and logos are trademarks of their owners.</p>

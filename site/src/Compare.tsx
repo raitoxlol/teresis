@@ -1,10 +1,7 @@
 import {PageIntro, SubPage} from './Pages';
+import {BENCHMARKS, GITHUB, GUIDE, RESULTS_URL} from './data';
 
-const BASE = import.meta.env.BASE_URL;
-const GITHUB = 'https://github.com/raitoxlol/teresis';
-const RESULTS = `${GITHUB}/tree/main/bench/results`;
-const LONGMEMEVAL = `${GITHUB}#head-to-head-longmemeval`;
-const BORROWED = `${GITHUB}#what-it-borrows-from-other-memory-providers`;
+const BORROWED = `${GITHUB}/blob/main/docs/how-it-works.md#what-it-borrows-from-other-memory-providers`;
 
 const facts = [
   {
@@ -319,12 +316,12 @@ export function ComparePage() {
                 <h3>Public retrieval + behavioral checks</h3>
                 <p>On LoCoMo retrieval (1,536 questions, bench/results/fair-eval.json), no-model Teresis scored <strong>0.693</strong> top-5 (14 ms) vs Total Agent Memory (<strong>0.612</strong>), LanceDB (<strong>0.589</strong>), mem0 OSS hybrid (<strong>0.564</strong>), Holographic (<strong>0.562</strong>), Basic Memory (<strong>0.521</strong>), and Honcho v3 (<strong>0.449</strong>). On three official BEIR test splits (SciFact, NFCorpus, ArguAna), recorded in bench/results/beir-objective.json, zero-model Teresis averages <strong>52.62</strong> nDCG@10 — beating raw BM25 (<strong>48.72</strong>) and neural ChromaDB (<strong>48.73</strong>) — and hits <strong>55.10</strong> (#1 on SciFact at 72.28 and NFCorpus at 35.49) with local <code>all-minilm</code>.</p>
                 <p>In our 3-seed behavioral suite (<code>bench/fair_eval.py</code>, sanity-gated, no summed score), every non-LLM rival passes keyed updates, deletes, and scope isolation — Teresis separates itself on natural updates (<strong>9/9</strong> vs 0/9), abstention (<strong>12/12</strong> vs 0–3/12), and stale turn filtering (<strong>9/9</strong> vs 0/9) at <strong>0 write model calls</strong>.</p>
-                <a className="link" href={LONGMEMEVAL} target="_blank" rel="noopener noreferrer">See full benchmark details</a>
+                <a className="link" href={`${BENCHMARKS}#fair-multi-provider-benchmark`} target="_blank" rel="noopener noreferrer">See full benchmark details</a>
               </article>
               <article className="compare-evidence-panel">
                 <h3>LoCoMo answer accuracy, carefully</h3>
                 <p>Teresis, no model scored <strong>71.36</strong> in one run of the mem0 paper's LoCoMo answer-accuracy method, against <strong>66.88</strong> for Mem0 (vs Mem0 paper, 2025; Mem0 now self-reports <strong>92.5</strong>). The 66.88 is quoted from the paper and was not re-run here; Zep's <strong>65.99</strong> comes from the same paper. The 92.5 is Mem0's own figure from its own harness with an answer model it does not state. None of these is a like-for-like ranking; the retrieval test on the left is.</p>
-                <a className="link" href={RESULTS} target="_blank" rel="noopener noreferrer">Inspect the result files</a>
+                <a className="link" href={RESULTS_URL} target="_blank" rel="noopener noreferrer">Inspect the result files</a>
               </article>
             </div>
             <div className="compare-distinctions">
@@ -342,11 +339,11 @@ export function ComparePage() {
               </article>
               <article>
                 <h3>Shared with Everett</h3>
-                <p>Everett, the coordination layer for coding-agent sessions, is built to save every fact learned with everett learn to the Teresis memory.db. Everett 2.6.0 writes only the older schema 1, so with Teresis v0.4.0 or later it currently skips that copy with a warning.</p>
-                <a className="link" href={`${GITHUB}#everett--teresis`} target="_blank" rel="noopener noreferrer">Everett + Teresis</a>
+                <p>Everett coordinates coding sessions. From version 2.6.1 it can read and write Teresis schema 4 files. Point both tools at the same file and scope to share facts saved with <code>everett learn</code>.</p>
+                <a className="link" href={`${GUIDE}#everett--teresis`} target="_blank" rel="noopener noreferrer">Everett + Teresis</a>
               </article>
             </div>
-            <p className="compare-source-note">Sources inside this repository: <a href={BORROWED} target="_blank" rel="noopener noreferrer">borrowed design ideas</a>, <a href={LONGMEMEVAL} target="_blank" rel="noopener noreferrer">benchmark methodology</a>, and <a href={RESULTS} target="_blank" rel="noopener noreferrer">result files</a>.</p>
+            <p className="compare-source-note">Sources inside this repository: <a href={BORROWED} target="_blank" rel="noopener noreferrer">borrowed design ideas</a>, <a href={`${BENCHMARKS}#fair-multi-provider-benchmark`} target="_blank" rel="noopener noreferrer">benchmark methodology</a>, and <a href={RESULTS_URL} target="_blank" rel="noopener noreferrer">result files</a>.</p>
           </div>
         </section>
       </div>

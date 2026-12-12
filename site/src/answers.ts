@@ -2,7 +2,8 @@
 // Every number is copied from README.md and bench/results/*.json; every output line is real CLI output
 // from `python -m teresis` against an empty store. Do not add a number that is not in the repo.
 
-const GITHUB = 'https://github.com/raitoxlol/teresis';
+import {BENCHMARKS, GUIDE} from './data';
+
 const PIPX = 'pipx install git+https://github.com/raitoxlol/teresis.git';
 const UVX = 'uvx --from git+https://github.com/raitoxlol/teresis teresis';
 
@@ -69,7 +70,7 @@ export const ANSWERS: AnswerPageData[] = [
     related: [
       {label: 'Stop an agent using a fact you already changed', href: 'stop-stale-facts'},
       {label: 'Agent memory with no LLM call on write', href: 'memory-without-llm'},
-      {label: 'Setup and doctor in the README', href: `${GITHUB}#wire-every-agent-at-once-teresis-setup--teresis-doctor`},
+      {label: 'Setup and doctor in the guide', href: `${GUIDE}#wire-every-agent-at-once-teresis-setup--teresis-doctor`},
     ],
   },
   {
@@ -134,7 +135,7 @@ export const ANSWERS: AnswerPageData[] = [
         {label: 'Integrity: stale conversation excerpt injected, Teresis / mem0', value: '0/3 · 3/3'},
       ],
       note: 'bench/corrections.py and bench/integrity.py, scored on exact strings with no LLM judge. Integrity reruns are byte-identical. These are the repository author\'s own scenarios.',
-      source: {label: 'Corrections and integrity in the README', href: `${GITHUB}#corrections`},
+      source: {label: 'Correction tests and results', href: `${BENCHMARKS}#corrections`},
     },
     limits: [
       'A plain restatement with no cue and no key ("Atlas uses Postgres", later "Atlas uses SQLite") keeps both facts, because the first may still be true. Recency ranks the newer one first. Use keys for facts that change.',
@@ -144,7 +145,7 @@ export const ANSWERS: AnswerPageData[] = [
     related: [
       {label: 'Make Claude Code and Codex remember the same facts', href: 'claude-code-codex-shared-memory'},
       {label: 'Agent memory with no LLM call on write', href: 'memory-without-llm'},
-      {label: 'Integrity benchmark in the README', href: `${GITHUB}#integrity-does-memory-stay-honest`},
+      {label: 'How the integrity benchmark works', href: `${BENCHMARKS}#integrity-does-memory-stay-honest`},
     ],
   },
   {
@@ -187,7 +188,7 @@ export const ANSWERS: AnswerPageData[] = [
         {label: 'LoCoMo retrieval recall_any@5, mem0 OSS hybrid infer=False', value: '0.564'},
       ],
       note: 'In the 200-fact run, mem0 with infer=True matched Teresis on clean accuracy; the difference is the write cost. One run with one answer model. LoCoMo retrieval uses bench/results/fair-eval.json (1,536 questions).',
-      source: {label: 'Benchmarks in the README', href: `${GITHUB}#benchmarks-at-a-glance`},
+      source: {label: 'Benchmark methods and results', href: `${BENCHMARKS}#benchmarks-at-a-glance`},
     },
     limits: [
       'Without embeddings, paraphrased questions are harder. On LongMemEval_s recall_all@10, no-model Teresis scored 0.89 and 0.95 with the all-minilm embedding model.',

@@ -1,7 +1,9 @@
 # Using Teresis
 
 The full reference for the CLI, the memory inspector, Hermes, MCP, HTTP, Python, embeddings and maintenance.
-Start with the [README](../README.md) for install.
+Start with the [README](../README.md) for installation. This page follows the development branch.
+See the [changelog](../CHANGELOG.md) for unreleased features, including per-client grants,
+and the [v0.6.5 guide](https://github.com/raitoxlol/teresis/blob/v0.6.5/docs/guide.md) for the released CLI.
 
 Contents: [CLI basics](#using-teresis) · [Resume and Ask](#return-to-a-project) · [Memory Studio](#inspect-it-teresis-ui) · [Setup and doctor](#wire-every-agent-at-once-teresis-setup--teresis-doctor) ·
 [Entities](#entities-and-multi-hop-recall) · [Relations](#typed-relations) · [Sync](#sync-between-machines-teresis-sync) ·
@@ -277,9 +279,9 @@ In Python, `store.history(ID, window=20)` limits each side of the path.
 ## Wire every agent at once: `teresis setup` + `teresis doctor`
 
 ```bash
-teresis setup --dry-run    # show what would change
-teresis setup              # pin Claude Code, Cursor and Codex to one absolute DB path
-teresis doctor             # probe the DB and check saved launchers; does not start agents
+teresis setup --only claude-code,codex,cursor --dry-run
+teresis setup --only claude-code,codex,cursor
+teresis doctor --proof
 ```
 
 Use the same `--db /absolute/path/memory.db` with both commands to select a custom store.
@@ -288,8 +290,8 @@ different environment does not silently open a different file. Setup updates onl
 server entry. Updating and checking an existing Codex TOML config requires Python 3.11+ or
 optional `tomli` on Python 3.10.
 
-The general `setup` installs Hermes provider files only and reports partial rather than silently
-switching a profile. An occupied `plugins/teresis` is left unchanged, not verified, repaired, or
+Without `--only`, setup also checks for Hermes. If it finds Hermes, it installs the provider
+files and reports partial. Use the [activation command](#hermes-agent) to switch a profile. An occupied `plugins/teresis` is left unchanged, not verified, repaired, or
 upgraded; if `plugins/` is symlinked, no new slot is installed. To refresh or repair a known
 CLI-made copy (not a native install or linked checkout), use
 `teresis hermes install --home /path/to/profile`; use Hermes native management for other installs.
@@ -392,9 +394,12 @@ teresis hermes install --activate --profile default
 hermes --profile default memory status
 ```
 
-A first install saves your Hermes conversations in that database, on your computer, so Hermes can
-recall them. Add `--no-capture-turns` to leave that off. An existing install keeps its setting;
-`--capture-turns` turns it on. Use `--profile work` for a named profile, or add `--dry-run` to preview. The
+First activation through this CLI saves subsequent conversation turns in the profile database.
+Add `--no-capture-turns` to keep that off or to turn it off on an existing install.
+Use `--capture-turns` to turn it on. Omitting both flags preserves an existing setting.
+This controls future Teresis captures. It leaves older records and Hermes’s own session history alone.
+
+Use `--profile work` for a named profile, or add `--dry-run` to preview. The
 command uses the Hermes CLI on PATH (tested with Hermes 0.23.3), installs the local plugin, and
 shows the database it will use. Run the same command again after upgrading the CLI: it refreshes
 the profile's plugin files. When the old copy is from before 0.2.0, which captured turns and
@@ -402,8 +407,10 @@ auto-extracted rules by default, it names the settings the profile relied on and
 keep them on. It refuses to replace another external provider, a different
 Teresis DB pin, or a deliberately disabled plugin. Use the same path you gave `teresis setup --db`
 for other agents.
+
 Without `--db`, activation reuses the profile's configured database or pins
-`$HERMES_HOME/teresis/memory.db`. On first activation it can import existing `MEMORY.md` and `USER.md`.
+`$HERMES_HOME/teresis/memory.db`. On first activation it copies existing `MEMORY.md` and
+`USER.md` entries into Teresis and leaves both files in place.
 Use `--no-import-existing` to leave those files out of the Teresis store. Start a new Hermes session
 after activation. Hermes's built-in memory remains active.
 
@@ -419,9 +426,17 @@ Development, from a checkout:
 PYTHONPATH=/path/to/teresis/src python3 -m teresis hermes install --link   # symlink this checkout
 ```
 
-Select the provider and DB using `hermes --profile <name> memory setup` for a file-only or
-Hermes-managed install. The repository's native plugin manifest and directory entry point
-live in `src/teresis`; it is not listed in the Hermes catalog yet.
+For a Hermes-managed install, see the [Teresis catalog entry](https://hermesagent.com/marketplace/teresis).
+The catalog pins a reviewed commit, so its version can differ from the
+[latest CLI release](https://github.com/raitoxlol/teresis/releases/latest).
+Installing the catalog plugin or copying the files alone leaves conversation capture off.
+Select the provider and database with `hermes --profile <name> memory setup`.
+Use one installation method per profile. The native plugin manifest lives in `src/teresis`.
+
+For an Obsidian vault or another directory of Markdown notes, use the separate
+`teresis vault import /path/to/notes --db /path/to/memory.db --dry-run` command.
+Review the proposed changes and scopes before removing `--dry-run`. A note under
+`clientA/estimate.md` imports into `clientA`. Hermes needs access to that scope to recall it.
 
 What the provider does on each Hermes hook:
 
@@ -567,18 +582,23 @@ the destination explicitly. Import does not automatically move old stray databas
 
 ## MCP (Claude Code, Codex, Cursor, OMP, …)
 
-With `teresis` installed (see [Install](../README.md#quickstart)):
+With `teresis` installed (see [Install](../README.md#quickstart)), use
+`teresis setup --only claude-code,codex,cursor` for the detected desktop clients.
+For a manual Claude Code setup with explicit scopes, run the following command.
 
 ```bash
 claude mcp add teresis -- teresis serve --scope project/atlas --scope user
 ```
+
+For a client with a JSON configuration, this entry uses the global scope.
 
 ```json
 { "mcpServers": { "teresis": {
     "command": "teresis", "args": ["serve", "--scope", "global"] } } }
 ```
 
-Codex reads TOML from `~/.codex/config.toml` — the same block `teresis setup` writes:
+Codex reads TOML from `~/.codex/config.toml`. Here is a minimal manual entry.
+Setup also pins the absolute launcher and database paths.
 
 ```toml
 [mcp_servers.teresis]
@@ -587,7 +607,7 @@ args = ["serve", "--scope", "global"]
 ```
 
 Without a persistent install, use `"command": "uvx"` with
-`"args": ["--from", "git+https://github.com/raitoxlol/teresis", "teresis", "serve", "--scope", "global"]`.
+`"args": ["--from", "git+https://github.com/raitoxlol/teresis.git@v0.6.5", "teresis", "serve", "--scope", "global"]`.
 
 Development, from a checkout:
 
@@ -598,7 +618,12 @@ claude mcp add teresis -- env PYTHONPATH=/path/to/teresis/src python3 -m teresis
 Repeat `--scope` as needed: writes go to the first scope, and recall searches all of them plus their parents.
 
 The server sends usage instructions in `initialize`. Use `tools/list` for the tools and schemas
-available to this launch. Start with `memory_resume` for project highlights or `memory_ask`
+available to this launch. The v0.6.5 server exposes
+`memory_remember`, `memory_recall`, `memory_get`, `memory_timeline`, `memory_blocks`, `memory_graph`,
+`memory_context`, `memory_update`, `memory_forget`, `memory_history`, `memory_why`, `memory_feedback`,
+`memory_conflicts`, `memory_dream` and `memory_stats`.
+
+In the 0.7 source tree, start with `memory_resume` for project highlights or `memory_ask`
 for cited evidence. Pass the `items` from an answer or the `references` from a context as
 `references` to `memory_check_citations`. It checks one exact scope, even for inherited answers.
 A named client can pass `since` to `memory_resume` and use these tools.
@@ -833,9 +858,56 @@ operating system choose a free port. Teresis prints the address when it starts.
 
 ## Python
 
+Install Teresis into the Python environment that runs your code. The CLI installed by Homebrew
+has its own environment. Teresis is not on PyPI. With Python 3.10 or later and Git, run these
+commands in a new directory on macOS or Linux.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install "git+https://github.com/raitoxlol/teresis.git@v0.6.5"
+```
+
+Save a fact, then correct it using the same key and scope. The example uses a local test file.
+
 ```python
 from teresis import MemoryStore
-m = MemoryStore()                                   # or MemoryStore("path.db", embedder=None)
+
+store = MemoryStore("atlas.db", embedder=None)
+store.remember("Atlas uses port 4400", scope="project/atlas", key="atlas.port")
+store.remember("Atlas uses port 6600", scope="project/atlas", key="atlas.port")
+store.close()
+```
+
+Start a fresh Python process in the same directory and virtual environment.
+
+```python
+from teresis import MemoryStore
+
+store = MemoryStore("atlas.db", embedder=None)
+hits = store.recall("Atlas port", scope="project/atlas")
+print([hit.content for hit in hits])  # ['Atlas uses port 6600']
+store.close()
+```
+
+Use `store.history(scope="project/atlas", key="atlas.port")` before closing to inspect both versions.
+Use `MemoryStore()` to open the normal CLI store instead of the example file.
+
+Scope inheritance follows the path: `project/atlas/agent-x` → `project/atlas` → `project` → `global`.
+`user` is a sibling scope. To search it together with a project, pass `scope=["project/atlas", "user"]`.
+Direct Python and CLI access uses the database owner's permissions. For agents that use MCP,
+configure [client grants](#owner-control-which-agents-may-read-or-write-what).
+Use separate database files when agents can open the SQLite file directly.
+
+### Project tools in the 0.7 source tree
+
+For saved-time filters, context references and project checkpoints, use a 0.7 checkout.
+Run the following example from its root with `PYTHONPATH=src python3`.
+
+```python
+from teresis import MemoryStore
+
+m = MemoryStore("atlas.db", embedder=None)
 m.remember("User prefers terse answers", scope="user", kind="preference", importance=0.8)
 m.remember("Editor is Neovim", scope="user", key="user.editor")      # supersedes older value
 hits = m.recall("how should I answer", scope=["project/atlas", "user"])
@@ -853,12 +925,6 @@ Use `store.project("project/atlas")` to work in a single exact scope. Its `ask`,
 `project.impact(source_id)` also previews decision support. Run the
 [project example](../examples/project_resume.py) to try this across two connections
 using an isolated temporary file.
-
-Scope inheritance follows the path: `project/atlas/agent-x` → `project/atlas` → `project` → `global`.
-`user` is a sibling scope. To search it together with a project, pass `scope=["project/atlas", "user"]`.
-Direct Python and CLI access uses the database owner's permissions. For agents that use MCP,
-configure [client grants](#owner-control-which-agents-may-read-or-write-what).
-Use separate database files when agents can open the SQLite file directly.
 
 ## Embeddings (optional)
 
