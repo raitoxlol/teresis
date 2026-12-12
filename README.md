@@ -172,7 +172,9 @@ The database lives at `$TERESIS_DB`, or `~/.local/share/teresis/memory.db` by de
 - Corrections need a shared `key` or a cue. "Actually, the port is 6600" replaces the old value; a
   plain restatement ("Atlas uses Postgres", later "Atlas uses SQLite") keeps both and ranks the newer
   one first. Use keys for facts that change.
-- Vector search is brute force: fine up to about 100k memories with numpy, a few thousand without.
+- Vector search compares every matching vector. Teresis caches up to four indexes with
+  a combined 256 MiB of vector data. Larger searches run in batches. Install the optional
+  `fast` extra for NumPy acceleration. Only vector searches load NumPy.
 - No LLM in the loop, so no automatic summarization. The agent decides what is worth keeping, which
   keeps writes deterministic and fast.
 
@@ -182,6 +184,8 @@ The database lives at `$TERESIS_DB`, or `~/.local/share/teresis/memory.db` by de
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 PYTHONPATH=src python3 -m teresis bench
 PYTHONPATH=src python3 bench/local_workloads.py
+PYTHONPATH=src python3 bench/local_workloads.py --case project --rows 50000
+PYTHONPATH=src python3 bench/local_workloads.py --case vectors --rows 30000
 python3 docs/img/charts.py   # redraw the README charts
 ```
 

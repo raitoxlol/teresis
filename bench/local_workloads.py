@@ -1,7 +1,7 @@
 """Measure local memory operations with synthetic records and no model downloads.
 
 Run from the checkout with PYTHONPATH=src python bench/local_workloads.py.
-Use --case project, digest, conflicts, transfer or backfill for the other workloads.
+Use --case project, digest, conflicts, transfer, backfill or vectors for the other workloads.
 Each case creates a temporary store. Timings exclude setup and one warm-up.
 """
 
@@ -19,7 +19,7 @@ import time
 import tracemalloc
 from pathlib import Path
 
-from teresis import MemoryStore, dream, review, sync
+from teresis import MemoryStore, Weights, dream, embed, review, sync
 from teresis.text import estimate_tokens
 
 SCOPE = "project/atlas"
@@ -48,6 +48,8 @@ def records(n, case):
         if case == "project":
             key = f"station.{i}"
             text = f"Station {i} has {i % 12 + 1} electric wagons for sample transport."
+        elif case == "vectors":
+            text = f"Station {i}"
         elif case == "conflicts":
             text = f"Queued Atlas server status changed last night to build {i}"
         elif case in ("backfill", "transfer"):
@@ -161,6 +163,38 @@ def backfill(store, repeats):
     return {**metrics, "vectors": count}
 
 
+def vector_reads(store, n, repeats):
+    """Time vector retrieval alone. The best matches are in the final batch."""
+    query = [1.0] + [0.0] * 255
+
+    class Local:
+        name = "synthetic"
+
+        def embed(self, texts):
+            return [query] * len(texts)
+
+    store.embedder = Local()
+    store.w = Weights(fts=0, trigram=0, vector=1, entity_hop=0, neighbor=0, recency=0)
+    blobs = [embed.pack([1.0, i / 10, *query[2:]]) for i in range(64)]
+    with store.transaction() as conn:
+        conn.executemany("INSERT INTO vectors(memory_id,model,vec) VALUES(?,?,?)",
+                         ((f"mem{i:06}", Local.name, blobs[min(63, n - 1 - i)]) for i in range(n)))
+
+    def recall():
+        hits = store.recall("departure", scope=SCOPE, inherit=False, k=5, touch=False)
+        if [m.id for m in hits] != [f"mem{n - 1 - i:06}" for i in range(5)]:
+            raise ValueError("vector winners changed")
+
+    _, metrics = timed(recall, repeats)
+    tracemalloc.start()
+    try:
+        recall()
+        metrics["peak_python_mib"] = round(tracemalloc.get_traced_memory()[1] / 1024**2, 3)
+    finally:
+        tracemalloc.stop()
+    return {**metrics, "dimensions": len(query), "numpy": "numpy" in sys.modules}
+
+
 def run(n, case, repeats):
     with tempfile.TemporaryDirectory() as tmp, MemoryStore(
         Path(tmp) / "test.db", embedder=None, reranker=None, clock=lambda: 1_800_000_000
@@ -172,6 +206,8 @@ def run(n, case, repeats):
             results = project_reads(store, n, repeats)
         elif case == "transfer":
             results = transfer(store, repeats)
+        elif case == "vectors":
+            results = vector_reads(store, n, repeats)
         elif case == "backfill":
             results = backfill(store, repeats)
         else:
@@ -182,7 +218,7 @@ def run(n, case, repeats):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=("reads", "project", "digest", "conflicts", "transfer", "backfill"),
+    parser.add_argument("--case", choices=("reads", "project", "digest", "conflicts", "transfer", "backfill", "vectors"),
                         default="reads")
     parser.add_argument("--rows", type=int)
     parser.add_argument("--repeats", type=int, default=3)
