@@ -53,6 +53,7 @@ class Blocks(unittest.TestCase):
 
     def test_reserved_id_scope_still_round_trips_by_block_name(self):
         saved = self.store.set_block("notes", "First entry.", scope="id")
+        self.assertEqual(self.store.resolve_uri(saved["uri"]).id, saved["id"])
         self.assertEqual(self.command("get", "notes", "-s", "id")["id"], saved["id"])
         appended = self.store.set_block("notes", "Second entry.", scope="id", append=True)
         self.assertEqual(appended["content"], "First entry.\nSecond entry.")

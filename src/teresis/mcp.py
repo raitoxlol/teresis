@@ -1299,12 +1299,14 @@ class Server:
             if not bname:
                 raise ValueError(f"memory_blocks action={action!r} needs name")
             sc = self._scope(a)
+            if not isinstance(sc, str) or not sc.strip(" /"):
+                raise ValueError("expected a block scope")
+            sc = sc.strip("/")
             if action == "get":
                 self._require_scopes(sc)
-                m = s.resolve_uri(f"memory://{sc}/block.{s._clean_block_name(bname)}", allowed=self._scope_ok)
-                if m is None or m.deleted_at is not None or not self._scope_ok(m.scope):
+                b = s.get_block(bname, scope=sc, allowed=self._scope_ok)
+                if b is None:
                     return f"Block '{bname}' not found.", {"block": None}
-                b = s._block_dict(m)
                 return (f"[{_rendering.prompt_label(b['name'])}] ({b['chars']}/{b['max_chars']} chars,"
                         f" ~{b['tokens']} tok)\n{b['content']}", {"block": b})
             if action in ("set", "append"):
@@ -1312,9 +1314,9 @@ class Server:
                 content = str(a.get("content") or "")
                 combined = content
                 if action == "append":
-                    cur = s.resolve_uri(f"memory://{sc}/block.{s._clean_block_name(bname)}", allowed=self._scope_ok)
-                    if cur is not None and cur.content:
-                        combined = f"{cur.content}\n{content.strip()}" if content.strip() else cur.content
+                    cur = s.get_block(bname, scope=sc, allowed=self._scope_ok)
+                    if cur and cur["content"]:
+                        combined = f"{cur['content']}\n{content.strip()}" if content.strip() else cur["content"]
                 hit = _threats.first_threat(content) or _threats.first_threat(combined)
                 if hit:
                     raise ValueError(_threats.rejection_message(hit))

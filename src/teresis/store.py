@@ -1629,7 +1629,7 @@ class MemoryStore:
             "name": name,
             "scope": m.scope,
             "key": m.key,
-            "uri": f"memory://{m.scope}/{m.key}" if m.key else f"memory://id/{m.id}",
+            "uri": f"memory://{m.scope}/{m.key}" if m.key and m.scope.split("/", 1)[0] != "id" else f"memory://id/{m.id}",
             "id": m.id,
             "content": m.content,
             "chars": len(m.content),
@@ -1638,6 +1638,26 @@ class MemoryStore:
             "updated_at": m.updated_at,
             "revision": m.revision,
         }
+
+    def _block_record(self, scope: str, key: str) -> Memory | None:
+        # URI resolution tries shorter scopes for keys containing slashes. Here both parts are known.
+        active, params = self._active_sql()
+        rows = self._q(f"SELECT * FROM memories m WHERE m.scope=? AND m.key=? AND {active} LIMIT 2",
+                       [scope, key, *params])
+        if len(rows) > 1:
+            raise ValueError("multiple active memories use this block key. Resolve the conflict first")
+        if not rows or rows[0]["source"] == _capture.NATIVE:
+            return None
+        return Memory.from_row(rows[0])
+
+    def get_block(self, name: str, *, scope: str = "user",
+                  allowed: Callable[[str], bool] | None = None) -> dict[str, Any] | None:
+        """Look up a block in one exact scope. Parent blocks are never inherited by name."""
+        sc = (scope or "user").strip("/") or "user"
+        if allowed is not None and not allowed(sc):
+            return None
+        block = self._block_record(sc, f"block.{self._clean_block_name(name)}")
+        return self._block_dict(block) if block else None
 
     def list_blocks(self, scope: str | Sequence[str] | None = None, *, inherit: bool = True,
                     allowed: Callable[[str], bool] | None = None) -> list[dict[str, Any]]:
@@ -1667,7 +1687,7 @@ class MemoryStore:
         limit = max(64, min(4000, int(max_chars)))
         text = (content or "").strip()
         if append:
-            cur = self.resolve_uri(f"memory://{sc}/{key}")
+            cur = self._block_record(sc, key)
             if cur is not None and cur.content:
                 text = f"{cur.content}\n{text}" if text else cur.content
                 try:

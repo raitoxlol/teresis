@@ -1000,11 +1000,10 @@ def main(argv: list[str] | None = None) -> int:
             elif args.action == "get":
                 if not args.name:
                     p.error("blocks get needs a block name")
-                m = store.resolve_uri(f"memory://{args.scope}/block.{store._clean_block_name(args.name)}")
-                if m is None or m.deleted_at is not None:
+                b = store.get_block(args.name, scope=args.scope)
+                if b is None:
                     print(f"not found: {args.name}", file=sys.stderr)
                     return 1
-                b = store._block_dict(m)
                 print(json.dumps(b, indent=2) if args.json else f"[{b['name']}] ({b['chars']}/{b['max_chars']} chars)\n{b['content']}")
             elif args.action in ("set", "append"):
                 if not args.name or args.content is None:
