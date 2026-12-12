@@ -57,3 +57,68 @@ class Blocks(unittest.TestCase):
         self.assertEqual(self.command("get", "notes", "-s", "id")["id"], saved["id"])
         appended = self.store.set_block("notes", "Second entry.", scope="id", append=True)
         self.assertEqual(appended["content"], "First entry.\nSecond entry.")
+
+    def test_append_checks_the_selected_version_after_embedding(self):
+        saved = self.store.set_block("notes", "Meeting on Friday.", scope=SCOPE)
+        with MemoryStore(self.path, embedder=None, reranker=None, busy_timeout=0.2) as peer:
+            self.during_embedding(lambda: peer.set_block("notes", "Meet on Saturday.", scope=SCOPE))
+            with self.assertRaisesRegex(ValueError, "changed"):
+                self.tool("append", content="Bring tickets.")
+        kept = self.store.get_block("notes", scope=SCOPE)
+        self.assertEqual(kept["content"], "Meet on Saturday.")
+        self.assertEqual([r.id for r in self.store.history(saved["id"])], [saved["id"], kept["id"]])
+
+    def during_embedding(self, interleave):
+        class Edit:
+            name = "interleaved"
+
+            def embed(self, texts):
+                interleave()
+                return [[1, 0]] * len(texts)
+
+        self.store.embedder = Edit()
+
+    def test_only_one_creator_can_take_a_free_name(self):
+        with MemoryStore(self.path, embedder=None, reranker=None, busy_timeout=0.2) as peer:
+            self.during_embedding(lambda: peer.set_block("notes", "Set elsewhere", scope=SCOPE))
+            with self.assertRaisesRegex(ValueError, "changed|exists"):
+                self.store.set_block("notes", "Mine", scope=SCOPE, expect_new=True)
+        self.assertEqual(self.store.get_block("notes", scope=SCOPE)["content"], "Set elsewhere")
+
+    def test_block_write_rechecks_grants_after_embedding(self):
+        with MemoryStore(self.path, embedder=None, reranker=None, busy_timeout=0.2) as peer:
+            self.during_embedding(lambda: clients.revoke(peer, "writer"))
+            with self.assertRaises(PermissionError):
+                self.tool("set", content="Draft")
+        self.assertFalse(self.store.list_blocks(SCOPE))
+
+    def test_budget_and_precise_text_are_preserved_across_revisions(self):
+        prior = self.store.set_block("Notes", "Case Study", max_chars=90, scope=SCOPE, expect_new=True)
+        with self.assertRaisesRegex(ValueError, "exists"):
+            self.store.set_block("notes", "First", scope=SCOPE, expect_new=True)
+        edit = self.store.set_block("notes", "Case study!", scope=SCOPE, expected_revision=prior["revision"])
+        self.assertEqual((edit["content"], edit["max_chars"]), ("Case study!", 90))
+        self.assertNotEqual(prior["revision"], edit["revision"])
+        limit = self.store.set_block("notes", edit["content"], scope=SCOPE, max_chars=75,
+                                     expected_revision=edit["revision"])
+        self.assertEqual(limit["max_chars"], 75)
+        self.assertNotEqual(edit["revision"], limit["revision"])
+        with self.assertRaisesRegex(ValueError, "max_chars"):
+            self.store.set_block("notes", "x" * 76, scope=SCOPE)
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.store.set_block("notes", "Draft", scope=SCOPE, expected_revision=edit["revision"])
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.store.delete_block("notes", scope=SCOPE, expected_revision=edit["revision"])
+        self.assertEqual(self.store.get_block("notes", scope=SCOPE)["id"], limit["id"])
+        self.assertEqual(self.store.delete_block("notes", scope=SCOPE, expected_revision=limit["revision"]), 3)
+        self.assertIsNone(self.store.get_block("notes", scope=SCOPE))
+
+    def test_restricted_records_are_not_blocks_even_with_a_reserved_key(self):
+        for kind in ("episode", "candidate", "lesson"):
+            mid = self.store.remember("Protected content " + kind, scope=SCOPE, key="block." + kind, kind=kind,
+                                      pinned=True).id
+            self.assertIsNone(self.tool("get", kind)["block"])
+            with self.assertRaises(ValueError):
+                self.tool("append", kind, content="New entry")
+            self.assertFalse(self.store.get(mid).retired)
+        self.assertFalse(self.tool("list")["blocks"])
