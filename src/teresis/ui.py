@@ -102,13 +102,23 @@ def _project_read(store, path, qs):
             return ask(store, qs.get("q", ""), scope=scope, inherit=False,
                        limit=int(qs.get("limit", 5)), budget_tokens=int(qs.get("budget", 800)))
 
+    from . import brief
+
     project = store.project(scope)
+    if qs.get("brief", "0") not in ("0", "1"):
+        raise ValueError("brief must be 0 or 1")
     if path == "/api/changes":
-        _only_fields(qs, "scope", "name", "limit", "offset")
-        return project.changes(qs.get("name"), limit=int(qs.get("limit", 20)), offset=int(qs.get("offset", 0)))
-    _only_fields(qs, "scope", "since", "limit")
-    with store._snapshot():
-        return {**project.resume(since=qs.get("since"), limit=int(qs.get("limit", 5))), **project.checkpoints()}
+        _only_fields(qs, "scope", "name", "limit", "offset", "brief")
+        result = project.changes(qs.get("name"), limit=int(qs.get("limit", 20)), offset=int(qs.get("offset", 0)))
+        render = brief.changes_markdown
+    else:
+        _only_fields(qs, "scope", "since", "limit", "brief")
+        with store._snapshot():
+            result = {**project.resume(since=qs.get("since"), limit=int(qs.get("limit", 5))), **project.checkpoints()}
+        render = brief.resume_markdown
+    if qs.get("brief") == "1":
+        result["markdown"] = render(result)
+    return result
 
 
 def _project_write(store, path, body):

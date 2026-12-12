@@ -119,26 +119,34 @@ $("#results").addEventListener("change", e => {
   }
 });
 
+function copyButton(label, text) {
+  return `<button class="quiet" data-copy="${esc(text)}">${icon("copy")}${label}</button>`;
+}
+
 async function resumeView(read) {
   if (state.mark) {
-    const data = await read("changes", {name: state.mark, offset: state.offset, limit: pageSize});
+    const data = await read("changes", {name: state.mark, offset: state.offset, limit: pageSize, brief: 1});
     const {added, revised, edited, unavailable} = data.counts;
     const counts = `${added} added · ${revised} revised · ${edited} edited · ${unavailable} unavailable`;
     const text = unavailable ? "<p class='subtle'>Unavailable memories are counted without revealing their contents.</p>" : "";
     return `<div class="section-head"><h2>Since ${esc(data.checkpoint.name)}</h2>
-      <button class="quiet" data-action="overview">${icon("back")}Overview</button></div>
+      <div class="actions">
+        ${copyButton("Copy changes", data.markdown)}
+        <button class="quiet" data-action="overview">${icon("back")}Overview</button>
+      </div></div>
       ${summary(counts)}${text}
       ${data.items.map(m => memoryRow(m)).join("") || empty("No visible changes")}
       ${paging({...data, total: added + revised + edited})}`;
   }
-  const data = await read("resume", {limit: 6});
+  const data = await read("resume", {limit: 6, brief: 1});
   return `<div class="home">
     <section class="highlights">
       <div class="section-head"><h2>Pinned &amp; recent</h2>
-        <button class="quiet" data-view="browse">Browse all ${icon("arrow")}</button>
+        ${data.highlights.length ? copyButton("Copy brief", data.markdown) : ""}
       </div>
       ${data.highlights.map(m => memoryRow(m)).join("") || empty("No highlights yet",
         "Add a fact or pin a preference to find it here. Conversations and unreviewed notes stay out of this view.")}
+      <button class="quiet" data-view="browse">Browse all ${icon("arrow")}</button>
     </section>
     ${checkpointPanel(data.checkpoints)}
   </div>`;
@@ -165,7 +173,7 @@ async function askView(read) {
   const notes = data.conflicts.map(pair => `<p class="subtle">${esc(pair.reason)} ·
     <code>${pair.ids.map(esc).join(" &amp; ")}</code></p>`).join("");
   return `<div class="section-head"><h2>${review ? "Needs review" : "Cited memories"}</h2>
-    <span class="subtle">Local search</span></div>
+    ${data.items.length ? copyButton("Copy citations", data.text) : ""}</div>
     ${warning}${data.items.map(m => memoryRow(m, {cite: true, long: true})).join("")}${notes}`;
 }
 

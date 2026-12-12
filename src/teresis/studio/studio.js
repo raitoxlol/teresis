@@ -213,6 +213,19 @@ document.addEventListener("keydown", e => {
     $("#q").focus();
   }
 });
+async function copyReport(button) {
+  const text = button.dataset.copy;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Copied to clipboard");
+  } catch {
+    if (!button.isConnected || panel.open) return;
+    showPanel(button.textContent, `<p>Clipboard access is unavailable. Copy the selected text below.</p>
+      <textarea readonly rows="12" aria-label="Text to copy">${esc(text)}</textarea>`);
+    $("#detail textarea").select();
+  }
+}
+
 document.addEventListener("click", e => {
   const button = e.target.closest("button");
   if (!button || button.disabled || button.closest("dialog")) return;
@@ -220,6 +233,7 @@ document.addEventListener("click", e => {
   if (view) navigate(view, button.dataset.query || "");
   else if (open) openMemory(open);
   else if (entity) navigate("recall", entity);
+  else if (button.dataset.copy) copyReport(button);
   else if (action === "retry") refresh();
   else if (action === "page") {
     state.offset = Number(button.dataset.offset);

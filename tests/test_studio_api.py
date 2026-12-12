@@ -81,6 +81,26 @@ class StudioApiTests(unittest.TestCase):
             digest = base64.b64encode(hashlib.sha256(content.encode()).digest()).decode()
             self.assertIn(f"{tag}-src 'sha256-{digest}'", policy)
 
+    def test_markdown_is_opt_in_and_uses_only_the_returned_page(self):
+        self.add("Hidden parent", scope="project")
+        stale = self.add("Meet on Monday", key="meeting")
+        self.store.project(SCOPE).checkpoint("earlier")
+        now = self.add("Meet on Saturday", key="meeting")
+        self.add("Bring tickets")
+        self.add("Private suggestion", kind="candidate")
+        report = self.request(f"resume?scope={SCOPE}&brief=1")
+        self.assertIn(self.store.get(now).revision, report["markdown"])
+        self.assertIn("Saturday", report["markdown"])
+        for hidden in (stale, "Monday", "Hidden parent", "Private suggestion"):
+            self.assertNotIn(hidden, report["markdown"])
+        change_url = f"changes?scope={SCOPE}&name=earlier&limit=1"
+        first = self.request(change_url)
+        self.assertNotIn("markdown", first)
+        page = self.request(change_url + "&offset=1&brief=1")
+        self.assertIn(page["items"][0]["id"], page["markdown"])
+        self.assertNotIn(first["items"][0]["id"], page["markdown"])
+        self.request(change_url + "&brief=true", status=400)
+
     def test_owner_checkpoints_only_and_exact_scope(self):
         clients.grant(self.store, "worker", SCOPE, write=True)
         private = self.store.project(SCOPE, client="worker")

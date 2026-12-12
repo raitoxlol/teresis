@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
+from . import brief
 from .rendering import prompt_label
 
 
@@ -30,6 +31,8 @@ def add_parsers(sub, common):
     changes.add_argument("name", help="checkpoint name")
     changes.add_argument("--limit", type=int, default=20, help="page size (1–100)")
     changes.add_argument("--offset", type=int, default=0, help="number of changed records to skip")
+    for parser in (resume, changes):
+        parser.add_argument("--markdown", action="store_true", help="print a Markdown handover with cited previews")
 
     restore = command("restore", "preview an earlier version or apply a reviewed preview")
     restore.add_argument("id", help="retained earlier memory ID")
@@ -90,12 +93,14 @@ def resume_text(report):
 
 
 def run(project, args):
+    if getattr(args, "markdown", False) and args.json:
+        raise ValueError("choose either --markdown or --json")
     if args.cmd == "resume":
         result = project.resume(since=args.since, limit=args.limit)
-        text = resume_text(result)
+        text = brief.resume_markdown(result) if args.markdown else resume_text(result)
     elif args.cmd == "changes":
         result = project.changes(args.name, limit=args.limit, offset=args.offset)
-        text = changes_text(result)
+        text = brief.changes_markdown(result) if args.markdown else changes_text(result)
     elif args.cmd == "restore":
         if args.apply is None:
             result = project.preview_restore(args.id)

@@ -60,9 +60,23 @@ async function inspectMeeting(p) {
 async function exercise(url) {
   const p = await openTab(url);
   const peer = await openTab(url);
+  // Keep even demo records off the machine's real clipboard.
+  await p.evaluate(() => Object.defineProperty(navigator, "clipboard", {
+    configurable: true, value: {writeText: async text => { window.copied = text; }},
+  }));
+  await click(p, "Copy brief");
+  const brief = await p.evaluate(() => window.copied);
+  assert.match(brief, /Project handover/);
+  assert.match(brief, /Saturday/);
+  assert.doesNotMatch(brief, /Friday|upper deck|Westlake/);
   await click(p, "Compare");
   await p.getByRole("heading", {name: "Since before-fieldwork"}).waitFor();
   assert.match(await p.locator(".summary:visible").last().textContent(), /1 revised/);
+  await click(p, "Copy changes");
+  const changes = await p.evaluate(() => window.copied);
+  assert.match(changes, /before-fieldwork/);
+  assert.match(changes, /Saturday/);
+  assert.doesNotMatch(changes, /Friday|upper deck|Westlake/);
   await inspectMeeting(p);
   await click(p, "Preview restore");
   await button(p, "Restore as new version").waitFor();
@@ -90,11 +104,18 @@ async function exercise(url) {
   await p.locator("#q").fill("When does the last ferry leave?");
   await p.locator("#q").press("Enter");
   await p.locator(".memory-row").filter({hasText: "6 pm"}).locator(".cite").waitFor();
+  await click(p, "Copy citations");
+  assert.match(await p.evaluate(() => window.copied), /6 pm.*\(id /);
 
   await view(p, "ask");
   await click(p, "What color is the ticket booth?");
   await p.getByRole("heading", {name: "Needs review"}).waitFor();
   assert.equal(await p.locator(".cite").count(), 2);
+  await p.evaluate(() => Object.defineProperty(navigator, "clipboard", {value: undefined}));
+  await click(p, "Copy citations");
+  const conflict = await p.getByLabel("Text to copy").inputValue();
+  for (const fact of ["Possible conflict", "blue", "green"]) assert(conflict.includes(fact));
+  await click(p, "Close");
   await click(p, "New memory");
   const editor = p.locator("#panel");
   await editor.locator("textarea").fill("The climbing group meets at 3 pm.");

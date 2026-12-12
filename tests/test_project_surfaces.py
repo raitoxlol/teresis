@@ -54,6 +54,27 @@ class ProjectSurfaceTests(unittest.TestCase):
         self.cli("checkpoint", "drop", "monday", "-s", SCOPE)
         self.assertIn("no such", self.cli("changes", "monday", "-s", SCOPE, ok=False))
 
+    def test_markdown_reports_cover_only_the_selected_scope_and_page(self):
+        project = self.store.project(SCOPE)
+        project.checkpoint("monday")
+        self.store.remember("Private parent", scope="project", pinned=True)
+        fresh = self.store.remember("Atlas ships Saturday", scope=SCOPE, key="day").id
+        self.store.remember("Send invitations", scope=SCOPE)
+        report = self.cli("resume", "-s", SCOPE, "--since", "monday", "--markdown")
+        self.assertIn("# Project handover", report)
+        self.assertIn(SCOPE, report)
+        self.assertIn(fresh, report)
+        self.assertIn(self.store.get(fresh).revision, report)
+        self.assertIn("Saturday", report)
+        self.assertNotIn("Private parent", report)
+        self.assertNotIn(self.old, report)
+        first, second = project.changes("monday")["items"]
+        page = self.cli("changes", "monday", "-s", SCOPE, "--limit", "1", "--offset", "1", "--markdown")
+        self.assertIn("# Project changes", page)
+        self.assertNotIn(first["id"], page)
+        self.assertIn(second["id"], page)
+        self.assertIn("--markdown", self.cli("resume", "--json", "--markdown", ok=False))
+
     def test_private_marks_follow_launcher_identity_between_cli_and_agent(self):
         self.cli("--client", "worker", "checkpoint", "save", "launch")
         self.assertEqual(self.writer.call_tool("memory_checkpoint", {"operation": "list"})[1]["checkpoints"][0]["name"],
