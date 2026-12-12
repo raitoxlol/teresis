@@ -673,7 +673,9 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                      rec.get("access_count", 0), rec.get("expires_at"), sup_by,
                      sup_at, del_at, rec["content_hash"], rec["id"]],
                 )
-                store._link_entities(c, rec["id"], rec["content"], float(rec["updated_at"]))
+                if local["content"] != rec["content"]:
+                    store._discard_content_indexes(c, rec["id"], local["content"])
+                    store._link_entities(c, rec["id"], rec["content"], float(rec["updated_at"]))
                 try:
                     merged_meta = json.loads(rec["meta"] or "{}")
                 except ValueError:

@@ -892,7 +892,11 @@ class MemoryStore:
         n = 0
         for i in range(0, len(doomed), 500):
             chunk = doomed[i:i + 500]
-            n += c.execute(f"DELETE FROM memories WHERE id IN ({','.join('?' * len(chunk))})", chunk).rowcount
+            marks = ",".join("?" * len(chunk))
+            # Older databases lack a cascading foreign key on relations. Both
+            # endpoints can contain words copied from the forgotten text.
+            c.execute(f"DELETE FROM relations WHERE evidence_id IN ({marks})", chunk)
+            n += c.execute(f"DELETE FROM memories WHERE id IN ({marks})", chunk).rowcount
         if doomed and c.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='conflict_dismissals'").fetchone():
             c.execute("DELETE FROM conflict_dismissals WHERE a NOT IN (SELECT id FROM memories)"
@@ -2429,6 +2433,19 @@ class MemoryStore:
 
     # ------------------------------------------------------------------ admin
     # --------------------------------------------------------------- entities
+    @staticmethod
+    def _discard_content_indexes(c: sqlite3.Connection, memory_id: str, old_content: str) -> None:
+        """Invalidate derived data when a peer edits the text of an existing id in place."""
+        c.execute("DELETE FROM vectors WHERE memory_id=?", [memory_id])
+        c.execute("DELETE FROM pending_embeddings WHERE memory_id=?", [memory_id])
+        c.execute("DELETE FROM relations WHERE evidence_id=?", [memory_id])
+        # Retain manually attached links independent of the old text.
+        for entity in _entities.extract(old_content):
+            c.execute("DELETE FROM memory_entities WHERE memory_id=? AND entity_key=? AND explicit<=?",
+                      [memory_id, entity.key, int(entity.explicit)])
+            c.execute("DELETE FROM entities WHERE key=? AND NOT EXISTS"
+                      " (SELECT 1 FROM memory_entities me WHERE me.entity_key=entities.key)", [entity.key])
+
     def _link_relations(self, c: sqlite3.Connection, memory_id: str, scope: str, kind: str,
                         content: str, meta: dict[str, Any], source: str | None, now: float) -> bool:
         """Record the rule-extracted typed relation of one durable row, when it states one.
@@ -2615,17 +2632,19 @@ class MemoryStore:
 
     def rebuild_relations(self) -> dict[str, int]:
         """Extract relations for every live durable row, idempotently (INSERT OR IGNORE)."""
-        active, aparams = self._active_sql("m")
-        rows = self._q(f"SELECT * FROM memories m WHERE m.kind != 'episode' AND {active}", aparams)
-        inserted = 0
-        now = self.clock()
+        scanned = inserted = 0
         with self._write() as c:
-            for r in rows:
+            # Reading under the same lock prevents a concurrent forget from
+            # being followed by reinsertion of the deleted row's relation.
+            active, aparams = self._active_sql("m")
+            now = self.clock()
+            for r in c.execute(f"SELECT * FROM memories m WHERE m.kind != 'episode' AND {active}", aparams):
+                scanned += 1
                 mem = Memory.from_row(r)
                 inserted += int(self._link_relations(c, mem.id, mem.scope, mem.kind, mem.content,
                                                      mem.meta, mem.source, now))
-        return {"scanned": len(rows), "inserted": inserted,
-                "relations": self._q("SELECT count(*) FROM relations")[0][0]}
+            return {"scanned": scanned, "inserted": inserted,
+                    "relations": c.execute("SELECT count(*) FROM relations").fetchone()[0]}
 
     def unique_peers(self, anchor: Memory, *, shadowed_user_keys: Sequence[str] = ()) -> Iterator[Memory]:
         """Other end of an unambiguous entity link among active durable rows in the same scope."""
@@ -2834,21 +2853,25 @@ class MemoryStore:
         """Hard-delete expired and long-soft-deleted memories; optimize the indexes."""
         now = self.clock()
         with self._write() as c:
-            doomed = [r[0] for r in c.execute(
-                "SELECT id FROM memories WHERE (expires_at IS NOT NULL AND expires_at <= ?)"
-                " OR (deleted_at IS NOT NULL AND deleted_at <= ?)", [now, now - purge_deleted_days * DAY])]
-            self._add_tombstones(c, doomed)
-            expired = c.execute("DELETE FROM memories WHERE expires_at IS NOT NULL AND expires_at <= ?", [now]).rowcount
-            purged = c.execute(
-                "DELETE FROM memories WHERE deleted_at IS NOT NULL AND deleted_at <= ?",
-                [now - purge_deleted_days * DAY],
-            ).rowcount
-            c.execute("DELETE FROM entities WHERE NOT EXISTS"
-                      " (SELECT 1 FROM memory_entities me WHERE me.entity_key=entities.key)")
-            c.execute("INSERT INTO memories_fts(memories_fts) VALUES ('optimize')")
-            c.execute("INSERT INTO memories_tri(memories_tri) VALUES ('optimize')")
-            if expired or purged:
+            doomed = c.execute(
+                "SELECT id, expires_at IS NOT NULL AND expires_at <= ? FROM memories"
+                " WHERE expires_at <= ? OR deleted_at <= ?", [now, now, now - purge_deleted_days * DAY],
+            ).fetchall()
+            expired = sum(r[1] for r in doomed)
+            purged = len(doomed) - expired
+            if doomed:
+                self._hard_delete(c, (r[0] for r in doomed), cascade=False)
+            else:
+                c.execute("DELETE FROM entities WHERE NOT EXISTS"
+                          " (SELECT 1 FROM memory_entities me WHERE me.entity_key=entities.key)")
+            # Sweep orphaned relation text left by earlier releases too.
+            orphans = c.execute("DELETE FROM relations WHERE NOT EXISTS"
+                                " (SELECT 1 FROM memories m WHERE m.id=relations.evidence_id)").rowcount
+            if doomed or orphans:
                 self._pending_scrub = True
+            else:
+                c.execute("INSERT INTO memories_fts(memories_fts) VALUES ('optimize')")
+                c.execute("INSERT INTO memories_tri(memories_tri) VALUES ('optimize')")
         if vacuum:
             with self._lock:
                 self._conn.execute("VACUUM")
@@ -2879,21 +2902,31 @@ class MemoryStore:
         if not self.embedder:
             raise RuntimeError("no embedder configured (set TERESIS_EMBED)")
         done = 0
+        after = ""
+        retry = False
         while True:
             rows = self._q(
                 "SELECT m.id, m.content FROM memories m LEFT JOIN vectors v ON v.memory_id=m.id AND v.model=? "
-                "WHERE v.memory_id IS NULL AND m.deleted_at IS NULL LIMIT ?",
-                [self.embedder.name, batch],
+                "WHERE m.id>? AND v.memory_id IS NULL AND m.deleted_at IS NULL ORDER BY m.id LIMIT ?",
+                [self.embedder.name, after, batch],
             )
             if not rows:
                 return done
             vecs = _embed.pack_batch(self.embedder.embed([r["content"] for r in rows]), len(rows))
             with self._write() as c:
-                c.executemany(
-                    "INSERT OR REPLACE INTO vectors(memory_id, model, vec) VALUES (?,?,?)",
-                    [(r["id"], self.embedder.name, v) for r, v in zip(rows, vecs)],
-                )
-            done += len(rows)
+                # Embedding runs outside the transaction. A peer may have
+                # replaced the text or forgotten this id while it ran.
+                written = c.executemany(
+                    "INSERT OR REPLACE INTO vectors(memory_id, model, vec)"
+                    " SELECT id, ?, ? FROM memories WHERE id=? AND content=? AND deleted_at IS NULL",
+                    [(self.embedder.name, v, r["id"], r["content"]) for r, v in zip(rows, vecs)],
+                ).rowcount
+            done += written
+            # Retry a changed batch once. A continuously edited record must
+            # not prevent backfill from reaching the rest of the store.
+            retry = written < len(rows) and not retry
+            if not retry:
+                after = rows[-1]["id"]
 
     def export(self, *, scope: str | Sequence[str] | None = None) -> Iterator[dict[str, Any]]:
         where, params = self._scope_filter(scope, False)
