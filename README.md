@@ -34,7 +34,7 @@ teresis setup && teresis doctor --proof
 ```
 
 `teresis setup` points Claude Code, Codex and Cursor at one shared memory file. `teresis doctor --proof`
-saves a test fact, recalls it and cleans it up, so you know it works.
+reports how long it takes to save and recall a test fact. The probe rolls back without leaving a memory or a deletion record.
 
 **Using Hermes Agent?** One command makes Teresis its memory provider and imports your existing
 `MEMORY.md` and `USER.md`:
@@ -80,10 +80,12 @@ What you get:
 | Feature | What it does |
 | --- | --- |
 | **Updates, not duplicates** | Repeats reinforce one memory. Changed facts supersede the old value; `history` and `--as-of` show the timeline. |
-| **Scopes** | `global › user › project/atlas › project/atlas/agent-x`. A scope sees its parents, never its siblings. |
+| **Scopes** | `project/atlas` includes `project` and `global`. Use `--no-inherit` to search just that project. |
 | **Search that forgives** | BM25 with stemming, plus trigram matching for typos (`postgress` finds PostgreSQL). |
 | **Optional meaning search** | Set `TERESIS_EMBED` to Ollama or any OpenAI-compatible server to match paraphrases. |
-| **Core blocks** | Always-in-prompt `user`, `project` and `rules` blocks with token meters. |
+| **Saved dates** | Use `recall --since 2026-03-01 --until 2026-04-01` to find versions saved in March. |
+| **Core blocks** | Pin named notes for a scope. `blocks list -s project/atlas` shows their contents and estimated token counts. |
+| **Prompt budgets** | `context --budget 800 --json` reports the included IDs and revisions. Pins get first priority. |
 | **Entities and relations** | Facts that name the same thing link up, so multi-hop questions work. |
 | **Safe by default** | API keys, tokens and passwords are redacted before storage. Recalled memory is marked as records, not instructions. |
 | **Many agents at once** | WAL mode and short write transactions. The tests run four processes writing together. |
@@ -159,6 +161,7 @@ The database lives at `$TERESIS_DB`, or `~/.local/share/teresis/memory.db` by de
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 PYTHONPATH=src python3 -m teresis bench
+PYTHONPATH=src python3 bench/local_workloads.py
 python3 docs/img/charts.py   # redraw the README charts
 ```
 

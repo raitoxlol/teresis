@@ -4,6 +4,18 @@
 
 ### Added
 - **Owner control of agent clients.** `teresis clients grant|revoke|remove|list|show` keeps per-client read or write grants on scopes in the store. A launch held to them names the client in owner-written config: `teresis serve --client <id>` over MCP stdio, or `plugins.teresis.client` in a Hermes profile. Every tool call and Hermes hook is checked against grants read fresh per call, so a revoke applies to the next call. Self-reported names (`clientInfo`, `agent`) never select grants. Hermes profile privacy still applies on top. Not covered: the HTTP API (no per-client identity), the owner CLI, and direct access to the SQLite file. `teresis setup` keeps a launcher's `--client` and scopes when it re-pins Claude Code, Cursor or Codex, and refuses to rewrite one whose client option it cannot read exactly. `teresis doctor` reports the client and flags an unregistered one. For Claude Code it also reads project-local launchers (`projects.<path>.mcpServers`): it never adds or keeps an unnamed user-scope launcher next to a named project launcher, or next to launchers for different clients; it refuses with the `claude mcp` commands to fix it. Launches without a client id are unchanged. See the guide.
+- **Recall by saved date.** Use `--since` and `--until` with `teresis recall`, or pass `since` and `until` to `memory_recall` or `MemoryStore.recall`. An empty query lists the newest versions first within the range.
+- **Focused context.** Use `context --no-inherit --no-background --json` for pins and task matches in one scope, with token counts, IDs and revisions. The same controls are available through `memory_context` and Python.
+
+### Changed
+- Prompt budgets cover headings, pins and citations. The recall index charges for previews. `memory_get` returns up to 4,000 characters per record and lists `remaining_ids` for the next call. Only displayed records receive access credit.
+- Timeline, context, review, conflict detection and digest generation do less work on large stores. Existing databases gain optional read indexes on the next writable open. The schema version stays at 4.
+- JSONL and scoped sync exports read records and deletions from a single snapshot. Embedding backfill resumes after each batch.
+
+### Fixed
+- Hard deletion removes extracted relations. `maintain` clears orphaned relations left by earlier versions. Sync edits invalidate stale search data, and a late embedding cannot replace a newer version's data.
+- `doctor` rolls back its probe. Opening an unrelated SQLite file fails before migrations. Sync previews leave destination databases untouched, and a plain merge reads the source without upgrading it.
+- Backup and sync reject output paths that would overwrite the active database or its journal files. `sync pull` checks the bundle before replacing a saved copy.
 
 ## v0.6.5
 

@@ -7,7 +7,7 @@ Every number here comes from a script in [`bench/`](../bench) with its result fi
 - [Fair multi-provider benchmark](#fair-multi-provider-benchmark)
 - [LongMemEval](#head-to-head-longmemeval) · [LoCoMo retrieval](#head-to-head-locomo) · [LoCoMo answers](#locomo-answer-accuracy-mem0-paper-method)
 - [Corrections](#corrections) · [Integrity](#integrity-does-memory-stay-honest) · [200-fact E2E](#head-to-head-200-fact-e2e-including-llm-backed-mem0-infertrue)
-- [Built-in benchmark](#built-in-benchmark)
+- [Built-in benchmark](#built-in-benchmark) · [Local workloads](#local-workloads)
 
 ## Benchmarks at a glance
 
@@ -375,3 +375,28 @@ similarity.
 Caveat: the fixture was written by the author and the lexical defaults were tuned on it. Treat the
 numbers as regression guards and relative comparisons, not as a public leaderboard score.
 
+## Local workloads
+
+Run [`bench/local_workloads.py`](../bench/local_workloads.py) in a fresh process for each case.
+The script uses a temporary SQLite file and works offline.
+
+```bash
+for task in reads conflicts digest transfer backfill; do
+    PYTHONPATH=src python3 bench/local_workloads.py --case "$task" --repeats 3
+done
+```
+
+The default mixed store contains 20,000 records, including 16,000 conversation turns.
+`reads` measures a 120-token prompt, a timeline around the middle record and the review queue.
+Compare `context_records` with `context_accesses` to check that only displayed records receive
+credit. `digest` uses the same records. `conflicts` asks for 20 pairs from 2,000 deliberately
+similar statements. Both cases report a checksum for comparing results across builds.
+
+`transfer` measures the preparation of one scope's sync payload before encryption.
+`backfill` measures local indexing with synthetic two-dimensional vectors. It excludes
+model and network time. Use `--rows` to change the store size.
+
+The medians exclude setup and one warm-up. On Linux, `peak_process_mib` includes setup.
+`peak_python_mib` measures Python allocations during a separate payload run. To compare
+revisions, use the same interpreter, script and inputs, and change `PYTHONPATH` to point
+to each revision's `src` directory.

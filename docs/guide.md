@@ -26,6 +26,44 @@ of `teresis ...`.
 
 The database defaults to `$TERESIS_DB`, else `~/.local/share/teresis/memory.db`.
 
+### Find what you saved during a period
+
+To see current memories saved in March, newest first, omit the search text. Add a query to
+rank matches by relevance within the same period.
+
+```bash
+teresis recall -s project/atlas --since 2026-03-01 --until 2026-04-01
+teresis recall "migration" -s project/atlas --since 2026-03-01 --until 2026-04-01 --index --budget 120
+```
+
+`--since` includes the start. `--until` excludes the end. Both accept Unix seconds or an ISO 8601
+date or time. Teresis uses UTC when you omit the time zone. The range applies to the creation
+time of each version. A pin, a later read or a date mentioned in the text does not move it.
+
+By default you see current records. Add `--as-of` to search the versions that were active at a
+particular instant. Historical reads leave access counts unchanged.
+
+### Build a prompt for one task
+
+Pin a short project note, check its size and request a prompt for a migration task.
+
+```bash
+teresis blocks set review "Atlas migrations need a rollback plan." -s project/atlas
+teresis blocks list -s project/atlas
+teresis context -s project/atlas -q "fix the migration" --no-inherit --no-background --budget 300 --json
+```
+
+`--no-inherit` selects only `project/atlas`. `--no-background` keeps pins and task matches.
+Without a query, this combination returns only pins from that project. The budget covers the
+wrapper, headings, record lines and citations. A pin gets first priority. If a line cannot fit,
+Teresis skips it and tries the next record. If a block is missing, `blocks get review -s project/atlas`
+shows the saved text even when it is too large for the requested prompt.
+
+The JSON reply contains `context`, `tokens`, `budget_tokens` and `references`. Each reference
+gives the `id`, `revision`, `scope` and `section` in prompt order. Sections are `standing`,
+`relevant` and `background`. If nothing fits, the prompt is empty and the token count is zero.
+Only records in the prompt receive access credit.
+
 ## Inspect it: `teresis ui`
 
 A local, read-mostly inspector over the same SQLite file — no server, no build step, binds to
@@ -71,8 +109,10 @@ Use the explicit profile command below to select Teresis and pin the same absolu
 exits nonzero if any selected client failed or is partial. Use `--only claude-code,cursor,codex`
 for desktop MCP wiring alone.
 
-`doctor` performs a write/recall/forget probe, checks the graph and optional embedder, and verifies
-the saved desktop launcher targets that DB. For Hermes it reads `$HERMES_HOME` (or `~/.hermes`) and
+`doctor` writes a temporary fact, recalls it and rolls back the transaction. The probe leaves
+no fact or deletion record in the store. Add `--proof` to see the write and recall times.
+The command also checks the graph, the optional embedder and the saved desktop launcher.
+For Hermes it reads `$HERMES_HOME` (or `~/.hermes`) and
 each profile under it: a profile that selects Teresis passes when its plugin files are not older
 than the CLI and its database opens at a supported schema, and a stale copy fails with the
 command that refreshes it. A profile with the plugin installed but not selected fails only when no
@@ -126,16 +166,28 @@ rule cannot assign a tuple, nothing is stored.
 ```bash
 export TERESIS_SYNC_KEY="$(openssl rand -hex 32)"   # same value on every machine
 teresis sync export --out teresis.bundle.json
+teresis sync export --scope project/atlas --out atlas.bundle.json
+teresis sync import --in atlas.bundle.json --dry-run
 teresis sync push --to <host>:/srv/teresis.bundle.json
 teresis sync pull --from <host>:/srv/teresis.bundle.json
 teresis sync merge --from ~/backup/memory.db        # plain SQLite, no passphrase
 ```
 
+Repeat `--scope` to export several exact scopes. Scoped exports include the corresponding
+deletion records. The export reads both from one database snapshot.
+
+`sync merge` opens the source database read-only. For `merge`, `import` and `pull`, `--dry-run`
+reports proposed changes without creating or upgrading the destination database. The counts
+account for repeated IDs and competing values for the same key within the incoming batch.
+
+If you pass `--in PATH` to `pull`, Teresis saves the downloaded bundle there after checking
+it, even during a dry run. Backup and sync refuse to write through a symlink or over the
+active database or its SQLite sidecar files.
+
 Bundles are PBKDF2-HMAC-SHA256 -> ChaCha20 -> HMAC-SHA256 (encrypt-then-MAC), implemented on the
 standard library alone; a wrong passphrase or a single flipped byte fails the MAC. Merging is
 deterministic and idempotent: memories match by `id` and resolve by `updated_at`, and a keyed slot
-that exists under two ids keeps the newer value while both histories survive. `--dry-run` reports
-what would change. A bundle is untrusted input even when the MAC passes: credential-shaped spans are
+that exists under two ids keeps the newer value while both histories survive. A bundle is untrusted input even when the MAC passes: credential-shaped spans are
 redacted before anything is stored, and human-tier provenance (`user-typed`, `user-explicit-tool`)
 is clamped to the import tier — the peer's claim is kept losslessly as `peer_origin`/`peer_trust`,
 where it feeds receipts and the version checksum (so every copy of one version hashes identically
@@ -358,19 +410,34 @@ Repeat `--scope` as needed: writes go to the first scope, and recall searches al
 
 Tools: `memory_remember`, `memory_recall`, `memory_get`, `memory_context`, `memory_update`, `memory_forget`,
 `memory_history`, `memory_why`, `memory_feedback`, `memory_conflicts`, `memory_stats`. The server
-sends usage instructions in `initialize`. `memory_recall` takes an optional `as_of` (a unix
-timestamp or an ISO 8601 date/datetime, naive means UTC) for time-travel queries: what was
-believed at that moment, including versions superseded since — the CLI's `recall --as-of` over
-MCP. Numeric tool arguments are clamped to the ranges declared in the tool schemas.
+sends usage instructions in `initialize`. `memory_recall` accepts `since`, `until` and `as_of`
+with the same [time rules as the CLI](#find-what-you-saved-during-a-period). Use `"query": ""`
+with a saved-time range to browse newest first.
 
-Recall index first to see the cost before you pay it. `memory_recall` with `detail="index"` returns
-one line per hit: id, kind, scope, the first 80 characters, and the token count of its full text.
-Fetch the ones you need with `memory_get(ids)`. Every recall reply carries a `cost` field
-(`shown_tokens`, `more`, `more_tokens`); index replies also end with a line like
-`~180 tokens shown; 7 more matches (~1,400 tokens)`. "More" counts the other candidates the same
-search ranked, not every row that shares a word. Counts use the same deterministic counter as
-`budget_tokens` (characters / 4), so the same memory always costs the same. The default reply text is
-unchanged. On the CLI: `teresis recall QUERY --index`, then `teresis get ID...`.
+For a short list of previews, call `memory_recall` with these arguments.
+
+```json
+{"query":"migration","scope":"project/atlas","detail":"index","budget_tokens":120}
+```
+
+Each line gives an ID, kind, scope, a summary of up to 80 characters and the estimated cost of
+fetching that record alone. The index budget counts the preview lines, excluding the cost footer.
+Every recall reply reports `cost.shown_tokens`, `cost.more` and `cost.more_tokens`. The last two
+count the other candidates in the same ranking pass and estimate the cost of fetching them.
+Teresis estimates one token per four characters, rounded up.
+
+Fetch up to 100 IDs per `memory_get` call. It returns up to 4,000 characters per record.
+If the group exceeds the reply limit, pass `remaining_ids` as `ids` in the next call.
+If the references themselves exceed the reply limit, split them into smaller groups.
+If the complete record exceeds the reply limit, Teresis can omit optional metadata and set `metadata_omitted: true`.
+On the CLI, run `teresis recall QUERY --index` and then `teresis get ID...`.
+With `--index --json`, the budget covers the serialized `index` array. The `cost` object
+is separate. Plain recall counts labels and any `--explain` details. With `--json` alone,
+the budget covers the full JSON array.
+
+For [focused context](#build-a-prompt-for-one-task), pass `inherit: false` and
+`include_background: false` to `memory_context`. Set `include_references: true` to include
+the token counts and references in the structured reply.
 
 ## Owner control: which agents may read or write what
 
@@ -451,13 +518,19 @@ m = MemoryStore()                                   # or MemoryStore("path.db", 
 m.remember("User prefers terse answers", scope="user", kind="preference", importance=0.8)
 m.remember("Editor is Neovim", scope="user", key="user.editor")      # supersedes older value
 hits = m.recall("how should I answer", scope=["project/atlas", "user"])
-print(m.context(["project/atlas", "user"], query="writing a reply"))
+recent = m.recall(scope="project/atlas", since=1772323200, until=1775001600)
+refs = []
+print(m.context(["project/atlas", "user"], query="writing a reply", budget_tokens=300,
+                include_background=False, references=refs))
+print(refs)
+m.close()
 ```
 
 Scope inheritance follows the path: `project/atlas/agent-x` → `project/atlas` → `project` → `global`.
 `user` is a sibling scope. To search it together with a project, pass `scope=["project/atlas", "user"]`.
-Scopes are namespaces, not access control: anyone who can open the database file or reach the MCP or
-HTTP server can read every scope, so use separate `db_path` files when you need isolation.
+Direct Python and CLI access uses the database owner's permissions. For agents that use MCP,
+configure [client grants](#owner-control-which-agents-may-read-or-write-what).
+Use separate database files when agents can open the SQLite file directly.
 
 ## Embeddings (optional)
 
@@ -542,9 +615,13 @@ operators.
 
 ### Cleanup
 
-`teresis maintain` hard-deletes expired memories and memories soft-deleted more than 30 days ago, then
-optimizes the FTS indexes. `teresis export > backup.jsonl` and `teresis import < backup.jsonl` round-trip
-the full history.
+`teresis maintain` hard-deletes expired memories and memories soft-deleted at least 30 days ago.
+It also removes relation records whose supporting memories were deleted by earlier versions.
+
+`teresis export > backup.jsonl` writes the memories, their version history and hard-delete
+records from one snapshot. It skips soft-deleted records by default. Use `teresis export
+--include-deleted > backup.jsonl` to keep those records too. Restore the file with
+`teresis import < backup.jsonl`.
 
 `teresis backup --out backup.db` snapshots the whole SQLite file with SQLite's online backup API, so the
 copy is consistent even while agents keep writing — and lossless where the JSONL round-trip drops vectors
