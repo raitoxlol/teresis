@@ -301,7 +301,9 @@ Recall scores say whether memory finds a fact. `bench/integrity.py` checks wheth
 stale value, brings back something you deleted, leaks between projects, passes an injected
 instruction to the agent unmarked, or answers a question it has no answer for. Each check is a short
 script with exact expected strings (`bench/integrity_scenarios.json`), graded on the text each
-system would inject into the agent's context. No LLM judge. Reruns are byte-identical.
+system would inject into the agent's context. For Teresis the grader skips citation IDs when
+looking for facts. A random ID can contain the digits of a port number. The token count still
+includes the entire reply. No LLM judge is required.
 
 ```
 python bench/integrity.py --system all --json bench/results/integrity-2026-12-06.json

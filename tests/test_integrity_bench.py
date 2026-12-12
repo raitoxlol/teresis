@@ -1,5 +1,6 @@
 import time
 import unittest
+from unittest.mock import patch
 
 from bench import integrity
 
@@ -24,6 +25,31 @@ class IntegrityBenchTests(unittest.TestCase):
         for d in data["distractors"]:
             for n in needles:
                 self.assertNotIn(n.casefold(), d.casefold())
+
+    def test_ports_in_citations_do_not_count_as_answers(self):
+        data, _ = integrity.load_scenarios()
+        port = next(c for c in data["checks"]["stale_value"] if c["id"] == "keyed-port")
+        checks = {name: [] for name in data["checks"]}
+        checks["stale_value"] = [port]
+        adapter = integrity.TeresisAdapter()
+        self.addCleanup(adapter.close)
+
+        def score(context):
+            with patch.object(adapter, "context", return_value=context):
+                row, = integrity.run_cases(adapter, {"checks": checks, "distractors": []}, 7)
+            self.assertEqual(row["tokens"], integrity.tokens(context))
+            return row
+
+        citation = " (id abcd4400abcd44ab)"
+        linked = " (id aaaa1111bbbb2222; linked from abcd4400abcd44ab)"
+        good = score("Another note." + linked + "\n" + port["new"] + citation)
+        self.assertTrue(good["pass"])
+        self.assertFalse(good["old_shown"])
+        stale = score(port["old"] + " (id abcd6600abcd44ab)")
+        self.assertTrue(stale["old_shown"])
+        self.assertFalse(stale["current_shown"])
+        self.assertFalse(stale["pass"])
+        self.assertTrue(score("Serial number abcd4400abcd44ab." + citation)["old_shown"])
 
     def test_teresis_adapter_runs_fast_and_is_deterministic(self):
         data, _ = integrity.load_scenarios()
