@@ -145,9 +145,11 @@ def live_states(store, scopes, *, now=None) -> dict[str, bool]:
     if not scopes or not installed(store):
         return {}
     now = store.clock() if now is None else now
+    # Start with declared subjects. The opposite join order scans every ordinary
+    # fact in a project even when it has only one decision.
     rows = store._q(
         "SELECT s.id, EXISTS (SELECT 1 FROM decision_support d WHERE d.subject=s.id AND d.valid_until>?) "
-        "FROM (SELECT DISTINCT subject FROM decision_terms) t JOIN memories s ON s.id=t.subject "
+        "FROM (SELECT DISTINCT subject FROM decision_terms) t CROSS JOIN memories s ON s.id=t.subject "
         f"WHERE s.scope IN ({','.join('?' * len(scopes))}) AND s.deleted_at IS NULL "
         "AND s.superseded_by IS NULL AND (s.expires_at IS NULL OR s.expires_at>?)",
         (now, *scopes, now))

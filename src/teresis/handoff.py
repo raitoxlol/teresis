@@ -66,6 +66,7 @@ def live_memory(store, scope, memory_id):
 def _safe_task(task):
     return (task.kind != "episode" and task.source != hermes_capture.NATIVE
             and isinstance(task.meta, dict) and not task.meta.get("capture_id") and not task.meta.get("native_digest")
+            and isinstance(task.content, str)
             and 1 <= len(task.id) <= 128 and rendering.prompt_label(task.id) == task.id
             and not threats.first_threat(task.id) and not provenance.wrapper_shaped(task.id)
             and not secrets.contains_secret(task.id)
@@ -187,8 +188,10 @@ def _feedback(conn, aid):
 def _review(conn, offer, client, operation, args):
     if _mode(offer) != "review":
         raise ValueError("digest offers require verify")
-    if client != offer["offered_by"] or client == offer["accepted_by"] or not offer["accepted_by"]:
+    if client != offer["offered_by"] or client == offer["accepted_by"]:
         raise PermissionError("only the offering client may review another worker's artifact")
+    if not offer["accepted_by"]:
+        raise ValueError("no worker has accepted this task")
     note = args.get("feedback")
     if "feedback" in args:
         if not isinstance(note, str) or not 1 <= len(note) <= 1000 or not note.strip():
@@ -231,11 +234,13 @@ def _tasks(store, scope):
     if not store._q("SELECT 1 FROM sqlite_master WHERE type='table' AND name='handoffs'"):
         return
     now = store.clock()
-    support = live_states(store, [scope], now=now)
+    support = None
+    # Drive the join from the small set of offers. Otherwise the timeline
+    # index can make SQLite visit every ordinary memory in the project.
     rows = store._conn.execute("""
         SELECT h.*, m.id, m.scope, m.kind, m.source, m.meta, m.content AS task,
                a.artifact_id, a.content, a.sha256, a.status, a.checked_by
-        FROM handoffs h JOIN memories m ON h.task_id=m.id
+        FROM handoffs h CROSS JOIN memories m ON h.task_id=m.id
         LEFT JOIN handoff_artifacts a ON a.attempt=(
             SELECT MAX(attempt) FROM handoff_artifacts WHERE task_id=h.task_id)
         WHERE m.scope=? AND m.superseded_by IS NULL AND m.deleted_at IS NULL
@@ -243,11 +248,13 @@ def _tasks(store, scope):
         ORDER BY m.created_at, m.id
     """, (scope, now))
     for row in rows:
-        if row["task_sha256"] != digest(row["task"]):
+        if not isinstance(row["task"], str) or row["task_sha256"] != digest(row["task"]):
             continue
         task = Memory.from_row(dict(row, content=row["task"]))
         if not _safe_task(task):
             continue
+        if support is None:
+            support = live_states(store, [scope], now=now)
         status = "planned"
         if row["artifact_id"] is not None:
             status = row["status"] if _intact(row, row) else "failed"
