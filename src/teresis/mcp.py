@@ -51,6 +51,15 @@ MAX_BUDGET_TOKENS = 4000  # generous headroom over the 1200 memory_context defau
 
 TOOLS: list[dict[str, Any]] = [
     {
+        "name": "memory_resume",
+        "description": "Return to one exact scope. See current pins and recent facts. Named clients also see "
+                       "live blockers, task actions and optionally changes since their own named checkpoint.",
+        "inputSchema": {"type": "object", "properties": {
+            "scope": _SCOPE, "since": {"type": "string", "description": "Private checkpoint name."},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 8, "description": "Items per section."}},
+            "additionalProperties": False},
+    },
+    {
         "name": "memory_lesson",
         "description": "Evaluate an accountable lesson using an observed condition and exception check, "
                        "or revoke a lesson. Steps are returned only with apply.",
@@ -294,8 +303,10 @@ _WORKFLOW_ARGS = {
         "approve": {"id", "artifact_id", "sha256"}, "reject": {"id", "artifact_id", "sha256"},
     },
     "memory_decision": {"record": {"id", "basis"}, "inspect": {"id"}, "recheck": set(), "list": set()},
+    "memory_checkpoint": {"save": {"name"}, "list": set(), "changes": {"name"}, "drop": {"name"}},
+    "memory_restore": {"preview": {"id"}, "apply": {"id", "token"}},
 }
-_WORKFLOW_READS = {"resume", "inspect", "recheck", "list"}
+_WORKFLOW_READS = {"resume", "inspect", "recheck", "list", "changes", "preview"}
 _TERM = {"type": "object", "properties": {
     "source_id": {"type": "string"}, "rule": {"enum": ["receipt", "same_text", "at_least"]},
     "minimum": {"type": "integer"}}, "required": ["source_id"], "additionalProperties": False}
@@ -305,21 +316,27 @@ WORKFLOW_TOOLS = [
     {"name": name, "description": description, "inputSchema": {
         "type": "object", "properties": {
             "operation": {"type": "string", "enum": list(_WORKFLOW_ARGS[name])},
-            "scope": _SCOPE, "id": {"type": "string", "description": "Existing task or decision memory ID."},
-            **properties}, "required": ["operation"], "additionalProperties": False}}
+            "scope": _SCOPE, **properties}, "required": ["operation"], "additionalProperties": False}}
     for name, description, properties in (
         ("memory_handoff", "List open tasks and next actions. Offer a task with a known digest (offer), or "
          "ask another client to write a draft (offer_review). Accept and submit UTF-8 text. Independently "
          "verify a digest, or resume a draft and use its artifact_id and sha256 to approve or reject as requester.", {
-             "expected_sha256": {"type": "string"}, "artifact_id": {"type": "string"},
+             "id": {"type": "string"}, "expected_sha256": {"type": "string"}, "artifact_id": {"type": "string"},
              "sha256": {"type": "string"}, "content": {"type": "string", "maxLength": 4000},
              "feedback": {"type": "string", "maxLength": 1000, "description": "Requested changes on rejection."},
              "state": {"type": "string", "enum": ["open", "done", "all"]}, **_PAGE}),
-        ("memory_decision", "Record sufficient sets of source checks. List live blockers including expiry, inspect a basis "
+        ("memory_decision", "Record sufficient groups of source checks. List current blockers, inspect a basis "
          "or recheck supported-to-unsupported changes after a cursor or by changed receipt.", {
-             "basis": {"type": "array", "items": {"type": "array", "items": _TERM}},
+             "id": {"type": "string"}, "basis": {"type": "array", "items": {"type": "array", "items": _TERM}},
              "changed_id": {"type": "string"}, "after": {"type": "integer", "minimum": 0},
-             "state": {"type": "string", "enum": ["blocked", "supported", "all"]}, **_PAGE}))
+             "state": {"type": "string", "enum": ["blocked", "supported", "all"]}, **_PAGE}),
+        ("memory_checkpoint", "Save a private checkpoint or list yours. Use changes to compare current records "
+         "with a checkpoint. Use drop to remove one. Saving an existing name returns its original state. No memory text is copied.", {
+             "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$"}, **_PAGE}),
+        ("memory_restore", "Preview an older version by ID, then apply only the reviewed token to copy its "
+         "text into a fresh version. Never restores forgotten memories. Use only for a requested correction.", {
+             "id": {"type": "string", "description": "Earlier retained version in this exact scope."},
+             "token": {"type": "string", "description": "Token returned by preview."}}))
 ]
 
 
@@ -328,7 +345,7 @@ def workflow_write(name, args):
                                        or args["operation"] not in _WORKFLOW_READS)
 
 
-_READONLY = {"memory_recall", "memory_get", "memory_timeline", "memory_graph", "memory_context",
+_READONLY = {"memory_resume", "memory_recall", "memory_get", "memory_timeline", "memory_graph", "memory_context",
              "memory_history", "memory_stats", "memory_conflicts", "memory_dream", "memory_why"}
 for _t in TOOLS:
     _t["annotations"] = {"readOnlyHint": _t["name"] in _READONLY, "destructiveHint": _t["name"] == "memory_forget"}
@@ -909,6 +926,43 @@ class Server:
     def _read_scope(self, args: dict) -> str | list[str]:
         return args.get("scope") or self.read_scopes
 
+    def _project_tool(self, name, scope, args):
+        from .project import Project
+        from .project_cli import resume_text
+
+        project = Project(self.store, scope, self.client, read_only=not self.workflow_writes)
+        self._require_scopes(project.scope)
+        op = args.get("operation")
+        if name == "memory_resume":
+            if args.keys() - {"scope", "limit", "since"}:
+                raise ValueError("resume accepts only scope, limit and since")
+            if "since" in args and not self.client:
+                raise PermissionError("reading a checkpoint requires a launcher-configured client")
+            data = project.resume(since=args.get("since"), limit=args.get("limit", 5))
+            text = _rendering.INJECT_LEAD + "\n" + resume_text(data)
+            if len(json.dumps(data, ensure_ascii=False)) > MAX_TOOL_OUTPUT_CHARS:
+                raise ValueError("project report exceeds the reply budget. Use a smaller limit.")
+            return text, data
+        if op == "save":
+            data = project.checkpoint(args["name"])
+        elif op == "list":
+            data = project.checkpoints()
+        elif op == "drop":
+            data = project.drop_checkpoint(args["name"])
+        elif op == "changes":
+            data = project.changes(args["name"], limit=args.get("limit", 20), offset=args.get("offset", 0))
+        elif op == "preview":
+            data = project.preview_restore(args["id"])
+        elif op == "apply":
+            agent = self.reporter()[0] if self.reporter else self.client_name
+            data = project.restore(args["id"], args["token"], agent=agent)
+        else:
+            raise ValueError("unknown operation")
+        text = json.dumps(data, ensure_ascii=False)
+        if len(text) > MAX_TOOL_OUTPUT_CHARS:
+            raise ValueError("project result exceeds the reply budget. Use the local CLI to inspect it.")
+        return text, data
+
     def _workflow(self, name, args):
         from . import decisions, handoff
         from .schema import _execute_schema
@@ -922,12 +976,16 @@ class Server:
             raise ValueError("unknown operation")
         required = _WORKFLOW_ARGS[name][op]
         optional = {"resume": {"id", "artifact_id"}, "recheck": {"changed_id", "after"},
-                    "list": {"state", "limit", "offset"}, "reject": {"feedback"}}.get(op, set())
+                    "changes": {"limit", "offset"}, "reject": {"feedback"}}.get(op, set())
+        if op == "list" and name in ("memory_handoff", "memory_decision"):
+            optional = {"state", "limit", "offset"}
         if not required <= args.keys() or args.keys() - required - optional - {"scope", "operation"}:
             raise ValueError(f"invalid arguments for {op}; required fields: {', '.join(sorted(required))}")
         scope = args.get("scope", self.write_scope)
         if not isinstance(scope, str) or not scope:
             raise ValueError("expected one exact scope")
+        if name in ("memory_checkpoint", "memory_restore"):
+            return self._project_tool(name, scope, args)
         write = workflow_write(name, args)
         with self.store.transaction() if write else self.store._snapshot():
             # Refresh under the same DB lock/snapshot as the operation.
@@ -980,6 +1038,8 @@ class Server:
             raise ValueError(f"memory too long ({len(str(a['content']))} chars, max {MAX_MEMORY_CHARS}): "
                              "save a short summary, or split it into separate facts")
         s = self.store
+        if name == "memory_resume":
+            return self._project_tool(name, a.get("scope", self.write_scope), a)
         if name in ("memory_update", "memory_forget", "memory_history", "memory_why", "memory_feedback",
                     "memory_lesson"):
             self._check_ids(name, a)

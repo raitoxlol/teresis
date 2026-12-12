@@ -16,6 +16,7 @@ from . import __version__
 from . import clients as _clients
 from . import dream
 from . import lessons as _lessons
+from . import project_cli
 from . import rendering as _rendering
 from .diff import word_diff
 from .schema import check_database_overlap, check_output_path
@@ -295,6 +296,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="use owner-granted scopes for direct memory and vault commands")
     p.add_argument("--version", action="version", version=f"teresis {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
+    project_cli.add_parsers(sub, common)
 
     r = sub.add_parser("remember", help="store a memory", parents=[common])
     r.add_argument("content")
@@ -590,7 +592,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     p = build_parser()
     args = p.parse_args(argv)
+    if args.cmd in project_cli.COMMANDS and args.project_client is not None:
+        if args.acting_client is not None:
+            p.error("specify --client only once")
+        args.acting_client = args.project_client
     if args.acting_client is not None and args.cmd not in (
+            *project_cli.COMMANDS,
             "remember", "recall", "get", "timeline", "context", "update", "forget", "history", "vault", "review",
             "lesson"):
         p.error(f"--client cannot be used with {args.cmd}; MCP launchers use serve --client ID")
@@ -761,7 +768,11 @@ def main(argv: list[str] | None = None) -> int:
                 raise PermissionError("memory is outside this client's scopes")
             if not can_write(target.scope):
                 raise PermissionError("scope is outside this client's write grants")
-        if args.cmd == "remember":
+        if args.cmd in project_cli.COMMANDS:
+            if scope is None:
+                scope = grants.scopes[0] if grants and grants.scopes else "global"
+            project_cli.run(store.project(scope, client=args.acting_client), args)
+        elif args.cmd == "remember":
             lesson = {field: getattr(args, field) for field in ("trigger", "steps", "checks", "why", "dead_ends")
                       if getattr(args, field) is not None}
             accountable = {"when": args.when, "how": args.how, "source": args.lesson_source,

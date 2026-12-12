@@ -1,0 +1,101 @@
+"""Return to one project in a consistent snapshot, with optional private checkpoints."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from . import checkpoints, clients, decisions, handoff, provenance, restore
+
+if TYPE_CHECKING:
+    from .store import MemoryStore
+
+
+@dataclass(frozen=True)
+class Project:
+    """An exact scope. The host supplies the client identity, never a tool argument."""
+
+    store: MemoryStore
+    scope: str
+    client: str | None = None
+    read_only: bool = False
+
+    def __post_init__(self):
+        if (not isinstance(self.scope, str) or not self.scope or len(self.scope) > 512
+                or clients.clean_scope(self.scope) != self.scope):
+            raise ValueError("expected one exact scope")
+        if self.client is not None:
+            object.__setattr__(self, "client", clients.clean_id(self.client))
+
+    @contextmanager
+    def _access(self, *, write=False):
+        writable = not (self.read_only or self.store.read_only)
+        if write and not writable:
+            raise PermissionError("project writes are disabled")
+        with self.store.transaction() if write else self.store._snapshot():
+            if self.client:
+                grants = clients.load_or_deny(self.store, self.client)
+                if not grants.can_read(self.scope):
+                    raise PermissionError("scope is outside this client's read grants")
+                writable = writable and grants.can_write(self.scope)
+                if write and not writable:
+                    raise PermissionError("scope is outside this client's write grants")
+            yield writable
+
+    def checkpoint(self, name: str) -> dict:
+        """Save an immutable mark or return the existing one on retry."""
+        with self._access(write=True):
+            return checkpoints.save(self.store, self.scope, name, client=self.client)
+
+    def checkpoints(self) -> dict:
+        with self._access():
+            return checkpoints.list_saved(self.store, self.scope, client=self.client)
+
+    def drop_checkpoint(self, name: str) -> dict:
+        with self._access(write=True):
+            return checkpoints.drop(self.store, self.scope, name, client=self.client)
+
+    def changes(self, name: str, *, limit: int = 20, offset: int = 0) -> dict:
+        """Compare the mark with what is visible now, without advancing it."""
+        with self._access():
+            return checkpoints.changes(self.store, self.scope, name, client=self.client, limit=limit, offset=offset)
+
+    def preview_restore(self, source_id: str) -> dict:
+        with self._access():
+            return restore.preview(self.store, self.scope, source_id)
+
+    def restore(self, source_id: str, token: str, *, agent: str | None = None) -> dict:
+        """Apply a still-current preview as a new version with fresh attribution."""
+        with self._access(write=True):
+            origin = provenance.ASSISTANT_TOOL if self.client else provenance.USER_TOOL
+            return restore.apply(self.store, self.scope, source_id, token, client=self.client, agent=agent, origin=origin)
+
+    def resume(self, *, since: str | None = None, limit: int = 5) -> dict:
+        """Pins and recent work, optionally with changes. Named clients also see actionable receipts."""
+        if type(limit) is not int or not 1 <= limit <= 8:
+            raise ValueError("limit must be an integer from 1 to 8")
+        with self._access() as writable:
+            result = {"scope": self.scope, "as_of": self.store.clock()}
+            shown = set()
+            if self.client:
+                blocked = decisions.review_queue(self.store, self.scope, limit=limit)
+                tasks = handoff.inbox(self.store, self.scope, self.client, writable=writable, limit=limit)
+                result.update(blocked=blocked, handoffs=tasks, next=_next(blocked, tasks))
+                shown.update(row["id"] for row in tasks["items"])
+            if since is not None:
+                changes = checkpoints.changes(self.store, self.scope, since, client=self.client, limit=limit)
+                result["changes"] = changes
+                shown.update(row["id"] for row in changes["items"])
+            facts = checkpoints.highlights(self.store, self.scope, limit=limit + len(shown))
+            result["highlights"] = [row for row in facts if row["id"] not in shown][:limit]
+            return result
+
+
+def _next(blocked, tasks):
+    if blocked["items"]:
+        return {"kind": "decision", "id": blocked["items"][0]["id"], "action": "inspect"}
+    for item in tasks["items"]:
+        if item["action"] not in ("read", "wait"):
+            return {"kind": "handoff", "id": item["id"], "action": item["action"]}
+    return None

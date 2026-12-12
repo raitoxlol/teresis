@@ -2692,6 +2692,12 @@ class MemoryStore:
                 except sqlite3.Error:
                     pass
 
+    def project(self, scope: str, *, client: str | None = None):
+        """Work with one exact project scope. A named client's grants are checked on every operation."""
+        from .project import Project
+
+        return Project(self, scope, client)
+
     def standing(self, scope: str | Sequence[str], *, inherit: bool = True, limit: int = 24,
                  profile_user_scope: str | None = None, shadowed_user_keys: Sequence[str] = ()) -> list["Memory"]:
         """Pinned rows plus keyed facts in the profile user scope and shared ``user`` scope.
