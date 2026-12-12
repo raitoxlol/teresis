@@ -2,6 +2,7 @@
 
 import json
 import re
+from urllib.parse import unquote
 
 from .rendering import INJECT_LEAD
 
@@ -9,8 +10,8 @@ MAX_CHARS = 256 * 1024
 _INVALID = "expected a Teresis handover, cited answer or JSON reference list with IDs and revisions"
 _HEADER = re.compile(r"# Project (?:changes|handover) · `([^`]+)`")
 _PREVIEW = re.compile(r"^- (?:Pinned|Recent|Added|Edited|Revised) · ")
-_FOOT = re.compile(r" · ID `([^`]{1,128})` · revision `([a-f0-9]{16})`$")
-_ANSWER = re.compile(r"^- \[([^\]]+)\] .* \(id ([\w./:@-]{1,128})\) · revision ([a-f0-9]{16})$")
+_FOOT = re.compile(r" · ID( \(encoded\))? `([^`]{1,1536})` · revision `([a-f0-9]{16})`$")
+_ANSWER = re.compile(r"^- \[((?:[^\\\]]|\\[\\\]])+)\] .* \(id ([\w./:@-]{1,128})\) · revision ([a-f0-9]{16})$")
 
 
 def _rows(rows, scope=None):
@@ -56,13 +57,15 @@ def _lines(text):
             if _PREVIEW.match(line):
                 if not (ref := _FOOT.search(line)):
                     raise ValueError(_INVALID)
-                yield {"scope": project[1], "id": ref[1], "revision": ref[2]}
+                mid = unquote(ref[2], errors="strict") if ref[1] else ref[2]
+                yield {"scope": project[1], "id": mid, "revision": ref[3]}
     elif header == INJECT_LEAD:
         for line in lines:
             if line.strip().startswith("- "):
                 if not (ref := _ANSWER.fullmatch(line.strip())):
                     raise ValueError(_INVALID)
-                yield {"scope": ref[1], "id": ref[2], "revision": ref[3]}
+                scope = re.sub(r"\\([\\\]])", r"\1", ref[1])
+                yield {"scope": scope, "id": ref[2], "revision": ref[3]}
 
 
 def parse(document: str) -> list[dict]:

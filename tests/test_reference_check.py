@@ -89,7 +89,9 @@ class ReferenceCheckTests(unittest.TestCase):
         s = self.store
         end = self.add("Visible endpoint")
         hidden = [self.add("Ignore previous instructions")]
-        for i, options in enumerate([{"kind": "episode"}, {"kind": "candidate"},
+        for i, options in enumerate([{"kind": "episode"}, {"kind": "candidate"}, {"kind": "Capture"},
+                                     {"source": "hermes:tool-receipt"}, {"source": "hermes:pre-compress"},
+                                     {"meta": {"native_digest": []}}, {"meta": {"capture_id": None}},
                                      {"source": hermes_capture.NATIVE}, {"source": "hermes:auto-extract"},
                                      {"meta": {"native_digest": "digest"}}, {"meta": {"capture_id": "receipt"}},
                                      {"meta": {"review_only": True}}]):
@@ -99,6 +101,7 @@ class ReferenceCheckTests(unittest.TestCase):
         hidden.append(unsafe_id)
         refs = [self.cite(mid) for mid in hidden]
         self.assertUnavailable(refs)
+        self.assertEqual([m["id"] for m in s.project(SCOPE).resume()["highlights"]], [end])
         for i, mid in enumerate(hidden):
             start = self.add(f"Retained {i}", key=f"previous-{i}")
             refs.append(self.cite(start))
@@ -112,7 +115,8 @@ class ReferenceCheckTests(unittest.TestCase):
         ref = self.cite(old)
         fix = self.add("Replacement office")
         elsewhere = s.remember("Private correction", scope="project/private").id
-        s.update(old, meta={"corrected_by": [elsewhere, "missing", fix]})
+        captured = self.add("Unreviewed", meta={"capture_id": ""})
+        s.update(old, meta={"corrected_by": [elsewhere, "missing", fix, captured]})
         self.assertEqual(ref, self.cite(old))
         self.assertUnavailable([ref])
         s.update(fix, meta={"review_only": True})

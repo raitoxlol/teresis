@@ -23,9 +23,9 @@ class ScopeFacts:
         self.states = decisions.live_states(store, [scope], now=self.now)
 
     def allows(self, m):
-        return (self.states.get(m.id) is not False and m.kind not in ("episode", "candidate")
-                and m.source != hermes_capture.NATIVE and isinstance(m.meta, dict)
-                and not m.meta.get("capture_id") and not m.meta.get("native_digest")
+        return (self.states.get(m.id) is not False and m.kind.casefold() not in ("episode", "candidate", "capture")
+                and m.source not in (hermes_capture.NATIVE, "hermes:tool-receipt", "hermes:pre-compress")
+                and isinstance(m.meta, dict) and "capture_id" not in m.meta and "native_digest" not in m.meta
                 and m.id and (re.fullmatch("[0-9a-f]{16}", m.id) or safe_label(m.id, 128) == m.id)
                 and provenance.injectable(m.kind, m.content, m.meta, m.source)[0])
 

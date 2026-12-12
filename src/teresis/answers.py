@@ -30,9 +30,7 @@ def _terms(query):
 
 
 def _project(view, m):
-    if (m.retired or m.kind.casefold() in ("episode", "candidate", "capture") or not view.allows(m)
-            or m.source in ("hermes:tool-receipt", "hermes:pre-compress")
-            or "capture_id" in m.meta or "native_digest" in m.meta
+    if (m.retired or not view.allows(m)
             or not re.fullmatch(r"[\w./:@-]{1,128}", m.id)
             or any(safe_label(value, size) != value
                    for value, size in ((m.scope, 256), (m.kind, 40), (m.key or "", 96)))):
@@ -282,7 +280,8 @@ def _collect(store, query, terms, scopes, profile):
             line = rendering.recorded_line(replace(m, meta={}))
         except (ValueError, OverflowError, OSError):
             return [], {}  # the platform cannot date this imported record
-        cited = line.replace("- ", f"- [{m.scope}] ", 1)
+        scope = m.scope.replace("\\", "\\\\").replace("]", "\\]")
+        cited = line.replace("- ", f"- [{scope}] ", 1)
         items[mid] = (item, f"{cited} · revision {record.revision}")
     return conflicts, items
 

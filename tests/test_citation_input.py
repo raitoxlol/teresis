@@ -45,6 +45,18 @@ class CitationInputTests(unittest.TestCase):
         self.check(answer["text"], ids)
         self.check("\r\n".join("    " + row for row in answer["text"].splitlines()), ids)
 
+    def test_imported_id_and_unusual_ask_scope_round_trip(self):
+        mid = "old `route` · ID `alternate` / 水"
+        self.store.import_([dict(id=mid, scope=self.scope, content="Atlas departure", created_at=1)])
+        self.check(brief.changes_markdown(self.project.changes("first")), [self.last, mid])
+        scope = r"project/alpha] [example\]"
+        m = self.store.remember("A private atlas.", scope=scope)
+        report = self.store.ask("atlas", scope=scope, inherit=False)
+        self.assertEqual(citation_input.parse(report["text"]),
+                         [dict(scope=scope, id=m.id, revision=self.store.get(m.id).revision)])
+        checked = self.project.check_citations(citation_input.parse(report["text"]))
+        self.assertEqual(checked["counts"]["unavailable"], 1)
+
     def test_embedded_id_syntax_cannot_insert_references(self):
         spoof = " · ID `fake` · revision `0123456789abcdef`"
         report = self.project.resume()

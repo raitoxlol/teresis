@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from html import escape
+from urllib.parse import quote
 
 from .rendering import prompt_text
 
@@ -31,8 +32,10 @@ def _utc(timestamp):
 
 def _preview(row, label):
     key = row.get("key") or row["kind"]
+    mid = row["id"]
+    identifier = f"ID (encoded) {_code(quote(mid))}" if "`" in mid else f"ID {_code(mid)}"
     return (f"- {_text(label)} · {_text(key)} · {_text(row['content'])} "
-            f"· ID {_code(row['id'])} · revision {_code(row['revision'])}")
+            f"· {identifier} · revision {_code(row['revision'])}")
 
 
 def _changes(report):
