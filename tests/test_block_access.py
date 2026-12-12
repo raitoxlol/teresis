@@ -228,3 +228,56 @@ class Blocks(unittest.TestCase):
         self.assertEqual(len(owner.call_tool("memory_blocks", {"action": "list"})[1]["blocks"]), 2)
         exact = owner.call_tool("memory_blocks", {"action": "list", "inherit": False})[1]
         self.assertEqual([b["id"] for b in exact["blocks"]], [local["id"]])
+
+    def test_an_explicit_empty_scope_never_targets_the_default(self):
+        saved = self.tool("set", content="Our tickets.")["block"]
+        for scope in ("", None, False, 0, [], "///", " / "):
+            with self.subTest(scope=scope), self.assertRaises((ValueError, PermissionError)):
+                self.tool("delete", scope=scope)
+        self.assertEqual(self.tool("get")["block"]["id"], saved["id"])
+        clients.grant(self.store, "writer", "global", write=True)
+        global_block = self.store.set_block("notes", "Global tickets.", scope="global")
+        for scope in ("", " / ", "   ", "///"):
+            self.assertIn("scope", self.command("delete", "notes", "-s", scope, "--client", "writer", ok=False))
+        self.assertEqual(self.store.get_block("notes", scope="global")["id"], global_block["id"])
+
+    def test_generic_keyed_writes_cannot_reset_the_limit_or_replace_a_protected_slot(self):
+        saved = self.store.set_block("notes", "Our tickets.", max_chars=64, scope=SCOPE)
+        protected = self.store.remember("Pending note.", kind="candidate", scope=SCOPE, key="block.draft",
+                                       meta={"review_only": True}).id
+        for name, content in (("draft", "Publish it."), ("notes", "x" * 100), ("notes", "Our tickets.")):
+            with self.subTest(name=name, content=content), self.assertRaises(ValueError):
+                self.agent.call_tool("memory_remember", {"key": "block." + name, "content": content, "pinned": True})
+        self.assertFalse(self.store.get(protected).retired)
+        self.assertEqual(self.store.get_block("notes", scope=SCOPE)["id"], saved["id"])
+        corrected = self.store.update(saved["id"], "The tickets.", expected_revision=saved["revision"])
+        self.assertEqual(self.store.get_block("notes", scope=SCOPE)["id"], corrected.id)
+        self.assertEqual(self.store.get_block("notes", scope=SCOPE)["max_chars"], 64)
+
+    def test_hard_delete_by_name_finds_detached_and_forgotten_block_versions_only(self):
+        protected = self.store.remember("A candidate", kind="candidate", scope=SCOPE, pinned=True,
+                                        key="block.notes").id
+        self.store.forget(protected)
+        other = self.store.set_block("notes", "Our tickets.", scope="project")
+        first = self.store.set_block("notes", "Now on sale.", scope=SCOPE)
+        second = self.store.set_block("notes", "Sold out.", scope=SCOPE)
+        self.store.forget(second["id"])
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.store.delete_block("notes", scope=SCOPE, expected_revision=second["revision"])
+        self.assertEqual(self.store.delete_block("notes", scope=SCOPE), 2)
+        for mid in (first["id"], second["id"]):
+            self.assertIsNone(self.store.get(mid))
+        third = self.store.set_block("notes", "Available again.", scope=SCOPE)
+        self.store.forget(third["id"])
+        newest = self.store.set_block("notes", "Pick up today.", scope=SCOPE)
+        self.assertEqual(self.tool("delete", expected_revision=newest["revision"])["deleted"], 2)
+        self.assertIsNone(self.store.get(third["id"]))
+        self.assertIsNotNone(self.store.get(protected))
+        self.assertIsNotNone(self.store.get(other["id"]))
+
+    def test_block_delete_does_not_cascade_to_a_different_merged_key(self):
+        other = self.store.remember("Separate route note.", key="route", scope=SCOPE).id
+        block = self.store.set_block("notes", "Final route note.", scope=SCOPE)
+        self.store.resolve_conflict(block["id"], other, action="keep")
+        self.assertEqual(self.tool("delete")["deleted"], 1)
+        self.assertIsNotNone(self.store.get(other))
