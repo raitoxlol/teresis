@@ -396,6 +396,37 @@ class StudioApiTests(unittest.TestCase):
         self.assertEqual(pair, self.request(path + "&offset=2484")["items"][0])
         self.assertEqual(self.request(path + "&q=TARGET&kind=fact")["total"], 0)
 
+    def test_ask_cannot_retire_a_citation_after_the_pair_becomes_ineligible(self):
+        for change in ("expired permit", "hidden source", "link removed", "different attribution"):
+            with self.subTest(change=change):
+                scope = "project/" + change.split()[0]
+                permit = self.add("Temporary approval", scope, ttl_days=1)
+                a = self.add("The ferry terminal has a blue ticket booth by the entrance.", scope)
+                b = self.add("The ferry terminal has a green ticket booth by the entrance.", scope,
+                             kind="decision", meta={"conflicts_with": [a]})
+                with self.store.transaction() as conn:
+                    _execute_schema(conn, handoff.SCHEMA + decisions.SCHEMA)
+                    decisions.record(self.store, scope, b, [[{"source_id": permit}]])
+                path = f"ask?q=ticket+booth&scope={scope}"
+                pair, = self.request(path)["conflicts"]
+                body = dict(keep=b, other=a, expected_keep_revision=self.store.get(b).revision,
+                            expected_other_revision=self.store.get(a).revision, ask_token=pair["ask_token"])
+                if change == "expired permit":
+                    self.now += 86400
+                elif change == "link removed":
+                    self.store.update(b, meta={"conflicts_with": []})
+                else:
+                    self.store.update(b, source="hermes:auto-extract" if change == "hidden source" else "field guide")
+                self.assertEqual(self.store.get(b).revision, body["expected_keep_revision"])
+                if change != "different attribution":
+                    self.assertEqual(self.request(path)["conflicts"], [])
+                writes = self.store._conn.total_changes
+                for action in ("keep", "dismiss"):
+                    self.request("conflicts/" + action, body, status=409)
+                self.assertEqual(self.store._conn.total_changes, writes)
+                self.assertFalse(self.store.get(a).retired)
+                self.assertFalse(self.store.conflict_dismissed(a, b))
+
     def test_kept_pairs_are_searchable_and_reopen_only_after_a_fresh_review(self):
         a = self.add("Atlas deployment uses PostgreSQL in production")
         b = self.add("Atlas deployment uses SQLite in production")

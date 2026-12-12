@@ -204,7 +204,8 @@ stay out of agent prompts until you promote them. When there are records waiting
 ### Resolve a disagreement
 
 When Ask shows two competing records, use **Compare pair**. Select either memory to inspect
-its source and history. Keeping one moves the other into its version history after you confirm.
+its source and history. Keeping one marks the other as replaced after you confirm. To find an
+earlier record, choose **Browse → Include past versions**.
 **Keep both** leaves both memories active and hides the warning for this pair.
 
 **Conflicts** also suggests pairs by word overlap among the latest 2,000 active records.

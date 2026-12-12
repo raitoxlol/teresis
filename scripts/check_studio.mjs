@@ -197,7 +197,9 @@ async function exercise(url) {
   assert.equal(await editor.locator(".side").count(), 2);
   for (const color of ["blue", "green"]) assert.match(await editor.textContent(), new RegExp(color));
   await click(editor, "Keep both");
+  const dismiss = p.waitForRequest("**/api/conflicts/dismiss");
   await click(editor, "Keep both");
+  assert.match((await dismiss).postDataJSON().ask_token, /^[0-9a-f]{64}$/);
   await p.getByRole("heading", {name: "Cited memories"}).waitFor();
   assert.equal(await p.locator(".cite").count(), 2);
   await click(peer, "Close");
@@ -285,7 +287,9 @@ async function exercise(url) {
   assert(await editor.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth));
   await click(editor, "Keep second");
   assert.equal(await editor.locator("blockquote").first().textContent(), selected);
+  const keep = p.waitForRequest("**/api/conflicts/keep");
   await click(editor, "Confirm choice");
+  assert.match((await keep).postDataJSON().ask_token, /^[0-9a-f]{64}$/);
   await p.getByRole("heading", {name: "Cited memories"}).waitFor();
   assert.equal(await p.locator(".memory-row .content").textContent(), selected);
 

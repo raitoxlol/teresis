@@ -22,10 +22,15 @@ class Pair:
     @property
     def token(self) -> str:
         """Bind the decision to both current versions, independently of display order."""
-        a, b = sorted((self.newer, self.older), key=lambda m: m.id)
-        fields = ["teresis:dismissal:v1", a.scope, a.id, a.revision, b.id, b.revision,
-                  float(self.dismissed_at).hex(), self.decision_id]
-        return hashlib.sha256(json.dumps(fields, separators=(",", ":")).encode()).hexdigest()
+        return review_token(self.newer, self.older, event=(float(self.dismissed_at).hex(), self.decision_id))
+
+
+def review_token(left: Memory, right: Memory, *, event=None) -> str:
+    """Bind local attribution and conflict links omitted from portable revisions."""
+    versions = [(m.id, m.revision, m.updated_at, m.source, m.meta)
+                for m in sorted((left, right), key=lambda m: m.id)]
+    fields = ["teresis:pair:v1", versions, event]
+    return hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 # Drive both reads from the local decisions, including in a scope with many memories.

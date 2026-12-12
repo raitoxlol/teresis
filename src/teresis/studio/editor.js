@@ -200,7 +200,8 @@ function reviewMemory(button) {
 }
 function resolveConflict(button) {
   const action = button.dataset.conflictAction;
-  const sides = [...button.closest("article").querySelectorAll(".side")];
+  const row = button.closest("article");
+  const sides = [...row.querySelectorAll(".side")];
   if (action === "second") sides.reverse();
   const [keep, other] = sides.map(el => el.dataset);
   const values = sides.map(el => `<blockquote>${esc(el.querySelector(".content").textContent)}</blockquote>`);
@@ -215,11 +216,12 @@ function resolveConflict(button) {
   const dismiss = action === "dismiss";
   const body = dismiss
     ? `<p>Both memories stay active. To see warnings again, reopen this pair in Conflicts under Kept both.</p>${values.join("")}`
-    : `<div><h3>Keep active</h3>${values[0]}</div><div><h3>Move to version history</h3>${values[1]}</div>`;
+    : `<div><h3>Keep active</h3>${values[0]}</div><div><h3>Mark as replaced</h3>${values[1]}</div>`;
   actionForm(dismiss ? "Keep both?" : "Resolve conflict?", body,
     dismiss ? "Keep both" : "Confirm choice", async () => {
       await post("conflicts/" + (dismiss ? "dismiss" : "keep"), {
-        keep: keep.open, other: other.open, expected_keep_revision: keep.revision, expected_other_revision: other.revision,
+        keep: keep.open, other: other.open, ask_token: row.dataset.askToken,
+        expected_keep_revision: keep.revision, expected_other_revision: other.revision,
       });
       return {message: dismiss ? "Kept both memories" : "Conflict resolved"};
     });

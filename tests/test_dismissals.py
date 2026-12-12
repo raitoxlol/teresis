@@ -133,8 +133,9 @@ class DismissalTests(unittest.TestCase):
         s._touch([a, b])
         self.assertEqual(page(s)[0][0].token, pair.token)
         with self.open_store() as writer:
-            for mid in (a, b):
-                writer.update(mid, pinned=True)
+            for mid, change in ((a, {"pinned": True}), (b, {"pinned": True}), (a, {"source": "correction"}),
+                                (b, {"meta": {"conflicts_with": []}})):
+                writer.update(mid, **change)
                 self.assertFalse(reopen(s, a, b, pair.token))
                 pair = page(s)[0][0]
             self.assertTrue(reopen(writer, b, a, pair.token))

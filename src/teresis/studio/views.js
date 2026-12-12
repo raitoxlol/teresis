@@ -181,12 +181,12 @@ async function askView(read) {
   const warning = !review ? "" : `<div class="warning">${data.conflicts.length
     ? "These sources may disagree. Check them before you rely on the answer."
     : "The conflicting records don’t fit together here. Open Recall to compare the full versions."}</div>`;
-  const notes = data.conflicts.map(({ids, reason}) => {
+  const notes = data.conflicts.map(({ids, reason, ask_token}) => {
     const [a, b] = ids.map(id => data.items.findIndex(m => m.id === id));
     const label = data.conflicts.length === 1 ? "Compare pair" : `Compare ${a + 1} and ${b + 1}`;
     return `<div class="section-head comparison"><p class="subtle">${esc(reason)}</p>
       <button data-action="pair">${label}</button>
-      <template>${conflictRow({newer: data.items[a], older: data.items[b], reason})}</template></div>`;
+      <template>${conflictRow({newer: data.items[a], older: data.items[b], reason, ask_token})}</template></div>`;
   }).join("");
   return `<div class="section-head"><h2>${review ? "Needs review" : "Cited memories"}</h2>
     ${data.items.length ? copyButton("Copy citations", data.text.replace(/^/gm, "    ")) : ""}</div>
@@ -229,7 +229,7 @@ function conflictRow(pair) {
     : `<button data-conflict-action="first">Keep ${first.toLowerCase()}</button>
        <button data-conflict-action="second">Keep ${second.toLowerCase()}</button>
        <button class="quiet" data-conflict-action="dismiss">${pair.reason ? "Keep both" : "Not a conflict"}</button>`;
-  return `<article class="pair">
+  return `<article class="pair"${pair.ask_token ? ` data-ask-token="${esc(pair.ask_token)}"` : ""}>
     <p class="subtle">${esc(pair.newer.scope)} · ${esc(label)}</p>
     <div class="columns">${side(pair.newer, first)}${side(pair.older, second)}</div>
     <div class="actions">${actions}</div>

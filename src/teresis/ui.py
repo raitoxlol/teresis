@@ -99,8 +99,14 @@ def _project_read(store, path, qs):
                 active, params = store._active_sql()
                 scope = [r[0] for r in conn.execute(
                     f"SELECT DISTINCT m.scope FROM memories m WHERE {active} ORDER BY m.scope", params)]
-            return ask(store, qs.get("q", ""), scope=scope, inherit=False,
-                       limit=int(qs.get("limit", 5)), budget_tokens=int(qs.get("budget", 800)))
+            result = ask(store, qs.get("q", ""), scope=scope, inherit=False,
+                         limit=int(qs.get("limit", 5)), budget_tokens=int(qs.get("budget", 800)))
+            ids = {mid for pair in result["conflicts"] for mid in pair["ids"]}
+            reviewed = {mid: store.get(mid) for mid in ids}
+            for pair in result["conflicts"]:
+                a, b = pair["ids"]
+                pair["ask_token"] = dismissals.review_token(reviewed[a], reviewed[b])
+            return result
 
     from . import brief
 
@@ -510,14 +516,22 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
                                 for field in ("expected_keep_revision", "expected_other_revision")]
                     try:
                         with store.transaction():
+                            reviewed = []
                             for mid, revision in zip((keep, other), expected):
-                                if revision is None:
+                                if revision is None and "ask_token" not in body:
                                     continue
                                 mem = store.get(mid)
                                 if (mem is None or mem.retired or mem.revision != revision
                                         or (mem.expires_at is not None and mem.expires_at <= store.clock())):
                                     raise _Conflict("memory changed, reload conflicts")
-                            if action == "keep" and any(expected) and store.conflict_dismissed(keep, other):
+                                reviewed.append(mem)
+                            if "ask_token" in body:
+                                from .answers import still_competing
+
+                                if (body["ask_token"] != dismissals.review_token(*reviewed)
+                                        or not still_competing(store, *reviewed)):
+                                    raise _Conflict("These sources changed. Ask again before choosing.")
+                            elif action == "keep" and any(expected) and store.conflict_dismissed(keep, other):
                                 raise _Conflict("this pair was already dismissed. Refresh the conflict list")
                             res = store.resolve_conflict(keep, other, action=action)
                     except KeyError as exc:

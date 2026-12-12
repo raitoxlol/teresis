@@ -102,6 +102,13 @@ class _Record:
     links: frozenset[str]
 
 
+def _record(view, m):
+    if (shown := _project(view, m)) and not any(
+            (fix := view.linked(mid)) and _project(view, fix) for mid in _corrections(m)):
+        return _Record(shown, m.revision, *_slot(shown), frozenset(_links(shown)))
+    return None
+
+
 def _edge(a, b, dismissed):
     left, right = a.memory, b.memory
     if left.scope != right.scope:
@@ -113,6 +120,18 @@ def _edge(a, b, dismissed):
     else:
         return None
     return None if dismissed(left.id, right.id) else reason
+
+
+def still_competing(store, left, right):
+    """Recheck one previously displayed pair, including time-dependent decision support."""
+    if left.scope != right.scope:
+        return False
+    with store._snapshot():
+        view = ScopeFacts(store, left.scope)
+        if any(m.expires_at is not None and m.expires_at <= view.now for m in (left, right)):
+            return False
+        a, b = _record(view, left), _record(view, right)
+        return bool(a and b and _edge(a, b, store._dismissal_reader()))
 
 
 def _peers(store, frontier):
@@ -217,11 +236,7 @@ def _collect(store, query, terms, scopes, profile):
             return None
         if m.scope not in views:
             views[m.scope] = ScopeFacts(store, m.scope)
-        view = views[m.scope]
-        if (shown := _project(view, m)) and not any(
-                (fix := view.linked(mid)) and _project(view, fix) for mid in _corrections(m)):
-            return _Record(shown, m.revision, *_slot(shown), frozenset(_links(shown)))
-        return None
+        return _record(views[m.scope], m)
 
     names = evidence.named_terms(query, include_initial=len(terms) > 2).intersection(terms)
     # A hidden lesson suffix can inflate the index score. Only displayed
