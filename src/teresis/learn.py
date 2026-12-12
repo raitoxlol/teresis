@@ -74,7 +74,10 @@ class SessionLearn:
             if not human:
                 continue
             try:
-                with provider._store._write():
+                with provider._store._write() as db:
+                    dialogue = provider._store.native_dialogue
+                    if dialogue and not dialogue.may_learn(db, sid, text, message):
+                        continue
                     if sid != self._session_id or fingerprint not in self._extracted:
                         provider._save_extracted(text, SOURCE, human=True, quarantine_only=True)
                     _learn_corrections(provider, text, prior)

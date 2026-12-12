@@ -23,16 +23,20 @@ from .extract import EXTRACT_SOURCES, _BLOCK_MARKERS, _MEMORY_BLOCK, _SYSTEM_SEN
 USER_TYPED = "user-typed"
 USER_TOOL = "user-explicit-tool"
 ASSISTANT_TOOL = "assistant-tool"
+ASSISTANT_TURN = "assistant-turn"
+TOOL_RESULT = "tool-result"
 IMPORT = "import"
 AUTO_CANDIDATE = "auto-candidate"
 SYSTEM_TURN = "system-turn"  # an episode of a turn a person did not write
 LEGACY = "legacy"            # written before provenance existed and not recognisable by source
 
-ORIGINS = (USER_TYPED, USER_TOOL, ASSISTANT_TOOL, IMPORT, AUTO_CANDIDATE, SYSTEM_TURN, LEGACY)
+ORIGINS = (USER_TYPED, USER_TOOL, ASSISTANT_TOOL, ASSISTANT_TURN, TOOL_RESULT, IMPORT, AUTO_CANDIDATE, SYSTEM_TURN, LEGACY)
 TRUST = {
     USER_TYPED: "human",
     USER_TOOL: "human",
     ASSISTANT_TOOL: "assistant",
+    ASSISTANT_TURN: "assistant",
+    TOOL_RESULT: "tool",
     IMPORT: "import",
     AUTO_CANDIDATE: "untrusted",
     SYSTEM_TURN: "system",
@@ -236,13 +240,13 @@ def injectable(kind: str, content: str, meta: Any, source: str | None) -> tuple[
     """May this row be put in a prompt as a standing fact? Applies to promoted rows too."""
     if is_candidate(kind) or (requires_review(meta, source) and not local_review(meta)):
         return False, "candidate"
-    lesson = _lessons.fields(kind, _as_meta(meta))
-    if _threats.first_threat(content or "") or any(
+    m = _as_meta(meta)
+    lesson = _lessons.fields(kind, m)
+    if _threats.first_threat(content or "", full=bool(m.get("capture_id"))) or any(
             _threats.first_threat(value) or structural_injected(value) or wrapper_shaped(value)
             for _, value in _lessons.lines(lesson)):
         return False, "threat"  # instruction-shaped text is never put in a prompt, whoever wrote it
     origin = effective_origin(meta, source, kind)
-    m = _as_meta(meta)
     if kind == "episode":
         if m.get("trust") == "system" or origin == SYSTEM_TURN:
             return False, "system-turn"

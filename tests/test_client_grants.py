@@ -187,7 +187,7 @@ class HermesGrants(Base):
         self.assertNotIn("error", ok)
         p.sync_turn("We moved the alpha cache to box 9.", "Noted.")
         rows = self.s._q("SELECT scope, json_extract(meta,'$.client') c FROM memories WHERE kind='episode'")
-        self.assertEqual([(r["scope"], r["c"]) for r in rows], [("hermes/alpha", "hermes-alpha")])
+        self.assertEqual([(r["scope"], r["c"]) for r in rows], [("hermes/alpha", "hermes-alpha")] * 2)  # user and assistant
 
     def test_hermes_revoke_applies_next_turn_and_stops_writes(self):
         self.s.remember("Alpha profile note: the falcon gate is FG-1", scope="hermes/alpha")

@@ -27,6 +27,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable
 
+from . import hermes_capture as _capture
 from . import provenance as _prov
 from .lessons import SEARCH_PROJECTION
 from . import secrets as _secrets
@@ -267,6 +268,8 @@ def tombstone_records(store: MemoryStore) -> list[dict[str, Any]]:
             rec["row_updated_at"] = t["row_updated_at"]
         if t.get("claim_hash"):  # opaque hash, no text or path: keeps a forgotten vault note forgotten
             rec["claim_hash"] = t["claim_hash"]
+        if t.get("hermes_source_keys"):  # opaque aliases block capture replay without any host ids
+            rec["hermes_source_keys"] = t["hermes_source_keys"]
         if t.get("revisions"):  # bare hashes of the deleted versions: they never come back
             rec["revisions"] = t["revisions"]
             if t.get("rev_bounds"):
@@ -390,6 +393,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
     peer_scope_cutoffs: dict[str, dict[str, float]] = {}
     peer_rev_bounds: dict[str, dict[str, float]] = {}
     peer_claims: dict[str, str] = {}
+    peer_capture_keys: dict[str, list] = {}
     review_marks: set[tuple[str, str]] = set()
     # one (rule_scopes_or_None, per_scope_cutoffs, legacy_cut, versions, rev_bounds, extends) per tombstone
     peer_rules: dict[str, list[tuple[frozenset[str] | None, dict[str, float], float,
@@ -429,6 +433,14 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             peer_rules.setdefault(mid, []).append((rec_scopes, rec_cuts, legacy_cut, revs, rbounds, extends))
             if claim := claim_hash_of(r.get("claim_hash")):
                 peer_claims.setdefault(mid, claim)
+            if isinstance(keys := r.get("hermes_source_keys"), list):
+                peer_capture_keys.setdefault(mid, []).extend(keys)
+    record_capture_keys: dict[str, list[str]] = {}
+    for r in records:
+        if isinstance(r, dict) and not r.get("tombstone") and isinstance(r.get("hermes_source_keys"), list):
+            mid = str(r.get("id") or "")
+            if mid:
+                record_capture_keys.setdefault(mid, []).extend(r["hermes_source_keys"])
     records = [r for r in records if isinstance(r, dict) and not r.get("tombstone")]
 
     def _updated(rec: dict[str, Any]) -> float:
@@ -498,6 +510,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
         apply: dict[str, tuple[float, str | None]] = {}
         keep_revs: dict[str, tuple[float, str | None]] = {}
         to_delete: list[str] = []
+        replay_keys = set()
         for mid, (when, scope) in peer_tombs.items():
             row = c.execute("SELECT * FROM memories WHERE id=?", [mid]).fetchone()
             if row is not None:
@@ -512,12 +525,16 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 to_delete.append(mid)
             if mid not in known or mid in to_delete:
                 apply[mid] = (when, scope or (row["scope"] if row is not None else None))
+            if mid in peer_capture_keys:
+                replay_keys.add(mid)
         doomed = set(to_delete)
         merge_known = [m for m in peer_tombs if m in known and m not in doomed and m not in keep_revs]
         counts["forgotten"] = len(to_delete)
         # Deletes first, in this same transaction: a doomed row must not block an incoming record,
         # such as the replacement for its keyed slot.
         if not dry_run:
+            for mid in sorted(replay_keys):
+                _capture.save_source_keys(c, mid, peer_capture_keys[mid])
             for mid, (when, scope) in keep_revs.items():
                 store._add_tombstones(c, [mid], at=when, scopes={mid: scope},
                                       versions={mid: legacy_bound(mid)}, claims=peer_claims,
@@ -623,6 +640,8 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 # must never cross scopes: nothing from this record applies.
                 counts["skipped"] += 1
                 return
+            if not dry_run and (keys := record_capture_keys.get(rec["id"])):
+                _capture.save_source_keys(c, rec["id"], keys)
             if float(rec["updated_at"] or 0) <= float(local["updated_at"] or 0):
                 # Lifecycle transitions (soft delete, supersession) only ever move forward, so they
                 # travel even when this row was edited later (say, pinned) or never rewritten.
@@ -706,6 +725,8 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                      rec.get("access_count", 0), rec.get("expires_at"), sup_by,
                      sup_at, del_at, rec["content_hash"], rec["id"]],
                 )
+                if keys := record_capture_keys.get(rec["id"]):
+                    _capture.save_source_keys(c, rec["id"], keys)
                 store._link_entities(c, rec["id"], rec["content"], float(rec["updated_at"]))
                 try:
                     merged_meta = json.loads(rec["meta"] or "{}")
@@ -829,6 +850,8 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                  rec.get("access_count", 0), rec.get("expires_at"), rec.get("superseded_by"),
                  rec.get("superseded_at"), rec.get("deleted_at")],
             )
+            if keys := record_capture_keys.get(rec["id"]):
+                _capture.save_source_keys(c, rec["id"], keys)
             store._link_entities(c, rec["id"], rec["content"], float(rec["updated_at"]))
             try:
                 merged_meta = json.loads(rec["meta"] or "{}")

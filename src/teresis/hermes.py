@@ -22,6 +22,7 @@ import os
 import sqlite3
 import threading
 import time
+from contextlib import nullcontext
 from contextvars import copy_context
 from copy import copy
 from pathlib import Path
@@ -38,6 +39,7 @@ from . import review as _review
 from . import secrets as _secrets
 from . import threats as _threats
 from . import evidence as _evidence
+from . import hermes_capture as _capture
 from .mcp import TOOLS, WORKFLOW_TOOLS, Server, why_reply, workflow_write
 from .store import MemoryStore, default_db_path  # noqa: F401  (default_db_path kept for importers)
 # Disk-side setup helpers live in hermes_setup; re-exported so existing imports keep working.
@@ -90,6 +92,7 @@ DEFAULTS: Dict[str, Any] = {
     # term overlap; this floor drops the leftovers. Tool recall stays open.
     "prefetch_min_score": 0.45,
     "capture_turns": False,
+    "tool_receipt_names": "",   # exact, owner-allowlisted tool names; empty retains no output
     "episode_ttl_days": 0,     # 0: a saved conversation stays until it is deleted
     "auto_extract": False,
     "learn_on_session_end": False,
@@ -251,19 +254,26 @@ class _CaptureIndexer:
                 raise
         else:
             if not self.stopped.is_set():
-                store.complete_embeddings(self.owner, embedder.name,
-                                          [(mid, content, vec) for (mid, content), vec in zip(rows, vectors)],
-                                          allowed=self._allowed(store))
+                with store.transaction():
+                    store.complete_embeddings(self.owner, embedder.name,
+                                              [(mid, content, vec) for (mid, content), vec in zip(rows, vectors)],
+                                              allowed=self._allowed(store))
             return True
 
         # Isolate input rejections. Transport and service failures stop the pass.
         if len(rows) == 1:
             log.warning("teresis capture embedding rejected; will retry on capture or restart")
             return False
+        # A rejected request can outlast its grant or a withdrawal. Retry only jobs still
+        # pending and authorized, reloading the bytes before each new outbound request.
         middle = len(rows) // 2
-        indexed_left = self._index_batch(store, embedder, rows[:middle])
-        indexed_right = self._index_batch(store, embedder, rows[middle:])
-        return indexed_left or indexed_right
+        indexed = False
+        for half in (rows[:middle], rows[middle:]):
+            pending = store.pending_embeddings(self.owner, allowed=self._allowed(store),
+                                               ids=[mid for mid, _ in half])
+            if pending and self._index_batch(store, embedder, pending):
+                indexed = True
+        return indexed
 
 
 def _profile_embedder(config: Dict[str, Any], hermes_home: str) -> _embed.Embedder | None:
@@ -292,11 +302,6 @@ def _profile_embedder(config: Dict[str, Any], hermes_home: str) -> _embed.Embedd
         engine = _embed.OpenAIEmbedder(model, url, key_lookup=_hermes_embedding_key if auth == "profile" else None,
                                        timeout=timeout, no_redirect=True)
     return _ProfileEmbedder(engine, hermes_home)
-
-
-def _trim(text: str, n: int) -> str:
-    text = (text or "").strip()
-    return text if len(text) <= n else text[: n - 1] + "…"
 
 
 # The packet builder and its relevance gate live in evidence.py; these names stay for callers.
@@ -359,7 +364,9 @@ def _openai_schemas(client=None) -> List[Dict[str, Any]]:
 class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
     """Local hybrid-search memory shared with every other teresis client on the machine."""
 
-    pre_compress_checkpoint_api_version = 1
+    @property
+    def pre_compress_checkpoint_api_version(self):
+        return 2 if self._write_enabled and _truthy(self._config["pre_compress_checkpoint"]) else 1
 
     def __init__(self, config: Optional[Dict[str, Any]] = None):
         self._config = {**DEFAULTS, **(config if config is not None else _load_config())}
@@ -376,6 +383,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._session_id = ""
         self._session_learn = _learn.SessionLearn()
         self._platform = ""
+        self._previous_assistant = None  # (session, memory id) for a short response to a proposal
         self._last_count: Optional[int] = None
         self._identity = ""
         self._last_ids: List[str] = []
@@ -477,6 +485,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             self._prepare_db_dir(db_path)
             self._store = MemoryStore(db_path, embedder=embedder, reranker=reranker,
                                       busy_timeout=float(self._config.get("busy_timeout", 5)))
+            self._store.native_dialogue = _capture.NativeDialogue(self._store, hermes_home, self._scope)
             self._note_unread_legacy_user()
         except Exception as exc:
             self._init_error = f"{type(exc).__name__}: {exc}"
@@ -510,6 +519,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 
     def on_session_switch(self, new_session_id: str, *, parent_session_id: str = "", reset: bool = False,
                           rewound: bool = False, **kwargs) -> None:
+        self._previous_assistant = None
         sid = str(new_session_id or "").strip() or self._session_id
         if sid != self._session_id:
             self._session_learn = _learn.SessionLearn()
@@ -549,7 +559,9 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         return _evidence.PacketOptions(min_score=_min_score(self._config),
                                        core=_truthy(self._config.get('prefetch_core', True)),
                                        linked=_truthy(self._config['prefetch_linked']),
-                                       episodes=_truthy(self._config['capture_turns']), explain=explain)
+                                       episodes=(_truthy(self._config['capture_turns']) or
+                                                 _truthy(self._config['capture_delegations']) or
+                                                 bool(self._config['tool_receipt_names'])), explain=explain)
 
     def build_packet(self, query: str, *, explain: bool = False) -> "_evidence.Packet":
         """The packet prefetch injects for ``query`` with this profile's settings. Read-only.
@@ -647,14 +659,51 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         return True
 
     # -- writes ------------------------------------------------------------
-    def _remember_episode(self, content: str, **kw) -> None:
+    def _capture_episode(self, body, *, sid, role, actor, source, importance, identity=None, meta=None,
+                         message=None, dialogue=False):
+        """One host source, one stable lifecycle, across hook retries and checkpoints."""
         if not self._may_write(self._scope):
-            return  # the owner has not granted this client its write scope
+            return
+        native = self._store.native_dialogue
+        msg = message or {}
+        ref = native.locate(sid, role, body, msg) if dialogue else None
+        stamp = ref["timestamp"] if ref else msg.get("timestamp")
+        details = {**self._origin_meta(), **(meta or {}), "session_id": sid, "role": role,
+                   "actor": actor, "author": actor,
+                   "observed_at": stamp if stamp is not None else self._store.clock()}
+        if ref:
+            details["message_id"] = ref["id"]
+            if ref["message_uid"] is not None:
+                details["message_uid"] = ref["message_uid"]
+            details["native_digest"] = native.binding_digest(sid, role, body)
+        content = f"{actor}: {body}" if dialogue else body
         indexer = self._capture_indexer
-        self._store.remember(content, scope=self._scope, kind="episode",
-                             embedding_owner=indexer.owner if indexer else None, **kw)
-        if indexer:
+        with self._store.transaction() as db:
+            mid = (native.source_id(db, sid, role, body, msg, ref) if dialogue else
+                   _capture.fingerprint(native.home_id, self._scope, sid, role, identity)[:16])
+            if not mid:
+                return None
+            details["capture_id"] = mid
+            result = self._store.remember(
+                f"Hermes dialogue reference {mid}" if ref else content,
+                scope=self._scope, kind="episode", source=_capture.NATIVE if ref else source,
+                importance=importance, ttl_days=_ttl_config(self._config, "episode_ttl_days", 0),
+                meta=details, embedding_owner=indexer.owner if indexer else None, _capture_id=mid)
+            if ref and result.status == "created":
+                native.register(db, mid, sid, role, body, ref)
+            elif dialogue and result.status == "duplicate" and self._store.get(mid).source == _capture.NATIVE:
+                if not ref or not native.register(db, mid, sid, role, body, ref):
+                    result.status = "unavailable"  # an unreadable native replay cannot seed extraction
+        if indexer and result.status == "created":
             indexer.wake.set()
+        return result
+
+    def _dialogue(self, sid, msg, text, role, actor, source, meta):
+        body = _capture.dialogue_text(role, text)
+        if not body:
+            return None
+        return self._capture_episode(body, sid=sid, role=role, actor=actor,
+                                     message=msg, dialogue=True, source=source, importance=0.2, meta=meta)
 
     def _turn_is_human(self, turn_author: Optional[Dict[str, Any]], text: str,
                        turn_origin: Optional[str] = None) -> tuple[bool, str]:
@@ -801,19 +850,42 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if (turn_author or {}).get("name"):
             self._turn_author = str(turn_author["name"])
         try:
-            if _truthy(self._config.get("capture_turns", False)) and not _is_trivial(authored):
-                who = (turn_author or {}).get("name") or "User"
-                self._remember_episode(
-                    f"{who}: {_trim(authored, 600)}\nAssistant: {_trim(assistant_content, 900)}",
-                    importance=0.2,
-                    ttl_days=_ttl_config(self._config, "episode_ttl_days", 0),
-                    source=f"hermes:{self._platform or 'turn'}",
-                    meta={**self._origin_meta(),
-                          "session_id": session_id or self._session_id,
-                          "origin": _prov.USER_TYPED if human else _prov.SYSTEM_TURN,
-                          "trust": "human" if human else "system", "trust_reason": reason},
-                )
-            if human and _truthy(self._config.get("auto_extract", False)):
+            sid = session_id or self._session_id
+            user_msg, current, prior = _capture.current_turn(messages, user_content)
+            refusal = authored.casefold().strip(" .!?").replace("’", "'") in {
+                "no", "don't", "cancel", "cancel that", "stop", "undo"}
+            extract_allowed = True
+            if (_truthy(self._config["capture_turns"]) and self._may_write(self._scope) and
+                    (refusal or not _is_trivial(authored) or not _is_trivial(assistant_content))):
+                origin = _prov.USER_TYPED if human else _prov.SYSTEM_TURN
+                meta = {"origin": origin, "trust": _prov.trust_of(origin), "trust_reason": reason}
+                if refusal and prior:
+                    meta["reply_to_message"] = prior
+                if refusal and self._previous_assistant and self._previous_assistant[0] == sid:
+                    meta["reply_to"] = self._previous_assistant[1]
+                source = f"hermes:{self._platform or 'turn'}"
+                saved = self._dialogue(sid, user_msg, user_content, "user",
+                                       (turn_author or {}).get("name") or "User", source, meta)
+                extract_allowed = saved is not None and saved.status not in ("withdrawn", "unavailable")
+                replies = [m for m in current if m.get("role") == "assistant" and not m.get("_compressed_summary")]
+                if not any(_capture.dialogue_text("assistant", m.get("content")) == assistant_content for m in replies):
+                    replies.append({"content": assistant_content})
+                for msg in replies:
+                    assistant_meta = {"origin": _prov.ASSISTANT_TURN if human else _prov.SYSTEM_TURN,
+                                      "trust": "assistant" if human else "system"}
+                    if saved:
+                        assistant_meta["reply_to"] = saved.id
+                    reply = self._dialogue(sid, msg, msg.get("content"), "assistant", "Assistant",
+                                           source, assistant_meta)
+                    if reply and reply.status not in ("withdrawn", "unavailable"):
+                        self._previous_assistant = (sid, reply.id)
+            names = {n.strip() for n in str(self._config["tool_receipt_names"]).split(",") if n.strip()}
+            if names and self._may_write(self._scope):
+                for name, cid, line, msg in _capture.receipts(current, names):
+                    self._capture_episode(line, sid=sid, role="tool", actor=name, identity=cid,
+                                          source="hermes:tool-receipt", importance=0.4, message=msg,
+                                          meta={"origin": _prov.TOOL_RESULT, "tool_call_id": cid})
+            if human and extract_allowed and _truthy(self._config["auto_extract"]):
                 if session_id:
                     self._session_id = session_id
                 self._save_extracted(authored, "hermes:auto-extract", human=True)
@@ -861,38 +933,35 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         except Exception as exc:
             log.debug("teresis on_memory_write failed: %s", exc)
 
-    def on_pre_compress(self, messages: List[Dict[str, Any]]) -> str:
-        """Compaction hook. Never writes preference/decision/procedure/fact rows by default.
-
-        The message list holds model-written compaction summaries, system prompts, assistant and
-        tool messages, and notices, none of which are user-authored. An optional metadata-only episode is
-        checkpointed when enabled. With ``extract_on_pre_compress: true`` user-role text goes through the
-        candidate quarantine only (unverified, never promoted by marker or corroboration).
-        """
+    def on_pre_compress(self, messages: List[Dict[str, Any]], *, require_checkpoint=False) -> str:
+        """API v2: durably save permitted direct dialogue or fail a required checkpoint."""
         self._refresh_grants()
+        enabled = self._store and self._write_enabled and self._may_write(self._scope)
+        if require_checkpoint and not (enabled and self.pre_compress_checkpoint_api_version == 2):
+            raise PermissionError("Teresis checkpoint capture is disabled for this scope")
         if not (self._store and self._write_enabled):
             return ""
-        msgs = [m for m in (messages or []) if isinstance(m, dict)]
+        msgs = [m for m in (messages or []) if isinstance(m, dict) and not m.get("_compressed_summary")
+                and m.get("role") in ("user", "assistant")]
+        checkpoint = enabled and _truthy(self._config["pre_compress_checkpoint"])
+        extract = _truthy(self._config["extract_on_pre_compress"]) and _truthy(self._config["auto_extract"])
         try:
-            if _truthy(self._config.get("pre_compress_checkpoint", False)) and msgs:
-                users = sum(1 for m in msgs if m.get("role") == "user")
-                self._remember_episode(
-                    f"Context compaction checkpoint: {len(msgs)} messages ({users} user-role) in session "
-                    f"{self._session_id or 'unknown'}",
-                    importance=0.1, ttl_days=_ttl_config(self._config, "episode_ttl_days", 0),
-                    source="hermes:pre-compress",
-                    meta={"session_id": self._session_id, "origin": _prov.SYSTEM_TURN, "trust": "system"},
-                )
-            if _truthy(self._config.get("extract_on_pre_compress", False)) and _truthy(
-                    self._config.get("auto_extract", False)):
+            with self._store.transaction() if checkpoint else nullcontext():
                 for msg in msgs:
+                    role = msg["role"]
                     content = msg.get("content")
-                    if msg.get("role") != "user" or not isinstance(content, str):
-                        continue
-                    authored = _extract.user_authored_text(_secrets.redact_secrets(content)[0])
-                    if authored and not _prov.wrapper_shaped(authored) and not _prov.structural_injected(authored):
-                        self._save_extracted(authored, "hermes:pre-compress", human=False)
+                    if checkpoint:
+                        saved = self._dialogue(self._session_id, msg, content, role, role.capitalize(),
+                                               "hermes:pre-compress", {"origin": _prov.SYSTEM_TURN, "trust": "system"})
+                        if not saved or saved.status in ("withdrawn", "unavailable"):
+                            continue
+                    if extract and role == "user" and isinstance(content, str):
+                        authored = _capture.dialogue_text(role, content)
+                        if authored and not _prov.wrapper_shaped(authored) and not _prov.structural_injected(authored):
+                            self._save_extracted(authored, "hermes:pre-compress", human=False)
         except Exception as exc:
+            if require_checkpoint:
+                raise
             log.debug("teresis pre-compress failed: %s", exc)
         return ""
 
@@ -902,11 +971,11 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             return
         try:
             task, result = _secrets.redact_secrets(task)[0], _secrets.redact_secrets(result)[0]
-            self._remember_episode(
-                f"Delegated: {_trim(task, 300)}\nResult: {_trim(result, 600)}",
-                importance=0.3, ttl_days=_ttl_config(self._config, "episode_ttl_days", 0),
-                source="hermes:delegation", meta={"child_session_id": child_session_id},
-            )
+            self._capture_episode(
+                f"Delegated: {task}\nResult: {result}", sid=self._session_id, role="delegation",
+                actor=child_session_id or "subagent", identity=child_session_id or (task, result),
+                source="hermes:delegation", importance=0.3,
+                meta={"child_session_id": child_session_id, "origin": _prov.ASSISTANT_TURN})
         except Exception as exc:
             log.debug("teresis on_delegation failed: %s", exc)
 
@@ -1048,7 +1117,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             {"key": "rerank_model", "description": "Reranker model name.", "default": "Xenova/ms-marco-MiniLM-L-6-v2"},
             {"key": "capture_turns", "description": "Store each turn as a searchable episode.", "type": "boolean",
              "default": False},
-            {"key": "pre_compress_checkpoint", "description": "Store metadata-only compaction checkpoints.", "type": "boolean", "default": False},
+            {"key": "tool_receipt_names", "description": "Comma-separated exact tool names whose single compact outcome line may be retained.", "default": ""},
+            {"key": "pre_compress_checkpoint", "description": "Checkpoint direct user and assistant dialogue before compression.", "type": "boolean", "default": False},
             {"key": "capture_delegations", "description": "Store delegation task and result episodes.", "type": "boolean", "default": False},
             {"key": "auto_extract", "description": "Save stated preferences/decisions automatically. Claims stored from a "
              "human turn without a strong marker are quarantined as candidates.",

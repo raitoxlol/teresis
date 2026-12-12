@@ -190,7 +190,7 @@ What the provider does on each Hermes hook:
 | `prefetch` | Recall over `hermes/<profile>`, `hermes/<profile>/user`, `global`, and explicitly selected shared scopes, injected before each turn. Trivial prompts ("ok", "thanks", slash commands) skip recall. |
 | `sync_turn` | `capture_turns` saves episodes (on after a first `teresis hermes install --activate`, otherwise off); opt-in `auto_extract` extracts stated preferences, rules and decisions from qualifying human turns. |
 | `on_memory_write` | Mirrors Hermes' built-in `memory` tool. `add` → remember, `replace` → new version of the matching memory, `remove` → forget. |
-| `on_pre_compress` | Off by default. `pre_compress_checkpoint` opts into a metadata-only episode; extraction is separately opt-in. |
+| `on_pre_compress` | Off by default. `pre_compress_checkpoint` saves direct user and assistant evidence. Required API v2 checkpoints commit together or raise so Hermes keeps the transcript. |
 | `on_delegation` | Off by default; `capture_delegations` opts into recording task and result as an episode. |
 | subagent / cron / flush | Read-only. Write tools return an error, and the hooks do not save anything. |
 
@@ -207,8 +207,9 @@ Config goes under `plugins.teresis` in `config.yaml`:
 | `embed_auth` / `embed_timeout` | `profile` / `120` | OpenAI-compatible auth uses an optional Hermes-scoped `TERESIS_EMBED_KEY`; `none` sends no bearer. Timeout is seconds and covers indexing; a search waits at most 4 seconds, then uses words alone for a minute. |
 | `rerank` / `rerank_model` | `""` | Optional local ONNX cross-encoder (`fastembed` / `Xenova/ms-marco-MiniLM-L-6-v2`). |
 | `capture_turns` | `false`, or `true` after a first `install --activate` | Save turns as episodes. Needed for recall and prefetch of past conversation, including the reply after a question. Turn on with `teresis hermes install --activate --profile <name> --capture-turns`. |
+| `tool_receipt_names` | `""` | Comma-separated exact tool names, e.g. `check_suite`. A matching tool call and result can save one unambiguous outcome line (up to 512 UTF-8 bytes) with the session, call ID, tool and observation time. Secret-bearing lines are skipped. |
 | `capture_delegations` | `false` | Save delegation tasks and results as episodes |
-| `pre_compress_checkpoint` | `false` | Save metadata-only compaction checkpoints |
+| `pre_compress_checkpoint` | `false` | Save permitted direct dialogue before compression. Tool results are available through the separate turn hook. |
 | `episode_ttl_days` | `0` | Days to keep saved turns. `0` keeps them until you delete them. |
 | `auto_extract` | `false` | Rule-based; precision over recall. See [Auto-capture trust](#auto-capture-trust). |
 | `extract_on_pre_compress` | `false` | Compaction summaries are model-written, so extraction there is off. If you turn it on, rows land in the candidate quarantine only. |
@@ -574,7 +575,19 @@ A phrase denylist always loses to new wrapper text, so auto-capture is an allowl
    - the same claim is seen in 2+ distinct sessions on 2+ distinct days, or
    - you promote it in the **Review** lane of `teresis ui`, or run `teresis review promote <id>`.
 4. **Automatic injection** (`prefetch` and `memory_context`) injects only non-candidates, never an unreviewed auto-extracted row, and never a row that matches the system/injected detector, promoted or not.
-5. **Compaction.** `on_pre_compress` never creates durable rows by default. It writes a metadata-only checkpoint episode.
+5. **Compaction.** Opt-in checkpoints retain direct dialogue as episodes with unverified authorship. System messages, marked summaries, tool calls and tool output are excluded.
+
+With turn capture enabled, user and assistant messages have separate source IDs. When the profile’s
+Hermes SQLite history contains an exact, identifiable message, Teresis stores a reference. Hermes
+recall resolves it against the same profile, session, row, timestamp and content digest. Removing or
+editing that native row removes its evidence from subsequent reads. If a reference cannot be bound
+at capture time, the enabled hook stores the complete permitted text. Prompt excerpts have a separate
+budget. Anonymous identical dialogue in one session can be indistinguishable without host message IDs.
+
+Delegation episodes and explicitly enabled tool receipts are independent copies. Forgetting a captured
+source removes it and keeps its content-free replay guard, including when a caller requests a soft
+delete. Separately saved standing memories have their own IDs and retention. Native bindings stay
+local to the capturing profile.
 
 ```bash
 teresis ui                          # Review lane: promote or reject in the browser

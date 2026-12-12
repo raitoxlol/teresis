@@ -18,6 +18,8 @@ _SAID = {
     P.USER_TYPED: "you said this",
     P.USER_TOOL: "saved from the command line",
     P.ASSISTANT_TOOL: "the assistant saved this",
+    P.ASSISTANT_TURN: "reported by the assistant",
+    P.TOOL_RESULT: "observed tool output",
     P.IMPORT: "imported from Hermes memory files",
     P.AUTO_CANDIDATE: "picked up automatically from conversation",
     P.SYSTEM_TURN: "from an automated turn, not typed by a person",
@@ -31,6 +33,10 @@ def receipt(store, memory_id: str, allowed=None) -> dict[str, Any] | None:
     m = store.get(memory_id)
     if m is None or (allowed is not None and not allowed(m.scope)):
         return None
+    if m.source == "hermes:native-dialogue":
+        m = store.resolve_uri(memory_id, allowed=allowed)
+        if m is None:
+            return None
     meta = m.meta or {}
     origin = P.effective_origin(meta, m.source, m.kind)
     if m.deleted_at:
