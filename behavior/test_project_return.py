@@ -33,6 +33,8 @@ class ProjectReturn(ScenarioCase):
         answer = self.rpc_call(reopened, "memory_ask", {"query": "Where do we meet?"})
         self.assertEqual([item["id"] for item in answer["data"]["items"]], [saturday])
         self.assertIn(saturday, answer["text"])
+        citations = {"references": answer["data"]["items"]}
+        self.assertTrue(self.rpc_call(reopened, "memory_check_citations", citations)["data"]["all_current"])
         _, plan = self.cli_json("restore", original, "-s", SCOPE, "--client", "writer", "--json")
         sunday = self.remember(self.editor, "We meet at North Pier on Sunday.", key="meeting")
         restore = {"operation": "apply", "id": original, "token": plan["token"]}
@@ -41,8 +43,13 @@ class ProjectReturn(ScenarioCase):
         restore["token"] = self.call(reopened, "memory_restore", {"operation": "preview", "id": original})[1]["token"]
         fresh = self.call(reopened, "memory_restore", restore)[1]["id"]
         self.assertEqual([row.id for row in self.store.history(fresh)], [original, saturday, sunday, fresh])
+        checked = self.rpc_call(reopened, "memory_check_citations", citations)
+        self.assertEqual(checked["data"]["items"][0]["current_id"], fresh)
+        self.assertEqual(checked["data"]["counts"]["replaced"], 1)
+        self.assertNotIn("North Pier", json.dumps(checked))
         clients.revoke(self.store, "writer")
-        for name, args in (("memory_resume", {"since": "trip"}), ("memory_ask", {"query": "North Pier", "scope": SCOPE})):
+        for name, args in (("memory_resume", {"since": "trip"}), ("memory_check_citations", citations),
+                           ("memory_ask", {"query": "North Pier", "scope": SCOPE})):
             denied = self.rpc_call(reopened, name, args)
             self.assertTrue(denied["error"])
             self.assertNotIn("North Pier", json.dumps(denied))
