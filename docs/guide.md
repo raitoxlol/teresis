@@ -1,9 +1,7 @@
 # Using Teresis
 
 The full reference for the CLI, the memory inspector, Hermes, MCP, HTTP, Python, embeddings and maintenance.
-Start with the [README](../README.md) for installation. This page follows the development branch.
-See the [changelog](../CHANGELOG.md) for unreleased features, including per-client grants,
-and the [v0.6.5 guide](https://github.com/raitoxlol/teresis/blob/v0.6.5/docs/guide.md) for the released CLI.
+Start with the [README](../README.md) for installation. See the [0.7.0 release](https://github.com/raitoxlol/teresis/releases/tag/v0.7.0) and [changelog](../CHANGELOG.md).
 
 Contents: [CLI basics](#using-teresis) · [Resume and Ask](#return-to-a-project) · [Memory Studio](#inspect-it-teresis-ui) · [Setup and doctor](#wire-every-agent-at-once-teresis-setup--teresis-doctor) ·
 [Entities](#entities-and-multi-hop-recall) · [Relations](#typed-relations) · [Sync](#sync-between-machines-teresis-sync) ·
@@ -12,7 +10,7 @@ Contents: [CLI basics](#using-teresis) · [Resume and Ask](#return-to-a-project)
 [Everett](#everett--teresis) · [Maintenance](#maintenance)
 
 
-After `brew install raitoxlol/tap/teresis` (or with the uvx prefix from [Install](../README.md#quickstart)):
+After [installing the 0.7 CLI](../README.md#quickstart), try these commands.
 
 ```bash
 teresis remember "Atlas uses PostgreSQL 16" -s project/atlas --key atlas.database
@@ -655,7 +653,7 @@ args = ["serve", "--scope", "global"]
 ```
 
 Without a persistent install, use `"command": "uvx"` with
-`"args": ["--from", "git+https://github.com/raitoxlol/teresis.git@v0.6.5", "teresis", "serve", "--scope", "global"]`.
+`"args": ["--from", "https://github.com/raitoxlol/teresis/releases/download/v0.7.0/teresis-0.7.0-py3-none-any.whl", "teresis", "serve", "--scope", "global"]`.
 
 Development, from a checkout:
 
@@ -666,12 +664,12 @@ claude mcp add teresis -- env PYTHONPATH=/path/to/teresis/src python3 -m teresis
 Repeat `--scope` as needed: writes go to the first scope, and recall searches all of them plus their parents.
 
 The server sends usage instructions in `initialize`. Use `tools/list` for the tools and schemas
-available to this launch. The v0.6.5 server exposes
+available to this launch. The 0.7 server includes `memory_lesson`,
 `memory_remember`, `memory_recall`, `memory_get`, `memory_timeline`, `memory_blocks`, `memory_graph`,
 `memory_context`, `memory_update`, `memory_forget`, `memory_history`, `memory_why`, `memory_feedback`,
 `memory_conflicts`, `memory_dream` and `memory_stats`.
 
-In the 0.7 source tree, start with `memory_resume` for project highlights or `memory_ask`
+Start with `memory_resume` for project highlights or `memory_ask`
 for cited evidence. Pass the `items` from an answer or the `references` from a context as
 `references` to `memory_check_citations`. It checks one exact scope, even for inherited answers.
 A named client can pass `since` to `memory_resume` and use these tools.
@@ -906,14 +904,14 @@ operating system choose a free port. Teresis prints the address when it starts.
 
 ## Python
 
-Install Teresis into the Python environment that runs your code. The CLI installed by Homebrew
-has its own environment. Teresis is not on PyPI. With Python 3.10 or later and Git, run these
+Install Teresis into the Python environment that runs your code. CLI tools installed by uv or Homebrew
+have their own environments. Teresis is not on PyPI. With Python 3.10 or later, run these
 commands in a new directory on macOS or Linux.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install "git+https://github.com/raitoxlol/teresis.git@v0.6.5"
+python -m pip install "https://github.com/raitoxlol/teresis/releases/download/v0.7.0/teresis-0.7.0-py3-none-any.whl"
 ```
 
 Save a fact, then correct it using the same key and scope. The example uses a local test file.
@@ -947,10 +945,9 @@ Direct Python and CLI access uses the database owner's permissions. For agents t
 configure [client grants](#owner-control-which-agents-may-read-or-write-what).
 Use separate database files when agents can open the SQLite file directly.
 
-### Project tools in the 0.7 source tree
+### Project tools in 0.7
 
-For saved-time filters, context references and project checkpoints, use a 0.7 checkout.
-Run this in-memory example from the repository root with `PYTHONPATH=src python3`.
+Run this in-memory example in the virtual environment where you installed Teresis 0.7.
 
 ```python
 from time import time

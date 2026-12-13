@@ -422,3 +422,38 @@ The medians exclude setup and one warm-up. On Linux, `peak_process_mib` includes
 memory already retained by an index and may omit native-library allocations. To compare
 revisions, use the same interpreter, script and inputs, and change `PYTHONPATH` to point
 to each revision's `src` directory.
+
+### Release comparison
+
+We tested the public 0.6.5 and 0.7.0 standalone apps on the same Linux host with
+CPython 3.14.9, SQLite 3.53.1 and NumPy 2.5.5. [Raw results](../bench/results/local-0.7.0.json)
+include both download hashes and the command names from each app’s help output.
+
+| Workload | 0.6.5 | 0.7.0 |
+| --- | ---: | ---: |
+| Timeline around the middle of 20,000 records | 38.10 ms | 0.41 ms |
+| Review queue from the same store | 1,504.04 ms | 70.83 ms |
+| Search over 30,000 vectors of 256 dimensions | 431.91 ms | 387.56 ms |
+| Peak traced Python allocations during a separate vector query | 69.00 MiB | 2.22 MiB |
+
+Times are median elapsed times across seven runs after one warm-up. Both releases
+returned the same seven timeline IDs, the same five vector winners in order and
+200 review rows. The script checks vector IDs on every call. The allocation sample
+excludes memory already held by the index and may miss native allocations. These
+are synthetic fixtures. Hardware, concurrent work and vector dimensions affect
+the results. A small, wide cached index may take longer to search in 0.7.
+
+To repeat the comparison, use the [0.7.0 benchmark script](https://github.com/raitoxlol/teresis/blob/v0.7.0/bench/local_workloads.py)
+from the repository root in an environment with NumPy installed. Download
+`teresis.pyz` and `SHA256SUMS` from [0.6.5](https://github.com/raitoxlol/teresis/releases/tag/v0.6.5)
+and [0.7.0](https://github.com/raitoxlol/teresis/releases/tag/v0.7.0) into separate
+directories named after each version and verify each app against its checksum.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTHONHASHSEED=42
+for version in 0.6.5 0.7.0; do
+    export PYTHONPATH="$PWD/$version/teresis.pyz"
+    python3 bench/local_workloads.py --case reads --rows 20000 --repeats 7
+    python3 bench/local_workloads.py --case vectors --rows 30000 --repeats 7
+done
+```

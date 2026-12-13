@@ -67,7 +67,7 @@ function jsonLd({url, name, description, faq}) {
       image: `${SITE}/og-card.png`,
       softwareVersion: RELEASE.version.replace(/^v/, ''),
       dateModified: RELEASE.date,
-      downloadUrl: `${GITHUB}/releases/latest`,
+      downloadUrl: RELEASE.url,
       installUrl: `${HOME_URL}#install`,
       sameAs: [GITHUB, 'https://hermesagent.com/marketplace/teresis'],
     },
@@ -84,6 +84,20 @@ function jsonLd({url, name, description, faq}) {
       targetProduct: {'@id': `${HOME_URL}#software`},
     },
   ];
+  if (url === HOME_URL) {
+    graph.push({
+      '@type': 'VideoObject',
+      '@id': `${SITE}#release`,
+      name: 'Teresis 0.7 · Friday or Saturday?',
+      description: 'Compare an Atlas checkpoint, ask where to meet and open the cited record to see which time changed.',
+      thumbnailUrl: `${SITE}/release/north-pier.webp`,
+      contentUrl: `${SITE}/release/teresis-0.7.0.mp4`,
+      uploadDate: '2026-12-13',
+      duration: 'PT33S',
+      inLanguage: 'en',
+      about: {'@id': `${SITE}#software`},
+    });
+  }
   if (faq) {
     graph.push({
       '@type': 'FAQPage',
@@ -189,6 +203,14 @@ for (const [file, needle] of checks) {
   if (!html.includes(needle)) throw new Error(`${file} is missing expected prerendered text: ${needle}`);
 }
 
+// The player, caption track, poster and video metadata must ship together.
+for (const name of ['teresis-0.7.0.mp4', 'teresis-0.7.0.vtt', 'north-pier.webp']) {
+  const asset = `release/${name}`;
+  if (!homeHtml.includes(`"/teresis/${asset}"`) || !readdirSync(resolve(root, 'dist/release')).includes(name)) {
+    throw new Error(`Missing release video asset: ${asset}`);
+  }
+}
+
 // Keep public discovery files in step with the pages and release that were actually built.
 const sitemap = readFileSync(resolve(root, 'dist/sitemap.xml'), 'utf8');
 const listed = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1]);
@@ -197,7 +219,7 @@ if (listed.length !== pageUrls.size || [...pageUrls].some((url) => !listed.inclu
 }
 for (const file of ['llms.txt', 'llms-full.txt']) {
   const text = readFileSync(resolve(root, 'dist', file), 'utf8');
-  if (!text.includes(RELEASE.url)) throw new Error(`Update the release link in ${file} to ${RELEASE.version}`);
+  if (!text.includes(RELEASE.url) || !text.includes(RELEASE.date)) throw new Error(`Update the release link in ${file} to ${RELEASE.version}`);
 }
 
 console.log(`Prerendered ${checks.length} pages: ${checks.map(([file]) => file.replace(`${root}/`, '')).join(', ')}`);

@@ -77,6 +77,25 @@ html[data-buttons="pill"] .hero .btn--secondary:hover{background:white}
   .hero .btn-row{--btn-h:46px;margin-top:18px}
 }
 
+/* Release film */
+main>#release{height:auto;min-height:0;padding-bottom:0}
+#release .grid{align-items:center}
+.release-copy{display:grid;gap:var(--s-4);padding-right:clamp(0px,2vw,32px)}
+.release-copy h2{font-size:clamp(48px,5vw,74px);text-wrap:balance}
+.release-copy p{max-width:44ch;font-size:clamp(17px,1.45vw,20px);line-height:1.5}
+.release-label{justify-self:start;font:16px var(--font-mono)}
+.release-film{margin:0;min-width:0}
+.release-film video{display:block;width:100%;height:auto;aspect-ratio:16/9;border-radius:var(--r-md);box-shadow:0 18px 40px -18px rgba(12,43,31,.45);background:var(--p-surface)}
+.release-film figcaption{margin-top:20px;font-size:15px;display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.release-film details[open]{flex-basis:100%}
+.release-film summary{cursor:pointer}
+.release-film p{margin-top:12px;max-width:68ch}
+@media(max-width:1023px){
+  .release-copy{padding:0}
+  .release-copy p{max-width:62ch}
+  #release .grid{row-gap:28px}
+}
+@media(max-width:480px){.hero .btn-row .btn{font-size:15px;padding-inline:14px}}
 /* The definition fits its text. The demo below it gets a full screen. */
 main>#what-is{height:auto;min-height:0;padding-bottom:0}
 .what-is__install{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-2) var(--s-3);margin-top:var(--s-4);font-size:var(--t-body);color:var(--muted)}
@@ -351,6 +370,13 @@ main.page.page > section.compare-section{padding-block:var(--s-9)}
 .page__head p,.compare-lead{max-width:60ch;margin-top:var(--s-4);color:var(--muted);font-size:19px}
 .page .faq{padding-bottom:var(--s-9)}
 .bench{padding-bottom:var(--s-8)}
+#local.bench{scroll-margin-top:calc(var(--nav) + 20px)}
+#local.bench table{min-width:0}
+#local.bench td{white-space:nowrap}
+@media(max-width:540px){
+  #local.bench :is(th,td){padding:12px 7px;font-size:13px}
+  #local.bench th{overflow-wrap:anywhere}
+}
 .bench h2,.compare-heading h2{font-size:clamp(32px,3.2vw,48px)}
 .bench h2{margin-bottom:var(--s-5)}
 .table-scroll,.compare-table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:var(--r-md)}

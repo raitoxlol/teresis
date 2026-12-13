@@ -46,7 +46,7 @@ export const FAQ: {q: string; a: string; link?: {label: string; href: string}}[]
   },
   {
     q: 'How do I install Teresis, and is it on PyPI?',
-    a: 'On macOS or Linux, run `brew install raitoxlol/tap/teresis`. For Python projects, install the release tag from GitHub into your virtual environment. Teresis is not on PyPI.',
+    a: 'Install the GitHub wheel with uv for the CLI or with pip in a virtual environment for Python. Homebrew and the Hermes catalog can ship different versions. Teresis is not on PyPI.',
     link: {label: 'Install the Python library and try a correction', href: `${GUIDE}#python`},
   },
   {

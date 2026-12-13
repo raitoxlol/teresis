@@ -1,7 +1,7 @@
 // Buyer-question pages, one per question. The first two sentences of `answer` answer the question.
 // Cite repository benchmarks separately from setup checks run with the released CLI.
 
-import {BENCHMARKS, BREW, GITHUB, GUIDE, RELEASE, SETUP_MCP} from './data';
+import {BENCHMARKS, INSTALL, GUIDE, WHEEL, SETUP_MCP} from './data';
 
 export type AnswerLink = {label: string; href: string};
 
@@ -34,8 +34,8 @@ export const ANSWERS: AnswerPageData[] = [
     ],
     command: {
       label: 'Keep notes and skip turn capture',
-      code: `${BREW}\nteresis hermes install --activate --profile default --no-capture-turns\nhermes --profile default memory status`,
-      note: 'Use Homebrew on macOS or Linux with an existing Hermes profile. Replace \`default\` in both commands if needed. Look for \`Provider: teresis\` and start a new session.',
+      code: `${INSTALL}\nteresis hermes install --activate --profile default --no-capture-turns\nhermes --profile default memory status`,
+      note: 'Use uv with an existing Hermes profile. Make sure the uv tools directory is on your PATH. Replace \`default\` in both commands if needed. Look for \`Provider: teresis\` and start a new session.',
     },
     how: [
       {
@@ -89,8 +89,8 @@ export const ANSWERS: AnswerPageData[] = [
     ],
     command: {
       label: 'Set up desktop clients on macOS or Linux',
-      code: `${BREW}\n${SETUP_MCP}\nteresis doctor --proof`,
-      note: 'The first command installs Teresis with Homebrew. Setup configures detected clients. Add \`--dry-run\` to the setup command to preview changes. Doctor checks the file and launcher settings. Restart your clients to test live sharing.',
+      code: `${INSTALL}\n${SETUP_MCP}\nteresis doctor --proof`,
+      note: 'The first command uses uv to install the GitHub release. Setup configures detected clients. Add \`--dry-run\` to the setup command to preview changes. Doctor checks the file and launcher settings. Restart your clients to test live sharing.',
     },
     how: [
       {
@@ -190,7 +190,7 @@ teresis history --db "$db" -s project/atlas --key atlas.deploy_day`,
         {label: 'Integrity: current value shown first, holographic / mem0 infer=False', value: '3/6 · 3/6'},
         {label: 'Integrity: stale conversation excerpt injected, Teresis / mem0', value: '0/3 · 3/3'},
       ],
-      note: 'bench/corrections.py and bench/integrity.py, scored on exact strings with no LLM judge. Integrity reruns are byte-identical. These are the repository author\'s own scenarios.',
+      note: 'bench/corrections.py and bench/integrity.py, scored on exact strings with no LLM judge. The integrity grader ignores citation IDs when matching facts. These are the repository author\'s own scenarios.',
       source: {label: 'Correction tests and results', href: `${BENCHMARKS}#corrections`},
     },
     limits: [
@@ -219,7 +219,7 @@ teresis history --db "$db" -s project/atlas --key atlas.deploy_day`,
 set -e
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install "git+${GITHUB}.git@${RELEASE.version}"
+python -m pip install "${WHEEL}"
 python - <<'PY'
 from teresis import MemoryStore
 
@@ -238,7 +238,7 @@ for hit in hits:
 store.close()
 PY
 )`,
-      note: 'Use a macOS or Linux shell with Python 3.10+, SQLite FTS5 and Git. Installation needs network access. The second process should print only “Atlas uses port 6600”. The test creates a virtual environment and an atlas.db file in this folder.',
+      note: 'Use a macOS or Linux shell with Python 3.10+ and SQLite FTS5. Installation needs network access. The second process should print only “Atlas uses port 6600”. The test creates a virtual environment and an atlas.db file in this folder.',
     },
     how: [
       {

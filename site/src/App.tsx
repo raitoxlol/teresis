@@ -1,6 +1,6 @@
 import {useEffect, useState, type CSSProperties} from 'react';
 import {FAQ, HOME_FAQ, WHAT_IS} from './content';
-import {BREW, RELEASE, SETUP_MCP, UVX} from './data';
+import {INSTALL, RELEASE, SETUP_MCP, UVX} from './data';
 import {MemoryDemo} from './MemoryDemo';
 import {useMeadow} from './MeadowArt';
 import {BASE, CopyButton, FooterLinks, Inline, SiteNav} from './Shell';
@@ -16,10 +16,10 @@ function Hero() {
         <div className="hero-text">
           <div className="hero__c">
             <h1 id="hero-title" data-enter-whole>Your agents <em>remember.</em>{meadow.butterfly}</h1>
-            <p className="hero__lead">Teresis gives Hermes Agent long-term memory in a local SQLite file. Change a fact and keep its history.</p>
+            <p className="hero__lead">Teresis gives Hermes Agent long-term memory in a local SQLite file. Resume a project and check what changed.</p>
             <div className="btn-row">
               <a className="btn btn--primary" href="#install">Install Teresis</a>
-              <a className="btn btn--secondary" href="#how">Try the demo</a>
+              <a className="btn btn--secondary" href="#release">What’s new in 0.7</a>
             </div>
           </div>
         </div>
@@ -32,6 +32,34 @@ function Hero() {
   );
 }
 
+function Release() {
+  return (
+    <section id="release" aria-labelledby="release-title">
+      <div className="wrap grid">
+        <div className="span-5 release-copy">
+          <a className="link release-label" href={RELEASE.url}>Release notes · {RELEASE.version}</a>
+          <h2 id="release-title">Pick up where <em>you left off.</em></h2>
+          <p>Save a checkpoint before you step away. When you return, see what changed, check the source and review another agent’s draft.</p>
+          <p>A timeline lookup took 0.41 ms in 0.7, down from 38.10 ms in 0.6.5 on 20,000 test records. <a className="link" href={`${BASE}benchmarks#local`}>See the test</a></p>
+        </div>
+        <figure className="span-7 release-film">
+          <video controls playsInline preload="none" width="1920" height="1080" aria-label="Teresis 0.7 in 33 seconds" poster={`${BASE}release/north-pier.webp`} src={`${BASE}release/teresis-0.7.0.mp4`}>
+            <track kind="captions" srcLang="en" label="English" src={`${BASE}release/teresis-0.7.0.vtt`} />
+          </video>
+          <figcaption>
+            <details>
+              <summary>Video transcript · 33 seconds</summary>
+              <p>Friday or Saturday? In Studio, compare the Atlas project with its saved checkpoint. One meeting changed. Ask “Where do we meet?” and open the cited record. Friday at 9 am was replaced by Saturday at 10 am at North Pier.</p>
+              <p>On 20,000 synthetic records, the same seven timeline results took 38.10 ms in 0.6.5 and 0.41 ms in 0.7.0, measured as the median of seven runs. Try the practice project with <code>teresis ui --demo</code>.</p>
+            </details>
+            <a className="link" href={`${BASE}release/teresis-0.7.0.mp4`} download>Download MP4</a>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+  );
+}
+
 function WhatIs() {
   return (
     <section id="what-is" aria-labelledby="what-is-title">
@@ -39,7 +67,7 @@ function WhatIs() {
         <h2 className="span-5" id="what-is-title">{WHAT_IS.q}</h2>
         <div className="span-7 measure t-lead">
           <p>{WHAT_IS.a}</p>
-          <p className="what-is__install">Install with Homebrew <code>{BREW}</code></p>
+          <p className="what-is__install">Try a practice project with Teresis 0.7 <code>teresis ui --demo</code></p>
         </div>
       </div>
     </section>
@@ -109,9 +137,9 @@ function Install() {
   const [interactive, setInteractive] = useState(false);
   useEffect(() => setInteractive(true), []);
   const commands = {
-    'Hermes Agent': [BREW, `teresis hermes install --activate --profile default${skipTurns ? ' --no-capture-turns' : ''}`, 'hermes --profile default memory status'],
-    'MCP clients': [BREW, SETUP_MCP, 'teresis doctor --proof'],
-    'Try with uv': [`${UVX} --help`],
+    'Hermes Agent': [INSTALL, `teresis hermes install --activate --profile default${skipTurns ? ' --no-capture-turns' : ''}`, 'hermes --profile default memory status'],
+    'MCP clients': [INSTALL, SETUP_MCP, 'teresis doctor --proof'],
+    'Try with uv': [`${UVX} ui --demo`],
   }[method];
 
   return (
@@ -128,7 +156,7 @@ function Install() {
             </div>
             {method === 'Hermes Agent' ? (
               <>
-                <p>Run these commands with Homebrew. Look for <code className="nowrap">Provider: teresis</code>, then start a new session.</p>
+                <p>Install with <a className="link" href="https://docs.astral.sh/uv/">uv</a> and put its tools directory on your PATH. Look for <code className="nowrap">Provider: teresis</code>, then start a new session.</p>
                 <p>A fresh install saves conversations locally by default.</p>
                 {interactive ? (
                   <label className="capture">
@@ -140,9 +168,9 @@ function Install() {
                 )}
               </>
             ) : method === 'MCP clients' ? (
-              <p>Connect Claude Code, Codex and Cursor on this machine. Restart the clients, then <a className="link" href={`${BASE}claude-code-codex-shared-memory`}>test a shared fact</a>.</p>
+              <p>Use uv to install the CLI and connect Claude Code, Codex and Cursor on this machine. Restart the clients, then <a className="link" href={`${BASE}claude-code-codex-shared-memory`}>test a shared fact</a>.</p>
             ) : (
-              <p>With uv and Git, try the release from GitHub without adding a permanent command to your system.</p>
+              <p>Run Studio with uv in a temporary practice project. Your own database stays closed.</p>
             )}
             <a className="link" href={RELEASE.url} target="_blank" rel="noopener noreferrer">Release notes for {RELEASE.version}</a>
           </div>
@@ -212,6 +240,7 @@ export function App() {
       <SiteNav home />
       <main id="top">
         <Hero />
+        <Release />
         <WhatIs />
         <MemoryDemo />
         <Keeps />

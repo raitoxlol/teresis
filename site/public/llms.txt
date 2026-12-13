@@ -6,7 +6,7 @@
 
 - [Teresis overview and installation](https://www.raitox.tech/teresis) shows the Hermes Agent setup on macOS and Linux.
 - [Full text reference](https://www.raitox.tech/teresis/llms-full.txt) covers setup, scope rules, MCP tools, costs and tests.
-- [Teresis CLI v0.6.5](https://github.com/raitoxlol/teresis/releases/tag/v0.6.5) was released on 2026-12-10. Check [latest release](https://github.com/raitoxlol/teresis/releases/latest) for updates.
+- [Teresis CLI v0.7.0](https://github.com/raitoxlol/teresis/releases/tag/v0.7.0) was released on 2026-12-13. Check [latest release](https://github.com/raitoxlol/teresis/releases/latest) for updates.
 - [Hermes marketplace](https://hermesagent.com/marketplace/teresis) lists the community plugin at its own reviewed version.
 - [Teresis on GitHub](https://github.com/raitoxlol/teresis) has the source, license and quickstart.
 
@@ -27,8 +27,10 @@
 - [Python](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#python) shows how to install from GitHub and use MemoryStore. Teresis is not on PyPI.
 - [Benchmark methods](https://github.com/raitoxlol/teresis/blob/main/docs/benchmarks.md) and [result files](https://github.com/raitoxlol/teresis/tree/main/bench/results) document the measurements.
 
-## Preview in the 0.7 source tree
+## Project memory in Teresis 0.7
 
-- Try `PYTHONPATH=src python3 -m teresis ui --demo` in a 0.7 checkout. The practice project runs in memory and leaves the configured database closed.
+[Watch the 33-second Studio walkthrough](https://www.raitox.tech/teresis#release) or read its transcript.
+
+- Try `teresis ui --demo` with the 0.7 CLI. The practice project runs in memory and leaves the configured database closed.
 - `teresis ask` quotes current records with citations and flags possible conflicts. `teresis resume` and `teresis changes` can produce Markdown handovers. Use `teresis citations` to check saved versions.
 - Named clients can track checkpoint changes, review another agent's work and check which decisions depend on a source.

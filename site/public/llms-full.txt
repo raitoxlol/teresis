@@ -4,7 +4,7 @@ Teresis is a free, open-source memory provider for Hermes Agent. It also provide
 
 - Product https://www.raitox.tech/teresis
 - Source https://github.com/raitoxlol/teresis
-- CLI v0.6.5 released 2026-12-10 https://github.com/raitoxlol/teresis/releases/tag/v0.6.5
+- CLI v0.7.0 released 2026-12-13 https://github.com/raitoxlol/teresis/releases/tag/v0.7.0
 - Latest CLI release https://github.com/raitoxlol/teresis/releases/latest
 - Documentation https://github.com/raitoxlol/teresis/blob/main/docs/guide.md
 
@@ -14,8 +14,8 @@ Teresis costs $0 under Apache 2.0. It has no paid plan, managed hosting or manag
 
 ## Install the CLI
 
-On macOS or Linux with Homebrew, run `brew install raitoxlol/tap/teresis`.
-To try the CLI with uv and Git, run `uvx --from git+https://github.com/raitoxlol/teresis.git@v0.6.5 teresis --help`. This does not put a permanent teresis command on PATH.
+Install the published wheel with `uv tool install https://github.com/raitoxlol/teresis/releases/download/v0.7.0/teresis-0.7.0-py3-none-any.whl`. Homebrew and the Hermes catalog have independent versions.
+To try the CLI with uv, run `uvx --from https://github.com/raitoxlol/teresis/releases/download/v0.7.0/teresis-0.7.0-py3-none-any.whl teresis --help`. This does not put a permanent teresis command on PATH.
 
 ## How does Hermes Agent remember across chats?
 
@@ -44,11 +44,11 @@ The CLI and MCP default to $TERESIS_DB or the user data directory, usually ~/.lo
 
 MCP setup uses the global scope. Hermes reads global facts in that file but writes to hermes/<profile> and hermes/<profile>/user by default. Those profile facts are outside a global-only search. Project scope project/atlas includes its parents project and global, never sibling project/kestrel. Use separate files for access isolation.
 
-MCP tools in v0.6.5 include memory_remember, memory_recall, memory_get, memory_timeline, memory_blocks, memory_graph, memory_context, memory_update, memory_forget, memory_history, memory_why, memory_feedback, memory_conflicts, memory_dream and memory_stats. Use tools/list on your installed server. Request detail="index" for short previews, then memory_get for full records.
+MCP tools in v0.7.0 include memory_resume, memory_ask, memory_check_citations, memory_lesson, memory_remember, memory_recall, memory_get, memory_timeline, memory_blocks, memory_graph, memory_context, memory_update, memory_forget, memory_history, memory_why, memory_feedback, memory_conflicts, memory_dream and memory_stats. Use tools/list on your installed server. Request detail="index" for short previews, then memory_get for full records.
 
 ## Python
 
-Use Python 3.10 or later with SQLite FTS5 and Git. Install into a virtual environment with `python -m pip install "git+https://github.com/raitoxlol/teresis.git@v0.6.5"`. Teresis is not on PyPI.
+Use Python 3.10 or later with SQLite FTS5. Install into a virtual environment with `python -m pip install "https://github.com/raitoxlol/teresis/releases/download/v0.7.0/teresis-0.7.0-py3-none-any.whl"`. Teresis is not on PyPI.
 
 ```python
 from teresis import MemoryStore
@@ -77,9 +77,11 @@ In the project's LoCoMo retrieval test on 1,536 questions, no-model Teresis foun
 - LongMemEval, answer accuracy and corrections https://www.raitox.tech/teresis/benchmarks
 - Trade-offs and alternatives https://www.raitox.tech/teresis/compare
 
-## Preview in the 0.7 source tree
+## Project memory in Teresis 0.7
 
-Run `PYTHONPATH=src python3 -m teresis ui --demo` in a 0.7 checkout for a disposable practice project. Use `tools/list` to discover the capabilities of an installed server.
+[Watch the 33-second Studio walkthrough](https://www.raitox.tech/teresis#release) or read its transcript.
+
+Run `teresis ui --demo` with the 0.7 CLI for a disposable practice project. Use `tools/list` to discover the capabilities of an installed server.
 
 - `memory_ask` finds complete current records using local keyword search. Check the returned status (`found`, `no_match`, `over_budget` or `needs_review`). Keep any disagreement warning with the cited records. Use `memory_recall` for broader search.
 - `memory_resume` returns pinned and recent records from one exact scope. Named clients can include changes since their own checkpoint. Run `teresis resume --markdown` for a brief with IDs and revisions.
