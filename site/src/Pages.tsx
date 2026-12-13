@@ -2,7 +2,7 @@
 import type {ReactNode} from 'react';
 import {FAQ} from './content';
 import {
-  CORRECTION_METRICS, CORRECTION_NOTE, CORRECTION_ROWS, E2E,
+  BENCHMARKS, GITHUB, CORRECTION_METRICS, CORRECTION_NOTE, CORRECTION_ROWS, E2E,
   LOCOMO_METRICS, LOCOMO_NOTE, LOCOMO_ROWS,
   LONGMEMEVAL_METRICS, LONGMEMEVAL_NOTE, LONGMEMEVAL_ROWS,
   QA_METRICS, QA_NOTE, QA_ROWS, REPORTED_NOTE, REPORTED_ROWS, RESULTS_URL,
@@ -87,10 +87,26 @@ export function BenchmarksPage() {
       <div className="page__head wrap">
         <PageIntro mood="night">
           <h1>Teresis <em>benchmarks.</em></h1>
-          <p>How often does Teresis find the right passage, answer a question or recall a correction?</p>
+          <p>How fast is local search? How often does Teresis find the right passage, answer a question or recall a correction?</p>
           <p><a className="link" href={RESULTS_URL} {...external(RESULTS_URL)}>Read the result files on GitHub</a></p>
         </PageIntro>
       </div>
+      <section className="bench wrap" id="local" aria-labelledby="local-title">
+        <h2 id="local-title">Teresis 0.7.0 vs 0.6.5</h2>
+        <div className="table-scroll" tabIndex={0} role="region" aria-label="Local performance by release">
+          <table>
+            <thead><tr><th scope="col">Local workload</th><th scope="col">0.6.5</th><th scope="col">0.7.0</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Timeline lookup · 20,000 records</th><td>38.10 ms</td><td>0.41 ms</td></tr>
+              <tr><th scope="row">Review queue · 20,000 records</th><td>1,504.04 ms</td><td>70.83 ms</td></tr>
+              <tr><th scope="row">Vector search · 30,000 × 256</th><td>431.91 ms</td><td>387.56 ms</td></tr>
+              <tr><th scope="row">Peak Python allocations during vector search</th><td>69.00 MiB</td><td>2.22 MiB</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p className="bench__note">We ran both published apps on the same machine with synthetic data. Times are medians of seven warm runs. Both versions returned the same seven timeline IDs and five vector matches. Peak allocations measure one separate query and exclude the existing index and some native memory. Results depend on hardware and workload.</p>
+        <p className="bench__note"><a className="link" href={`${BENCHMARKS}#release-comparison`}>Reproduce the test</a> · <a className="link" href={`${GITHUB}/blob/main/bench/results/local-0.7.0.json`}>Raw results</a></p>
+      </section>
       <Table title="LoCoMo retrieval" rows={LOCOMO_ROWS} metrics={LOCOMO_METRICS} note={LOCOMO_NOTE} />
       <Table title="LongMemEval retrieval" rows={LONGMEMEVAL_ROWS} metrics={LONGMEMEVAL_METRICS} note={LONGMEMEVAL_NOTE} />
       <Table title="LoCoMo answer accuracy" rows={QA_ROWS} metrics={QA_METRICS} note={QA_NOTE} />

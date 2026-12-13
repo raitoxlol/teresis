@@ -1,0 +1,35 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:02.850
+[Music] Teresis 0.7
+Friday or Saturday?
+
+00:00:03.100 --> 00:00:06.200
+Resume the Atlas project.
+Compare it with the saved checkpoint.
+
+00:00:06.300 --> 00:00:09.650
+Two records were added.
+The meeting time changed.
+
+00:00:09.800 --> 00:00:12.350
+Ask “Where do we meet?”
+
+00:00:12.400 --> 00:00:15.850
+Studio cites the current record.
+Open it to see the source.
+
+00:00:15.900 --> 00:00:20.150
+The new time replaces
+Friday at 9 am.
+
+00:00:20.500 --> 00:00:23.800
+North Pier, Saturday at 10 am.
+
+00:00:24.250 --> 00:00:28.850
+The same timeline lookup on 20,000 test records
+took 38.10 ms in 0.6.5 and 0.41 ms in 0.7.0.
+
+00:00:29.400 --> 00:00:32.950
+Try Studio in Teresis 0.7
+teresis ui --demo

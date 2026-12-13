@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.0 (unreleased)
+## [v0.7.0](https://github.com/raitoxlol/teresis/releases/tag/v0.7.0) (2026-12-13)
 
 ### Added
 - **Project resume.** `teresis resume` shows pins and recent facts in one scope. Save a private `checkpoint` and use `changes` to see additions, revisions and edits. Unavailable records contribute only to a count. Use `--markdown` on either report to share cited previews.

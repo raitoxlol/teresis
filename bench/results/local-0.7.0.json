@@ -1,0 +1,194 @@
+{
+  "date": "2026-12-13",
+  "script": "v0.7.0/bench/local_workloads.py",
+  "numpy": "2.5.5",
+  "env": {
+    "OPENBLAS_NUM_THREADS": 1,
+    "OMP_NUM_THREADS": 1,
+    "PYTHONHASHSEED": 42
+  },
+  "versions": {
+    "0.6.5": {
+      "reads": {
+        "python": "3.14.9",
+        "sqlite": "3.53.1",
+        "rows": 20000,
+        "case": "reads",
+        "repeats": 7,
+        "context": {
+          "median_ms": 82.554,
+          "median_cpu_ms": 67.82
+        },
+        "timeline": {
+          "median_ms": 38.099,
+          "median_cpu_ms": 36.445
+        },
+        "review": {
+          "median_ms": 1504.035,
+          "median_cpu_ms": 1172.153
+        },
+        "context_tokens": 96,
+        "context_records": 3,
+        "context_accesses": 200,
+        "pinned_context_tokens": 672,
+        "timeline_ids": [
+          "mem009997",
+          "mem009998",
+          "mem009999",
+          "mem010000",
+          "mem010001",
+          "mem010002",
+          "mem010003"
+        ],
+        "review_rows": 200
+      },
+      "vectors": {
+        "python": "3.14.9",
+        "sqlite": "3.53.1",
+        "rows": 30000,
+        "case": "vectors",
+        "repeats": 7,
+        "median_ms": 431.909,
+        "median_cpu_ms": 277.752,
+        "peak_python_mib": 69.001,
+        "dimensions": 256,
+        "numpy": true
+      },
+      "zipapp_sha256": "ee7dfeba519de443e4cc4188314f0b722b643c1f2d0a04ff14213cdec2ca79ae",
+      "commands": [
+        "remember",
+        "recall",
+        "get",
+        "timeline",
+        "blocks",
+        "context",
+        "update",
+        "forget",
+        "history",
+        "why",
+        "packet",
+        "user",
+        "relations",
+        "stats",
+        "maintain",
+        "embed",
+        "export",
+        "import",
+        "backup",
+        "serve",
+        "http",
+        "hermes",
+        "bench",
+        "scrub",
+        "review",
+        "ui",
+        "setup",
+        "doctor",
+        "sync",
+        "vault",
+        "link",
+        "unlink",
+        "entities",
+        "links",
+        "conflicts",
+        "dream"
+      ]
+    },
+    "0.7.0": {
+      "reads": {
+        "python": "3.14.9",
+        "sqlite": "3.53.1",
+        "rows": 20000,
+        "case": "reads",
+        "repeats": 7,
+        "context": {
+          "median_ms": 1.501,
+          "median_cpu_ms": 1.489
+        },
+        "timeline": {
+          "median_ms": 0.409,
+          "median_cpu_ms": 0.406
+        },
+        "review": {
+          "median_ms": 70.832,
+          "median_cpu_ms": 65.452
+        },
+        "context_tokens": 120,
+        "context_records": 4,
+        "context_accesses": 4,
+        "pinned_context_tokens": 120,
+        "timeline_ids": [
+          "mem009997",
+          "mem009998",
+          "mem009999",
+          "mem010000",
+          "mem010001",
+          "mem010002",
+          "mem010003"
+        ],
+        "review_rows": 200
+      },
+      "vectors": {
+        "python": "3.14.9",
+        "sqlite": "3.53.1",
+        "rows": 30000,
+        "case": "vectors",
+        "repeats": 7,
+        "median_ms": 387.557,
+        "median_cpu_ms": 209.449,
+        "peak_python_mib": 2.221,
+        "dimensions": 256,
+        "numpy": true
+      },
+      "zipapp_sha256": "a2cd6a871fa7c7644ae0b83911426cfc4b3b3f7a56749f9dca78653978402cb2",
+      "commands": [
+        "resume",
+        "citations",
+        "checkpoint",
+        "changes",
+        "restore",
+        "remember",
+        "lesson",
+        "ask",
+        "recall",
+        "get",
+        "timeline",
+        "blocks",
+        "context",
+        "update",
+        "forget",
+        "history",
+        "why",
+        "packet",
+        "user",
+        "relations",
+        "stats",
+        "maintain",
+        "embed",
+        "export",
+        "import",
+        "backup",
+        "serve",
+        "handoff",
+        "decision",
+        "clients",
+        "http",
+        "hermes",
+        "bench",
+        "scrub",
+        "review",
+        "ui",
+        "setup",
+        "doctor",
+        "sync",
+        "vault",
+        "link",
+        "unlink",
+        "entities",
+        "links",
+        "conflicts",
+        "dream"
+      ]
+    }
+  }
+}

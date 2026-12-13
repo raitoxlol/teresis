@@ -25,13 +25,18 @@ No API key, cloud account or model download is required. Saving a memory never c
 [Quickstart](#quickstart) · [Python](#python) · [Try 0.7](#try-07) · [How it works](#how-it-works) · [Memory Studio](#see-what-your-agents-remember) ·
 [Benchmarks](#benchmarks) · [Guide](docs/guide.md) · [Compare](https://www.raitox.tech/teresis/compare)
 
+**[What’s new in 0.7](https://www.raitox.tech/teresis#release)** · Ten new CLI commands cover project checkpoints, cited answers, version restore and agent collaboration. On the same 20,000 synthetic records, a timeline lookup returned the same seven IDs in 0.41 ms versus 38.10 ms in 0.6.5. [Method and limits](docs/benchmarks.md#release-comparison) · [Raw results](bench/results/local-0.7.0.json)
+
 ## Quickstart
 
-On macOS or Linux, install with [Homebrew](https://brew.sh).
+Install [Teresis 0.7.0](https://github.com/raitoxlol/teresis/releases/tag/v0.7.0) with [uv](https://docs.astral.sh/uv/). For the standalone app, download `teresis.pyz` from the same release and run `python3 teresis.pyz ui --demo`.
 
 ```bash
-brew install raitoxlol/tap/teresis
+uv tool install https://github.com/raitoxlol/teresis/releases/download/v0.7.0/teresis-0.7.0-py3-none-any.whl
+teresis --version
 ```
+
+Make sure the uv tools directory is on your PATH. Homebrew and the Hermes catalog ship independently.
 
 **Hermes Agent** can recall relevant facts before it replies. On a fresh CLI install, activation copies
 existing `MEMORY.md` and `USER.md` notes into Teresis and saves subsequent turns locally. The originals
@@ -46,7 +51,7 @@ Start a new Hermes session. [See the profile settings](docs/guide.md#hermes-agen
 
 **Claude Code, Codex and Cursor** can share one local file through MCP. Run setup for the
 installed clients and restart them. The proof checks the saved launchers and reports how long
-it takes to save and recall a test fact. In the 0.7 source tree, the probe rolls back without
+it takes to save and recall a test fact. In 0.7, the probe rolls back without
 leaving a memory or a deletion record.
 
 ```bash
@@ -61,18 +66,18 @@ activation the same absolute `--db` path. Only facts in scopes both clients read
 **Try the CLI with [uv](https://docs.astral.sh/uv/)** without a permanent install.
 
 ```bash
-uvx --from git+https://github.com/raitoxlol/teresis.git@v0.6.5 teresis --help
+uvx --from https://github.com/raitoxlol/teresis/releases/download/v0.7.0/teresis-0.7.0-py3-none-any.whl teresis --help
 ```
 
 The [5-minute tester guide](docs/tester-guide.md) walks through a first session.
 
 ## Python
 
-Use Python 3.10 or later and Git. Install in your virtual environment from the
-[release tag](https://github.com/raitoxlol/teresis/releases/tag/v0.6.5). Teresis is not on PyPI.
+Use Python 3.10 or later. Install in your virtual environment from the
+[release wheel](https://github.com/raitoxlol/teresis/releases/tag/v0.7.0). Teresis is not on PyPI.
 
 ```bash
-python -m pip install "git+https://github.com/raitoxlol/teresis.git@v0.6.5"
+python -m pip install "https://github.com/raitoxlol/teresis/releases/download/v0.7.0/teresis-0.7.0-py3-none-any.whl"
 ```
 
 ```python
@@ -90,11 +95,10 @@ The [Python guide](docs/guide.md#python) shows how to reopen the file and inspec
 
 ## Try 0.7
 
-Pick up a project where another session left it. From a checkout of this branch, open a
-practice database with Python 3.10 or later.
+[Watch the 33-second Studio walkthrough](https://www.raitox.tech/teresis#release) or open the same practice project with the installed CLI.
 
 ```bash
-PYTHONPATH=src python3 -m teresis ui --demo
+teresis ui --demo
 ```
 
 In **Resume**, compare `before-fieldwork` to see the new Saturday meeting time.
