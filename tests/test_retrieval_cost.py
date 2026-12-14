@@ -147,3 +147,4 @@ class RetrievalCost(unittest.TestCase):
         self.assertNotIn(before[0].id, {m.id for m in after})
         self.assertFalse(s.recall(q, **dict(options, scope="elsewhere")))
         self.assertEqual(len(after), len(before))
+        self.assertTrue(s.recall("cinnamon\udc89", **options))

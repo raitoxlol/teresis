@@ -2361,7 +2361,8 @@ class MemoryStore:
         """Share pure lexical work until a change in this visible index. Callers only read the maps."""
         if idx.total < 512 or n > 128:
             return self._rank_lexical_indexed(fq, query, idx, n)
-        key = (n, hashlib.sha256(fq.encode()).digest(), hashlib.sha256(query.encode()).digest())
+        key = (n, hashlib.sha256(fq.encode("utf-8", "surrogatepass")).digest(),
+               hashlib.sha256(query.encode("utf-8", "surrogatepass")).digest())
         cache = idx.lexical_scores
         if key in cache:
             cache.move_to_end(key)
