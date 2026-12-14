@@ -53,6 +53,26 @@ class StudioApiTests(unittest.TestCase):
     def add(self, content, scope=SCOPE, **fields):
         return self.store.remember(content, scope=scope, **fields).id
 
+    def test_goal_progress_and_review_live_in_the_same_project(self):
+        info = {"scope": SCOPE, "operation": "create", "outcome": "Keep guides readable", "learning": True}
+        goal = self.request("goals", info)
+        self.assertTrue(any(r["scope"] == SCOPE for r in self.request("scopes")))
+        resume = self.request("resume?scope=project/atlas")
+        self.assertEqual(resume["goals"][0]["id"], goal["id"])
+        target = dict(scope=SCOPE, id=goal["id"])
+        for i in ("one", "two"):
+            source = self.add("Proof " + i)
+            self.request("goals", dict(target, operation="choice", event_id=i, task=i, source=source,
+                                       family="guides", facet="layout", selected="linear", alternative="cards"))
+        self.request("goals", dict(target, operation="learn"))
+        reviews = self.request("goals?scope=project/atlas&id=" + goal["id"])
+        self.assertEqual(reviews["proposals"][0]["status"], "tested")
+        self.request("goals", dict(target, operation="approve", proposal=reviews["proposals"][0]["id"]))
+        self.request("goals", dict(target, operation="pause", version=1))
+        self.request("goals", dict(target, operation="close", version=1), status=400)
+        self.request("goals", dict(target, operation="receipt"), status=400)
+        self.request("goals?scope=project/other&id=" + goal["id"], status=400)
+
     def test_blocks_are_conditional_and_history_keeps_each_budget(self):
         fields = {"name": "Reading list", "scope": SCOPE, "content": "Field notes 🚢", "max_chars": 90}
         initial = self.request("blocks", {**fields, "expect_new": True})["block"]

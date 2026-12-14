@@ -305,10 +305,11 @@ def _history(project, goal, data):
             return dict(reset=True, events=[], cursor=None)
         since = row["seq"]
     limit = number(data.get("limit", 20), "limit", 1, 100)
-    rows = c.execute("SELECT * FROM goal_events WHERE goal=? AND seq>? ORDER BY seq LIMIT ?",
+    direction = "DESC" if data.get("latest") is True else "ASC"
+    rows = c.execute(f"SELECT * FROM goal_events WHERE goal=? AND seq>? ORDER BY seq {direction} LIMIT ?",
                      (goal["id"], since, limit+1)).fetchall()
     events = []
-    for row in rows[:limit]:
+    for row in (reversed(rows[:limit]) if direction == "DESC" else rows[:limit]):
         obj = {k: row[k] for k in ("id", "kind", "task", "revision", "actor", "received", "event_id")}
         if not project.client:
             obj["detail"] = json.loads(row["detail"])
