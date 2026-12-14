@@ -54,6 +54,8 @@ def claude_file(with_tail=False):
                                         "We decided the tide table uses lunar columns"}),
         claude_line(type="user", timestamp="2026-01-10T09:06:00Z",
                     message={"content": "<command-name>/clear</command-name>"}),
+        claude_line(type="user", timestamp="2026-01-10T09:06:30Z",
+                    message={"content": "<task-notification>plover task done</task-notification>"}),
         claude_line(type="user", timestamp="2026-01-10T09:07:00Z",
                     message={"content": f"The ferry guide draft used key {SECRET}"}),
         "this is not json at all",
@@ -109,7 +111,8 @@ class SyncTests(Base):
         self.assertEqual(res["harnesses"]["codex"]["messages_added"], 2)
         self.assertEqual(res["messages"], 6)
         for needle in ("invisible otter", "kelp forests", "barnacle", "injected seaweed",
-                       "command-name", "cormorant", "environment_context", "gulls", "whelk fossils"):
+                       "command-name", "cormorant", "environment_context", "gulls", "whelk fossils",
+                       "task-notification", "plover"):
             self.assertEqual(sessions.search(self.s, needle), [])
         hit = sessions.search(self.s, "tide")
         self.assertEqual({h["harness"] for h in hit}, {"claude-code", "codex"})
@@ -238,7 +241,7 @@ class SyncTests(Base):
         copy.write_bytes(self.codex_path.read_bytes())
         res = self.sync()
         self.assertEqual(res["harnesses"]["codex"]["messages_added"], 2)
-        self.assertEqual(res["harnesses"]["codex"]["skipped"], 1)
+        self.assertEqual(res["harnesses"]["codex"]["duplicates"], 1)
         rows = self.s._q("SELECT * FROM past_sessions WHERE harness='codex'")
         self.assertEqual(len(rows), 1)
 
@@ -259,11 +262,37 @@ class SyncTests(Base):
         from unittest.mock import patch
         with patch.object(sessions, "_parse_file", side_effect=flaky):
             res = self.sync()
-        self.assertEqual(res["harnesses"]["codex"]["skipped"], 1)
+        self.assertEqual(res["harnesses"]["codex"]["unreadable"], 1)
         self.assertTrue(sessions.search(self.s, "harbour seals"))  # other sessions still indexed
         self.assertTrue(sessions.search(self.s, "glyphs"))          # previous data intact
         res = self.sync()  # and the fixed file picks up its appended line on a later run
         self.assertEqual(res["harnesses"]["codex"]["messages_added"], 1)
+
+    def test_database_errors_abort_the_sync_loudly(self):
+        self.sync()
+        with self.codex_path.open("a") as f:
+            f.write(codex_msg("user", "more about the ferry tide", "2026-01-11T08:05:00Z") + "\n")
+        import sqlite3
+        from unittest.mock import patch
+        real_reader = sessions._parse_file
+
+        def broken(path, harness, offset):
+            if path == self.codex_path:
+                raise sqlite3.OperationalError("disk I/O error")
+            return real_reader(path, harness, offset)
+
+        with patch.object(sessions, "_parse_file", side_effect=broken), \
+                self.assertRaises(sqlite3.OperationalError):
+            self.sync()  # committed files stay committed; nothing reports the codex file as skipped
+        self.assertTrue(sessions.search(self.s, "glyphs"))
+
+    def test_recent_hides_sessions_with_no_kept_messages(self):
+        self.sync()
+        noise = self.home / ".claude/projects/-work-ferry-guide/subagent.jsonl"
+        noise.write_text(claude_line(type="user", sessionId="claude-sub-006", isSidechain=True,
+                                     message={"content": "subagent chatter"}) + "\n")
+        self.sync()
+        self.assertNotIn("claude-sub-006", {r["session_id"] for r in sessions.recent(self.s)})
 
     def test_title_redacts_secrets(self):
         secret_path = self.home / ".claude/projects/-work-ferry-guide/titled.jsonl"

@@ -17,9 +17,11 @@ function showControls() {
   $("#new").setAttribute("aria-label", create);
   $("#new span:last-child").textContent = create;
   const ask = view === "resume" || view === "ask";
-  const search = ask || view === "recall";
-  const filters = !ask && view !== "blocks" && view !== "graph";
-  const label = ask ? "Ask about your memories" : (view === "recall" ? "Recall related memories" : "Filter by text");
+  const search = ask || view === "recall" || view === "sessions";
+  const filters = !ask && !["blocks", "graph", "sessions"].includes(view);
+  const label = ask ? "Ask about your memories"
+    : (view === "recall" ? "Recall related memories"
+    : (view === "sessions" ? "Search past sessions" : "Filter by text"));
   const holder = $("#controls");
   holder.innerHTML = view === "blocks" ? "" : `
     <form role="search" class="toolbar">
@@ -238,8 +240,83 @@ function conflictRow(pair) {
   </article>`;
 }
 
+const harnessName = h => ({"claude-code": "Claude Code", codex: "Codex"})[h] || h;
+const projectName = p => (p || "").split("/").filter(Boolean).pop() || "—";
+const fmtAt = iso => {
+  const d = new Date(iso);
+  return isNaN(d) ? "—" : d.toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"});
+};
+let openSession = null, lastIndex = "";
+
+async function indexSessions(button) {
+  button.disabled = true;
+  button.textContent = "Indexing…";
+  try {
+    const res = await post("sessions/index", {});
+    lastIndex = Object.values(res.harnesses).map(s =>
+      `${s.sessions} sessions, ${s.messages_added} messages added`).join(" · ");
+    toast("Sessions indexed");
+    load();
+  } catch (err) {
+    showError(err);
+  }
+}
+
+function sessionRow(s) {
+  return `<button class="memory-row" data-session="${esc(s.ref)}">
+    <span class="row-body"><span class="meta">${badge(harnessName(s.harness))}
+      ${esc(projectName(s.project))}<span class="when">${fmt(s.ended_at ?? s.started_at)}</span></span>
+      <span class="content clamp">${esc(s.title || "Untitled session")}</span>
+      <span class="meta">${esc(s.messages)} messages</span></span>${icon("right")}</button>`;
+}
+
+async function sessionThread() {
+  const {ref, focus, before, after} = openSession;
+  const data = await api("sessions?" + new URLSearchParams({ref, before, after}));
+  const s = data.session;
+  const bubbles = data.messages.map(m =>
+    `<div class="bubble ${m.role === "user" ? "mine" : "theirs"}${m.seq === focus ? " focus" : ""}">
+      <p class="bubble-meta">${m.role === "user" ? "You" : harnessName(s.harness)} · ${fmtAt(m.at)}</p>
+      <p>${esc(m.text)}</p></div>`).join("");
+  return `<div class="section-head"><h2>${esc(s.title || "Past session")}</h2>
+      <div class="actions">${copyButton("Copy ref", ref)}
+        <button class="quiet" data-action="back-sessions">${icon("back")}Results</button></div></div>
+    ${summary(`${harnessName(s.harness)} · ${projectName(s.project)} · ${s.messages} messages`)}
+    <div class="thread">
+      ${data.more_before ? `<button class="quiet" data-action="thread-earlier">${icon("up")}Earlier</button>` : ""}
+      ${bubbles}
+      ${data.more_after ? `<button class="quiet" data-action="thread-later">${icon("down")}Later</button>` : ""}
+    </div>`;
+}
+
+async function sessionsView(read) {
+  if (openSession) return sessionThread();
+  const data = await read("sessions", {q: state.query, limit: pageSize});
+  if (!data.installed) {
+    return `<section class="empty"><h2>Nothing indexed yet</h2>
+      <p>Indexing reads the Claude Code and Codex conversations already on this computer.
+        It keeps only what you and the assistant wrote. Nothing leaves the machine.</p>
+      ${stats?.demo ? "<p>The practice project already has sample sessions.</p>" :
+        '<button class="primary" data-action="index-sessions">Index my sessions</button>'}</section>`;
+  }
+  const updater = stats?.demo ? "" : `<p class="subtle sync-note">
+    ${lastIndex ? `Indexed: ${esc(lastIndex)} · ` : ""}
+    <button class="quiet" data-action="index-sessions">${icon("refresh")}Update</button></p>`;
+  if (state.query) {
+    return updater + (data.hits.map(h => `<button class="memory-row" data-session="${esc(h.ref)}">
+        <span class="row-body"><span class="meta">${fmtAt(h.at)} · ${harnessName(h.harness)} ·
+          ${esc(projectName(h.project))} · ${esc(h.role)}</span>
+        <span class="content">${esc(h.snippet)}</span>
+        <span class="cite"><code>${esc(h.ref)}</code></span></span>${icon("right")}</button>`).join("")
+      || empty("No past session mentions this."));
+  }
+  return updater + (data.sessions.map(sessionRow).join("")
+    || empty("No sessions yet", "Sync again when more transcripts appear."));
+}
+
 async function renderView(read) {
   const {view, query, kind, offset, active} = state;
+  if (view === "sessions") return sessionsView(read);
   if (view === "resume") return resumeView(read);
   if (view === "ask") return askView(read);
   if (view === "blocks") {

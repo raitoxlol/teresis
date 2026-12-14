@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from teresis import answers, cli, review
+from teresis import answers, cli, review, sessions
 
 
 class PracticeTests(unittest.TestCase):
@@ -40,6 +40,10 @@ class PracticeTests(unittest.TestCase):
                 result = answers.ask(store, query, scope=scope, inherit=False)
                 self.assertEqual(result["status"], "found", query)
                 self.assertNotIn(first.id, result["text"])
+            listed = sessions.recent(store)
+            self.assertEqual(len(listed), 3)  # sample sessions; the real home is never read
+            self.assertEqual({r["harness"] for r in listed}, {"claude-code", "codex"})
+            self.assertTrue(sessions.search(store, "offline edition"))
             self.assertFalse(store.recall("aardvark", scope=scope))
             store.remember("aardvark", scope=scope)
 

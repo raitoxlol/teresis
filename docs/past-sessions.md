@@ -11,8 +11,8 @@ Code, Codex and Cursor through MCP.
 
 ```console
 $ teresis sessions sync
-claude-code: 1 files, 1 sessions, 2 messages added, 0 skipped
-codex: 1 files, 1 sessions, 2 messages added, 0 skipped
+claude-code: 1 files, 1 sessions, 2 messages added
+codex: 1 files, 1 sessions, 2 messages added
 total: 4 messages indexed
 
 $ teresis sessions search "tide glyphs"
@@ -37,6 +37,11 @@ session://claude-code/f4a1
 
 Sync is incremental: a second run adds only new messages. A ref like
 `session://codex/c9#1` names one message inside one session.
+
+![Teresis Studio's Sessions page showing a hit in an old Claude Code conversation](img/past-sessions.png)
+
+`teresis ui` has the same page under **Sessions** — search, then open the
+conversation around a hit. The button in that page runs the same sync.
 
 ## What is kept and what is skipped
 

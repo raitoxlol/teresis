@@ -176,6 +176,16 @@ dialog .pair .columns { grid-template-columns: minmax(0, 1fr); }
 .record-link, .review .subtle { margin: 14px 0; }
 .pair .quiet:hover, .review .quiet:hover { background: var(--paper); }
 .warning, #error { background: var(--tint); color: var(--highlight); border-radius: 10px; padding: 14px 16px; }
+.sync-note { display: flex; align-items: center; gap: 10px; }
+.thread { display: flex; flex-direction: column; gap: 12px; margin-top: 16px; }
+.thread > button { align-self: center; }
+.bubble { max-width: min(70%, 620px); padding: 14px 18px; border-radius: 18px; }
+.bubble.mine { align-self: flex-end; background: var(--ink); color: #f1e9d6; }
+.bubble.theirs { align-self: flex-start; background: var(--paper); color: var(--ink); box-shadow: var(--shadow); }
+.bubble.focus { outline: 2px solid var(--ochre); }
+.bubble-meta { font-size: 14px; margin-bottom: 4px; }
+.bubble.mine .bubble-meta { color: var(--sage); }
+.bubble.theirs .bubble-meta { color: var(--muted); }
 
 dialog {
   border: none; width: min(590px, 95vw); max-width: none;

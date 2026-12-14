@@ -491,8 +491,12 @@ def _sessions_command(store, args, can_read) -> int:
             print(json.dumps(res, indent=2))
         else:
             for h, s in res["harnesses"].items():
-                print(f"{h}: {s['files']} files, {s['sessions']} sessions, "
-                      f"{s['messages_added']} messages added, {s['skipped']} skipped")
+                parts = (f"{h}: {s['files']} files, {s['sessions']} sessions, "
+                         f"{s['messages_added']} messages added")
+                for key in ("duplicates", "unreadable"):
+                    if s[key]:
+                        parts += f", {s[key]} {key}"
+                print(parts)
             print(f"total: {res['messages']} messages indexed")
         return 0
     if sub == "forget":

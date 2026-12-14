@@ -2,7 +2,7 @@
 
 import time
 
-from . import provenance
+from . import provenance, sessions
 from .store import MemoryStore
 
 _SCOPE = "project/atlas"
@@ -35,7 +35,47 @@ def open_demo() -> MemoryStore:
                                                            "candidate_kind": "preference"})
         store.remember("The bike route runs along Westlake.", scope="project/westlake")
         store.set_block("style", "Use short sentences and metric distances.", scope="user")
+        _seed_sessions(store, now)
         return store
     except BaseException:
         store.close()
         raise
+
+
+def _seed_sessions(store: MemoryStore, now: float) -> None:
+    """Three invented conversations about the practice project (no real transcripts are read)."""
+    def thread(harness, session_id, days_ago, turns, project="/work/field-guide"):
+        base = now - days_ago * 86400
+        messages = [{"role": role, "at": base + i * 60, "text": text}
+                    for i, (role, text) in enumerate(turns)]
+        sessions.record(store, harness=harness, session_id=session_id,
+                        path=f"demo/{session_id}", messages=messages, project=project,
+                        mtime=base + len(turns) * 60)
+
+    thread("claude-code", "demo-meeting", 6, [
+        ("user", "The Friday 9 am ferry meetup clashes with the harbour survey. Can we move it?"),
+        ("assistant", "Saturday works. The tide tables give us a calm crossing mid-morning."),
+        ("user", "Let's meet at North Pier at 10 am on Saturday then."),
+        ("assistant", "Done — the field guide checklist now says Saturday 10 am at North Pier."),
+        ("user", "Also remind everyone to bring printed maps for the walking tour."),
+        ("assistant", "Added a note: Mika brings the printed maps."),
+    ])
+    thread("claude-code", "demo-offline-map", 4, [
+        ("user", "Phones lose signal on the crossing. What do we do about the trail map?"),
+        ("assistant", "An offline edition is safest — one PDF per page size, no network needed."),
+        ("user", "Good. Decide it: the trail map needs an offline edition for the ferry."),
+        ("assistant", "Recorded the decision: offline edition, letter and A5, ready before fieldwork."),
+        ("user", "Use sentence case for the headings while you're in there."),
+        ("assistant", "Headings set to sentence case throughout the guide."),
+        ("user", "And keep the blue ticket booth in the landmark list."),
+        ("assistant", "Kept: ferry terminal, blue ticket booth by the entrance."),
+    ])
+    thread("codex", "demo-timetable", 2, [
+        ("user", "The ferry timetable import dropped the last sailing again."),
+        ("assistant", "The CSV lists 6 pm as 18.00 with a dot — the parser skips it."),
+        ("user", "Fix the parser to accept both 18.00 and 18:00."),
+        ("assistant", "Patched. All sailings import now, including the 6 pm back to the mainland."),
+        ("user", "Confirm the last ferry really leaves at 6 pm."),
+        ("assistant", "Confirmed — the imported timetable ends with the 6 pm sailing."),
+        ("user", "Ship it before the next fieldwork day."),
+    ])

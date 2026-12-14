@@ -65,7 +65,6 @@ END;
 """
 
 _REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
-_USER_SKIP = re.compile(r"(<command-name>|<local-command-|Caveat:)")
 _REF = re.compile(r"^session://([^/]+)/([^#\s]+?)(?:#(\d+))?$")
 
 
@@ -116,7 +115,7 @@ def _claude_message(obj: dict, state: dict) -> dict | None:
         return None
     if obj["type"] == "user":
         text = _REMINDER.sub("", text).strip()
-        if not text or _USER_SKIP.match(text):
+        if not text or text.startswith("<") or text.startswith("Caveat:"):
             return None
     if not text.strip():
         return None
@@ -148,13 +147,13 @@ _READERS = {"claude-code": _claude_message, "codex": _codex_message}
 
 
 def _parse_file(path: Path, harness: str, offset: int):
-    """Stream messages after byte ``offset``. Returns (messages, state, consumed_bytes, skipped).
+    """Stream messages after byte ``offset``. Returns (messages, state, consumed_bytes).
 
     Lines are consumed one at a time; an incomplete or invalid-JSON final line is left for a
     later sync. ``state`` carries session_id/cwd seen on the parsed lines.
     """
     state: dict = {}
-    messages, skipped = [], 0
+    messages = []
     read = _READERS[harness]
     consumed = 0
     with open(path, "rb") as f:
@@ -169,7 +168,6 @@ def _parse_file(path: Path, harness: str, offset: int):
             try:
                 obj = json.loads(raw)
             except (ValueError, UnicodeDecodeError):
-                skipped += 1
                 if last:  # invalid JSON at EOF: retry it on the next sync
                     break
                 consumed = f.tell() - offset
@@ -181,7 +179,7 @@ def _parse_file(path: Path, harness: str, offset: int):
                     messages.append(m)
             if last:
                 break
-    return messages, state, consumed, skipped
+    return messages, state, consumed
 
 
 def _files(home: Path, harness: str):
@@ -217,7 +215,7 @@ def _adopt_or_skip(conn, harness: str, path: Path, session_id: str, size: int):
 
 def _index_file(conn, harness: str, path: Path, size: int, mtime: float) -> dict:
     """One file: skip unchanged, re-index shrunken ones, continue grown ones."""
-    stat = {"files": 1, "sessions": 0, "messages_added": 0, "skipped": 0}
+    stat = {"files": 1, "sessions": 0, "messages_added": 0, "duplicates": 0, "unreadable": 0}
     row = conn.execute("SELECT * FROM past_sessions WHERE harness=? AND path=?",
                        (harness, str(path))).fetchone()
     offset = 0
@@ -230,24 +228,21 @@ def _index_file(conn, harness: str, path: Path, size: int, mtime: float) -> dict
             row = None
         else:
             offset = row["offset"]
-    messages, state, consumed, skipped = _parse_file(path, harness, offset)
-    stat["skipped"] += skipped
+    messages, state, consumed = _parse_file(path, harness, offset)
     if row and state.get("session_id") and state["session_id"] != row["session_id"]:
         conn.execute("DELETE FROM past_sessions WHERE id=?", (row["id"],))
         row, offset = None, 0
-        messages, state, consumed, skipped = _parse_file(path, harness, 0)
-        stat["skipped"] += skipped
+        messages, state, consumed = _parse_file(path, harness, 0)
     if row is None:
         session_id = state.get("session_id") or path.stem
         adopted = _adopt_or_skip(conn, harness, path, session_id, size)
         if adopted == "duplicate":
-            stat["skipped"] += 1
+            stat["duplicates"] = 1
             return stat
         if adopted is not None:
             row, offset = adopted, adopted["offset"]
             if offset:
-                messages, state, consumed, skipped = _parse_file(path, harness, offset)
-                stat["skipped"] += skipped
+                messages, state, consumed = _parse_file(path, harness, offset)
     else:
         session_id = row["session_id"]
     if not consumed and not messages:
@@ -255,13 +250,8 @@ def _index_file(conn, harness: str, path: Path, size: int, mtime: float) -> dict
             stat["sessions"] = 1
         return stat
     if row is None:
-        first_user = next((m for m in messages if m["role"] == "user"), None)
-        title = " ".join(_clean(first_user["text"]).split())[:_TITLE_CHARS] if first_user else None
-        row_id = conn.execute(
-            "INSERT INTO past_sessions(harness, session_id, path, project, scope, title,"
-            " started_at, ended_at, size, mtime, offset, messages) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)",
-            (harness, session_id, str(path), state.get("cwd"), f"sessions/{harness}", title,
-             None, None, size, mtime, 0)).lastrowid
+        row_id = _open_session(conn, harness, session_id, str(path), state.get("cwd"),
+                               _title(messages), size, mtime)
         seq = 0
     else:
         row_id = row["id"]
@@ -270,17 +260,11 @@ def _index_file(conn, harness: str, path: Path, size: int, mtime: float) -> dict
         if state.get("cwd") and not row["project"]:
             conn.execute("UPDATE past_sessions SET project=? WHERE id=?", (state["cwd"], row_id))
         if not row["title"]:
-            first_user = next((m for m in messages if m["role"] == "user"), None)
-            if first_user:
-                conn.execute("UPDATE past_sessions SET title=? WHERE id=?",
-                             (" ".join(_clean(first_user["text"]).split())[:_TITLE_CHARS], row_id))
-    times = [m["at"] for m in messages if m["at"] is not None]
-    first_at, last_at = (min(times), max(times)) if times else (None, None)
-    for m in messages:
-        conn.execute("INSERT INTO past_messages(session, seq, role, at, text) VALUES(?,?,?,?,?)",
-                     (row_id, seq, m["role"], m["at"], _clean(m["text"])))
-        seq += 1
-        stat["messages_added"] += 1
+            title = _title(messages)
+            if title:
+                conn.execute("UPDATE past_sessions SET title=? WHERE id=?", (title, row_id))
+    added = _add_messages(conn, row_id, seq, messages)
+    first_at, last_at = _at_bounds(messages)
     conn.execute(
         "UPDATE past_sessions SET size=?, mtime=?, offset=?, messages=messages+?,"
         " started_at=CASE WHEN started_at IS NULL THEN ? ELSE started_at END,"
@@ -288,15 +272,43 @@ def _index_file(conn, harness: str, path: Path, size: int, mtime: float) -> dict
         "              WHEN ended_at IS NULL OR ? > ended_at THEN ? ELSE ended_at END"
         " WHERE id=?",
         (size, mtime, offset + consumed, len(messages), first_at, last_at, last_at, last_at, row_id))
-    stat["sessions"] = 1
+    stat["messages_added"], stat["sessions"] = added, 1
     return stat
+
+
+def _title(messages) -> str | None:
+    first_user = next((m for m in messages if m["role"] == "user"), None)
+    return " ".join(_clean(first_user["text"]).split())[:_TITLE_CHARS] if first_user else None
+
+
+def _at_bounds(messages) -> tuple:
+    times = [m["at"] for m in messages if m["at"] is not None]
+    return (min(times), max(times)) if times else (None, None)
+
+
+def _open_session(conn, harness: str, session_id: str, path: str, project: str | None,
+                  title: str | None, size: int, mtime: float) -> int:
+    return conn.execute(
+        "INSERT INTO past_sessions(harness, session_id, path, project, scope, title,"
+        " started_at, ended_at, size, mtime, offset, messages) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)",
+        (harness, session_id, path, project, f"sessions/{harness}", title,
+         None, None, size, mtime, 0)).lastrowid
+
+
+def _add_messages(conn, row_id: int, seq: int, messages) -> int:
+    for m in messages:
+        conn.execute("INSERT INTO past_messages(session, seq, role, at, text) VALUES(?,?,?,?,?)",
+                     (row_id, seq, m["role"], m["at"], _clean(m["text"])))
+        seq += 1
+    return len(messages)
 
 
 def sync(store, *, home=None, only=None) -> dict:
     """Index session transcripts under ``home`` into this store. Source files are never written."""
     base = Path(home).expanduser() if home else Path.home()
     wanted = [h for h in (only or HARNESSES) if h in HARNESSES]
-    stats = {h: {"files": 0, "sessions": 0, "messages_added": 0, "skipped": 0} for h in wanted}
+    stats = {h: {"files": 0, "sessions": 0, "messages_added": 0,
+                 "duplicates": 0, "unreadable": 0} for h in wanted}
     with store.transaction() as conn:
         _execute_schema(conn, _SCHEMA)
     for harness in wanted:
@@ -305,13 +317,46 @@ def sync(store, *, home=None, only=None) -> dict:
                 st = path.stat()
                 with store.transaction() as conn:
                     file_stats = _index_file(conn, harness, path, st.st_size, st.st_mtime)
-            except (sqlite3.Error, OSError, ValueError):
+            except (OSError, ValueError, sqlite3.IntegrityError):
                 stats[harness]["files"] += 1
-                stats[harness]["skipped"] += 1
+                stats[harness]["unreadable"] += 1
                 continue
             for k, v in file_stats.items():
                 stats[harness][k] += v
     return {"harnesses": stats, "messages": sum(s["messages_added"] for s in stats.values())}
+
+
+def record(store, *, harness: str, session_id: str, path: str, messages, project=None,
+           title=None, size=0, mtime=0.0) -> str:
+    """Insert already-parsed ``messages`` ({role, at, text}) for one session.
+
+    Same redaction, caps and FTS upkeep as ``sync``; used to seed the Studio demo.
+    ``at`` is a Unix timestamp or None. Returns the session ref.
+    """
+    if harness not in HARNESSES:
+        raise ValueError(f"unknown harness: {harness!r}")
+    prepared = [{"role": m["role"], "at": m.get("at"), "text": m["text"]} for m in messages]
+    with store.transaction() as conn:
+        _execute_schema(conn, _SCHEMA)
+        row = conn.execute("SELECT * FROM past_sessions WHERE harness=? AND session_id=?",
+                           (harness, session_id)).fetchone()
+        if row is None:
+            row_id = _open_session(conn, harness, session_id, path, project,
+                                   title or _title(prepared), size, mtime)
+            seq = 0
+        else:
+            row_id = row["id"]
+            seq = conn.execute("SELECT coalesce(max(seq), -1) + 1 FROM past_messages"
+                               " WHERE session=?", (row_id,)).fetchone()[0]
+        added = _add_messages(conn, row_id, seq, prepared)
+        first_at, last_at = _at_bounds(prepared)
+        conn.execute(
+            "UPDATE past_sessions SET messages=messages+?,"
+            " started_at=CASE WHEN started_at IS NULL THEN ? ELSE started_at END,"
+            " ended_at=CASE WHEN ? IS NULL THEN ended_at"
+            "              WHEN ended_at IS NULL OR ? > ended_at THEN ? ELSE ended_at END"
+            " WHERE id=?", (added, first_at, last_at, last_at, last_at, row_id))
+    return f"session://{harness}/{session_id}"
 
 
 def _ref(row) -> str:
@@ -406,7 +451,7 @@ def recent(store, *, harness=None, project=None, limit=10, can_read=None) -> lis
     with store._snapshot() as conn:
         if not _installed(conn):
             return []
-        where, params = ["s.harness IN (%s)" % ",".join("?" * len(picked))], list(picked)
+        where, params = ["s.messages > 0", "s.harness IN (%s)" % ",".join("?" * len(picked))], list(picked)
         if project:
             where.append("instr(coalesce(s.project,''), ?) > 0")
             params.append(project)
