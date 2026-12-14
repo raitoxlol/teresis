@@ -2,7 +2,41 @@
 
 On a project with 10,000 synthetic memories, MCP spent substantial time following a project name shared by every record. In a separate controlled run, switching off those links cut the median run's p95 from 77.87 to 49.57 ms. Every returned string happened to match. A [small counterexample](../../../tests/test_entities.py) immediately shows what the shortcut loses. Search for the billing service and the fact that its owner is on leave disappears.
 
-The engineering opportunity is to prove when following a link cannot affect the answer. Keep the path that finds the owner's absence. The results below measure the existing product and two of its settings. No proposed optimization has shipped or been timed.
+The engineering opportunity is to prove when following a link cannot affect the answer. Keep the path that finds the owner's absence. The results compare the original settings with the implemented optimizations.
+
+## Implementation results
+
+The three [optimized runs](measurements/optimized-1.json) ([second](measurements/optimized-2.json), [third](measurements/optimized-3.json)) used an archive of `41c869e` and the frozen script below. The comparison point is `2647f1c`. Medians across runs follow. The later fixes for surrogate-escaped queries, source changes, goal state and the owner interface were outside these timing runs.
+
+| Local path | First request, ms | Warm median, ms | Warm p95, ms | Warm p95 speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Hermes | 316.33 → 190.89 | 39.43 → 13.07 | 53.21 → 18.54 | 2.87× |
+| MCP | 191.74 → 125.46 | 58.72 → 25.00 | 79.95 → 35.23 | 2.27× |
+
+First-request time fell 39.7% and 34.6% respectively. Every warm-up hash, ordered response hash and mean token count matched. The workload includes an empty prefetch for one of ten prompts. The [additional checks](measurements/novel.json) include full packet details, response references, access counts and times. For the frozen prompts, 4,418 access credits agreed. These runs compare local retrieval only.
+
+The first candidate (`5419314`) reached 25.97 and 32.24 ms warm p95 in [three](measurements/candidate-1.json) [initial](measurements/candidate-2.json) [runs](measurements/candidate-3.json). The [next](measurements/recheck-1.json) [three](measurements/recheck-2.json) [runs](measurements/recheck-3.json) on `d1a55c5` after a query plan fix measured 28.70 and 41.55 ms. Both missed the 2× target. Variability on a shared laptop matters. The final change retains only lexical channel scores within a validated visible index, keyed by query hashes and candidate budget. It discards those scores when the visible index changes. The store still reads current records, handles permissions, reranks, renders and applies access credit.
+
+### New prompts and concurrent reads
+
+One paired run of [80 distinct prompts](measurements/novel.py) with no warm-up, shared project and references enabled gave the following p95s. The concurrent run used two synchronized readers of the same database, one per host, with MCP access credit disabled. No writer competed in that run.
+
+| Path | Baseline, ms | `41c869e`, ms | Ratio |
+| --- | ---: | ---: | ---: |
+| Fresh Hermes prompts | 54.514 | 28.690 | 1.90× |
+| Fresh MCP prompts | 97.112 | 41.823 | 2.32× |
+| Concurrent Hermes | 141.668 | 85.645 | 1.65× |
+| Concurrent MCP | 201.497 | 100.903 | 2.00× rounded |
+
+The 2× goal remains unmet for fresh Hermes prompts and both concurrent measurements before rounding. Response, reference and access hashes agreed in each paired run, including 3,228 credits for the single-reader novel workload. Peak process RSS there rose from 80,080 to 84,756 KiB (+5.8%). The 10,000-row import including record generation measured 2,775 and 2,864 rows/s. The timing includes Python object construction. One pair cannot establish sustained write performance.
+
+### What it costs to add guidance
+
+[The switch fixture](measurements/switch.py) uses two linked guide tasks, one named worker and a preference from two project memories. In [250 alternating pairs](measurements/switch.json) on `f1367fc`, the p95 of each enabled-minus-disabled resume time was **1.35 ms**. Measured separately, enabled p95 was 3.55 ms, disabled was 2.83 ms, and direct context lookup was 1.45 ms. This small fixture met the 2 ms overhead target. The first tick consumed 4.11 ms process CPU. Single observations for scheduling through visible work, steering the brief and the first resume after reopening were 4.07, 0.81 and 3.44 ms. The reopen timing starts after the store opens. No host startup, network, model or human review is included.
+
+To reproduce the optimized runs, replace the source revision in the Bash example below with `41c869e`. Use a fresh directory and run `python3 "$scripts/novel.py" 41c869e` once per mode, with no flag, `--frozen` or `--concurrent`. Run `PYTHONPATH=src python3 docs/research/agent-learning/measurements/switch.py` from a checkout containing persistent goals. Each fixture uses disposable databases.
+
+The larger study of at least 100 independent switches across two model families has not been run. No provider comparison, improvement in first-action quality or model-side cost reduction follows from these results.
 
 ## Baseline on 14 December 2026
 
