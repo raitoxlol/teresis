@@ -1,0 +1,90 @@
+"""Release coverage and artifact-bound outcomes for persistent goals."""
+from __future__ import annotations
+
+import uuid
+
+from . import goals, handoff
+
+
+def _key(item):
+    if not isinstance(item, dict):
+        raise ValueError("invalid check")
+    return (goals.clean(item.get("subject"), "subject", 128),
+            handoff._sha(item.get("digest"), "artifact digest"),
+            goals.identifier(item.get("check"), "check name"),
+            goals.number(item.get("width", 0), "width", high=100000))
+
+
+def manifest(project, goal, data):
+    """Freeze the denominator before testing a release."""
+    goals.check_version(goal, data)
+    c, gid = project.store._conn, goal["id"]
+    release = goals.identifier(data.get("release"), "release")
+    items = data.get("items")
+    if not isinstance(items, list) or not 1 <= len(items) <= 1000:
+        raise ValueError("declare between 1 and 1000 release checks")
+    keys = [_key(item) for item in items]
+    if len({(s, k, w) for s, d, k, w in keys}) != len(keys):
+        raise ValueError("duplicate check in release")
+    if c.execute("SELECT 1 FROM goal_checks WHERE goal=? AND release=?", (gid, release)).fetchone():
+        raise ValueError("release already registered")
+    c.executemany("INSERT INTO goal_checks(goal,revision,release,subject,digest,check_id,width)"
+                  " VALUES(?,?,?,?,?,?,?)", [(gid, goal["revision"], release, *row) for row in keys])
+    c.execute("UPDATE goals SET release=?,updated=? WHERE id=?", (release, project.store._read_time(), gid))
+    goals.event(project, goal, "manifest", {"release": release, "checks": len(keys)})
+    return {"release": release, "checks": len(keys)}
+
+
+def receipt(project, goal, data):
+    """Receipt identity is independent of the surface that forwarded the event."""
+    c, gid = project.store._conn, goal["id"]
+    origin = goals.identifier(data.get("origin"), "origin")
+    prior, identity = goals.replay(project, goal, data, "runner/" + origin)
+    if prior:
+        return prior
+    release = goals.identifier(data.get("release"), "release")
+    subject, digest, check, width = _key(data)
+    observed = goals.stamp(data.get("observed_at"))
+    now = project.store._read_time()
+    result = data.get("result")
+    if result not in ("pass", "fail") or observed > now:
+        raise ValueError("expected an observed pass or fail")
+    key = gid, release, subject, digest, check, width
+    where = "goal=? AND release=? AND subject=? AND digest=? AND check_id=? AND width=?"
+    row = c.execute("SELECT * FROM goal_checks WHERE " + where, key).fetchone()
+    if not row:
+        raise ValueError("receipt does not match a registered release check")
+    current = (release == goal["release"] and goal["status"] == "active" and row["revision"] == goal["revision"]
+               and (row["observed"] is None or observed > row["observed"]))
+    detail = dict(status="current" if current else "historical", release=release, subject=subject,
+                  digest=digest, check=check, width=width, observed_at=observed, result=result)
+    eid = goals.event(project, goal, "receipt", detail, **identity)
+    if current:
+        c.execute("UPDATE goal_checks SET result=?,observed=?,receipt=? WHERE " + where,
+                  (result, observed, eid, *key))
+        c.execute("UPDATE goals SET updated=? WHERE id=?", (now, gid))
+        criterion = f"{check} at {width}px" if width else check
+        fields = (gid, goal["revision"], release, subject, digest, criterion)
+        if result == "fail" and row["result"] != "fail":
+            c.execute("INSERT INTO goal_followups(id,goal,revision,release,subject,digest,criterion,created)"
+                      " VALUES(?,?,?,?,?,?,?,?)", (uuid.uuid4().hex, *fields, now))
+        elif result == "pass":
+            c.execute("UPDATE goal_followups SET resolved=? WHERE goal=? AND revision=? AND release=?"
+                      " AND subject=? AND digest=? AND criterion=? AND resolved IS NULL", (now, *fields))
+    return detail
+
+
+def summary(project, goal, limit):
+    c = project.store._conn
+    coverage = None
+    if goal["release"]:
+        coverage = {"pass": 0, "fail": 0, "pending": 0}
+        coverage.update(dict(c.execute("SELECT result,count(*) FROM goal_checks WHERE goal=? AND release=?"
+                                      " GROUP BY result", (goal["id"], goal["release"]))))
+    pending = []
+    if goal["status"] == "active":
+        pending = [dict(row) for row in c.execute(
+            "SELECT id,subject,criterion,created,task FROM goal_followups WHERE goal=? AND revision=? "
+            "AND resolved IS NULL AND (release IS NULL OR release=?) ORDER BY created DESC,id LIMIT ?",
+            (goal["id"], goal["revision"], goal["release"], limit))]
+    return {"coverage": coverage, "followups": pending}

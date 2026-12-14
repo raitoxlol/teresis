@@ -87,6 +87,11 @@ class Project:
             origin = provenance.ASSISTANT_TOOL if self.client else provenance.USER_TOOL
             return restore.apply(self.store, self.scope, source_id, token, client=self.client, agent=agent, origin=origin)
 
+    def goal(self, operation: str, **data) -> dict:
+        """Operate on one persistent responsibility within this project's grants."""
+        from . import goals
+        return goals.run(self, operation, data)
+
     def resume(self, *, since: str | None = None, limit: int = 5) -> dict:
         """Pins and recent work, optionally with changes. Named clients also see actionable receipts."""
         if type(limit) is not int or not 1 <= limit <= 8:
@@ -106,6 +111,9 @@ class Project:
                 changes = checkpoints.changes(self.store, self.scope, since, client=self.client, limit=limit)
                 result["changes"] = changes
                 shown.update(row["id"] for row in changes["items"])
+            from . import goals
+            if active := goals.resume(self, limit):
+                result["goals"] = active
             facts = checkpoints.highlights(self.store, self.scope, limit=limit + len(shown))
             result["highlights"] = [row for row in facts if row["id"] not in shown][:limit]
             return result

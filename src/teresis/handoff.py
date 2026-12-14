@@ -300,7 +300,14 @@ def inbox(store, scope, client, *, writable, state="open", limit=20, offset=0):
     items = []
     total = used = 0
     next_step = None
+    from . import goals
+    linked = goals.installed(store._conn)
     for item in _tasks(store, scope):
+        if linked and not _done(item):
+            try:
+                goals.guard(store, live_memory(store, scope, item["id"]))
+            except ValueError:
+                item.update(needs_recheck=True, task=None)
         if state != "all" and _done(item) != (state == "done"):
             continue
         total += 1
@@ -361,6 +368,9 @@ def run(store, scope, client, operation, args):
     supported = support(store, task_id)
     if operation in ("accept", "submit", "verify", "approve", "reject") and supported is False:
         raise ValueError("the declared task basis needs recheck")
+    if operation in ("accept", "submit", "verify", "approve", "reject"):
+        from . import goals
+        goals.guard(store, task)
     worker = offer["accepted_by"]
     if operation == "accept":
         if mode == "review" and client == offer["offered_by"]:
