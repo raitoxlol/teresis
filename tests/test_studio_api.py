@@ -665,8 +665,8 @@ class StudioSessionsTests(unittest.TestCase):
             return real_show(store, ref, **kw)
 
         with patch("teresis.sessions.show", spy):
-            self.request("sessions?ref=session://codex/c1&before=9999&after=-5")
-        self.assertEqual(seen, {"before": 50, "after": 0})  # window params clamp to 0..50
+            self.request("sessions?ref=session://codex/c1&before=99999&after=-5")
+        self.assertEqual(seen, {"before": 5000, "after": 0})  # window params clamp to 0..5000
         self.request("sessions?bogus=1", status=400)
         self.request("sessions?ref=session://codex/missing", status=400)
 
