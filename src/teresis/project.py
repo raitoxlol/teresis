@@ -95,10 +95,10 @@ class Project:
             return learning.run(self, {"id": data.get("id")}, operation, data)
         return goals.run(self, operation, data)
 
-    def goal_context(self, goal_id: str, *, family: str, model="", host="", budget=300) -> dict:
+    def goal_context(self, goal_id: str, *, family: str, model="", host="", budget=300, task=None) -> dict:
         """Host-only, versioned context selection within existing project grants."""
         from . import learning
-        return learning.context(self, {"id": goal_id}, family=family, model=model, host=host, budget=budget)
+        return learning.context(self, {"id": goal_id}, family=family, model=model, host=host, budget=budget, task=task)
 
     def resume(self, *, since: str | None = None, limit: int = 5, include_goals: bool = True) -> dict:
         """Pins and recent work, optionally with changes. Named clients also see actionable receipts."""

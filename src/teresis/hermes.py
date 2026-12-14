@@ -84,6 +84,7 @@ DEFAULTS: Dict[str, Any] = {
     "share_user_scope": False,  # True: USER facts live in the shared "user" scope (other profiles and MCP agents see them)
     "client": "",              # owner-registered client id (teresis clients): hold this profile to its grants
     "goal_id": "",
+    "goal_task": "",
     "goal_family": "",
     "goal_model": "",
     "goal_host": "",
@@ -395,6 +396,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._last_reasons: Dict[str, str] = {}  # id -> why it was injected (from the packet's reason codes)
         self._prev_reasons: Dict[str, str] = {}
         self._last_packet: Optional[_evidence.Packet] = None
+        self._last_goal = None
         self._last_error = ""
         self._turn_author = ""
         self._init_error = ""
@@ -600,6 +602,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._last_ids = []
         self._last_reasons = {}
         self._last_packet = None
+        self._last_goal = None
+        self._last_error = ""
         if not self._store:
             return ""
         try:
@@ -633,7 +637,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             return ""
         project = Project(self._store, self._scope, self._client, read_only=True)
         with self._store._snapshot():
-            goal = project.goal("show", id=self._config["goal_id"])
+            task = self._config["goal_task"] or None
+            goal = project.goal("show", id=self._config["goal_id"], **({"task": task} if task else {}))
             if goal["status"] != "active":
                 return ""
             parts = [INJECT_LEAD]
@@ -645,13 +650,38 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                 return ""
             report = "\n".join(parts)
             room = budget - (len(report)+4)//4
+            evidence = {}
             if self._config["goal_family"] and room > 0:
                 evidence = project.goal_context(goal["id"], family=self._config["goal_family"],
+                                                task=task,
                                                 model=self._server.goal_model, host=self._server.goal_host,
                                                 budget=min(room, 300))
                 if evidence["text"]:
                     report += "\n" + evidence["text"]
+            self._last_count = 1 + len(evidence.get("references", []))
+            self._last_goal = (goal["id"], goal["version"], min(room, 300), evidence)
             return report
+
+    def _why_goal(self):
+        from .project import Project
+        gid, version, budget, prior = self._last_goal
+        try:
+            project = Project(self._store, self._scope, self._client, read_only=True)
+            with project._access():
+                current = project.goal("show", id=gid)
+                if current["version"] != version or current["status"] != "active":
+                    raise ValueError("goal changed")
+                details = {"goal": gid, "version": version}
+                if prior.get("references"):
+                    live = project.goal_context(gid, family=self._config["goal_family"],
+                                                task=self._config["goal_task"] or None, budget=budget,
+                                                model=self._server.goal_model, host=self._server.goal_host)
+                    if live != prior:
+                        raise ValueError("evidence changed")
+                    details.update({k: v for k, v in live.items() if k in ("variant", "policy", "references")})
+                return json.dumps(dict(result="The host selected this ongoing goal for a continuation request.", **details))
+        except (PermissionError, ValueError):
+            return json.dumps({"result": "The earlier context is no longer available."})
 
     def recall_status(self):
         if not self._last_count or _RecallStatus is None:
@@ -1032,6 +1062,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         return _openai_schemas(self._config.get("client"))
 
     def _why_packets(self) -> str:
+        if self._last_goal:
+            return self._why_goal()
         this_ids = list(self._last_ids)
         prev_ids = [i for i in self._prev_ids if i not in set(this_ids)]
         failure = ""
@@ -1151,6 +1183,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
              "profile reads and writes only the scopes the owner granted that id; revokes apply on the next turn. "
              "Empty = no grant check (single-owner use).", "default": ""},
             {"key": "goal_id", "description": "Optional ongoing goal for continue and resume with a named client.", "default": ""},
+            {"key": "goal_task", "description": "Optional linked handoff ID. Stops guidance after a change of brief.", "default": ""},
             {"key": "goal_family", "description": "Exact task family for approved project examples.", "default": ""},
             {"key": "goal_model", "description": "Pinned model@revision for tested formats. Empty uses the default.", "default": ""},
             {"key": "goal_host", "description": "Versioned host and capability fingerprint.", "default": ""},

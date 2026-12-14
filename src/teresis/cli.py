@@ -118,6 +118,8 @@ def _open_store(args):
                 raise ValueError("no database to reopen this pair in")
             return MemoryStore(path, embedder=None, reranker=None)
         if (args.cmd in ("ask", "why", "get", "timeline", "history", "conflicts", "resume", "changes", "citations")
+                or (args.cmd == "goal" and args.operation in ("list", "show", "history", "queue", "review",
+                                                              "context", "evaluate", "preview", "metrics"))
                 or (args.cmd == "handoff" and args.operation in ("list", "resume"))
                 or (args.cmd == "blocks" and args.action in ("list", "get"))
                 or (args.cmd == "decision" and args.operation != "record")

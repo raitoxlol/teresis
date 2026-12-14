@@ -1103,8 +1103,8 @@ class Server:
                     "impact": {"replace_with", "limit", "offset"},
                     "changes": {"limit", "offset"}, "reject": {"feedback"}}.get(op, set())
         if name == "memory_goal":
-            optional = {"list": {"limit"}, "history": {"limit", "cursor"}, "context": {"budget"},
-                        "evaluate": {"exception_present"}, "progress": {"done", "failed", "waiting", "next_check"}
+            optional = {"list": {"limit"}, "show": {"task"}, "history": {"limit", "cursor"}, "context": {"budget", "task"},
+                        "evaluate": {"exception_present", "task"}, "progress": {"done", "failed", "waiting", "next_check"}
                         }.get(op, set())
         if op == "submit" and name == "memory_handoff":
             optional = {"task_version"}
@@ -1515,6 +1515,8 @@ class Server:
             if "helpful" not in a and not a.get("outcome"):
                 raise ValueError("memory_feedback needs helpful or outcome")
             agent, session = self.reporter() if self.reporter else (None, None)
+            if self.client and a.get("outcome") == "wrong_here":
+                agent = self.client
             r = s.feedback(a["id"], bool(a.get("helpful", a.get("outcome") == "helped")), by=self._agent(a),
                            outcome=a.get("outcome"), agent=agent, session=session, where=self.write_scope,
                            trusted_by=False)

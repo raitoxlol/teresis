@@ -14,7 +14,7 @@ from .schema import _execute_schema
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS goal_jobs (
  id TEXT PRIMARY KEY, goal TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
- version INTEGER NOT NULL, revision INTEGER NOT NULL, kind TEXT NOT NULL, event_id TEXT NOT NULL,
+ version INTEGER NOT NULL, revision INTEGER NOT NULL, capture INTEGER NOT NULL, kind TEXT NOT NULL, event_id TEXT NOT NULL,
  payload TEXT NOT NULL, due REAL NOT NULL, max_cost INTEGER NOT NULL,
  state TEXT NOT NULL DEFAULT 'ready', attempt INTEGER NOT NULL DEFAULT 0,
  lease TEXT, expires REAL, billing_day TEXT, reserved INTEGER NOT NULL DEFAULT 0,
@@ -40,8 +40,8 @@ def _queue(c, goal, kind, key, payload, due, cost=0):
             raise ValueError("conflicting work for an existing event")
         return row["id"]
     job = uuid.uuid4().hex
-    c.execute("INSERT INTO goal_jobs(id,goal,version,revision,kind,event_id,payload,due,max_cost) VALUES(?,?,?,?,?,?,?,?,?)",
-              (job, goal["id"], goal["version"], goal["revision"], kind, key, encoded, due, cost))
+    c.execute("INSERT INTO goal_jobs(id,goal,version,revision,capture,kind,event_id,payload,due,max_cost) VALUES(?,?,?,?,?,?,?,?,?,?)",
+              (job, goal["id"], goal["version"], goal["revision"], goal["learning"], kind, key, encoded, due, cost))
     return job
 
 
@@ -174,7 +174,7 @@ def finish(project, ticket, *, cost=0):
         state = "done" if current else "cancelled"
         if row["kind"] in ("receipt", "preview"):
             from .goal_checks import receipt
-            receipt(project, goal, _evaluate({"kind": row["kind"], "payload": payload}))
+            receipt(project, goal, _evaluate({"kind": row["kind"], "payload": payload}), capture=row["capture"])
         elif current:
             reason = payload["reason"]
             if row["kind"] == "periodic":

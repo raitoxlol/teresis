@@ -40,7 +40,7 @@ def manifest(project, goal, data):
     return {"release": release, "checks": len(keys)}
 
 
-def receipt(project, goal, data):
+def receipt(project, goal, data, *, capture=True):
     """Receipt identity is independent of the surface that forwarded the event."""
     c, gid = project.store._conn, goal["id"]
     origin = goals.identifier(data.get("origin"), "origin")
@@ -59,9 +59,11 @@ def receipt(project, goal, data):
     row = c.execute("SELECT * FROM goal_checks WHERE " + where, key).fetchone()
     if not row:
         raise ValueError("receipt does not match a registered release check")
-    current = (release == goal["release"] and goal["status"] == "active" and row["revision"] == goal["revision"]
+    current = (row["result"] != "withdrawn" and release == goal["release"] and goal["status"] == "active"
+               and row["revision"] == goal["revision"]
                and (row["observed"] is None or observed > row["observed"]))
     detail = dict(status="current" if current else "historical", release=release, subject=subject,
+                  capture=bool(capture and goal["learning"] and data.get("capture", True) is True),
                   digest=digest, check=check, width=width, observed_at=observed, result=result)
     if "measured" in data:
         measured = goals.number(data["measured"], "measured width", high=1000000)
@@ -77,7 +79,7 @@ def receipt(project, goal, data):
 def reconcile(project, goal):
     """Bring late, valid evidence forward after a pause, preserving the original receipt."""
     c = project.store._conn
-    for row in c.execute("SELECT * FROM goal_checks WHERE goal=? AND revision=? AND release=?",
+    for row in c.execute("SELECT * FROM goal_checks WHERE goal=? AND revision=? AND release=? AND result!='withdrawn'",
                          (goal["id"], goal["revision"], goal["release"])).fetchall():
         recent = c.execute(
             "SELECT id,detail FROM goal_events WHERE goal=? AND revision=? AND kind='receipt' "
@@ -113,7 +115,7 @@ def _apply(project, goal, detail, eid, row):
     elif result == "pass":
         c.execute("UPDATE goal_followups SET resolved=? WHERE goal=? AND revision=? AND release=?"
                   " AND subject=? AND digest=? AND criterion=? AND resolved IS NULL", (now, *fields))
-        if goal["learning"] and "measured" in detail:
+        if goal["learning"] and detail["capture"] and "measured" in detail:
             from .learning.procedures import observe
             observe(project, goal, detail, eid)
 

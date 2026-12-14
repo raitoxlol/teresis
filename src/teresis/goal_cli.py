@@ -13,14 +13,14 @@ from .rendering import prompt_text
 def parser(p):
     p.add_argument("operation", choices=sorted({
         "create", "show", "list", "edit", "pause", "activate", "close", "delete", "link",
-        "progress", "release", "transfer", "manifest", "receipt", "history", "queue", "schedule",
+        "progress", "release", "transfer", "steer", "manifest", "receipt", "history", "queue", "schedule",
         "tick", "watch", "reconcile", *learning.OPERATIONS}))
     p.add_argument("id", nargs="?", help="goal ID")
     p.add_argument("--input", help="read operation fields from a JSON file or - for stdin")
     p.add_argument("--inbox", help="local JSON check batch for tick or watch")
     p.add_argument("--learning", action=argparse.BooleanOptionalAction, default=None,
                    help="enable local evidence capture and approved guidance for this goal")
-    for name in ("outcome", "metric", "timezone", "task", "event-id", "done", "failed", "waiting", "next-check",
+    for name in ("outcome", "metric", "timezone", "task", "brief", "event-id", "done", "failed", "waiting", "next-check",
                  "to", "source", "family", "facet", "selected", "alternative", "example", "exception", "reason",
                  "proposal", "followup", "sample", "policy", "cursor", "job", "observed"):
         p.add_argument("--" + name)
@@ -31,10 +31,12 @@ def parser(p):
 
 def lines(goal):
     title = prompt_text(goal["outcome"])
-    yield f"Goal [{goal['id']}] · {title} · {goal['status']} · v{goal['version']}"
+    yield f"Goal [{goal['id']}] · {title} · {goal.get('display_status', goal['status'])} · v{goal['version']}"
     yield f"  Measure · {prompt_text(goal['metric'])}"
     if coverage := goal.get("coverage"):
         yield f"  {goal['release']} · {coverage['pass']} passed · {coverage['fail']} failed · {coverage['pending']} pending"
+        if coverage.get("withdrawn"):
+            yield f"  Coverage changed · {coverage['withdrawn']} withdrawn"
     for pending in goal.get("followups", ()):
         yield f"  Review [{pending['id']}] · {pending['subject']} · {pending['criterion']}"
     for task in goal.get("tasks", ()):

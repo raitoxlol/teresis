@@ -186,3 +186,47 @@ class Learning(GoalCase):
         with MemoryStore(backup, embedder=None) as copied:
             self.assertFalse(copied.project(self.scope).goal("context", id=self.gid, family="public guide")["text"])
         self.assertIn("single column", self.context()["text"])
+
+    def test_task_bound_context_stops_after_only_that_brief_changes(self):
+        self.approve()
+        a, b = self.offer("Guide A"), self.offer("Guide B")
+        self.assertIn("single column", self.context(task=b)["text"])
+        self.call("steer", task=b, version=1, brief="Print edition")
+        self.assertFalse(self.context(task=b)["text"])
+        self.assertIn("single column", self.context(task=a)["text"])
+        self.assertFalse(self.context(task="missing")["text"])
+
+    def test_named_hermes_feedback_changes_only_that_clients_guidance(self):
+        from teresis.hermes import TeresisMemoryProvider
+        p = self.approve()
+        client = TeresisMemoryProvider({"db_path": str(self.path), "scope": self.scope, "client": "first",
+                                        "goal_id": self.gid, "goal_family": "public guide"})
+        client.initialize("one", hermes_home=str(self.path.parent))
+        self.addCleanup(client.shutdown)
+        self.assertIn("single column", client.prefetch("continue"))
+        self.assertIn(p["id"], client.handle_tool_call("memory_why", {}))
+        client.handle_tool_call("memory_feedback", {"outcome": "wrong_here", "id": p["sources"][0]["id"]})
+        self.assertNotIn("single column", client.prefetch("continue"))
+        self.assertIn("single column", self.context()["text"])
+        clients.revoke(self.s, "first", self.scope)
+        self.assertNotIn(self.gid, client.handle_tool_call("memory_why", {}))
+
+    def test_opted_out_arrival_cannot_be_backfilled_after_capture_resumes(self):
+        import json
+        src = self.s.remember("Phone guides", scope=self.scope).id
+        definition = dict(source=src, family="public guide", when="Mobile preview")
+        key = dict(subject="introduction", check="captions", width=360)
+        self.call("manifest", version=2, release="a", items=[dict(key, digest="a"*64, learn=definition)])
+        self.call("edit", version=2, learning=False)
+        path = self.path.parent / "batch"
+        path.write_text(json.dumps([dict(key, id=self.gid, digest="a"*64, release="a", event_id="a",
+                                         observed_at=self.now, origin="ci", widths=[430])]))
+        goal_runner.ingest(self.owner, path)
+        self.call("edit", version=3, learning=True)
+        goal_runner.tick(self.owner)
+        self.now += 1
+        self.call("manifest", version=4, release="b", items=[dict(key, digest="b"*64, learn=definition)])
+        self.call("receipt", **key, release="b", digest="b"*64, result="pass", event_id="b",
+                  observed_at=self.now, origin="ci", measured=340)
+        self.assertFalse(self.call("learn")["created"])
+        self.assertFalse(self.call("review")["samples"])

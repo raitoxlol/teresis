@@ -117,7 +117,7 @@ def _line(row, variant):
     return f"- {rendering.prompt_text(text)} (approval {row['id']})"
 
 
-def context(project, goal, *, family, model="", host="", budget=300):
+def context(project, goal, *, family, model="", host="", budget=300, task=None):
     """The host supplies model and host identity independently of the query."""
     family = goals.clean(family, "family", 80).casefold()
     budget = goals.number(budget, "budget", 0, 4000)
@@ -126,6 +126,8 @@ def context(project, goal, *, family, model="", host="", budget=300):
         c = project.store._conn
         current = goals.load(project, goal["id"])
         if current["status"] != "active" or not current["learning"] or not evidence.installed(c):
+            return result
+        if task is not None and not goals.supported_task(project, current, task):
             return result
         eligible = []
         for row in c.execute("SELECT * FROM learn_versions WHERE goal=? AND revision=? AND family=? "
@@ -156,9 +158,9 @@ def run(project, goal, operation, data):
     if project.client and operation not in CLIENT_READS:
         raise PermissionError("use local owner review for learning changes")
     if operation == "context":
-        if data.keys() - {"id", "family", "budget"}:
+        if data.keys() - {"id", "family", "budget", "task"}:
             raise ValueError("model identity belongs to the host")
-        return context(project, goal, family=data.get("family"), budget=data.get("budget", 300))
+        return context(project, goal, family=data.get("family"), budget=data.get("budget", 300), task=data.get("task"))
     if operation == "learn":
         return process(project, goal)
     if operation == "compare":
@@ -181,6 +183,8 @@ def run(project, goal, operation, data):
         if operation in ("approve", "reject", "revoke"):
             return _change(project, current, operation, data)
         if operation == "evaluate":
+            if "task" in data and not goals.supported_task(project, current, data["task"]):
+                return {"status": "not_applicable"}
             row = _proposal(project, current, data.get("proposal"))
             if row["status"] != "active" or row["kind"] != "attempt" or not evidence.sources(project, row["id"]):
                 return {"status": "not_applicable"}

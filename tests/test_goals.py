@@ -77,7 +77,7 @@ class Goals(GoalCase):
         self.call("pause", version=1)
         with self.assertRaises(ValueError):
             self.handoff("submit", "next", task, content="Not while paused")
-        self.assertNotEqual(Project(self.s, self.scope, "next").resume()["next"]["action"], "submit")
+        self.assertIsNone(Project(self.s, self.scope, "next").resume()["next"])
         self.call("activate", version=2)
         self.handoff("submit", "next", task, content="Fresh draft")
         with self.assertRaises(ValueError):
@@ -196,4 +196,18 @@ class Goals(GoalCase):
         self.call("receipt", event_id="two", result="pass", observed_at=self.now, **data)
         with self.assertRaises(ValueError):
             self.handoff("accept", "first", task)
+        with self.assertRaises(ValueError):
+            self.call("transfer", task=task, version=1, to="next")
         self.assertTrue(self.call("show")["tasks"][0]["needs_recheck"])
+
+    def test_task_lookup_survives_a_full_first_page(self):
+        early = self.offer("First offer")
+        for i in range(12):
+            self.now += 1
+            self.offer(f"Later offer {i}")
+        self.assertTrue(self.call("show")["more_tasks"])
+        single = self.call("show", "first", task=early)
+        self.assertEqual([(t["id"], t["version"]) for t in single["tasks"]], [(early, 1)])
+        self.call("edit", version=1, outcome="Printed guides only")
+        with self.assertRaisesRegex(ValueError, "revision"):
+            self.call("link", task=early, revision=1)

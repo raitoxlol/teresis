@@ -91,7 +91,7 @@ def resume_text(report):
         tasks = report["handoffs"]
         lines.append(f"Open handoffs · {tasks['total']}")
         for item in tasks["items"]:
-            title = item["task"] or "supporting evidence changed"
+            title = item["task"] or ("goal work stopped" if item.get("stopped") else "supporting evidence changed")
             lines.append(f"  [{item['id']}] {item['action']} · {title}")
     if "changes" in report:
         lines.append(changes_text(report["changes"]))

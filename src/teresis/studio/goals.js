@@ -31,6 +31,7 @@ function taskDetail(t) {
     ${r ? `${Object.entries({done: "Reported", failed: "Failed", waiting: "Waiting", next_check: "Next check"})
       .filter(([key]) => r[key]).map(([key, title]) => `<p><strong>${title}</strong> ${esc(r[key])}</p>`).join("")}
       <div class="actions">${goalButton("progress", "Save progress", t.id)}
+      ${goalButton("steer", "Change brief", t.id)}
       ${["planned", "failed"].includes(t.status) ? goalButton("transfer", "Transfer", t.id) : ""}</div>` : ""}
   </article>`;
 }
@@ -124,9 +125,13 @@ async function openGoal(scope, id) {
           "Save choice", f => write(op, {...Object.fromEntries(f), event_id, revision: g.revision, version: g.version}));
       }
       if (op === "link") return actionForm("Link handoff", fields("task", "Open handoff task ID"),
-        "Link", f => write(op, {task: f.get("task"), followup: key || undefined}));
+        "Link", f => write(op, {task: f.get("task"), revision: g.revision, followup: key || undefined}));
       if (op === "transfer") return actionForm("Transfer work", fields("to", "New worker’s client ID"), "Transfer",
         f => write(op, {task: key, version: task.version, to: f.get("to")}));
+      if (op === "steer") return actionForm("Change brief",
+        "<p>Stop this handoff and mark linked checks as withdrawn. A new offer will need review.</p>" +
+        fields("brief", "Updated brief"), "Stop and revise",
+        f => write(op, {task: key, version: task.version, brief: f.get("brief")}));
       if (op === "progress") {
         const event_id = crypto.randomUUID();
         return actionForm("Save progress", Object.entries({done: "Completed", failed: "Failed approach",

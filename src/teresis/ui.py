@@ -168,7 +168,7 @@ def _project_post(store, path, body):
     operation = body.get("operation")
     if path == "/api/goals":
         if operation not in ("create", "edit", "pause", "activate", "close", "link", "transfer",
-                             "progress", "choice", "learn", "approve", "reject", "revoke", "exclude",
+                             "progress", "steer", "choice", "learn", "approve", "reject", "revoke", "exclude",
                              "publish", "revert"):
             raise ValueError("unsupported Studio goal operation")
         return project.goal(operation, **{k: v for k, v in body.items() if k not in ("operation", "scope")})

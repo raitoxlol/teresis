@@ -231,18 +231,38 @@ def guard(store, task, *, allow_wait=False):
     return None
 
 
+def supported_task(project, goal, task):
+    """Match the current binding, decision premises and workflow state in the caller's snapshot."""
+    store = project.store
+    if not store._conn.execute("SELECT 1 FROM goal_tasks WHERE goal=? AND revision=? AND task=?",
+                               (goal["id"], goal["revision"], identifier(task, "task"))).fetchone():
+        return False
+    try:
+        guard(store, handoff.live_memory(store, project.scope, task))
+    except ValueError:
+        return False
+    return any(item["id"] == task and not item["needs_recheck"] and not handoff._done(item)
+               for item in handoff._tasks(store, project.scope, task))
+
+
 def _work(project, goal, op, data):
     store, gid = project.store, goal["id"]
     c, now = store._conn, store._read_time()
     task = identifier(data.get("task"), "task")
-    item = next((row for row in handoff._tasks(store, project.scope) if row["id"] == task), None)
+    item = next(handoff._tasks(store, project.scope, task), None)
     if not item or item["needs_recheck"] or handoff._done(item):
         raise ValueError("expected an open, supported handoff in this project")
     offer = c.execute("SELECT * FROM handoffs WHERE task_id=?", (task,)).fetchone()
     row = c.execute("SELECT * FROM goal_tasks WHERE task=?", (task,)).fetchone()
+    if row and _resolved(c, task):
+        raise ValueError("the linked follow-up is no longer current")
     if op == "link":
+        if "revision" in data and number(data["revision"], "revision") != goal["revision"]:
+            raise ValueError("the goal revision changed, review the offer again")
         if row and row["goal"] != gid:
             raise ValueError("task already belongs to another goal")
+        if row and not row["revision"]:
+            raise ValueError("use a new offer for a changed brief")
         if data.get("followup"):
             updated = c.execute("UPDATE goal_followups SET task=? WHERE id=? AND goal=? AND revision=?"
                                 " AND resolved IS NULL AND (task IS NULL OR task=?) AND (release IS NULL OR release=?)",
@@ -274,7 +294,19 @@ def _work(project, goal, op, data):
             return prior
     check_version(row, data)
     response = dict(task=task, version=row["version"] + 1)
-    if op == "progress":
+    if op == "steer":
+        # Offers are immutable. Retire this assignment and ask for a new reviewed offer.
+        brief = clean(data.get("brief"), "updated task brief")
+        response["followup"] = uuid.uuid4().hex
+        c.execute("UPDATE goal_tasks SET revision=0,progress='{}' WHERE task=?", (task,))
+        c.execute("UPDATE goal_checks SET result='withdrawn' WHERE goal=? AND release=? "
+                  "AND (subject,digest) IN (SELECT subject,digest FROM goal_followups WHERE task=? "
+                  "AND release=? AND resolved IS NULL)", (gid, goal["release"], task, goal["release"]))
+        c.execute("UPDATE goal_followups SET resolved=? WHERE task=? AND resolved IS NULL", (now, task))
+        c.execute("INSERT INTO goal_followups(id,goal,revision,subject,criterion,created) VALUES(?,?,?,?,?,?)",
+                  (response["followup"], gid, goal["revision"], brief, "Review changed brief", now))
+        event(project, goal, op, dict(response, brief=brief), task=task)
+    elif op == "progress":
         fields = json.loads(row["progress"])
         if not data.keys() & {"done", "failed", "next_check", "waiting"}:
             raise ValueError("include completed work, a failure, a check or a pending question")
@@ -300,6 +332,7 @@ def _work(project, goal, op, data):
         response.update(previous=offer["accepted_by"], owner=target)
         event(project, goal, op, response, task=task)
     c.execute("UPDATE goal_tasks SET version=?,updated=? WHERE task=?", (response["version"], now, task))
+    c.execute("UPDATE goals SET updated=? WHERE id=?", (now, gid))
     return response
 
 
@@ -325,15 +358,18 @@ def _history(project, goal, data):
     return dict(events=events, more=len(rows) > limit, cursor=events[-1]["id"] if events else data.get("cursor"))
 
 
-def _view(project, goal, *, limit=12):
+def _view(project, goal, *, limit=12, task=None):
     from . import goal_checks
     c = project.store._conn
     result = dict(goal)
     tasks = []
-    links = c.execute("SELECT t.* FROM goal_tasks t "
-                      "WHERE t.goal=? ORDER BY t.updated DESC,t.task LIMIT ?", (goal["id"], limit)).fetchall()
+    links = c.execute("SELECT t.* FROM goal_tasks t WHERE t.goal=? AND (? IS NULL OR t.task=?) "
+                      "ORDER BY t.updated DESC,t.task LIMIT ?", (goal["id"], task, task, limit + 1)).fetchall()
+    if len(links) > limit:
+        result["more_tasks"] = True
+        links = links[:limit]
     if links:
-        items = {r["id"]: r for r in handoff._tasks(project.store, project.scope)}
+        items = {r["id"]: r for r in handoff._tasks(project.store, project.scope, [t["task"] for t in links])}
         for row in links:
             item = items.get(row["task"])
             if not item:
@@ -343,9 +379,17 @@ def _view(project, goal, *, limit=12):
             task = dict(id=row["task"], version=row["version"], owner=item["accepted_by"],
                         needs_recheck=blocked, status=item["status"])
             if not blocked and not handoff._done(item):
-                task.update(title=item["task"], reported=json.loads(row["progress"]))
+                reported = json.loads(row["progress"])
+                if reported.get("waiting"):
+                    reported.pop("next_check", None)
+                task.update(title=item["task"], reported=reported)
             tasks.append(task)
     result.update(tasks=tasks, **goal_checks.summary(project, goal, limit))
+    pending = [t for t in tasks if "reported" in t]
+    if (pending and all(t["reported"].get("waiting") for t in pending) and not result["followups"]
+            and (goal["next_due"] is None or goal["next_due"] > project.store._read_time())
+            and not result.get("more_tasks")):
+        result["display_status"] = "waiting"
     if project.client:
         for key in ("daily_cap", "timezone", "learning"):
             result.pop(key, None)
@@ -378,7 +422,7 @@ def run(project, operation: str, data: dict) -> dict:
             return _configure(project, operation, data)
         goal = load(project, data.get("id"))
         if operation == "show":
-            return _view(project, goal)
+            return _view(project, goal, task=identifier(data["task"], "task") if "task" in data else None)
         if operation == "history":
             return _history(project, goal, data)
         if operation in ("queue", "schedule", "reconcile"):
@@ -406,6 +450,6 @@ def run(project, operation: str, data: dict) -> dict:
         if operation == "manifest":
             from .goal_checks import manifest
             return manifest(project, goal, data)
-        if operation in ("link", "progress", "release", "transfer"):
+        if operation in ("link", "progress", "release", "transfer", "steer"):
             return _work(project, goal, operation, data)
         raise ValueError("unknown goal operation")

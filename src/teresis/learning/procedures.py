@@ -53,7 +53,8 @@ def observe(project, goal, detail, eid):
     if not earlier:
         return
     prior = json.loads(earlier["detail"])
-    if "measured" not in prior or prior["result"] != "fail" or prior["digest"] == detail["digest"]:
+    if (not prior.get("capture") or "measured" not in prior or prior["result"] != "fail"
+            or prior["digest"] == detail["digest"]):
         return
     root = hashlib.sha256(json.dumps(key[2:]).encode()).hexdigest()
     evidence.capture(project, goal, "attempt", dict(

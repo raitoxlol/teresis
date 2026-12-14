@@ -227,7 +227,7 @@ def _review(conn, offer, client, operation, args):
     return saved
 
 
-def _tasks(store, scope):
+def _tasks(store, scope, task_id=None):
     """Stream safe, current offers and their latest attempt in deterministic order."""
     from .decisions import support_reader
 
@@ -237,7 +237,9 @@ def _tasks(store, scope):
     support = support_reader(store, now)
     # Drive the join from the small set of offers. Otherwise the timeline
     # index can make SQLite visit every ordinary memory in the project.
-    rows = store._conn.execute("""
+    ids = (task_id,) if isinstance(task_id, str) else task_id or ()
+    target = "AND h.task_id IN (" + ",".join("?" for _ in ids) + ")" if ids else ""
+    rows = store._conn.execute(f"""
         SELECT h.*, m.id, m.scope, m.kind, m.source, m.meta, m.content AS task,
                a.artifact_id, a.content, a.sha256, a.status, a.checked_by
         FROM handoffs h CROSS JOIN memories m ON h.task_id=m.id
@@ -245,8 +247,8 @@ def _tasks(store, scope):
             SELECT MAX(attempt) FROM handoff_artifacts WHERE task_id=h.task_id)
         WHERE m.scope=? AND m.superseded_by IS NULL AND m.deleted_at IS NULL
           AND (m.expires_at IS NULL OR m.expires_at>?)
-        ORDER BY m.created_at, m.id
-    """, (scope, now))
+        {target} ORDER BY m.created_at, m.id
+    """, (scope, now, *ids))
     for row in rows:
         if not isinstance(row["task"], str) or row["task_sha256"] != digest(row["task"]):
             continue
@@ -270,6 +272,8 @@ def _done(item):
 
 
 def _action(item, client, writable):
+    if item.get("stopped"):
+        return "wait"
     if item["needs_recheck"]:
         return "inspect"
     if _done(item):
@@ -303,14 +307,16 @@ def inbox(store, scope, client, *, writable, state="open", limit=20, offset=0):
     total = used = 0
     next_step = None
     from . import goals
-    linked = goals.installed(store._conn)
+    linked = {r[0] for r in store._conn.execute(
+        "SELECT t.task FROM goals g JOIN goal_tasks t ON t.goal=g.id WHERE g.scope=?", (scope,)
+    )} if goals.installed(store._conn) else set()
     for item in _tasks(store, scope):
-        if linked and not _done(item):
+        if item["id"] in linked and not _done(item):
             try:
                 if goals.guard(store, live_memory(store, scope, item["id"]), allow_wait=True):
                     item["waiting"] = True
             except ValueError:
-                item.update(needs_recheck=True, task=None)
+                item.update(needs_recheck=True, task=None, stopped=True)
         if state != "all" and _done(item) != (state == "done"):
             continue
         total += 1

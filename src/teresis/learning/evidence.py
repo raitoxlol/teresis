@@ -99,7 +99,7 @@ def _attempt(project, goal, data):
     failed, passed = runs
     if (failed["result"] != "fail" or passed["result"] != "pass" or failed["observed_at"] >= passed["observed_at"]
             or any(failed[k] != passed[k] for k in ("subject", "check", "width"))
-            or any(r["status"] != "current" for r in runs)):
+            or any(r["status"] != "current" or not r.get("capture") for r in runs)):
         raise ValueError("expected an earlier failure and later pass on the same check")
     how = data.get("how")
     if not isinstance(how, list) or not 1 <= len(how) <= 12:
