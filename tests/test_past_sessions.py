@@ -544,6 +544,14 @@ class HermesTests(Base):
         self.assertEqual(data["messages"][-1]["text"], "late note on razorbill fares")
         self.assertEqual(data["messages"][-1]["seq"], 3)
 
+    def test_hermes_home_with_space_and_hash_in_path(self):
+        odd = Path(self.tmp.name) / "my home #1"
+        (odd / ".hermes").mkdir(parents=True)
+        hermes_state_db(odd / ".hermes/state.db")
+        res = sessions.sync(self.s, home=odd)
+        self.assertEqual(res["harnesses"]["hermes"]["messages_added"], 5)
+        self.assertTrue(sessions.search(self.s, "puffin crossing"))
+
     def test_hermes_source_bytes_unchanged(self):
         before = self.state.read_bytes()
         self.sync()
@@ -624,6 +632,12 @@ class RefreshTests(Base):
         _, data = self.mcp("agent-z").call_tool("memory_sessions", {"op": "search", "query": "guillemot"})
         self.assertEqual(data["sessions"], [])
         self.assertEqual(sessions.search(self.s, "guillemot"), [])
+
+    def test_refresh_returns_none_when_the_store_is_busy(self):
+        self.sync()
+        with patch.object(sessions, "sync", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertIsNone(sessions.refresh(self.s, max_age=0))
+        self.assertTrue(sessions.search(self.s, "tide"))
 
     def test_resync_fast_path_skips_unchanged_files(self):
         self.sync()

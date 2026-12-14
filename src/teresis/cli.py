@@ -506,7 +506,6 @@ def _sessions_command(store, args, can_read) -> int:
         print(json.dumps(out) if args.json else f"forgot {n} session{'s' if n != 1 else ''}")
         return 0
     if sub == "search":
-        _sessions.refresh(store)
         hits = _sessions.search(store, args.query, harness=args.harness, project=args.project,
                                 since=args.since, until=args.until, limit=args.limit, can_read=can_read)
         if args.json:
@@ -519,7 +518,6 @@ def _sessions_command(store, args, can_read) -> int:
                 print(f"{h['at'] or '?'} · {h['harness']} · {project}\n{h['snippet']}\n{h['ref']}")
         return 0
     if sub == "list":
-        _sessions.refresh(store)
         rows = _sessions.recent(store, harness=args.harness, project=args.project,
                                 limit=args.limit, can_read=can_read)
         if args.json:
@@ -532,7 +530,6 @@ def _sessions_command(store, args, can_read) -> int:
                 print(f"{_sessions._iso(r['ended_at']) or '?'} · {r['harness']} · {project} · "
                       f"{r['messages']} msgs  {r['title'] or ''}\n{r['ref']}")
         return 0
-    _sessions.refresh(store)
     data = _sessions.show(store, args.ref, before=args.before, after=args.after, can_read=can_read)
     if args.json:
         print(json.dumps(data, indent=2))
@@ -781,7 +778,7 @@ def build_parser() -> argparse.ArgumentParser:
     clx = cl_sub.add_parser("remove", help="forget the client; launches that name it are refused", parents=[common])
     clx.add_argument("client")
 
-    se = sub.add_parser("sessions", help="index and search past Claude Code/Codex sessions on this machine")
+    se = sub.add_parser("sessions", help="index and search past Claude Code, Codex and Hermes sessions on this machine")
     se_sub = se.add_subparsers(dest="sessions_cmd", required=True)
     ssy = se_sub.add_parser("sync", help="index session transcripts under --home (owner only)",
                             parents=[common])

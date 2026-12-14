@@ -1,11 +1,11 @@
-"""Past coding-agent sessions (Claude Code, Codex) indexed into the local store.
+"""Past coding-agent sessions (Claude Code, Codex, Hermes) indexed into the local store.
 
 The owner runs ``teresis sessions sync``: transcripts already under ``~/.claude`` and
-``~/.codex`` and Hermes ``state.db`` files are read (never modified), secret-redacted,
-and stored in ``past_*`` tables
-separate from ``memories``. Named clients need a read grant on ``sessions/<harness>``;
-a grant on ``sessions`` covers both harnesses. The tables are created lazily by sync —
-read paths return empty on a store that never synced.
+``~/.codex`` and the ``state.db`` files under ``~/.hermes`` are read (never modified),
+secret-redacted, and stored in ``past_*`` tables separate from ``memories``. Named
+clients need a read grant on ``sessions/<harness>``; a grant on ``sessions`` covers
+every harness. The tables are created lazily by sync — read paths return empty on a
+store that never synced.
 """
 
 from __future__ import annotations
@@ -332,7 +332,7 @@ def _index_hermes(conn, db_path: Path) -> dict:
     offsets = {r["session_id"]: r["offset"] for r in conn.execute(
         "SELECT session_id, offset FROM past_sessions WHERE harness='hermes'")}
     try:  # phase 1: read the source; any source-side failure counts the whole db unreadable
-        src = sqlite3.connect(f"file:{str(db_path).replace('?', '%3f')}?mode=ro", uri=True)
+        src = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
         try:
             src.row_factory = sqlite3.Row
             summary_col = any(r[1] == "_compressed_summary"
@@ -653,15 +653,18 @@ def refresh(store, *, max_age: float = 60.0) -> dict | None:
         return None
     _REFRESHED[key] = now
     merged = {"harnesses": {}, "messages": 0}
-    for row in rows:
-        if not Path(row["home"]).is_dir():
-            continue
-        res = sync(store, home=row["home"], only=row["harnesses"].split(","))
-        merged["messages"] += res["messages"]
-        for h, s in res["harnesses"].items():
-            acc = merged["harnesses"].setdefault(h, dict.fromkeys(s, 0))
-            for k, v in s.items():
-                acc[k] += v
+    try:
+        for row in rows:
+            if not Path(row["home"]).is_dir():
+                continue
+            res = sync(store, home=row["home"], only=row["harnesses"].split(","))
+            merged["messages"] += res["messages"]
+            for h, s in res["harnesses"].items():
+                acc = merged["harnesses"].setdefault(h, dict.fromkeys(s, 0))
+                for k, v in s.items():
+                    acc[k] += v
+    except sqlite3.OperationalError:
+        return None
     return merged
 
 

@@ -1,13 +1,15 @@
 # Past sessions
 
 Teresis can search the coding sessions already on this machine.
-`teresis sessions sync` reads Claude Code and Codex transcripts and Hermes
-`state.db` files from your home directory and indexes them into the same memory
-file your agent already uses. After that first sync, searches pick up new
-sessions by themselves; a refresh runs at most once a minute. The agent
-searches them with the `memory_sessions` tool and opens the conversation
-around any hit. Works with Hermes Agent; also works with Claude Code, Codex
-and Cursor through MCP.
+`teresis sessions sync` reads Claude Code and Codex transcripts and the Hermes
+`state.db` files (`~/.hermes/state.db` and `~/.hermes/profiles/*/state.db`) and
+indexes them into the same memory file your agent already uses. After that
+first sync, the `memory_sessions` tool and the Studio Sessions page pick up new
+sessions by themselves, at most once a minute. The CLI read commands never
+write, so run `teresis sessions sync` again before a CLI search if you need the
+newest messages. The agent searches past sessions with `memory_sessions` and
+opens the conversation around any hit. Works with Hermes Agent; also works
+with Claude Code, Codex and Cursor through MCP.
 
 ## Try it
 
@@ -73,6 +75,5 @@ and forget are owner-only.
 
 Keyword search only — no embeddings, so wording matters. A deleted transcript
 stays indexed until `forget`. Only Claude Code, Codex and Hermes sessions are
-read: Claude Code and Codex transcript files, and the `state.db` under `.hermes`
-and `.hermes/profiles/*`. The Studio demo works on invented sample sessions and
-never reads real files.
+read. The Studio demo works on invented sample sessions and never reads real
+files.
