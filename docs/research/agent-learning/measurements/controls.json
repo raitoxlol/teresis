@@ -1,0 +1,101 @@
+[
+  {
+    "seed": 11,
+    "rows": 10000,
+    "samples_per_variant": 100,
+    "default": {
+      "p50_ms": 60.42,
+      "p95_ms": 80.66,
+      "sequence_sha256": "68d0f765ae5b1cd56c58257dc29a330c0f4ffbb131f1cce3cd6430e2c75beafa",
+      "different_from_default": 0,
+      "mean_estimated_tokens": 1184
+    },
+    "no_hops": {
+      "p50_ms": 37.58,
+      "p95_ms": 49.57,
+      "sequence_sha256": "68d0f765ae5b1cd56c58257dc29a330c0f4ffbb131f1cce3cd6430e2c75beafa",
+      "different_from_default": 0,
+      "mean_estimated_tokens": 1184
+    },
+    "no_background": {
+      "p50_ms": 47.26,
+      "p95_ms": 65.32,
+      "sequence_sha256": "72ccc793bf6470531548c30cfd0dd090d0d9c2eaae6ea6d13b6bdf24c5f79efe",
+      "different_from_default": 40,
+      "mean_estimated_tokens": 1067
+    },
+    "neither": {
+      "p50_ms": 24.57,
+      "p95_ms": 33.77,
+      "sequence_sha256": "72ccc793bf6470531548c30cfd0dd090d0d9c2eaae6ea6d13b6bdf24c5f79efe",
+      "different_from_default": 40,
+      "mean_estimated_tokens": 1067
+    }
+  },
+  {
+    "seed": 17,
+    "rows": 10000,
+    "samples_per_variant": 100,
+    "default": {
+      "p50_ms": 58.35,
+      "p95_ms": 72.51,
+      "sequence_sha256": "68d0f765ae5b1cd56c58257dc29a330c0f4ffbb131f1cce3cd6430e2c75beafa",
+      "different_from_default": 0,
+      "mean_estimated_tokens": 1184
+    },
+    "no_hops": {
+      "p50_ms": 37.16,
+      "p95_ms": 47.48,
+      "sequence_sha256": "68d0f765ae5b1cd56c58257dc29a330c0f4ffbb131f1cce3cd6430e2c75beafa",
+      "different_from_default": 0,
+      "mean_estimated_tokens": 1184
+    },
+    "no_background": {
+      "p50_ms": 44.96,
+      "p95_ms": 60.81,
+      "sequence_sha256": "72ccc793bf6470531548c30cfd0dd090d0d9c2eaae6ea6d13b6bdf24c5f79efe",
+      "different_from_default": 40,
+      "mean_estimated_tokens": 1067
+    },
+    "neither": {
+      "p50_ms": 24.54,
+      "p95_ms": 35.96,
+      "sequence_sha256": "72ccc793bf6470531548c30cfd0dd090d0d9c2eaae6ea6d13b6bdf24c5f79efe",
+      "different_from_default": 40,
+      "mean_estimated_tokens": 1067
+    }
+  },
+  {
+    "seed": 23,
+    "rows": 10000,
+    "samples_per_variant": 100,
+    "default": {
+      "p50_ms": 58.78,
+      "p95_ms": 77.87,
+      "sequence_sha256": "68d0f765ae5b1cd56c58257dc29a330c0f4ffbb131f1cce3cd6430e2c75beafa",
+      "different_from_default": 0,
+      "mean_estimated_tokens": 1184
+    },
+    "no_hops": {
+      "p50_ms": 36.75,
+      "p95_ms": 53.38,
+      "sequence_sha256": "68d0f765ae5b1cd56c58257dc29a330c0f4ffbb131f1cce3cd6430e2c75beafa",
+      "different_from_default": 0,
+      "mean_estimated_tokens": 1184
+    },
+    "no_background": {
+      "p50_ms": 45.53,
+      "p95_ms": 61.95,
+      "sequence_sha256": "72ccc793bf6470531548c30cfd0dd090d0d9c2eaae6ea6d13b6bdf24c5f79efe",
+      "different_from_default": 40,
+      "mean_estimated_tokens": 1067
+    },
+    "neither": {
+      "p50_ms": 24.1,
+      "p95_ms": 36.86,
+      "sequence_sha256": "72ccc793bf6470531548c30cfd0dd090d0d9c2eaae6ea6d13b6bdf24c5f79efe",
+      "different_from_default": 40,
+      "mean_estimated_tokens": 1067
+    }
+  }
+]
