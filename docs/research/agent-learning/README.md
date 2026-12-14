@@ -6,7 +6,7 @@ The useful answer is short. “Guide A passed. Guide B has a clipped caption at 
 
 Start with [the persistent agent field notes](persistence.md), based on LangChain's [Building Persistent Agents](https://www.langchain.com/blog/building-persistent-agents). They walk through a second example using Teresis's own retrieval performance as the ongoing goal.
 
-Three ideas support this responsibility. **#3** learns exactly what you chose. **#4** learns what caught a real mistake. **#7** tests which evidence helps the next agent act correctly. The [reviewed design proposal](../../superpowers/specs/2026-12-14-agent-learning-design.md) specifies the boundaries, integration points and release criteria. The ideas in this guide remain proposals unless a section identifies a result we reproduced.
+Three ideas support this responsibility. **#3** learns exactly what you chose. **#4** learns what caught a real mistake. **#7** tests which evidence helps the next agent act correctly. The [reviewed design proposal](../../superpowers/specs/2026-12-14-agent-learning-design.md) specifies the boundaries, integration points and release criteria. Start with [the working handoff and owner guide](../../persistent-goals.md) for the implemented subset. The comparisons and experiments below describe what to try next.
 
 ## Reading paths
 

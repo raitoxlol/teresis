@@ -99,6 +99,8 @@ teresis blocks list -s project/atlas --no-inherit
 
 ## Return to a project
 
+For recurring work, [keep a goal across agent switches](persistent-goals.md). Resume shows the current brief, task owner, reported progress and pending checks. The owner can transfer a task and review proposed guidance in Studio.
+
 A checkpoint marks the records visible to you in one exact scope. Run this example in a
 fresh database. Keep `TERESIS_DB` set when you come back in another terminal.
 

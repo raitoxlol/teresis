@@ -116,6 +116,10 @@ Codex and Hermes sessions already on this machine so any connected agent can
 search past conversations and open the exact exchange.
 [Past sessions](docs/past-sessions.md).
 
+## Continue a task in another agent
+
+[Persistent goals](docs/persistent-goals.md) let a named agent pick up a project after a restart or a changed brief. Run the [offline example](examples/persistent_goals.py) from this checkout with `PYTHONPATH=src python3 examples/persistent_goals.py`. Learning is opt-in and experimental.
+
 ## How it works
 
 <p align="center">

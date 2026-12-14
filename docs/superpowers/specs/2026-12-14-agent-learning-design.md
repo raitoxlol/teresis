@@ -1,6 +1,8 @@
 # Persistent goals across agents
 
-**Revised design for review · 14 December 2026**
+**Approved design · 14 December 2026**
+
+The [operator guide](../../persistent-goals.md) describes the implemented interfaces and limits. The [performance report](../../research/agent-learning/performance.md) separates measurements from the targets in this design.
 
 A person should be able to change agents, close their laptop for the weekend and return to work that still has a clear owner, purpose and next step. The proposed unit of memory is a continuing responsibility in a project. Tasks finish. The responsibility, the evidence of progress and the person's corrections stay available to the next authorized agent.
 
