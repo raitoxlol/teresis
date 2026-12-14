@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+from pathlib import Path
 from typing import Any, Callable, TextIO
 
 from . import __version__
@@ -331,6 +332,25 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "memory_sessions",
+        "description": "Search and open past coding-agent sessions (Claude Code, Codex) indexed on this "
+                       "machine by `teresis sessions sync`. Use it for 'what did we decide or try last "
+                       "time': hits are quotes from old sessions, not current facts. op=search finds "
+                       "messages, op=show opens context around a hit's ref, op=recent lists sessions.",
+        "inputSchema": {"type": "object", "properties": {
+            "op": {"type": "string", "enum": ["search", "show", "recent"]},
+            "query": {"type": "string", "maxLength": 4000, "description": "search: keywords to match."},
+            "ref": {"type": "string", "description": "show: a ref from a hit, session://<harness>/<session_id>[#<seq>]."},
+            "harness": {"type": "string", "enum": ["claude-code", "codex"]},
+            "project": {"type": "string", "description": "Substring of the session's working directory."},
+            "since": {"type": ["number", "string"], "description": "Messages at or after this Unix or ISO 8601 time (UTC by default)."},
+            "until": {"type": ["number", "string"], "description": "Messages before this Unix or ISO 8601 time (UTC by default)."},
+            "limit": {"type": "integer", "default": 8, "minimum": 1, "maximum": 20},
+            "before": {"type": "integer", "default": 3, "minimum": 0, "maximum": 10},
+            "after": {"type": "integer", "default": 3, "minimum": 0, "maximum": 10}},
+            "required": ["op"], "additionalProperties": False},
+    },
+    {
         "name": "memory_stats",
         "description": "Counts per scope and store configuration.",
         "inputSchema": {"type": "object", "properties": {}},
@@ -393,7 +413,8 @@ def workflow_write(name, args):
 
 _READONLY = {"memory_resume", "memory_ask", "memory_check_citations", "memory_recall", "memory_get",
              "memory_timeline", "memory_graph", "memory_context",
-             "memory_history", "memory_stats", "memory_conflicts", "memory_dream", "memory_why"}
+             "memory_history", "memory_stats", "memory_conflicts", "memory_dream", "memory_why",
+             "memory_sessions"}
 for _t in TOOLS:
     _t["annotations"] = {"readOnlyHint": _t["name"] in _READONLY, "destructiveHint": _t["name"] == "memory_forget"}
 
@@ -1115,7 +1136,7 @@ class Server:
                 return self._workflow(name, a)
             read_blocks = name == "memory_blocks" and (a.get("action") or "list") in ("get", "list")
             if read_blocks or name in ("memory_ask", "memory_recall", "memory_get", "memory_timeline",
-                                      "memory_history", "memory_why"):
+                                      "memory_history", "memory_why", "memory_sessions"):
                 with self.store._snapshot():
                     self._check_writes(name, a)
                     text, data = self._call_tool(name, a)
@@ -1524,7 +1545,59 @@ class Server:
         if name == "memory_stats":
             st = s.stats(self._scope_ok if self._restricted() else None)
             return json.dumps(st, indent=2), st
+        if name == "memory_sessions":
+            return self._sessions(a)
         raise UnknownTool(name)
+
+    _SESSION_SHOW_CHARS = 4000
+
+    def _sessions(self, a: dict) -> tuple[str, Any]:
+        from . import sessions
+
+        if a.keys() - _ARG_NAMES["memory_sessions"]:
+            raise ValueError("unexpected argument to memory_sessions")
+        op = a.get("op")
+        if op not in ("search", "show", "recent"):
+            raise ValueError("memory_sessions op must be search, show or recent")
+        can_read = self._scope_ok
+        if not (can_read("sessions/claude-code") or can_read("sessions/codex")):
+            return ("no read grant covers past sessions; the owner grants one with "
+                    "`teresis clients grant <client> sessions`", {"sessions": [], "denied": True})
+        limit = _clamp_int(a.get("limit", 8), 1, 20)
+        common = {"harness": _opt_str(a.get("harness")), "project": _opt_str(a.get("project")),
+                  "limit": limit, "can_read": can_read}
+        if op == "search":
+            hits = sessions.search(self.store, str(a.get("query") or ""),
+                                   since=a.get("since"), until=a.get("until"), **common)
+            text = "\n\n".join(
+                f"{h['at'] or '?'} · {h['harness']} · {Path(h['project']).name if h['project'] else '?'}"
+                f" ({h['role']})\n{h['snippet']}\n{h['ref']}" for h in hits)
+            return text or "No past session messages match.", {"sessions": hits}
+        if op == "recent":
+            rows = sessions.recent(self.store, **common)
+            text = "\n".join(
+                f"{r['ended_at'] and sessions._iso(r['ended_at']) or '?'} · {r['harness']} · "
+                f"{Path(r['project']).name if r['project'] else '?'} · {r['messages']} msgs"
+                f"  {r['title'] or ''}\n{r['ref']}" for r in rows)
+            return text or "No past sessions indexed.", {"sessions": rows}
+        data = sessions.show(self.store, str(a.get("ref") or ""), can_read=can_read,
+                             before=_clamp_int(a.get("before", 3), 0, 10),
+                             after=_clamp_int(a.get("after", 3), 0, 10))
+        lines, used, next_seq = [], 0, None
+        for m in data["messages"]:
+            line = f"#{m['seq']} {m['role']} {m['at'] or ''}\n{m['text']}"
+            if used + len(m["text"]) > self._SESSION_SHOW_CHARS:
+                next_seq = m["seq"]
+                break
+            lines.append(line)
+            used += len(m["text"])
+        text = "\n\n".join(lines)
+        if next_seq is not None or data["more_after"]:
+            ref = f"session://{data['session']['harness']}/{data['session']['session_id']}" \
+                  f"#{next_seq if next_seq is not None else data['messages'][-1]['seq'] + 1}"
+            data["next_ref"] = ref
+            text += f"\n... [more; continue with ref {ref}]"
+        return text or "No messages in that range.", data
 
     def handle(self, msg: dict[str, Any]) -> dict[str, Any] | None:
         method, mid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
