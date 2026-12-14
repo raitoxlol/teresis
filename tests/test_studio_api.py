@@ -636,6 +636,8 @@ class StudioSessionsTests(unittest.TestCase):
         self.assertIn("esc(m.text)", body)                    # session text is always escaped
         self.assertIn("esc(h.snippet)", body)
         self.assertIn("esc(s.title", body)
+        self.assertIn("${ref}#${focus}", body)                # the thread ref keeps the hit's seq
+        self.assertIn('copyButton("Copy ref", fullRef)', body)
 
     def test_sessions_endpoints_match_python_api(self):
         from teresis import sessions
@@ -667,6 +669,15 @@ class StudioSessionsTests(unittest.TestCase):
         self.assertEqual(seen, {"before": 50, "after": 0})  # window params clamp to 0..50
         self.request("sessions?bogus=1", status=400)
         self.request("sessions?ref=session://codex/missing", status=400)
+
+    def test_sessions_thread_ref_opens_at_the_hit(self):
+        from teresis import sessions
+        sessions.record(self.store, harness="codex", session_id="long", path="demo/long",
+                        project="/work/ferry-guide",
+                        messages=[{"role": "assistant", "at": 1_700_000_000.0 + i * 60,
+                                   "text": f"turn {i} of the pier survey"} for i in range(12)])
+        data = self.request("sessions?ref=session://codex/long%2310&before=2&after=2")
+        self.assertEqual([m["seq"] for m in data["messages"]], [8, 9, 10, 11])
 
     def test_untrusted_session_text_stays_text(self):
         from teresis import sessions

@@ -60,6 +60,8 @@ through the same secret redaction as saved memories.
 ## Privacy and grants
 
 Nothing leaves the machine and the transcript files are never modified.
+Reading a Hermes database may leave `state.db-wal` and `state.db-shm` side
+files next to it; the database itself is never changed.
 The owner reads everything. A named client sees nothing until you grant it:
 
 ```bash
@@ -68,8 +70,10 @@ teresis clients grant <id> sessions/codex    # codex only
 ```
 
 Grants are read fresh per call, so a revoke applies to the next call.
-`teresis sessions forget --harness claude-code` removes indexed sessions; sync
-and forget are owner-only.
+`teresis sessions forget --harness claude-code` removes indexed sessions and
+stops reading that harness. `forget --session <id>` removes a session's messages
+and keeps a bookmark, so it stays gone; only transcript text written after the
+forget is indexed on later syncs. Sync and forget are owner-only.
 
 ## Limits
 

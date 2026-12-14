@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -145,7 +146,9 @@ def _codex_message(obj: dict, state: dict) -> dict | None:
         return None
     text = "".join(p.get("text", "") for p in (payload.get("content") or [])
                    if isinstance(p, dict) and p.get("type") in ("input_text", "output_text"))
-    if not text.strip() or (payload["role"] == "user" and text.lstrip().startswith("<")):
+    lead = text.lstrip()
+    if (not text.strip() or (payload["role"] == "user" and (lead.startswith("<")
+            or lead.startswith("# AGENTS.md instructions for")))):
         return None
     return {"role": payload["role"], "at": _iso_to_ts(obj.get("timestamp")), "text": text}
 
@@ -181,7 +184,10 @@ def _parse_file(path: Path, harness: str, offset: int):
                 continue
             consumed = f.tell() - offset
             if isinstance(obj, dict):
-                m = read(obj, state)
+                try:
+                    m = read(obj, state)
+                except (AttributeError, TypeError, KeyError):
+                    m = None
                 if m:
                     messages.append(m)
             if last:
@@ -335,14 +341,21 @@ def _index_hermes(conn, db_path: Path) -> dict:
         src = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
         try:
             src.row_factory = sqlite3.Row
-            summary_col = any(r[1] == "_compressed_summary"
-                              for r in src.execute("PRAGMA table_info(messages)"))
+            cols = {r[1] for r in src.execute("PRAGMA table_info(messages)")}
+            summary_col = "_compressed_summary" in cols
+            active_col = "active" in cols and "compacted" in cols
+            uid_col = "message_uid" in cols
+            extra = [c for c in ("_compressed_summary", "active", "compacted", "message_uid")
+                     if c in cols]
+            min_uid = ({r[0]: r[1] for r in src.execute(
+                "SELECT message_uid, min(id) FROM messages WHERE message_uid IS NOT NULL"
+                " GROUP BY message_uid")} if uid_col else {})
             max_ids = dict(src.execute("SELECT session_id, max(id) FROM messages"
                                        " GROUP BY session_id"))
             metas = {r["id"]: r for r in
                      src.execute("SELECT id, title, cwd FROM sessions")}
             sel = ("SELECT id, session_id, role, content, timestamp" +
-                   (", _compressed_summary" if summary_col else "") +
+                   "".join(f", {c}" for c in extra) +
                    " FROM messages WHERE session_id=? AND id>? ORDER BY id")
             new_rows = {}
             for sid, max_id in max_ids.items():
@@ -361,7 +374,10 @@ def _index_hermes(conn, db_path: Path) -> dict:
             text = r["content"]
             if (r["role"] not in _HERMES_ROLES or not isinstance(text, str) or not text.strip()
                     or (r["role"] == "user" and text.lstrip().startswith("<"))
-                    or (summary_col and r["_compressed_summary"])):
+                    or (summary_col and r["_compressed_summary"])
+                    or (active_col and not r["active"] and not r["compacted"])
+                    or (uid_col and r["message_uid"] is not None
+                        and r["id"] != min_uid[r["message_uid"]])):
                 continue
             kept.append({"role": r["role"], "at": r["timestamp"], "text": text})
         row = conn.execute("SELECT * FROM past_sessions WHERE harness='hermes' AND session_id=?",
@@ -410,7 +426,8 @@ def sync(store, *, home=None, only=None) -> dict:
                 seen = {} if not _installed(conn) else {
                     r["path"]: (r["size"], r["mtime"]) for r in conn.execute(
                         "SELECT path, size, mtime FROM past_sessions WHERE harness=?", (harness,))}
-            paths = sorted(_files(base, harness))
+            paths = sorted(_files(base, harness),
+                           key=lambda p: ("/archived_sessions/" in str(p), str(p)))
         for path in paths:
             try:
                 if harness == "hermes":
@@ -589,12 +606,12 @@ def show(store, ref, *, before=3, after=3, can_read=None) -> dict:
     with store._snapshot() as conn:
         if not _installed(conn):
             raise ValueError("no past sessions indexed; run `teresis sessions sync`")
+        if can_read is not None and not can_read(f"sessions/{harness}"):
+            raise ValueError(f"no such session: {ref!r}")  # same as an unknown ref: no existence leak
         s = conn.execute("SELECT * FROM past_sessions WHERE harness=? AND session_id=?",
                          (harness, session_id)).fetchone()
-        if s is None:
+        if s is None or not s["messages"]:
             raise ValueError(f"no such session: {ref!r}")
-        if can_read is not None and not can_read(s["scope"]):
-            raise PermissionError(f"no read grant covers {s['scope']}")
         lo, hi = (0, before + after) if seq is None else (max(0, seq - before), seq + after)
         rows = conn.execute(
             "SELECT seq, role, at, text FROM past_messages WHERE session=? AND seq BETWEEN ? AND ?"
@@ -612,26 +629,49 @@ def forget(store, *, harness=None, session_id=None, all: bool = False) -> int:
     """Remove indexed sessions (and their messages/FTS rows). A filter or ``all=True`` is required."""
     if not all and not harness and not session_id:
         raise ValueError("forget needs a harness, a session id or all=True")
+    has_sources = lambda c: c.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='past_sources'").fetchone()
     with store.transaction() as conn:
         if not _installed(conn):
             return 0
+        if session_id and not all:
+            # Forget the content, keep a 0-message bookmark so refresh/sync never re-reads it.
+            sql = "SELECT id, messages FROM past_sessions WHERE session_id=?"
+            params = [session_id]
+            if harness:
+                sql += " AND harness=?"
+                params.append(harness)
+            row = conn.execute(sql, params).fetchone()
+            if row is None:
+                return 0
+            conn.execute("DELETE FROM past_messages WHERE session=?", (row["id"],))
+            conn.execute("UPDATE past_sessions SET messages=0, title=NULL, started_at=NULL,"
+                         " ended_at=NULL WHERE id=?", (row["id"],))
+            return 1 if row["messages"] > 0 else 0
         where, params = ["1=1"], []
         if harness:
             where.append("harness=?")
             params.append(harness)
-        if session_id:
-            where.append("session_id=?")
-            params.append(session_id)
         sql_where = " AND ".join(where)
         conn.execute(f"DELETE FROM past_messages WHERE session IN"
                      f" (SELECT id FROM past_sessions WHERE {sql_where})", params)
         removed = conn.execute(f"DELETE FROM past_sessions WHERE {sql_where}", params).rowcount
-        if all and conn.execute("SELECT 1 FROM sqlite_master WHERE name='past_sources'").fetchone():
-            conn.execute("DELETE FROM past_sources")
+        if all:
+            if has_sources(conn):
+                conn.execute("DELETE FROM past_sources")
+        elif harness and has_sources(conn):  # the forgotten harness leaves every recorded home
+            for src in conn.execute("SELECT home, harnesses FROM past_sources").fetchall():
+                keep = [h for h in src["harnesses"].split(",") if h != harness]
+                if keep:
+                    conn.execute("UPDATE past_sources SET harnesses=? WHERE home=?",
+                                 (",".join(keep), src["home"]))
+                else:
+                    conn.execute("DELETE FROM past_sources WHERE home=?", (src["home"],))
         return removed
 
 
 _REFRESHED: dict[str, float] = {}
+_REFRESH_LOCK = threading.Lock()
 
 
 def refresh(store, *, max_age: float = 60.0) -> dict | None:
@@ -643,15 +683,20 @@ def refresh(store, *, max_age: float = 60.0) -> dict | None:
     if store.read_only:
         return None
     key, now = str(store.path), time.monotonic()
-    if now - _REFRESHED.get(key, float("-inf")) < max_age:
-        return None
+    with _REFRESH_LOCK:
+        if now - _REFRESHED.get(key, float("-inf")) < max_age:
+            return None
+        _REFRESHED[key] = now
     with store._snapshot() as conn:
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='past_sources'").fetchone():
-            return None
-        rows = conn.execute("SELECT home, harnesses FROM past_sources").fetchall()
+            rows = []
+        else:
+            rows = conn.execute("SELECT home, harnesses FROM past_sources").fetchall()
     if not rows:
+        with _REFRESH_LOCK:
+            if _REFRESHED.get(key) == now:
+                del _REFRESHED[key]
         return None
-    _REFRESHED[key] = now
     merged = {"harnesses": {}, "messages": 0}
     try:
         for row in rows:
@@ -668,11 +713,30 @@ def refresh(store, *, max_age: float = 60.0) -> dict | None:
     return merged
 
 
+def _match_counts(conn, query: str, allowed) -> dict:
+    """{harness: matching message count} under the same AND-then-OR match as search()."""
+    and_q, or_q = _match_queries(query)
+    where = "s.harness IN (%s)" % ",".join("?" * len(allowed))
+    sql = ("SELECT s.harness AS h, count(*) AS n FROM past_messages_fts f"
+           " JOIN past_messages m ON m.id = f.rowid"
+           " JOIN past_sessions s ON s.id = m.session"
+           f" WHERE past_messages_fts MATCH ? AND {where} GROUP BY s.harness")
+    rows = conn.execute(sql, (and_q, *allowed)).fetchall()
+    if not rows and and_q != or_q:
+        rows = conn.execute(sql, (or_q, *allowed)).fetchall()
+    return {r["h"]: r["n"] for r in rows}
+
+
 def ask_pointer(store, query, *, can_read=None) -> dict | None:
     """Count of past-session hits for an unanswered ask, or None when unreadable/unmatched."""
-    if not _visible_harnesses(can_read):
+    query = (query or "").strip()
+    allowed = _visible_harnesses(can_read)
+    if not query or not allowed:
         return None
-    hits = search(store, query, limit=20, can_read=can_read)
-    if not hits:
+    with store._snapshot() as conn:
+        if not _installed(conn):
+            return None
+        counts = _match_counts(conn, query, allowed)
+    if not counts:
         return None
-    return {"matches": len(hits), "harnesses": sorted({h["harness"] for h in hits})}
+    return {"matches": sum(counts.values()), "harnesses": sorted(counts)}

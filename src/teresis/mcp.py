@@ -1569,8 +1569,13 @@ class Server:
 
         if a.get("op") not in ("search", "show", "recent") or a.keys() - _ARG_NAMES["memory_sessions"]:
             return
+        target = _opt_str(a.get("harness"))
+        if target is None and a.get("op") == "show":
+            m = sessions._REF.match(str(a.get("ref") or "").strip())
+            target = m.group(1) if m else None
+        wanted = [target] if target in sessions.HARNESSES else list(sessions.HARNESSES)
         with self.store._snapshot():
-            allowed = any(self._scope_ok(f"sessions/{h}") for h in sessions.HARNESSES)
+            allowed = any(self._scope_ok(f"sessions/{h}") for h in wanted)
         if allowed:
             sessions.refresh(self.store)
 
@@ -1609,24 +1614,36 @@ class Server:
         if not data["messages"]:
             return "No messages in that range.", data
         base_ref = f"session://{data['session']['harness']}/{data['session']['session_id']}"
-        lines, shown, used = [], [], 0
-        total = len(data["messages"])
-        for m in data["messages"]:
+        msgs = data["messages"]
+        try:  # the ref's seq always gets room first, then neighbours while budget remains
+            focus = next(i for i, m in enumerate(msgs)
+                         if m["seq"] == sessions._parse_ref(str(a.get("ref")))[2])
+        except StopIteration:
+            focus = 0
+        order = [focus] + [j for d in range(1, len(msgs))
+                           for j in (focus + d, focus - d) if 0 <= j < len(msgs)]
+        picked, texts, used = [], {}, 0
+        for j in order:
             room = self._SESSION_SHOW_CHARS - used
-            shown_text = m["text"] if len(m["text"]) <= room else m["text"][:room]
-            cut = len(m["text"]) > room
-            line = f"#{m['seq']} {m['role']} {m['at'] or ''}\n{shown_text}"
-            if cut:
-                line += f" … [cut; full text: teresis sessions show {base_ref}#{m['seq']} --before 0]"
-            lines.append(line)
-            shown.append({**m, "text": shown_text})
-            used += len(shown_text)
-            if cut:
+            m = msgs[j]
+            if room <= 0:
                 break
+            shown_text = m["text"] if len(m["text"]) <= room else m["text"][:room]
+            picked.append(j)
+            texts[j] = shown_text
+            used += len(shown_text)
+            if len(m["text"]) > room:
+                break
+        picked.sort()
+        lines = [f"#{msgs[j]['seq']} {msgs[j]['role']} {msgs[j]['at'] or ''}\n{texts[j]}" +
+                 (f" … [cut; full text: teresis sessions show {base_ref}#{msgs[j]['seq']} --before 0]"
+                  if len(msgs[j]["text"]) > len(texts[j]) else "")
+                 for j in picked]
+        shown = [{**msgs[j], "text": texts[j]} for j in picked]
         data["messages"] = shown
         text = "\n\n".join(lines)
-        more = len(shown) < total or data["more_after"]
-        if more:
+        later = [m for m in msgs if m["seq"] > shown[-1]["seq"]]
+        if later or data["more_after"]:
             next_ref = f"{base_ref}#{shown[-1]['seq'] + 1}"
             data["next_ref"] = next_ref
             text += f"\n... [more; continue with ref {next_ref} and before=0]"

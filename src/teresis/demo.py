@@ -77,5 +77,13 @@ def _seed_sessions(store: MemoryStore, now: float) -> None:
         ("assistant", "Patched. All sailings import now, including the 6 pm back to the mainland."),
         ("user", "Confirm the last ferry really leaves at 6 pm."),
         ("assistant", "Confirmed — the imported timetable ends with the 6 pm sailing."),
+        ("user", "While you're in there, the Sunday service has a gap at noon."),
+        ("assistant", "The CSV marks it seasonal — the parser skips rows flagged 'S'."),
+        ("user", "The noon sailing runs all summer, so flag handling is wrong."),
+        ("assistant", "Fixed: seasonal rows import when today's date is inside the season."),
+        ("user", "Re-run the import and count the Sunday sailings."),
+        ("assistant", "Nine Sunday sailings now, noon included."),
+        ("user", "And the tide glyphs legend at the bottom of the timetable page?"),
+        ("assistant", "Rendered: a crescent for the ebb crossings and a full moon for the flood."),
         ("user", "Ship it before the next fieldwork day."),
     ])

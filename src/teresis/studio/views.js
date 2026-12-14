@@ -48,6 +48,7 @@ function showControls() {
     }
     state.offset = 0;
     state.query = q;
+    openSession = null;
     load();
   }
   let timer;
@@ -272,14 +273,15 @@ function sessionRow(s) {
 
 async function sessionThread() {
   const {ref, focus, before, after} = openSession;
-  const data = await api("sessions?" + new URLSearchParams({ref, before, after}));
+  const fullRef = focus === null ? ref : `${ref}#${focus}`;
+  const data = await api("sessions?" + new URLSearchParams({ref: fullRef, before, after}));
   const s = data.session;
   const bubbles = data.messages.map(m =>
     `<div class="bubble ${m.role === "user" ? "mine" : "theirs"}${m.seq === focus ? " focus" : ""}">
       <p class="bubble-meta">${m.role === "user" ? "You" : harnessName(s.harness)} · ${fmtAt(m.at)}</p>
       <p>${esc(m.text)}</p></div>`).join("");
   return `<div class="section-head"><h2>${esc(s.title || "Past session")}</h2>
-      <div class="actions">${copyButton("Copy ref", ref)}
+      <div class="actions">${copyButton("Copy ref", fullRef)}
         <button class="quiet" data-action="back-sessions">${icon("back")}Results</button></div></div>
     ${summary(`${harnessName(s.harness)} · ${projectName(s.project)} · ${s.messages} messages`)}
     <div class="thread">
