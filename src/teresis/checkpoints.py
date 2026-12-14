@@ -90,6 +90,18 @@ def preview(memory: Memory) -> dict:
 
 class _Projection(ScopeFacts):
     def _rows(self, recent):
+        # A linked offer belongs in the guarded work list. Repeating it as an ordinary
+        # fact can reintroduce a paused or superseded instruction on another page.
+        from . import goals
+        c = self.store._conn
+        linked = {r[0] for r in c.execute(
+            "SELECT t.task FROM goals g JOIN goal_tasks t ON t.goal=g.id WHERE g.scope=?", (self.scope,)
+        )} if goals.installed(c) else set()
+        for row in self._ordered(recent):
+            if row["id"] not in linked:
+                yield row
+
+    def _ordered(self, recent):
         conn = self.store._conn
         active = "m.superseded_by IS NULL AND m.deleted_at IS NULL AND (m.expires_at IS NULL OR m.expires_at>?)"
         # The browse index skips entire conversations. When there are more

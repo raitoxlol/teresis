@@ -241,3 +241,29 @@ class Goals(GoalCase):
         self.call("receipt", origin="ci", release="web", event_id="retry", observed_at=self.now,
                   result="pass", width=360, **common)
         self.assertFalse(self.call("show")["tasks"][0]["needs_recheck"])
+
+    def test_steering_keeps_withdrawal_when_old_offer_is_erased(self):
+        key = dict(subject="guide", digest="a"*64, check="captions", width=360)
+        self.call("manifest", version=1, release="web", items=[key])
+        task = self.offer("Keep the caption mobile")
+        self.call("receipt", origin="ci", release="web", event_id="bad", observed_at=self.now, result="fail", **key)
+        self.call("link", task=task, followup=self.call("show")["followups"][0]["id"])
+        self.call("steer", task=task, version=1, brief="Print edition")
+        self.assertNotIn("Keep the caption mobile", str(self.owner.resume()))
+        self.now += 1
+        self.call("receipt", origin="ci", release="web", event_id="ok", observed_at=self.now, result="pass", **key)
+        self.s.forget(task, hard=True)
+        report = self.call("metrics")["releases"][0]
+        self.assertEqual(report["verdict"], "unknown")
+        self.assertTrue(report["coverage_changed"])
+
+    def test_approved_handoff_clears_manual_followup(self):
+        from teresis import goal_runner
+        task = self.offer()
+        self.call("schedule", event_id="manual", due=self.now, reason="Check this draft")
+        goal_runner.tick(self.owner)
+        self.call("link", task=task, followup=self.call("show")["followups"][0]["id"])
+        self.handoff("accept", "first", task)
+        draft = self.handoff("submit", "first", task, content="Reviewed")
+        self.handoff("approve", "editor", task, sha256=draft["sha256"], artifact_id=draft["artifact_id"])
+        self.assertFalse(self.call("show")["followups"])

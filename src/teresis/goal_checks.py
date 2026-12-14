@@ -167,12 +167,12 @@ def metrics(project, goal, data):
     c = project.store._conn
     manifests, observations, withdrawn = {}, {}, set()
     for row in c.execute("SELECT kind,detail FROM goal_events WHERE goal=? AND revision=? AND received<=? "
-                         "AND kind IN ('manifest','receipt','steer') ORDER BY seq", (goal["id"], revision, cutoff)):
+                         "AND kind IN ('manifest','receipt','steer','withdraw') ORDER BY seq", (goal["id"], revision, cutoff)):
         detail = json.loads(row["detail"])
         release = detail.get("release")
         if row["kind"] == "manifest":
             manifests[release] = detail
-        elif row["kind"] == "steer":
+        elif row["kind"] in ("steer", "withdraw"):
             withdrawn.update((release, s) for s in detail.get("withdrawn", []))
         elif detail["observed_at"] <= cutoff:
             key = release, detail["subject"], detail["check"], detail["width"]

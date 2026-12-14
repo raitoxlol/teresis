@@ -213,6 +213,9 @@ def record_action(store, task, client, operation, artifact):
     if row:
         from .project import Project
         project = Project(store, row["scope"], client)
+        if artifact["status"] in handoff._DONE:
+            c.execute("UPDATE goal_followups SET resolved=? WHERE task=? AND release IS NULL AND resolved IS NULL",
+                      (store._read_time(), task))
         event(project, row, operation, {"artifact": artifact["artifact_id"], "status": artifact["status"]}, task=task)
 
 
@@ -312,7 +315,10 @@ def _work(project, goal, op, data):
         c.execute("UPDATE goal_followups SET resolved=? WHERE task=? AND resolved IS NULL", (now, task))
         c.execute("INSERT INTO goal_followups(id,goal,revision,subject,criterion,created) VALUES(?,?,?,?,?,?)",
                   (response["followup"], gid, goal["revision"], brief, "Review changed brief", now))
-        event(project, goal, op, dict(response, brief=brief, release=goal["release"], withdrawn=withdrawn), task=task)
+        if withdrawn:
+            # Keep the change in coverage even if the owner later erases the original task.
+            event(project, goal, "withdraw", dict(release=goal["release"], withdrawn=withdrawn))
+        event(project, goal, op, dict(response, brief=brief), task=task)
     elif op == "progress":
         fields = json.loads(row["progress"])
         if not data.keys() & {"done", "failed", "next_check", "waiting"}:
