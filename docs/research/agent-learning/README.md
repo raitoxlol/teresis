@@ -1,15 +1,18 @@
-# Teaching Teresis to hand work to a different agent
+# Keeping a goal alive across agent switches
 
-You liked the lettering in a reference, disliked the crowded layout and rejected an earlier draft because its captions broke on phones. Halfway through the next guide, you switch agents. You type **continue**.
+You give an agent an ongoing job. **Keep our public guides readable on a phone after every release.** It fixes one guide, records what failed and waits for another preview. You close the chat. Tomorrow you switch agents and type **continue**.
 
-The strongest result would be visible in the first draft. The new agent keeps the lettering, leaves room around it, checks the captions and avoids applying the same layout to an operations dashboard. When you change the brief to print, the old mobile check disappears. You can inspect which choices led to each suggestion and remove the one the system misunderstood.
+The useful answer is short. “Guide A passed. Guide B has a clipped caption at 360 px. The new print edition is exempt.” The new agent can show the evidence, tell you which work is already claimed and pick up an eligible task. If yesterday's test arrives late, it belongs to yesterday's artifact. The next release is still part of the same goal.
 
-That is the proposed test for three ideas working together. **#3** learns exactly what you chose. **#4** learns what caught a real mistake. **#7** tests which evidence helps the next agent act correctly. The [reviewed design proposal](../../superpowers/specs/2026-12-14-agent-learning-design.md) specifies the boundaries, integration points and release criteria. The ideas in this guide remain proposals unless a section identifies a result we reproduced.
+Start with [the persistent agent field notes](persistence.md), based on LangChain's [Building Persistent Agents](https://www.langchain.com/blog/building-persistent-agents). They walk through a second example using Teresis's own retrieval performance as the ongoing goal.
+
+Three ideas support this responsibility. **#3** learns exactly what you chose. **#4** learns what caught a real mistake. **#7** tests which evidence helps the next agent act correctly. The [reviewed design proposal](../../superpowers/specs/2026-12-14-agent-learning-design.md) specifies the boundaries, integration points and release criteria. The ideas in this guide remain proposals unless a section identifies a result we reproduced.
 
 ## Reading paths
 
 | If you have… | Start here | What you will learn |
 | --- | --- | --- |
+| A recurring responsibility | [Persistent agents](persistence.md) | Design the goal, follow-ups, delayed results, interruptions and evidence that survive a change of host. |
 | Five minutes | [Run a handoff](lab.md) | Use two named clients, replace a brief and see the suggested next step change today. |
 | A product decision | [Cloud memory systems](cloud.md) | Which parts of extraction, consolidation, profiles, retrieval and deletion belong in Teresis. |
 | A visual example or a noisy edit history | [Learning taste](taste.md) | Separate what someone liked from everything else in the artifact. Design comparisons that distinguish competing explanations. |
@@ -29,15 +32,15 @@ This ranks mechanisms inside the three selected ideas. The order reflects the co
 
 | Rank | Decision | What to borrow | Test it by changing one thing |
 | ---: | --- | --- | --- |
-| 1 | Keep a live task record separate from the background learner. | [Teresis project resume](../../../src/teresis/project.py) and [versioned task offers](../../../src/teresis/handoff.py). | Pause the worker halfway through a task. The new agent still sees the latest saved state. |
-| 2 | Invalidate guidance when its premise changes. | [Hindsight consolidation](learning.md) and [decision support](../../guide.md#rechecking-decisions-after-a-source-changes). | Replace the edition or revoke one source. The obsolete action disappears on the next read. |
+| 1 | Carry the goal, waiting conditions and current task across hosts. | [Teresis project resume](../../../src/teresis/project.py) and [versioned task offers](../../../src/teresis/handoff.py). | Crash the worker. The new agent sees the goal and pending check without repeating the last action. |
+| 2 | Let corrections interrupt active work. | [Hindsight consolidation](learning.md) and [decision support](../../guide.md#rechecking-decisions-after-a-source-changes). | Replace the edition during a run. The late result cannot certify the replacement. |
 | 3 | Preserve what someone chose, what they rejected and the unknowns. | [Midjourney, Adobe and Spotify](taste.md). | Keep the typeface and vary density alone. A choice about type must leave density open. |
 | 4 | Turn a verified failure and repair into one reusable check. | [Zep, Letta and ReasoningBank](learning.md). | Change the packaging backend. The useful check should travel farther than the original repair command. |
 | 5 | Distinguish who made a judgment from who recorded it. | [Honcho perspectives and AWS preference extraction](taste.md). | Let two agents quote one editor's correction ten times. Count one choice. |
 | 6 | Learn when the same advice would be wrong. | [Structured lessons](../../structured-lessons.md) and [interaction preference tests](https://arxiv.org/abs/2610.30485). | Give nearly identical prompts for a guide and a dashboard. Inspect the first edit on each. |
 | 7 | Make the evidence visible at review time. | [Profile history and memory controls](taste.md). | Remove the example that supplied one clause. The explanation, template and next delivery must lose that clause. |
 | 8 | Optimize the receiving model's first action. | [DSPy, GEPA and LangMem](context.md). | Hold the records fixed and change only their presentation. Compare the resulting artifacts blindly. |
-| 9 | Prepare expensive work in the background and recheck eligibility when read. | [Hosted profile refresh strategies](cloud.md). | Complete an older job after a correction. The worker must discard its stale result. |
+| 9 | Wake on a relevant event and review progress between runs. | [Persistent agent scheduling](persistence.md) and [profile refresh](cloud.md). | Deliver one event twice, then miss three check-ins. Expect one event and one catch-up. |
 | 10 | Spend fewer tokens and milliseconds where the result is equally good. | [Provider caching](context.md) and the [local profiles](performance.md). | Change model revision, use a cold store and repeat with new prompts. Count the full cost through a successful action. |
 
 Performance work starts immediately because it needs a clean baseline. Its position here reflects a constraint on the result. A fast handoff that loses the user's latest instruction fails the test.
@@ -62,7 +65,7 @@ Now delete B. The initial cover choice in A still exists. The attribution to the
 
 ## How to find out whether this beats simpler memory
 
-Use the same receiving agent, initial workspace and user prompt across conditions. The primary outcome is a correct first action without a recap. Also measure time until that action, corrections before acceptance, unwanted interventions, repeated failures, total spending per successful task and decisions that should have been withheld.
+Use the same receiving agent, initial workspace and user prompt across conditions. For the switch, measure a correct first action without a recap. For the ongoing responsibility, count eligible releases that pass all required checks and record missing results. Also measure time until that action, corrections before acceptance, unwanted interventions, repeated failures, total spending per successful task and decisions that should have been withheld.
 
 1. Run the work with ordinary task state alone, current Teresis, a short owner-written profile and the proposed system. Keep binding user requirements in every condition.
 2. Remove learned preferences, procedures and model-specific formatting one at a time. If a handwritten paragraph performs equally well, identify the cases where automation saves review effort before adding complexity.
