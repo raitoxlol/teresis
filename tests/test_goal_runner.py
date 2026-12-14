@@ -1,0 +1,79 @@
+"""Recovery, duplicate deliveries, cancellation and the spending boundary."""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from teresis import goal_runner
+from teresis.project import Project
+from tests.test_goals import GoalCase
+
+
+class Runner(GoalCase):
+    def test_missed_timers_collapse_and_paused_work_waits(self):
+        self.now += 4*3600
+        self.call("pause", version=1)
+        self.assertIsNone(goal_runner.claim(self.owner))
+        self.call("activate", version=2)
+        catch_up = goal_runner.tick(self.owner)["completed"]
+        self.assertEqual(len(catch_up), 1)
+        self.assertFalse(goal_runner.tick(self.owner)["completed"])
+        self.assertGreater(self.call("show")["next_due"], self.now)
+        self.assertEqual(len(self.call("show")["followups"]), 1)
+        self.call("close", version=3)
+        self.now += 7200
+        self.assertIsNone(goal_runner.claim(self.owner))
+
+    def test_crash_restart_and_duplicate_preview(self):
+        self.call("manifest", version=1, release="web", items=[
+            dict(subject="guide", check="captions", digest="a"*64, width=360)])
+        source = self.path.parent / "inbox.json"
+        source.write_text(json.dumps([dict(id=self.gid, release="web", origin="preview", event_id="1",
+                                           observed_at=self.now, subject="guide", digest="a"*64, width=360,
+                                           check="captions", widths=[245, 380])]))
+        goal_runner.ingest(self.owner, source)
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+        script = """import os,sys
+from teresis import MemoryStore, goal_runner
+from teresis.project import Project
+s=MemoryStore(sys.argv[1],clock=lambda:100000)
+work=goal_runner.claim(Project(s,'project/atlas'))
+os._exit(24 if work else 1)"""
+        self.assertEqual(subprocess.run([sys.executable, "-c", script, str(self.path)], env=env).returncode, 24)
+        self.assertIsNone(goal_runner.claim(self.owner))
+        self.now += 70
+        self.assertEqual(len(goal_runner.tick(self.owner, source=source)["completed"]), 1)
+        self.assertFalse(goal_runner.tick(self.owner, source=source)["completed"])
+        self.assertEqual(self.call("show")["coverage"]["fail"], 1)
+        self.assertEqual(len(self.call("show")["followups"]), 1)
+
+    def test_expired_claim_cannot_replace_newer_result(self):
+        self.call("schedule", reason="Check after review", due=self.now, event_id="x")
+        first = goal_runner.claim(self.owner)
+        self.now += 120
+        second = goal_runner.claim(self.owner)
+        with self.assertRaises(ValueError):
+            goal_runner.finish(self.owner, first)
+        self.call("pause", version=1)
+        self.assertEqual(goal_runner.finish(self.owner, second)["status"], "cancelled")
+        self.assertFalse(self.call("show")["followups"])
+
+    def test_budget_is_reserved_and_settled_once(self):
+        self.call("edit", version=1, daily_cap=5)
+        for key in ("one", "two"):
+            self.call("schedule", reason="Evaluate", due=self.now, event_id=key, max_cost=4)
+        self.assertIsNone(goal_runner.claim(self.owner))
+        job = goal_runner.claim(self.owner, allow_paid=True)
+        self.assertIsNone(goal_runner.claim(self.owner, allow_paid=True))
+        with self.assertRaises(ValueError):
+            goal_runner.finish(self.owner, job, cost=9)
+        done = goal_runner.finish(self.owner, job, cost=1)
+        self.assertEqual(goal_runner.finish(self.owner, job, cost=1), done)
+        other = goal_runner.claim(self.owner, allow_paid=True)
+        self.assertEqual(other["max_cost"], 4)
+        self.now += 70
+        self.assertIsNone(goal_runner.claim(self.owner, allow_paid=True))
+        self.assertIn("unknown", str(self.call("queue")))
+        with self.assertRaises(PermissionError):
+            goal_runner.tick(Project(self.s, self.scope, "first"))

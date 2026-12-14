@@ -138,3 +138,39 @@ class Goals(GoalCase):
             self.call("edit", version=3, outcome=" ")
         with self.assertRaises(ValueError):
             self.call("pause", version=True)
+
+    def test_legacy_reads_and_deleted_goal_do_not_revive_stopped_task(self):
+        task = self.offer()
+        self.handoff("accept", "first", task)
+        self.call("progress", "first", event_id="p", version=1, task=task, done="Private task details")
+        anonymous = Server(self.s, self.scope).call_tool("memory_resume", {})[1]
+        self.assertNotIn("goals", anonymous)
+        self.call("close", version=1)
+        self.assertTrue(self.handoff("resume", "first", task)["needs_recheck"])
+        self.call("delete", version=2)
+        with self.assertRaises(ValueError):
+            self.handoff("submit", "first", task, content="Stale draft")
+        self.assertFalse(Project(self.s, self.scope, "first").resume()["next"])
+
+    def test_pending_draft_never_migrates_to_a_revised_goal(self):
+        task = self.offer()
+        self.handoff("accept", "first", task)
+        artifact = self.handoff("submit", "first", task, content="Draft at revision one")
+        self.call("edit", version=1, outcome="Changed plan")
+        with self.assertRaises(ValueError):
+            self.call("link", task=task, version=1)
+        with self.assertRaises(ValueError):
+            self.handoff("approve", "editor", task, artifact_id=artifact["artifact_id"], sha256=artifact["sha256"])
+        self.assertNotIn("Draft at revision one", str(self.handoff("resume", "editor", task)))
+
+    def test_waiting_keeps_earlier_progress_without_promising_the_next_action(self):
+        task = self.offer()
+        self.handoff("accept", "first", task)
+        self.call("progress", "first", event_id="1", version=1, task=task, done="Edited the guide")
+        self.call("progress", "first", event_id="2", version=2, task=task, waiting="Need a decision")
+        self.assertIsNone(Project(self.s, self.scope, "first").resume()["next"])
+        with self.assertRaises(ValueError):
+            self.handoff("submit", "first", task, content="Jumped ahead")
+        self.call("progress", "first", event_id="3", version=3, task=task, waiting=None, next_check="Preview")
+        self.assertEqual(self.call("show")["tasks"][0]["reported"]["done"], "Edited the guide")
+        self.assertEqual(Project(self.s, self.scope, "first").resume()["next"]["action"], "submit")

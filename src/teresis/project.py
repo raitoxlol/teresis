@@ -92,7 +92,7 @@ class Project:
         from . import goals
         return goals.run(self, operation, data)
 
-    def resume(self, *, since: str | None = None, limit: int = 5) -> dict:
+    def resume(self, *, since: str | None = None, limit: int = 5, include_goals: bool = True) -> dict:
         """Pins and recent work, optionally with changes. Named clients also see actionable receipts."""
         if type(limit) is not int or not 1 <= limit <= 8:
             raise ValueError("limit must be an integer from 1 to 8")
@@ -112,7 +112,7 @@ class Project:
                 result["changes"] = changes
                 shown.update(row["id"] for row in changes["items"])
             from . import goals
-            if active := goals.resume(self, limit):
+            if include_goals and (active := goals._resume(self, limit)):
                 result["goals"] = active
             facts = checkpoints.highlights(self.store, self.scope, limit=limit + len(shown))
             result["highlights"] = [row for row in facts if row["id"] not in shown][:limit]

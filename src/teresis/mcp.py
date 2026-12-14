@@ -1040,7 +1040,8 @@ class Server:
                 raise ValueError("resume accepts only scope, limit and since")
             if "since" in args and not self.client:
                 raise PermissionError("reading a checkpoint requires a launcher-configured client")
-            data = project.resume(since=args.get("since"), limit=args.get("limit", 5))
+            data = project.resume(since=args.get("since"), limit=args.get("limit", 5),
+                                  include_goals=bool(self.client))
             text = _rendering.INJECT_LEAD + "\n" + resume_text(data)
             if len(json.dumps(data, ensure_ascii=False)) > MAX_TOOL_OUTPUT_CHARS:
                 raise ValueError("project report exceeds the reply budget. Use a smaller limit.")

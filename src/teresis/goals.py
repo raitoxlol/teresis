@@ -50,8 +50,8 @@ CREATE TABLE IF NOT EXISTS goal_followups (
 );
 CREATE INDEX IF NOT EXISTS goal_pending ON goal_followups(goal,revision,resolved);
 """
-_READ = {"list", "show", "history"}
-_CLIENT = _READ | {"progress", "release"}
+_READ = {"list", "show", "history", "queue"}
+_CLIENT = {"list", "show", "history", "progress", "release"}
 _KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:@-]{0,127}")
 
 
@@ -174,15 +174,20 @@ def _configure(project, op, data):
     return goal
 
 
-def guard(store, task):
+def guard(store, task, *, allow_wait=False):
     """Check the current goal even on the original handoff API."""
     c = store._conn
     if installed(c):
-        row = c.execute("SELECT g.status,g.revision,t.revision AS bound,t.digest FROM goal_tasks t "
+        row = c.execute("SELECT g.status,g.revision,t.revision AS bound,t.digest,t.progress FROM goal_tasks t "
                         "JOIN goals g ON g.id=t.goal WHERE t.task=?", (task.id,)).fetchone()
         if row and (row["status"] != "active" or row["revision"] != row["bound"]
                     or row["digest"] != handoff.digest(task.content)):
             raise ValueError("the goal is stopped or the task needs a fresh review")
+        if row and json.loads(row["progress"]).get("waiting"):
+            if not allow_wait:
+                raise ValueError("task is waiting for a decision")
+            return "waiting"
+    return None
 
 
 def _work(project, goal, op, data):
@@ -197,21 +202,23 @@ def _work(project, goal, op, data):
     if op == "link":
         if row and row["goal"] != gid:
             raise ValueError("task already belongs to another goal")
+        if data.get("followup"):
+            updated = c.execute("UPDATE goal_followups SET task=? WHERE id=? AND goal=? AND revision=?"
+                                " AND resolved IS NULL AND (task IS NULL OR task=?) AND (release IS NULL OR release=?)",
+                                (task, identifier(data["followup"]), gid, goal["revision"], task, goal["release"]))
+            if not updated.rowcount:
+                raise ValueError("follow-up is no longer available")
         if row and row["revision"] == goal["revision"] and row["digest"] == offer["task_sha256"]:
             return dict(task=task, version=row["version"])
         version = row["version"] + 1 if row else 1
         if row:
+            if offer["accepted_by"] or item["artifact_id"]:
+                raise ValueError("offer a fresh task for a changed goal")
             check_version(row, data)
         c.execute("INSERT INTO goal_tasks(task,goal,revision,digest,version,updated) VALUES(?,?,?,?,?,?) "
                   "ON CONFLICT(task) DO UPDATE SET revision=excluded.revision,digest=excluded.digest,"
                   "version=excluded.version,progress='{}',updated=excluded.updated",
                   (task, gid, goal["revision"], offer["task_sha256"], version, now))
-        if data.get("followup"):
-            updated = c.execute("UPDATE goal_followups SET task=? WHERE id=? AND goal=? AND revision=?"
-                                " AND resolved IS NULL AND task IS NULL",
-                                (task, identifier(data["followup"]), gid, goal["revision"]))
-            if not updated.rowcount:
-                raise ValueError("follow-up is no longer available")
         event(project, goal, op, {"version": version}, task=task)
         return dict(task=task, version=version)
     if not row or row["goal"] != gid or row["revision"] != goal["revision"] or row["digest"] != offer["task_sha256"]:
@@ -227,9 +234,15 @@ def _work(project, goal, op, data):
     check_version(row, data)
     response = dict(task=task, version=row["version"] + 1)
     if op == "progress":
-        fields = {k: clean(data[k], k) for k in ("done", "failed", "next_check", "waiting") if k in data}
-        if not fields:
+        fields = json.loads(row["progress"])
+        if not data.keys() & {"done", "failed", "next_check", "waiting"}:
             raise ValueError("include completed work, a failure, a check or a pending question")
+        for key in ("done", "failed", "next_check", "waiting"):
+            if key in data:
+                if data[key] is None:
+                    fields.pop(key, None)
+                else:
+                    fields[key] = clean(data[key], key)
         response["reported"] = fields
         c.execute("UPDATE goal_tasks SET progress=? WHERE task=?", (json.dumps(fields), task))
         event(project, goal, op, response, task=task, **identity)
@@ -298,6 +311,11 @@ def _view(project, goal, *, limit=12):
 
 
 def resume(project, limit):
+    with project._access():
+        return _resume(project, number(limit, "limit", 1, 50))
+
+
+def _resume(project, limit):
     c = project.store._conn
     if not installed(c):
         return []
@@ -321,9 +339,22 @@ def run(project, operation: str, data: dict) -> dict:
             return _view(project, goal)
         if operation == "history":
             return _history(project, goal, data)
+        if operation in ("queue", "schedule", "reconcile"):
+            from . import goal_runner
+            if operation == "queue":
+                return goal_runner.queue(project, goal)
+            if operation == "reconcile":
+                return goal_runner.reconcile(project, goal, data)
+            if goal["status"] != "active":
+                raise ValueError("goal is not active")
+            return goal_runner.schedule(project, goal, data)
         if operation == "delete":
             check_version(goal, data)
-            project.store._conn.execute("DELETE FROM goals WHERE id=?", (goal["id"],))
+            c = project.store._conn
+            if c.execute("SELECT 1 FROM goal_tasks WHERE goal=?", (goal["id"],)).fetchone():
+                c.execute("UPDATE handoffs SET task_sha256='' WHERE task_id IN "
+                          "(SELECT task FROM goal_tasks WHERE goal=?)", (goal["id"],))
+            c.execute("DELETE FROM goals WHERE id=?", (goal["id"],))
             return {"deleted": goal["id"]}
         if operation == "receipt":
             from .goal_checks import receipt

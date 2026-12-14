@@ -276,6 +276,8 @@ def _action(item, client, writable):
         return "done"
     if not writable:
         return "read"
+    if item.get("waiting"):
+        return "wait"
     worker = item["accepted_by"]
     reviewer = item["mode"] == "review" and item["offered_by"] == client
     if not worker:
@@ -305,7 +307,8 @@ def inbox(store, scope, client, *, writable, state="open", limit=20, offset=0):
     for item in _tasks(store, scope):
         if linked and not _done(item):
             try:
-                goals.guard(store, live_memory(store, scope, item["id"]))
+                if goals.guard(store, live_memory(store, scope, item["id"]), allow_wait=True):
+                    item["waiting"] = True
             except ValueError:
                 item.update(needs_recheck=True, task=None)
         if state != "all" and _done(item) != (state == "done"):
@@ -368,6 +371,14 @@ def run(store, scope, client, operation, args):
     supported = support(store, task_id)
     if operation in ("accept", "submit", "verify", "approve", "reject") and supported is False:
         raise ValueError("the declared task basis needs recheck")
+    if operation == "resume":
+        from . import goals
+        try:
+            goals.guard(store, task)
+        except ValueError:
+            return dict(id=task_id, task=None, mode=mode, offered_by=offer["offered_by"],
+                        accepted_by=offer["accepted_by"], needs_recheck=True, status="blocked",
+                        expected_sha256=None, artifact_id=None)
     if operation in ("accept", "submit", "verify", "approve", "reject"):
         from . import goals
         goals.guard(store, task)

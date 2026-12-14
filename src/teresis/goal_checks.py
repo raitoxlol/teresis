@@ -58,7 +58,7 @@ def receipt(project, goal, data):
                and (row["observed"] is None or observed > row["observed"]))
     detail = dict(status="current" if current else "historical", release=release, subject=subject,
                   digest=digest, check=check, width=width, observed_at=observed, result=result)
-    eid = goals.event(project, goal, "receipt", detail, **identity)
+    eid = goals.event(project, dict(goal, revision=row["revision"]), "receipt", detail, **identity)
     if current:
         c.execute("UPDATE goal_checks SET result=?,observed=?,receipt=? WHERE " + where,
                   (result, observed, eid, *key))
