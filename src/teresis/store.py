@@ -2780,10 +2780,11 @@ class MemoryStore:
         active, aparams = self._active_sql("m")
         scope_sql, sparams = self._scope_filter(scope, inherit, shadowed_user_keys=shadowed_user_keys)
         # Seek both kind groups of the browse index for pins, then use the
-        # separate key index. An OR between the two scans the entire scope.
+        # separate key index. ANALYZE averages pinned and unpinned counts
+        # together, so hint that a pin is rare even in a single large scope.
         rows = self._q(
             f"WITH allowed AS (SELECT * FROM memories m WHERE m.kind != 'episode' AND {active} AND {scope_sql})"
-            f" SELECT * FROM allowed WHERE pinned=1 AND {_CONTEXT_KIND} IN (0,1)"
+            f" SELECT * FROM allowed WHERE unlikely(pinned=1) AND {_CONTEXT_KIND} IN (0,1)"
             " UNION ALL SELECT * FROM allowed WHERE pinned!=1 AND scope IN ('user', ?)"
             " AND key IS NOT NULL AND key != ''"
             " ORDER BY pinned DESC, importance DESC, created_at ASC, id LIMIT ?",

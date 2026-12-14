@@ -21,12 +21,16 @@ class RetrievalCost(unittest.TestCase):
         shared = s.remember("shared preference", key="editor", scope="user", pinned=True)
         user = s.remember("personal preference", key="name", scope="user")
         s.remember("past question", scope="p", kind="episode", pinned=True)
-        s._conn.set_progress_handler(lambda: 1, 5000)
-        try:
-            rows = s.standing(["p", "user"], inherit=False)
-        finally:
-            s._conn.set_progress_handler(None, 0)
-        self.assertEqual([m.id for m in rows], [*sorted([pin.id, shared.id]), user.id])
+        for analyzed in (False, True):
+            if analyzed:
+                s._conn.execute("ANALYZE")
+            with self.subTest(analyzed=analyzed):
+                s._conn.set_progress_handler(lambda: 1, 5000)
+                try:
+                    rows = s.standing(["p", "user"], inherit=False)
+                finally:
+                    s._conn.set_progress_handler(None, 0)
+                self.assertEqual([m.id for m in rows], [*sorted([pin.id, shared.id]), user.id])
 
     def test_full_row_and_named_projection_decode_identically(self):
         s = self.store
