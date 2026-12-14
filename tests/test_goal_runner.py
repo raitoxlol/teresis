@@ -122,3 +122,20 @@ os._exit(24 if work else 1)"""
         self.assertIsNone(goal_runner.claim(self.owner, allow_paid=True))
         goal_runner.finish(self.owner, job, cost=0)
         self.assertIsNotNone(goal_runner.claim(self.owner, allow_paid=True))
+
+    def test_two_connections_cannot_reserve_the_same_daily_budget(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from teresis import MemoryStore
+        self.call("edit", version=1, daily_cap=4)
+        for key in ("one", "two"):
+            self.call("schedule", event_id=key, max_cost=4, due=self.now, reason="Review")
+        barrier = Barrier(2)
+        def reserve():
+            with MemoryStore(self.path, clock=lambda: self.now, embedder=None) as connection:
+                barrier.wait(timeout=10)
+                return goal_runner.claim(connection.project(self.scope), allow_paid=True)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(reserve) for _ in range(2)]
+            self.assertEqual(sum(1 for job in jobs if job.result()), 1)
+        self.assertEqual(sum(job["reserved"] for job in self.call("queue")["jobs"]), 4)
