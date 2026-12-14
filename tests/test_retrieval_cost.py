@@ -148,3 +148,10 @@ class RetrievalCost(unittest.TestCase):
         self.assertFalse(s.recall(q, **dict(options, scope="elsewhere")))
         self.assertEqual(len(after), len(before))
         self.assertTrue(s.recall("cinnamon\udc89", **options))
+
+    def test_source_change_evicts_private_records_from_warm_search(self):
+        s = self.store
+        s.import_({"id": str(i), "scope": "p", "content": f"note {i}", "created_at": i} for i in range(512))
+        mid = s.recall("note", scope="p", touch=False)[0].id
+        s.update(mid, source="hermes:native-dialogue")
+        self.assertNotIn(mid, {r.id for r in s.recall("note", scope="p", touch=False)})

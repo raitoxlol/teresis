@@ -227,3 +227,17 @@ class Goals(GoalCase):
         self.assertTrue(current["coverage_changed"])
         with self.assertRaises(PermissionError):
             self.call("metrics", "first")
+
+    def test_passing_one_width_keeps_the_other_linked_issue_open(self):
+        common = dict(subject="guide", digest="a"*64, check="captions")
+        self.call("manifest", version=1, release="web", items=[dict(common,width=w) for w in (360,640)])
+        task = self.offer()
+        for width in (360,640):
+            self.call("receipt", origin="ci", release="web", event_id=str(width), observed_at=self.now,
+                      result="fail", width=width, **common)
+        for followup in self.call("show")["followups"]:
+            self.call("link", task=task, followup=followup["id"])
+        self.now += 1
+        self.call("receipt", origin="ci", release="web", event_id="retry", observed_at=self.now,
+                  result="pass", width=360, **common)
+        self.assertFalse(self.call("show")["tasks"][0]["needs_recheck"])

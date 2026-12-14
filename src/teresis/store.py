@@ -504,7 +504,7 @@ class MemoryStore:
                     if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='index_changes'").fetchone():
                         cols = {r[1] for r in self._conn.execute("PRAGMA table_info(index_changes)")}
                         if not {"tag", "deleted"} <= cols:
-                            for trig in ("index_changes_trim", "index_mem_replace", "index_mem_rekey",
+                            for trig in ("index_changes_trim", "index_mem_replace", "index_mem_rekey", "index_mem_source",
                                          "index_mem_insert", "index_mem_delete", "index_mem_update"):
                                 self._conn.execute(f"DROP TRIGGER IF EXISTS {trig}")
                             self._conn.execute("DROP TABLE index_changes")
@@ -2237,7 +2237,7 @@ class MemoryStore:
 
     @staticmethod
     def _has_change_window(c):
-        if c.execute("SELECT 1 FROM sqlite_master WHERE name='index_mem_update'").fetchone() is None:
+        if c.execute("SELECT count(*) FROM sqlite_master WHERE name IN ('index_mem_update','index_mem_source')").fetchone()[0] != 2:
             return False
         cols = {r[1] for r in c.execute("PRAGMA table_info(index_changes)")}
         return {"tag", "deleted"} <= cols

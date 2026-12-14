@@ -144,7 +144,7 @@ def context(project, goal, *, family, model="", host="", budget=300, task=None, 
             return result
         if not worker.settings(project)["delivery"] and not _preview:
             return result
-        if task is not None and not goals.supported_task(project, current, task):
+        if task is not None and not goals.supported_task(project, current, task, family):
             return result
         eligible = []
         for row in c.execute("SELECT * FROM learn_versions WHERE goal=? AND revision=? AND family=? "
@@ -220,9 +220,9 @@ def run(project, goal, operation, data):
         if operation == "evaluate":
             if not worker.settings(project)["delivery"]:
                 return {"status": "not_applicable"}
-            if "task" in data and not goals.supported_task(project, current, data["task"]):
-                return {"status": "not_applicable"}
             row = _proposal(project, current, data.get("proposal"))
+            if "task" in data and not goals.supported_task(project, current, data["task"], row["family"]):
+                return {"status": "not_applicable"}
             if row["status"] != "active" or row["kind"] != "attempt" or not evidence.sources(project, row["id"]):
                 return {"status": "not_applicable"}
             observed = goals.clean(data.get("observed"), "observed")

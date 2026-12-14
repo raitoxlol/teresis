@@ -340,3 +340,10 @@ class Learning(GoalCase):
         self.assertIsNone(info["goals"][0]["tasks"][0]["owner"])
         self.call("steer", task=task, version=1, brief="Print")
         self.assertNotIn("single column", peer.call_tool("memory_resume", {})[0])
+
+    def test_owner_bound_family_overrides_an_obsolete_host_hint(self):
+        self.approve()
+        task = self.s.remember("Arrange dashboard panels", scope=self.scope).id
+        self.handoff("offer_review", "editor", task)
+        self.call("link", task=task, family="dashboard")
+        self.assertFalse(self.context(task=task)["text"])

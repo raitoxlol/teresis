@@ -116,8 +116,10 @@ def _prepare(project, c, now):
                     "ORDER BY next_due,id LIMIT 16", (project.scope, now)).fetchall()
     for goal in due:
         stamp = goal["next_due"]
-        _queue(c, goal, "periodic", f"{goal['version']}/{stamp}",
-               {"reason": "Review progress against " + goal["metric"]}, stamp)
+        if not c.execute("SELECT 1 FROM goal_jobs WHERE goal=? AND revision=? AND kind='periodic' "
+                         "AND state IN ('ready','claimed')", (goal["id"], goal["revision"])).fetchone():
+            _queue(c, goal, "periodic", f"{goal['version']}/{stamp}",
+                   {"reason": "Review progress against " + goal["metric"]}, stamp)
         missed = int((now - stamp) // goal["interval"]) + 1
         c.execute("UPDATE goals SET next_due=? WHERE id=?", (stamp + missed*goal["interval"], goal["id"]))
 
@@ -160,7 +162,7 @@ def _evaluate(job):
     return job["payload"]
 
 
-def finish(project, ticket, *, cost=0):
+def finish(project, ticket, *, cost=None):
     """Use persisted input for publication, never the caller's copy of a leased payload."""
     _owner(project)
     with project._access(write=True):
@@ -170,6 +172,8 @@ def finish(project, ticket, *, cost=0):
                         (ticket.get("id"), goal["id"], ticket.get("lease"))).fetchone()
         if not row:
             raise ValueError("work claim was replaced")
+        if cost is None and not row["max_cost"]:
+            cost = 0
         goals.number(cost, "actual cost", high=row["max_cost"])
         result = dict(id=row["id"], status=row["state"])
         if row["state"] in ("done", "cancelled"):

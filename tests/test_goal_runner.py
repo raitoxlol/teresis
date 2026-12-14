@@ -101,3 +101,24 @@ os._exit(24 if work else 1)"""
         self.assertEqual(len(result["completed"]), 1)
         self.assertEqual(result["failed"][0]["id"], "inbox")
         self.assertEqual(len(self.call("show")["followups"]), 1)
+
+    def test_crash_before_pause_catches_up_once(self):
+        self.now += 3601
+        claim = goal_runner.claim(self.owner)
+        self.call("pause", version=1)
+        self.now += 4*3600
+        self.assertIsNone(goal_runner.claim(self.owner))
+        self.call("activate", version=2)
+        completed = goal_runner.tick(self.owner)["completed"]
+        self.assertEqual([r["id"] for r in completed], [claim["id"]])
+
+    def test_settlement_must_be_explicit_for_paid_work(self):
+        self.call("edit", version=1, daily_cap=4)
+        for event in ("one", "two"):
+            self.call("schedule", event_id=event, max_cost=4, due=self.now, reason="Review")
+        job = goal_runner.claim(self.owner, allow_paid=True)
+        with self.assertRaises(ValueError):
+            goal_runner.finish(self.owner, job)
+        self.assertIsNone(goal_runner.claim(self.owner, allow_paid=True))
+        goal_runner.finish(self.owner, job, cost=0)
+        self.assertIsNotNone(goal_runner.claim(self.owner, allow_paid=True))

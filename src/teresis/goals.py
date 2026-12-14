@@ -188,10 +188,10 @@ def _configure(project, op, data):
 
 
 def _resolved(c, task):
-    return c.execute(
-        "SELECT 1 FROM goal_followups f JOIN goals g ON g.id=f.goal WHERE f.task=? AND "
-        "(f.resolved IS NOT NULL OR f.revision!=g.revision OR (f.release IS NOT NULL AND f.release IS NOT g.release))",
-        (task,)).fetchone() is not None
+    open_issue = c.execute(
+        "SELECT max(f.resolved IS NULL AND f.revision=g.revision AND (f.release IS NULL OR f.release IS g.release)) "
+        "FROM goal_followups f JOIN goals g ON g.id=f.goal WHERE f.task=?", (task,)).fetchone()[0]
+    return open_issue == 0  # NULL means no linked issue was ever required.
 
 
 def check_submission(store, task, client, version):
@@ -232,11 +232,14 @@ def guard(store, task, *, allow_wait=False):
     return None
 
 
-def supported_task(project, goal, task):
+def supported_task(project, goal, task, family):
     """Match the current binding, decision premises and workflow state in the caller's snapshot."""
     store = project.store
-    if not store._conn.execute("SELECT 1 FROM goal_tasks WHERE goal=? AND revision=? AND task=?",
-                               (goal["id"], goal["revision"], identifier(task, "task"))).fetchone():
+    link = store._conn.execute(
+        "SELECT json_extract(e.detail,'$.family') FROM goal_tasks t JOIN goal_events e ON e.task=t.task "
+        "WHERE t.goal=? AND t.revision=? AND t.task=? AND e.kind='link' ORDER BY e.seq DESC LIMIT 1",
+        (goal["id"], goal["revision"], identifier(task, "task"))).fetchone()
+    if not link or link[0] and link[0] != family:
         return False
     try:
         guard(store, handoff.live_memory(store, project.scope, task))
