@@ -135,3 +135,54 @@ class Learning(GoalCase):
         self.choice("one", source=source)
         self.choice("two", source=source)
         self.assertFalse(self.call("learn")["created"])
+
+    def test_worker_proposes_a_replayed_check_from_measured_releases(self):
+        import json
+        src = self.s.remember("The phone guide uses a 360px viewport", scope=self.scope).id
+        bind = dict(source=src, family="public guide", when="Preparing the web guide", exception="Print")
+        file = self.path.parent / "checks"
+        for release, width in (("a", 420), ("b", 351)):
+            self.now += 10
+            check = dict(subject="guide A", check="captions", width=360, digest=release*64)
+            self.call("manifest", version=2, release=release, items=[dict(check, learn=bind)])
+            file.write_text(json.dumps([dict(check, id=self.gid, release=release, origin="local",
+                                             event_id=release, observed_at=self.now, widths=[175, width])]))
+            result = goal_runner.tick(self.owner, source=file)
+            self.assertFalse(result["failed"])
+        self.assertEqual(len(result["proposals"]), 1)
+        p = self.call("review")["proposals"][0]
+        self.assertEqual(p["payload"]["replay"]["widths"], [420, 351])
+        self.assertFalse(self.context()["text"])
+        self.call("approve", proposal=p["id"])
+        self.assertIn("captions", self.context()["text"])
+        self.assertIn("360", str(self.call("evaluate", "next", proposal=p["id"],
+                                          observed=bind["when"], exception_present=False)["how"]))
+        self.now += 3
+        self.call("receipt", release="b", origin="local", event_id="regress", observed_at=self.now,
+                  result="fail", **check)
+        self.assertFalse(self.context()["text"])
+        self.now += 3
+        self.call("receipt", release="b", origin="local", event_id="fixed", observed_at=self.now,
+                  result="pass", **check)
+        self.assertFalse(self.context()["text"])
+        self.s.forget(src, hard=True)
+        self.assertFalse(self.call("review")["proposals"])
+
+    def test_dream_owner_only_and_backup_delivery_stopped(self):
+        import contextlib
+        import io
+        from teresis import MemoryStore, cli, dream
+        self.choice("one")
+        self.choice("two")
+        self.call("learn")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(["dream", "--db", str(self.path), "--scope", self.scope]), 0)
+        self.assertIn("public guide", out.getvalue())
+        self.assertNotIn("public guide", str(dream.digest(self.s, scope=self.scope)))
+        self.call("approve", proposal=self.call("review")["proposals"][0]["id"])
+        backup = str(self.path) + ".copy"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["backup", "--db", str(self.path), "--out", backup]), 0)
+        with MemoryStore(backup, embedder=None) as copied:
+            self.assertFalse(copied.project(self.scope).goal("context", id=self.gid, family="public guide")["text"])
+        self.assertIn("single column", self.context()["text"])

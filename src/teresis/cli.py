@@ -454,6 +454,15 @@ def _backup(args) -> int:
                 dst = sqlite3.connect(str(tmp))
                 try:
                     src.backup(dst)
+                    # A restored copy must not deliver learned material or start duplicate jobs automatically.
+                    from . import goals
+                    if goals.installed(dst):
+                        with dst:
+                            dst.execute("UPDATE goals SET status='paused',version=version+1 WHERE status='active'")
+                            if dst.execute("SELECT 1 FROM sqlite_master WHERE name='learn_versions'").fetchone():
+                                dst.execute("UPDATE learn_versions SET status='tested' WHERE status='active'")
+                            if dst.execute("SELECT 1 FROM sqlite_master WHERE name='learn_policies'").fetchone():
+                                dst.execute("UPDATE learn_policies SET status='tested' WHERE status='active'")
                     check = dst.execute("PRAGMA quick_check").fetchone()[0]
                 finally:
                     dst.close()
@@ -1412,7 +1421,7 @@ def main(argv: list[str] | None = None) -> int:
                     mark = " explicit" if e["explicit"] else ""
                     print(f"{e['memories']:4}  {e['name']}  [{e['kind']}{mark}]")
         elif args.cmd == "dream":
-            report = dream.digest(store, scope=args.scope or None, days=args.days, limit=args.limit)
+            report = dream.digest(store, scope=args.scope or None, days=args.days, limit=args.limit, owner=True)
             print(json.dumps(report, indent=2) if args.json else dream.format_text(report))
         elif args.cmd == "conflicts":
             _conflicts(store, args)

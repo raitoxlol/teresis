@@ -145,7 +145,8 @@ def _evaluate(job):
     """The only computed fixture is a deterministic comparison of measured widths."""
     if job["kind"] == "preview":
         data = dict(job["payload"])
-        data["result"] = "pass" if max(data.pop("widths")) <= data["width"] else "fail"
+        data["measured"] = max(data.pop("widths"))
+        data["result"] = "pass" if data["measured"] <= data["width"] else "fail"
         return data
     return job["payload"]
 

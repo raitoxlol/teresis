@@ -67,7 +67,7 @@ def _duplicates(rows: list[sqlite3.Row], limit: int,
 
 def digest(store: MemoryStore, *, scope: str | Sequence[str] | None = None,
            allowed: Callable[[str], bool] | None = None, days: int = DEFAULT_DAYS,
-           limit: int = DEFAULT_LIMIT) -> dict[str, Any]:
+           limit: int = DEFAULT_LIMIT, owner: bool = False) -> dict[str, Any]:
     """Collect proposals across exact scopes, newest first within review and history."""
     if days < 1 or limit < 1:
         raise ValueError("days and limit must be positive integers")
@@ -99,6 +99,20 @@ def digest(store: MemoryStore, *, scope: str | Sequence[str] | None = None,
             " ORDER BY m.superseded_at DESC, m.id LIMIT ?", [*params, since, now, limit],
         )
         pairs = store.conflicts(scope, limit=limit, allowed=allowed)
+        proposals = []
+        if owner and allowed is None:
+            from .learning import evidence
+            if evidence.installed(store._conn):
+                for row in store._conn.execute(
+                    "SELECT g.id,g.scope,g.outcome,v.id AS proposal,v.family,v.facet FROM goals g "
+                    "JOIN learn_versions v ON v.goal=g.id AND v.revision=g.revision "
+                    "WHERE v.status='tested' AND g.status='active' AND g.learning=1 ORDER BY v.created DESC"):
+                    if scope and row["scope"] not in ([scope] if isinstance(scope, str) else scope):
+                        continue
+                    if evidence.sources(store.project(row["scope"]), row["proposal"]):
+                        proposals.append(dict(row, next_command=command("goal", "review", row["id"], "-s", row["scope"])))
+                    if len(proposals) >= limit:
+                        break
 
     candidates = [
         {**review.describe(r, now), "sightings": r["meta"].get("seen") or [],
@@ -119,12 +133,17 @@ def digest(store: MemoryStore, *, scope: str | Sequence[str] | None = None,
          "next_command": command("history", f'--scope={r["scope"]}', f'--key={r["key"]}')}
         for r in changes
     ]
-    return {"days": days, "candidates": candidates, "duplicates": duplicates,
+    return {**({"goals": proposals} if proposals else {}), "days": days, "candidates": candidates, "duplicates": duplicates,
             "conflicts": conflicts, "changes": recent}
 
 
 def format_text(report: dict[str, Any]) -> str:
     lines = []
+    if report.get("goals"):
+        lines.append("Goal lessons awaiting review")
+        for item in report["goals"]:
+            lines.append(f'  [{item["scope"]}] {item["outcome"]} · {item["family"]} · {item["facet"]}')
+            lines.append(f'    {item["next_command"]}')
     for section, label in SECTIONS.items():
         header = f'{label} (last {report["days"]} days)' if section == "changes" else label
         lines.append(header)

@@ -110,6 +110,7 @@ def _attempt(project, goal, data):
     if data.get("exception"):
         fields["exception"] = goals.clean(data["exception"], "exception")
     return dict(lesson=lessons.normalize("lesson", fields), verified=passed["observed_at"],
+                measurements=[r["measured"] for r in runs] if all("measured" in r for r in runs) else [],
                 check_id=passed["check"], subject=passed["subject"], width=passed["width"],
                 failed=data["failed"], passed=data["passed"])
 
@@ -238,10 +239,9 @@ def draft(project, goal):
         if group[0] == "choice":
             body = _preference(examples)
         else:
+            from .procedures import replay
             body = examples[-1]
-            rule = body["lesson"]
-            if (lessons.decision(rule, rule["when"], False)["status"] != "apply"
-                    or lessons.decision(rule, "", True)["status"] != "not_applicable"):
+            if not replay(body):
                 continue
         if body:
             drafts.append((group, samples, body))

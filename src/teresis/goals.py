@@ -37,6 +37,14 @@ CREATE TABLE IF NOT EXISTS goal_events (
  UNIQUE(goal,origin,event_id)
 );
 CREATE INDEX IF NOT EXISTS goal_events_goal ON goal_events(goal,seq);
+CREATE TABLE IF NOT EXISTS goal_check_rules (
+ goal TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+ release TEXT NOT NULL, subject TEXT NOT NULL, check_id TEXT NOT NULL, width INTEGER NOT NULL,
+ source TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE, source_revision TEXT NOT NULL,
+ family TEXT NOT NULL, condition TEXT NOT NULL, exception TEXT,
+ PRIMARY KEY(goal,release,subject,check_id,width)
+);
+CREATE INDEX IF NOT EXISTS goal_check_source ON goal_check_rules(source);
 CREATE TABLE IF NOT EXISTS goal_checks (
  goal TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE, revision INTEGER NOT NULL,
  release TEXT NOT NULL, subject TEXT NOT NULL, digest TEXT NOT NULL, check_id TEXT NOT NULL,

@@ -31,6 +31,10 @@ def manifest(project, goal, data):
         raise ValueError("release already registered")
     c.executemany("INSERT INTO goal_checks(goal,revision,release,subject,digest,check_id,width)"
                   " VALUES(?,?,?,?,?,?,?)", [(gid, goal["revision"], release, *row) for row in keys])
+    for item, key in zip(items, keys):
+        if "learn" in item:
+            from .learning.procedures import bind
+            bind(project, goal, release, key, item["learn"])
     c.execute("UPDATE goals SET release=?,updated=? WHERE id=?", (release, project.store._read_time(), gid))
     goals.event(project, goal, "manifest", {"release": release, "checks": len(keys)})
     return {"release": release, "checks": len(keys)}
@@ -59,6 +63,11 @@ def receipt(project, goal, data):
                and (row["observed"] is None or observed > row["observed"]))
     detail = dict(status="current" if current else "historical", release=release, subject=subject,
                   digest=digest, check=check, width=width, observed_at=observed, result=result)
+    if "measured" in data:
+        measured = goals.number(data["measured"], "measured width", high=1000000)
+        if check != "captions" or not width or (measured <= width) != (result == "pass"):
+            raise ValueError("result contradicts the measured caption width")
+        detail["measured"] = measured
     eid = goals.event(project, dict(goal, revision=row["revision"]), "receipt", detail, **identity)
     if current:
         _apply(project, goal, detail, eid, row)
@@ -104,6 +113,9 @@ def _apply(project, goal, detail, eid, row):
     elif result == "pass":
         c.execute("UPDATE goal_followups SET resolved=? WHERE goal=? AND revision=? AND release=?"
                   " AND subject=? AND digest=? AND criterion=? AND resolved IS NULL", (now, *fields))
+        if goal["learning"] and "measured" in detail:
+            from .learning.procedures import observe
+            observe(project, goal, detail, eid)
 
 
 def summary(project, goal, limit):
