@@ -1,0 +1,66 @@
+# Past sessions
+
+Teresis can search the coding sessions already on this machine.
+`teresis sessions sync` reads Claude Code and Codex transcripts from your home
+directory and indexes them into the same memory file your agent already uses.
+The agent searches them with the `memory_sessions` tool and opens the
+conversation around any hit. Works with Hermes Agent; also works with Claude
+Code, Codex and Cursor through MCP.
+
+## Try it
+
+```console
+$ teresis sessions sync
+claude-code: 1 files, 1 sessions, 2 messages added, 0 skipped
+codex: 1 files, 1 sessions, 2 messages added, 0 skipped
+total: 4 messages indexed
+
+$ teresis sessions search "tide glyphs"
+2026-01-11T08:01:00Z · codex · ferry-guide
+Should the index use tide glyphs?
+session://codex/c9#0
+
+$ teresis sessions show "session://codex/c9#1" --before 1 --after 0
+codex · /work/ferry-guide · Should the index use tide glyphs?
+session://codex/c9
+#0 user 2026-01-11T08:01:00Z
+Should the index use tide glyphs?
+#1 assistant 2026-01-11T08:02:00Z
+Yes, we settled on tide glyphs for the ferry index.
+
+$ teresis sessions list
+2026-01-11T08:02:00Z · codex · ferry-guide · 2 msgs  Should the index use tide glyphs?
+session://codex/c9
+2026-01-10T09:01:00Z · claude-code · ferry-guide · 2 msgs  Plan the ferry guide tide chapter
+session://claude-code/f4a1
+```
+
+Sync is incremental: a second run adds only new messages. A ref like
+`session://codex/c9#1` names one message inside one session.
+
+## What is kept and what is skipped
+
+Kept: what you typed and what the assistant replied.
+Skipped: tool calls and their output, hidden instructions, injected context
+blocks, side chains and reasoning. Stored text is capped per message and runs
+through the same secret redaction as saved memories.
+
+## Privacy and grants
+
+Nothing leaves the machine and the transcript files are never modified.
+The owner reads everything. A named client sees nothing until you grant it:
+
+```bash
+teresis clients grant <id> sessions          # both harnesses
+teresis clients grant <id> sessions/codex    # codex only
+```
+
+Grants are read fresh per call, so a revoke applies to the next call.
+`teresis sessions forget --harness claude-code` removes indexed sessions; sync
+and forget are owner-only.
+
+## Limits
+
+Keyword search only — no embeddings, so wording matters. A deleted transcript
+stays indexed until `forget`. Only Claude Code and Codex transcripts are read,
+and only when you run `sync`; nothing is watched in the background.

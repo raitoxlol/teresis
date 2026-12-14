@@ -1165,6 +1165,16 @@ class Server:
         _, exact = self.store._scope_filter(scope, inherit)
         data = answers.ask(self.store, args["query"], scope=exact, inherit=False, limit=args.get("limit", 5),
                            budget_tokens=args.get("budget_tokens", 800), profile_user_scope=self.profile_user_scope)
+        if data["status"] == "no_match":
+            from . import sessions
+
+            hint = sessions.ask_pointer(self.store, args["query"], can_read=self._scope_ok)
+            if hint:
+                data["past_sessions"] = hint
+                names = " and ".join("Claude Code" if h == "claude-code" else "Codex"
+                                     for h in hint["harnesses"])
+                return (f"{answers.render(data)}\nNot in saved memory. {hint['matches']} message(s) in "
+                        f"past {names} sessions mention this; search them with memory_sessions.", data)
         return answers.render(data), data
 
     def _call_tool(self, name: str, a: dict[str, Any]) -> tuple[str, Any]:
@@ -1583,21 +1593,31 @@ class Server:
         data = sessions.show(self.store, str(a.get("ref") or ""), can_read=can_read,
                              before=_clamp_int(a.get("before", 3), 0, 10),
                              after=_clamp_int(a.get("after", 3), 0, 10))
-        lines, used, next_seq = [], 0, None
+        if not data["messages"]:
+            return "No messages in that range.", data
+        base_ref = f"session://{data['session']['harness']}/{data['session']['session_id']}"
+        lines, shown, used = [], [], 0
+        total = len(data["messages"])
         for m in data["messages"]:
-            line = f"#{m['seq']} {m['role']} {m['at'] or ''}\n{m['text']}"
-            if used + len(m["text"]) > self._SESSION_SHOW_CHARS:
-                next_seq = m["seq"]
-                break
+            room = self._SESSION_SHOW_CHARS - used
+            shown_text = m["text"] if len(m["text"]) <= room else m["text"][:room]
+            cut = len(m["text"]) > room
+            line = f"#{m['seq']} {m['role']} {m['at'] or ''}\n{shown_text}"
+            if cut:
+                line += f" … [cut; full text: teresis sessions show {base_ref}#{m['seq']} --before 0]"
             lines.append(line)
-            used += len(m["text"])
+            shown.append({**m, "text": shown_text})
+            used += len(shown_text)
+            if cut:
+                break
+        data["messages"] = shown
         text = "\n\n".join(lines)
-        if next_seq is not None or data["more_after"]:
-            ref = f"session://{data['session']['harness']}/{data['session']['session_id']}" \
-                  f"#{next_seq if next_seq is not None else data['messages'][-1]['seq'] + 1}"
-            data["next_ref"] = ref
-            text += f"\n... [more; continue with ref {ref}]"
-        return text or "No messages in that range.", data
+        more = len(shown) < total or data["more_after"]
+        if more:
+            next_ref = f"{base_ref}#{shown[-1]['seq'] + 1}"
+            data["next_ref"] = next_ref
+            text += f"\n... [more; continue with ref {next_ref} and before=0]"
+        return text, data
 
     def handle(self, msg: dict[str, Any]) -> dict[str, Any] | None:
         method, mid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}

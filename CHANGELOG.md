@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Past sessions.** `teresis sessions sync` indexes the Claude Code and Codex transcripts already on this machine into the same local memory file. Only what you and the assistant wrote is kept — no tool output and no hidden instructions — secrets are redacted, the source files are never changed and nothing leaves the machine. Agents search with `memory_sessions` and open the conversation around a hit; named clients need a read grant on `sessions`. When saved memory has no answer, `ask` points to matching past sessions.
+
 ## [v0.7.0](https://github.com/raitoxlol/teresis/releases/tag/v0.7.0) (2026-12-13)
 
 ### Added

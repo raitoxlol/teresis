@@ -284,6 +284,17 @@ def _cited_read(store, args) -> int:
             scope, inherit = _read_scopes(store, args, grants, default="global")
             data = store.ask(args.query, scope=scope, inherit=inherit, limit=args.limit, budget_tokens=args.budget)
             text = answers.render(data)
+            if data["status"] == "no_match":
+                from . import sessions as _sess
+
+                hint = _sess.ask_pointer(store, args.query, can_read=grants.can_read if grants else None)
+                if hint:
+                    data["past_sessions"] = hint
+                    names = " and ".join("Claude Code" if h == "claude-code" else "Codex"
+                                         for h in hint["harnesses"])
+                    text += (f"\nNot in saved memory. {hint['matches']} message(s) in past {names} "
+                             f"sessions mention this; search them with: "
+                             f"teresis sessions search \"{args.query}\"")
     print(json.dumps(data, indent=2) if args.json else text)
     return 1 if args.cmd == "why" and not data["receipts"] else 0
 

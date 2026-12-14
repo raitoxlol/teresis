@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import secrets as _secrets
+from . import text as _text
 from .schema import _execute_schema, _PORTER_TOKENIZER
 from .temporal import parse_as_of
 
@@ -97,11 +99,13 @@ def _clean(text: str) -> str:
 
 def _claude_message(obj: dict, state: dict) -> dict | None:
     """One kept line, or None for tool/meta/injected content."""
-    if obj.get("type") not in ("user", "assistant") or obj.get("isSidechain") or obj.get("isMeta"):
+    if obj.get("type") not in ("user", "assistant") or obj.get("isSidechain") or obj.get("isMeta") \
+            or obj.get("isCompactSummary"):
         return None
-    for k in ("sessionId", "cwd"):
-        if obj.get(k) and not state.get("session_id" if k == "sessionId" else k):
-            state["session_id" if k == "sessionId" else k] = obj[k]
+    if obj.get("sessionId") and not state.get("session_id"):
+        state["session_id"] = obj["sessionId"]
+    if obj.get("cwd") and not state.get("cwd"):
+        state["cwd"] = obj["cwd"]
     content = (obj.get("message") or {}).get("content")
     if isinstance(content, str):
         text = content
@@ -123,9 +127,10 @@ def _codex_message(obj: dict, state: dict) -> dict | None:
     if obj.get("type") == "session_meta":
         payload = obj.get("payload") or {}
         if isinstance(payload, dict):
-            for k in ("id", "cwd"):
-                if payload.get(k) and not state.get("session_id" if k == "id" else k):
-                    state["session_id" if k == "id" else k] = payload[k]
+            if payload.get("id") and not state.get("session_id"):
+                state["session_id"] = payload["id"]
+            if payload.get("cwd") and not state.get("cwd"):
+                state["cwd"] = payload["cwd"]
         return None
     if obj.get("type") != "response_item":
         return None
@@ -143,33 +148,39 @@ _READERS = {"claude-code": _claude_message, "codex": _codex_message}
 
 
 def _parse_file(path: Path, harness: str, offset: int):
-    """Messages after byte ``offset``. Returns (messages, state, consumed_bytes, skipped).
+    """Stream messages after byte ``offset``. Returns (messages, state, consumed_bytes, skipped).
 
-    Consumed bytes stop before the last line when it has no trailing newline or is invalid
-    JSON at EOF, so a later sync picks it up once complete. ``state`` carries session_id/cwd.
+    Lines are consumed one at a time; an incomplete or invalid-JSON final line is left for a
+    later sync. ``state`` carries session_id/cwd seen on the parsed lines.
     """
     state: dict = {}
     messages, skipped = [], 0
+    read = _READERS[harness]
+    consumed = 0
     with open(path, "rb") as f:
         f.seek(offset)
-        data = f.read()
-    end = data.rfind(b"\n")
-    chunk = data[:end + 1] if end >= 0 else b""
-    lines = chunk.split(b"\n")[:-1]
-    bad_tail = False
-    for i, raw in enumerate(lines):
-        try:
-            obj = json.loads(raw)
-        except (ValueError, UnicodeDecodeError):
-            skipped += 1
-            if i == len(lines) - 1:  # invalid JSON at EOF: retry it on the next sync
-                bad_tail = True
-            continue
-        if isinstance(obj, dict):
-            m = _READERS[harness](obj, state)
-            if m:
-                messages.append(m)
-    consumed = len(chunk) - (len(lines[-1]) + 1 if bad_tail and lines else 0)
+        size = f.seek(0, 2)
+        f.seek(offset)
+        while True:
+            raw = f.readline()
+            if not raw or not raw.endswith(b"\n"):
+                break  # incomplete last line: picked up once complete
+            last = f.tell() == size
+            try:
+                obj = json.loads(raw)
+            except (ValueError, UnicodeDecodeError):
+                skipped += 1
+                if last:  # invalid JSON at EOF: retry it on the next sync
+                    break
+                consumed = f.tell() - offset
+                continue
+            consumed = f.tell() - offset
+            if isinstance(obj, dict):
+                m = read(obj, state)
+                if m:
+                    messages.append(m)
+            if last:
+                break
     return messages, state, consumed, skipped
 
 
@@ -183,6 +194,25 @@ def _files(home: Path, harness: str):
             base = home / ".codex" / sub
             if base.is_dir():
                 yield from base.glob("**/rollout-*.jsonl")
+
+
+def _adopt_or_skip(conn, harness: str, path: Path, session_id: str, size: int):
+    """A transcript carrying ``session_id`` already indexed from another path.
+
+    Moved file (old path gone): adopt the row and continue incrementally; shrink re-indexes.
+    Copy (old path still there): return "duplicate" so the caller skips it.
+    """
+    dup = conn.execute("SELECT * FROM past_sessions WHERE harness=? AND session_id=?",
+                       (harness, session_id)).fetchone()
+    if dup is None:
+        return None
+    if Path(dup["path"]).exists():
+        return "duplicate"
+    conn.execute("UPDATE past_sessions SET path=? WHERE id=?", (str(path), dup["id"]))
+    if size < dup["size"]:
+        conn.execute("DELETE FROM past_sessions WHERE id=?", (dup["id"],))
+        return None
+    return dup
 
 
 def _index_file(conn, harness: str, path: Path, size: int, mtime: float) -> dict:
@@ -200,25 +230,33 @@ def _index_file(conn, harness: str, path: Path, size: int, mtime: float) -> dict
             row = None
         else:
             offset = row["offset"]
-    try:
-        messages, state, consumed, skipped = _parse_file(path, harness, offset)
-    except OSError:
-        stat["skipped"] += 1
-        return stat
-    if not consumed and not messages:
-        stat["skipped"] += skipped
-        if row:
-            stat["sessions"] = 1
-        return stat
+    messages, state, consumed, skipped = _parse_file(path, harness, offset)
+    stat["skipped"] += skipped
     if row and state.get("session_id") and state["session_id"] != row["session_id"]:
         conn.execute("DELETE FROM past_sessions WHERE id=?", (row["id"],))
         row, offset = None, 0
         messages, state, consumed, skipped = _parse_file(path, harness, 0)
-    stat["skipped"] += skipped
-    session_id = (row["session_id"] if row else None) or state.get("session_id") or path.stem
+        stat["skipped"] += skipped
+    if row is None:
+        session_id = state.get("session_id") or path.stem
+        adopted = _adopt_or_skip(conn, harness, path, session_id, size)
+        if adopted == "duplicate":
+            stat["skipped"] += 1
+            return stat
+        if adopted is not None:
+            row, offset = adopted, adopted["offset"]
+            if offset:
+                messages, state, consumed, skipped = _parse_file(path, harness, offset)
+                stat["skipped"] += skipped
+    else:
+        session_id = row["session_id"]
+    if not consumed and not messages:
+        if row:
+            stat["sessions"] = 1
+        return stat
     if row is None:
         first_user = next((m for m in messages if m["role"] == "user"), None)
-        title = " ".join(first_user["text"].split())[:_TITLE_CHARS] if first_user else None
+        title = " ".join(_clean(first_user["text"]).split())[:_TITLE_CHARS] if first_user else None
         row_id = conn.execute(
             "INSERT INTO past_sessions(harness, session_id, path, project, scope, title,"
             " started_at, ended_at, size, mtime, offset, messages) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)",
@@ -235,7 +273,7 @@ def _index_file(conn, harness: str, path: Path, size: int, mtime: float) -> dict
             first_user = next((m for m in messages if m["role"] == "user"), None)
             if first_user:
                 conn.execute("UPDATE past_sessions SET title=? WHERE id=?",
-                             (" ".join(first_user["text"].split())[:_TITLE_CHARS], row_id))
+                             (" ".join(_clean(first_user["text"]).split())[:_TITLE_CHARS], row_id))
     times = [m["at"] for m in messages if m["at"] is not None]
     first_at, last_at = (min(times), max(times)) if times else (None, None)
     for m in messages:
@@ -261,11 +299,18 @@ def sync(store, *, home=None, only=None) -> dict:
     stats = {h: {"files": 0, "sessions": 0, "messages_added": 0, "skipped": 0} for h in wanted}
     with store.transaction() as conn:
         _execute_schema(conn, _SCHEMA)
-        for harness in wanted:
-            for path in sorted(_files(base, harness)):
+    for harness in wanted:
+        for path in sorted(_files(base, harness)):
+            try:
                 st = path.stat()
-                for k, v in _index_file(conn, harness, path, st.st_size, st.st_mtime).items():
-                    stats[harness][k] += v
+                with store.transaction() as conn:
+                    file_stats = _index_file(conn, harness, path, st.st_size, st.st_mtime)
+            except (sqlite3.Error, OSError, ValueError):
+                stats[harness]["files"] += 1
+                stats[harness]["skipped"] += 1
+                continue
+            for k, v in file_stats.items():
+                stats[harness][k] += v
     return {"harnesses": stats, "messages": sum(s["messages_added"] for s in stats.values())}
 
 
@@ -279,10 +324,31 @@ def _session_dict(row) -> dict:
             "ended_at": row["ended_at"], "messages": row["messages"], "ref": _ref(row)}
 
 
-def _match_query(query: str) -> str:
-    """OR of phrase-quoted terms: porter stemming still applies, FTS5 operators can't break out."""
-    terms = ['"' + t.replace('"', '""') + '"' for t in query.split()]
-    return " OR ".join(terms)
+def _visible_harnesses(can_read) -> list[str]:
+    return [h for h in HARNESSES if can_read is None or can_read(f"sessions/{h}")]
+
+
+def _quoted(terms) -> str:
+    return " OR ".join('"' + t.replace('"', '""') + '"' for t in terms)
+
+
+def _match_queries(query: str) -> tuple[str, str]:
+    """(AND, OR) phrase queries. Content words first; if none survive, use the raw words."""
+    terms = _text.tokens(query)
+    if not terms:
+        terms = _text.tokens(query, keep_stopwords=True) or [query.strip()]
+    return " AND ".join('"' + t.replace('"', '""') + '"' for t in terms), _quoted(terms)
+
+
+def _fts_rows(conn, query: str, where: str, params: tuple, fetch: int):
+    return conn.execute(
+        "SELECT m.session, m.seq, m.role, m.at, s.harness, s.session_id, s.project, s.scope, s.title,"
+        " snippet(past_messages_fts, 0, '', '', '…', 48) AS snippet"
+        " FROM past_messages_fts f JOIN past_messages m ON m.id = f.rowid"
+        " JOIN past_sessions s ON s.id = m.session"
+        f" WHERE past_messages_fts MATCH ? AND {where}"
+        " ORDER BY bm25(past_messages_fts), m.at DESC LIMIT ?",
+        (query, *params, fetch)).fetchall()
 
 
 def search(store, query, *, harness=None, project=None, since=None, until=None,
@@ -291,13 +357,17 @@ def search(store, query, *, harness=None, project=None, since=None, until=None,
     query = (query or "").strip()
     if not query:
         return []
+    allowed = _visible_harnesses(can_read)
+    if harness and harness not in allowed:
+        return []
+    picked = [harness] if harness else allowed
+    if not picked:
+        return []
+    and_q, or_q = _match_queries(query)
     with store._snapshot() as conn:
         if not _installed(conn):
             return []
-        where, params = ["past_messages_fts MATCH ?"], [_match_query(query)]
-        if harness:
-            where.append("s.harness=?")
-            params.append(harness)
+        where, params = ["s.harness IN (%s)" % ",".join("?" * len(picked))], list(picked)
         if project:
             where.append("instr(coalesce(s.project,''), ?) > 0")
             params.append(project)
@@ -307,17 +377,12 @@ def search(store, query, *, harness=None, project=None, since=None, until=None,
         if until is not None:
             where.append("m.at < ?")
             params.append(parse_as_of(until, field="until"))
-        rows = conn.execute(
-            "SELECT m.session, m.seq, m.role, m.at, s.harness, s.session_id, s.project, s.scope, s.title,"
-            " snippet(past_messages_fts, 0, '', '', '…', 48) AS snippet"
-            " FROM past_messages_fts f JOIN past_messages m ON m.id = f.rowid"
-            " JOIN past_sessions s ON s.id = m.session"
-            f" WHERE {' AND '.join(where)} ORDER BY bm25(past_messages_fts), m.at DESC LIMIT ?",
-            (*params, limit * 4)).fetchall()
+        where_sql = " AND ".join(where)
+        rows = _fts_rows(conn, and_q, where_sql, params, limit * 8)
+        if not rows and and_q != or_q:
+            rows = _fts_rows(conn, or_q, where_sql, params, limit * 8)
     hits, per_session = [], {}
     for r in rows:
-        if can_read is not None and not can_read(r["scope"]):
-            continue
         if per_session.get(r["session"], 0) >= 2:
             continue
         per_session[r["session"]] = per_session.get(r["session"], 0) + 1
@@ -332,28 +397,24 @@ def search(store, query, *, harness=None, project=None, since=None, until=None,
 
 def recent(store, *, harness=None, project=None, limit=10, can_read=None) -> list[dict]:
     """Indexed sessions, most recently active first."""
+    allowed = _visible_harnesses(can_read)
+    if harness and harness not in allowed:
+        return []
+    picked = [harness] if harness else allowed
+    if not picked:
+        return []
     with store._snapshot() as conn:
         if not _installed(conn):
             return []
-        where, params = ["1=1"], []
-        if harness:
-            where.append("harness=?")
-            params.append(harness)
+        where, params = ["s.harness IN (%s)" % ",".join("?" * len(picked))], list(picked)
         if project:
-            where.append("instr(coalesce(project,''), ?) > 0")
+            where.append("instr(coalesce(s.project,''), ?) > 0")
             params.append(project)
         rows = conn.execute(
-            f"SELECT * FROM past_sessions WHERE {' AND '.join(where)}"
+            f"SELECT s.* FROM past_sessions s WHERE {' AND '.join(where)}"
             " ORDER BY coalesce(ended_at, started_at, mtime) DESC LIMIT ?",
-            (*params, limit * 4)).fetchall()
-    out = []
-    for r in rows:
-        if can_read is not None and not can_read(r["scope"]):
-            continue
-        out.append(_session_dict(r))
-        if len(out) >= limit:
-            break
-    return out
+            (*params, limit)).fetchall()
+    return [_session_dict(r) for r in rows]
 
 
 def _parse_ref(ref: str) -> tuple[str, str, int | None]:
@@ -402,4 +463,17 @@ def forget(store, *, harness=None, session_id=None, all: bool = False) -> int:
         if session_id:
             where.append("session_id=?")
             params.append(session_id)
-        return conn.execute(f"DELETE FROM past_sessions WHERE {' AND '.join(where)}", params).rowcount
+        sql_where = " AND ".join(where)
+        conn.execute(f"DELETE FROM past_messages WHERE session IN"
+                     f" (SELECT id FROM past_sessions WHERE {sql_where})", params)
+        return conn.execute(f"DELETE FROM past_sessions WHERE {sql_where}", params).rowcount
+
+
+def ask_pointer(store, query, *, can_read=None) -> dict | None:
+    """Count of past-session hits for an unanswered ask, or None when unreadable/unmatched."""
+    if not _visible_harnesses(can_read):
+        return None
+    hits = search(store, query, limit=20, can_read=can_read)
+    if not hits:
+        return None
+    return {"matches": len(hits), "harnesses": sorted({h["harness"] for h in hits})}
