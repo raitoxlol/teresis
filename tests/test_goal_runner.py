@@ -92,3 +92,12 @@ os._exit(24 if work else 1)"""
         self.assertEqual(self.call("show")["coverage"]["fail"], 1)
         self.assertEqual(len(self.call("show")["followups"]), 1)
         self.assertEqual(len(goal_runner.tick(self.owner)["completed"]), 1)
+
+    def test_broken_or_conflicting_inbox_does_not_stop_queued_work(self):
+        self.call("schedule", event_id="keep", reason="Check the current guide", due=self.now)
+        source = self.path.parent / "partial.json"
+        source.write_text("[")
+        result = goal_runner.tick(self.owner, source=source)
+        self.assertEqual(len(result["completed"]), 1)
+        self.assertEqual(result["failed"][0]["id"], "inbox")
+        self.assertEqual(len(self.call("show")["followups"]), 1)

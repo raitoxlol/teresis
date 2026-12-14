@@ -202,9 +202,12 @@ def reconcile(project, goal, data):
 
 def tick(project, *, source=None):
     _owner(project)
-    if source is not None:
-        ingest(project, source)
     done, failed = [], []
+    if source is not None:
+        try:
+            ingest(project, source)
+        except (OSError, ValueError, RecursionError) as exc:
+            failed.append(dict(id="inbox", reason=str(exc)))
     for _ in range(32):
         job = claim(project)
         if not job:

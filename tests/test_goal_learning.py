@@ -121,3 +121,17 @@ class Learning(GoalCase):
         self.assertFalse(self.context()["text"])
         self.call("learn")
         self.assertFalse(self.context()["text"])
+
+    def test_old_revision_and_stale_source_are_rejected_on_capture(self):
+        self.call("edit", version=2, outcome="Print")
+        with self.assertRaisesRegex(ValueError, "revision"):
+            self.choice("old", revision=1)
+        with self.assertRaisesRegex(ValueError, "source"):
+            self.choice("changed", source_revision="not-the-current-source")
+        self.assertFalse(self.call("review")["samples"])
+
+    def test_a_single_source_cannot_be_counted_as_independent_choices(self):
+        source = self.s.remember("One review repeated", scope=self.scope).id
+        self.choice("one", source=source)
+        self.choice("two", source=source)
+        self.assertFalse(self.call("learn")["created"])

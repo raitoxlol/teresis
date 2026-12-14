@@ -1150,6 +1150,10 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             {"key": "client", "description": "Owner-registered client id (see `teresis clients`). When set, this "
              "profile reads and writes only the scopes the owner granted that id; revokes apply on the next turn. "
              "Empty = no grant check (single-owner use).", "default": ""},
+            {"key": "goal_id", "description": "Optional ongoing goal for continue and resume with a named client.", "default": ""},
+            {"key": "goal_family", "description": "Exact task family for approved project examples.", "default": ""},
+            {"key": "goal_model", "description": "Pinned model@revision for tested formats. Empty uses the default.", "default": ""},
+            {"key": "goal_host", "description": "Versioned host and capability fingerprint.", "default": ""},
             {"key": "share_user_scope", "description": "Keep USER facts in the shared 'user' scope so other profiles and "
              "MCP agents on the same database see them. Off = they stay in this profile's own scope.",
              "type": "boolean", "default": False},

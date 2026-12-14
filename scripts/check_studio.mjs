@@ -440,6 +440,23 @@ async function exercise(url) {
 
   await checkMergedHistory(p);
   await checkBlocks(p, peer);
+  await view(p, "resume");
+  await p.locator("#scope").selectOption("project/atlas");
+  await ready(p);
+  await click(p, "New goal");
+  await p.getByLabel("What should stay true?").fill("Keep guide captions readable");
+  await p.getByLabel("Learn locally").check();
+  await click(p, "Create goal");
+  await click(p, "Progress & review");
+  await click(p, "Pause");
+  await p.locator(".review .badge").filter({hasText: "paused"}).waitFor();
+  await click(p, "Progress & review");
+  await click(p, "Resume goal");
+  await p.locator(".review .badge").filter({hasText: "active"}).waitFor();
+  await click(p, "Progress & review");
+  await click(p, "Compare examples");
+  await p.getByLabel("First option").fill("A single reading column");
+  await click(p, "Cancel");
 
   // Older stores can contain scopes with spaces. Keep their records reachable in Browse.
   await p.evaluate(async () => {

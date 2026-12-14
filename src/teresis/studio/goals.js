@@ -121,7 +121,7 @@ async function openGoal(scope, id) {
           <option value="both">Both work</option><option value="neither">Neither</option>
           <option value="only_here">First for this task only</option></select></label>` +
           fields("exception", "Except when", "", true) + fields("example", "Example", "", true),
-          "Save choice", f => write(op, {...Object.fromEntries(f), event_id}));
+          "Save choice", f => write(op, {...Object.fromEntries(f), event_id, revision: g.revision, version: g.version}));
       }
       if (op === "link") return actionForm("Link handoff", fields("task", "Open handoff task ID"),
         "Link", f => write(op, {task: f.get("task"), followup: key || undefined}));

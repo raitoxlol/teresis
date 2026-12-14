@@ -138,9 +138,15 @@ def _choice(data):
 
 def capture(project, goal, kind, data):
     c = project.store._conn
+    if "version" in data:
+        goals.check_version(goal, data)
+    if "revision" in data and goals.number(data["revision"], "revision") != goal["revision"]:
+        raise ValueError("goal revision changed since review")
     _execute_schema(c, SCHEMA)
     mid = goals.identifier(data.get("source"), "source")
     source = _source(project, mid)
+    if data.get("source_revision", source.revision) != source.revision:
+        raise ValueError("source revision changed since review")
     family = goals.clean(data.get("family"), "task family", 80).casefold()
     task = goals.identifier(data.get("task"), "root task")
     key = goals.identifier(data.get("event_id"), "event ID")
@@ -210,12 +216,24 @@ def draft(project, goal):
     for sample in c.execute("SELECT id,source,source_revision,task,kind,family,facet,payload,goal,revision "
                             "FROM learn_samples WHERE goal=? AND revision=? ORDER BY rowid",
                             (goal["id"], goal["revision"])):
-        if _live(project, sample):
-            group = sample["kind"], sample["family"], sample["facet"]
-            groups[group][sample["task"]] = dict(sample)
+        group = sample["kind"], sample["family"], sample["facet"]
+        # A withdrawn or stale correction must not reveal an older vote for the same task.
+        groups[group].pop(sample["task"], None)
+        groups[group][sample["task"]] = dict(sample)
     drafts = []
     for group, tasks in groups.items():
-        samples = list(tasks.values())
+        samples = [s for s in tasks.values() if _live(project, s)]
+        if not samples:
+            continue
+        if group[0] == "choice":
+            if len({s["source"] for s in samples}) != len(samples):
+                continue
+            samples = [s for s in samples if json.loads(s["payload"])["vote"] == "selected"]
+            if not samples:
+                continue
+            chosen = json.loads(samples[-1]["payload"])
+            pair = {chosen["selected"], chosen["alternative"]}
+            samples = [s for s in samples if {json.loads(s["payload"])[k] for k in ("selected","alternative")} == pair]
         examples = [json.loads(s["payload"]) for s in samples]
         if group[0] == "choice":
             body = _preference(examples)
