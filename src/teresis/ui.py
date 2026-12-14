@@ -141,8 +141,9 @@ def _sessions_read(store, qs):
     if not installed:
         return {"installed": False, "sessions": [], "hits": []}
     if qs.get("ref"):
-        return {**_sess.show(store, qs["ref"], before=int(qs.get("before", 3)),
-                             after=int(qs.get("after", 3))), "installed": True}
+        window = lambda v: max(0, min(int(v), 50))
+        return {**_sess.show(store, qs["ref"], before=window(qs.get("before", 3)),
+                             after=window(qs.get("after", 3))), "installed": True}
     if qs.get("q", "").strip():
         return {"installed": True,
                 "hits": _sess.search(store, qs["q"], limit=limit)}

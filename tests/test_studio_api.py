@@ -655,6 +655,16 @@ class StudioSessionsTests(unittest.TestCase):
         for key in ("session", "messages", "more_before", "more_after"):
             self.assertEqual(data[key], sessions.show(self.store, ref)[key])
         self.assertEqual(self.request("sessions?q=nosuchword")["hits"], [])
+        seen = {}
+        real_show = sessions.show
+
+        def spy(store, ref, **kw):
+            seen.update(kw)
+            return real_show(store, ref, **kw)
+
+        with patch("teresis.sessions.show", spy):
+            self.request("sessions?ref=session://codex/c1&before=9999&after=-5")
+        self.assertEqual(seen, {"before": 50, "after": 0})  # window params clamp to 0..50
         self.request("sessions?bogus=1", status=400)
         self.request("sessions?ref=session://codex/missing", status=400)
 
