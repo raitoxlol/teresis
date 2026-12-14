@@ -904,7 +904,7 @@ class RefreshTests(Base):
         sessions.sync(self.s, home=self.home)
         self.assertEqual(sessions.search(self.s, "whimbrel"), [])
         with open(self.codex_path, "a") as f:
-            f.write('"}}]}\n'  # completing the pre-forget line must not resurrect it
+            f.write('"}]}}\n'  # completing the pre-forget line must not resurrect it
                     + codex_msg("assistant", "post-forget whimbrel final", "2026-01-11T10:00:00Z") + "\n")
         sessions.sync(self.s, home=self.home)
         hits = sessions.search(self.s, "whimbrel")

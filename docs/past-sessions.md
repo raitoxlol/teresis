@@ -78,6 +78,7 @@ forget is indexed on later syncs. Sync and forget are owner-only.
 ## Limits
 
 Keyword search only — no embeddings, so wording matters. An indexed message
-stays searchable when its transcript is later deleted, shortened or rewound,
-until you `forget` it. Only Claude Code, Codex and Hermes sessions are read.
+stays searchable when its transcript is later deleted or a Hermes turn is
+rewound, until you `forget` it. A Claude Code or Codex transcript that got
+shorter is indexed again from the start on the next sync. Only Claude Code, Codex and Hermes sessions are read.
 The Studio demo works on invented sample sessions and never reads real files.
