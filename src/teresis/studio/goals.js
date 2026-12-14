@@ -13,21 +13,30 @@ function goalOverview(goals) {
   if (!goals?.length) return "";
   return `<section><div class="section-head"><h2>Ongoing goals</h2>${goalButton("create", "New goal")}</div>
     ${goals.map(g => {
-      const task = g.tasks.find(t => t.reported), issue = g.followups[0];
-      const next = task?.reported.waiting || task?.reported.next_check;
+      const issue = g.followups[0];
+      const task = issue ? g.tasks.find(t => t.id === issue.task && t.reported) : g.tasks.find(t => t.reported);
+      const next = task?.reported.waiting || task?.finding ||
+        (issue ? issue.subject + " · " + issue.criterion : task?.reported.next_check);
       return `<article class="review">${goalStatus(g)}
         <h3>${esc(g.outcome)}</h3>
-        <p class="subtle">${issue ? esc(issue.subject + " · " + issue.criterion) : esc(next || g.metric)}</p>
+        <p class="subtle">${esc(next || g.metric)}</p>
         <div class="actions">${goalButton("open", "Progress & review", g.id, "")}
         ${task?.owner ? `<span class="meta">With ${esc(task.owner)}</span>` : ""}</div></article>`;
     }).join("")}</section>`;
 }
 
 function taskDetail(t) {
-  const r = t.reported;
+  const r = t.reported, e = t.evidence;
   return `<article class="review"><div class="meta">${esc(t.status)} · ${esc(t.owner || "Unassigned")}</div>
     <h3>${esc(t.title || t.id)}</h3>
     ${t.needs_recheck ? "<p>Work stopped. Check this task’s current brief and evidence.</p>" : ""}
+    ${e ? `<p><strong>${esc(t.finding)}</strong></p>
+      ${t.suggestion ? `<p>${esc(t.suggestion)}</p>` : ""}
+      <details><summary>${e.receipt ? "Check receipt" : "Registered check"}</summary>
+      <p>${esc(e.release)} · ${esc(e.check)}${e.width ? " · " + esc(e.width) + " px" : ""}</p>
+      ${e.receipt ? `<p>${esc(fmt(e.observed_at, true))} · ${esc(e.receipt)}</p>` : ""}
+      ${e.previous_receipt ? `<p>Previous result · ${esc(e.previous_receipt)}</p>` : ""}
+      <p>SHA-256 <code>${esc(e.digest)}</code></p></details>` : ""}
     ${r ? `${Object.entries({done: "Reported", failed: "Failed", waiting: "Waiting", next_check: "Next check"})
       .filter(([key]) => r[key]).map(([key, title]) => `<p><strong>${title}</strong> ${esc(r[key])}</p>`).join("")}
       <div class="actions">${goalButton("progress", "Save progress", t.id)}

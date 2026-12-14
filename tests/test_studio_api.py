@@ -73,6 +73,28 @@ class StudioApiTests(unittest.TestCase):
         self.request("goals", dict(target, operation="receipt"), status=400)
         self.request("goals?scope=project/other&id=" + goal["id"], status=400)
 
+    def test_resume_and_details_follow_the_same_checked_revision(self):
+        from teresis.mcp import Server
+        clients.grant(self.store, "editor", SCOPE, write=True)
+        owner = self.store.project(SCOPE)
+        gid = owner.goal("create", outcome="Keep guides readable")["id"]
+        task = self.add("Check guide B")
+        Server(self.store, SCOPE, client="editor").call_tool(
+            "memory_handoff", dict(operation="offer_review", id=task))
+        owner.goal("link", id=gid, task=task)
+        check = dict(subject="Guide B", digest="a"*64, check="captions", width=360)
+        owner.goal("manifest", id=gid, release="web", version=1, items=[dict(check, task=task)])
+        owner.goal("receipt", id=gid, release="web", event_id="preview", origin="ci", observed_at=self.now,
+                   result="fail", measured=396, **check)
+        report = self.request("resume?scope=project/atlas&brief=1")
+        detail = self.request("goals?scope=project/atlas&id=" + gid)["goal"]["tasks"][0]
+        self.assertEqual(report["goals"][0]["tasks"][0], detail)
+        self.assertIn("36 px over", detail["finding"])
+        self.assertIn(detail["evidence"]["receipt"], report["markdown"])
+        self.request("goals", dict(scope=SCOPE, id=gid, operation="steer", task=task,
+                                   version=1, brief="Print edition"))
+        self.assertNotIn("36 px over", str(self.request("resume?scope=project/atlas&brief=1")))
+
     def test_blocks_are_conditional_and_history_keeps_each_budget(self):
         fields = {"name": "Reading list", "scope": SCOPE, "content": "Field notes 🚢", "max_chars": 90}
         initial = self.request("blocks", {**fields, "expect_new": True})["block"]

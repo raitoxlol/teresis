@@ -38,6 +38,12 @@ To reproduce the optimized runs, replace the source revision in the Bash example
 
 The larger study of at least 100 independent switches across two model families has not been run. No provider comparison, improvement in first-action quality or model-side cost reduction follows from these results.
 
+### Finding a failed check in a full release
+
+The [continuation fixture](measurements/continuation.py) puts one failing check last in a manifest of 1,000 checks. The worker owns the final task. Each timed response must show the 36 px overflow and omit the submission prompt. In the [local run](measurements/continuation.json) with 100 tasks, 250 warm requests per adapter gave **7.33 ms p95** for the in-process MCP report and **2.34 ms p95** for the shorter Hermes continuation. They deliver different amounts of context. The measurements exclude process startup, transport, running the checks, inference and review.
+
+Run `PYTHONPATH=src python3 docs/research/agent-learning/measurements/continuation.py` to repeat both the two-task and 100-task cases. One separate warm-up counts SQL statements. The switch reads the highest-priority registered check through an index maintained on each result. The inbox reuses content validation only for identical input fingerprints. Permission, expiry, task support, ownership and workflow checks still run on every read.
+
 ## Baseline on 14 December 2026
 
 Measured [source revision 2647f1c](https://github.com/raitoxlol/teresis/tree/2647f1c878bb5b6e9856659cde90772673517cdf) from a clean archive. This was the main branch snapshot available locally. The design was written on the 0.7 release branch. The timed paths are local Hermes prefetch and the in-process MCP tool call. They exclude agent startup, the stdio transport, inference, network, human review and the time until a useful first action. These are different contracts with different content budgets.

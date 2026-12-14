@@ -109,8 +109,9 @@ class Project:
             result = {"scope": self.scope, "as_of": self.store._read_time()}
             shown = set()
             if self.client:
-                blocked = decisions.review_queue(self.store, self.scope, limit=limit)
-                tasks = handoff.inbox(self.store, self.scope, self.client, writable=writable, limit=limit)
+                states = decisions.live_states(self.store, [self.scope], now=result["as_of"])
+                blocked = decisions.review_queue(self.store, self.scope, limit=limit, states=states)
+                tasks = handoff.inbox(self.store, self.scope, self.client, writable=writable, limit=limit, states=states)
                 next_step = tasks.pop("next", None)
                 if blocked["items"]:
                     next_step = {"kind": "decision", "id": blocked["items"][0]["id"], "action": "inspect"}
@@ -121,10 +122,11 @@ class Project:
                 result["changes"] = changes
                 shown.update(row["id"] for row in changes["items"])
             from . import goals
-            if include_goals and (active := goals._resume(self, limit)):
+            step = result.get("next") or {}
+            focus = step["id"] if step.get("kind") == "handoff" and step["action"] != "inspect" else None
+            if include_goals and (active := goals._resume(self, limit, writable=writable, focus=focus)):
                 result["goals"] = active
-                step = result.get("next") or {}
-                if step.get("kind") == "handoff" and step.get("action") != "inspect":
+                if focus:
                     for goal in active:
                         task = next((t for t in goal["tasks"] if t["id"] == step["id"] and t.get("family")), None)
                         if task:

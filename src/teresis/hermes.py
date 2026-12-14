@@ -607,9 +607,14 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if not self._store:
             return ""
         try:
-            if (self._client and self._config["goal_id"] and isinstance(query, str)
+            if (self._client and _clients.is_project_scope(self._scope) and isinstance(query, str)
                     and query.strip().casefold().rstrip(".!") in ("continue", "resume", "pick up where we left off")):
-                return self._goal_resume()
+                report, details = self._goal_resume()
+                if report is not None:
+                    if report:
+                        self._last_count = 1 + len(details.get("references", []))
+                        self._last_goal = self._goal_fingerprint(report, details)
+                    return report
             packet = self.build_packet(query)
         except Exception as exc:
             # Do not inject a synthetic warning line: sync_turn can capture text outside the
@@ -625,63 +630,110 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         return packet.text
 
     def _goal_resume(self):
-        """Only a launcher-bound project and goal can replace an ambiguous continuation query."""
-        from .goal_cli import lines
+        """A launcher pin takes precedence over an existing, unambiguous assignment."""
+        from . import continuation, goal_cli
         from .project import Project
-        from .rendering import INJECT_LEAD
+        from .rendering import INJECT_LEAD, trim
+        from .text import estimate_tokens
+
         budget = int(self._config["prefetch_budget_tokens"])
         if budget <= 0 or int(self._config["prefetch_k"]) <= 0:
-            return ""
+            return "", {}
         self._refresh_grants()
-        if not self._scope_allowed(self._scope):
-            return ""
-        project = Project(self._store, self._scope, self._client, read_only=True)
-        with self._store._snapshot():
+        project = Project(self._store, self._scope, self._client, read_only=not self._server.workflow_writes)
+        with project._access() as writable:
+            if not self._scope_allowed(self._scope):
+                return "", {}
+            gid = self._config["goal_id"] or None
             task = self._config["goal_task"] or None
-            goal = project.goal("show", id=self._config["goal_id"], **({"task": task} if task else {}))
+            pinned = bool(gid and task)
+            if not pinned:
+                choices = continuation.assignments(project, gid, task)
+                if len(choices) > 1:
+                    parts = [INJECT_LEAD, "Choose a task to continue. Use memory_goal show with its goal and task IDs."]
+                    for row in choices:
+                        line = f"Goal [{row['goal']}] · task [{row['task']}] · {trim(row['title'], 80)}"
+                        if estimate_tokens("\n".join([*parts, line])) > budget:
+                            break
+                        parts.append(line)
+                    if len(parts) < 4:
+                        return "", {}
+                    return "\n".join(parts), {"result": "Multiple assignments are open. No task was selected."}
+                if choices:
+                    gid, task = choices[0]["goal"], choices[0]["task"]
+                elif not gid:
+                    return None, {}
+            goal = project.goal("show", id=gid, **({"task": task} if task else {}))
             if goal["status"] != "active":
-                return ""
+                return "", {}
+            details = dict(goal=gid, version=goal["version"], result=(
+                "The host selected this ongoing goal for a continuation request." if pinned or not task
+                else "This is the only current assignment for this client in the selected project or goal."))
+            family = self._config["goal_family"]
             parts = [INJECT_LEAD]
-            for line in lines(goal):
-                if len("\n".join([*parts, line])) > budget * 4:
+            if task:
+                if not goal["tasks"]:
+                    return "", {}
+                current = goal["tasks"][0]
+                details.update(task=task, task_version=current["version"])
+                family = family or current.get("family")
+                if not writable or current["owner"] != self._client:
+                    current.pop("suggestion", None)
+                    family = None
+                title = current.get("title", "Needs review" if current["needs_recheck"] else current["status"])
+                parts.append(f"Task [{task}] · {title} · {current['owner'] or 'unassigned'} · v{current['version']}")
+                progress = current.get("reported", {})
+                if progress.get("waiting"):
+                    parts.append("Waiting for · " + progress["waiting"])
+                elif current["status"] == "artifact_verified":
+                    parts.append("Draft submitted. Awaiting independent review or verification.")
+                if check := current.get("evidence"):
+                    parts.extend(goal_cli.evidence_lines(current))
+                    if check["receipt"]:
+                        details["receipt"] = check["receipt"]
+                    if check.get("previous_receipt"):
+                        details["previous_receipt"] = check["previous_receipt"]
+                    if check.get("newer_plan") and progress.get("next_check"):
+                        parts.append("Reported next check · " + progress["next_check"])
+                # Never deliver a check without its citation, or leave out a stop condition.
+                if estimate_tokens("\n".join(parts)) > budget:
+                    return "", {}
+                lines = [f"Goal [{gid}] · {goal['outcome']}"]
+                for field, label in (("done", "Reported"), ("failed", "Tried"), ("next_check", "Next check")):
+                    if progress.get(field) and not (field == "next_check" and check and check.get("newer_plan")):
+                        lines.append(f"{label} · {progress[field]}")
+                lines.append("Measure · " + goal["metric"])
+            else:
+                lines = goal_cli.lines(goal)
+            for line in lines:
+                if estimate_tokens("\n".join([*parts, line])) > budget:
                     break
                 parts.append(line)
             if len(parts) == 1:
-                return ""
+                return "", {}
             report = "\n".join(parts)
-            room = budget - (len(report)+4)//4
-            evidence = {}
-            if self._config["goal_family"] and room > 0:
-                evidence = project.goal_context(goal["id"], family=self._config["goal_family"],
-                                                task=task,
+            room = budget - estimate_tokens(report + "\n")
+            if family and room > 0:
+                evidence = project.goal_context(gid, family=family, task=task,
                                                 model=self._server.goal_model, host=self._server.goal_host,
                                                 budget=min(room, 300))
                 if evidence["text"]:
-                    report += "\n" + evidence["text"]
-            self._last_count = 1 + len(evidence.get("references", []))
-            self._last_goal = (goal["id"], goal["version"], min(room, 300), evidence)
-            return report
+                    report += "\n" + evidence["text"].removeprefix(INJECT_LEAD + "\n")
+                    details.update({k: v for k, v in evidence.items() if k in ("variant", "policy", "references")})
+            return report, details
+
+    @staticmethod
+    def _goal_fingerprint(report, details):
+        return hashlib.sha256(json.dumps([report, details], sort_keys=True).encode()).digest()
 
     def _why_goal(self):
-        from .project import Project
-        gid, version, budget, prior = self._last_goal
         try:
-            project = Project(self._store, self._scope, self._client, read_only=True)
-            with project._access():
-                current = project.goal("show", id=gid)
-                if current["version"] != version or current["status"] != "active":
-                    raise ValueError("goal changed")
-                details = {"goal": gid, "version": version}
-                if prior.get("references"):
-                    live = project.goal_context(gid, family=self._config["goal_family"],
-                                                task=self._config["goal_task"] or None, budget=budget,
-                                                model=self._server.goal_model, host=self._server.goal_host)
-                    if live != prior:
-                        raise ValueError("evidence changed")
-                    details.update({k: v for k, v in live.items() if k in ("variant", "policy", "references")})
-                return json.dumps(dict(result="The host selected this ongoing goal for a continuation request.", **details))
+            report, details = self._goal_resume()
+            if report and self._goal_fingerprint(report, details) == self._last_goal:
+                return json.dumps(details)
         except (PermissionError, ValueError):
-            return json.dumps({"result": "The earlier context is no longer available."})
+            pass
+        return json.dumps({"result": "The earlier context is no longer available."})
 
     def recall_status(self):
         if not self._last_count or _RecallStatus is None:
@@ -1182,7 +1234,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             {"key": "client", "description": "Owner-registered client id (see `teresis clients`). When set, this "
              "profile reads and writes only the scopes the owner granted that id; revokes apply on the next turn. "
              "Empty = no grant check (single-owner use).", "default": ""},
-            {"key": "goal_id", "description": "Optional ongoing goal for continue and resume with a named client.", "default": ""},
+            {"key": "goal_id", "description": "Optional goal pin. Continue can also find a unique assignment in this named client's project.", "default": ""},
             {"key": "goal_task", "description": "Optional linked handoff ID. Stops guidance after a change of brief.", "default": ""},
             {"key": "goal_family", "description": "Exact task family for approved project examples.", "default": ""},
             {"key": "goal_model", "description": "Pinned model@revision for tested formats. Empty uses the default.", "default": ""},

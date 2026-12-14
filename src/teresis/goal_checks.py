@@ -6,7 +6,7 @@ import json
 from collections import Counter
 import uuid
 
-from . import goals, handoff
+from . import continuation, goals, handoff
 
 
 def _key(item):
@@ -46,6 +46,7 @@ def manifest(project, goal, data):
         raise ValueError("release already registered")
     c.executemany("INSERT INTO goal_checks(goal,revision,release,subject,digest,check_id,width)"
                   " VALUES(?,?,?,?,?,?,?)", [(gid, goal["revision"], release, *row) for row in keys])
+    continuation.bind(project, goal, release, items, keys)
     for item, key in zip(items, keys):
         if "learn" in item:
             from .learning.procedures import bind
@@ -128,7 +129,7 @@ def _apply(project, goal, detail, eid, row):
     c.execute("UPDATE goal_checks SET result=?,observed=?,receipt=? WHERE " + where,
               (result, observed, eid, *key))
     c.execute("UPDATE goals SET updated=? WHERE id=?", (now, gid))
-    criterion = f"{check} at {width}px" if width else check
+    criterion = continuation.criterion(check, width)
     fields = (gid, goal["revision"], release, subject, digest, criterion)
     if result == "fail" and row["result"] != "fail":
         c.execute("INSERT INTO goal_followups(id,goal,revision,release,subject,digest,criterion,created)"
@@ -151,9 +152,12 @@ def summary(project, goal, limit):
     pending = []
     if goal["status"] == "active":
         pending = [dict(row) for row in c.execute(
-            "SELECT id,subject,criterion,created,task FROM goal_followups WHERE goal=? AND revision=? "
+            "SELECT id,subject,criterion,created,task,release,goal FROM goal_followups WHERE goal=? AND revision=? "
             "AND resolved IS NULL AND (release IS NULL OR release=?) ORDER BY created DESC,id LIMIT ?",
             (goal["id"], goal["revision"], goal["release"], limit))]
+        for issue in pending:
+            issue["task"] = issue["task"] or continuation.assigned(project, goal, issue)
+            del issue["release"], issue["goal"]
     return {"coverage": coverage, "followups": pending}
 
 
@@ -174,6 +178,7 @@ def metrics(project, goal, data):
             manifests[release] = detail
         elif row["kind"] in ("steer", "withdraw"):
             withdrawn.update((release, s) for s in detail.get("withdrawn", []))
+            withdrawn.update((release, *key) for key in detail.get("checks", []))
         elif detail["observed_at"] <= cutoff:
             key = release, detail["subject"], detail["check"], detail["width"]
             if key not in observations or observations[key]["observed_at"] < detail["observed_at"]:
@@ -189,7 +194,8 @@ def metrics(project, goal, data):
                                                "WHERE goal=? AND release=?", (goal["id"], release)):
             receipt = observations.get((release, subject, check, width))
             result = receipt["result"] if receipt else missing
-            counts["withdrawn" if (release, subject) in withdrawn else result] += 1
+            removed = (release, subject) in withdrawn or (release, subject, check, width) in withdrawn
+            counts["withdrawn" if removed else result] += 1
         population = manifest_data.get("population")
         changed = previous is not None and previous != population
         previous = population

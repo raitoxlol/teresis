@@ -42,16 +42,18 @@ def run(directory):
         owner.goal("approve", id=gid, proposal=proposal)
         check = dict(subject="Guide B", digest=hashlib.sha256(b"guide B revision one").hexdigest(),
                      check="captions", width=360)
-        owner.goal("manifest", id=gid, version=1, release="web", items=[check], observe_until=now+86400)
-        provider = TeresisMemoryProvider(dict(db_path=str(path), scope=SCOPE, client="writer",
-                                              goal_id=gid, goal_task=task, goal_family="public guide"))
+        owner.goal("manifest", id=gid, version=1, release="web", items=[dict(check, task=task)],
+                   observe_until=now+86400)
+        provider = TeresisMemoryProvider(dict(db_path=str(path), scope=SCOPE, client="writer"))
         provider.initialize("writer-session", hermes_home=directory)
         try:
             provider.handle_tool_call("memory_handoff", dict(operation="accept", id=task))
             provider.handle_tool_call("memory_goal", dict(operation="progress", id=gid, task=task,
                                       event_id="draft", version=1, done="Rewrote guide B",
                                       next_check="Check the 360px preview"))
-            print("Hermes before interruption\n", provider.prefetch("continue"))
+            initial = provider.prefetch("continue")
+            assert "360 px pending" in initial and "one reading column" in initial
+            print("Hermes before interruption\n", initial)
         finally:
             provider.shutdown()
         inbox.write_text(json.dumps([dict(check, id=gid, event_id="run-17", origin="preview",
@@ -68,7 +70,7 @@ def run(directory):
         assert len(result["completed"]) == 1 and not result["failed"]
         assert not goal_runner.tick(owner, source=inbox)["completed"]
         followup, = owner.goal("show", id=gid)["followups"]
-        owner.goal("link", id=gid, task=task, followup=followup["id"])
+        assert followup["task"] == task
         new = Server(store, SCOPE, client="reviewer")
         _, before = new.call_tool("memory_resume", {})
         assert any(t["owner"] == "writer" for t in before["goals"][0]["tasks"])
@@ -76,6 +78,9 @@ def run(directory):
         text, report = new.call_tool("memory_resume", {})
         print("\nMCP after the owner transfers guide B\n", text)
         assert report["next"]["id"] == task
+        assert report["next"]["action"] == "repair"
+        assert "36 px over" in text and "Check the 360px preview" not in text
+        assert "submit" not in text
         assert "one reading column" in report["guidance"]["text"]
         owner.goal("steer", id=gid, task=task, version=3, brief="Guide B is now a print edition")
         updated, report = new.call_tool("memory_resume", {})

@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import goal_runner, learning
+from . import continuation, goal_runner, learning
 from .rendering import prompt_text
 
 
@@ -31,7 +31,28 @@ def parser(p):
         p.add_argument("--" + name, action=argparse.BooleanOptionalAction, default=None)
 
 
-def lines(goal):
+def evidence_lines(task):
+    check = task["evidence"]
+    finding = prompt_text(task["finding"])
+    if task.get("suggestion"):
+        finding += ". " + task["suggestion"]
+    yield finding
+    source = f"{check['release']} · SHA-256 {check['digest'][:12]}"
+    if check["receipt"]:
+        source += f" · receipt [{check['receipt']}]"
+    if check.get("previous_receipt"):
+        source += f" · previously [{check['previous_receipt']}]"
+    yield source
+
+
+def focus_task(report):
+    step = report.get("next") or {}
+    if step.get("kind") == "handoff":
+        return next((t for g in report.get("goals", ()) for t in g["tasks"]
+                     if t["id"] == step["id"] and t.get("evidence")), None)
+
+
+def lines(goal, *, shown=None):
     title = prompt_text(goal["outcome"])
     yield f"Goal [{goal['id']}] · {title} · {goal.get('display_status', goal['status'])} · v{goal['version']}"
     yield f"  Measure · {prompt_text(goal['metric'])}"
@@ -39,7 +60,11 @@ def lines(goal):
         yield f"  {goal['release']} · {coverage['pass']} passed · {coverage['fail']} failed · {coverage['pending']} pending"
         if coverage.get("withdrawn"):
             yield f"  Coverage changed · {coverage['withdrawn']} withdrawn"
+    covered = {(t["id"], e["subject"], continuation.criterion(e["check"], e["width"]))
+               for t in goal.get("tasks", ()) if (e := t.get("evidence")) and e["result"] == "fail"}
     for pending in goal.get("followups", ()):
+        if (pending["task"], pending["subject"], pending["criterion"]) in covered:
+            continue
         yield f"  Review [{pending['id']}] · {pending['subject']} · {pending['criterion']}"
     for task in goal.get("tasks", ()):
         if task["needs_recheck"]:
@@ -47,6 +72,8 @@ def lines(goal):
             continue
         yield (f"  [{task['id']}] {task.get('title', task['status'])} · "
                f"{task['owner'] or 'unassigned'} · v{task['version']}")
+        if task.get("evidence") and task is not shown:
+            yield from ("    " + line for line in evidence_lines(task))
         progress = task.get("reported", {})
         for field, label in (("done", "Reported"), ("failed", "Tried"), ("waiting", "Waiting for"),
                              ("next_check", "Next check")):

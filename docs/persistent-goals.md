@@ -10,7 +10,11 @@ From this checkout, run the [example](../examples/persistent_goals.py).
 PYTHONPATH=src python3 examples/persistent_goals.py
 ```
 
-It uses a temporary database, two guide tasks, the Hermes provider and a named MCP server. A worker disappears after claiming a preview. A second host recovers the check after its lease expires. Delivering the same event twice produces one issue. The owner transfers guide B, changes B to print, pauses three days and gets one catch-up. Guide A remains eligible. No model, cloud account or external service is involved. [The restart test](../tests/test_goal_runner.py) also kills a real child process.
+It uses a temporary database, two guide tasks, the Hermes provider and a named MCP server. A worker disappears after claiming a preview. A second host recovers the check after its lease expires. Delivering the same event twice produces one issue on the original task. When the owner transfers guide B, the new agent sees the following first.
+
+> Guide B · widest caption 396 px at 360 px (36 px over). Fix the overflow and recheck the updated draft at 360 px.
+
+The next line cites the release, a SHA-256 prefix and the receipt ID. The previous writer's report and the owner's approved layout choice stay distinct from that measurement. Changing B to print withdraws the preview. Guide A remains eligible. Pausing three days produces one catch-up. No model, cloud account or external service is involved. [The restart test](../tests/test_goal_runner.py) also kills a real child process.
 
 In **Studio → Resume**, select an exact project and choose **New goal**. Choose **Progress & review** to link an offer, save progress, transfer a task or change its brief. **Change brief** stops that task, withdraws linked checks and asks for a fresh offer. **Edit goal** changes the whole responsibility. A new outcome or measure starts a new revision. Pausing stops new work and delivery. Reopening a closed goal starts a new revision.
 
@@ -52,7 +56,9 @@ Use a distinct memory key for each task. Similar unkeyed text can be deduplicate
 
 ## Connect the hosts
 
-Give both clients the same exact project grant and database. The Hermes settings for the first host are `db_path`, `scope`, `client`, `goal_id`, `goal_task` and `goal_family`. Set `goal_task` to the linked handoff ID so the host can suppress lessons for a changed task. On a named profile, `continue`, `resume` or `pick up where we left off` requests this view. `memory_why` explains the last delivery while the supporting evidence is still available.
+Give both clients the same exact project grant and database. Set `db_path`, `scope` and `client` on a named Hermes profile. With an exact primary project scope, `continue`, `resume` or `pick up where we left off` can find the one live goal task already assigned to that client. Extra readable scopes do not participate. Multiple assignments produce a choice of up to four tasks. To inspect one, call `memory_goal` with `operation: "show"`, its goal `id` and `task`. A launcher can also pin `goal_id` and `goal_task`. The linked family supplies approved examples unless the launcher specifies `goal_family`.
+
+`memory_why` checks the current assignment, grants, check receipt and lesson sources again. A changed delivery makes the old explanation unavailable. A zero prefetch budget or zero result count disables this shortcut.
 
 Start a second client with `teresis serve --client reviewer --scope project/atlas`. Its host calls `memory_resume`. A suggested action on a linked task can include approved guidance for its owner-selected family. `memory_goal` provides list, show, history, progress, release, context and evaluate. Pass the current `task` to context and evaluate for task-specific checks. `memory_handoff` handles accept and submit. An unrelated unnamed MCP session receives no goal state. Local Studio and the owner CLI have management authority. A local process with direct database access is inside the owner's trust boundary.
 
@@ -60,7 +66,7 @@ Start a second client with `teresis serve --client reviewer --scope project/atla
 
 Use `teresis goal tick -s project/atlas` for one pass or `teresis goal watch -s project/atlas --inbox /path/to/preview.json` for a foreground poll every five seconds. A scheduler can invoke tick with the same inbox. There is no installed daemon. A host must be running for new notifications to be read. Interrupt watch to stop it. It starts no agent sessions. Jobs due while offline wait in SQLite. A missed interval coalesces into one review.
 
-The owner registers each release with `goal manifest ID -s SCOPE --input manifest.json`. Use a new release ID whenever the eligible artifacts change. Each item identifies a subject, a lowercase SHA-256 of the exact bytes, a check ID and an optional width. A check ID can carry its version. Example for a guide with a known digest follows.
+The owner registers each release with `goal manifest ID -s SCOPE --input manifest.json`. Use a new release ID whenever the eligible artifacts change. Each item identifies a subject, a lowercase SHA-256 of the exact bytes, a check ID and an optional width. A check ID can carry its version. To have results follow an open task, put its linked handoff ID in the optional `task` field. An invalid assignment rejects the entire manifest. Replace the sample ID and digest below with the real values.
 
 ```json
 {
@@ -68,6 +74,7 @@ The owner registers each release with `goal manifest ID -s SCOPE --input manifes
   "release": "web-4",
   "complete": true,
   "items": [{
+    "task": "7f5a2168ce9d3b04",
     "subject": "Guide B",
     "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "check": "captions",
@@ -76,7 +83,15 @@ The owner registers each release with `goal manifest ID -s SCOPE --input manifes
 }
 ```
 
-An owner-selected runner supplies a JSON array with at most 100 entries and 1 MiB. Write the file atomically. Each entry repeats the item and supplies `id` (goal ID), `release`, `origin`, `event_id` and `observed_at` (Unix seconds). Supply `result` as `pass` or `fail` for an external observation. The registered local `captions` check instead takes `widths`, a list of measured caption widths. Teresis compares the widest value with the viewport. Your preview host has to measure the layout. A text summary cannot stand in for a check. Teresis trusts the owner's choice of inbox and runner, and verifies the declared identifiers against the manifest. It cannot prove that a remote runner measured the real artifact.
+An owner-selected runner supplies a JSON array with at most 100 entries and 1 MiB. Write the file atomically. Each entry repeats the subject, digest, check and width, and supplies `id` (goal ID), `release`, `origin`, `event_id` and `observed_at` (Unix seconds). The manifest controls assignment. Supply `result` as `pass` or `fail` for an external observation. The registered local `captions` check instead takes `widths`, a list of measured caption widths. Teresis compares the widest value with the viewport. Your preview host has to measure the layout. A text summary cannot stand in for a check. Teresis trusts the owner's choice of inbox and runner, and verifies the declared identifiers against the manifest. It cannot prove that a remote runner measured the real artifact.
+
+### How the next agent picks up the work
+
+- For a worker, a failed check takes priority over pending checks, then passes. Within each group the most recent observation wins. `repair` and `check` are suggested actions on the draft. Existing handoff operations and approval rights stay the same. Reading a receipt never submits or approves anything.
+- A newer reported plan can prompt another check. It cannot change a failed result. A transfer or a status-only update leaves a superseded reminder hidden. A waiting question takes precedence over work.
+- A transition from pass to fail or fail to pass cites the previous receipt. Comparisons across consecutive releases require the same goal revision, task, subject, check and width. A matching submission can be reviewed against its check. Different submitted bytes require fresh evidence. Unsaved files outside Teresis remain unknown.
+- Inspect the full checked digest and timestamp with `goal show ID --task TASK -s SCOPE --json` or open **Check receipt** in Studio. The handoff list omits artifact text and hashes. The named goal view includes the registered digest for the selected check.
+- An existing task attached in the manifest stays open when a check passes. If the task has already finished, a later regression opens an unassigned follow-up. An offer explicitly linked to resolve a follow-up stops when the issue resolves. Changing the brief withdraws only the affected checks, even on a page with several tested widths.
 
 Retries must preserve the origin and execution ID across hosts. A conflicting event fails. The worker continues with earlier committed jobs if an inbox is malformed. Each distinct failure opens work, a repeated failure updates the same open occurrence, and a later pass can resolve it. Link an open offer with `goal link … --followup ID`. Only an owner can authorize a task. Later contradictory checks withdraw dependent guidance.
 

@@ -58,7 +58,8 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "memory_resume",
         "description": "Return to one exact scope. See current pins and recent facts. Named clients also see "
-                       "live blockers, task actions and optionally changes since their own named checkpoint.",
+                       "live blockers, task actions, checks and optionally changes since their own named checkpoint. "
+                       "Check and repair describe work to do on the draft before submission or review.",
         "inputSchema": {"type": "object", "properties": {
             "scope": _PROJECT_SCOPE, "since": {"type": "string", "description": "Private checkpoint name."},
             "limit": {"type": "integer", "minimum": 1, "maximum": 8, "description": "Items per section."}},
@@ -1058,6 +1059,11 @@ class Server:
                 raise PermissionError("reading a checkpoint requires a launcher-configured client")
             data = project.resume(since=args.get("since"), limit=args.get("limit", 5),
                                   include_goals=bool(self.client), goal_model=self.goal_model, goal_host=self.goal_host)
+            # The selected task is first. Drop whole background goals before
+            # removing guidance so a citation or exception is never cut in half.
+            while len(data.get("goals", ())) > 1 and len(json.dumps(data, ensure_ascii=False)) > MAX_TOOL_OUTPUT_CHARS:
+                data["goals"].pop()
+                data["more_goals"] = True
             if "guidance" in data and len(json.dumps(data, ensure_ascii=False)) > MAX_TOOL_OUTPUT_CHARS:
                 data.pop("guidance")
             text = _rendering.INJECT_LEAD + "\n" + resume_text(data)

@@ -77,8 +77,13 @@ def resume_text(report):
     lines = [f"Project · {prompt_label(report['scope'])}"]
     if report.get("goals"):
         from . import goal_cli
+        focus = goal_cli.focus_task(report)
+        if focus:
+            lines.extend(goal_cli.evidence_lines(focus))
         for goal in report["goals"]:
-            lines.extend(goal_cli.lines(goal))
+            lines.extend(goal_cli.lines(goal, shown=focus))
+        if report.get("more_goals"):
+            lines.append("More goals available through memory_goal list.")
     if report.get("next"):
         action = report["next"]
         lines.append(f"Next · {action['action']} {action['kind']} [{prompt_label(action['id'])}]")

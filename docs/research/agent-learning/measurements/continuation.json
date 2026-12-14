@@ -1,0 +1,35 @@
+{
+  "python": "3.14.8",
+  "sqlite": "3.54.0",
+  "samples": 250,
+  "results": [
+    {
+      "tasks": 2,
+      "checks": 1000,
+      "mcp": {
+        "statements": 61,
+        "median_ms": 3.1591,
+        "p95_ms": 5.1531
+      },
+      "hermes": {
+        "statements": 55,
+        "median_ms": 2.1153,
+        "p95_ms": 2.7005
+      }
+    },
+    {
+      "tasks": 100,
+      "checks": 1000,
+      "mcp": {
+        "statements": 67,
+        "median_ms": 6.3548,
+        "p95_ms": 7.334
+      },
+      "hermes": {
+        "statements": 55,
+        "median_ms": 1.9658,
+        "p95_ms": 2.3444
+      }
+    }
+  ]
+}

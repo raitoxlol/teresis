@@ -187,11 +187,26 @@ def _configure(project, op, data):
     return goal
 
 
+_OPEN_ISSUE = (
+    "SELECT max(f.resolved IS NULL AND f.revision=g.revision AND (f.release IS NULL OR f.release IS g.release)) "
+    "FROM goal_followups f JOIN goals g ON g.id=f.goal WHERE f.task=")
+
+
 def _resolved(c, task):
-    open_issue = c.execute(
-        "SELECT max(f.resolved IS NULL AND f.revision=g.revision AND (f.release IS NULL OR f.release IS g.release)) "
-        "FROM goal_followups f JOIN goals g ON g.id=f.goal WHERE f.task=?", (task,)).fetchone()[0]
+    open_issue = c.execute(_OPEN_ISSUE + "?", (task,)).fetchone()[0]
     return open_issue == 0  # NULL means no linked issue was ever required.
+
+
+def inbox_bindings(c, scope):
+    """Batch the same guard as a direct action. _tasks validates each offer against live content."""
+    if not installed(c) or not c.execute("SELECT 1 FROM sqlite_master WHERE name='handoffs'").fetchone():
+        return {}
+    return {r["task"]: r for r in c.execute(
+        "SELECT t.task,t.goal,g.release,json_extract(t.progress,'$.waiting') AS waiting,"
+        "(g.status!='active' OR t.revision!=g.revision OR t.digest!=h.task_sha256 OR "
+        "(" + _OPEN_ISSUE + "t.task) IS 0) AS stopped "
+        "FROM goals g JOIN goal_tasks t ON t.goal=g.id JOIN handoffs h ON h.task_id=t.task WHERE g.scope=?",
+        (scope,))}
 
 
 def check_submission(store, task, client, version):
@@ -235,17 +250,17 @@ def guard(store, task, *, allow_wait=False):
     return None
 
 
-def supported_task(project, goal, task, family):
+def supported_task(project, goal, task, family=None, *, allow_wait=False):
     """Match the current binding, decision premises and workflow state in the caller's snapshot."""
     store = project.store
     link = store._conn.execute(
         "SELECT json_extract(e.detail,'$.family') FROM goal_tasks t JOIN goal_events e ON e.task=t.task "
         "WHERE t.goal=? AND t.revision=? AND t.task=? AND e.kind='link' ORDER BY e.seq DESC LIMIT 1",
         (goal["id"], goal["revision"], identifier(task, "task"))).fetchone()
-    if not link or link[0] and link[0] != family:
+    if not link or family is not None and link[0] and link[0] != family:
         return False
     try:
-        guard(store, handoff.live_memory(store, project.scope, task))
+        guard(store, handoff.live_memory(store, project.scope, task), allow_wait=allow_wait)
     except ValueError:
         return False
     return any(item["id"] == task and not item["needs_recheck"] and not handoff._done(item)
@@ -253,6 +268,7 @@ def supported_task(project, goal, task, family):
 
 
 def _work(project, goal, op, data):
+    from . import continuation
     store, gid = project.store, goal["id"]
     c, now = store._conn, store._read_time()
     task = identifier(data.get("task"), "task")
@@ -272,11 +288,7 @@ def _work(project, goal, op, data):
         if row and not row["revision"]:
             raise ValueError("use a new offer for a changed brief")
         if data.get("followup"):
-            updated = c.execute("UPDATE goal_followups SET task=? WHERE id=? AND goal=? AND revision=?"
-                                " AND resolved IS NULL AND (task IS NULL OR task=?) AND (release IS NULL OR release=?)",
-                                (task, identifier(data["followup"]), gid, goal["revision"], task, goal["release"]))
-            if not updated.rowcount:
-                raise ValueError("follow-up is no longer available")
+            continuation.link_followup(project, goal, data["followup"], task)
         if row and row["revision"] == goal["revision"] and row["digest"] == offer["task_sha256"]:
             return dict(task=task, version=row["version"])
         version = row["version"] + 1 if row else 1
@@ -306,18 +318,14 @@ def _work(project, goal, op, data):
         # Offers are immutable. Retire this assignment and ask for a new reviewed offer.
         brief = clean(data.get("brief"), "updated task brief")
         response["followup"] = uuid.uuid4().hex
-        withdrawn = [r[0] for r in c.execute("SELECT subject FROM goal_followups WHERE task=? AND release=? "
-                                             "AND resolved IS NULL", (task, goal["release"]))]
+        withdrawn = continuation.withdraw(c, task, goal, now)
         c.execute("UPDATE goal_tasks SET revision=0,progress='{}' WHERE task=?", (task,))
-        c.execute("UPDATE goal_checks SET result='withdrawn' WHERE goal=? AND release=? "
-                  "AND (subject,digest) IN (SELECT subject,digest FROM goal_followups WHERE task=? "
-                  "AND release=? AND resolved IS NULL)", (gid, goal["release"], task, goal["release"]))
         c.execute("UPDATE goal_followups SET resolved=? WHERE task=? AND resolved IS NULL", (now, task))
         c.execute("INSERT INTO goal_followups(id,goal,revision,subject,criterion,created) VALUES(?,?,?,?,?,?)",
                   (response["followup"], gid, goal["revision"], brief, "Review changed brief", now))
         if withdrawn:
             # Keep the change in coverage even if the owner later erases the original task.
-            event(project, goal, "withdraw", dict(release=goal["release"], withdrawn=withdrawn))
+            event(project, goal, "withdraw", dict(release=goal["release"], checks=withdrawn))
         event(project, goal, op, dict(response, brief=brief), task=task)
     elif op == "progress":
         fields = json.loads(row["progress"])
@@ -371,15 +379,22 @@ def _history(project, goal, data):
     return dict(events=events, more=len(rows) > limit, cursor=events[-1]["id"] if events else data.get("cursor"))
 
 
-def _view(project, goal, *, limit=12, task=None):
-    from . import goal_checks
+def _view(project, goal, *, writable, limit=12, task=None, focus=None):
+    from . import continuation, goal_checks
     c = project.store._conn
     result = dict(goal)
     tasks = []
-    links = c.execute("SELECT t.*, (SELECT json_extract(e.detail,'$.family') FROM goal_events e "
-                      "WHERE e.task=t.task AND e.kind='link' ORDER BY seq DESC LIMIT 1) AS family "
-                      "FROM goal_tasks t WHERE t.goal=? AND (? IS NULL OR t.task=?) "
-                      "ORDER BY t.updated DESC,t.task LIMIT ?", (goal["id"], task, task, limit + 1)).fetchall()
+    sql = ("SELECT t.*, (SELECT json_extract(e.detail,'$.family') FROM goal_events e "
+           "WHERE e.task=t.task AND e.kind='link' ORDER BY seq DESC LIMIT 1) AS family "
+           "FROM goal_tasks t WHERE t.goal=?")
+    if task:
+        links = c.execute(sql + " AND t.task=?", (goal["id"], task)).fetchall()
+    else:
+        links = c.execute(sql + " ORDER BY t.updated DESC,t.task LIMIT ?", (goal["id"], limit + 1)).fetchall()
+        if focus:
+            selected = c.execute(sql + " AND t.task=?", (goal["id"], focus)).fetchone()
+            if selected:
+                links = [selected] + [r for r in links if r["task"] != focus]
     if len(links) > limit:
         result["more_tasks"] = True
         links = links[:limit]
@@ -398,6 +413,14 @@ def _view(project, goal, *, limit=12, task=None):
                 if reported.get("waiting"):
                     reported.pop("next_check", None)
                 task.update(title=item["task"], reported=reported)
+                if check := continuation.evidence(c, row["task"], goal["id"], goal["release"], item["artifact_id"]):
+                    task.update(evidence=check, finding=continuation.finding(check))
+                    if (not check.get("newer_plan") and (check["result"] == "pass"
+                            or check["measured"] is not None or item["artifact_id"])):
+                        reported.pop("next_check", None)
+                    if (writable and not reported.get("waiting") and item["status"] in ("planned", "failed")
+                            and (not project.client or item["accepted_by"] == project.client)):
+                        task["suggestion"] = continuation.suggestion(check)
                 if row["family"]:
                     task["family"] = row["family"]
             tasks.append(task)
@@ -414,17 +437,24 @@ def _view(project, goal, *, limit=12, task=None):
 
 
 def resume(project, limit):
-    with project._access():
-        return _resume(project, number(limit, "limit", 1, 50))
+    with project._access() as writable:
+        return _resume(project, number(limit, "limit", 1, 50), writable=writable)
 
 
-def _resume(project, limit):
+def _resume(project, limit, *, writable, focus=None):
     c = project.store._conn
     if not installed(c):
         return []
     rows = c.execute("SELECT * FROM goals WHERE scope=? AND status!='closed' ORDER BY updated DESC,id LIMIT ?",
                      (project.scope, limit)).fetchall()
-    return [_view(project, dict(row), limit=min(3, limit)) for row in rows]
+    selected = None
+    if focus:
+        selected = c.execute("SELECT g.* FROM goals g JOIN goal_tasks t ON t.goal=g.id "
+                             "WHERE t.task=? AND g.scope=? AND g.status='active'", (focus, project.scope)).fetchone()
+        if selected:
+            rows = [selected] + [r for r in rows if r["id"] != selected["id"]]
+    return [_view(project, dict(row), writable=writable, limit=min(3, limit), focus=focus if row is selected else None)
+            for row in rows[:limit]]
 
 
 def run(project, operation: str, data: dict) -> dict:
@@ -432,14 +462,14 @@ def run(project, operation: str, data: dict) -> dict:
         raise ValueError("invalid goal request")
     if project.client and operation not in _CLIENT:
         raise PermissionError("use the local owner interface to manage a goal")
-    with project._access(write=operation not in _READ):
+    with project._access(write=operation not in _READ) as writable:
         if operation == "list":
             return {"goals": resume(project, number(data.get("limit", 8), "limit", 1, 50))}
         if operation in ("create", "edit", "close", "pause", "activate"):
             return _configure(project, operation, data)
         goal = load(project, data.get("id"))
         if operation == "show":
-            return _view(project, goal, task=identifier(data["task"], "task") if "task" in data else None)
+            return _view(project, goal, writable=writable, task=identifier(data["task"], "task") if "task" in data else None)
         if operation == "history":
             return _history(project, goal, data)
         if operation == "metrics":

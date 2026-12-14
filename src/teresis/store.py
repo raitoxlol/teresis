@@ -256,6 +256,7 @@ class MemoryStore:
         self.reranker = _embed.reranker_from_env() if reranker == "env" else reranker
         self.w = weights or Weights()
         self._index_terms: OrderedDict[str, tuple[str, ...]] = OrderedDict()
+        self._checked_offers: OrderedDict[bytes, None] = OrderedDict()
         if (override := os.environ.get("TERESIS_WEIGHTS")) and weights is None:
             try:  # e.g. TERESIS_WEIGHTS={entity_hop: 0.25} for A/B benchmarking
                 self.w = replace(self.w, **json.loads(override))
@@ -450,6 +451,7 @@ class MemoryStore:
             self._term_cache.clear()
             T.porter_stem.cache_clear()
             self._index_terms.clear()
+            self._checked_offers.clear()
             self._stats_cache.clear()
             self._scope_index_cache.clear()
             self._shared_docs.clear()
@@ -1257,6 +1259,7 @@ class MemoryStore:
         self._term_cache.clear()  # forgotten words do not stay behind in memory
         T.porter_stem.cache_clear()
         self._index_terms.clear()
+        self._checked_offers.clear()
         self._stats_cache.clear()
         self._scope_index_cache.clear()
         self._shared_docs.clear()
