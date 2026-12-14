@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import heapq
 import math
-from collections import Counter
+from collections import Counter, OrderedDict
 from functools import lru_cache
 from typing import Sequence
 
@@ -17,6 +17,7 @@ from . import text as T
 from .ranking import _FRAME_STEMS, _ascii_fts_terms, _idf
 
 _INDEX_MAX_ROWS = 25_000
+_GRAM_LIMIT = 192
 
 
 def _smooth_idf(total: int, df: int) -> float:
@@ -30,6 +31,9 @@ def _frequencies(cf: int, tf: int, kf: int) -> tuple[int, int, int, float]:
     return cf, tf, kf, 1.0 + math.log(cf + 0.6 * tf + 1.5 * kf)
 
 
+_SINGLE = _frequencies(1, 0, 0)
+
+
 class Document:
     """Per-row parse shared by overlapping visible indexes. Contains no corpus statistics."""
 
@@ -37,10 +41,20 @@ class Document:
 
     def __init__(self, mid, fields, words):
         self.mid, self.fields = mid, fields
+        self.dl = len(words[0])
+        content = fields[0]
+        self.ascii_lower = content.lower() if content.isascii() and "\0" not in content else None
+        # With unique words and no other fields, Counter.most_common just
+        # preserves word order and all postings have the same frequency.
+        if not words[1] and not words[2]:
+            unique = set(words[0])
+            if len(unique) == self.dl:
+                self.terms = dict.fromkeys(unique, _SINGLE)
+                self.top = tuple(words[0][:48])
+                return
         cs = Counter(words[0])
         ts = Counter(words[1]) if words[1] else {}
         ks = Counter(words[2]) if words[2] else {}
-        self.dl = len(words[0])
         terms = set(cs)
         terms.update(ts)
         terms.update(ks)
@@ -49,8 +63,6 @@ class Document:
         else:
             self.terms = {term: _frequencies(cs[term], 0, 0) for term in terms}
         self.top = tuple(term for term, _ in cs.most_common(48))
-        content = fields[0]
-        self.ascii_lower = content.lower() if content.isascii() and "\0" not in content else None
 
 
 class ScopeIndex:
@@ -64,6 +76,10 @@ class ScopeIndex:
         self._restore_term_order = False
         self.idf_map: dict[str, float] = {}
         self.doc_l2: dict[int, float] = {}
+        self._uniform: dict[str, bool] = {}
+        self._gram_votes: OrderedDict[str, int] = OrderedDict()
+        self._ascii = None
+        self._native = None
         self.seq = 0
         self.at = None
 
@@ -99,11 +115,14 @@ class ScopeIndex:
             fields = (row["content"] or "", row["tags"] or "", row["key"] or "")
             doc = shared_docs.get(rid)
             if doc is None or doc.mid != mid or doc.fields != fields:
-                words = [_ascii_fts_terms(t) if t.isascii() else None for t in fields]
-                foreign = [i for i, terms in enumerate(words) if terms is None]
-                if foreign:
-                    for i, terms in zip(foreign, tokenize([fields[i] for i in foreign])):
-                        words[i] = terms
+                if not fields[1] and not fields[2] and fields[0].isascii():
+                    words = (_ascii_fts_terms(fields[0]), (), ())
+                else:
+                    words = [_ascii_fts_terms(t) if t.isascii() else None for t in fields]
+                    foreign = [i for i, terms in enumerate(words) if terms is None]
+                    if foreign:
+                        for i, terms in zip(foreign, tokenize([fields[i] for i in foreign])):
+                            words[i] = terms
                 doc = shared_docs[rid] = Document(mid, fields, words)
             self.docs[rid] = doc
             if row["expires_at"] is not None:
@@ -119,6 +138,46 @@ class ScopeIndex:
         if dirty:
             self.doc_l2.clear()
             self.idf_map.clear()
+            self._uniform.clear()
+            self._gram_votes.clear()
+            self._ascii = self._native = None
+
+    def trigram_hits(self, needles, need, limit):
+        """One byte per visible ASCII row, one vote per distinct gram.
+
+        At most 24 grams are requested, so adding these packed integers
+        cannot carry into an adjacent byte. The rows stay in SQLite order.
+        """
+        if self._ascii is None:
+            self._ascii, self._native = [], []
+            for rid in sorted(self.docs):
+                doc = self.docs[rid]
+                if doc.ascii_lower is None:
+                    self._native.append((rid, doc.mid))
+                else:
+                    self._ascii.append((rid, doc.ascii_lower))
+        votes = 0
+        for gram in needles:
+            column = self._gram_votes.get(gram)
+            if column is None:
+                column = int.from_bytes(bytes([gram in s for _, s in self._ascii]), "little")
+                self._gram_votes[gram] = column
+                if len(self._gram_votes) > _GRAM_LIMIT:
+                    self._gram_votes.popitem(last=False)
+            else:
+                self._gram_votes.move_to_end(gram)
+            votes += column
+        counts = votes.to_bytes(len(self._ascii), "little")
+        hits = []
+        for score in range(len(needles), need - 1, -1):
+            start = 0
+            while (offset := counts.find(score, start)) >= 0:
+                rid = self._ascii[offset][0]
+                hits.append((-score, rid, self.docs[rid].mid))
+                if len(hits) >= limit:
+                    return hits, self._native
+                start = offset + 1
+        return hits, self._native
 
     def _norms(self):
         if self.doc_l2 or not self.docs:
@@ -199,6 +258,22 @@ class ScopeIndex:
             if not plist:
                 continue
             if not more:
+                # A term occurring once per matching document in rows of
+                # equal length contributes exactly the same factor to each.
+                if len(plist) >= 32:
+                    dl = docs[next(iter(plist))].dl
+                    uniform = self._uniform.get(stem)
+                    if uniform is None:
+                        uniform = all(freq is _SINGLE and docs[i].dl == dl for i, freq in plist.items())
+                        self._uniform[stem] = uniform
+                    if uniform:
+                        increment = idf * (k1_p1 / (1 + k1 * (one_minus_b + b_over_avg * dl)))
+                        if not scores:
+                            scores = dict.fromkeys(plist, increment)
+                        else:
+                            for idx in plist:
+                                scores[idx] = scores.get(idx, 0.0) + increment
+                        continue
                 for idx, (cf, tf, kf, _) in plist.items():
                     s = 0.0
                     if cf:
@@ -315,14 +390,13 @@ def phrase_scores(
 
 def top_rows(scores: dict[int, float], limit: int, *, tie_by_rowid: bool = True) -> list[int]:
     """Highest scores first. RM3 keeps encounter order for tied feedback documents."""
-    def rank(rowid):
-        return scores[rowid], -rowid
-
-    key = rank if tie_by_rowid else scores.__getitem__
-    # Sorting is faster when a large fraction of the candidates will be kept.
-    if len(scores) <= 16 * limit:
-        return sorted(scores, key=key, reverse=True)[:limit]
-    return heapq.nlargest(limit, scores, key=key)
+    if not tie_by_rowid and len(scores) > 16 * limit:
+        return heapq.nlargest(limit, scores, key=scores.__getitem__)
+    # Postings are already in rowid order. TimSort merges their runs cheaply
+    # and a stable second sort resolves ties without one tuple per match.
+    rows = sorted(scores) if tie_by_rowid else list(scores)
+    rows.sort(key=scores.__getitem__, reverse=True)
+    return rows[:limit]
 
 
 def rm3_scores(

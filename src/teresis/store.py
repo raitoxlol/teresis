@@ -2059,7 +2059,7 @@ class MemoryStore:
                 * ((1 - w.recency) + w.recency * recency)
                 * tboost
                 * ((1 - w.importance / 2) + w.importance * mem.importance)
-                * strength_prior(mem.meta or {})
+                * (strength_prior(mem.meta) if mem.meta else 1.0)
                 * (1 + w.access * math.log1p(mem.access_count))
                 * (w.pinned_boost if mem.pinned else 1.0)
                 * (1 + w.answer_type if asks_time and _STATES_TIME.search(mem.content) else 1.0)
@@ -2079,7 +2079,9 @@ class MemoryStore:
         threshold = self.w.min_trigram_overlap
         need = max(1, math.ceil(threshold * len(grams) - 1e-9))
         hits = []
-        if idx is not None and tq.isascii():
+        if idx is not None and idx.total >= 64 and tq.isascii() and len(grams) < 256:
+            hits, native = idx.trigram_hits([g[1:-1] for g in grams], need, n)
+        elif idx is not None and tq.isascii():
             # Each ASCII phrase is one three-character token. FTS5 gives a
             # document one vote for substring membership, regardless of frequency.
             needles = [g[1:-1] for g in grams]
@@ -2674,10 +2676,12 @@ class MemoryStore:
 
     @staticmethod
     def _ordered_rows(c: sqlite3.Connection, scopes: Sequence[str], where: str, params: Sequence[Any], *,
-                      chronological: bool = False, prompt_only: bool = False) -> Iterator[sqlite3.Row]:
+                      chronological: bool = False, prompt_only: bool = False,
+                      preview: bool = False) -> Iterator[sqlite3.Row]:
         # One cursor per index range. SQLite can otherwise sort every matching
         # row before producing even a short prompt, especially after ANALYZE.
-        sql = f"SELECT m.*, m.rowid FROM memories m WHERE m.scope=? AND {where}"
+        fields = "m.id,m.kind,m.content,m.meta,m.scope,m.pinned,m.importance,m.updated_at" if preview else "m.*"
+        sql = f"SELECT {fields}, m.rowid FROM memories m WHERE m.scope=? AND {where}"
         if chronological:
             sql += " ORDER BY m.created_at DESC, m.id DESC"
             streams = (c.execute(sql, [scope, *params]) for scope in scopes)
@@ -2775,12 +2779,15 @@ class MemoryStore:
         own packet stage."""
         active, aparams = self._active_sql("m")
         scope_sql, sparams = self._scope_filter(scope, inherit, shadowed_user_keys=shadowed_user_keys)
+        # Seek both kind groups of the browse index for pins, then use the
+        # separate key index. An OR between the two scans the entire scope.
         rows = self._q(
-            "SELECT * FROM memories m WHERE m.kind != 'episode'"
-            " AND (m.pinned=1 OR (m.scope IN ('user', ?) AND m.key IS NOT NULL AND m.key != ''))"
-            f" AND {active} AND {scope_sql}"
-            " ORDER BY m.pinned DESC, m.importance DESC, m.created_at ASC, m.id LIMIT ?",
-            [profile_user_scope, *aparams, *sparams, int(limit)],
+            f"WITH allowed AS (SELECT * FROM memories m WHERE m.kind != 'episode' AND {active} AND {scope_sql})"
+            f" SELECT * FROM allowed WHERE pinned=1 AND {_CONTEXT_KIND} IN (0,1)"
+            " UNION ALL SELECT * FROM allowed WHERE pinned!=1 AND scope IN ('user', ?)"
+            " AND key IS NOT NULL AND key != ''"
+            " ORDER BY pinned DESC, importance DESC, created_at ASC, id LIMIT ?",
+            [*aparams, *sparams, profile_user_scope, int(limit)],
         )
         return [Memory.from_row(r) for r in rows]
 
@@ -2852,9 +2859,22 @@ class MemoryStore:
 
         def candidates(c: sqlite3.Connection, pinned: bool) -> Iterator[Memory]:
             rows = self._ordered_rows(c, scopes, f"m.pinned=? AND {active}", [pinned, *aparams],
-                                      prompt_only=prompt_only)
+                                      prompt_only=prompt_only, preview=True)
             for row in rows if pinned else islice(rows, 200):
-                if row["id"] not in chosen and injectable(m := Memory.from_row(row)):
+                if row["id"] in chosen:
+                    continue
+                # Reject only provably oversized rows. The date has at least
+                # one year digit; source, key and extra notes can only add text.
+                # Projected lessons may lose a search suffix when displayed.
+                room = remaining - min_line - len(" 1-01-01")
+                if (len(row["content"]) + len(row["kind"]) + len(row["id"]) > room
+                        and not (row["kind"] in ("lesson", "candidate") and row["meta"] != "{}")):
+                    body = _rendering.prompt_text(row["content"])
+                    if (min(1200, len(body)) + len(_rendering.prompt_label(row["kind"]))
+                            + len(_rendering.prompt_label(row["id"])) > room):
+                        continue
+                full = c.execute("SELECT * FROM memories WHERE rowid=?", [row["rowid"]]).fetchone()
+                if injectable(m := Memory.from_row(full)):
                     yield m
 
         with self._snapshot() as c:
@@ -3450,17 +3470,28 @@ class MemoryStore:
         found = sorted({key for key, _ in cands})
         if not found:
             return scored
-        # Every readable link of those keys, read once: mentions and explicitness come from these rows
-        # only (entities.mentions/explicit are database-wide). CROSS JOIN and the "+" make SQLite walk
+        # Mentions and explicitness come from readable links only (the
+        # entities table is database-wide). CROSS JOIN and the "+" make SQLite walk
         # the readable memories and look up each one's links; left to itself it probes every readable
         # memory once per key, and starting from the keys would also pay for unreadable rows.
         explicit = "me.explicit" if self._link_explicit else "0"
-        linked = self._q(
-            f"SELECT me.memory_id, me.entity_key, me.weight, {explicit} AS explicit FROM memories m"
-            f" CROSS JOIN memory_entities me ON me.memory_id=m.id"
-            f" WHERE +me.entity_key IN ({','.join('?' * len(found))}) AND {base_where}",
-            [*found, *base_params],
-        )
+        scan = (" FROM memories m CROSS JOIN memory_entities me ON me.memory_id=m.id"
+                f" WHERE +me.entity_key IN ({','.join('?' * len(found))}) AND {base_where}")
+        sql = f"SELECT me.memory_id, me.entity_key, me.weight, {explicit} AS explicit" + scan
+        params = [*found, *base_params]
+        top = scored[0].score or 1.0
+        # A short prefix gives a lower bound on readable mentions. Skip an
+        # inferred edge only if even weight 1 cannot reach the cutoff. Use
+        # the scoring expression itself so ties survive (16 by default).
+        peak = max(0.0, max(sc for _, sc in cands)) * w.entity_hop
+        cutoff = next((count for count in range(2, 65)
+                       if peak * (1.0 / math.log2(count)) < top * 0.05), None)
+        if cutoff is not None and len(params) < 500:
+            sql += (f" AND ({explicit} OR +me.entity_key NOT IN ("
+                    "SELECT entity_key FROM (SELECT me.entity_key" + scan + " LIMIT 64)"
+                    " GROUP BY entity_key HAVING count(*) >= ?))")
+            params = [*params, *params, cutoff]
+        linked = self._q(sql, params)
         mentions = Counter(r["entity_key"] for r in linked)
         stated = {r["entity_key"] for r in linked if r["explicit"]}
         for key, sc in cands:
@@ -3468,7 +3499,6 @@ class MemoryStore:
                 anchors[key] = max(anchors.get(key, 0.0), sc)
         if not anchors:
             return scored
-        top = scored[0].score or 1.0
         by_id = {m.id: m for m in scored}
         best: dict[str, tuple[float, str]] = {}
         for r in linked:

@@ -1,0 +1,129 @@
+"""Compatibility and work bounds for hot retrieval paths."""
+
+import math
+import unittest
+from unittest.mock import patch
+
+from teresis import MemoryStore, rendering, text
+from teresis.memory import Memory
+
+
+class RetrievalCost(unittest.TestCase):
+    def setUp(self):
+        self.store = MemoryStore(":memory:", embedder=None, reranker=None, clock=lambda: 1000)
+        self.addCleanup(self.store.close)
+
+    def test_standing_reads_only_pins_and_keyed_user_rows(self):
+        s = self.store
+        s.import_({"id": str(i), "scope": "p", "content": f"note {i}",
+                   "created_at": i} for i in range(1000))
+        pin = s.remember("project preference", key="style", scope="p", pinned=True)
+        shared = s.remember("shared preference", key="editor", scope="user", pinned=True)
+        user = s.remember("personal preference", key="name", scope="user")
+        s.remember("past question", scope="p", kind="episode", pinned=True)
+        s._conn.set_progress_handler(lambda: 1, 5000)
+        try:
+            rows = s.standing(["p", "user"], inherit=False)
+        finally:
+            s._conn.set_progress_handler(None, 0)
+        self.assertEqual([m.id for m in rows], [*sorted([pin.id, shared.id]), user.id])
+
+    def test_full_row_and_named_projection_decode_identically(self):
+        s = self.store
+        s.import_([{"id": "x", "scope": "p", "content": "café", "kind": "fact", "key": "place",
+                    "tags": ["morning", "hours"], "meta": {"helped_agents": ["a"]}, "source": "test",
+                    "importance": 0.3, "pinned": True, "created_at": 1, "updated_at": 2, "accessed_at": 3,
+                    "access_count": 4, "expires_at": 5, "superseded_by": "y", "superseded_at": 6, "deleted_at": 7}])
+        full = s._conn.execute("SELECT * FROM memories").fetchone()
+        projected = s._conn.execute("SELECT rowid, * FROM memories").fetchone()
+        self.assertEqual(Memory.from_row(full), Memory.from_row(projected))
+
+    def test_entity_cutoff_keeps_ties_and_explicit_links_in_order(self):
+        s = self.store
+        s.import_({"id": str(i), "scope": "p" if i < 18 else "q",
+                   "content": f"Atlas observation {i}", "created_at": 10,
+                   "expires_at": 100 if i == 17 else None} for i in range(100))
+        # Even the strongest possible inferred edge can only tie at 16.
+        with s.transaction() as db:
+            db.execute("UPDATE memory_entities SET weight=1 WHERE entity_key='atlas'")
+        s.link("18", "Atlas")  # hidden, cannot promote the inferred key
+        anchor = s.get("0")
+        anchor.score = 1.0
+        active, params = s._active_sql()
+        for count in (16, 17):
+            for explicit in (False, True):
+                if explicit:
+                    s.link("6", "Atlas")
+                    s.link("9", "Atlas")
+                for hop in (0.2, 0.41):
+                    with self.subTest(count=count, explicit=explicit, hop=hop):
+                        s.w.entity_hop = hop
+                        rows = s._expand_entities([anchor], active + " AND m.scope='p' AND m.rowid<=?",
+                                                  [*params, count if count == 16 else 100], 20, 1000, True)
+                        actual = [(m.id, m.score, m.why) for m in rows[1:]]
+                        reference = []
+                        for i in range(1, count):
+                            score = hop if explicit and i in (6, 9) else hop / math.log2(count)
+                            if score >= 0.05:
+                                reference.append((str(i), round(score, 6), {"entity_hop": "atlas"}))
+                        reference.sort(key=lambda hit: -hit[1])
+                        self.assertEqual(actual, reference)
+                with s.transaction() as db:
+                    db.execute("UPDATE memory_entities SET explicit=0 WHERE memory_id IN ('6', '9')")
+
+    def test_common_key_does_not_materialize_all_links_or_hide_rare_peers(self):
+        s = self.store
+        s.import_({"id": str(i), "scope": "p", "content": f"Atlas note {i}",
+                   "created_at": 100} for i in range(1000))
+        s.link("0", "Charlie")
+        s.link("999", "Charlie")
+        s.link("998", "Atlas")
+        anchor = s.get("0")
+        anchor.score = 1.0
+        active, params = s._active_sql()
+        factory = s._conn.row_factory
+        seen = []
+
+        def counted(cursor, row):
+            seen.append(1)
+            return factory(cursor, row)
+
+        s._conn.row_factory = counted
+        try:
+            rows = s._expand_entities([anchor], active + " AND m.scope='p'", params, 8, 1000, True)
+        finally:
+            s._conn.row_factory = factory
+        self.assertEqual([(r.id, r.why) for r in rows[1:]],
+                         [("998", {"entity_hop": "atlas"}), ("999", {"entity_hop": "charlie"})])
+        self.assertLess(len(seen), 100)
+
+    def test_late_short_record_fits_after_unrenderable_background_rows(self):
+        s = self.store
+        s.import_([{"id": "x", "scope": "p", "content": "A" + " " * 500 + "B", "created_at": 1},
+                   *({"id": str(i), "scope": "p", "content": "a" * 400, "created_at": i}
+                     for i in range(2, 180))])
+        refs = []
+        with patch.object(rendering, "recorded_line", wraps=rendering.recorded_line) as rendered:
+            block = s.context("p", references=refs, budget_tokens=40)
+        self.assertIn("A B", block)
+        self.assertEqual([ref["id"] for ref in refs], ["x"])
+        self.assertEqual([row["id"] for row in s.export() if row["access_count"]], ["x"])
+        self.assertLess(rendered.call_count, 10)
+
+    def test_warm_trigram_votes_match_native_after_changes(self):
+        s = self.store
+        s.import_({"id": str(i), "scope": "p", "content": f"greenhouse tray {i} " +
+                   ("greenhouse tray" if i % 2 else "café"), "created_at": 1} for i in range(100))
+        active, params = s._active_sql()
+        for change in (None, lambda: s.update("0", "greenhouse tray"), lambda: s.forget("1", hard=True)):
+            if change:
+                change()
+            with s._snapshot():
+                idx = s._get_scope_index(active, params)
+                for threshold in (0.0, 0.5, 1.0):
+                    s.w.min_trigram_overlap = threshold
+                    for query in ("greenhouse tray", "trayy greenhouse", "café", "greenhouse tray"):
+                        tq = text.trigram_query(query)
+                        reference = list(s._trigram_scores(tq, None, active, params, 24).items())
+                        actual = list(s._trigram_scores(tq, idx, active, params, 24).items())
+                        self.assertEqual(actual, reference)
