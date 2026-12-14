@@ -10,7 +10,7 @@ from . import brief
 from .rendering import prompt_label
 
 
-COMMANDS = ("resume", "checkpoint", "changes", "restore", "citations")
+COMMANDS = ("goal", "resume", "checkpoint", "changes", "restore", "citations")
 
 
 def add_parsers(sub, common):
@@ -20,6 +20,8 @@ def add_parsers(sub, common):
         parser.add_argument("--client", dest="project_client", metavar="ID", help="registered local client ID")
         return parser
 
+    from . import goal_cli
+    goal_cli.parser(command("goal", "manage continuing work, local checks and approved guidance"))
     resume = command("resume", "return to a project with current facts, changes and open work")
     resume.add_argument("--since", metavar="NAME", help="compare with this private checkpoint")
     resume.add_argument("--limit", type=int, default=5, help="items per section (1–8)")
@@ -73,6 +75,10 @@ def changes_text(data):
 
 def resume_text(report):
     lines = [f"Project · {prompt_label(report['scope'])}"]
+    if report.get("goals"):
+        from . import goal_cli
+        for goal in report["goals"]:
+            lines.extend(goal_cli.lines(goal))
     if report.get("next"):
         action = report["next"]
         lines.append(f"Next · {action['action']} {action['kind']} [{prompt_label(action['id'])}]")
@@ -126,6 +132,9 @@ def _citation_text(result):
 def run(project, args) -> int:
     if getattr(args, "markdown", False) and args.json:
         raise ValueError("choose either --markdown or --json")
+    if args.cmd == "goal":
+        from . import goal_cli
+        return goal_cli.run(project, args)
     if args.cmd == "citations":
         result = _check_document(project, args.document)
         text = _citation_text(result)

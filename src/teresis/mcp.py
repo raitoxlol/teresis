@@ -361,6 +361,9 @@ TOOLS: list[dict[str, Any]] = [
 # Only a launcher-named client can publish or inspect local workflow receipts.
 # Keep the same schemas and permissions across stdio, CLI and the Hermes dispatcher.
 _WORKFLOW_ARGS = {
+    "memory_goal": {"list": set(), "show": {"id"}, "history": {"id"},
+                    "progress": {"id", "task", "version", "event_id"}, "release": {"id", "task", "version"},
+                    "context": {"id", "family"}, "evaluate": {"id", "proposal", "observed"}},
     "memory_handoff": {
         "offer": {"id", "expected_sha256"}, "offer_review": {"id"}, "list": set(), "resume": set(),
         "accept": {"id"}, "submit": {"id", "content"}, "verify": {"id", "artifact_id"},
@@ -371,7 +374,7 @@ _WORKFLOW_ARGS = {
     "memory_checkpoint": {"save": {"name"}, "list": set(), "changes": {"name"}, "drop": {"name"}},
     "memory_restore": {"preview": {"id"}, "apply": {"id", "token"}},
 }
-_WORKFLOW_READS = {"resume", "inspect", "impact", "recheck", "list", "changes", "preview"}
+_WORKFLOW_READS = {"show", "history", "context", "evaluate", "resume", "inspect", "impact", "recheck", "list", "changes", "preview"}
 _TERM = {"type": "object", "properties": {
     "source_id": {"type": "string"}, "rule": {"enum": ["receipt", "same_text", "at_least"]},
     "minimum": {"type": "integer"}}, "required": ["source_id"], "additionalProperties": False}
@@ -383,6 +386,16 @@ WORKFLOW_TOOLS = [
             "operation": {"type": "string", "enum": list(_WORKFLOW_ARGS[name])},
             "scope": _PROJECT_SCOPE, **properties}, "required": ["operation"], "additionalProperties": False}}
     for name, description, properties in (
+        ("memory_goal", "Inspect ongoing goals and report progress on an accepted task. "
+         "Use a stable event_id per report and the current task version. Release explicitly. "
+         "Context returns approved records for one task family. Evaluate a suggested procedure only after "
+         "observing its condition and checking the exception.", {
+             "id": {"type": "string"}, "task": {"type": "string"}, "version": {"type": "integer"},
+             "event_id": {"type": "string"}, "family": {"type": "string"}, "proposal": {"type": "string"},
+             "cursor": {"type": "string"}, "budget": {"type": "integer", "minimum": 0, "maximum": 4000},
+             "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+             "observed": {"type": "string"}, "exception_present": {"type": "boolean"},
+             **{field: {"type": ["string", "null"]} for field in ("done", "failed", "waiting", "next_check")}}),
         ("memory_handoff", "List open tasks and next actions. Offer a task with a known digest (offer), or "
          "ask another client to write a draft (offer_review). Accept and submit UTF-8 text. Independently "
          "verify a digest, or resume a draft and use its artifact_id and sha256 to approve or reject as requester.", {
@@ -839,6 +852,8 @@ class Server:
         self.scope_guard = scope_guard
         self.profile_user_scope: str | None = None
         self.allow_private = allow_private
+        self.goal_model = ""
+        self.goal_host = ""
         self.client_name: str | None = None  # from initialize.clientInfo.name
         self.client = _clients.clean_id(client) if client else None
         self._grants: _clients.Grants | None = None  # snapshot for the current call
@@ -1086,6 +1101,10 @@ class Server:
         optional = {"resume": {"id", "artifact_id"}, "recheck": {"changed_id", "after"},
                     "impact": {"replace_with", "limit", "offset"},
                     "changes": {"limit", "offset"}, "reject": {"feedback"}}.get(op, set())
+        if name == "memory_goal":
+            optional = {"list": {"limit"}, "history": {"limit", "cursor"}, "context": {"budget"},
+                        "evaluate": {"exception_present"}, "progress": {"done", "failed", "waiting", "next_check"}
+                        }.get(op, set())
         if op == "list" and name in ("memory_handoff", "memory_decision"):
             optional = {"state", "limit", "offset"}
         if not required <= args.keys() or args.keys() - required - optional - {"scope", "operation"}:
@@ -1104,6 +1123,19 @@ class Server:
                 if not self.workflow_writes:
                     raise PermissionError("workflow writes are disabled")
                 self._require_write(scope)
+            if name == "memory_goal":
+                from .project import Project
+                project = Project(self.store, scope, self.client, read_only=not self.workflow_writes)
+                params = {k: v for k, v in args.items() if k not in ("scope", "operation")}
+                if op == "context":
+                    data = project.goal_context(params.pop("id"), host=self.goal_host, model=self.goal_model, **params)
+                    text = data["text"]
+                else:
+                    data = project.goal(op, **params)
+                    text = _rendering.INJECT_LEAD + "\n" + json.dumps(data, ensure_ascii=False)
+                if len(json.dumps(data, ensure_ascii=False)) > MAX_TOOL_OUTPUT_CHARS:
+                    raise ValueError("goal report exceeds reply budget, request fewer items")
+                return text, data
             if op not in ("recheck", "list", "impact") and not decisions.installed(self.store):
                 if not write:
                     raise ValueError("no workflow records in this scope")

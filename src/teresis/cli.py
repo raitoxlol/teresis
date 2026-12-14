@@ -134,7 +134,7 @@ def _open_store(args):
             return MemoryStore(path, read_only=True, embedder=None, reranker=None)
         if args.cmd == "dream":
             return MemoryStore(args.db, read_only=True, embedder=None, reranker=None)
-        if args.cmd in ("checkpoint", "decision", "handoff") or (args.cmd == "blocks" and args.action == "delete"):
+        if args.cmd in ("checkpoint", "decision", "handoff", "goal") or (args.cmd == "blocks" and args.action == "delete"):
             return MemoryStore(args.db, embedder=None, reranker=None)
         return MemoryStore(args.db)
     except OSError as exc:
@@ -728,6 +728,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("serve", help="run the MCP server on stdio", parents=[common])
     s.add_argument("-s", "--scope", action="append",
                    help="default scope (repeatable: writes use the first, recall searches all)")
+    s.add_argument("--goal-model", default="", help="trusted pinned model@revision for approved goal context")
+    s.add_argument("--goal-host", default="", help="versioned host capabilities for goal context")
     s.add_argument("--all-profiles", action="store_true",
                    help="admin: also reach private hermes/<profile> memories (default: shared scopes only)")
     s.add_argument("--client", metavar="ID",
@@ -1424,8 +1426,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.client:
                 g = _clients.load(store, args.client)  # an unregistered client is refused before serving
                 scopes = scopes or g.scopes or ["global"]
-            Server(store, default_scope=scopes or ["global"], allow_private=args.all_profiles,
-                   client=args.client).serve()
+            server = Server(store, default_scope=scopes or ["global"], allow_private=args.all_profiles,
+                            client=args.client)
+            server.goal_model, server.goal_host = args.goal_model, args.goal_host
+            server.serve()
         elif args.cmd == "http":
             from .http import serve
 

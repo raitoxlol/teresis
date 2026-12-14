@@ -83,6 +83,10 @@ DEFAULTS: Dict[str, Any] = {
     "extra_scopes": "",        # comma-separated scopes also searched on recall; empty: this profile only
     "share_user_scope": False,  # True: USER facts live in the shared "user" scope (other profiles and MCP agents see them)
     "client": "",              # owner-registered client id (teresis clients): hold this profile to its grants
+    "goal_id": "",
+    "goal_family": "",
+    "goal_model": "",
+    "goal_host": "",
     "prefetch_k": 16,
     "prefetch_budget_tokens": 1500,
     "prefetch_linked": False,
@@ -494,6 +498,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._server = Server(self._store, default_scope=self._read_scopes, scope_guard=self._scope_allowed,
                               client=self._client)
         self._server.profile_user_scope = self._profile_user_scope
+        self._server.goal_model = self._config["goal_model"]
+        self._server.goal_host = self._config["goal_host"]
         # Feedback identity comes from this provider (profile + session), never from tool arguments.
         self._server.reporter = lambda: (f"hermes/{self._identity}", self._session_id)
         self._server.workflow_writes = self._write_enabled and not self._store.read_only
@@ -597,6 +603,9 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if not self._store:
             return ""
         try:
+            if (self._client and self._config["goal_id"] and isinstance(query, str)
+                    and query.strip().casefold().rstrip(".!") in ("continue", "resume", "pick up where we left off")):
+                return self._goal_resume()
             packet = self.build_packet(query)
         except Exception as exc:
             # Do not inject a synthetic warning line: sync_turn can capture text outside the
@@ -610,6 +619,39 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._last_ids = packet.ids
         self._last_reasons = {it.id: _evidence.injected_note(it) for it in packet.memories}
         return packet.text
+
+    def _goal_resume(self):
+        """Only a launcher-bound project and goal can replace an ambiguous continuation query."""
+        from .goal_cli import lines
+        from .project import Project
+        from .rendering import INJECT_LEAD
+        budget = int(self._config["prefetch_budget_tokens"])
+        if budget <= 0 or int(self._config["prefetch_k"]) <= 0:
+            return ""
+        self._refresh_grants()
+        if not self._scope_allowed(self._scope):
+            return ""
+        project = Project(self._store, self._scope, self._client, read_only=True)
+        with self._store._snapshot():
+            goal = project.goal("show", id=self._config["goal_id"])
+            if goal["status"] != "active":
+                return ""
+            parts = [INJECT_LEAD]
+            for line in lines(goal):
+                if len("\n".join([*parts, line])) > budget * 4:
+                    break
+                parts.append(line)
+            if len(parts) == 1:
+                return ""
+            report = "\n".join(parts)
+            room = budget - (len(report)+4)//4
+            if self._config["goal_family"] and room > 0:
+                evidence = project.goal_context(goal["id"], family=self._config["goal_family"],
+                                                model=self._server.goal_model, host=self._server.goal_host,
+                                                budget=min(room, 300))
+                if evidence["text"]:
+                    report += "\n" + evidence["text"]
+            return report
 
     def recall_status(self):
         if not self._last_count or _RecallStatus is None:
