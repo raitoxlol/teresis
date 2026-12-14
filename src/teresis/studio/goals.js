@@ -102,7 +102,7 @@ async function openGoal(scope, id) {
       <details><summary>Recent observations (${samples.length})</summary>
       ${samples.map(s => `<p>${esc(s.task)} · ${esc(s.facet)} · ${esc(s.payload.vote || s.kind)}
       ${goalButton("exclude", "Remove", s.id)}</p>`).join("")}</details>
-      ${policies.map(p => `<p>${esc(p.model)} · ${esc(p.variant)} · ${p.result.wins} wins, ${p.result.losses} losses in ${p.result.tasks} trials
+      ${policies.filter(p => p.status !== "frozen").map(p => `<p>${esc(p.model)} · ${esc(p.variant)} · ${p.result.wins} wins, ${p.result.losses} losses in ${p.result.tasks} trials
       ${p.status === "active" ? goalButton("revert", "Use default", p.id) :
         p.result.qualified && p.status === "tested" ? goalButton("publish", "Use this format", p.id) : esc(p.status)}</p>`).join("")}
       </section>` : ""}

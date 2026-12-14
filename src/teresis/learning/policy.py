@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import re
 import uuid
 
 from .. import goals
@@ -11,6 +12,7 @@ from ..schema import _execute_schema
 from . import evidence
 
 
+TEMPLATE = 1
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS learn_policies (
  id TEXT PRIMARY KEY, goal TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
@@ -57,6 +59,8 @@ def configuration(goal, data):
     if "@" not in model or model.rsplit("@", 1)[-1].lower() in ("", "latest", "current", "stable", "auto"):
         raise ValueError("supply a pinned model@revision")
     host = goals.identifier(data.get("host"), "host version")
+    if not re.search(r"[0-9]", host):
+        raise ValueError("supply a versioned host capability identifier")
     budget = goals.number(data.get("budget"), "budget", 1, 4000)
     return goal["id"], goal["revision"], family, model, host, budget
 
@@ -88,28 +92,82 @@ def score(data):
     return scores, report
 
 
-def compare(project, goal, data, scored):
+def _case(config, root):
+    return hashlib.sha256(json.dumps([config, root]).encode()).hexdigest()
+
+
+def freeze(project, goal, data):
+    """Reserve the confirmation set before verdicts can be submitted."""
+    from . import context
     c = project.store._conn
     config = configuration(goal, data)
     variant = data.get("variant")
     if variant not in ("compact", "example", "contrast"):
         raise ValueError("unknown presentation")
-    scores, report = scored
+    development, tasks = data.get("development"), data.get("tasks")
+    for roots in (development, tasks):
+        if not isinstance(roots, list) or not 1 <= len(roots) <= 5000:
+            raise ValueError("supply independent development and confirmation task IDs")
+        if len(set(goals.identifier(root, "task") for root in roots)) != len(roots):
+            raise ValueError("duplicate task in trial")
+    if set(development) & set(tasks):
+        raise ValueError("development tasks are ineligible for confirmation")
     approved = _active(c, goal, config[2])
-    if not approved or data.get("proposals") != approved or not all(evidence.sources(project, p) for p in approved):
+    if not approved or data.get("proposals") != approved:
         raise ValueError("compare against the exact current approved versions in ID order")
+    examples = {}
+    for name in ("standard", variant):
+        shown = context(project, goal, family=config[2], budget=config[-1], _preview=name)
+        if sorted(r["proposal"] for r in shown["references"]) != approved:
+            raise ValueError("both formats must fit every approved record at this budget")
+        examples[name] = shown["text"]
+    if examples["standard"] == examples[variant]:
+        raise ValueError("candidate is identical to the standard format")
     _execute_schema(c, _SCHEMA)
     pid = uuid.uuid4().hex
+    report = dict(template=TEMPLATE, tasks=len(tasks), development=len(development), qualified=False,
+                  render_hash=hashlib.sha256(json.dumps(examples).encode()).hexdigest())
     c.execute("INSERT INTO learn_policies VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-              (pid, *config, variant, json.dumps(report), "tested", project.store._read_time()))
+              (pid, *config, variant, json.dumps(report), "frozen", project.store._read_time()))
     c.executemany("INSERT INTO learn_policy_inputs VALUES(?,?)", [(pid, v) for v in approved])
+    for root in development:
+        c.execute("INSERT OR IGNORE INTO learn_retired_cases VALUES(?,?)", (goal["id"], _case(config, root)))
+    for root in tasks:
+        if c.execute("SELECT 1 FROM learn_samples WHERE goal=? AND task=?", (goal["id"], root)).fetchone():
+            raise ValueError("training evidence cannot be a confirmation task")
+        key = _case(config, root)
+        if not c.execute("INSERT OR IGNORE INTO learn_retired_cases VALUES(?,?)", (goal["id"], key)).rowcount:
+            raise ValueError("holdout task was already used")
+        c.execute("INSERT INTO learn_cases VALUES(?,?,?,0)", (goal["id"], key, pid))
+    return dict(report, id=pid, variants=examples)
+
+
+def compare(project, goal, data, scored):
+    if data.keys() - {"id", "policy", "cases"}:
+        raise ValueError("trial configuration was frozen before scoring")
+    c = project.store._conn
+    pid = goals.identifier(data.get("policy"), "policy")
+    row = installed(c) and c.execute("SELECT * FROM learn_policies WHERE id=? AND goal=? AND revision=? "
+                                    "AND status='frozen'", (pid, goal["id"], goal["revision"])).fetchone()
+    if not row:
+        raise ValueError("no pending frozen comparison")
+    config = configuration(goal, dict(row))
+    inputs = _inputs(c, pid)
+    report = json.loads(row["result"])
+    if (report["template"] != TEMPLATE or inputs != _active(c, goal, row["family"])
+            or not all(evidence.sources(project, p) for p in inputs)):
+        raise ValueError("the frozen evidence changed")
+    scores, result = scored
+    if len(scores) != report["tasks"]:
+        raise ValueError("include all frozen tasks, including failures")
     for root, value in scores.items():
         if c.execute("SELECT 1 FROM learn_samples WHERE goal=? AND task=?", (goal["id"], root)).fetchone():
             raise ValueError("training evidence cannot be a confirmation task")
-        key = hashlib.sha256(json.dumps([config, root]).encode()).hexdigest()
-        if not c.execute("INSERT OR IGNORE INTO learn_retired_cases VALUES(?,?)", (goal["id"], key)).rowcount:
-            raise ValueError("holdout task was already used")
-        c.execute("INSERT INTO learn_cases VALUES(?,?,?,?)", (goal["id"], key, pid, value))
+        if not c.execute("UPDATE learn_cases SET score=? WHERE policy=? AND case_hash=?",
+                         (value, pid, _case(config, root))).rowcount:
+            raise ValueError("submitted tasks differ from the frozen batch")
+    report.update(result)
+    c.execute("UPDATE learn_policies SET status='tested',result=? WHERE id=?", (json.dumps(report), pid))
     return dict(report, id=pid)
 
 
@@ -124,7 +182,7 @@ def change(project, goal, op, data):
         raise ValueError("no current policy")
     if op == "publish":
         inputs = _inputs(c, row["id"])
-        if (row["status"] != "tested" or not json.loads(row["result"])["qualified"]
+        if (json.loads(row["result"]).get("template") != TEMPLATE or row["status"] != "tested" or not json.loads(row["result"])["qualified"]
                 or inputs != _active(c, goal, row["family"]) or not all(evidence.sources(project, p) for p in inputs)):
             raise ValueError("this policy has not qualified for current evidence")
         c.execute("UPDATE learn_policies SET status='retired' WHERE status='active' AND " + _MATCH,
@@ -137,8 +195,8 @@ def change(project, goal, op, data):
 def select(c, goal, family, model, host, budget, versions):
     if not model or not host or not versions or not installed(c):
         return None
-    row = c.execute("SELECT id,variant FROM learn_policies WHERE status='active' AND " + _MATCH,
+    row = c.execute("SELECT id,variant,result FROM learn_policies WHERE status='active' AND " + _MATCH,
                     (goal["id"], goal["revision"], family, model, host, budget)).fetchone()
-    if row and sorted(versions) == _inputs(c, row["id"]):
-        return dict(row)
+    if row and json.loads(row["result"]).get("template") == TEMPLATE and sorted(versions) == _inputs(c, row["id"]):
+        return {"id": row["id"], "variant": row["variant"]}
     return None

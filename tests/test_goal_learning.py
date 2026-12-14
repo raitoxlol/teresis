@@ -73,7 +73,11 @@ class Learning(GoalCase):
                              family="public guide", variant="contrast", proposals=[p["id"]])
         def trial(i):
             return dict(task="history"+str(i), baseline=i % 3 == 0, candidate=True, violations=0)
-        report = self.call("compare", **configuration, cases=[trial(i) for i in range(30)])
+        roots = [trial(i)["task"] for i in range(30)]
+        batch = self.call("freeze", **configuration, development=["preview"], tasks=roots)
+        with self.assertRaisesRegex(ValueError, "frozen"):
+            self.call("compare", policy=batch["id"], cases=[trial(i) for i in range(1, 31)])
+        report = self.call("compare", policy=batch["id"], cases=[trial(i) for i in range(30)])
         self.assertTrue(report["qualified"])
         self.assertEqual(self.context(budget=300)["variant"], "standard")
         self.call("publish", policy=report["id"])
@@ -86,10 +90,29 @@ class Learning(GoalCase):
                                       host="hermes-v2", budget=300)
         self.assertEqual(new_model["variant"], "standard")
         with self.assertRaises(ValueError):
-            self.call("compare", **configuration, cases=[trial(i) for i in range(30)])
+            self.call("compare", policy=batch["id"], cases=[trial(i) for i in range(30)])
+        with self.assertRaises(ValueError):
+            self.call("freeze", **configuration, development=["other"], tasks=roots)
         self.call("revert", policy=report["id"])
         self.assertEqual(host.goal_context(self.gid, family="public guide", model=configuration["model"],
                                          host="hermes-v2", budget=300)["variant"], "standard")
+
+    def test_violations_small_batches_and_aliases_never_activate(self):
+        p = self.approve()
+        config = dict(model="local@rev1", host="hermes-v2", budget=300, family="public guide",
+                      variant="contrast", proposals=[p["id"]])
+        for override in (dict(model="local@latest"), dict(host="moving"), dict(budget=5)):
+            with self.assertRaises(ValueError):
+                self.call("freeze", **dict(config, **override), development=["d"], tasks=["a"])
+        for count in (29, 30):
+            cases = [dict(task=f"case-{count}-{i}", baseline=False, candidate=True,
+                          violations=int(count == 30 and i == 4)) for i in range(count)]
+            frozen = self.call("freeze", **config, development=["d"], tasks=[r["task"] for r in cases])
+            result = self.call("compare", policy=frozen["id"], cases=cases)
+            self.assertFalse(result["qualified"])
+            with self.assertRaises(ValueError):
+                self.call("publish", policy=frozen["id"])
+        self.assertEqual(self.context()["variant"], "standard")
 
     def test_failed_attempts_need_actual_check_and_lesson_evaluation(self):
         self.call("manifest", version=2, release="r1", items=[

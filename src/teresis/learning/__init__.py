@@ -9,7 +9,7 @@ from . import evidence, policy, worker
 
 
 OPERATIONS = {"choice", "attempt", "review", "learn", "approve", "reject", "revoke", "exclude",
-              "compare", "publish", "revert", "evaluate", "context", "preview", "dismiss", "settings"}
+              "freeze", "compare", "publish", "revert", "evaluate", "context", "preview", "dismiss", "settings"}
 CLIENT_READS = {"evaluate", "context"}
 
 
@@ -230,6 +230,8 @@ def run(project, goal, operation, data):
             if exception is not None and type(exception) is not bool:
                 raise ValueError("exception_present must be boolean")
             return lessons.decision(json.loads(row["payload"])["lesson"], observed, exception)
+        if operation == "freeze":
+            return policy.freeze(project, current, data)
         if operation == "compare":
             return policy.compare(project, current, data, scores)
         if operation in ("publish", "revert"):
