@@ -1569,10 +1569,11 @@ class Server:
 
         if a.get("op") not in ("search", "show", "recent") or a.keys() - _ARG_NAMES["memory_sessions"]:
             return
-        target = _opt_str(a.get("harness"))
-        if target is None and a.get("op") == "show":
-            m = sessions._REF.match(str(a.get("ref") or "").strip())
-            target = m.group(1) if m else None
+        if a.get("op") == "show":
+            match = sessions._REF.match(str(a.get("ref") or "").strip())
+            target = match.group(1) if match else None
+        else:
+            target = _opt_str(a.get("harness"))
         wanted = [target] if target in sessions.HARNESSES else list(sessions.HARNESSES)
         with self.store._snapshot():
             allowed = any(self._scope_ok(f"sessions/{h}") for h in wanted)
@@ -1642,8 +1643,10 @@ class Server:
         shown = [{**msgs[j], "text": texts[j]} for j in picked]
         data["messages"] = shown
         text = "\n\n".join(lines)
+        data["more_before"] = data["more_before"] or any(m["seq"] < shown[0]["seq"] for m in msgs)
         later = [m for m in msgs if m["seq"] > shown[-1]["seq"]]
-        if later or data["more_after"]:
+        data["more_after"] = data["more_after"] or bool(later)
+        if data["more_after"]:
             next_ref = f"{base_ref}#{shown[-1]['seq'] + 1}"
             data["next_ref"] = next_ref
             text += f"\n... [more; continue with ref {next_ref} and before=0]"

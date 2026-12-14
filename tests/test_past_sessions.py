@@ -394,6 +394,26 @@ class SyncTests(Base):
         self.assertEqual(hint["matches"], 8)
         self.assertEqual(hint["harnesses"], ["claude-code"])
 
+    def test_non_string_session_metadata_is_ignored(self):
+        odd = [
+            json.dumps({"type": "user", "sessionId": ["not", "a", "string"], "cwd": 42,
+                        "message": {"content": "petrel note one"}}),
+            claude_line(type="user", sessionId="claude-meta",
+                        message={"content": "petrel note two"}),
+        ]
+        (self.home / ".claude/projects/-work-ferry-guide/meta.jsonl").write_text("\n".join(odd) + "\n")
+        codd = "\n".join([
+            json.dumps({"type": "session_meta", "timestamp": "2026-01-11T08:00:00Z",
+                        "payload": {"id": ["x"], "cwd": 7}}),
+            codex_msg("user", "a puffin note after bad meta", "2026-01-11T08:03:00Z"),
+        ]) + "\n"
+        (self.home / ".codex/sessions/2026/01/11/rollout-meta.jsonl").write_text(codd)
+        res = self.sync()
+        self.assertEqual(res["harnesses"]["claude-code"]["unreadable"], 0)
+        self.assertEqual(res["harnesses"]["codex"]["unreadable"], 0)
+        self.assertEqual(len(sessions.search(self.s, "petrel note")), 2)
+        self.assertEqual(len(sessions.search(self.s, "puffin note")), 1)
+
     def test_odd_json_lines_are_skipped_not_fatal(self):
         odd = [
             claude_line(type="user", sessionId="claude-odd",
@@ -423,19 +443,26 @@ class SyncTests(Base):
         self.assertEqual(len(sessions.search(self.s, "puffin note")), 1)
 
     def test_show_keeps_the_focused_message_within_budget(self):
-        big = "gannetry " * 450  # ~4,050 chars, before the hit
+        big = "gannetry " * 450  # ~4,050 chars, right after the hit
         lines = [
             claude_line(type="assistant", sessionId="claude-wide",
-                        message={"content": [{"type": "text", "text": big}]}),
+                        message={"content": [{"type": "text", "text": "an early razorbill word"}]}),
             claude_line(type="assistant", sessionId="claude-wide", timestamp="2026-01-10T09:01:00Z",
                         message={"content": [{"type": "text", "text": "the focused razorbill hit"}]}),
+            claude_line(type="assistant", sessionId="claude-wide", timestamp="2026-01-10T09:02:00Z",
+                        message={"content": [{"type": "text", "text": big}]}),
+            claude_line(type="assistant", sessionId="claude-wide", timestamp="2026-01-10T09:03:00Z",
+                        message={"content": [{"type": "text", "text": "a later razorbill word"}]}),
         ]
         (self.home / ".claude/projects/-work-ferry-guide/wide.jsonl").write_text("\n".join(lines) + "\n")
         self.sync()
         text, data = self.mcp().call_tool("memory_sessions", {
             "op": "show", "ref": "session://claude-code/claude-wide#1", "before": 3, "after": 3})
         self.assertIn("razorbill", text)
-        self.assertTrue(any(m["seq"] == 1 and "razorbill" in m["text"] for m in data["messages"]))
+        self.assertEqual([m["seq"] for m in data["messages"]], [1, 2])
+        self.assertTrue(data["more_before"])   # seq 0 was dropped to keep the focus
+        self.assertTrue(data["more_after"])    # seq 3 was dropped the same way
+        self.assertTrue(data["next_ref"].endswith("#3"))
         self.assertLessEqual(len(text), 4400)
 
     def test_ask_points_at_past_sessions_only_when_memory_is_empty(self):
@@ -674,6 +701,35 @@ class HermesTests(Base):
         conn.commit(); conn.close()
         self.assertEqual(self.sync()["harnesses"]["hermes"]["messages_added"], 0)
 
+    def test_hermes_uid_absent_from_map_is_kept(self):
+        conn = sqlite3.connect(self.state)
+        conn.execute("ALTER TABLE messages ADD COLUMN message_uid TEXT")
+        conn.execute("UPDATE messages SET message_uid='u' || id")
+        conn.execute("INSERT INTO sessions VALUES('hermes-ferry-003', NULL, ?, ?)", (CWD, 1768000200.0))
+        conn.execute("INSERT INTO messages(session_id, role, content, timestamp, message_uid)"
+                     " VALUES('hermes-ferry-003','assistant','copied sandpiper note',"
+                     " 1768000201.0,'u1')")
+        conn.commit(); conn.close()
+
+        real_connect = sqlite3.connect
+
+        class _Wrap:  # a source whose uid map silently misses every uid
+            def __init__(self, c):
+                object.__setattr__(self, "_c", c)
+            def __getattr__(self, name):
+                return getattr(self._c, name)
+            def __setattr__(self, name, value):
+                setattr(self._c, name, value)
+            def execute(self, sql, *args):
+                if "GROUP BY message_uid" in sql:
+                    return iter([])
+                return self._c.execute(sql, *args)
+
+        with patch.object(sessions.sqlite3, "connect",
+                          side_effect=lambda *a, **k: _Wrap(real_connect(*a, **k))):
+            res = self.sync()
+        self.assertEqual(res["harnesses"]["hermes"]["messages_added"], 6)  # copy kept, no KeyError
+
     def test_hermes_home_with_space_and_hash_in_path(self):
         odd = Path(self.tmp.name) / "my home #1"
         (odd / ".hermes").mkdir(parents=True)
@@ -772,6 +828,10 @@ class RefreshTests(Base):
         with self.assertRaises(ValueError):  # a claude ref from a codex-only client: no sync, no leak
             srv.call_tool("memory_sessions",
                           {"op": "show", "ref": "session://claude-code/claude-ferry-001"})
+        with self.assertRaises(ValueError):  # a conflicting harness arg cannot widen the call
+            srv.call_tool("memory_sessions",
+                          {"op": "show", "ref": "session://claude-code/claude-ferry-001",
+                           "harness": "codex"})
         self.assertEqual(sessions.search(self.s, "cormorant"), [])
         srv.call_tool("memory_sessions", {"op": "search", "query": "tide", "harness": "codex"})
         self.assertTrue(sessions.search(self.s, "cormorant"))
@@ -834,21 +894,52 @@ class RefreshTests(Base):
         self.assertEqual(len(hits), 1)
         self.assertEqual(sessions.search(self.s, "glyphs"), [])
 
+    def test_forget_session_skips_unsynced_tail_and_keeps_bookmark(self):
+        self.sync()
+        with open(self.codex_path, "a") as f:  # partial line: text written, not yet parseable
+            f.write('{"type": "response_item", "timestamp": "2026-01-11T09:00:00Z", '
+                    '"payload": {"type": "message", "role": "assistant", '
+                    '"content": [{"type": "output_text", "text": "pre-forget whimbrel draft')
+        sessions.forget(self.s, session_id="codex-ferry-001")
+        sessions.sync(self.s, home=self.home)
+        self.assertEqual(sessions.search(self.s, "whimbrel"), [])
+        with open(self.codex_path, "a") as f:
+            f.write('"}}]}\n'  # completing the pre-forget line must not resurrect it
+                    + codex_msg("assistant", "post-forget whimbrel final", "2026-01-11T10:00:00Z") + "\n")
+        sessions.sync(self.s, home=self.home)
+        hits = sessions.search(self.s, "whimbrel")
+        self.assertEqual(len(hits), 1)
+        self.assertIn("final", hits[0]["snippet"])
+
+    def test_forget_session_id_covers_every_harness(self):
+        self.codex_path.write_text(codex_file().replace("codex-ferry-001", "claude-ferry-001"))
+        self.sync()
+        self.assertEqual(sessions.forget(self.s, session_id="claude-ferry-001"), 2)
+        self.assertFalse(self.s._q("SELECT 1 FROM past_messages"))
+        self.assertEqual([r["messages"] for r in
+                          self.s._q("SELECT messages FROM past_sessions")], [0, 0])
+
     def test_forget_hermes_session_keeps_offset(self):
         (self.home / ".hermes").mkdir()
         hermes_state_db(self.home / ".hermes/state.db")
         self.sync()
+        conn = sqlite3.connect(self.home / ".hermes/state.db")  # written before the forget
+        conn.execute("INSERT INTO messages(session_id, role, content, timestamp)"
+                     " VALUES('hermes-ferry-001', 'user', 'pre-forget turnstone draft', 1768000299.0)")
+        conn.commit(); conn.close()
         self.assertEqual(sessions.forget(self.s, session_id="hermes-ferry-001"), 1)
         sessions.sync(self.s, home=self.home)
         self.assertEqual(sessions.search(self.s, "appendix"), [])
+        self.assertEqual(sessions.search(self.s, "turnstone"), [])
         conn = sqlite3.connect(self.home / ".hermes/state.db")
         conn.execute("INSERT INTO messages(session_id, role, content, timestamp)"
-                     " VALUES('hermes-ferry-001', 'user', 'new note on turnstone nests', 1768000300.0)")
+                     " VALUES('hermes-ferry-001', 'user', 'post-forget turnstone nests', 1768000300.0)")
         conn.commit(); conn.close()
         sessions.sync(self.s, home=self.home)
         hits = sessions.search(self.s, "turnstone")
         self.assertEqual(len(hits), 1)
         self.assertTrue(hits[0]["ref"].startswith("session://hermes/hermes-ferry-001"))
+        self.assertIn("post-forget", hits[0]["snippet"])
         self.assertEqual(sessions.search(self.s, "appendix"), [])
 
     def test_resync_fast_path_skips_unchanged_files(self):

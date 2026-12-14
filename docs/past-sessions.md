@@ -77,7 +77,7 @@ forget is indexed on later syncs. Sync and forget are owner-only.
 
 ## Limits
 
-Keyword search only — no embeddings, so wording matters. A deleted transcript
-stays indexed until `forget`. Only Claude Code, Codex and Hermes sessions are
-read. The Studio demo works on invented sample sessions and never reads real
-files.
+Keyword search only — no embeddings, so wording matters. An indexed message
+stays searchable when its transcript is later deleted, shortened or rewound,
+until you `forget` it. Only Claude Code, Codex and Hermes sessions are read.
+The Studio demo works on invented sample sessions and never reads real files.

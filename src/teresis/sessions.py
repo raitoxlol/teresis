@@ -109,9 +109,9 @@ def _claude_message(obj: dict, state: dict) -> dict | None:
     if obj.get("type") not in ("user", "assistant") or obj.get("isSidechain") or obj.get("isMeta") \
             or obj.get("isCompactSummary"):
         return None
-    if obj.get("sessionId") and not state.get("session_id"):
+    if isinstance(obj.get("sessionId"), str) and obj["sessionId"] and not state.get("session_id"):
         state["session_id"] = obj["sessionId"]
-    if obj.get("cwd") and not state.get("cwd"):
+    if isinstance(obj.get("cwd"), str) and obj["cwd"] and not state.get("cwd"):
         state["cwd"] = obj["cwd"]
     content = (obj.get("message") or {}).get("content")
     if isinstance(content, str):
@@ -134,9 +134,9 @@ def _codex_message(obj: dict, state: dict) -> dict | None:
     if obj.get("type") == "session_meta":
         payload = obj.get("payload") or {}
         if isinstance(payload, dict):
-            if payload.get("id") and not state.get("session_id"):
+            if isinstance(payload.get("id"), str) and payload["id"] and not state.get("session_id"):
                 state["session_id"] = payload["id"]
-            if payload.get("cwd") and not state.get("cwd"):
+            if isinstance(payload.get("cwd"), str) and payload["cwd"] and not state.get("cwd"):
                 state["cwd"] = payload["cwd"]
         return None
     if obj.get("type") != "response_item":
@@ -340,6 +340,8 @@ def _index_hermes(conn, db_path: Path) -> dict:
     try:  # phase 1: read the source; any source-side failure counts the whole db unreadable
         src = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
         try:
+            src.isolation_level = None
+            src.execute("BEGIN")  # one snapshot for the uid map and every message read
             src.row_factory = sqlite3.Row
             cols = {r[1] for r in src.execute("PRAGMA table_info(messages)")}
             summary_col = "_compressed_summary" in cols
@@ -377,7 +379,7 @@ def _index_hermes(conn, db_path: Path) -> dict:
                     or (summary_col and r["_compressed_summary"])
                     or (active_col and not r["active"] and not r["compacted"])
                     or (uid_col and r["message_uid"] is not None
-                        and r["id"] != min_uid[r["message_uid"]])):
+                        and r["id"] != min_uid.get(r["message_uid"], r["id"]))):
                 continue
             kept.append({"role": r["role"], "at": r["timestamp"], "text": text})
         row = conn.execute("SELECT * FROM past_sessions WHERE harness='hermes' AND session_id=?",
@@ -636,18 +638,37 @@ def forget(store, *, harness=None, session_id=None, all: bool = False) -> int:
             return 0
         if session_id and not all:
             # Forget the content, keep a 0-message bookmark so refresh/sync never re-reads it.
-            sql = "SELECT id, messages FROM past_sessions WHERE session_id=?"
+            sql = "SELECT id, harness, path, session_id, messages FROM past_sessions WHERE session_id=?"
             params = [session_id]
             if harness:
                 sql += " AND harness=?"
                 params.append(harness)
-            row = conn.execute(sql, params).fetchone()
-            if row is None:
-                return 0
-            conn.execute("DELETE FROM past_messages WHERE session=?", (row["id"],))
-            conn.execute("UPDATE past_sessions SET messages=0, title=NULL, started_at=NULL,"
-                         " ended_at=NULL WHERE id=?", (row["id"],))
-            return 1 if row["messages"] > 0 else 0
+            rows = conn.execute(sql, params).fetchall()
+            for row in rows:
+                conn.execute("DELETE FROM past_messages WHERE session=?", (row["id"],))
+                conn.execute("UPDATE past_sessions SET messages=0, title=NULL, started_at=NULL,"
+                             " ended_at=NULL WHERE id=?", (row["id"],))
+                # Push the offset past text written to the source since the last sync,
+                # so a forgotten session cannot creep back through a grown transcript.
+                path = Path(row["path"])
+                if row["harness"] == "hermes":
+                    try:
+                        src = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+                        try:
+                            max_id = src.execute("SELECT max(id) FROM messages WHERE session_id=?",
+                                                 (row["session_id"],)).fetchone()[0]
+                        finally:
+                            src.close()
+                        if max_id is not None:
+                            conn.execute("UPDATE past_sessions SET offset=? WHERE id=?",
+                                         (max_id, row["id"]))
+                    except (sqlite3.Error, OSError):
+                        pass
+                elif path.is_file():
+                    st = path.stat()
+                    conn.execute("UPDATE past_sessions SET offset=?, size=?, mtime=? WHERE id=?",
+                                 (st.st_size, st.st_size, st.st_mtime, row["id"]))
+            return sum(1 for row in rows if row["messages"] > 0)
         where, params = ["1=1"], []
         if harness:
             where.append("harness=?")
