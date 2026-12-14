@@ -290,8 +290,7 @@ def _cited_read(store, args) -> int:
                 hint = _sess.ask_pointer(store, args.query, can_read=grants.can_read if grants else None)
                 if hint:
                     data["past_sessions"] = hint
-                    names = " and ".join("Claude Code" if h == "claude-code" else "Codex"
-                                         for h in hint["harnesses"])
+                    names = " and ".join(_sess.HARNESS_NAMES.get(h, h) for h in hint["harnesses"])
                     text += (f"\nNot in saved memory. {hint['matches']} message(s) in past {names} "
                              f"sessions mention this; search them with: "
                              f"teresis sessions search \"{args.query}\"")
@@ -507,6 +506,7 @@ def _sessions_command(store, args, can_read) -> int:
         print(json.dumps(out) if args.json else f"forgot {n} session{'s' if n != 1 else ''}")
         return 0
     if sub == "search":
+        _sessions.refresh(store)
         hits = _sessions.search(store, args.query, harness=args.harness, project=args.project,
                                 since=args.since, until=args.until, limit=args.limit, can_read=can_read)
         if args.json:
@@ -519,6 +519,7 @@ def _sessions_command(store, args, can_read) -> int:
                 print(f"{h['at'] or '?'} · {h['harness']} · {project}\n{h['snippet']}\n{h['ref']}")
         return 0
     if sub == "list":
+        _sessions.refresh(store)
         rows = _sessions.recent(store, harness=args.harness, project=args.project,
                                 limit=args.limit, can_read=can_read)
         if args.json:
@@ -531,6 +532,7 @@ def _sessions_command(store, args, can_read) -> int:
                 print(f"{_sessions._iso(r['ended_at']) or '?'} · {r['harness']} · {project} · "
                       f"{r['messages']} msgs  {r['title'] or ''}\n{r['ref']}")
         return 0
+    _sessions.refresh(store)
     data = _sessions.show(store, args.ref, before=args.before, after=args.after, can_read=can_read)
     if args.json:
         print(json.dumps(data, indent=2))
@@ -784,10 +786,10 @@ def build_parser() -> argparse.ArgumentParser:
     ssy = se_sub.add_parser("sync", help="index session transcripts under --home (owner only)",
                             parents=[common])
     ssy.add_argument("--home", default=None, help="home directory to scan (default ~)")
-    ssy.add_argument("--only", default=None, help="comma-separated harnesses (claude-code,codex)")
+    ssy.add_argument("--only", default=None, help="comma-separated harnesses (claude-code,codex,hermes)")
     ss = se_sub.add_parser("search", help="keyword search over past session messages", parents=[common])
     ss.add_argument("query")
-    ss.add_argument("--harness", choices=["claude-code", "codex"])
+    ss.add_argument("--harness", choices=["claude-code", "codex", "hermes"])
     ss.add_argument("--project", help="substring of the session's working directory")
     ss.add_argument("--since", type=parse_as_of, help="messages at or after this Unix or ISO time (UTC)")
     ss.add_argument("--until", type=parse_as_of, help="messages before this Unix or ISO time (UTC)")
@@ -799,13 +801,13 @@ def build_parser() -> argparse.ArgumentParser:
     sh.add_argument("--after", type=int, default=3)
     sh.add_argument("--client", dest="project_client", metavar="ID", help="use this client's read grants")
     sl = se_sub.add_parser("list", help="indexed sessions, most recently active first", parents=[common])
-    sl.add_argument("--harness", choices=["claude-code", "codex"])
+    sl.add_argument("--harness", choices=["claude-code", "codex", "hermes"])
     sl.add_argument("--project")
     sl.add_argument("--limit", type=int, default=10)
     sl.add_argument("--client", dest="project_client", metavar="ID", help="use this client's read grants")
     sf = se_sub.add_parser("forget", help="remove indexed sessions (owner only)", parents=[common])
     sf_group = sf.add_mutually_exclusive_group(required=True)
-    sf_group.add_argument("--harness", choices=["claude-code", "codex"])
+    sf_group.add_argument("--harness", choices=["claude-code", "codex", "hermes"])
     sf_group.add_argument("--session", metavar="ID")
     sf_group.add_argument("--all", action="store_true")
 

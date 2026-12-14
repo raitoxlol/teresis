@@ -240,7 +240,7 @@ function conflictRow(pair) {
   </article>`;
 }
 
-const harnessName = h => ({"claude-code": "Claude Code", codex: "Codex"})[h] || h;
+const harnessName = h => ({"claude-code": "Claude Code", codex: "Codex", hermes: "Hermes"})[h] || h;
 const projectName = p => (p || "").split("/").filter(Boolean).pop() || "—";
 const fmtAt = iso => {
   const d = new Date(iso);
@@ -294,7 +294,7 @@ async function sessionsView(read) {
   const data = await read("sessions", {q: state.query, limit: pageSize});
   if (!data.installed) {
     return `<section class="empty"><h2>Nothing indexed yet</h2>
-      <p>Indexing reads the Claude Code and Codex conversations already on this computer.
+      <p>Indexing reads the Claude Code, Codex and Hermes conversations already on this computer.
         It keeps only what you and the assistant wrote. Nothing leaves the machine.</p>
       ${stats?.demo ? "<p>The practice project already has sample sessions.</p>" :
         '<button class="primary" data-action="index-sessions">Index my sessions</button>'}</section>`;

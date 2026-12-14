@@ -135,6 +135,7 @@ def _sessions_read(store, qs):
     from . import sessions as _sess
 
     _only_fields(qs, "scope", "q", "ref", "before", "after", "limit")  # scope ignored: owner reads all
+    _sess.refresh(store)
     limit = max(1, min(int(qs.get("limit", 20)), 50))
     with store._snapshot() as conn:
         installed = _sess._installed(conn)

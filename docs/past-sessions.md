@@ -1,11 +1,13 @@
 # Past sessions
 
 Teresis can search the coding sessions already on this machine.
-`teresis sessions sync` reads Claude Code and Codex transcripts from your home
-directory and indexes them into the same memory file your agent already uses.
-The agent searches them with the `memory_sessions` tool and opens the
-conversation around any hit. Works with Hermes Agent; also works with Claude
-Code, Codex and Cursor through MCP.
+`teresis sessions sync` reads Claude Code and Codex transcripts and Hermes
+`state.db` files from your home directory and indexes them into the same memory
+file your agent already uses. After that first sync, searches pick up new
+sessions by themselves; a refresh runs at most once a minute. The agent
+searches them with the `memory_sessions` tool and opens the conversation
+around any hit. Works with Hermes Agent; also works with Claude Code, Codex
+and Cursor through MCP.
 
 ## Try it
 
@@ -13,7 +15,8 @@ Code, Codex and Cursor through MCP.
 $ teresis sessions sync
 claude-code: 1 files, 1 sessions, 2 messages added
 codex: 1 files, 1 sessions, 2 messages added
-total: 4 messages indexed
+hermes: 1 files, 1 sessions, 2 messages added
+total: 6 messages indexed
 
 $ teresis sessions search "tide glyphs"
 2026-01-11T08:01:00Z · codex · ferry-guide
@@ -31,6 +34,8 @@ Yes, we settled on tide glyphs for the ferry index.
 $ teresis sessions list
 2026-01-11T08:02:00Z · codex · ferry-guide · 2 msgs  Should the index use tide glyphs?
 session://codex/c9
+2026-01-11T02:53:22Z · hermes · ferry-guide · 2 msgs  Tide table session
+session://hermes/h7
 2026-01-10T09:01:00Z · claude-code · ferry-guide · 2 msgs  Plan the ferry guide tide chapter
 session://claude-code/f4a1
 ```
@@ -56,7 +61,7 @@ Nothing leaves the machine and the transcript files are never modified.
 The owner reads everything. A named client sees nothing until you grant it:
 
 ```bash
-teresis clients grant <id> sessions          # both harnesses
+teresis clients grant <id> sessions          # all three harnesses
 teresis clients grant <id> sessions/codex    # codex only
 ```
 
@@ -67,5 +72,7 @@ and forget are owner-only.
 ## Limits
 
 Keyword search only — no embeddings, so wording matters. A deleted transcript
-stays indexed until `forget`. Only Claude Code and Codex transcripts are read,
-and only when you run `sync`; nothing is watched in the background.
+stays indexed until `forget`. Only Claude Code, Codex and Hermes sessions are
+read: Claude Code and Codex transcript files, and the `state.db` under `.hermes`
+and `.hermes/profiles/*`. The Studio demo works on invented sample sessions and
+never reads real files.

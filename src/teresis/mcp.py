@@ -333,15 +333,16 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "memory_sessions",
-        "description": "Search and open past coding-agent sessions (Claude Code, Codex) indexed on this "
-                       "machine by `teresis sessions sync`. Use it for 'what did we decide or try last "
+        "description": "Search and open past coding-agent sessions (Claude Code, Codex, Hermes) indexed "
+                       "on this machine by `teresis sessions sync`. New sessions are picked up by "
+                       "themselves after the first sync. Use it for 'what did we decide or try last "
                        "time': hits are quotes from old sessions, not current facts. op=search finds "
                        "messages, op=show opens context around a hit's ref, op=recent lists sessions.",
         "inputSchema": {"type": "object", "properties": {
             "op": {"type": "string", "enum": ["search", "show", "recent"]},
             "query": {"type": "string", "maxLength": 4000, "description": "search: keywords to match."},
             "ref": {"type": "string", "description": "show: a ref from a hit, session://<harness>/<session_id>[#<seq>]."},
-            "harness": {"type": "string", "enum": ["claude-code", "codex"]},
+            "harness": {"type": "string", "enum": ["claude-code", "codex", "hermes"]},
             "project": {"type": "string", "description": "Substring of the session's working directory."},
             "since": {"type": ["number", "string"], "description": "Messages at or after this Unix or ISO 8601 time (UTC by default)."},
             "until": {"type": ["number", "string"], "description": "Messages before this Unix or ISO 8601 time (UTC by default)."},
@@ -1137,6 +1138,8 @@ class Server:
             read_blocks = name == "memory_blocks" and (a.get("action") or "list") in ("get", "list")
             if read_blocks or name in ("memory_ask", "memory_recall", "memory_get", "memory_timeline",
                                       "memory_history", "memory_why", "memory_sessions"):
+                if name == "memory_sessions":
+                    self._refresh_sessions(a)
                 with self.store._snapshot():
                     self._check_writes(name, a)
                     text, data = self._call_tool(name, a)
@@ -1171,8 +1174,7 @@ class Server:
             hint = sessions.ask_pointer(self.store, args["query"], can_read=self._scope_ok)
             if hint:
                 data["past_sessions"] = hint
-                names = " and ".join("Claude Code" if h == "claude-code" else "Codex"
-                                     for h in hint["harnesses"])
+                names = " and ".join(sessions.HARNESS_NAMES.get(h, h) for h in hint["harnesses"])
                 return (f"{answers.render(data)}\nNot in saved memory. {hint['matches']} message(s) in "
                         f"past {names} sessions mention this; search them with memory_sessions.", data)
         return answers.render(data), data
@@ -1561,6 +1563,17 @@ class Server:
 
     _SESSION_SHOW_CHARS = 4000
 
+    def _refresh_sessions(self, a: dict) -> None:
+        """Re-index opted-in homes before a session read; a denied call never triggers it."""
+        from . import sessions
+
+        if a.get("op") not in ("search", "show", "recent") or a.keys() - _ARG_NAMES["memory_sessions"]:
+            return
+        with self.store._snapshot():
+            allowed = any(self._scope_ok(f"sessions/{h}") for h in sessions.HARNESSES)
+        if allowed:
+            sessions.refresh(self.store)
+
     def _sessions(self, a: dict) -> tuple[str, Any]:
         from . import sessions
 
@@ -1570,7 +1583,7 @@ class Server:
         if op not in ("search", "show", "recent"):
             raise ValueError("memory_sessions op must be search, show or recent")
         can_read = self._scope_ok
-        if not (can_read("sessions/claude-code") or can_read("sessions/codex")):
+        if not any(can_read(f"sessions/{h}") for h in sessions.HARNESSES):
             return ("no read grant covers past sessions; the owner grants one with "
                     "`teresis clients grant <client> sessions`", {"sessions": [], "denied": True})
         limit = _clamp_int(a.get("limit", 8), 1, 20)

@@ -1,7 +1,8 @@
 """Past coding-agent sessions (Claude Code, Codex) indexed into the local store.
 
 The owner runs ``teresis sessions sync``: transcripts already under ``~/.claude`` and
-``~/.codex`` are read (never modified), secret-redacted, and stored in ``past_*`` tables
+``~/.codex`` and Hermes ``state.db`` files are read (never modified), secret-redacted,
+and stored in ``past_*`` tables
 separate from ``memories``. Named clients need a read grant on ``sessions/<harness>``;
 a grant on ``sessions`` covers both harnesses. The tables are created lazily by sync —
 read paths return empty on a store that never synced.
@@ -12,6 +13,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -24,7 +26,8 @@ MAX_MESSAGE_CHARS = 16_000
 _TITLE_CHARS = 80
 _SNIPPET_CHARS = 240
 
-HARNESSES = ("claude-code", "codex")
+HARNESSES = ("claude-code", "codex", "hermes")
+HARNESS_NAMES = {"claude-code": "Claude Code", "codex": "Codex", "hermes": "Hermes"}
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS past_sessions (
@@ -62,6 +65,10 @@ END;
 CREATE TRIGGER IF NOT EXISTS past_msg_ad AFTER DELETE ON past_messages BEGIN
     INSERT INTO past_messages_fts(past_messages_fts, rowid, text) VALUES ('delete', old.id, old.text);
 END;
+CREATE TABLE IF NOT EXISTS past_sources (
+    home TEXT PRIMARY KEY,
+    harnesses TEXT NOT NULL
+);
 """
 
 _REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
@@ -265,13 +272,8 @@ def _index_file(conn, harness: str, path: Path, size: int, mtime: float) -> dict
                 conn.execute("UPDATE past_sessions SET title=? WHERE id=?", (title, row_id))
     added = _add_messages(conn, row_id, seq, messages)
     first_at, last_at = _at_bounds(messages)
-    conn.execute(
-        "UPDATE past_sessions SET size=?, mtime=?, offset=?, messages=messages+?,"
-        " started_at=CASE WHEN started_at IS NULL THEN ? ELSE started_at END,"
-        " ended_at=CASE WHEN ? IS NULL THEN ended_at"
-        "              WHEN ended_at IS NULL OR ? > ended_at THEN ? ELSE ended_at END"
-        " WHERE id=?",
-        (size, mtime, offset + consumed, len(messages), first_at, last_at, last_at, last_at, row_id))
+    _bump_session(conn, row_id, "size=?, mtime=?, offset=?", (size, mtime, offset + consumed),
+                  len(messages), first_at, last_at)
     stat["messages_added"], stat["sessions"] = added, 1
     return stat
 
@@ -303,6 +305,95 @@ def _add_messages(conn, row_id: int, seq: int, messages) -> int:
     return len(messages)
 
 
+def _bump_session(conn, row_id: int, head: str, head_params, added: int, first_at, last_at):
+    head = head + ", " if head else ""
+    conn.execute(
+        f"UPDATE past_sessions SET {head}messages=messages+?,"
+        " started_at=CASE WHEN started_at IS NULL THEN ? ELSE started_at END,"
+        " ended_at=CASE WHEN ? IS NULL THEN ended_at"
+        "              WHEN ended_at IS NULL OR ? > ended_at THEN ? ELSE ended_at END"
+        " WHERE id=?",
+        (*head_params, added, first_at, last_at, last_at, last_at, row_id))
+
+
+_HERMES_ROLES = ("user", "assistant")
+
+
+def _hermes_dbs(home: Path):
+    base = home / ".hermes"
+    for candidate in [base / "state.db", *sorted(base.glob("profiles/*/state.db"))]:
+        if candidate.is_file():
+            yield candidate
+
+
+def _index_hermes(conn, db_path: Path) -> dict:
+    """Index new rows of one Hermes ``state.db`` (opened strictly read-only)."""
+    stat = {"files": 1, "sessions": 0, "messages_added": 0, "duplicates": 0, "unreadable": 0}
+    offsets = {r["session_id"]: r["offset"] for r in conn.execute(
+        "SELECT session_id, offset FROM past_sessions WHERE harness='hermes'")}
+    try:  # phase 1: read the source; any source-side failure counts the whole db unreadable
+        src = sqlite3.connect(f"file:{str(db_path).replace('?', '%3f')}?mode=ro", uri=True)
+        try:
+            src.row_factory = sqlite3.Row
+            summary_col = any(r[1] == "_compressed_summary"
+                              for r in src.execute("PRAGMA table_info(messages)"))
+            max_ids = dict(src.execute("SELECT session_id, max(id) FROM messages"
+                                       " GROUP BY session_id"))
+            metas = {r["id"]: r for r in
+                     src.execute("SELECT id, title, cwd FROM sessions")}
+            sel = ("SELECT id, session_id, role, content, timestamp" +
+                   (", _compressed_summary" if summary_col else "") +
+                   " FROM messages WHERE session_id=? AND id>? ORDER BY id")
+            new_rows = {}
+            for sid, max_id in max_ids.items():
+                if sid in metas and max_id > offsets.get(sid, 0):
+                    new_rows[sid] = src.execute(sel, (sid, offsets.get(sid, 0))).fetchall()
+        finally:
+            src.close()
+    except (sqlite3.Error, OSError):
+        stat["unreadable"] = 1
+        return stat
+    for sid, rows in new_rows.items():  # phase 2: store writes propagate like everywhere else
+        meta, kept = metas[sid], []
+        max_src = offsets.get(sid, 0)
+        for r in rows:
+            max_src = r["id"]
+            text = r["content"]
+            if (r["role"] not in _HERMES_ROLES or not isinstance(text, str) or not text.strip()
+                    or (r["role"] == "user" and text.lstrip().startswith("<"))
+                    or (summary_col and r["_compressed_summary"])):
+                continue
+            kept.append({"role": r["role"], "at": r["timestamp"], "text": text})
+        row = conn.execute("SELECT * FROM past_sessions WHERE harness='hermes' AND session_id=?",
+                           (sid,)).fetchone()
+        if row and row["path"] != str(db_path):
+            if Path(row["path"]).exists():
+                stat["duplicates"] += 1
+                continue
+            conn.execute("UPDATE past_sessions SET path=? WHERE id=?", (str(db_path), row["id"]))
+        if row is None:
+            if not kept:
+                continue
+            title = (" ".join(_clean(str(meta["title"])).split())[:_TITLE_CHARS]
+                     if meta["title"] else None) or _title(kept)
+            row_id = _open_session(conn, "hermes", sid, str(db_path), meta["cwd"],
+                                   title, 0, 0.0)
+            seq = 0
+        else:
+            row_id = row["id"]
+            seq = conn.execute("SELECT coalesce(max(seq), -1) + 1 FROM past_messages"
+                               " WHERE session=?", (row_id,)).fetchone()[0]
+            if not kept:
+                _bump_session(conn, row_id, "offset=?", (max_src,), 0, None, None)
+                stat["sessions"] += 1
+                continue
+        stat["messages_added"] += _add_messages(conn, row_id, seq, kept)
+        first_at, last_at = _at_bounds(kept)
+        _bump_session(conn, row_id, "offset=?", (max_src,), len(kept), first_at, last_at)
+        stat["sessions"] += 1
+    return stat
+
+
 def sync(store, *, home=None, only=None) -> dict:
     """Index session transcripts under ``home`` into this store. Source files are never written."""
     base = Path(home).expanduser() if home else Path.home()
@@ -312,17 +403,40 @@ def sync(store, *, home=None, only=None) -> dict:
     with store.transaction() as conn:
         _execute_schema(conn, _SCHEMA)
     for harness in wanted:
-        for path in sorted(_files(base, harness)):
+        if harness == "hermes":
+            paths = _hermes_dbs(base)
+        else:
+            with store._snapshot() as conn:
+                seen = {} if not _installed(conn) else {
+                    r["path"]: (r["size"], r["mtime"]) for r in conn.execute(
+                        "SELECT path, size, mtime FROM past_sessions WHERE harness=?", (harness,))}
+            paths = sorted(_files(base, harness))
+        for path in paths:
             try:
-                st = path.stat()
-                with store.transaction() as conn:
-                    file_stats = _index_file(conn, harness, path, st.st_size, st.st_mtime)
+                if harness == "hermes":
+                    with store.transaction() as conn:
+                        file_stats = _index_hermes(conn, path)
+                else:
+                    st = path.stat()
+                    if seen.get(str(path)) == (st.st_size, st.st_mtime):
+                        file_stats = {"files": 1, "sessions": 1, "messages_added": 0,
+                                      "duplicates": 0, "unreadable": 0}
+                    else:
+                        with store.transaction() as conn:
+                            file_stats = _index_file(conn, harness, path, st.st_size, st.st_mtime)
             except (OSError, ValueError, sqlite3.IntegrityError):
                 stats[harness]["files"] += 1
                 stats[harness]["unreadable"] += 1
                 continue
             for k, v in file_stats.items():
                 stats[harness][k] += v
+    with store.transaction() as conn:
+        key = str(base.resolve())
+        existing = conn.execute("SELECT harnesses FROM past_sources WHERE home=?", (key,)).fetchone()
+        have = set(wanted) | (set(existing["harnesses"].split(",")) if existing else set())
+        merged = ",".join(h for h in HARNESSES if h in have)
+        conn.execute("INSERT INTO past_sources(home, harnesses) VALUES(?, ?)"
+                     " ON CONFLICT(home) DO UPDATE SET harnesses=excluded.harnesses", (key, merged))
     return {"harnesses": stats, "messages": sum(s["messages_added"] for s in stats.values())}
 
 
@@ -511,7 +625,44 @@ def forget(store, *, harness=None, session_id=None, all: bool = False) -> int:
         sql_where = " AND ".join(where)
         conn.execute(f"DELETE FROM past_messages WHERE session IN"
                      f" (SELECT id FROM past_sessions WHERE {sql_where})", params)
-        return conn.execute(f"DELETE FROM past_sessions WHERE {sql_where}", params).rowcount
+        removed = conn.execute(f"DELETE FROM past_sessions WHERE {sql_where}", params).rowcount
+        if all and conn.execute("SELECT 1 FROM sqlite_master WHERE name='past_sources'").fetchone():
+            conn.execute("DELETE FROM past_sources")
+        return removed
+
+
+_REFRESHED: dict[str, float] = {}
+
+
+def refresh(store, *, max_age: float = 60.0) -> dict | None:
+    """Re-sync the homes the owner already indexed; throttled per store path.
+
+    Returns the merged sync result, or None when nothing should run: read-only
+    store, no recorded sources, or a refresh inside the last ``max_age`` seconds.
+    """
+    if store.read_only:
+        return None
+    key, now = str(store.path), time.monotonic()
+    if now - _REFRESHED.get(key, float("-inf")) < max_age:
+        return None
+    with store._snapshot() as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='past_sources'").fetchone():
+            return None
+        rows = conn.execute("SELECT home, harnesses FROM past_sources").fetchall()
+    if not rows:
+        return None
+    _REFRESHED[key] = now
+    merged = {"harnesses": {}, "messages": 0}
+    for row in rows:
+        if not Path(row["home"]).is_dir():
+            continue
+        res = sync(store, home=row["home"], only=row["harnesses"].split(","))
+        merged["messages"] += res["messages"]
+        for h, s in res["harnesses"].items():
+            acc = merged["harnesses"].setdefault(h, dict.fromkeys(s, 0))
+            for k, v in s.items():
+                acc[k] += v
+    return merged
 
 
 def ask_pointer(store, query, *, can_read=None) -> dict | None:

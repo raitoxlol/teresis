@@ -2,9 +2,11 @@
 
 import hashlib
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from teresis import clients as C
 from teresis import sessions
@@ -471,6 +473,164 @@ class CliTests(Base):
         self.assertIn("past Codex sessions", out)
         self.assertIn('teresis sessions search "glyphs"', out)
         self.assertNotIn("session://", out)
+
+
+def hermes_state_db(path, summary_col=True):
+    """An invented Hermes ``state.db`` (sessions + messages, rollback journal)."""
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("CREATE TABLE sessions(id TEXT PRIMARY KEY, title TEXT, cwd TEXT, started_at REAL)")
+        comp = ", _compressed_summary INTEGER" if summary_col else ""
+        conn.execute(f"CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT,"
+                     f" role TEXT, content TEXT, timestamp REAL{comp})")
+        conn.execute("INSERT INTO sessions VALUES('hermes-ferry-001', 'Tide table session', ?, ?)",
+                     (CWD, 1768000000.0))
+        conn.execute("INSERT INTO sessions VALUES('hermes-ferry-002', NULL, ?, ?)", (CWD, 1768000100.0))
+
+        def msg(sid, role, content, ts, cs=None):
+            if summary_col:
+                conn.execute("INSERT INTO messages(session_id, role, content, timestamp,"
+                             " _compressed_summary) VALUES(?,?,?,?,?)", (sid, role, content, ts, cs))
+            else:
+                conn.execute("INSERT INTO messages(session_id, role, content, timestamp)"
+                             " VALUES(?,?,?,?)", (sid, role, content, ts))
+
+        msg("hermes-ferry-001", "user", "Plan the tide glyphs appendix for the ferry guide", 1768000001.0)
+        msg("hermes-ferry-001", "assistant", "Drafting the tide glyphs appendix now", 1768000002.0)
+        msg("hermes-ferry-001", "tool", "invisible otter tool output", 1768000003.0)
+        msg("hermes-ferry-001", "assistant", None, 1768000004.0)
+        msg("hermes-ferry-001", "user", "<system-prompt>injected gannet prompt</system-prompt>", 1768000005.0)
+        msg("hermes-ferry-001", "assistant", "summary of earlier sandpiper notes", 1768000006.0, cs=1)
+        msg("hermes-ferry-001", "assistant", f"Rotated the deploy key {SECRET}", 1768000007.0)
+        msg("hermes-ferry-002", "user", "Check the puffin crossing schedule", 1768000101.0)
+        msg("hermes-ferry-002", "assistant", "The puffin crossing runs at low tide", 1768000102.0)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+class HermesTests(Base):
+    def setUp(self):
+        super().setUp()
+        (self.home / ".hermes").mkdir()
+        self.state = self.home / ".hermes/state.db"
+        hermes_state_db(self.state)
+
+    def stored_texts(self):
+        with self.s._snapshot() as conn:
+            return [r[0] for r in conn.execute("SELECT text FROM past_messages")]
+
+    def test_hermes_sync_filters_redacts_and_is_incremental(self):
+        res = self.sync()
+        h = res["harnesses"]["hermes"]
+        self.assertEqual((h["files"], h["sessions"], h["messages_added"], h["unreadable"]), (1, 2, 5, 0))
+
+        hits = sessions.search(self.s, "tide glyphs appendix")
+        self.assertTrue(any(x["ref"].startswith("session://hermes/hermes-ferry-001#")
+                            for x in hits))
+        texts = self.stored_texts()
+        self.assertFalse(any(SECRET in t for t in texts))
+        self.assertFalse(any("otter" in t or "gannet" in t or "sandpiper" in t for t in texts))
+        self.assertEqual(sessions.search(self.s, SECRET), [])
+
+        self.assertEqual(self.sync()["harnesses"]["hermes"]["messages_added"], 0)
+        conn = sqlite3.connect(self.state)
+        conn.execute("INSERT INTO messages(session_id, role, content, timestamp)"
+                     " VALUES('hermes-ferry-001', 'user', 'late note on razorbill fares', 1768000008.0)")
+        conn.commit()
+        conn.close()
+        self.assertEqual(self.sync()["harnesses"]["hermes"]["messages_added"], 1)
+        data = sessions.show(self.s, "session://hermes/hermes-ferry-001#3")
+        self.assertEqual(data["messages"][-1]["text"], "late note on razorbill fares")
+        self.assertEqual(data["messages"][-1]["seq"], 3)
+
+    def test_hermes_source_bytes_unchanged(self):
+        before = self.state.read_bytes()
+        self.sync()
+        self.assertEqual(self.state.read_bytes(), before)
+
+    def test_hermes_unreadable_db_counts_once(self):
+        self.state.write_bytes(b"not a sqlite database at all")
+        res = self.sync()
+        self.assertEqual(res["harnesses"]["hermes"]["unreadable"], 1)
+        self.assertEqual(res["harnesses"]["claude-code"]["sessions"], 1)
+
+    def test_hermes_without_summary_column(self):
+        self.state.unlink()
+        hermes_state_db(self.state, summary_col=False)
+        res = self.sync()
+        self.assertEqual(res["harnesses"]["hermes"]["messages_added"], 6)
+
+    def test_hermes_grant_scope(self):
+        self.sync()
+        C.grant(self.s, "agent-x", "sessions/hermes")
+        _, data = self.mcp("agent-x").call_tool("memory_sessions", {"op": "search", "query": "tide"})
+        self.assertEqual({x["harness"] for x in data["sessions"]}, {"hermes"})
+        C.grant(self.s, "agent-y", "sessions")
+        _, data = self.mcp("agent-y").call_tool("memory_sessions", {"op": "search", "query": "tide"})
+        self.assertEqual({x["harness"] for x in data["sessions"]}, {"claude-code", "codex", "hermes"})
+        C.grant(self.s, "agent-z", "project/unrelated")
+        _, data = self.mcp("agent-z").call_tool("memory_sessions", {"op": "search", "query": "tide"})
+        self.assertEqual(data["sessions"], [])
+
+
+class RefreshTests(Base):
+    def setUp(self):
+        super().setUp()
+        sessions._REFRESHED.clear()
+
+    def add_claude_file(self, session_id, text):
+        path = self.home / ".claude/projects/-work-ferry-guide" / f"{session_id}.jsonl"
+        path.write_text(claude_line(sessionId=session_id, type="user", message={"content": text}) + "\n")
+        return path
+
+    def test_refresh_indexes_new_files_then_throttles(self):
+        self.sync()
+        self.add_claude_file("claude-ferry-002", "late talk about cormorant ferry fares")
+        res = sessions.refresh(self.s, max_age=0)
+        self.assertIsNotNone(res)
+        self.assertEqual(res["messages"], 1)
+        self.assertTrue(sessions.search(self.s, "cormorant ferry fares"))
+        self.assertIsNone(sessions.refresh(self.s, max_age=60))
+
+    def test_refresh_without_sources_is_a_noop(self):
+        self.assertIsNone(sessions.refresh(self.s, max_age=0))
+        with self.s._snapshot() as conn:
+            names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+        self.assertNotIn("past_sessions", names)
+        self.assertNotIn("past_sources", names)
+
+    def test_refresh_ignores_record_only_and_read_only_stores(self):
+        sessions.record(self.s, harness="claude-code", session_id="r1", path="demo/r1",
+                        messages=[{"role": "user", "at": 1.0, "text": "recorded oystercatcher line"}])
+        self.assertIsNone(sessions.refresh(self.s, max_age=0))
+        ro = MemoryStore(self.db, read_only=True)
+        self.addCleanup(ro.close)
+        self.assertIsNone(sessions.refresh(ro, max_age=0))
+
+    def test_refresh_after_forget_all_is_a_noop(self):
+        self.sync()
+        sessions.forget(self.s, all=True)
+        self.assertIsNone(sessions.refresh(self.s, max_age=0))
+
+    def test_mcp_search_refreshes_for_owner_but_not_for_denied_client(self):
+        self.sync()
+        self.add_claude_file("claude-ferry-002", "late talk about cormorant ferry fares")
+        _, data = self.mcp().call_tool("memory_sessions", {"op": "search", "query": "cormorant"})
+        self.assertTrue(data["sessions"])
+
+        self.add_claude_file("claude-ferry-003", "even later talk about guillemot fares")
+        C.grant(self.s, "agent-z", "project/unrelated")
+        _, data = self.mcp("agent-z").call_tool("memory_sessions", {"op": "search", "query": "guillemot"})
+        self.assertEqual(data["sessions"], [])
+        self.assertEqual(sessions.search(self.s, "guillemot"), [])
+
+    def test_resync_fast_path_skips_unchanged_files(self):
+        self.sync()
+        second = self.sync()
+        self.assertEqual(second["messages"], 0)
+        with patch.object(sessions, "_index_file", side_effect=AssertionError("reopened")):
+            self.assertEqual(self.sync(), second)
 
 
 if __name__ == "__main__":

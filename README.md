@@ -111,9 +111,10 @@ For a real project, [save a checkpoint and compare changes](docs/guide.md#return
 [review a draft from another agent](docs/guide.md#handing-a-task-to-another-client) or
 [check which decisions depend on a source](docs/guide.md#rechecking-decisions-after-a-source-changes).
 
-After 0.7.0 (source checkout): `teresis sessions sync` indexes the Claude Code and
-Codex transcripts already on this machine so any connected agent can search past
-conversations and open the exact exchange. [Past sessions](docs/past-sessions.md).
+After 0.7.0 (source checkout): `teresis sessions sync` indexes the Claude Code,
+Codex and Hermes sessions already on this machine so any connected agent can
+search past conversations and open the exact exchange.
+[Past sessions](docs/past-sessions.md).
 
 ## How it works
 
