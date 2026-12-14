@@ -1,0 +1,116 @@
+"""Learning requires independent, current evidence and owner approval."""
+from tests.test_goals import GoalCase
+from teresis import goal_runner, clients
+from teresis.project import Project
+
+
+class Learning(GoalCase):
+    def setUp(self):
+        super().setUp()
+        self.call("edit", version=1, learning=True)
+
+    def choice(self, key, **kw):
+        name = "draft-" + key
+        source = self.s.remember(f"Layout review {key}", scope=self.scope, key=name).id
+        data = dict(task=key, family="public guide", facet="layout", selected="single column",
+                    alternative="card grid", source=source, event_id=key,
+                    exception="dashboard", example="The Atlas guide uses a reading column.")
+        return self.call("choice", **dict(data, **kw))
+
+    def approve(self):
+        self.choice("one")
+        self.choice("two")
+        goal_runner.tick(self.owner)
+        proposed = self.call("review")["proposals"][0]
+        self.assertEqual(proposed["status"], "tested")
+        self.call("approve", proposal=proposed["id"])
+        return proposed
+
+    def context(self, **kw):
+        return self.call("context", "next", **dict(dict(family="public guide"), **kw))
+
+    def test_qualification_abstention_correction_and_deletion(self):
+        proposal = self.approve()
+        self.assertIn("single column", self.context()["text"])
+        self.assertFalse(self.context(family="dashboard")["text"])
+        self.assertFalse(self.context(budget=4)["text"])
+        with self.assertRaises(PermissionError):
+            self.call("approve", "next", proposal=proposal["id"])
+        self.assertFalse(self.s.recall("single column", scope=self.scope))
+        self.choice("three", selected="card grid", alternative="single column")
+        self.assertFalse(self.context()["text"])
+        source = proposal["sources"][0]["id"]
+        self.s.forget(source, hard=True)
+        self.assertNotIn(proposal["id"], str(self.call("review")))
+
+    def test_one_task_is_one_vote_and_a_rejection_stays_rejected(self):
+        first = self.choice("one")
+        self.choice("two", task="one")
+        self.call("learn")
+        self.assertFalse(self.call("review")["proposals"])
+        self.choice("three")
+        self.call("learn")
+        p = self.call("review")["proposals"][0]
+        self.assertEqual(p["tasks"], 2)
+        self.call("reject", proposal=p["id"])
+        self.call("learn")
+        self.assertFalse(self.context()["text"])
+        self.assertEqual([r["status"] for r in self.call("review")["proposals"]], ["rejected"])
+        self.call("exclude", sample=first["sample"])
+
+    def test_no_use_after_source_change_or_revoke(self):
+        p = self.approve()
+        source = p["sources"][0]["id"]
+        self.s.remember("Replacement preference", key=self.s.get(source).key, scope=self.scope)
+        self.assertFalse(self.context()["text"])
+        clients.revoke(self.s, "next", self.scope)
+        with self.assertRaises(PermissionError):
+            self.context()
+
+    def test_paired_policy_is_exact_and_can_be_rolled_back(self):
+        p = self.approve()
+        configuration = dict(model="local@2026-10-12", host="hermes-v2", budget=300,
+                             family="public guide", variant="contrast", proposals=[p["id"]])
+        def trial(i):
+            return dict(task="history"+str(i), baseline=i % 3 == 0, candidate=True, violations=0)
+        report = self.call("compare", **configuration, cases=[trial(i) for i in range(30)])
+        self.assertTrue(report["qualified"])
+        self.assertEqual(self.context(budget=300)["variant"], "standard")
+        self.call("publish", policy=report["id"])
+        host = Project(self.s, self.scope, "next")
+        rendered = host.goal_context(self.gid, family="public guide", model=configuration["model"],
+                                     host=configuration["host"], budget=300)
+        self.assertEqual(rendered["variant"], "contrast")
+        self.assertIn("card grid", rendered["text"])
+        new_model = host.goal_context(self.gid, family="public guide", model="local@v4",
+                                      host="hermes-v2", budget=300)
+        self.assertEqual(new_model["variant"], "standard")
+        with self.assertRaises(ValueError):
+            self.call("compare", **configuration, cases=[trial(i) for i in range(30)])
+        self.call("revert", policy=report["id"])
+        self.assertEqual(host.goal_context(self.gid, family="public guide", model=configuration["model"],
+                                         host="hermes-v2", budget=300)["variant"], "standard")
+
+    def test_failed_attempts_need_actual_check_and_lesson_evaluation(self):
+        self.call("manifest", version=2, release="r1", items=[
+            dict(subject="chapter", digest="a"*64, check="captions", width=360)])
+        for i, value in enumerate(("fail","pass")):
+            self.now += 1
+            self.call("receipt", release="r1", subject="chapter", digest="a"*64, check="captions",
+                      width=360, observed_at=self.now, result=value, event_id=str(i), origin="preview")
+        pair = [x["id"] for x in self.call("history")["events"] if x["kind"] == "receipt"]
+        self.call("attempt", event_id="proof", family="public guide", task="chapter", failed=pair[0],
+                  passed=pair[1], when="Editing a public guide", exception="Print edition",
+                  how=["Check caption overflow at 360 pixels"], source=self.s.remember(
+                      "Reviewed caption fix", scope=self.scope).id)
+        self.call("learn")
+        p = self.call("review")["proposals"][0]
+        self.call("approve", proposal=p["id"])
+        self.assertNotIn("Check caption overflow", self.context()["text"])
+        denied = self.call("evaluate", "next", proposal=p["id"], observed="Editing a public guide")
+        self.assertEqual(denied["status"], "not_applicable")
+        result = self.call("evaluate", "next", proposal=p["id"], observed="Editing a public guide",
+                           exception_present=False)
+        self.assertEqual(result["status"], "apply")
+        self.call("revoke", proposal=p["id"])
+        self.assertFalse(self.context()["text"])

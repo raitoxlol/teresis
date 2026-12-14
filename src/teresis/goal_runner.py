@@ -217,7 +217,14 @@ def tick(project, *, source=None):
                     "UPDATE goal_jobs SET state='failed' WHERE id=? AND lease=? AND state='claimed'",
                     (job["id"], job["lease"]))
             failed.append(dict(id=job["id"], reason=str(exc)))
-    return {"completed": done, "failed": failed}
+    from . import learning
+    proposed = []
+    for goal in learning.pending(project):
+        try:
+            proposed.extend(learning.process(project, goal)["created"])
+        except ValueError as exc:
+            failed.append(dict(id=goal["id"], reason=str(exc)))
+    return {"completed": done, "failed": failed, "proposals": proposed}
 
 
 def watch(project, *, source=None, interval=5):
