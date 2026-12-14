@@ -131,3 +131,19 @@ class RetrievalCost(unittest.TestCase):
                         reference = list(s._trigram_scores(tq, None, active, params, 24).items())
                         actual = list(s._trigram_scores(tq, idx, active, params, 24).items())
                         self.assertEqual(actual, reference)
+
+    def test_warm_lexical_scores_follow_changes_and_still_recheck_metadata(self):
+        from teresis import classical
+        s = self.store
+        s.import_({"id": str(i), "scope": "p", "content": f"record for cinnamon {i}",
+                   "created_at": i+1} for i in range(600))
+        q = "cinnamon"
+        options = dict(scope="p", k=5, inherit=False, touch=False)
+        before = s.recall(q, **options)
+        with patch.object(classical, "rm3_scores", side_effect=AssertionError("repeated lexical work")):
+            self.assertEqual([m.id for m in before], [m.id for m in s.recall(q, **options)])
+        s.forget(before[0].id, hard=True)
+        after = s.recall(q, **options)
+        self.assertNotIn(before[0].id, {m.id for m in after})
+        self.assertFalse(s.recall(q, **dict(options, scope="elsewhere")))
+        self.assertEqual(len(after), len(before))

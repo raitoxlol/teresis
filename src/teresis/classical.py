@@ -78,6 +78,8 @@ class ScopeIndex:
         self.doc_l2: dict[int, float] = {}
         self._uniform: dict[str, bool] = {}
         self._gram_votes: OrderedDict[str, int] = OrderedDict()
+        # Reuse lexical channel scores only. No queries, rendered records, access counts or final ranks.
+        self.lexical_scores: OrderedDict[tuple, tuple] = OrderedDict()
         self._ascii = None
         self._native = None
         self.seq = 0
@@ -140,6 +142,7 @@ class ScopeIndex:
             self.idf_map.clear()
             self._uniform.clear()
             self._gram_votes.clear()
+            self.lexical_scores.clear()
             self._ascii = self._native = None
 
     def trigram_hits(self, needles, need, limit):
@@ -228,6 +231,9 @@ class ScopeIndex:
             qw = q_tf_w * idf
             q_norm_sq += qw * qw
             qw_idf = qw * idf
+            if not dots and self._uniform.get(stem):
+                dots = dict.fromkeys(plist, qw_idf * _SINGLE[3])
+                continue
             for idx, (_cf, _tf, _kf, sub_tf) in plist.items():
                 if sub_tf > 0.0:
                     dots[idx] = dots.get(idx, 0.0) + qw_idf * sub_tf

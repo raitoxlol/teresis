@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import heapq
 import json
 import logging
@@ -1982,7 +1983,7 @@ class MemoryStore:
             if w.fts > 0 and (fq := T.fts_query(query)):
                 idx = self._get_scope_index(base_where, base_params)
                 if idx is not None:
-                    fts_ch, cos_ch, phrase_ch, rm3_ch = self._rank_lexical_indexed(fq, query, idx, n)
+                    fts_ch, cos_ch, phrase_ch, rm3_ch = self._lexical_scores(fq, query, idx, n)
                     if fts_ch:
                         channels["fts"] = fts_ch
                     if cos_ch:
@@ -2355,6 +2356,23 @@ class MemoryStore:
         while len(cache) > 4 or sum(i.nbytes for i in cache.values() if i is not None) > _embed.VECTOR_CACHE_BYTES:
             cache.popitem(last=False)
         return hits
+
+    def _lexical_scores(self, fq, query, idx, n):
+        """Share pure lexical work until a change in this visible index. Callers only read the maps."""
+        if idx.total < 512 or n > 128:
+            return self._rank_lexical_indexed(fq, query, idx, n)
+        key = (n, hashlib.sha256(fq.encode()).digest(), hashlib.sha256(query.encode()).digest())
+        cache = idx.lexical_scores
+        if key in cache:
+            cache.move_to_end(key)
+            return cache[key]
+        scores = self._rank_lexical_indexed(fq, query, idx, n)
+        # Bound retained entries by both request count and index size, including small sibling scopes.
+        if any(scores):
+            cache[key] = scores
+            while len(cache) > 12 or sum(len(s) for hit in cache.values() for s in hit) > min(4800, idx.total):
+                cache.popitem(last=False)
+        return scores
 
     def _rank_lexical_indexed(
         self,

@@ -321,7 +321,10 @@ def inbox(store, scope, client, *, writable, state="open", limit=20, offset=0):
             continue
         total += 1
         item["action"] = _action(item, client, writable)
-        if next_step is None and item["action"] not in ("read", "wait", "done"):
+        continuing = (item["id"] in linked and item["accepted_by"] == client
+                      and item["action"] in ("submit", "retry"))
+        if ((next_step is None or (continuing and next_step["action"] == "accept"))
+                and item["action"] not in ("read", "wait", "done")):
             next_step = {"kind": "handoff", "id": item["id"], "action": item["action"]}
         if total <= offset or len(items) >= limit or used >= 18_000:
             continue
