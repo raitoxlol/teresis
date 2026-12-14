@@ -86,6 +86,8 @@ def ingest(project, source):
             if not isinstance(item, dict):
                 raise ValueError("expected a check object")
             goal = goals.load(project, item.get("id"))
+            from .learning.worker import settings
+            goal["learning"] = goal["learning"] and settings(project)["capture"]
             origin = goals.identifier(item.get("origin"))
             key = goals.identifier(item.get("event_id"))
             due = goals.stamp(item.get("observed_at"))

@@ -100,7 +100,8 @@ class Project:
         from . import learning
         return learning.context(self, {"id": goal_id}, family=family, model=model, host=host, budget=budget, task=task)
 
-    def resume(self, *, since: str | None = None, limit: int = 5, include_goals: bool = True) -> dict:
+    def resume(self, *, since: str | None = None, limit: int = 5, include_goals: bool = True,
+               goal_model: str = "", goal_host: str = "") -> dict:
         """Pins and recent work, optionally with changes. Named clients also see actionable receipts."""
         if type(limit) is not int or not 1 <= limit <= 8:
             raise ValueError("limit must be an integer from 1 to 8")
@@ -122,6 +123,16 @@ class Project:
             from . import goals
             if include_goals and (active := goals._resume(self, limit)):
                 result["goals"] = active
+                step = result.get("next") or {}
+                if step.get("kind") == "handoff" and step.get("action") != "inspect":
+                    for goal in active:
+                        task = next((t for t in goal["tasks"] if t["id"] == step["id"] and t.get("family")), None)
+                        if task:
+                            guidance = self.goal_context(goal["id"], family=task["family"], task=task["id"],
+                                                         model=goal_model, host=goal_host)
+                            if guidance["text"]:
+                                result["guidance"] = guidance
+                            break
             facts = checkpoints.highlights(self.store, self.scope, limit=limit + len(shown))
             result["highlights"] = [row for row in facts if row["id"] not in shown][:limit]
             return result

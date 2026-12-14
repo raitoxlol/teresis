@@ -81,6 +81,8 @@ def receipt(project, goal, data, *, capture=True):
     current = (row["result"] != "withdrawn" and release == goal["release"] and goal["status"] == "active"
                and row["revision"] == goal["revision"]
                and (row["observed"] is None or observed > row["observed"]))
+    from .learning.worker import settings
+    capture = capture and settings(project)["capture"]
     detail = dict(status="current" if current else "historical", release=release, subject=subject,
                   capture=bool(capture and goal["learning"] and data.get("capture", True) is True),
                   digest=digest, check=check, width=width, observed_at=observed, result=result)

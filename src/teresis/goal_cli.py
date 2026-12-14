@@ -27,6 +27,8 @@ def parser(p):
     for name in ("version", "revision", "as-of", "interval", "daily-cap", "due", "max-cost", "cost", "limit", "budget"):
         p.add_argument("--" + name, type=int)
     p.add_argument("--exception-present", action=argparse.BooleanOptionalAction, default=None)
+    for name in ("capture", "compute", "delivery"):
+        p.add_argument("--" + name, action=argparse.BooleanOptionalAction, default=None)
 
 
 def lines(goal):

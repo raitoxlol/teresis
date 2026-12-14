@@ -82,6 +82,8 @@ def resume_text(report):
     if report.get("next"):
         action = report["next"]
         lines.append(f"Next · {action['action']} {action['kind']} [{prompt_label(action['id'])}]")
+    if report.get("guidance"):
+        lines.append(report["guidance"]["text"])
     if "blocked" in report:
         blocked = report["blocked"]
         lines.append(f"Needs a check · {blocked['total']}")

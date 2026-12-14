@@ -5,11 +5,11 @@ import json
 
 from .. import goals, lessons, rendering
 from ..text import estimate_tokens
-from . import evidence, policy
+from . import evidence, policy, worker
 
 
 OPERATIONS = {"choice", "attempt", "review", "learn", "approve", "reject", "revoke", "exclude",
-              "compare", "publish", "revert", "evaluate", "context", "preview", "dismiss"}
+              "compare", "publish", "revert", "evaluate", "context", "preview", "dismiss", "settings"}
 CLIENT_READS = {"evaluate", "context"}
 
 
@@ -23,18 +23,29 @@ def _goal(project, gid):
 def process(project, goal):
     if project.client:
         raise PermissionError("only the owner can process proposals")
-    with project._access():
+    with project._access(write=True):
         original = _goal(project, goal["id"])
         if not evidence.installed(project.store._conn):
             return {"created": []}
-        generation, drafts = evidence.draft(project, original)
-    if generation is None:
+        lease = worker.claim(project, original)
+    if not lease:
         return {"created": []}
-    with project._access(write=True):
-        current = _goal(project, goal["id"])
-        if current["version"] != original["version"]:
-            return {"created": [], "stale": True}
-        return {"created": evidence.publish_drafts(project, current, generation, drafts)}
+    try:
+        with project._access():
+            generation, drafts = evidence.draft(project, original)
+        with project._access(write=True):
+            current = _goal(project, goal["id"])
+            if (current["version"] != original["version"] or generation != lease[0]
+                    or not worker.settings(project)["compute"]):
+                worker.finish(project, original, lease, "stale")
+                return {"created": [], "stale": True}
+            if not worker.finish(project, current, lease, "done"):
+                return {"created": [], "stale": True}
+            return {"created": evidence.publish_drafts(project, current, generation, drafts)}
+    except Exception:
+        with project._access(write=True):
+            worker.finish(project, original, lease, "retry")
+        raise
 
 
 def pending(project):
@@ -42,7 +53,7 @@ def pending(project):
         raise PermissionError("local owner required")
     with project._access():
         c = project.store._conn
-        if not evidence.installed(c):
+        if not evidence.installed(c) or not worker.settings(project)["compute"]:
             return []
         return [dict(row) for row in c.execute(
             "SELECT g.* FROM learn_dirty d JOIN goals g ON d.goal=g.id "
@@ -52,7 +63,8 @@ def pending(project):
 
 def _review(project, goal):
     c = project.store._conn
-    report = {"proposals": [], "samples": [], "policies": [], "questions": []}
+    report = {"proposals": [], "samples": [], "policies": [], "questions": [],
+              "worker": worker.work(project, goal), "settings": worker.settings(project)}
     if not evidence.installed(c):
         return report
     key = (goal["id"], goal["revision"])
@@ -130,6 +142,8 @@ def context(project, goal, *, family, model="", host="", budget=300, task=None, 
         current = goals.load(project, goal["id"])
         if current["status"] != "active" or not current["learning"] or not evidence.installed(c):
             return result
+        if not worker.settings(project)["delivery"] and not _preview:
+            return result
         if task is not None and not goals.supported_task(project, current, task):
             return result
         eligible = []
@@ -162,6 +176,9 @@ def context(project, goal, *, family, model="", host="", budget=300, task=None, 
 def run(project, goal, operation, data):
     if project.client and operation not in CLIENT_READS:
         raise PermissionError("use local owner review for learning changes")
+    if operation == "settings":
+        with project._access(write=bool(data)):
+            return worker.settings(project, data)
     if operation == "context":
         if data.keys() - {"id", "family", "budget", "task"}:
             raise ValueError("model identity belongs to the host")
@@ -195,10 +212,14 @@ def run(project, goal, operation, data):
                         for name in ("standard", "compact", "example", "contrast")}
             return dict(variants=variants, proposals=sorted(r["proposal"] for r in variants["standard"]["references"]))
         if operation in ("choice", "attempt"):
+            if not worker.settings(project)["capture"] or data.get("capture", True) is not True:
+                raise ValueError("learning capture is disabled")
             return evidence.capture(project, current, operation, data)
         if operation in ("approve", "reject", "revoke"):
             return _change(project, current, operation, data)
         if operation == "evaluate":
+            if not worker.settings(project)["delivery"]:
+                return {"status": "not_applicable"}
             if "task" in data and not goals.supported_task(project, current, data["task"]):
                 return {"status": "not_applicable"}
             row = _proposal(project, current, data.get("proposal"))

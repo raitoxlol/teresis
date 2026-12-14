@@ -1057,7 +1057,9 @@ class Server:
             if "since" in args and not self.client:
                 raise PermissionError("reading a checkpoint requires a launcher-configured client")
             data = project.resume(since=args.get("since"), limit=args.get("limit", 5),
-                                  include_goals=bool(self.client))
+                                  include_goals=bool(self.client), goal_model=self.goal_model, goal_host=self.goal_host)
+            if "guidance" in data and len(json.dumps(data, ensure_ascii=False)) > MAX_TOOL_OUTPUT_CHARS:
+                data.pop("guidance")
             text = _rendering.INJECT_LEAD + "\n" + resume_text(data)
             if len(json.dumps(data, ensure_ascii=False)) > MAX_TOOL_OUTPUT_CHARS:
                 raise ValueError("project report exceeds the reply budget. Use a smaller limit.")

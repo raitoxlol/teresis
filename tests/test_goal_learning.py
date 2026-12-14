@@ -265,3 +265,55 @@ class Learning(GoalCase):
         self.assertEqual(p["payload"]["replayed"], p["tasks"])
         self.call("approve", proposal=p["id"])
         self.assertLessEqual(len(self.context()["references"][0]["sources"]), 8)
+
+    def test_project_switches_pause_computation_capture_and_delivery_independently(self):
+        self.approve()
+        self.owner.goal("settings", compute=False, capture=False)
+        self.assertTrue(self.context()["text"])
+        with self.assertRaises(ValueError):
+            self.choice("ignored")
+        self.owner.goal("settings", capture=True)
+        self.choice("again")
+        self.assertFalse(goal_runner.tick(self.owner)["proposals"])
+        self.owner.goal("settings", compute=True, delivery=False)
+        self.assertTrue(goal_runner.tick(self.owner)["proposals"])
+        self.assertFalse(self.context()["text"])
+        with self.assertRaises(PermissionError):
+            self.call("settings", "next", delivery=True)
+        self.owner.goal("settings", delivery=True)
+        self.assertTrue(self.context()["text"])
+        self.assertNotIn("ignored", str(self.call("review")["samples"]))
+
+    def test_concurrent_learner_and_changed_evidence_discard_old_result(self):
+        from unittest.mock import patch
+        from teresis import MemoryStore
+        from teresis.learning import evidence
+        self.choice("one")
+        self.choice("two")
+        original = evidence.draft
+        peer = MemoryStore(self.path, clock=lambda: self.now, embedder=None)
+        self.addCleanup(peer.close)
+        other = peer.project(self.scope)
+        def during_review(project, goal):
+            result = original(project, goal)
+            self.assertFalse(other.goal("learn", id=self.gid)["created"])
+            other.goal("edit", id=self.gid, version=2, outcome="New responsibility")
+            return result
+        with patch.object(evidence, "draft", side_effect=during_review):
+            self.assertTrue(self.call("learn")["stale"])
+        self.assertFalse(self.call("review")["proposals"])
+        self.assertFalse(self.call("learn")["created"])
+
+    def test_named_resume_packs_the_bound_family_without_claiming_work(self):
+        from teresis.mcp import Server
+        self.approve()
+        task = self.s.remember("Draft guide B", scope=self.scope).id
+        self.handoff("offer_review", "editor", task)
+        self.call("link", task=task, family="public guide")
+        peer = Server(self.s, self.scope, client="next")
+        text, info = peer.call_tool("memory_resume", {})
+        self.assertIn("single column", text)
+        self.assertEqual(info["next"]["action"], "accept")
+        self.assertIsNone(info["goals"][0]["tasks"][0]["owner"])
+        self.call("steer", task=task, version=1, brief="Print")
+        self.assertNotIn("single column", peer.call_tool("memory_resume", {})[0])

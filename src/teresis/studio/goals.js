@@ -138,8 +138,9 @@ async function openGoal(scope, id) {
           fields("exception", "Except when", "", true) + fields("example", "Example", "", true),
           "Save choice", f => write(op, {...Object.fromEntries(f), event_id, revision: g.revision, version: g.version}));
       }
-      if (op === "link") return actionForm("Link handoff", fields("task", "Open handoff task ID"),
-        "Link", f => write(op, {task: f.get("task"), revision: g.revision, followup: key || undefined}));
+      if (op === "link") return actionForm("Link handoff", fields("task", "Open handoff task ID") +
+        fields("family", "Task family for approved guidance", "", true),
+        "Link", f => write(op, {task: f.get("task"), family: f.get("family"), revision: g.revision, followup: key || undefined}));
       if (op === "transfer") return actionForm("Transfer work", fields("to", "New worker’s client ID"), "Transfer",
         f => write(op, {task: key, version: task.version, to: f.get("to")}));
       if (op === "steer") return actionForm("Change brief",

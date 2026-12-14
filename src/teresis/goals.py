@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS goal_events (
  UNIQUE(goal,origin,event_id)
 );
 CREATE INDEX IF NOT EXISTS goal_events_goal ON goal_events(goal,seq);
+CREATE INDEX IF NOT EXISTS goal_events_task ON goal_events(task,kind,seq);
 CREATE TABLE IF NOT EXISTS goal_check_rules (
  goal TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
  release TEXT NOT NULL, subject TEXT NOT NULL, check_id TEXT NOT NULL, width INTEGER NOT NULL,
@@ -257,6 +258,7 @@ def _work(project, goal, op, data):
     if row and _resolved(c, task):
         raise ValueError("the linked follow-up is no longer current")
     if op == "link":
+        family = clean(data["family"], "family", 80).casefold() if data.get("family") else None
         if "revision" in data and number(data["revision"], "revision") != goal["revision"]:
             raise ValueError("the goal revision changed, review the offer again")
         if row and row["goal"] != gid:
@@ -280,7 +282,7 @@ def _work(project, goal, op, data):
                   "ON CONFLICT(task) DO UPDATE SET revision=excluded.revision,digest=excluded.digest,"
                   "version=excluded.version,progress='{}',updated=excluded.updated",
                   (task, gid, goal["revision"], offer["task_sha256"], version, now))
-        event(project, goal, op, {"version": version}, task=task)
+        event(project, goal, op, {"version": version, "family": family}, task=task)
         return dict(task=task, version=version)
     if not row or row["goal"] != gid or row["revision"] != goal["revision"] or row["digest"] != offer["task_sha256"]:
         raise ValueError("task binding needs review")
@@ -365,7 +367,9 @@ def _view(project, goal, *, limit=12, task=None):
     c = project.store._conn
     result = dict(goal)
     tasks = []
-    links = c.execute("SELECT t.* FROM goal_tasks t WHERE t.goal=? AND (? IS NULL OR t.task=?) "
+    links = c.execute("SELECT t.*, (SELECT json_extract(e.detail,'$.family') FROM goal_events e "
+                      "WHERE e.task=t.task AND e.kind='link' ORDER BY seq DESC LIMIT 1) AS family "
+                      "FROM goal_tasks t WHERE t.goal=? AND (? IS NULL OR t.task=?) "
                       "ORDER BY t.updated DESC,t.task LIMIT ?", (goal["id"], task, task, limit + 1)).fetchall()
     if len(links) > limit:
         result["more_tasks"] = True
@@ -385,6 +389,8 @@ def _view(project, goal, *, limit=12, task=None):
                 if reported.get("waiting"):
                     reported.pop("next_check", None)
                 task.update(title=item["task"], reported=reported)
+                if row["family"]:
+                    task["family"] = row["family"]
             tasks.append(task)
     result.update(tasks=tasks, **goal_checks.summary(project, goal, limit))
     pending = [t for t in tasks if "reported" in t]

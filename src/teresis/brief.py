@@ -80,6 +80,8 @@ def resume_markdown(report: dict) -> str:
         parts.extend("\n".join("- " + _text(line) for line in lines(goal)) for goal in report["goals"])
     if "blocked" in report:
         parts.extend(_open_work(report))
+    if report.get("guidance"):
+        parts.append(_text(report["guidance"]["text"]))
     if "changes" in report:
         parts.append(_changes(report["changes"]))
     if rows := report["highlights"]:
