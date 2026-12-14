@@ -9,7 +9,7 @@ from . import evidence, policy
 
 
 OPERATIONS = {"choice", "attempt", "review", "learn", "approve", "reject", "revoke", "exclude",
-              "compare", "publish", "revert", "evaluate", "context"}
+              "compare", "publish", "revert", "evaluate", "context", "preview", "dismiss"}
 CLIENT_READS = {"evaluate", "context"}
 
 
@@ -52,7 +52,7 @@ def pending(project):
 
 def _review(project, goal):
     c = project.store._conn
-    report = {"proposals": [], "samples": [], "policies": []}
+    report = {"proposals": [], "samples": [], "policies": [], "questions": []}
     if not evidence.installed(c):
         return report
     key = (goal["id"], goal["revision"])
@@ -60,9 +60,12 @@ def _review(project, goal):
         sources = evidence.sources(project, row["id"])
         if sources:
             report["proposals"].append(dict(dict(row), payload=json.loads(row["payload"]), sources=sources))
-    for row in c.execute("SELECT id,kind,family,facet,task,source,source_revision,payload FROM learn_samples "
+    for row in c.execute("SELECT id,kind,family,facet,task,source,source_revision,payload,goal,revision FROM learn_samples "
                          "WHERE goal=? AND revision=? ORDER BY rowid DESC LIMIT 100", key):
-        report["samples"].append(dict(dict(row), payload=json.loads(row["payload"])))
+        if evidence._live(project, row):
+            report["samples"].append(dict(dict(row), payload=json.loads(row["payload"])))
+    from .taste import questions
+    report["questions"] = questions(project, goal, report["samples"])
     if policy.installed(c):
         report["policies"] = [dict(dict(r), result=json.loads(r["result"])) for r in c.execute(
             "SELECT * FROM learn_policies WHERE goal=? AND revision=? ORDER BY rowid DESC LIMIT 50", key)]
@@ -117,7 +120,7 @@ def _line(row, variant):
     return f"- {rendering.prompt_text(text)} (approval {row['id']})"
 
 
-def context(project, goal, *, family, model="", host="", budget=300, task=None):
+def context(project, goal, *, family, model="", host="", budget=300, task=None, _preview=None):
     """The host supplies model and host identity independently of the query."""
     family = goals.clean(family, "family", 80).casefold()
     budget = goals.number(budget, "budget", 0, 4000)
@@ -137,7 +140,9 @@ def context(project, goal, *, family, model="", host="", budget=300, task=None):
             if refs:
                 eligible.append((row, refs))
         choice = policy.select(c, current, family, model, host, budget, [r["id"] for r, _ in eligible])
-        if choice:
+        if _preview and not project.client:
+            result["variant"] = _preview
+        elif choice:
             result.update(variant=choice["variant"], policy=choice["id"])
         parts = [rendering.INJECT_LEAD]
         for row, refs in eligible:
@@ -167,7 +172,7 @@ def run(project, goal, operation, data):
         with project._access():
             _goal(project, goal["id"])
         scores = policy.score(data)
-    with project._access(write=operation not in ("review", "evaluate")):
+    with project._access(write=operation not in ("review", "evaluate", "preview")):
         current = goals.load(project, goal["id"])
         if operation == "review":
             return _review(project, current)
@@ -178,6 +183,17 @@ def run(project, goal, operation, data):
             return {"removed": int(n)}
         if operation not in ("revoke", "revert"):
             current = _goal(project, goal["id"])
+        if operation == "dismiss":
+            question = goals.identifier(data.get("question"))
+            if not any(q["id"] == question for q in _review(project, current)["questions"]):
+                raise ValueError("this comparison is no longer open")
+            goals.event(project, current, "dismiss", {"question": question})
+            return {"dismissed": question}
+        if operation == "preview":
+            variants = {name: context(project, current, family=data.get("family"), task=data.get("task"),
+                                      budget=data.get("budget", 300), _preview=name)
+                        for name in ("standard", "compact", "example", "contrast")}
+            return dict(variants=variants, proposals=sorted(r["proposal"] for r in variants["standard"]["references"]))
         if operation in ("choice", "attempt"):
             return evidence.capture(project, current, operation, data)
         if operation in ("approve", "reject", "revoke"):

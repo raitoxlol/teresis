@@ -13,7 +13,7 @@ from .rendering import prompt_text
 def parser(p):
     p.add_argument("operation", choices=sorted({
         "create", "show", "list", "edit", "pause", "activate", "close", "delete", "link",
-        "progress", "release", "transfer", "steer", "manifest", "receipt", "history", "queue", "schedule",
+        "progress", "release", "transfer", "steer", "manifest", "receipt", "history", "queue", "schedule", "metrics",
         "tick", "watch", "reconcile", *learning.OPERATIONS}))
     p.add_argument("id", nargs="?", help="goal ID")
     p.add_argument("--input", help="read operation fields from a JSON file or - for stdin")
@@ -22,9 +22,9 @@ def parser(p):
                    help="enable local evidence capture and approved guidance for this goal")
     for name in ("outcome", "metric", "timezone", "task", "brief", "event-id", "done", "failed", "waiting", "next-check",
                  "to", "source", "family", "facet", "selected", "alternative", "example", "exception", "reason",
-                 "proposal", "followup", "sample", "policy", "cursor", "job", "observed"):
+                 "proposal", "followup", "sample", "policy", "cursor", "job", "observed", "question", "vote"):
         p.add_argument("--" + name)
-    for name in ("version", "interval", "daily-cap", "due", "max-cost", "cost", "limit", "budget"):
+    for name in ("version", "revision", "as-of", "interval", "daily-cap", "due", "max-cost", "cost", "limit", "budget"):
         p.add_argument("--" + name, type=int)
     p.add_argument("--exception-present", action=argparse.BooleanOptionalAction, default=None)
 

@@ -30,8 +30,15 @@ def _owner(project):
         raise PermissionError("runner configuration belongs to the local owner")
 
 
+def _install(c):
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE name='goal_jobs' AND type='table'").fetchone():
+        _execute_schema(c, _SCHEMA)
+    elif not c.execute("SELECT 1 FROM pragma_table_info('goal_jobs') WHERE name='capture'").fetchone():
+        c.execute("ALTER TABLE goal_jobs ADD COLUMN capture INTEGER NOT NULL DEFAULT 0")
+
+
 def _queue(c, goal, kind, key, payload, due, cost=0):
-    _execute_schema(c, _SCHEMA)
+    _install(c)
     encoded = json.dumps(payload, sort_keys=True, allow_nan=False, separators=(",", ":"))
     row = c.execute("SELECT * FROM goal_jobs WHERE goal=? AND kind=? AND event_id=?",
                     (goal["id"], kind, key)).fetchone()
@@ -96,7 +103,7 @@ def ingest(project, source):
 
 
 def _prepare(project, c, now):
-    _execute_schema(c, _SCHEMA)
+    _install(c)
     c.execute("UPDATE goal_jobs SET state=CASE WHEN reserved>0 THEN 'unknown' WHEN attempt>=3 THEN 'failed' "
               "ELSE 'ready' END WHERE state='claimed' AND expires<=? AND goal IN "
               "(SELECT id FROM goals WHERE scope=?)", (now, project.scope))

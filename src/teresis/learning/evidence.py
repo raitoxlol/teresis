@@ -4,7 +4,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import math
 import uuid
 from collections import defaultdict
 
@@ -185,28 +184,6 @@ def capture(project, goal, kind, data):
     return {"sample": sample}
 
 
-def _preference(examples):
-    """A penalized pairwise logit for one named contrast, with leave-one-task-out validation."""
-    decisive = [x for x in examples if x["vote"] == "selected"]
-    if len(decisive) < 2:
-        return None
-    last = decisive[-1]
-    pair = {last["selected"], last["alternative"]}
-    same = [x for x in decisive if {x["selected"], x["alternative"]} == pair]
-    if len(same) < 2 or any(x.get("exception") != last.get("exception") for x in same):
-        return None
-    wins = sum(x["selected"] == last["selected"] for x in same)
-    if wins != len(same):
-        return None
-    # Solve wins - n * sigmoid(weight) - weight = 0, unit L2 penalty.
-    weight = 0.0
-    for _ in range(8):
-        p = 1 / (1 + math.exp(-weight))
-        weight += (wins - len(same)*p - weight) / (1 + len(same)*p*(1-p))
-    return dict(last, score=round(1/(1+math.exp(-weight)), 4), replayed=len(same),
-                majority=wins / len(same))
-
-
 def draft(project, goal):
     """Read and compute outside the publication transaction. No mutation during capture."""
     c = project.store._conn
@@ -227,20 +204,13 @@ def draft(project, goal):
         if not samples:
             continue
         if group[0] == "choice":
-            if len({s["source"] for s in samples}) != len(samples):
-                continue
-            samples = [s for s in samples if json.loads(s["payload"])["vote"] == "selected"]
-            if not samples:
-                continue
-            chosen = json.loads(samples[-1]["payload"])
-            pair = {chosen["selected"], chosen["alternative"]}
-            samples = [s for s in samples if {json.loads(s["payload"])[k] for k in ("selected","alternative")} == pair]
-        examples = [json.loads(s["payload"]) for s in samples]
-        if group[0] == "choice":
-            body = _preference(examples)
+            from .taste import preference
+            samples, body = preference([(s, json.loads(s["payload"])) for s in samples])
         else:
             from .procedures import replay
-            body = examples[-1]
+            # A procedure uses the matched pair of receipts for this task, never unrelated runs.
+            samples = samples[-1:]
+            body = json.loads(samples[0]["payload"])
             if not replay(body):
                 continue
         if body:

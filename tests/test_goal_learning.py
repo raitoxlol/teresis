@@ -230,3 +230,38 @@ class Learning(GoalCase):
                   observed_at=self.now, origin="ci", measured=340)
         self.assertFalse(self.call("learn")["created"])
         self.assertFalse(self.call("review")["samples"])
+
+    def test_preview_all_formats_only_for_owner_and_current_brief(self):
+        p = self.approve()
+        previews = self.call("preview", family="public guide", budget=300)
+        self.assertEqual(previews["proposals"], [p["id"]])
+        self.assertEqual(set(previews["variants"]), {"standard", "compact", "example", "contrast"})
+        self.assertIn("card grid", previews["variants"]["contrast"]["text"])
+        self.assertNotIn("card grid", previews["variants"]["standard"]["text"])
+        self.assertIn("dashboard", previews["variants"]["compact"]["text"])
+        self.assertEqual(previews["variants"]["standard"]["text"], self.context()["text"])
+        with self.assertRaises(PermissionError):
+            self.call("preview", "first", family="public guide")
+        self.assertEqual(self.context()["variant"], "standard")
+        self.assertEqual(self.call("preview", family="print")["proposals"], [])
+
+    def test_ambiguous_comparison_has_one_dismissible_question(self):
+        self.choice("a")
+        self.choice("b", selected="card grid", alternative="single column")
+        self.call("learn")
+        proposal = self.call("review")
+        self.assertFalse(proposal["proposals"])
+        self.assertEqual(len(proposal["questions"]), 1)
+        self.call("dismiss", question=proposal["questions"][0]["id"])
+        self.assertFalse(self.call("review")["questions"])
+        self.assertFalse(self.context()["text"])
+
+    def test_uncertainty_and_sources_are_bounded_after_replay(self):
+        for i in range(13):
+            self.choice(str(i))
+        self.call("learn")
+        p = self.call("review")["proposals"][0]
+        self.assertIn("interval", p["payload"])
+        self.assertEqual(p["payload"]["replayed"], p["tasks"])
+        self.call("approve", proposal=p["id"])
+        self.assertLessEqual(len(self.context()["references"][0]["sources"]), 8)

@@ -1,7 +1,9 @@
 """Release coverage and artifact-bound outcomes for persistent goals."""
 from __future__ import annotations
 
+import hashlib
 import json
+from collections import Counter
 import uuid
 
 from . import goals, handoff
@@ -25,6 +27,19 @@ def manifest(project, goal, data):
     if not isinstance(items, list) or not 1 <= len(items) <= 1000:
         raise ValueError("declare between 1 and 1000 release checks")
     keys = [_key(item) for item in items]
+    deadline = goals.stamp(data["observe_until"]) if "observe_until" in data else None
+    if deadline is not None and deadline < project.store._read_time():
+        raise ValueError("observation window must end after registration")
+    complete = data.get("complete", True)
+    exclusions = data.get("exclusions", {})
+    if type(complete) is not bool or not isinstance(exclusions, dict) or len(exclusions) > 1000:
+        raise ValueError("supply a coverage flag and excluded subjects with reasons")
+    exclusions = {goals.clean(k, "excluded subject", 128): goals.clean(v, "exclusion reason")
+                  for k, v in exclusions.items()}
+    if exclusions.keys() & {s for s, _, _, _ in keys}:
+        raise ValueError("an excluded subject is still in the manifest")
+    population = sorted((s, k, w) for s, d, k, w in keys)
+    fingerprint = hashlib.sha256(json.dumps([population, sorted(exclusions)]).encode()).hexdigest()
     if len({(s, k, w) for s, d, k, w in keys}) != len(keys):
         raise ValueError("duplicate check in release")
     if c.execute("SELECT 1 FROM goal_checks WHERE goal=? AND release=?", (gid, release)).fetchone():
@@ -34,9 +49,13 @@ def manifest(project, goal, data):
     for item, key in zip(items, keys):
         if "learn" in item:
             from .learning.procedures import bind
+            if not c.execute("SELECT 1 FROM sqlite_master WHERE name='goal_check_rules'").fetchone():
+                from .schema import _execute_schema
+                _execute_schema(c, goals.SCHEMA)
             bind(project, goal, release, key, item["learn"])
     c.execute("UPDATE goals SET release=?,updated=? WHERE id=?", (release, project.store._read_time(), gid))
-    goals.event(project, goal, "manifest", {"release": release, "checks": len(keys)})
+    goals.event(project, goal, "manifest", dict(release=release, checks=len(keys), complete=complete,
+                exclusions=exclusions, observe_until=deadline, population=fingerprint))
     return {"release": release, "checks": len(keys)}
 
 
@@ -115,7 +134,7 @@ def _apply(project, goal, detail, eid, row):
     elif result == "pass":
         c.execute("UPDATE goal_followups SET resolved=? WHERE goal=? AND revision=? AND release=?"
                   " AND subject=? AND digest=? AND criterion=? AND resolved IS NULL", (now, *fields))
-        if goal["learning"] and detail["capture"] and "measured" in detail:
+        if goal["learning"] and detail.get("capture") and "measured" in detail:
             from .learning.procedures import observe
             observe(project, goal, detail, eid)
 
@@ -134,3 +153,52 @@ def summary(project, goal, limit):
             "AND resolved IS NULL AND (release IS NULL OR release=?) ORDER BY created DESC,id LIMIT ?",
             (goal["id"], goal["revision"], goal["release"], limit))]
     return {"coverage": coverage, "followups": pending}
+
+
+def metrics(project, goal, data):
+    """Reconstruct what an owner could have known, including late arrivals and missing results."""
+    now = project.store._read_time()
+    cutoff = goals.stamp(data.get("as_of", now))
+    revision = goals.number(data.get("revision", goal["revision"]), "revision", 1, goal["revision"])
+    if cutoff > now:
+        raise ValueError("a future verdict cannot be observed")
+    c = project.store._conn
+    manifests, observations, withdrawn = {}, {}, set()
+    for row in c.execute("SELECT kind,detail FROM goal_events WHERE goal=? AND revision=? AND received<=? "
+                         "AND kind IN ('manifest','receipt','steer') ORDER BY seq", (goal["id"], revision, cutoff)):
+        detail = json.loads(row["detail"])
+        release = detail.get("release")
+        if row["kind"] == "manifest":
+            manifests[release] = detail
+        elif row["kind"] == "steer":
+            withdrawn.update((release, s) for s in detail.get("withdrawn", []))
+        elif detail["observed_at"] <= cutoff:
+            key = release, detail["subject"], detail["check"], detail["width"]
+            if key not in observations or observations[key]["observed_at"] < detail["observed_at"]:
+                observations[key] = detail
+    reports = []
+    previous = None
+    for release, manifest_data in manifests.items():
+        deadline = manifest_data.get("observe_until")
+        open_window = deadline is not None and cutoff < deadline
+        missing = "pending" if open_window or deadline is None else "missed"
+        counts = Counter()
+        for subject, check, width in c.execute("SELECT subject,check_id,width FROM goal_checks "
+                                               "WHERE goal=? AND release=?", (goal["id"], release)):
+            receipt = observations.get((release, subject, check, width))
+            result = receipt["result"] if receipt else missing
+            counts["withdrawn" if (release, subject) in withdrawn else result] += 1
+        population = manifest_data.get("population")
+        changed = previous is not None and previous != population
+        previous = population
+        if not manifest_data.get("complete") or counts["withdrawn"] or sum(counts.values()) != manifest_data["checks"]:
+            verdict = "unknown"
+        elif open_window:
+            verdict = "provisional"
+        else:
+            verdict = next((s for s in ("fail", "missed", "pending") if counts[s]), "pass")
+        reports.append(dict(release=release, counts=dict(counts), total=manifest_data["checks"], verdict=verdict,
+                            observe_until=deadline, exclusions=manifest_data.get("exclusions", {}),
+                            coverage_changed=changed or bool(counts["withdrawn"])))
+    return dict(as_of=cutoff, revision=revision, releases=reports,
+                passed=sum(r["verdict"] == "pass" for r in reports), total=len(reports))

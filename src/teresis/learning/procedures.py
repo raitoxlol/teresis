@@ -30,6 +30,8 @@ def observe(project, goal, detail, eid):
             or detail["status"] != "current"):
         return
     key = goal["id"], detail["release"], detail["subject"], detail["check"], detail["width"]
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE name='goal_check_rules'").fetchone():
+        return
     rule = c.execute("SELECT * FROM goal_check_rules WHERE goal=? AND release=? AND subject=? "
                      "AND check_id=? AND width=?", key).fetchone()
     if not rule:

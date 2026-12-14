@@ -74,7 +74,7 @@ function editGoal(scope, g) {
 async function openGoal(scope, id) {
   const request = showPanel("Goal", '<p class="loading">Loading progress…</p>');
   try {
-    const {goal: g, proposals, samples, policies, history, queue} = await api("goals?" + new URLSearchParams({scope, id}));
+    const {goal: g, proposals, samples, policies, questions, history, queue} = await api("goals?" + new URLSearchParams({scope, id}));
     if (request !== panelId) return;
     const active = g.status === "active";
     const write = async (operation, data = {}) => {
@@ -94,6 +94,10 @@ async function openGoal(scope, id) {
         `<p>${esc(j.kind)} · ${esc(j.state)} · ${esc(j.id)} · ${j.reserved} reserved</p>`).join("")}</section>
       ${g.learning && active ? `<section><h3>What agents learn</h3>
       <div class="actions">${goalButton("choice", "Compare examples") + goalButton("learn", "Check for lessons")}</div>
+      ${questions.map(q => `<p>${esc(q.family)} · Which ${esc(q.facet)} works here, ${esc(q.options.join(" or "))}?
+      Your choices differed. Compare another example or ${goalButton("dismiss", "Dismiss", q.id)}</p>`).join("")}
+      ${[...new Set(proposals.filter(p => p.status === "active").map(p => p.family))]
+        .map(family => goalButton("preview", "Compare formats · " + family, family)).join("")}
       ${proposals.filter(p => ["active","tested"].includes(p.status)).map(proposalDetail).join("")}
       <details><summary>Recent observations (${samples.length})</summary>
       ${samples.map(s => `<p>${esc(s.task)} · ${esc(s.facet)} · ${esc(s.payload.vote || s.kind)}
@@ -112,6 +116,16 @@ async function openGoal(scope, id) {
       const task = g.tasks.find(t => t.id === key);
       const fields = goalField;
       if (op === "edit") return editGoal(scope, g);
+      if (op === "preview") {
+        const request = showPanel("Compare formats", "<p>Checking current evidence…</p>");
+        post("goals", {scope, id, operation: op, family: key}).then(({variants}) => {
+          if (request !== panelId) return;
+          showPanel("Compare formats", Object.entries(variants).map(([name, result]) =>
+            `<article class="review"><h3>${esc(name)} · ${result.tokens} estimated tokens</h3>
+            <p>${esc(result.text || "No eligible guidance at this budget.")}</p></article>`).join(""));
+        }).catch(err => { if (request === panelId) panelError(err); });
+        return;
+      }
       if (op === "choice") {
         const event_id = crypto.randomUUID();
         return actionForm("Compare examples",
@@ -144,7 +158,7 @@ async function openGoal(scope, id) {
       if (op === "exclude") return actionForm("Remove example", "<p>Remove this example and any lessons and formats built from it. The source memory remains.</p>",
         "Remove", () => write(op, {sample: key}));
       const input = {approve: {proposal: key}, reject: {proposal: key}, revoke: {proposal: key},
-        publish: {policy: key}, revert: {policy: key}, learn: {}};
+        publish: {policy: key}, revert: {policy: key}, dismiss: {question: key}, learn: {}};
       commit(() => write(op, input[op] || {version: g.version}));
     };
   } catch (err) {

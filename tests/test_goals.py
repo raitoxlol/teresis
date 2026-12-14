@@ -211,3 +211,19 @@ class Goals(GoalCase):
         self.call("edit", version=1, outcome="Printed guides only")
         with self.assertRaisesRegex(ValueError, "revision"):
             self.call("link", task=early, revision=1)
+
+    def test_frozen_coverage_late_results_and_as_of_view(self):
+        item = dict(subject="intro", digest="a"*64, check="captions", width=360)
+        self.call("manifest", release="v1", version=1, items=[item], observe_until=self.now+10)
+        self.assertEqual(self.call("metrics")["releases"][0]["verdict"], "provisional")
+        self.now += 20
+        self.assertEqual(self.call("metrics")["releases"][0]["counts"]["missed"], 1)
+        self.call("receipt", release="v1", result="pass", observed_at=self.now-12, event_id="late", origin="ci", **item)
+        self.assertEqual(self.call("metrics", as_of=self.now-1)["releases"][0]["verdict"], "missed")
+        self.assertEqual(self.call("metrics")["releases"][0]["verdict"], "pass")
+        self.call("manifest", release="v2", version=1, items=[dict(item, width=480)], complete=False)
+        current = self.call("metrics")["releases"][-1]
+        self.assertEqual(current["verdict"], "unknown")
+        self.assertTrue(current["coverage_changed"])
+        with self.assertRaises(PermissionError):
+            self.call("metrics", "first")

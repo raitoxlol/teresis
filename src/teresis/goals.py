@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS goal_followups (
 CREATE INDEX IF NOT EXISTS goal_followup_task ON goal_followups(task);
 CREATE INDEX IF NOT EXISTS goal_pending ON goal_followups(goal,revision,resolved);
 """
-_READ = {"list", "show", "history", "queue"}
+_READ = {"list", "show", "history", "queue", "metrics"}
 _CLIENT = {"list", "show", "history", "progress", "release"}
 _KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:@-]{0,127}")
 
@@ -298,6 +298,8 @@ def _work(project, goal, op, data):
         # Offers are immutable. Retire this assignment and ask for a new reviewed offer.
         brief = clean(data.get("brief"), "updated task brief")
         response["followup"] = uuid.uuid4().hex
+        withdrawn = [r[0] for r in c.execute("SELECT subject FROM goal_followups WHERE task=? AND release=? "
+                                             "AND resolved IS NULL", (task, goal["release"]))]
         c.execute("UPDATE goal_tasks SET revision=0,progress='{}' WHERE task=?", (task,))
         c.execute("UPDATE goal_checks SET result='withdrawn' WHERE goal=? AND release=? "
                   "AND (subject,digest) IN (SELECT subject,digest FROM goal_followups WHERE task=? "
@@ -305,7 +307,7 @@ def _work(project, goal, op, data):
         c.execute("UPDATE goal_followups SET resolved=? WHERE task=? AND resolved IS NULL", (now, task))
         c.execute("INSERT INTO goal_followups(id,goal,revision,subject,criterion,created) VALUES(?,?,?,?,?,?)",
                   (response["followup"], gid, goal["revision"], brief, "Review changed brief", now))
-        event(project, goal, op, dict(response, brief=brief), task=task)
+        event(project, goal, op, dict(response, brief=brief, release=goal["release"], withdrawn=withdrawn), task=task)
     elif op == "progress":
         fields = json.loads(row["progress"])
         if not data.keys() & {"done", "failed", "next_check", "waiting"}:
@@ -425,6 +427,9 @@ def run(project, operation: str, data: dict) -> dict:
             return _view(project, goal, task=identifier(data["task"], "task") if "task" in data else None)
         if operation == "history":
             return _history(project, goal, data)
+        if operation == "metrics":
+            from .goal_checks import metrics
+            return metrics(project, goal, data)
         if operation in ("queue", "schedule", "reconcile"):
             from . import goal_runner
             if operation == "queue":
