@@ -1,6 +1,7 @@
 """Release coverage and artifact-bound outcomes for persistent goals."""
 from __future__ import annotations
 
+import json
 import uuid
 
 from . import goals, handoff
@@ -60,18 +61,49 @@ def receipt(project, goal, data):
                   digest=digest, check=check, width=width, observed_at=observed, result=result)
     eid = goals.event(project, dict(goal, revision=row["revision"]), "receipt", detail, **identity)
     if current:
-        c.execute("UPDATE goal_checks SET result=?,observed=?,receipt=? WHERE " + where,
-                  (result, observed, eid, *key))
-        c.execute("UPDATE goals SET updated=? WHERE id=?", (now, gid))
-        criterion = f"{check} at {width}px" if width else check
-        fields = (gid, goal["revision"], release, subject, digest, criterion)
-        if result == "fail" and row["result"] != "fail":
-            c.execute("INSERT INTO goal_followups(id,goal,revision,release,subject,digest,criterion,created)"
-                      " VALUES(?,?,?,?,?,?,?,?)", (uuid.uuid4().hex, *fields, now))
-        elif result == "pass":
-            c.execute("UPDATE goal_followups SET resolved=? WHERE goal=? AND revision=? AND release=?"
-                      " AND subject=? AND digest=? AND criterion=? AND resolved IS NULL", (now, *fields))
+        _apply(project, goal, detail, eid, row)
     return detail
+
+
+def reconcile(project, goal):
+    """Bring late, valid evidence forward after a pause, preserving the original receipt."""
+    c = project.store._conn
+    for row in c.execute("SELECT * FROM goal_checks WHERE goal=? AND revision=? AND release=?",
+                         (goal["id"], goal["revision"], goal["release"])).fetchall():
+        recent = c.execute(
+            "SELECT id,detail FROM goal_events WHERE goal=? AND revision=? AND kind='receipt' "
+            "AND json_extract(detail,'$.release')=? AND json_extract(detail,'$.subject')=? "
+            "AND json_extract(detail,'$.check')=? AND json_extract(detail,'$.width')=? "
+            "ORDER BY json_extract(detail,'$.observed_at') DESC,seq DESC LIMIT 1",
+            (goal["id"], goal["revision"], goal["release"], row["subject"], row["check_id"], row["width"])).fetchone()
+        if recent:
+            payload = json.loads(recent["detail"])
+            if row["observed"] is None or row["observed"] < payload["observed_at"]:
+                _apply(project, goal, payload, recent["id"], row)
+
+
+def _apply(project, goal, detail, eid, row):
+    c, gid, now = project.store._conn, goal["id"], project.store._read_time()
+    release, observed, result = detail["release"], detail["observed_at"], detail["result"]
+    subject, digest, check, width = _key(detail)
+    key = gid, release, subject, digest, check, width
+    where = "goal=? AND release=? AND subject=? AND digest=? AND check_id=? AND width=?"
+    if result == "fail" and c.execute("SELECT 1 FROM sqlite_master WHERE name='learn_versions'").fetchone():
+        c.execute("UPDATE learn_versions SET status='superseded' WHERE goal=? AND revision=? AND kind='attempt' "
+                  "AND facet=? AND json_extract(payload,'$.subject')=? AND json_extract(payload,'$.width')=? "
+                  "AND json_extract(payload,'$.verified')<=? AND status IN ('active','tested')",
+                  (gid, goal["revision"], check, subject, width, observed))
+    c.execute("UPDATE goal_checks SET result=?,observed=?,receipt=? WHERE " + where,
+              (result, observed, eid, *key))
+    c.execute("UPDATE goals SET updated=? WHERE id=?", (now, gid))
+    criterion = f"{check} at {width}px" if width else check
+    fields = (gid, goal["revision"], release, subject, digest, criterion)
+    if result == "fail" and row["result"] != "fail":
+        c.execute("INSERT INTO goal_followups(id,goal,revision,release,subject,digest,criterion,created)"
+                  " VALUES(?,?,?,?,?,?,?,?)", (uuid.uuid4().hex, *fields, now))
+    elif result == "pass":
+        c.execute("UPDATE goal_followups SET resolved=? WHERE goal=? AND revision=? AND release=?"
+                  " AND subject=? AND digest=? AND criterion=? AND resolved IS NULL", (now, *fields))
 
 
 def summary(project, goal, limit):

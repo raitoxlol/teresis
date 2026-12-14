@@ -164,6 +164,10 @@ def capture(project, goal, kind, data):
               "source_revision,payload,created,image) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
               (sample, goal["id"], goal["revision"], key, fp, kind, task, family, facet, mid, source.revision,
                encoded, project.store._read_time(), image))
+    c.execute("UPDATE learn_versions SET status='superseded' WHERE status IN ('tested','active') AND id IN "
+              "(SELECT l.version FROM learn_links l JOIN learn_samples s ON s.id=l.sample "
+              "WHERE s.goal=? AND s.revision=? AND s.kind=? AND s.family=? AND s.facet=? AND s.task=?)",
+              (*group, task))
     if kind == "attempt" or payload["vote"] == "selected":
         for row in c.execute("SELECT * FROM learn_versions WHERE goal=? AND revision=? AND kind=? AND family=? "
                              "AND facet=? AND status IN ('tested','active')", group).fetchall():

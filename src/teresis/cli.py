@@ -751,6 +751,7 @@ def build_parser() -> argparse.ArgumentParser:
             w.add_argument("--expected-sha256", help="accepted UTF-8 artifact digest")
             w.add_argument("--artifact-id", help="artifact receipt to verify or inspect")
             w.add_argument("--content", help="UTF-8 text artifact to submit")
+            w.add_argument("--task-version", type=int, help="current goal task version for a returning worker")
             w.add_argument("--sha256", help="digest of the draft you reviewed")
             w.add_argument("--feedback", help="requested changes when rejecting a draft")
         else:
@@ -1217,7 +1218,7 @@ def main(argv: list[str] | None = None) -> int:
             server = Server(store, default_scope=args.scope, client=clean_id(args.client))
             if args.cmd == "handoff" and args.operation == "list":
                 server.workflow_writes = True  # Show the actions the client's grants permit next.
-            fields = ("operation", "scope", "id", "expected_sha256", "artifact_id", "content",
+            fields = ("operation", "scope", "id", "task_version", "expected_sha256", "artifact_id", "content",
                       "basis", "changed_id", "replace_with", "after", "state", "limit", "offset", "sha256", "feedback")
             payload = {k: getattr(args, k) for k in fields if getattr(args, k, None) is not None}
             _, result = server.call_tool("memory_" + args.cmd, payload)

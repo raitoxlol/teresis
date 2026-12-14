@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS goal_followups (
  revision INTEGER NOT NULL, release TEXT, subject TEXT NOT NULL, digest TEXT,
  criterion TEXT NOT NULL, created REAL NOT NULL, resolved REAL, task TEXT REFERENCES memories(id) ON DELETE SET NULL
 );
+CREATE INDEX IF NOT EXISTS goal_followup_task ON goal_followups(task);
 CREATE INDEX IF NOT EXISTS goal_pending ON goal_followups(goal,revision,resolved);
 """
 _READ = {"list", "show", "history", "queue"}
@@ -170,8 +171,40 @@ def _configure(project, op, data):
                   (outcome, metric, status, int(revised), interval, due, cap, zone, config["learning"], now,
                    None if revised else old["release"], gid))
     goal = load(project, gid)
+    if op == "activate" and old["status"] == "paused" and goal["release"]:
+        from .goal_checks import reconcile
+        reconcile(project, goal)
     event(project, goal, op, {k: goal[k] for k in ("outcome", "metric", "status", "version")})
     return goal
+
+
+def _resolved(c, task):
+    return c.execute(
+        "SELECT 1 FROM goal_followups f JOIN goals g ON g.id=f.goal WHERE f.task=? AND "
+        "(f.resolved IS NOT NULL OR f.revision!=g.revision OR (f.release IS NOT NULL AND f.release IS NOT g.release))",
+        (task,)).fetchone() is not None
+
+
+def check_submission(store, task, client, version):
+    c = store._conn
+    if not installed(c):
+        return
+    row = c.execute("SELECT * FROM goal_tasks WHERE task=?", (task,)).fetchone()
+    if row and (version is not None or c.execute(
+            "SELECT 1 FROM goal_events WHERE task=? AND kind IN ('release','transfer') "
+            "AND json_extract(detail,'$.previous')=? LIMIT 1", (task, client)).fetchone()):
+        check_version(row, {"version": version})
+
+
+def record_action(store, task, client, operation, artifact):
+    c = store._conn
+    if not installed(c):
+        return
+    row = c.execute("SELECT g.* FROM goals g JOIN goal_tasks t ON t.goal=g.id WHERE t.task=?", (task,)).fetchone()
+    if row:
+        from .project import Project
+        project = Project(store, row["scope"], client)
+        event(project, row, operation, {"artifact": artifact["artifact_id"], "status": artifact["status"]}, task=task)
 
 
 def guard(store, task, *, allow_wait=False):
@@ -181,7 +214,7 @@ def guard(store, task, *, allow_wait=False):
         row = c.execute("SELECT g.status,g.revision,t.revision AS bound,t.digest,t.progress FROM goal_tasks t "
                         "JOIN goals g ON g.id=t.goal WHERE t.task=?", (task.id,)).fetchone()
         if row and (row["status"] != "active" or row["revision"] != row["bound"]
-                    or row["digest"] != handoff.digest(task.content)):
+                    or row["digest"] != handoff.digest(task.content) or _resolved(c, task.id)):
             raise ValueError("the goal is stopped or the task needs a fresh review")
         if row and json.loads(row["progress"]).get("waiting"):
             if not allow_wait:
@@ -297,7 +330,7 @@ def _view(project, goal, *, limit=12):
             if not item:
                 continue
             blocked = (row["revision"] != goal["revision"] or row["digest"] != handoff.digest(handoff.live_memory(project.store, project.scope, row["task"]).content)
-                       or item["needs_recheck"] or goal["status"] != "active")
+                       or item["needs_recheck"] or goal["status"] != "active" or _resolved(c, row["task"]))
             task = dict(id=row["task"], version=row["version"], owner=item["accepted_by"],
                         needs_recheck=blocked, status=item["status"])
             if not blocked and not handoff._done(item):

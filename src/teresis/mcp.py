@@ -400,6 +400,7 @@ WORKFLOW_TOOLS = [
          "ask another client to write a draft (offer_review). Accept and submit UTF-8 text. Independently "
          "verify a digest, or resume a draft and use its artifact_id and sha256 to approve or reject as requester.", {
              "id": {"type": "string"}, "expected_sha256": {"type": "string"}, "artifact_id": {"type": "string"},
+             "task_version": {"type": "integer", "description": "Current task version for a returning worker."},
              "sha256": {"type": "string"}, "content": {"type": "string", "maxLength": 4000},
              "feedback": {"type": "string", "maxLength": 1000, "description": "Requested changes on rejection."},
              "state": {"type": "string", "enum": ["open", "done", "all"]}, **_PAGE}),
@@ -1105,6 +1106,8 @@ class Server:
             optional = {"list": {"limit"}, "history": {"limit", "cursor"}, "context": {"budget"},
                         "evaluate": {"exception_present"}, "progress": {"done", "failed", "waiting", "next_check"}
                         }.get(op, set())
+        if op == "submit" and name == "memory_handoff":
+            optional = {"task_version"}
         if op == "list" and name in ("memory_handoff", "memory_decision"):
             optional = {"state", "limit", "offset"}
         if not required <= args.keys() or args.keys() - required - optional - {"scope", "operation"}:

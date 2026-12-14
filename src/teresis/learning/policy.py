@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS learn_policy_inputs (
 CREATE TRIGGER IF NOT EXISTS learn_policy_drop BEFORE DELETE ON learn_versions BEGIN
  DELETE FROM learn_policies WHERE id IN (SELECT policy FROM learn_policy_inputs WHERE proposal=OLD.id);
 END;
+CREATE TABLE IF NOT EXISTS learn_retired_cases (
+ goal TEXT REFERENCES goals(id) ON DELETE CASCADE, case_hash TEXT NOT NULL, PRIMARY KEY(goal,case_hash)
+);
 CREATE TABLE IF NOT EXISTS learn_cases (
  goal TEXT REFERENCES goals(id) ON DELETE CASCADE, case_hash TEXT NOT NULL,
  policy TEXT REFERENCES learn_policies(id) ON DELETE CASCADE, score INTEGER NOT NULL,
@@ -104,8 +107,9 @@ def compare(project, goal, data, scored):
         if c.execute("SELECT 1 FROM learn_samples WHERE goal=? AND task=?", (goal["id"], root)).fetchone():
             raise ValueError("training evidence cannot be a confirmation task")
         key = hashlib.sha256(json.dumps([config, root]).encode()).hexdigest()
-        if not c.execute("INSERT OR IGNORE INTO learn_cases VALUES(?,?,?,?)", (goal["id"], key, pid, value)).rowcount:
+        if not c.execute("INSERT OR IGNORE INTO learn_retired_cases VALUES(?,?)", (goal["id"], key)).rowcount:
             raise ValueError("holdout task was already used")
+        c.execute("INSERT INTO learn_cases VALUES(?,?,?,?)", (goal["id"], key, pid, value))
     return dict(report, id=pid)
 
 

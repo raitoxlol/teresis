@@ -382,6 +382,7 @@ def run(store, scope, client, operation, args):
     if operation in ("accept", "submit", "verify", "approve", "reject"):
         from . import goals
         goals.guard(store, task)
+    before = conn.total_changes
     worker = offer["accepted_by"]
     if operation == "accept":
         if mode == "review" and client == offer["offered_by"]:
@@ -395,6 +396,7 @@ def run(store, scope, client, operation, args):
     if operation == "submit":
         if worker != client:
             raise PermissionError("only the worker who accepted the task may submit its artifact")
+        goals.check_submission(store, task_id, client, args.get("task_version"))
         current = _submit(conn, offer, args["content"])
     elif operation == "verify":
         current = _verify(conn, offer, args["artifact_id"], client)
@@ -412,6 +414,8 @@ def run(store, scope, client, operation, args):
                 artifact["feedback"] = note
     else:
         artifact = {"status": "planned", "artifact_id": None}
+    if conn.total_changes != before and operation in ("accept", "submit", "verify", "approve", "reject"):
+        goals.record_action(store, task_id, client, operation, artifact)
     return {"id": task_id, "task": _task_text(task), "offered_by": offer["offered_by"], "mode": mode,
             "accepted_by": worker, "needs_recheck": supported is False,
             "expected_sha256": offer["expected_sha256"] if mode == "digest" else None,

@@ -174,3 +174,26 @@ class Goals(GoalCase):
         self.call("progress", "first", event_id="3", version=3, task=task, waiting=None, next_check="Preview")
         self.assertEqual(self.call("show")["tasks"][0]["reported"]["done"], "Edited the guide")
         self.assertEqual(Project(self.s, self.scope, "first").resume()["next"]["action"], "submit")
+
+    def test_returning_worker_must_supply_the_new_version(self):
+        task = self.offer()
+        self.handoff("accept", "first", task)
+        self.call("transfer", task=task, version=1, to="next")
+        self.call("transfer", task=task, version=2, to="first")
+        with self.assertRaises(ValueError):
+            self.handoff("submit", "first", task, content="Old result")
+        self.handoff("submit", "first", task, content="Fresh draft", task_version=3)
+        self.assertIn("submit", [x["kind"] for x in self.call("history")["events"]])
+
+    def test_resolved_followup_stops_an_existing_offer(self):
+        self.call("manifest", version=1, release="A", items=[
+            dict(subject="guide", digest="a"*64, check="preview", width=360)])
+        data = dict(origin="ci", release="A", subject="guide", digest="a"*64, check="preview", width=360)
+        self.call("receipt", event_id="one", result="fail", observed_at=self.now, **data)
+        task = self.offer()
+        self.call("link", task=task, followup=self.call("show")["followups"][0]["id"])
+        self.now += 1
+        self.call("receipt", event_id="two", result="pass", observed_at=self.now, **data)
+        with self.assertRaises(ValueError):
+            self.handoff("accept", "first", task)
+        self.assertTrue(self.call("show")["tasks"][0]["needs_recheck"])

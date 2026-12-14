@@ -77,3 +77,18 @@ os._exit(24 if work else 1)"""
         self.assertIn("unknown", str(self.call("queue")))
         with self.assertRaises(PermissionError):
             goal_runner.tick(Project(self.s, self.scope, "first"))
+
+    def test_paused_outcomes_are_reconciled_once(self):
+        self.call("manifest", version=1, release="A", items=[
+            dict(subject="guide", digest="a"*64, check="preview", width=360)])
+        data = dict(origin="ci", release="A", subject="guide", digest="a"*64, check="preview", width=360)
+        self.call("receipt", event_id="one", result="pass", observed_at=self.now, **data)
+        self.call("schedule", event_id="recheck", reason="Retest", due=self.now)
+        self.call("pause", version=1)
+        self.now += 1
+        self.call("receipt", event_id="two", result="fail", observed_at=self.now, **data)
+        self.assertFalse(goal_runner.tick(self.owner)["completed"])
+        self.call("activate", version=2)
+        self.assertEqual(self.call("show")["coverage"]["fail"], 1)
+        self.assertEqual(len(self.call("show")["followups"]), 1)
+        self.assertEqual(len(goal_runner.tick(self.owner)["completed"]), 1)

@@ -114,3 +114,10 @@ class Learning(GoalCase):
         self.assertEqual(result["status"], "apply")
         self.call("revoke", proposal=p["id"])
         self.assertFalse(self.context()["text"])
+
+    def test_neither_withdraws_prior_vote(self):
+        self.approve()
+        self.choice("edit", task="one", vote="neither")
+        self.assertFalse(self.context()["text"])
+        self.call("learn")
+        self.assertFalse(self.context()["text"])

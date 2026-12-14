@@ -14,7 +14,7 @@ from .schema import _execute_schema
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS goal_jobs (
  id TEXT PRIMARY KEY, goal TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
- version INTEGER NOT NULL, kind TEXT NOT NULL, event_id TEXT NOT NULL,
+ version INTEGER NOT NULL, revision INTEGER NOT NULL, kind TEXT NOT NULL, event_id TEXT NOT NULL,
  payload TEXT NOT NULL, due REAL NOT NULL, max_cost INTEGER NOT NULL,
  state TEXT NOT NULL DEFAULT 'ready', attempt INTEGER NOT NULL DEFAULT 0,
  lease TEXT, expires REAL, billing_day TEXT, reserved INTEGER NOT NULL DEFAULT 0,
@@ -40,8 +40,8 @@ def _queue(c, goal, kind, key, payload, due, cost=0):
             raise ValueError("conflicting work for an existing event")
         return row["id"]
     job = uuid.uuid4().hex
-    c.execute("INSERT INTO goal_jobs(id,goal,version,kind,event_id,payload,due,max_cost) VALUES(?,?,?,?,?,?,?,?)",
-              (job, goal["id"], goal["version"], kind, key, encoded, due, cost))
+    c.execute("INSERT INTO goal_jobs(id,goal,version,revision,kind,event_id,payload,due,max_cost) VALUES(?,?,?,?,?,?,?,?,?)",
+              (job, goal["id"], goal["version"], goal["revision"], kind, key, encoded, due, cost))
     return job
 
 
@@ -102,7 +102,7 @@ def _prepare(project, c, now):
               "(SELECT id FROM goals WHERE scope=?)", (now, project.scope))
     c.execute("UPDATE goal_jobs SET state='cancelled' WHERE state='ready' AND EXISTS "
               "(SELECT 1 FROM goals g WHERE g.id=goal_jobs.goal AND g.scope=? AND "
-              "(g.status='closed' OR g.version!=goal_jobs.version))", (project.scope,))
+              "(g.status='closed' OR (g.revision!=goal_jobs.revision AND goal_jobs.kind NOT IN ('preview','receipt'))))", (project.scope,))
     due = c.execute("SELECT * FROM goals WHERE scope=? AND status='active' AND next_due<=? "
                     "ORDER BY next_due,id LIMIT 16", (project.scope, now)).fetchall()
     for goal in due:
@@ -122,7 +122,7 @@ def claim(project, *, allow_paid=False):
             return None
         _prepare(project, c, now)
         rows = c.execute(
-            "SELECT j.*,g.daily_cap,g.timezone FROM goal_jobs j JOIN goals g ON j.goal=g.id "
+            "SELECT j.*,g.daily_cap,g.timezone,g.version AS configuration FROM goal_jobs j JOIN goals g ON j.goal=g.id "
             "WHERE j.state='ready' AND g.scope=? AND g.status='active' AND j.due<=? AND (j.max_cost=0 OR ?) "
             "ORDER BY j.due,j.id", (project.scope, now, int(allow_paid)))
         for row in rows:
@@ -134,8 +134,8 @@ def claim(project, *, allow_paid=False):
                 if used + row["max_cost"] > row["daily_cap"]:
                     continue
             lease = uuid.uuid4().hex
-            c.execute("UPDATE goal_jobs SET state='claimed',attempt=attempt+1,lease=?,expires=?,"
-                      "reserved=max_cost,billing_day=? WHERE id=?", (lease, now+60, day, row["id"]))
+            c.execute("UPDATE goal_jobs SET state='claimed',attempt=attempt+1,version=?,lease=?,expires=?,"
+                      "reserved=max_cost,billing_day=? WHERE id=?", (row["configuration"], lease, now+60, day, row["id"]))
             return dict(id=row["id"], goal=row["goal"], lease=lease, kind=row["kind"],
                         max_cost=row["max_cost"], payload=json.loads(row["payload"]))
     return None
@@ -171,7 +171,7 @@ def finish(project, ticket, *, cost=0):
         current = goal["status"] == "active" and row["version"] == goal["version"]
         payload = json.loads(row["payload"])
         state = "done" if current else "cancelled"
-        if current and row["kind"] in ("receipt", "preview"):
+        if row["kind"] in ("receipt", "preview"):
             from .goal_checks import receipt
             receipt(project, goal, _evaluate({"kind": row["kind"], "payload": payload}))
         elif current:
