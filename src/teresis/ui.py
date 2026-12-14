@@ -131,6 +131,26 @@ def _project_read(store, path, qs):
     return result
 
 
+def _sessions_read(store, qs):
+    from . import sessions as _sess
+
+    _only_fields(qs, "scope", "q", "ref", "before", "after", "limit")  # scope ignored: owner reads all
+    _sess.refresh(store)
+    limit = max(1, min(int(qs.get("limit", 20)), 50))
+    with store._snapshot() as conn:
+        installed = _sess._installed(conn)
+    if not installed:
+        return {"installed": False, "sessions": [], "hits": []}
+    if qs.get("ref"):
+        window = lambda v: max(0, min(int(v), 5000))
+        return {**_sess.show(store, qs["ref"], before=window(qs.get("before", 3)),
+                             after=window(qs.get("after", 3))), "installed": True}
+    if qs.get("q", "").strip():
+        return {"installed": True,
+                "hits": _sess.search(store, qs["q"], limit=limit)}
+    return {"installed": True, "sessions": _sess.recent(store, limit=limit)}
+
+
 def _project_post(store, path, body):
     project = store.project(body.get("scope"))
     if path == "/api/citations":
@@ -443,6 +463,8 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
                     self._json(_project_read(store, path, qs))
                 elif path in ("/api/memories", "/api/timeline", "/api/review", "/api/conflicts"):
                     self._json(_list_items(store, path, qs))
+                elif path == "/api/sessions":
+                    self._json(_sessions_read(store, qs))
                 elif path == "/api/blocks":
                     self._json({"blocks": store.list_blocks(scope)})
                 elif path == "/api/graph":
@@ -548,6 +570,14 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
             path = url.path
             try:
                 body = self._body(length)
+                if path == "/api/sessions/index":
+                    if url.query:
+                        raise ValueError("put the request fields in the JSON body")
+                    _only_fields(body)
+                    if demo:
+                        raise PermissionError("the practice project already has sample sessions")
+                    from . import sessions as _sess
+                    return self._json(_sess.sync(store))
                 if path in ("/api/checkpoints", "/api/restore", "/api/citations", "/api/blocks"):
                     if url.query:
                         raise ValueError("put the request fields in the JSON body")

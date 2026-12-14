@@ -122,6 +122,7 @@ def _open_store(args):
                 or (args.cmd == "blocks" and args.action in ("list", "get"))
                 or (args.cmd == "decision" and args.operation != "record")
                 or (args.cmd == "checkpoint" and args.operation == "list")
+                or (args.cmd == "sessions" and args.sessions_cmd in ("search", "show", "list"))
                 or (args.cmd == "restore" and args.apply is None)):
             path = Path(args.db) if args.db else default_db_path()
             try:
@@ -283,6 +284,16 @@ def _cited_read(store, args) -> int:
             scope, inherit = _read_scopes(store, args, grants, default="global")
             data = store.ask(args.query, scope=scope, inherit=inherit, limit=args.limit, budget_tokens=args.budget)
             text = answers.render(data)
+            if data["status"] == "no_match":
+                from . import sessions as _sess
+
+                hint = _sess.ask_pointer(store, args.query, can_read=grants.can_read if grants else None)
+                if hint:
+                    data["past_sessions"] = hint
+                    names = " and ".join(_sess.HARNESS_NAMES.get(h, h) for h in hint["harnesses"])
+                    text += (f"\nNot in saved memory. {hint['matches']} message(s) in past {names} "
+                             f"sessions mention this; search them with: "
+                             f"teresis sessions search \"{args.query}\"")
     print(json.dumps(data, indent=2) if args.json else text)
     return 1 if args.cmd == "why" and not data["receipts"] else 0
 
@@ -462,6 +473,73 @@ def _backup(args) -> int:
     size = out.stat().st_size
     payload = {"path": str(out), "bytes": size, "quick_check": "ok"}
     print(json.dumps(payload) if args.json else f"backup → {out} ({size / 1024:.0f} KB, quick_check ok)")
+    return 0
+
+
+def _sessions_command(store, args, can_read) -> int:
+    """`teresis sessions <sub>`; sync/forget are owner-only, reads honour --client grants."""
+    from . import sessions as _sessions
+
+    sub = args.sessions_cmd
+    if sub == "sync":
+        if args.acting_client is not None:
+            raise PermissionError("sessions sync is owner-only; run it without --client")
+        res = _sessions.sync(store, home=args.home,
+                             only=args.only.split(",") if args.only else None)
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            for h, s in res["harnesses"].items():
+                parts = (f"{h}: {s['files']} files, {s['sessions']} sessions, "
+                         f"{s['messages_added']} messages added")
+                for key in ("duplicates", "unreadable"):
+                    if s[key]:
+                        parts += f", {s[key]} {key}"
+                print(parts)
+            print(f"total: {res['messages']} messages indexed")
+        return 0
+    if sub == "forget":
+        if args.acting_client is not None:
+            raise PermissionError("sessions forget is owner-only; run it without --client")
+        n = _sessions.forget(store, harness=args.harness, session_id=args.session, all=args.all)
+        out = {"removed": n}
+        print(json.dumps(out) if args.json else f"forgot {n} session{'s' if n != 1 else ''}")
+        return 0
+    if sub == "search":
+        hits = _sessions.search(store, args.query, harness=args.harness, project=args.project,
+                                since=args.since, until=args.until, limit=args.limit, can_read=can_read)
+        if args.json:
+            print(json.dumps(hits, indent=2))
+        elif not hits:
+            print("(no past session messages match)")
+        else:
+            for h in hits:
+                project = Path(h["project"]).name if h["project"] else "?"
+                print(f"{h['at'] or '?'} · {h['harness']} · {project}\n{h['snippet']}\n{h['ref']}")
+        return 0
+    if sub == "list":
+        rows = _sessions.recent(store, harness=args.harness, project=args.project,
+                                limit=args.limit, can_read=can_read)
+        if args.json:
+            print(json.dumps(rows, indent=2))
+        elif not rows:
+            print("(no past sessions indexed)")
+        else:
+            for r in rows:
+                project = Path(r["project"]).name if r["project"] else "?"
+                print(f"{_sessions._iso(r['ended_at']) or '?'} · {r['harness']} · {project} · "
+                      f"{r['messages']} msgs  {r['title'] or ''}\n{r['ref']}")
+        return 0
+    data = _sessions.show(store, args.ref, before=args.before, after=args.after, can_read=can_read)
+    if args.json:
+        print(json.dumps(data, indent=2))
+    else:
+        s = data["session"]
+        print(f"{s['harness']} · {s['project'] or '?'} · {s['title'] or ''}\n{s['ref']}")
+        for m in data["messages"]:
+            print(f"#{m['seq']} {m['role']} {m['at'] or ''}\n{m['text']}")
+        if data["more_before"] or data["more_after"]:
+            print(f"(more_before={data['more_before']} more_after={data['more_after']})")
     return 0
 
 
@@ -700,6 +778,36 @@ def build_parser() -> argparse.ArgumentParser:
     clx = cl_sub.add_parser("remove", help="forget the client; launches that name it are refused", parents=[common])
     clx.add_argument("client")
 
+    se = sub.add_parser("sessions", help="index and search past Claude Code, Codex and Hermes sessions on this machine")
+    se_sub = se.add_subparsers(dest="sessions_cmd", required=True)
+    ssy = se_sub.add_parser("sync", help="index session transcripts under --home (owner only)",
+                            parents=[common])
+    ssy.add_argument("--home", default=None, help="home directory to scan (default ~)")
+    ssy.add_argument("--only", default=None, help="comma-separated harnesses (claude-code,codex,hermes)")
+    ss = se_sub.add_parser("search", help="keyword search over past session messages", parents=[common])
+    ss.add_argument("query")
+    ss.add_argument("--harness", choices=["claude-code", "codex", "hermes"])
+    ss.add_argument("--project", help="substring of the session's working directory")
+    ss.add_argument("--since", type=parse_as_of, help="messages at or after this Unix or ISO time (UTC)")
+    ss.add_argument("--until", type=parse_as_of, help="messages before this Unix or ISO time (UTC)")
+    ss.add_argument("--limit", type=int, default=8)
+    ss.add_argument("--client", dest="project_client", metavar="ID", help="use this client's read grants")
+    sh = se_sub.add_parser("show", help="open messages around a session ref", parents=[common])
+    sh.add_argument("ref", help="session://<harness>/<session_id>[#<seq>]")
+    sh.add_argument("--before", type=int, default=3)
+    sh.add_argument("--after", type=int, default=3)
+    sh.add_argument("--client", dest="project_client", metavar="ID", help="use this client's read grants")
+    sl = se_sub.add_parser("list", help="indexed sessions, most recently active first", parents=[common])
+    sl.add_argument("--harness", choices=["claude-code", "codex", "hermes"])
+    sl.add_argument("--project")
+    sl.add_argument("--limit", type=int, default=10)
+    sl.add_argument("--client", dest="project_client", metavar="ID", help="use this client's read grants")
+    sf = se_sub.add_parser("forget", help="remove indexed sessions (owner only)", parents=[common])
+    sf_group = sf.add_mutually_exclusive_group(required=True)
+    sf_group.add_argument("--harness", choices=["claude-code", "codex", "hermes"])
+    sf_group.add_argument("--session", metavar="ID")
+    sf_group.add_argument("--all", action="store_true")
+
     w = sub.add_parser("http", help="run the local HTTP API", parents=[common])
     w.add_argument("--host", default="127.0.0.1")
     w.add_argument("--port", type=int, default=7077)
@@ -835,7 +943,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.acting_client is not None and args.cmd not in (
             *project_cli.COMMANDS, "ask", "why", "blocks",
             "remember", "recall", "get", "timeline", "context", "update", "forget", "history", "vault", "review",
-            "lesson"):
+            "lesson", "sessions"):
         p.error(f"--client cannot be used with {args.cmd}; MCP launchers use serve --client ID")
     if args.cmd == "conflicts":
         if bool(args.reopen) != (args.token is not None):
@@ -1135,6 +1243,8 @@ def main(argv: list[str] | None = None) -> int:
                 out = {"client": args.client, "removed": _clients.remove(store, args.client)}
                 text = f"removed {args.client}" if out["removed"] else f"no client {args.client}"
             print(json.dumps(out, indent=2) if getattr(args, "json", False) else text)
+        elif args.cmd == "sessions":
+            return _sessions_command(store, args, can_read)
         elif args.cmd == "stats":
             print(json.dumps(store.stats(), indent=2))
         elif args.cmd == "maintain":

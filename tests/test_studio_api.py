@@ -589,3 +589,131 @@ class StudioApiTests(unittest.TestCase):
             body[field] = self.store.get(row["id"]).revision
         self.assertEqual(self.request("conflicts/dismiss", body), {"dismissed": True})
         self.assertEqual(self.request("conflicts?page=1")["total"], 0)
+
+
+class StudioSessionsTests(unittest.TestCase):
+    """The Sessions page reads and indexes past Claude Code/Codex transcripts (invented data)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name) / "home"
+        (self.home / ".claude/projects/-work-ferry-guide").mkdir(parents=True)
+        self.store = MemoryStore(Path(tmp.name) / "studio.db", embedder=None, reranker=None)
+        self.addCleanup(self.store.close)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.store, "owner"))
+        self.addCleanup(self.server.server_close)
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(self.server.shutdown)
+
+    def request(self, path, body=None, *, status=200, headers=None):
+        conn = HTTPConnection(*self.server.server_address, timeout=10)
+        try:
+            data = json.dumps(body).encode() if body is not None else None
+            conn.request("GET" if body is None else "POST", "/api/" + path, data,
+                         {"Authorization": "Bearer owner", "Content-Type": "application/json",
+                          **(headers or {})})
+            response = conn.getresponse()
+            result = json.loads(response.read())
+            self.assertEqual(response.status, status, (path, result))
+            return result
+        finally:
+            conn.close()
+
+    def index(self):
+        with patch("pathlib.Path.home", return_value=self.home):
+            return self.request("sessions/index", {})
+
+    def test_nav_and_escaping_are_served(self):
+        conn = HTTPConnection(*self.server.server_address, timeout=10)
+        try:
+            conn.request("GET", "/")
+            body = conn.getresponse().read().decode()
+        finally:
+            conn.close()
+        self.assertIn('data-view="sessions"', body)          # nav item
+        self.assertIn('sessions: "Past <em>sessions</em>"', body)
+        self.assertIn("esc(m.text)", body)                    # session text is always escaped
+        self.assertIn("esc(h.snippet)", body)
+        self.assertIn("esc(s.title", body)
+        self.assertIn("${ref}#${focus}", body)                # the thread ref keeps the hit's seq
+        self.assertIn('copyButton("Copy ref", fullRef)', body)
+
+    def test_sessions_endpoints_match_python_api(self):
+        from teresis import sessions
+        self.assertEqual(self.request("sessions"), {"installed": False, "sessions": [], "hits": []})
+        sessions.record(self.store, harness="codex", session_id="c1", path="demo/c1",
+                        project="/work/ferry-guide",
+                        messages=[{"role": "user", "at": 1_700_000_000.0,
+                                   "text": "Which glyph marks the ferry index?"},
+                                  {"role": "assistant", "at": 1_700_000_100.0,
+                                   "text": "The ferry index uses the heron glyph."}])
+        recent = self.request("sessions")
+        self.assertEqual(recent["sessions"], sessions.recent(self.store))
+        hits = self.request("sessions?q=heron+glyph")
+        self.assertEqual(hits["hits"], sessions.search(self.store, "heron glyph"))
+        ref = hits["hits"][0]["ref"]
+        data = self.request("sessions?ref=" + ref.replace("#", "%23"))
+        for key in ("session", "messages", "more_before", "more_after"):
+            self.assertEqual(data[key], sessions.show(self.store, ref)[key])
+        self.assertEqual(self.request("sessions?q=nosuchword")["hits"], [])
+        seen = {}
+        real_show = sessions.show
+
+        def spy(store, ref, **kw):
+            seen.update(kw)
+            return real_show(store, ref, **kw)
+
+        with patch("teresis.sessions.show", spy):
+            self.request("sessions?ref=session://codex/c1&before=99999&after=-5")
+        self.assertEqual(seen, {"before": 5000, "after": 0})  # window params clamp to 0..5000
+        self.request("sessions?bogus=1", status=400)
+        self.request("sessions?ref=session://codex/missing", status=400)
+
+    def test_sessions_thread_ref_opens_at_the_hit(self):
+        from teresis import sessions
+        sessions.record(self.store, harness="codex", session_id="long", path="demo/long",
+                        project="/work/ferry-guide",
+                        messages=[{"role": "assistant", "at": 1_700_000_000.0 + i * 60,
+                                   "text": f"turn {i} of the pier survey"} for i in range(12)])
+        data = self.request("sessions?ref=session://codex/long%2310&before=2&after=2")
+        self.assertEqual([m["seq"] for m in data["messages"]], [8, 9, 10, 11])
+
+    def test_untrusted_session_text_stays_text(self):
+        from teresis import sessions
+        payload = '<script>alert(1)</script> and <img src=x onerror=alert(2)>'
+        sessions.record(self.store, harness="claude-code", session_id="evil", path="demo/evil",
+                        project="/work/ferry-guide",
+                        messages=[{"role": "user", "at": 1_700_000_000.0, "text": payload}])
+        data = self.request("sessions?ref=session://claude-code/evil")
+        self.assertEqual(data["messages"][0]["text"], payload)  # verbatim in JSON; escaped at render
+
+    def test_index_endpoint_is_protected(self):
+        self.request("sessions/index", {}, status=401, headers={"Authorization": ""})
+        self.request("sessions/index?x=1", {}, status=400)
+        self.request("sessions/index", {"only": "codex"}, status=400)
+        # demo mode never indexes the real home
+        demo = ThreadingHTTPServer(("127.0.0.1", 0),
+                                   make_handler(self.store, "owner", demo=True))
+        self.addCleanup(demo.server_close)
+        threading.Thread(target=demo.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(demo.shutdown)
+        conn = HTTPConnection(*demo.server_address, timeout=10)
+        try:
+            conn.request("POST", "/api/sessions/index", b"{}",
+                         {"Authorization": "Bearer owner", "Content-Type": "application/json"})
+            response = conn.getresponse()
+            self.assertEqual(response.status, 403)
+            self.assertIn("practice", json.loads(response.read())["error"])
+        finally:
+            conn.close()
+
+    def test_index_syncs_the_real_home(self):
+        transcript = self.home / ".claude/projects/-work-ferry-guide/s1.jsonl"
+        transcript.write_text(json.dumps(
+            {"type": "user", "sessionId": "c-ui-1", "cwd": "/work/ferry-guide",
+             "timestamp": "2026-01-10T09:00:00Z",
+             "message": {"content": "Sketch the puffin colophon"}}) + "\n")
+        res = self.index()
+        self.assertEqual(res["harnesses"]["claude-code"]["messages_added"], 1)
+        self.assertTrue(self.request("sessions?q=puffin")["hits"])

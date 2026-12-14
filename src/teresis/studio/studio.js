@@ -9,6 +9,8 @@ const paths = {
   browse: "M3 4h7v7H3ZM14 4h7v7h-7ZM3 15h7v5H3ZM14 15h7v5h-7Z",
   search: "M17 10A7 7 0 1 1 3 10a7 7 0 1 1 14 0Zm-2 5 6 6",
   clock: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2",
+  sessions: "M4 4h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H9l-5 3V6a2 2 0 0 1 2-2Zm14 8h2v8l-4-2h-8v-2",
+  up: "m7 14 5-5 5 5",
   review: "M4 4h16v16H4ZM8 12l3 3 5-6",
   compare: "M8 4 4 8l4 4M5 8h13m-2 4 4 4-4 4m3-4H6",
   blocks: "m12 3 9 5-9 5-9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5",
@@ -36,6 +38,7 @@ const headings = {
   resume: "Project <em>memory</em>", ask: "Ask <em>Teresis</em>", browse: "Browse <em>memories</em>",
   recall: "Recall", timeline: "Timeline", review: "Review <em>queue</em>",
   conflicts: "Possible <em>conflicts</em>", blocks: "Core <em>blocks</em>", graph: "Memory <em>graph</em>",
+  sessions: "Past <em>sessions</em>",
 };
 const state = {view: "resume", scope: "", query: "", kind: "", offset: 0, mark: "", active: true};
 const pageSize = 20;
@@ -251,7 +254,15 @@ document.addEventListener("click", e => {
   // A dialog handler may already have replaced the clicked button.
   if (e.composedPath().some(node => node.tagName === "DIALOG")) return;
   const {view, open, entity, action} = button.dataset;
-  if (view) navigate(view, button.dataset.query || "");
+  if (view) { openSession = null; navigate(view, button.dataset.query || ""); }
+  else if (button.dataset.session) {
+    const [ref, seq] = button.dataset.session.split("#");
+    openSession = {ref, focus: seq === undefined ? null : Number(seq), before: 3, after: 3};
+    load();
+  } else if (action === "back-sessions") { openSession = null; load(); }
+  else if (action === "thread-earlier") { openSession.before += 6; load(); }
+  else if (action === "thread-later") { openSession.after += 6; load(); }
+  else if (action === "index-sessions") indexSessions(button);
   else if (open) openMemory(open);
   else if (entity) navigate("recall", entity);
   else if (button.dataset.copy) copyReport(button);
