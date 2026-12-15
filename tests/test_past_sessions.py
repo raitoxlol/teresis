@@ -899,7 +899,8 @@ class RetentionTests(Base):
         self.sync(only=["hermes"])
         sessions.forget(self.s, session_id="hermes-ferry-002")
         self.edit_hermes("""INSERT INTO messages(session_id,role,content,timestamp)
-                            VALUES('hermes-ferry-002','user','retained oriole',1768000201.0),
+                            VALUES('hermes-ferry-001','user','interleaved entry',1768000200.0),
+                                  ('hermes-ferry-002','user','retained oriole',1768000201.0),
                                   ('hermes-ferry-002','user','temporary snipe',1768000202.0);""")
         self.sync(only=["hermes"])
         with self.s.transaction() as conn:
@@ -923,6 +924,44 @@ class RetentionTests(Base):
         self.edit_hermes("DELETE FROM sessions WHERE id='hermes-ferry-001';")
         self.sync(only=["hermes"])
         self.assertFalse(sessions.search(self.s, "osprey"))
+
+    def test_backfill_hides_unsynced_copies_after_offline_forget(self):
+        self.edit_hermes("""
+            ALTER TABLE messages ADD COLUMN message_uid TEXT;
+            UPDATE messages SET message_uid='msg-'||id;
+        """)
+        self.sync(only=["hermes"])
+        self.edit_hermes("""
+            INSERT INTO messages(session_id,role,content,timestamp,message_uid) VALUES
+            ('hermes-ferry-001','user','new fulmar',1768000201.0,'copied'),
+            ('hermes-ferry-002','user','new fulmar',1768000201.0,'copied'),
+            ('hermes-ferry-002','user','Rotated',1768000202.0,'msg-7');
+        """)
+        offline = self.state.rename(self.state.with_suffix(".offline"))
+        sessions.forget(self.s, session_id="hermes-ferry-001")
+        offline.rename(self.state)
+        self.sync(only=["hermes"])
+        self.edit_hermes("DELETE FROM messages WHERE session_id='hermes-ferry-001';")
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "fulmar"))
+
+    def test_upgrade_backfills_uids_for_already_forgotten_sessions(self):
+        self.edit_hermes("""
+            ALTER TABLE messages ADD COLUMN message_uid TEXT;
+            UPDATE messages SET message_uid='msg-'||id;
+            INSERT INTO messages(session_id,role,content,timestamp,message_uid)
+            SELECT 'hermes-ferry-002',role,content,timestamp,message_uid FROM messages WHERE id=7;
+        """)
+        self.sync(only=["hermes"])
+        sessions.forget(self.s, session_id="hermes-ferry-001")
+        self.sync(only=["hermes"])
+        with self.s.transaction() as conn:
+            conn.execute("DROP TABLE past_forgotten_uids")
+            conn.execute("ALTER TABLE past_messages DROP COLUMN uid_key")
+        self.sync(only=["hermes"])
+        self.edit_hermes("DELETE FROM messages WHERE session_id='hermes-ferry-001';")
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "rotated"))
 
     def test_legacy_symlink_home_can_append_and_prune(self):
         self.sync()

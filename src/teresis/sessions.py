@@ -108,6 +108,8 @@ def _install(conn):
         conn.execute("UPDATE past_sessions SET forgotten=offset WHERE messages=0 AND offset>0")
     if not conn.execute("SELECT 1 FROM pragma_table_info('past_messages') WHERE name='uid_key'").fetchone():
         conn.execute("ALTER TABLE past_messages ADD COLUMN uid_key BLOB")
+        # Resolve pre-UID bookmarks on the next successful source read.
+        conn.execute("UPDATE past_sessions SET stamp=NULL WHERE harness='hermes' AND forgotten IS NOT NULL")
 
 
 def _ref_key(session_id):
@@ -147,7 +149,7 @@ def _legacy_boundary(conn, row, path, messages, positions):
     surviving match, remember that boundary for future moves and rewinds.
     """
     for i, m in enumerate(messages):
-        start = m["id"] - 1 if "id" in m else m["start"]
+        start = m["previous_id"] if "id" in m else m["start"]
         if start >= row["offset"] or (None, m["role"], m["at"], _clean(m["text"])) in positions:
             if not i:
                 return messages
@@ -535,7 +537,18 @@ def _hermes_boundary(src, sid, floor, cols):
     return tail, hashlib.sha256(fields or b"").digest()
 
 
-def _hermes_snapshot(src, indexed, db_path, forgotten):
+def _original_uids(src, floors):
+    """Capture only original turns in forgotten prefixes, never inherited branch copies."""
+    if not floors:
+        return set()
+    # SQLite returns the session_id belonging to the single minimum id.
+    rows = src.execute("SELECT session_id, min(id), message_uid FROM messages"
+                       " WHERE message_uid IS NOT NULL GROUP BY message_uid")
+    return {_ref_key(str(uid)) for sid, mid, uid in rows
+            if sid in floors and (floors[sid] == -1 or mid <= floors[sid])}
+
+
+def _hermes_snapshot(src, indexed, db_path, forgotten, home):
     """Read one consistent view. Check visibility even when max(id) didn't change.
 
     Hash ordered row metadata through the previous cursor. Only a changed
@@ -550,7 +563,15 @@ def _hermes_snapshot(src, indexed, db_path, forgotten):
         raise ValueError("unknown Hermes messages schema")
     metas = {r["id"]: r for r in src.execute("SELECT id, title, cwd FROM sessions")}
     min_uid = {}
+    recovered = set()
     if "message_uid" in cols:
+        # Deferred and pre-upgrade forgets could not capture identities at
+        # forget time. Recover them before choosing any visible copies.
+        floors = {sid: row["forgotten"] for sid, row in indexed.items()
+                  if row["forgotten"] is not None and (row["stamp"] is None or row["forgotten"] == -1)
+                  and _can_adopt(row, home, db_path)}
+        recovered = _original_uids(src, floors)
+        forgotten.update(recovered)
         # Compaction can mark the original inactive and carry a live copy
         # forward. A copy can also become canonical when a parent disappears.
         visible = ["message_uid IS NOT NULL", "session_id IN (SELECT id FROM sessions)",
@@ -599,8 +620,12 @@ def _hermes_snapshot(src, indexed, db_path, forgotten):
             boundary = digest
         start = (floor or 0) if rebuild else (row["offset"] if row else 0)
         kept = []
+        previous_id = start
         for m in src.execute("SELECT id, role, content, timestamp" + extra +
                              " FROM messages WHERE session_id=? AND id>? ORDER BY id", (sid, start)):
+            # IDs are shared across sessions. Track the actual predecessor,
+            # including any tool/hidden records skipped below.
+            preceding, previous_id = previous_id, m["id"]
             text = m["content"]
             if (m["role"] not in _HERMES_ROLES or not isinstance(text, str) or not text.strip()
                     or (m["role"] == "user" and text.lstrip().startswith("<"))
@@ -610,10 +635,11 @@ def _hermes_snapshot(src, indexed, db_path, forgotten):
                         and m["id"] != min_uid.get(m["message_uid"], m["id"]))):
                 continue
             uid = m["message_uid"] if "message_uid" in cols else None
-            kept.append({"id": m["id"], "role": m["role"], "at": m["timestamp"], "text": text,
+            kept.append({"id": m["id"], "previous_id": preceding, "role": m["role"],
+                         "at": m["timestamp"], "text": text,
                          "uid_key": _ref_key(str(uid)) if uid is not None else None})
         changed[sid] = (metas[sid], max(tail, floor or 0), len(fields), stamp, rebuild, kept, floor, boundary)
-    return present, changed
+    return present, changed, recovered
 
 
 def _index_hermes(conn, home: Path, db_path: Path) -> dict:
@@ -624,13 +650,15 @@ def _index_hermes(conn, home: Path, db_path: Path) -> dict:
         src = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
         try:
             forgotten = {r[0] for r in conn.execute("SELECT uid_key FROM past_forgotten_uids")}
-            present, changed = _hermes_snapshot(src, indexed, db_path, forgotten)
+            present, changed, recovered = _hermes_snapshot(src, indexed, db_path, forgotten, home)
         finally:
             src.close()
     except (sqlite3.Error, OSError, ValueError):
         stat["unreadable"] = 1
         return stat
 
+    if recovered:
+        conn.executemany("INSERT OR IGNORE INTO past_forgotten_uids VALUES(?)", ((key,) for key in recovered))
     for sid, row in indexed.items():
         if (row["offset"] and sid not in present and row["messages"]
                 and (row["path"] == str(db_path) or _source_path(Path(row["path"])) == _source_path(db_path))):
@@ -966,12 +994,9 @@ def _forget_session(conn, row):
                     if "message_uid" in cols:
                         # Cover unsynced turns and older indexes without UID hashes.
                         # A branch must not forget an earlier original in its parent.
-                        originals = src.execute(
-                            "SELECT message_uid FROM messages WHERE message_uid IS NOT NULL"
-                            " GROUP BY message_uid HAVING min(id) = min(CASE WHEN session_id=? THEN id END)",
-                            (row["session_id"],))
+                        originals = _original_uids(src, {row["session_id"]: max(offset, tail or 0)})
                         conn.executemany("INSERT OR IGNORE INTO past_forgotten_uids VALUES(?)",
-                                         ((_ref_key(str(uid)),) for uid, in originals))
+                                         ((key,) for key in originals))
                 finally:
                     src.close()
                 floor = max(offset, tail or 0)
