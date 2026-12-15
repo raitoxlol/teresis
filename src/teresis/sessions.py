@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS past_messages (
     at REAL,
     text TEXT NOT NULL,
     source_id INTEGER,
+    uid_key BLOB,
     UNIQUE(session, seq)
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS past_messages_fts USING fts5(
@@ -78,6 +79,9 @@ CREATE TABLE IF NOT EXISTS past_retired (
     ref_key BLOB NOT NULL,
     next_seq INTEGER NOT NULL,
     PRIMARY KEY(harness, ref_key)
+);
+CREATE TABLE IF NOT EXISTS past_forgotten_uids (
+    uid_key BLOB PRIMARY KEY
 );
 CREATE TABLE IF NOT EXISTS past_sources (
     home TEXT PRIMARY KEY,
@@ -102,6 +106,8 @@ def _install(conn):
         conn.execute("ALTER TABLE past_messages ADD COLUMN source_id INTEGER")
         # Old releases kept a zero-message row and no separate forget boundary.
         conn.execute("UPDATE past_sessions SET forgotten=offset WHERE messages=0 AND offset>0")
+    if not conn.execute("SELECT 1 FROM pragma_table_info('past_messages') WHERE name='uid_key'").fetchone():
+        conn.execute("ALTER TABLE past_messages ADD COLUMN uid_key BLOB")
 
 
 def _ref_key(session_id):
@@ -152,6 +158,9 @@ def _legacy_boundary(conn, row, path, messages, positions):
     stamp = None if row["harness"] == "hermes" else _file_stamp(path, floor)
     conn.execute("UPDATE past_sessions SET forgotten=?, forget_stamp=? WHERE id=?",
                  (floor, stamp, row["id"]))
+    if row["harness"] == "hermes":
+        conn.executemany("INSERT OR IGNORE INTO past_forgotten_uids VALUES(?)",
+                         ((m["uid_key"],) for m in messages[:i] if m.get("uid_key")))
     return messages[i:]
 
 
@@ -184,8 +193,8 @@ def _reconcile(conn, row, path, messages):
             last = matches.pop()
             keep.add(last)
             if legacy and source_id is not None:
-                conn.execute("UPDATE past_messages SET source_id=? WHERE session=? AND seq=?",
-                             (source_id, row["id"], last))
+                conn.execute("UPDATE past_messages SET source_id=?, uid_key=? WHERE session=? AND seq=?",
+                             (source_id, m.get("uid_key"), row["id"], last))
         elif source_id is None or not legacy:
             added.append(m)
         else:
@@ -362,9 +371,9 @@ def _can_adopt(row, home, path):
     old = Path(row["path"])
     if not row["offset"]:
         return False
-    if old == path or _source_path(old) == path:
+    if old == path or _source_path(old) == _source_path(path):
         return True
-    return _missing(old) and any(old.is_relative_to(root) or _source_path(old).is_relative_to(root)
+    return _missing(old) and any(old.is_relative_to(root) or _source_path(old).is_relative_to(_source_path(root))
                                  for root in _roots(home, row["harness"]))
 
 
@@ -488,8 +497,9 @@ def _add_messages(conn, row_id: int, messages) -> int:
     if retired:
         seq = max(seq, retired[0])
     for m in messages:
-        conn.execute("INSERT INTO past_messages(session, seq, role, at, text, source_id) VALUES(?,?,?,?,?,?)",
-                     (row_id, seq, m["role"], m["at"], _clean(m["text"]), m.get("id")))
+        conn.execute("INSERT INTO past_messages(session, seq, role, at, text, source_id, uid_key)"
+                     " VALUES(?,?,?,?,?,?,?)",
+                     (row_id, seq, m["role"], m["at"], _clean(m["text"]), m.get("id"), m.get("uid_key")))
         seq += 1
     return len(messages)
 
@@ -525,7 +535,7 @@ def _hermes_boundary(src, sid, floor, cols):
     return tail, hashlib.sha256(fields or b"").digest()
 
 
-def _hermes_snapshot(src, indexed, db_path):
+def _hermes_snapshot(src, indexed, db_path, forgotten):
     """Read one consistent view. Check visibility even when max(id) didn't change.
 
     Hash ordered row metadata through the previous cursor. Only a changed
@@ -551,6 +561,12 @@ def _hermes_snapshot(src, indexed, db_path):
             visible.append("NOT coalesce(_compressed_summary, 0)")
         min_uid = dict(src.execute("SELECT message_uid, min(id) FROM messages WHERE "
                                    + " AND ".join(visible) + " GROUP BY message_uid"))
+        # Forget follows the identity across compaction and branches, even
+        # after the original row disappears and another copy becomes primary.
+        if forgotten:
+            for uid in min_uid:
+                if _ref_key(str(uid)) in forgotten:
+                    min_uid[uid] = None
         src.create_function("primary_copy", 2, lambda uid, mid: mid == min_uid.get(uid, mid))
         extra_stamp = ", primary_copy(message_uid, id)"
     else:
@@ -593,7 +609,9 @@ def _hermes_snapshot(src, indexed, db_path):
                     or ("message_uid" in cols and m["message_uid"] is not None
                         and m["id"] != min_uid.get(m["message_uid"], m["id"]))):
                 continue
-            kept.append({"id": m["id"], "role": m["role"], "at": m["timestamp"], "text": text})
+            uid = m["message_uid"] if "message_uid" in cols else None
+            kept.append({"id": m["id"], "role": m["role"], "at": m["timestamp"], "text": text,
+                         "uid_key": _ref_key(str(uid)) if uid is not None else None})
         changed[sid] = (metas[sid], max(tail, floor or 0), len(fields), stamp, rebuild, kept, floor, boundary)
     return present, changed
 
@@ -605,7 +623,8 @@ def _index_hermes(conn, home: Path, db_path: Path) -> dict:
     try:
         src = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
         try:
-            present, changed = _hermes_snapshot(src, indexed, db_path)
+            forgotten = {r[0] for r in conn.execute("SELECT uid_key FROM past_forgotten_uids")}
+            present, changed = _hermes_snapshot(src, indexed, db_path, forgotten)
         finally:
             src.close()
     except (sqlite3.Error, OSError, ValueError):
@@ -614,7 +633,7 @@ def _index_hermes(conn, home: Path, db_path: Path) -> dict:
 
     for sid, row in indexed.items():
         if (row["offset"] and sid not in present and row["messages"]
-                and (row["path"] == str(db_path) or _source_path(Path(row["path"])) == db_path)):
+                and (row["path"] == str(db_path) or _source_path(Path(row["path"])) == _source_path(db_path))):
             _discard(conn, row)
     for sid, (meta, tail, size, stamp, rebuild, kept, floor, boundary) in changed.items():
         row = indexed.get(sid)
@@ -634,7 +653,7 @@ def _index_hermes(conn, home: Path, db_path: Path) -> dict:
         if rebuild:
             added = _reconcile(conn, row, db_path, kept)
             conn.execute("UPDATE past_sessions SET offset=?, size=?, stamp=?, project=?,"
-                         " forgotten=?, forget_stamp=? WHERE id=?",
+                         " forgotten=coalesce(?, forgotten), forget_stamp=? WHERE id=?",
                          (tail, size, stamp, meta["cwd"], floor, boundary, row_id))
         else:
             added = _add_messages(conn, row_id, kept)
@@ -649,8 +668,9 @@ def _prune_files(store, base, harness, missing):
     # Wait for moves (especially Codex archive moves) to adopt their old rows.
     # A missing directory may be an unmounted home or a partial copy.
     roots = _roots(base, harness)
+    resolved = tuple(_source_path(root) for root in roots)
     candidates = [p for p in missing if any(p.is_relative_to(root) for root in roots)
-                  or any(_source_path(p).is_relative_to(root) for root in roots)]
+                  or any(_source_path(p).is_relative_to(root) for root in resolved)]
     if not candidates:
         return
     with store.transaction() as conn:
@@ -925,6 +945,9 @@ def show(store, ref, *, before=3, after=3, can_read=None) -> dict:
 def _forget_session(conn, row):
     """Hide even unsynced content. Defer the cutoff if the source cannot be read."""
     _retire_refs(conn, row)
+    if row["harness"] == "hermes":
+        conn.execute("INSERT OR IGNORE INTO past_forgotten_uids SELECT uid_key FROM past_messages"
+                     " WHERE session=? AND uid_key IS NOT NULL", (row["id"],))
     conn.execute("DELETE FROM past_messages WHERE session=?", (row["id"],))
     path = Path(row["path"])
     offset, size, mtime = row["offset"], -1, 0
@@ -940,6 +963,15 @@ def _forget_session(conn, row):
                                        (row["session_id"],)).fetchone()[0]
                     cols = {r[1] for r in src.execute("PRAGMA table_info(messages)")}
                     _, stamp = _hermes_boundary(src, row["session_id"], max(offset, tail or 0), cols)
+                    if "message_uid" in cols:
+                        # Cover unsynced turns and older indexes without UID hashes.
+                        # A branch must not forget an earlier original in its parent.
+                        originals = src.execute(
+                            "SELECT message_uid FROM messages WHERE message_uid IS NOT NULL"
+                            " GROUP BY message_uid HAVING min(id) = min(CASE WHEN session_id=? THEN id END)",
+                            (row["session_id"],))
+                        conn.executemany("INSERT OR IGNORE INTO past_forgotten_uids VALUES(?)",
+                                         ((_ref_key(str(uid)),) for uid, in originals))
                 finally:
                     src.close()
                 floor = max(offset, tail or 0)
@@ -983,6 +1015,8 @@ def forget(store, *, harness=None, session_id=None, all: bool = False) -> int:
         conn.execute(f"DELETE FROM past_messages WHERE session IN"
                      f" (SELECT id FROM past_sessions WHERE {sql_where})", params)
         conn.execute(f"DELETE FROM past_retired WHERE {sql_where}", params)
+        if not harness or harness == "hermes":
+            conn.execute("DELETE FROM past_forgotten_uids")
         removed = conn.execute(f"DELETE FROM past_sessions WHERE {sql_where}", params).rowcount
         if all:
             if has_sources(conn):
