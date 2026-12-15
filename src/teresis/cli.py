@@ -124,7 +124,7 @@ def _open_store(args):
                 or (args.cmd == "blocks" and args.action in ("list", "get"))
                 or (args.cmd == "decision" and args.operation != "record")
                 or (args.cmd == "checkpoint" and args.operation == "list")
-                or (args.cmd == "sessions" and args.sessions_cmd in ("search", "show", "list"))
+                or (args.cmd == "sessions" and args.sessions_cmd in ("search", "recall", "show", "list"))
                 or (args.cmd == "restore" and args.apply is None)):
             path = Path(args.db) if args.db else default_db_path()
             try:
@@ -516,6 +516,14 @@ def _sessions_command(store, args, can_read) -> int:
         out = {"removed": n}
         print(json.dumps(out) if args.json else f"forgot {n} session{'s' if n != 1 else ''}")
         return 0
+    if sub == "recall":
+        from . import session_recall
+
+        text, data = session_recall.recall(store, args.query, harness=args.harness, project=args.project,
+                                           since=args.since, until=args.until, limit=args.limit,
+                                           budget_tokens=args.budget, can_read=can_read)
+        print(json.dumps(data, indent=2) if args.json else text)
+        return 0
     if sub == "search":
         hits = _sessions.search(store, args.query, harness=args.harness, project=args.project,
                                 since=args.since, until=args.until, limit=args.limit, can_read=can_read)
@@ -798,14 +806,21 @@ def build_parser() -> argparse.ArgumentParser:
                             parents=[common])
     ssy.add_argument("--home", default=None, help="home directory to scan (default ~)")
     ssy.add_argument("--only", default=None, help="comma-separated harnesses (claude-code,codex,hermes)")
-    ss = se_sub.add_parser("search", help="keyword search over past session messages", parents=[common])
-    ss.add_argument("query")
-    ss.add_argument("--harness", choices=["claude-code", "codex", "hermes"])
-    ss.add_argument("--project", help="substring of the session's working directory")
-    ss.add_argument("--since", type=parse_as_of, help="messages at or after this Unix or ISO time (UTC)")
-    ss.add_argument("--until", type=parse_as_of, help="messages before this Unix or ISO time (UTC)")
-    ss.add_argument("--limit", type=int, default=8)
-    ss.add_argument("--client", dest="project_client", metavar="ID", help="use this client's read grants")
+    for op, help_text in (("search", "keyword search over past session messages"),
+                          ("recall", "recover quoted exchanges and follow project references across agents")):
+        ss = se_sub.add_parser(op, help=help_text, parents=[common])
+        if op == "recall":
+            ss.add_argument("query", nargs="?", help="omit to resume recent work in --project")
+        else:
+            ss.add_argument("query")
+        ss.add_argument("--harness", choices=["claude-code", "codex", "hermes"])
+        ss.add_argument("--project", help="exact working directory for recall, substring for search")
+        ss.add_argument("--since", type=parse_as_of, help="messages at or after this Unix or ISO time (UTC)")
+        ss.add_argument("--until", type=parse_as_of, help="messages before this Unix or ISO time (UTC)")
+        ss.add_argument("--limit", type=int, default=8)
+        ss.add_argument("--client", dest="project_client", metavar="ID", help="use this client's read grants")
+        if op == "recall":
+            ss.add_argument("--budget", type=int, default=1200, help="estimated tokens including citations")
     sh = se_sub.add_parser("show", help="open messages around a session ref", parents=[common])
     sh.add_argument("ref", help="session://<harness>/<session_id>[#<seq>]")
     sh.add_argument("--before", type=int, default=3)

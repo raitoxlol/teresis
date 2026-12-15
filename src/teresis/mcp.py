@@ -34,6 +34,7 @@ INSTRUCTIONS = """teresis is persistent long-term memory shared across sessions 
 - Return to a project with memory_resume. Use memory_context for a prompt about a task.
 - Use memory_ask for dated, cited evidence. If it reports a conflict, check the sources before deciding.
 - Use memory_check_citations to see if saved IDs and revisions are still current in one scope.
+- To pick up work from a different agent, use memory_sessions with op=recall and the exact project directory.
 - Use memory_recall for a wider search, including older versions with as_of.
 - Save durable facts, user preferences, decisions, and lessons with memory_remember. One fact per call.
 - For facts that change over time, pass a stable `key` (e.g. "user.editor", "project.db"): the new value
@@ -337,14 +338,18 @@ TOOLS: list[dict[str, Any]] = [
         "description": "Search and open past coding-agent sessions (Claude Code, Codex, Hermes) indexed "
                        "on this machine by `teresis sessions sync`. New sessions are picked up by "
                        "themselves after the first sync. Use it for 'what did we decide or try last "
-                       "time': hits are quotes from old sessions, not current facts. op=search finds "
+                       "time': hits are quotes from old sessions, not current facts. Use op=recall to "
+                       "recover exchanges and later references to tickets or files in one call. Omit query "
+                       "and provide the exact project directory to pick up recent work. op=search finds "
                        "messages, op=show opens context around a hit's ref, op=recent lists sessions.",
         "inputSchema": {"type": "object", "properties": {
-            "op": {"type": "string", "enum": ["search", "show", "recent"]},
-            "query": {"type": "string", "maxLength": 4000, "description": "search: keywords to match."},
+            "op": {"type": "string", "enum": ["search", "recall", "show", "recent"]},
+            "query": {"type": "string", "maxLength": 4000, "description": "A question for recall or keywords for search."},
             "ref": {"type": "string", "description": "show: a ref from a hit, session://<harness>/<session_id>[#<seq>]."},
             "harness": {"type": "string", "enum": ["claude-code", "codex", "hermes"]},
-            "project": {"type": "string", "description": "Substring of the session's working directory."},
+            "project": {"type": "string", "description": "Exact working directory for recall, substring for search and recent."},
+            "budget_tokens": {"type": "integer", "minimum": 1, "maximum": MAX_BUDGET_TOKENS,
+                              "description": "Recall text budget including citations. Defaults to 1200."},
             "since": {"type": ["number", "string"], "description": "Messages at or after this Unix or ISO 8601 time (UTC by default)."},
             "until": {"type": ["number", "string"], "description": "Messages before this Unix or ISO 8601 time (UTC by default)."},
             "limit": {"type": "integer", "default": 8, "minimum": 1, "maximum": 20},
@@ -1235,7 +1240,7 @@ class Server:
                 data["past_sessions"] = hint
                 names = " and ".join(sessions.HARNESS_NAMES.get(h, h) for h in hint["harnesses"])
                 return (f"{answers.render(data)}\nNot in saved memory. {hint['matches']} message(s) in "
-                        f"past {names} sessions mention this; search them with memory_sessions.", data)
+                        f"past {names} sessions mention this; use memory_sessions with op=recall for quotes.", data)
         return answers.render(data), data
 
     def _call_tool(self, name: str, a: dict[str, Any]) -> tuple[str, Any]:
@@ -1628,7 +1633,7 @@ class Server:
         """Re-index opted-in homes before a session read; a denied call never triggers it."""
         from . import sessions
 
-        if a.get("op") not in ("search", "show", "recent") or a.keys() - _ARG_NAMES["memory_sessions"]:
+        if a.get("op") not in ("search", "recall", "show", "recent") or a.keys() - _ARG_NAMES["memory_sessions"]:
             return
         if a.get("op") == "show":
             match = sessions._REF.match(str(a.get("ref") or "").strip())
@@ -1647,8 +1652,8 @@ class Server:
         if a.keys() - _ARG_NAMES["memory_sessions"]:
             raise ValueError("unexpected argument to memory_sessions")
         op = a.get("op")
-        if op not in ("search", "show", "recent"):
-            raise ValueError("memory_sessions op must be search, show or recent")
+        if op not in ("search", "recall", "show", "recent"):
+            raise ValueError("memory_sessions op must be search, recall, show or recent")
         can_read = self._scope_ok
         if not any(can_read(f"sessions/{h}") for h in sessions.HARNESSES):
             return ("no read grant covers past sessions; the owner grants one with "
@@ -1656,6 +1661,12 @@ class Server:
         limit = _clamp_int(a.get("limit", 8), 1, 20)
         common = {"harness": _opt_str(a.get("harness")), "project": _opt_str(a.get("project")),
                   "limit": limit, "can_read": can_read}
+        if op == "recall":
+            from . import session_recall
+
+            return session_recall.recall(self.store, a.get("query"), since=a.get("since"), until=a.get("until"),
+                                         budget_tokens=_clamp_int(a.get("budget_tokens", 1200), 1, MAX_BUDGET_TOKENS),
+                                         **common)
         if op == "search":
             hits = sessions.search(self.store, str(a.get("query") or ""),
                                    since=a.get("since"), until=a.get("until"), **common)

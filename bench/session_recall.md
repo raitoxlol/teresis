@@ -1,0 +1,88 @@
+# Can the next agent recover the exchange?
+
+An invoice question in Claude Code gets the answer “Postgres. See OPS-842.”
+A later Codex conversation changes OPS-842 to SQLite without mentioning
+invoices. The [packaged agent test](../scripts/check_sessions.py) runs two
+real MCP processes, syncs both transcripts and checks what arrives at the
+receiver. One call to `memory_sessions` with `op=recall` returns all four
+message references. With access to Claude Code alone, it returns only the
+first exchange. The test repeats that check after revocation.
+
+## Evidence retrieval
+
+I ran [the benchmark](session_recall.py) against the past-session tools
+on [LoCoMo](https://github.com/snap-research/locomo). The unit is one
+question. “All” requires **every** labeled turn reference in the first ten
+messages. “Full turns” is stricter. The returned excerpts must also contain
+each of those messages in full after whitespace normalization.
+
+| Tool | All | Full turns | At least one in five | All on multi-hop questions |
+| --- | ---: | ---: | ---: | ---: |
+| Keyword search | 709 | 409 | 840 | 29 |
+| Recall capped to the length of each search reply | 915 | 794 | 1,033 | 39 |
+| Recall with its 1,200-token budget | 1,008 | 1,008 | 1,095 | 53 |
+| Questions | 1,536 | 1,536 | 1,536 | 282 |
+
+At matched length, 245 questions gained complete evidence and 39 lost it.
+The net change was positive in each of the ten histories.
+The default budget gained 309 and lost 10. On histories 2–9 alone, search
+found all the references for 600 of 1,305 questions. Matched recall found
+774 and default recall found 850. The first two histories were used during
+development. These are public histories used in previous experiments.
+
+Each conversation has its own disposable database. We import one session
+per original session and one message per turn, retaining the speaker label
+and image caption. We use a single harness label and omit project paths
+and timestamps. That isolates adjacent-turn ranking from project links and
+recency. Category 5 has no answer target and four category 3 questions have
+no evidence labels. Neither enters these counts. Questions and labels
+never enter the transcript index.
+
+All three runs use the same messages and allow up to ten references.
+Search takes at most two hits from a session and prefers messages containing
+all query terms. Recall lets several turns from one exchange compete and
+can return replies with no matching words. The matched run caps the entire
+rendered reply, including citations, at the previous search reply's length
+rounded down to a multiple of four characters. It does not count the JSON
+metadata separately returned to tool clients.
+
+This measures evidence delivery from the **past-session index**. It does
+not test saved-fact recall, generated answers, or a competing provider.
+Most multi-hop questions still lack at least one source. The [earlier
+transcript experiment](dialogue_context.md) uses a different ingestion
+path and ranking baseline.
+
+## Search latency
+
+On 20,000 synthetic messages, median search time dropped from 196.06 ms
+on `312ac85` to 29.51 ms on `cb72bb6`. The 95th percentile moved from
+210.80 to 36.45 ms. The rendered replies had the same SHA-256 digest.
+All 1,536 public search rankings also agreed across those revisions.
+
+The workload deliberately repeats words and creates many ties with newer
+timestamps. Formatting excerpts only after ranking saves the most there.
+Each measured run has 30 calls after three warmups. The richer recall
+operation took 33.97 ms at the median on that workload. The smaller
+LoCoMo histories showed no search speedup. Search medians were 2.35 ms
+before and 2.90 ms after, and default recall took 4.50 ms. These are
+single-machine timings with Python 3.14 and SQLite 3.54.0. They include
+the in-process tool call and exclude transcript sync and model time.
+
+## Reproduce
+
+From the repository root, use a fresh directory and the same Python
+interpreter for both revisions. The script checks the public input digest
+and can write per-question rankings without copying transcript text.
+
+```sh
+work=$(mktemp -d)
+curl -fsSL https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json -o "$work/locomo10.json"
+git archive 312ac85 src | tar -xf - -C "$work"
+PYTHONPATH="$work/src" python3 bench/session_recall.py --op search --scale --data "$work/locomo10.json" --out "$work/before.json"
+PYTHONPATH=src python3 bench/session_recall.py --scale --data "$work/locomo10.json" --out "$work/after.json"
+PYTHONPATH=src python3 -m unittest tests.test_session_recall tests.test_past_sessions
+PYTHONPATH="$PWD/src" python3 scripts/check_sessions.py
+```
+
+Use `--split dev` for the first two histories or `--split confirm` for
+histories 2–9. Use `--scale` alone to run without downloading a dataset.

@@ -111,10 +111,11 @@ For a real project, [save a checkpoint and compare changes](docs/guide.md#return
 [review a draft from another agent](docs/guide.md#handing-a-task-to-another-client) or
 [check which decisions depend on a source](docs/guide.md#rechecking-decisions-after-a-source-changes).
 
-After 0.7.0 (source checkout): `teresis sessions sync` indexes the Claude Code,
-Codex and Hermes sessions already on this machine so any connected agent can
-search past conversations and open the exact exchange.
-[Past sessions](docs/past-sessions.md).
+**Switch agents mid-task.** In a source checkout after 0.7.0, run
+`teresis sessions sync` to index local Hermes, Claude Code and Codex conversations.
+Then use `teresis sessions recall --project "$PWD"` for recent requests and replies,
+or add a question to [follow the exchange across agents](docs/past-sessions.md#pick-up-work-in-another-agent).
+Each quote links back to the original message.
 
 For recurring work, [persistent goals](docs/persistent-goals.md) can also carry progress and
 checks across restarts. Try the [offline example](examples/persistent_goals.py). Learning is opt-in and experimental.

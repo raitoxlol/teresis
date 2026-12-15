@@ -1,0 +1,305 @@
+"""Read-only retrieval of cited exchanges from the owner's past-session index."""
+
+from __future__ import annotations
+
+import json
+import re
+
+from . import sessions, text, threats
+
+# A second lookup is justified by an exact work reference, never a common noun
+# or an unqualified filename. FTS supplies candidates, not identity.
+_REFERENCE = re.compile(
+    r"(?<![\w./-])(?:[A-Z][A-Z0-9]{1,15}-[1-9]\d{0,10}|"
+    r"(?:[\w.-]{1,64}/){1,6}[\w.-]{1,80}\.[a-zA-Z0-9]{1,10})(?![\w/-]|\.\w)")
+_SPEAKER = re.compile(r"^([\w'-]{2,30}):\s")
+_HEADER = "Past conversation · quotes only. Check current facts before acting."
+_COLUMNS = "m.id, m.session, m.seq, m.at, m.role, m.text, s.harness, s.session_id, s.project"
+_CANDIDATES = 48
+_STANDARDS = frozenset("AES ASCII CVE GPT HTTP IEC IEEE ISO PEP RFC SHA TLS UTF".split())
+
+
+def _window(conn, seeds, selection):
+    """One indexed seek per seed. Never cross a session or a gap in the sequence."""
+    where, params = selection
+    pairs = [(r["session"], r["seq"]) for r in seeds]
+    rows = conn.execute(
+        "WITH focus(session, seq) AS (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)) "
+        f"SELECT {_COLUMNS} FROM focus k CROSS JOIN past_sessions s ON s.id=k.session "
+        "CROSS JOIN past_messages m ON m.session=k.session AND m.seq BETWEEN k.seq-1 AND k.seq+1 "
+        f"WHERE {where}", (json.dumps(pairs), *params))
+    return {(r["session"], r["seq"]): r for r in rows}
+
+
+def _rank(rows, seeds, words):
+    """Accumulate BM25 evidence across the exchange, still charging one slot per turn."""
+    scores = {(r["session"], r["seq"]): r["score"] for r in seeds
+              if not threats.first_threat(rows[r["session"], r["seq"]]["text"])}
+    ranked = []
+    for (sid, seq), row in rows.items():
+        direct = scores.get((sid, seq), 0)
+        prior = scores.get((sid, seq - 1), 0)
+        following = scores.get((sid, seq + 1), 0)
+        score = direct + .55 * prior + .35 * following
+        if not score:
+            continue
+        # Some imported transcripts carry speaker labels in the message itself.
+        speaker = _SPEAKER.match(row["text"])
+        if speaker and speaker[1].casefold() in words:
+            score *= 1.4
+        if row["text"].rstrip().endswith("?"):
+            score *= .85
+        reason = "match" if direct else "reply" if prior >= following else "before"
+        ranked.append((score, row, reason))
+    ranked.sort(key=lambda x: (x[0], x[1]["at"] or 0, x[1]["id"]), reverse=True)
+    return [(row, reason) for _, row, reason in ranked]
+
+
+def _references(body):
+    for ref in _REFERENCE.findall(body):
+        if "/" in ref or ref.partition("-")[0] not in _STANDARDS:
+            yield ref
+
+
+def _follow(conn, source, reference, selection):
+    """A live user's prompt can echo the ticket. Keep up to three distinct sessions."""
+    where, params = selection
+    # Bound snippets *after* giving different sessions a chance. A long run of
+    # progress messages about one issue must not consume all 48 candidate slots.
+    matches = conn.execute(
+        "WITH mentions AS (SELECT m.id, m.at, row_number() OVER ("
+        "PARTITION BY m.session ORDER BY m.at DESC, m.id DESC) AS position "
+        "FROM past_messages_fts f JOIN past_messages m ON m.id=f.rowid "
+        "JOIN past_sessions s ON s.id=m.session "
+        f"WHERE past_messages_fts MATCH ? AND {where} AND s.project=? AND s.id!=? AND m.at>? "
+        "AND instr(m.text, ?) > 0), candidates AS ("
+        "SELECT id FROM mentions ORDER BY position, at DESC, id DESC LIMIT 48) "
+        f"SELECT {_COLUMNS} FROM candidates c JOIN past_messages m ON m.id=c.id "
+        "JOIN past_sessions s ON s.id=m.session ORDER BY m.at DESC, m.id DESC",
+        (sessions._quoted([reference]), *params, source["project"], source["session"], source["at"], reference))
+    seen = set()
+    for match in matches:
+        if match["session"] in seen or reference not in _references(match["text"]):
+            continue
+        if threats.first_threat(match["text"]):
+            continue
+        yield match
+        seen.add(match["session"])
+        if len(seen) == 3:
+            return
+
+
+def _earlier(conn, row, selection, *, user=False):
+    where, params = selection
+    who = " AND m.role='user'" if user else ""
+    return conn.execute(
+        f"SELECT {_COLUMNS} FROM past_messages m JOIN past_sessions s ON m.session=s.id "
+        f"WHERE m.session=? AND m.seq<?{who} AND {where} ORDER BY m.seq DESC LIMIT 1",
+        (row["session"], row["seq"], *params)).fetchone()
+
+
+def _answer(conn, row, selection):
+    """Final assistant message in this exchange, even after many progress notes."""
+    where, params = selection
+    # A user turn outside the selected time range still ends the exchange.
+    return conn.execute(
+        f"SELECT {_COLUMNS} FROM past_messages m JOIN past_sessions s ON m.session=s.id "
+        "WHERE m.session=? AND m.seq>? AND m.role='assistant' AND m.seq < coalesce(("
+        "SELECT n.seq FROM past_messages n WHERE n.session=? AND n.seq>? AND n.role='user' "
+        f"ORDER BY n.seq LIMIT 1),9223372036854775807) AND {where} ORDER BY m.seq DESC LIMIT 1",
+        (row["session"], row["seq"], row["session"], row["seq"], *params)).fetchone()
+
+
+def _terms(body):
+    for match in re.finditer(r"[^\W_]+", body):
+        yield text.porter_stem(text.fold_diacritics(match[0].casefold())), match.start(), match.end()
+
+
+def _focus(body, terms, width):
+    """Prefer a compact passage covering several query terms over an early isolated match."""
+    # Only the latest occurrence of each term matters to a window ending here.
+    positions = {}
+    best, focus = (0, 0), 0
+    for term, start, end in _terms(body):
+        if term not in terms:
+            continue
+        positions.pop(term, None)
+        positions[term] = start
+        while len(positions) > 1 and end - next(iter(positions.values())) > width:
+            del positions[next(iter(positions))]
+        left = next(iter(positions.values()))
+        score = (len(positions), left - end)
+        if score > best:
+            best = score
+            focus = max(0, left - (width - (end - left)) // 4)
+    return focus
+
+
+def _excerpt(body, terms, width, reference=None):
+    """Keep a visible ellipsis at each omitted edge, including on single long lines."""
+    body = " ".join(body.split())
+    if len(body) <= width:
+        return body
+    inner = width - 2
+    focus = body.find(reference) - max(0, inner - len(reference)) // 4 if reference else _focus(body, terms, inner)
+    start = max(0, min(focus, len(body) - width + 1))
+    stop = start + width - int(start > 0)
+    if stop < len(body):
+        stop -= 1
+    return ("…" if start else "") + body[start:stop] + ("…" if stop < len(body) else "")
+
+
+def _recent(conn, selection, limit):
+    """Keep both ends of an exchange even after dozens of progress messages.
+
+    Seek to the tail of each matching session by (session, seq). Take one
+    exchange per session before filling with earlier work. A new session
+    containing only "continue" should not hide the task that preceded it.
+    """
+    where, params = selection
+    tails = conn.execute(
+        f"SELECT {_COLUMNS} FROM past_sessions s JOIN past_messages m ON m.id=("
+        f"SELECT m.id FROM past_messages m WHERE m.session=s.id AND {where} ORDER BY m.seq DESC LIMIT 1) "
+        "ORDER BY m.at IS NULL, m.at DESC, m.id DESC LIMIT ?", (*params, limit)).fetchall()
+    ranked = []
+    for depth in range(2):
+        previous = []
+        for last in tails:
+            request = last if last["role"] == "user" else _earlier(conn, last, selection, user=True)
+            if request:
+                ranked.append((request, "request"))
+            if last is not request:
+                ranked.append((last, "response"))
+            if depth == 0 and request and request["seq"] and len(ranked) < limit:
+                older = _earlier(conn, request, selection)
+                if older:
+                    previous.append(older)
+        tails = previous
+    return ranked
+
+
+def recall(store, query=None, *, harness=None, project=None, since=None, until=None,
+           limit=8, budget_tokens=1200, can_read=None):
+    """Rank exchanges and follow up to three explicit work references in a single snapshot."""
+    if isinstance(query, str) and not query.strip():
+        query = None
+    if project is not None and not isinstance(project, str):
+        raise ValueError("expected a working directory")
+    if project:
+        project = project.rstrip("/") or "/"
+    if query is None and (not project or not project.strip()):
+        raise ValueError("provide a query or the exact project directory to resume")
+    if query is not None and (not isinstance(query, str) or len(query) > 4000):
+        raise ValueError("recall requires a query of 1 to 4000 characters")
+    if not 1 <= limit <= 20 or not 1 <= budget_tokens <= 4000:
+        raise ValueError("expected limit 1–20 and budget 1–4000")
+    with store._snapshot() as conn:
+        selection = sessions._selection(harness, project, since, until, can_read, exact=True)
+        if not selection or not sessions._installed(conn):
+            return _empty(budget_tokens)
+        words = set(text.tokens(query or ""))
+        if not words and project:
+            return _pack(conn, selection, {}, _recent(conn, selection, limit), set(), limit, budget_tokens)
+        if not words:
+            return _empty(budget_tokens)
+        seeds = sessions._ranked_rows(conn, text.fts_query(query), selection, _CANDIDATES)
+        if not seeds:
+            return _empty(budget_tokens)
+        window = _window(conn, seeds, selection)
+        ranked = _rank(window, seeds, words)
+        return _pack(conn, selection, window, ranked, words, limit, budget_tokens)
+
+
+def _empty(budget, *, too_small=False):
+    note = "No quote fits this budget." if too_small else "No matching past conversation."
+    return (note if text.estimate_tokens(note) <= budget else "",
+            {"sessions": [], "status": "over_budget" if too_small else "no_match"})
+
+
+def _pack(conn, selection, window, ranked, words, limit, budget):
+    """Reserve space for complete citations. Only a displayed quote can open a linked exchange."""
+    hits, seen, earliest = [], set(), {}
+    linked = lookups = 0
+    terms = {term for word in words for term, _, _ in _terms(word)}
+    rendered = _HEADER
+    room = budget * 4
+    too_small = False
+    structured_room = 19_800  # leave space for the MCP response envelope
+
+    def add(row, reason, reference=None, via=None):
+        nonlocal rendered, too_small, structured_room
+        if row is None or row["id"] in seen or len(hits) >= limit:
+            return None
+        ref = f"{sessions._ref(row)}#{row['seq']}"
+        when = sessions._iso(row["at"])
+        label = f"later mention of {reference}" if reference else reason
+        prefix = f"\n\n{ref} · {when or '?'} · {row['role']} · {label}\n> "
+        available = room - len(rendered) - len(prefix)
+        if available < min(48, len(row["text"])):
+            too_small = True
+            return None
+        if threats.first_threat(row["text"]):
+            return None
+        snippet = _excerpt(row["text"], terms, min(available, 600), reference)
+        if reference and reference not in snippet:
+            return None
+        hit = dict(ref=ref, at=when, role=row["role"], project=row["project"],
+                   harness=row["harness"], reason=reason, snippet=snippet)
+        if reference:
+            hit.update(reference=reference, via=via)
+        size = len(json.dumps(hit, ensure_ascii=False)) + 2
+        if size > structured_room:
+            too_small = True
+            return None
+        structured_room -= size
+        hits.append(hit)
+        seen.add(row["id"])
+        rendered += prefix + snippet
+        return snippet
+
+    for row, reason in ranked:
+        if len(hits) >= limit or (hits and room - len(rendered) < 32):
+            break
+        excerpt = add(row, reason)
+        if not excerpt or not words or len(hits) >= limit:
+            continue
+        sources = [(row, excerpt)]
+        question = row["text"].rstrip().endswith("?")
+        reply = _answer(conn, row, selection)
+        if not reply and question and row["role"] == "assistant":
+            reply = window.get((row["session"], row["seq"] + 1))
+        # A matching assistant note can itself be midway through an exchange.
+        if reply and (question or row["role"] == "assistant" or reply["seq"] > row["seq"] + 1):
+            shown = add(reply, "reply")
+            if shown:
+                sources.append((reply, shown))
+        for source, shown in sources:
+            if not source["project"] or source["at"] is None:
+                continue
+            if lookups >= 12 or linked >= 3 or len(hits) >= limit:
+                break
+            references = sorted(set(_references(shown)) & set(_references(source["text"])),
+                                key=lambda ref: ("/" in ref, shown.index(ref)))
+            for reference in references:
+                key = source["project"], reference
+                if lookups >= 12 or linked >= 3 or len(hits) >= limit:
+                    break
+                # A newer prompt may quote an old ticket before the actual
+                # source ranks. An earlier source opens a wider time interval.
+                if key in earliest and source["at"] >= earliest[key]:
+                    continue
+                earliest[key] = source["at"]
+                lookups += 1
+                via = f"{sessions._ref(source)}#{source['seq']}"
+                for later in _follow(conn, source, reference, selection):
+                    if not add(later, "linked", reference, via):
+                        continue
+                    linked += 1
+                    if later["role"] == "assistant":
+                        add(_earlier(conn, later, selection, user=True), "request")
+                    add(_answer(conn, later, selection), "reply")
+                    if linked >= 3 or len(hits) >= limit:
+                        break
+    if not hits:
+        return _empty(budget, too_small=too_small)
+    return rendered, {"sessions": hits, "status": "quoted", "tokens": text.estimate_tokens(rendered)}

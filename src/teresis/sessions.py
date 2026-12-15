@@ -518,15 +518,44 @@ def _match_queries(query: str) -> tuple[str, str]:
     return " AND ".join('"' + t.replace('"', '""') + '"' for t in terms), _quoted(terms)
 
 
-def _fts_rows(conn, query: str, where: str, params: tuple, fetch: int):
+def _selection(harness, project, since, until, can_read, *, exact=False):
+    """Filter both indexed matches and their surrounding messages before ranking."""
+    allowed = _visible_harnesses(can_read)
+    if harness:
+        allowed = [harness] if harness in allowed else []
+    if not allowed:
+        return None
+    where = ["s.harness IN (%s)" % ",".join("?" * len(allowed))]
+    params = list(allowed)
+    if project:
+        where.append("s.project=?" if exact else "instr(coalesce(s.project,''), ?) > 0")
+        params.append(project)
+    if since is not None:
+        where.append("m.at >= ?")
+        params.append(parse_as_of(since, field="since"))
+    if until is not None:
+        where.append("m.at < ?")
+        params.append(parse_as_of(until, field="until"))
+    return " AND ".join(where), tuple(params)
+
+
+def _ranked_rows(conn, query, selection, fetch):
+    # Avoid running FTS5 snippet() for every row entering the top-k sorter, e.g.
+    # thousands of equally scored messages arriving in increasing date order.
+    where, params = selection
     return conn.execute(
-        "SELECT m.session, m.seq, m.role, m.at, s.harness, s.session_id, s.project, s.scope, s.title,"
-        " snippet(past_messages_fts, 0, '', '', '…', 48) AS snippet"
+        "SELECT m.id, m.session, m.seq, -bm25(past_messages_fts) AS score"
         " FROM past_messages_fts f JOIN past_messages m ON m.id = f.rowid"
         " JOIN past_sessions s ON s.id = m.session"
         f" WHERE past_messages_fts MATCH ? AND {where}"
-        " ORDER BY bm25(past_messages_fts), m.at DESC LIMIT ?",
+        " ORDER BY score DESC, m.at DESC, m.id LIMIT ?",
         (query, *params, fetch)).fetchall()
+
+
+def _hit(row, snippet):
+    return {"ref": f"{_ref(row)}#{row['seq']}", "harness": row["harness"],
+            "session_id": row["session_id"], "project": row["project"], "title": row["title"],
+            "at": _iso(row["at"]), "role": row["role"], "snippet": snippet}
 
 
 def search(store, query, *, harness=None, project=None, since=None, until=None,
@@ -535,42 +564,33 @@ def search(store, query, *, harness=None, project=None, since=None, until=None,
     query = (query or "").strip()
     if not query:
         return []
-    allowed = _visible_harnesses(can_read)
-    if harness and harness not in allowed:
-        return []
-    picked = [harness] if harness else allowed
-    if not picked:
-        return []
-    and_q, or_q = _match_queries(query)
     with store._snapshot() as conn:
-        if not _installed(conn):
+        selection = _selection(harness, project, since, until, can_read)
+        if not selection or not _installed(conn):
             return []
-        where, params = ["s.harness IN (%s)" % ",".join("?" * len(picked))], list(picked)
-        if project:
-            where.append("instr(coalesce(s.project,''), ?) > 0")
-            params.append(project)
-        if since is not None:
-            where.append("m.at >= ?")
-            params.append(parse_as_of(since, field="since"))
-        if until is not None:
-            where.append("m.at < ?")
-            params.append(parse_as_of(until, field="until"))
-        where_sql = " AND ".join(where)
-        rows = _fts_rows(conn, and_q, where_sql, params, limit * 8)
-        if not rows and and_q != or_q:
-            rows = _fts_rows(conn, or_q, where_sql, params, limit * 8)
-    hits, per_session = [], {}
-    for r in rows:
-        if per_session.get(r["session"], 0) >= 2:
-            continue
-        per_session[r["session"]] = per_session.get(r["session"], 0) + 1
-        snippet = " ".join((r["snippet"] or "").split())[:_SNIPPET_CHARS]
-        hits.append({"ref": f"{_ref(r)}#{r['seq']}", "harness": r["harness"],
-                     "session_id": r["session_id"], "project": r["project"], "title": r["title"],
-                     "at": _iso(r["at"]), "role": r["role"], "snippet": snippet})
-        if len(hits) >= limit:
-            break
-    return hits
+        for match in dict.fromkeys(_match_queries(query)):
+            rows = _ranked_rows(conn, match, selection, limit * 8)
+            if rows:
+                break
+        if not rows:
+            return []
+        ids, per_session = [], {}
+        for r in rows:
+            if per_session.get(r["session"], 0) >= 2:
+                continue
+            per_session[r["session"]] = per_session.get(r["session"], 0) + 1
+            ids.append(r["id"])
+            if len(ids) >= limit:
+                break
+        shown = conn.execute(
+            "SELECT m.id, m.seq, m.role, m.at, s.harness, s.session_id, s.project, s.title,"
+            " snippet(past_messages_fts, 0, '', '', '…', 48) AS snippet"
+            " FROM past_messages_fts f JOIN past_messages m ON m.id=f.rowid"
+            " JOIN past_sessions s ON s.id=m.session"
+            " WHERE past_messages_fts MATCH ? AND f.rowid IN (SELECT value FROM json_each(?))",
+            (match, json.dumps(ids)))
+        hits = {r["id"]: _hit(r, " ".join((r["snippet"] or "").split())[:_SNIPPET_CHARS]) for r in shown}
+        return [hits[mid] for mid in ids]
 
 
 def recent(store, *, harness=None, project=None, limit=10, can_read=None) -> list[dict]:

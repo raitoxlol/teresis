@@ -11,6 +11,74 @@ newest messages. The agent searches past sessions with `memory_sessions` and
 opens the conversation around any hit. Works with Hermes Agent; also works
 with Claude Code, Codex and Cursor through MCP.
 
+## Pick up work in another agent
+
+You open a new agent in the same project and type “continue”. The last
+session contains a request and dozens of progress messages. Give the agent
+the last request and the final reply together, even if one is many turns
+away from the other.
+
+```sh
+teresis sessions recall --project "$PWD"
+```
+
+Use the exact working directory recorded in the session. The agent can call
+`memory_sessions` with `{"op":"recall","project":"/work/atlas"}` over MCP,
+Hermes or HTTP. No saved goal, checkpoint or written handoff is required.
+Teresis takes the most recent exchange from each matching session before
+going back one more exchange. A request interrupted before the reply is
+still visible. It cannot tell whether an agent actually finished a task.
+
+If you know the topic, add it to the same call.
+
+```sh
+teresis sessions recall "Which database should handle invoices?" --project "$PWD"
+```
+
+For example, Claude Code replied “Postgres. See OPS-842.” You later changed
+the choice in Codex without mentioning invoices again. Here is what the next
+agent can read in one call.
+
+```text
+session://claude-code/source#0 · 2026-01-01T12:00:00Z · user · match
+> Which database should handle invoices?
+
+session://claude-code/source#1 · 2026-01-01T12:00:01Z · assistant · reply
+> Postgres. See OPS-842.
+
+session://codex/later#0 · 2026-01-02T12:00:00Z · user · later mention of OPS-842
+> OPS-842 changed again.
+
+session://codex/later#1 · 2026-01-02T12:00:01Z · assistant · reply
+> Use SQLite for offline support.
+```
+
+Open a quote with `teresis sessions show "session://codex/later#1"`.
+A later mention might be a proposal, a question or an abandoned experiment.
+Check the record before acting. Recall never updates a saved fact.
+`memory_ask` still only gives a count and a hint when saved memory has no answer.
+
+- With a query, recall ranks text matches and adjacent messages. Without a
+  project it can report direct hits across all readable projects. Pass
+  `--project` to keep every hit in one directory. Ordinary `search` still
+  accepts a substring.
+- Ticket IDs and relative file paths like `src/io/write.py` in visible
+  excerpts can lead to up to three later mentions in other sessions. This requires the same known
+  working directory, a later timestamp and an exact reference. Teresis
+  tries up to 12 references, checking up to 48 recent index matches per
+  reference. It never opens the files. Each additional message uses one slot.
+  Three newer sessions repeating the ticket can crowd out an older decision.
+  If that happens, set `--until` to the time of the first repeat and try again.
+- Use `--since`, `--until`, `--harness` or `--client` to narrow the results.
+  The same filters and grants apply to replies and later mentions.
+- The defaults are eight messages and 1,200 estimated tokens of rendered
+  text, including citations. Use `--limit` and `--budget` or the tool's
+  `limit` and `budget_tokens`. Excerpts are at most 600 characters. An
+  ellipsis marks omitted text. JSON also carries metadata outside the
+  text budget.
+
+[Reproduce the retrieval and latency measurements](../bench/session_recall.md).
+
 ## Try it
 
 ```console
@@ -77,7 +145,7 @@ forget is indexed on later syncs. Sync and forget are owner-only.
 
 ## Limits
 
-Keyword search only — no embeddings, so wording matters. An indexed message
+Recall needs matching words or a project directory. It uses no embeddings. An indexed message
 stays searchable when its transcript is later deleted or a Hermes turn is
 rewound, until you `forget` it. A Claude Code or Codex transcript that got
 shorter is indexed again from the start on the next sync. Only Claude Code, Codex and Hermes sessions are read.
