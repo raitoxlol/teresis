@@ -10,7 +10,7 @@ from . import brief
 from .rendering import prompt_label
 
 
-COMMANDS = ("resume", "checkpoint", "changes", "restore", "citations")
+COMMANDS = ("goal", "resume", "checkpoint", "changes", "restore", "citations")
 
 
 def add_parsers(sub, common):
@@ -43,6 +43,9 @@ def add_parsers(sub, common):
     restore.add_argument("id", help="retained earlier memory ID")
     restore.add_argument("--apply", metavar="TOKEN", help="copy the previewed text to a new version")
 
+    from . import goal_cli
+    goal_cli.parser(command("goal", "optional recurring work, local checks and approved guidance"))
+
 
 def _time(value):
     try:
@@ -73,19 +76,32 @@ def changes_text(data):
 
 def resume_text(report):
     lines = [f"Project · {prompt_label(report['scope'])}"]
+    if report.get("goals"):
+        from . import goal_cli
+        focus = goal_cli.focus_task(report)
+        if focus:
+            lines.extend(goal_cli.evidence_lines(focus))
+        for goal in report["goals"]:
+            lines.extend(goal_cli.lines(goal, shown=focus))
+        if report.get("more_goals"):
+            lines.append("More goals available through memory_goal list.")
     if report.get("next"):
         action = report["next"]
         lines.append(f"Next · {action['action']} {action['kind']} [{prompt_label(action['id'])}]")
+    if report.get("guidance"):
+        lines.append(report["guidance"]["text"])
     if "blocked" in report:
         blocked = report["blocked"]
-        lines.append(f"Needs a check · {blocked['total']}")
+        if blocked["total"]:
+            lines.append(f"Needs a check · {blocked['total']}")
         for item in blocked["items"]:
             reasons = ", ".join(r.replace("_", " ") for r in item["reasons"])
             lines.append(f"  [{prompt_label(item['id'])}] {reasons}")
         tasks = report["handoffs"]
-        lines.append(f"Open handoffs · {tasks['total']}")
+        if tasks["total"]:
+            lines.append(f"Open handoffs · {tasks['total']}")
         for item in tasks["items"]:
-            title = item["task"] or "supporting evidence changed"
+            title = item["task"] or ("goal work stopped" if item.get("stopped") else "supporting evidence changed")
             lines.append(f"  [{item['id']}] {item['action']} · {title}")
     if "changes" in report:
         lines.append(changes_text(report["changes"]))
@@ -126,6 +142,9 @@ def _citation_text(result):
 def run(project, args) -> int:
     if getattr(args, "markdown", False) and args.json:
         raise ValueError("choose either --markdown or --json")
+    if args.cmd == "goal":
+        from . import goal_cli
+        return goal_cli.run(project, args)
     if args.cmd == "citations":
         result = _check_document(project, args.document)
         text = _citation_text(result)

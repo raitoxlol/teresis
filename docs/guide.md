@@ -55,8 +55,12 @@ teresis context -s project/atlas -q "fix the migration" --no-inherit --no-backgr
 
 `--no-inherit` selects only `project/atlas`. `--no-background` keeps pins and task matches.
 Without a query, this combination returns only pins from that project. The budget covers the
-wrapper, headings, record lines and citations. A pin gets first priority. If a line cannot fit,
-Teresis skips it and tries the next record. If a block is missing, `blocks get review -s project/atlas`
+wrapper, headings, record lines and citations. Pins get first priority. If unrelated blocks fill
+the prompt, a fact matching at least two distinctive query terms can displace trailing unrelated
+blocks. The first standing record and matching blocks keep their places.
+
+Named blocks and the public text of structured lessons appear in full or are skipped. This keeps
+an exception at the end of a rule attached to the rule. If a block is missing, `blocks get review -s project/atlas`
 shows the saved text even when it is too large for the requested prompt.
 
 The JSON reply contains `context`, `tokens`, `budget_tokens` and `references`. Each reference
@@ -98,6 +102,8 @@ teresis blocks list -s project/atlas --no-inherit
   name and scope. Pass `append=True` to `set_block` to add a line.
 
 ## Return to a project
+
+For recurring work, [keep a goal across agent switches](persistent-goals.md). Resume shows the current brief, task owner, reported progress and pending checks. The owner can transfer a task and review proposed guidance in Studio.
 
 A checkpoint marks the records visible to you in one exact scope. Run this example in a
 fresh database. Keep `TERESIS_DB` set when you come back in another terminal.
@@ -1025,6 +1031,20 @@ opened, so upgrade Everett if `everett learn` prints a schema warning.
 ### Auto-capture trust
 
 Automatic extraction is off by default; the following behavior applies only when explicitly enabled.
+
+For example, after “I prefer whole milk in my tea” and “Actually, I prefer oat milk in my tea,”
+the next authorized agent sees oat milk. The earlier preference remains in history. This works
+for simple English corrections to an automatically saved preference and changes to a single
+number in the same statement. A correction to a pin or several possible matches goes to
+**Review**. With turn capture enabled, the original statement can still appear as past
+conversation while it awaits review. If a single message proposes competing values, both
+go to review and neither appears in automatic context.
+Use a key for rules you want to update explicitly.
+
+Stable message IDs let Teresis recognize retries. Comparable host times let it order late
+messages. Without either, Teresis cannot reliably distinguish a replay from a fresh change.
+It keeps a local digest of processed preference events to recognize retries after deletion.
+Deleting a preference leaves separately captured conversations and external backups intact.
 
 A phrase denylist always loses to new wrapper text, so auto-capture is an allowlist with provenance and a quarantine:
 

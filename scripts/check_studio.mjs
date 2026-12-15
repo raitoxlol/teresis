@@ -440,6 +440,44 @@ async function exercise(url) {
 
   await checkMergedHistory(p);
   await checkBlocks(p, peer);
+  await view(p, "resume");
+  await p.locator("#scope").selectOption("project/atlas");
+  await ready(p);
+  assert.equal(await button(p, "New goal").isVisible(), false);
+  await p.getByText("Optional workflows", {exact: true}).click();
+  await click(p, "New goal");
+  await p.getByLabel("What should stay true?").fill("Keep guide captions readable");
+  await p.getByLabel("Learn locally").check();
+  await click(p, "Create goal");
+  await click(p, "Progress & review");
+  await click(p, "Pause");
+  await p.locator(".review .badge").filter({hasText: "paused"}).waitFor();
+  await click(p, "Progress & review");
+  await click(p, "Resume goal");
+  await p.locator(".review .badge").filter({hasText: "active"}).waitFor();
+  // The demo has no external preview runner. Exercise a measured task in the
+  // actual panel, including its long digest at a narrow viewport.
+  await p.route("**/api/goals?*", async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.goal.tasks = [{id: "guide-b", title: "Guide B", owner: "writer", status: "planned",
+      reported: {done: "Rewrote guide B"}, finding: "Guide B · widest caption 396 px at 360 px (36 px over)",
+      suggestion: "Fix the overflow and recheck the updated draft at 360 px.",
+      evidence: {release: "web", check: "captions", width: 360, observed_at: 1800000000,
+        digest: "a".repeat(64), receipt: "b".repeat(32)}}];
+    await route.fulfill({response, json: data});
+  }, {times: 1});
+  await click(p, "Progress & review");
+  await p.getByText(/36 px over/).waitFor();
+  const viewport = p.viewportSize();
+  await p.setViewportSize({width: 360, height: 800});
+  await p.getByText("Check receipt", {exact: true}).click();
+  await p.getByText("a".repeat(64)).waitFor();
+  assert(await p.locator("#detail").evaluate(el => el.scrollWidth <= el.clientWidth), "Check receipt overflow");
+  await p.setViewportSize(viewport);
+  await click(p, "Compare examples");
+  await p.getByLabel("First option").fill("A single reading column");
+  await click(p, "Cancel");
 
   // Older stores can contain scopes with spaces. Keep their records reachable in Browse.
   await p.evaluate(async () => {

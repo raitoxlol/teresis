@@ -1,0 +1,74 @@
+         1140577 function calls in 1.048 seconds
+
+   Ordered by: cumulative time
+   List reduced from 202 to 35 due to restriction <35>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+       10    0.000    0.000    1.048    0.105 measure.py:82(<lambda>)
+       10    0.000    0.000    1.048    0.105 mcp.py:1131(call_tool)
+       10    0.000    0.000    1.048    0.105 mcp.py:1182(_call_tool)
+       10    0.002    0.000    1.047    0.105 store.py:2802(context)
+       10    0.010    0.001    0.724    0.072 store.py:1798(recall)
+       10    0.025    0.003    0.370    0.037 store.py:1960(_rank_once)
+       10    0.118    0.012    0.335    0.033 store.py:3437(_expand_entities)
+       30    0.008    0.000    0.260    0.009 store.py:2830(fill)
+       45    0.008    0.000    0.164    0.004 store.py:573(_q)
+     1810    0.005    0.000    0.146    0.000 store.py:2853(candidates)
+       10    0.002    0.000    0.142    0.014 store.py:2357(_rank_lexical_indexed)
+       45    0.129    0.003    0.129    0.003 {method 'fetchall' of 'sqlite3.Cursor' objects}
+     5689    0.082    0.000    0.127    0.000 memory.py:78(from_row)
+     2231    0.011    0.000    0.101    0.000 rendering.py:84(recorded_line)
+     2241    0.003    0.000    0.094    0.000 store.py:2822(injectable)
+     2241    0.009    0.000    0.091    0.000 provenance.py:240(injectable)
+       20    0.055    0.003    0.069    0.003 classical.py:181(bm25_score)
+       10    0.059    0.006    0.062    0.006 store.py:2077(_trigram_scores)
+       10    0.001    0.000    0.061    0.006 classical.py:328(rm3_scores)
+     9521    0.055    0.000    0.055    0.000 {method 'search' of 're.Pattern' objects}
+     2231    0.006    0.000    0.049    0.000 rendering.py:66(memory_content)
+       40    0.000    0.000    0.047    0.001 classical.py:316(top_rows)
+   218117    0.045    0.000    0.045    0.000 {method 'get' of 'dict' objects}
+     8934    0.013    0.000    0.039    0.000 rendering.py:38(prompt_text)
+       10    0.001    0.000    0.037    0.004 store.py:2571(abstain_weak)
+      252    0.037    0.000    0.037    0.000 {method 'execute' of 'sqlite3.Connection' objects}
+     2241    0.002    0.000    0.036    0.000 threats.py:63(first_threat)
+       22    0.021    0.001    0.034    0.002 heapq.py:537(nlargest)
+     5689    0.006    0.000    0.031    0.000 __init__.py:304(loads)
+      450    0.001    0.000    0.030    0.000 text.py:161(term_set)
+     4472    0.005    0.000    0.025    0.000 rendering.py:47(prompt_label)
+    35736    0.024    0.000    0.024    0.000 {method 'sub' of 're.Pattern' objects}
+       20    0.000    0.000    0.022    0.001 __init__.py:605(__init__)
+     2241    0.012    0.000    0.022    0.000 provenance.py:103(structural_injected)
+       20    0.000    0.000    0.022    0.001 __init__.py:682(update)
+
+
+         1140577 function calls in 1.048 seconds
+
+   Ordered by: internal time
+   List reduced from 202 to 25 due to restriction <25>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+       45    0.129    0.003    0.129    0.003 {method 'fetchall' of 'sqlite3.Cursor' objects}
+       10    0.118    0.012    0.335    0.033 store.py:3437(_expand_entities)
+     5689    0.082    0.000    0.127    0.000 memory.py:78(from_row)
+       10    0.059    0.006    0.062    0.006 store.py:2077(_trigram_scores)
+       20    0.055    0.003    0.069    0.003 classical.py:181(bm25_score)
+     9521    0.055    0.000    0.055    0.000 {method 'search' of 're.Pattern' objects}
+   218117    0.045    0.000    0.045    0.000 {method 'get' of 'dict' objects}
+      252    0.037    0.000    0.037    0.000 {method 'execute' of 'sqlite3.Connection' objects}
+       10    0.025    0.003    0.370    0.037 store.py:1960(_rank_once)
+    35736    0.024    0.000    0.024    0.000 {method 'sub' of 're.Pattern' objects}
+       22    0.021    0.001    0.034    0.002 heapq.py:537(nlargest)
+     8934    0.013    0.000    0.039    0.000 rendering.py:38(prompt_text)
+       20    0.013    0.001    0.022    0.001 {built-in method _collections._count_elements}
+    77270    0.013    0.000    0.013    0.000 classical.py:318(rank)
+     4084    0.012    0.000    0.020    0.000 text.py:56(_stem)
+     2241    0.012    0.000    0.022    0.000 provenance.py:103(structural_injected)
+    65646    0.011    0.000    0.011    0.000 {built-in method builtins.max}
+     2231    0.011    0.000    0.101    0.000 rendering.py:84(recorded_line)
+    63908    0.011    0.000    0.011    0.000 {built-in method builtins.min}
+    60000    0.011    0.000    0.011    0.000 {built-in method math.log2}
+    85284    0.011    0.000    0.011    0.000 {built-in method builtins.len}
+     5689    0.010    0.000    0.022    0.000 decoder.py:340(decode)
+       10    0.010    0.001    0.724    0.072 store.py:1798(recall)
+     1819    0.010    0.000    0.010    0.000 heapq.py:330(merge)
+    44840    0.009    0.000    0.014    0.000 {built-in method builtins.isinstance}

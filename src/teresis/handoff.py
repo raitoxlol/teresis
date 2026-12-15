@@ -227,17 +227,38 @@ def _review(conn, offer, client, operation, args):
     return saved
 
 
-def _tasks(store, scope):
+def _checked_title(store, row):
+    """Reuse only content checks on identical inputs. Never cache text, grants or workflow state."""
+    task = Memory(row["id"], row["scope"], row["kind"], row["task"],
+                  source=row["source"], meta=json.loads(row["meta"] or "{}"))
+    title = rendering.trim(rendering.prompt_text(_task_text(task)), 160)
+    key = hashlib.sha256(json.dumps([task.id, task.scope, task.kind, task.source, row["meta"],
+                                     row["task_sha256"], title], ensure_ascii=False).encode()).digest()
+    checked = store._checked_offers
+    if key in checked:
+        checked.move_to_end(key)
+    else:
+        if not _safe_task(task) or threats.first_threat(title) or secrets.contains_secret(title):
+            return None
+        checked[key] = None
+        if len(checked) > 2048:
+            checked.popitem(last=False)
+    return title
+
+
+def _tasks(store, scope, task_id=None, *, states=None):
     """Stream safe, current offers and their latest attempt in deterministic order."""
     from .decisions import support_reader
 
     if not store._q("SELECT 1 FROM sqlite_master WHERE type='table' AND name='handoffs'"):
         return
     now = store._read_time()
-    support = support_reader(store, now)
+    support = support_reader(store, now) if states is None else states.get
     # Drive the join from the small set of offers. Otherwise the timeline
     # index can make SQLite visit every ordinary memory in the project.
-    rows = store._conn.execute("""
+    ids = (task_id,) if isinstance(task_id, str) else task_id or ()
+    target = "AND h.task_id IN (" + ",".join("?" for _ in ids) + ")" if ids else ""
+    rows = store._conn.execute(f"""
         SELECT h.*, m.id, m.scope, m.kind, m.source, m.meta, m.content AS task,
                a.artifact_id, a.content, a.sha256, a.status, a.checked_by
         FROM handoffs h CROSS JOIN memories m ON h.task_id=m.id
@@ -245,22 +266,19 @@ def _tasks(store, scope):
             SELECT MAX(attempt) FROM handoff_artifacts WHERE task_id=h.task_id)
         WHERE m.scope=? AND m.superseded_by IS NULL AND m.deleted_at IS NULL
           AND (m.expires_at IS NULL OR m.expires_at>?)
-        ORDER BY m.created_at, m.id
-    """, (scope, now))
+        {target} ORDER BY m.created_at, m.id
+    """, (scope, now, *ids))
     for row in rows:
         if not isinstance(row["task"], str) or row["task_sha256"] != digest(row["task"]):
             continue
-        task = Memory.from_row(dict(row, content=row["task"]))
-        if not _safe_task(task):
+        title = _checked_title(store, row)
+        if title is None:
             continue
         status = "planned"
         if row["artifact_id"] is not None:
             status = row["status"] if _intact(row, row) else "failed"
-        blocked = support(task.id) is False
-        title = rendering.trim(rendering.prompt_text(_task_text(task)), 160)
-        if threats.first_threat(title) or secrets.contains_secret(title):
-            continue
-        yield {"id": task.id, "task": None if blocked else title,
+        blocked = support(row["id"]) is False
+        yield {"id": row["id"], "task": None if blocked else title,
                "mode": _mode(row), "status": status, "accepted_by": row["accepted_by"],
                "offered_by": row["offered_by"], "needs_recheck": blocked, "artifact_id": row["artifact_id"]}
 
@@ -270,12 +288,16 @@ def _done(item):
 
 
 def _action(item, client, writable):
+    if item.get("stopped"):
+        return "wait"
     if item["needs_recheck"]:
         return "inspect"
     if _done(item):
         return "done"
     if not writable:
         return "read"
+    if item.get("waiting"):
+        return "wait"
     worker = item["accepted_by"]
     reviewer = item["mode"] == "review" and item["offered_by"] == client
     if not worker:
@@ -289,7 +311,7 @@ def _action(item, client, writable):
     return "wait"
 
 
-def inbox(store, scope, client, *, writable, state="open", limit=20, offset=0):
+def inbox(store, scope, client, *, writable, state="open", limit=20, offset=0, states=None):
     """Caller holds the grant-checked read snapshot. Never expose artifact text or digests."""
     if state not in ("open", "done", "all"):
         raise ValueError("state must be open, done or all")
@@ -300,12 +322,28 @@ def inbox(store, scope, client, *, writable, state="open", limit=20, offset=0):
     items = []
     total = used = 0
     next_step = None
-    for item in _tasks(store, scope):
+    from . import continuation, goals
+    linked = goals.inbox_bindings(store._conn, scope)
+    for item in _tasks(store, scope, states=states):
+        binding = linked.get(item["id"])
+        if binding and not _done(item):
+            if binding["stopped"]:
+                item.update(needs_recheck=True, task=None, stopped=True)
+            elif binding["waiting"]:
+                item["waiting"] = True
         if state != "all" and _done(item) != (state == "done"):
             continue
         total += 1
         item["action"] = _action(item, client, writable)
-        if next_step is None and item["action"] not in ("read", "wait", "done"):
+        continuing = binding and item["action"] in ("submit", "retry")
+        if binding and binding["release"] and item["action"] in ("submit", "retry", "review", "verify"):
+            check = continuation.evidence(store._conn, item["id"], binding["goal"], binding["release"], item["artifact_id"])
+            item["action"] = continuation.action(item["action"], check)
+            if check:
+                item["finding"] = continuation.finding(check)
+        if ((next_step is None or (continuing and next_step["action"] == "accept")
+                or (item["action"] == "repair" and next_step["action"] in ("check", "submit", "retry")))
+                and item["action"] not in ("read", "wait", "done")):
             next_step = {"kind": "handoff", "id": item["id"], "action": item["action"]}
         if total <= offset or len(items) >= limit or used >= 18_000:
             continue
@@ -361,6 +399,18 @@ def run(store, scope, client, operation, args):
     supported = support(store, task_id)
     if operation in ("accept", "submit", "verify", "approve", "reject") and supported is False:
         raise ValueError("the declared task basis needs recheck")
+    if operation == "resume":
+        from . import goals
+        try:
+            goals.guard(store, task)
+        except ValueError:
+            return dict(id=task_id, task=None, mode=mode, offered_by=offer["offered_by"],
+                        accepted_by=offer["accepted_by"], needs_recheck=True, status="blocked",
+                        expected_sha256=None, artifact_id=None)
+    if operation in ("accept", "submit", "verify", "approve", "reject"):
+        from . import goals
+        goals.guard(store, task)
+    before = conn.total_changes
     worker = offer["accepted_by"]
     if operation == "accept":
         if mode == "review" and client == offer["offered_by"]:
@@ -374,6 +424,7 @@ def run(store, scope, client, operation, args):
     if operation == "submit":
         if worker != client:
             raise PermissionError("only the worker who accepted the task may submit its artifact")
+        goals.check_submission(store, task_id, client, args.get("task_version"))
         current = _submit(conn, offer, args["content"])
     elif operation == "verify":
         current = _verify(conn, offer, args["artifact_id"], client)
@@ -391,6 +442,14 @@ def run(store, scope, client, operation, args):
                 artifact["feedback"] = note
     else:
         artifact = {"status": "planned", "artifact_id": None}
+    if conn.total_changes != before and operation in ("accept", "submit", "verify", "approve", "reject"):
+        goals.record_action(store, task_id, client, operation, artifact)
+    if operation == "resume" and supported is not False and artifact["status"] not in _DONE and goals.installed(conn):
+        from . import continuation
+        link = conn.execute("SELECT g.id,g.release FROM goal_tasks t JOIN goals g ON g.id=t.goal WHERE t.task=?",
+                            (task_id,)).fetchone()
+        if link and (check := continuation.evidence(conn, task_id, link["id"], link["release"], artifact["artifact_id"])):
+            artifact["evidence"] = check
     return {"id": task_id, "task": _task_text(task), "offered_by": offer["offered_by"], "mode": mode,
             "accepted_by": worker, "needs_recheck": supported is False,
             "expected_sha256": offer["expected_sha256"] if mode == "digest" else None,

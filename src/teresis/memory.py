@@ -52,6 +52,14 @@ def revision_of(memory_id: str, scope: str, kind: str, key: str | None, content:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
+# SELECT * on the current memories table. Check column names before
+# positional decoding so older schemas and partial projections still work.
+_ROW_COLUMNS = [
+    "id", "scope", "kind", "key", "content", "tags", "meta", "source", "importance", "pinned", "content_hash",
+    "created_at", "updated_at", "accessed_at", "access_count", "expires_at", "superseded_by", "superseded_at", "deleted_at",
+]
+
+
 @dataclass
 class Memory:
     id: str
@@ -77,6 +85,13 @@ class Memory:
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "Memory":
+        if isinstance(row, sqlite3.Row) and row.keys() == _ROW_COLUMNS:
+            (mid, scope, kind, key, content, tags, meta, source, importance, pinned, _, created, updated,
+             accessed, count, expires, superseded, replaced, deleted) = row
+            return cls(mid, scope, kind, content, key, (tags or "").split(),
+                       {} if not meta or meta == "{}" else json.loads(meta),
+                       source, importance, bool(pinned), created, updated, accessed, count,
+                       expires, superseded, replaced, deleted)
         d = dict(row)
         d.pop("content_hash", None)
         d.pop("rowid", None)

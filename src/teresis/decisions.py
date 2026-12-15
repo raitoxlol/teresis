@@ -345,13 +345,14 @@ def impact(store, scope, source_id, *, replace_with=None, limit=20, offset=0):
             "more": end < total, "next_offset": end if end < total else None}
 
 
-def review_queue(store, scope, *, state="blocked", limit=20, offset=0):
+def review_queue(store, scope, *, state="blocked", limit=20, offset=0, states=None):
     """Current obligations in one scope, including losses caused only by elapsed time."""
     if state not in ("blocked", "supported", "all"):
         raise ValueError("state must be blocked, supported or all")
     _validate_page(limit, offset)
     now = store._read_time()
-    states = live_states(store, [scope], now=now)
+    if states is None:
+        states = live_states(store, [scope], now=now)
     subjects = sorted((mid for mid, ok in states.items() if state == "all" or ok == (state == "supported")),
                       key=lambda mid: (states[mid], mid))
     page = subjects[offset:offset + limit]

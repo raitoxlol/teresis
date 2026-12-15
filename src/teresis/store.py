@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import heapq
 import json
 import logging
@@ -255,6 +256,7 @@ class MemoryStore:
         self.reranker = _embed.reranker_from_env() if reranker == "env" else reranker
         self.w = weights or Weights()
         self._index_terms: OrderedDict[str, tuple[str, ...]] = OrderedDict()
+        self._checked_offers: OrderedDict[bytes, None] = OrderedDict()
         if (override := os.environ.get("TERESIS_WEIGHTS")) and weights is None:
             try:  # e.g. TERESIS_WEIGHTS={entity_hop: 0.25} for A/B benchmarking
                 self.w = replace(self.w, **json.loads(override))
@@ -449,6 +451,7 @@ class MemoryStore:
             self._term_cache.clear()
             T.porter_stem.cache_clear()
             self._index_terms.clear()
+            self._checked_offers.clear()
             self._stats_cache.clear()
             self._scope_index_cache.clear()
             self._shared_docs.clear()
@@ -503,7 +506,7 @@ class MemoryStore:
                     if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='index_changes'").fetchone():
                         cols = {r[1] for r in self._conn.execute("PRAGMA table_info(index_changes)")}
                         if not {"tag", "deleted"} <= cols:
-                            for trig in ("index_changes_trim", "index_mem_replace", "index_mem_rekey",
+                            for trig in ("index_changes_trim", "index_mem_replace", "index_mem_rekey", "index_mem_source",
                                          "index_mem_insert", "index_mem_delete", "index_mem_update"):
                                 self._conn.execute(f"DROP TRIGGER IF EXISTS {trig}")
                             self._conn.execute("DROP TABLE index_changes")
@@ -1256,6 +1259,7 @@ class MemoryStore:
         self._term_cache.clear()  # forgotten words do not stay behind in memory
         T.porter_stem.cache_clear()
         self._index_terms.clear()
+        self._checked_offers.clear()
         self._stats_cache.clear()
         self._scope_index_cache.clear()
         self._shared_docs.clear()
@@ -1982,7 +1986,7 @@ class MemoryStore:
             if w.fts > 0 and (fq := T.fts_query(query)):
                 idx = self._get_scope_index(base_where, base_params)
                 if idx is not None:
-                    fts_ch, cos_ch, phrase_ch, rm3_ch = self._rank_lexical_indexed(fq, query, idx, n)
+                    fts_ch, cos_ch, phrase_ch, rm3_ch = self._lexical_scores(fq, query, idx, n)
                     if fts_ch:
                         channels["fts"] = fts_ch
                     if cos_ch:
@@ -2059,7 +2063,7 @@ class MemoryStore:
                 * ((1 - w.recency) + w.recency * recency)
                 * tboost
                 * ((1 - w.importance / 2) + w.importance * mem.importance)
-                * strength_prior(mem.meta or {})
+                * (strength_prior(mem.meta) if mem.meta else 1.0)
                 * (1 + w.access * math.log1p(mem.access_count))
                 * (w.pinned_boost if mem.pinned else 1.0)
                 * (1 + w.answer_type if asks_time and _STATES_TIME.search(mem.content) else 1.0)
@@ -2079,7 +2083,9 @@ class MemoryStore:
         threshold = self.w.min_trigram_overlap
         need = max(1, math.ceil(threshold * len(grams) - 1e-9))
         hits = []
-        if idx is not None and tq.isascii():
+        if idx is not None and idx.total >= 64 and tq.isascii() and len(grams) < 256:
+            hits, native = idx.trigram_hits([g[1:-1] for g in grams], need, n)
+        elif idx is not None and tq.isascii():
             # Each ASCII phrase is one three-character token. FTS5 gives a
             # document one vote for substring membership, regardless of frequency.
             needles = [g[1:-1] for g in grams]
@@ -2234,7 +2240,7 @@ class MemoryStore:
 
     @staticmethod
     def _has_change_window(c):
-        if c.execute("SELECT 1 FROM sqlite_master WHERE name='index_mem_update'").fetchone() is None:
+        if c.execute("SELECT count(*) FROM sqlite_master WHERE name IN ('index_mem_update','index_mem_source')").fetchone()[0] != 2:
             return False
         cols = {r[1] for r in c.execute("PRAGMA table_info(index_changes)")}
         return {"tag", "deleted"} <= cols
@@ -2353,6 +2359,24 @@ class MemoryStore:
         while len(cache) > 4 or sum(i.nbytes for i in cache.values() if i is not None) > _embed.VECTOR_CACHE_BYTES:
             cache.popitem(last=False)
         return hits
+
+    def _lexical_scores(self, fq, query, idx, n):
+        """Share pure lexical work until a change in this visible index. Callers only read the maps."""
+        if idx.total < 512 or n > 128:
+            return self._rank_lexical_indexed(fq, query, idx, n)
+        key = (n, hashlib.sha256(fq.encode("utf-8", "surrogatepass")).digest(),
+               hashlib.sha256(query.encode("utf-8", "surrogatepass")).digest())
+        cache = idx.lexical_scores
+        if key in cache:
+            cache.move_to_end(key)
+            return cache[key]
+        scores = self._rank_lexical_indexed(fq, query, idx, n)
+        # Bound retained entries by both request count and index size, including small sibling scopes.
+        if any(scores):
+            cache[key] = scores
+            while len(cache) > 12 or sum(len(s) for hit in cache.values() for s in hit) > min(4800, idx.total):
+                cache.popitem(last=False)
+        return scores
 
     def _rank_lexical_indexed(
         self,
@@ -2674,10 +2698,12 @@ class MemoryStore:
 
     @staticmethod
     def _ordered_rows(c: sqlite3.Connection, scopes: Sequence[str], where: str, params: Sequence[Any], *,
-                      chronological: bool = False, prompt_only: bool = False) -> Iterator[sqlite3.Row]:
+                      chronological: bool = False, prompt_only: bool = False,
+                      preview: bool = False) -> Iterator[sqlite3.Row]:
         # One cursor per index range. SQLite can otherwise sort every matching
         # row before producing even a short prompt, especially after ANALYZE.
-        sql = f"SELECT m.*, m.rowid FROM memories m WHERE m.scope=? AND {where}"
+        fields = "m.id,m.kind,m.content,m.meta,m.scope,m.pinned,m.importance,m.updated_at" if preview else "m.*"
+        sql = f"SELECT {fields}, m.rowid FROM memories m WHERE m.scope=? AND {where}"
         if chronological:
             sql += " ORDER BY m.created_at DESC, m.id DESC"
             streams = (c.execute(sql, [scope, *params]) for scope in scopes)
@@ -2775,12 +2801,16 @@ class MemoryStore:
         own packet stage."""
         active, aparams = self._active_sql("m")
         scope_sql, sparams = self._scope_filter(scope, inherit, shadowed_user_keys=shadowed_user_keys)
+        # Seek both kind groups of the browse index for pins, then use the
+        # separate key index. ANALYZE averages pinned and unpinned counts
+        # together, so hint that a pin is rare even in a single large scope.
         rows = self._q(
-            "SELECT * FROM memories m WHERE m.kind != 'episode'"
-            " AND (m.pinned=1 OR (m.scope IN ('user', ?) AND m.key IS NOT NULL AND m.key != ''))"
-            f" AND {active} AND {scope_sql}"
-            " ORDER BY m.pinned DESC, m.importance DESC, m.created_at ASC, m.id LIMIT ?",
-            [profile_user_scope, *aparams, *sparams, int(limit)],
+            f"WITH allowed AS (SELECT * FROM memories m WHERE m.kind != 'episode' AND {active} AND {scope_sql})"
+            f" SELECT * FROM allowed WHERE unlikely(pinned=1) AND {_CONTEXT_KIND} IN (0,1)"
+            " UNION ALL SELECT * FROM allowed WHERE pinned!=1 AND scope IN ('user', ?)"
+            " AND key IS NOT NULL AND key != ''"
+            " ORDER BY pinned DESC, importance DESC, created_at ASC, id LIMIT ?",
+            [*aparams, *sparams, profile_user_scope, int(limit)],
         )
         return [Memory.from_row(r) for r in rows]
 
@@ -2807,7 +2837,8 @@ class MemoryStore:
     ) -> str:
         """Build a prompt of whole records, counting the wrapper, headings and citations.
 
-        Pins get first choice. Disable background to return only pins and task matches.
+        Pins get first choice. Trailing unrelated blocks may yield to the first strong fact.
+        Disable background to return only pins and task matches.
         If supplied, references receives the id, revision, scope and section of each
         included record, in prompt order. Only these records get access credit.
         """
@@ -2818,6 +2849,7 @@ class MemoryStore:
             return ""
 
         from .decisions import support_reader
+        from .evidence import standing_cuts
 
         def injectable(m: Memory) -> bool:
             return support(m.id) is not False and _prov.injectable(m.kind, m.content, m.meta, m.source)[0]
@@ -2825,22 +2857,42 @@ class MemoryStore:
         query = (query or "").strip()
         fragments = [opening]
         chosen: set[str] = set()
+        standing: list[Memory] = []
         min_line = len("\n- [] Recorded:  (id )")
 
         def fill(section: str, heading: str, memories: Iterable[Memory]) -> None:
             nonlocal remaining
             prefix = f"\n{heading}:" if heading else ""
-            if remaining < len(prefix) + min_line:
+            can_swap = section == "relevant" and len(standing) > 1
+            if not can_swap and remaining < len(prefix) + min_line:
                 return
             for m in memories:
                 if m.id in chosen or not chosen.isdisjoint(_corrections(m)):
                     continue
                 if m.id in parents and parents[m.id] not in chosen:
                     continue
-                line = _rendering.recorded_line(m, max_chars=1200, show_source=True)
+                line = _rendering.recorded_line(m, max_chars=_rendering.context_limit(m), show_source=True)
                 fragment = f"{prefix}\n{line}"
                 if len(fragment) > remaining:
-                    continue
+                    if not can_swap:
+                        continue
+                    # Keep the opening and first heading. Commit a shorter standing section
+                    # only when the full direct fact fits, including its own heading.
+                    room = remaining
+                    for cut in standing_cuts(query, m, standing):
+                        room += len(fragments[cut + 1])
+                        if len(fragment) <= room:
+                            break
+                    else:
+                        continue
+                    remaining = room
+                    del fragments[cut + 1:]
+                    chosen.difference_update(pin.id for pin in standing[cut:])
+                    if references is not None:
+                        del references[cut - len(standing):]
+                if section == "standing":
+                    standing.append(m)
+                can_swap = False
                 fragments.append(fragment)
                 remaining -= len(fragment)
                 prefix = ""
@@ -2852,9 +2904,22 @@ class MemoryStore:
 
         def candidates(c: sqlite3.Connection, pinned: bool) -> Iterator[Memory]:
             rows = self._ordered_rows(c, scopes, f"m.pinned=? AND {active}", [pinned, *aparams],
-                                      prompt_only=prompt_only)
+                                      prompt_only=prompt_only, preview=True)
             for row in rows if pinned else islice(rows, 200):
-                if row["id"] not in chosen and injectable(m := Memory.from_row(row)):
+                if row["id"] in chosen:
+                    continue
+                # Reject only provably oversized rows. The date has at least
+                # one year digit; source, key and extra notes can only add text.
+                # Projected lessons may lose a search suffix when displayed.
+                room = remaining - min_line - len(" 1-01-01")
+                if (len(row["content"]) + len(row["kind"]) + len(row["id"]) > room
+                        and not (row["kind"] in ("lesson", "candidate") and row["meta"] != "{}")):
+                    body = _rendering.prompt_text(row["content"])
+                    if (min(_rendering.CONTEXT_CHARS, len(body)) + len(_rendering.prompt_label(row["kind"]))
+                            + len(_rendering.prompt_label(row["id"])) > room):
+                        continue
+                full = c.execute("SELECT * FROM memories WHERE rowid=?", [row["rowid"]]).fetchone()
+                if injectable(m := Memory.from_row(full)):
                     yield m
 
         with self._snapshot() as c:
@@ -3450,17 +3515,28 @@ class MemoryStore:
         found = sorted({key for key, _ in cands})
         if not found:
             return scored
-        # Every readable link of those keys, read once: mentions and explicitness come from these rows
-        # only (entities.mentions/explicit are database-wide). CROSS JOIN and the "+" make SQLite walk
+        # Mentions and explicitness come from readable links only (the
+        # entities table is database-wide). CROSS JOIN and the "+" make SQLite walk
         # the readable memories and look up each one's links; left to itself it probes every readable
         # memory once per key, and starting from the keys would also pay for unreadable rows.
         explicit = "me.explicit" if self._link_explicit else "0"
-        linked = self._q(
-            f"SELECT me.memory_id, me.entity_key, me.weight, {explicit} AS explicit FROM memories m"
-            f" CROSS JOIN memory_entities me ON me.memory_id=m.id"
-            f" WHERE +me.entity_key IN ({','.join('?' * len(found))}) AND {base_where}",
-            [*found, *base_params],
-        )
+        scan = (" FROM memories m CROSS JOIN memory_entities me ON me.memory_id=m.id"
+                f" WHERE +me.entity_key IN ({','.join('?' * len(found))}) AND {base_where}")
+        sql = f"SELECT me.memory_id, me.entity_key, me.weight, {explicit} AS explicit" + scan
+        params = [*found, *base_params]
+        top = scored[0].score or 1.0
+        # A short prefix gives a lower bound on readable mentions. Skip an
+        # inferred edge only if even weight 1 cannot reach the cutoff. Use
+        # the scoring expression itself so ties survive (16 by default).
+        peak = max(0.0, max(sc for _, sc in cands)) * w.entity_hop
+        cutoff = next((count for count in range(2, 65)
+                       if peak * (1.0 / math.log2(count)) < top * 0.05), None)
+        if cutoff is not None and len(params) < 500:
+            sql += (f" AND ({explicit} OR +me.entity_key NOT IN ("
+                    "SELECT entity_key FROM (SELECT me.entity_key" + scan + " LIMIT 64)"
+                    " GROUP BY entity_key HAVING count(*) >= ?))")
+            params = [*params, *params, cutoff]
+        linked = self._q(sql, params)
         mentions = Counter(r["entity_key"] for r in linked)
         stated = {r["entity_key"] for r in linked if r["explicit"]}
         for key, sc in cands:
@@ -3468,7 +3544,6 @@ class MemoryStore:
                 anchors[key] = max(anchors.get(key, 0.0), sc)
         if not anchors:
             return scored
-        top = scored[0].score or 1.0
         by_id = {m.id: m for m in scored}
         best: dict[str, tuple[float, str]] = {}
         for r in linked:

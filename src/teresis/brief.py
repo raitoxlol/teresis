@@ -74,8 +74,17 @@ def _open_work(report):
 def resume_markdown(report: dict) -> str:
     """Render Project.resume without looking up any additional records."""
     parts = [f"# Project handover · {_code(report['scope'])}", f"As of {_utc(report['as_of'])}"]
+    if report.get("goals"):
+        from .goal_cli import evidence_lines, focus_task, lines
+        focus = focus_task(report)
+        if focus:
+            parts.extend(_text(line) for line in evidence_lines(focus))
+        parts.append("## Ongoing goals")
+        parts.extend("\n".join("- " + _text(line) for line in lines(goal, shown=focus)) for goal in report["goals"])
     if "blocked" in report:
         parts.extend(_open_work(report))
+    if report.get("guidance"):
+        parts.append(_text(report["guidance"]["text"]))
     if "changes" in report:
         parts.append(_changes(report["changes"]))
     if rows := report["highlights"]:

@@ -36,6 +36,11 @@ END;
 CREATE TRIGGER IF NOT EXISTS index_mem_delete AFTER DELETE ON memories BEGIN
     INSERT INTO index_changes(rid, deleted) VALUES(old.rowid, 1);
 END;
+-- Changing the source can exclude an otherwise unchanged row from ordinary recall.
+CREATE TRIGGER IF NOT EXISTS index_mem_source AFTER UPDATE OF source ON memories
+WHEN old.source IS NOT new.source BEGIN
+    INSERT INTO index_changes(rid) VALUES(new.rowid);
+END;
 CREATE TRIGGER IF NOT EXISTS index_mem_update AFTER UPDATE OF rowid, oid, _rowid_, id, scope, kind,
     content, tags, key, expires_at, created_at, deleted_at, superseded_at, superseded_by ON memories
 WHEN old.rowid IS NOT new.rowid OR old.id IS NOT new.id OR old.scope IS NOT new.scope

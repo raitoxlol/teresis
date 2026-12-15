@@ -163,6 +163,10 @@ async function resumeView(read) {
         <button class="quiet" data-view="browse">Browse all ${icon("arrow")}</button>
         <button class="quiet" data-action="citations">${icon("review")}Check citations</button>
       </div>
+      ${data.goals?.length ? goalOverview(data.goals) :
+        `<details><summary>Optional workflows</summary>
+         <p class="subtle">Track recurring work across agents in this project.</p>
+         ${goalButton("create", "New goal")}</details>`}
     </section>
     ${checkpointPanel(data.checkpoints)}
   </div>`;

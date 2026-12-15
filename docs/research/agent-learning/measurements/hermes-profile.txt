@@ -1,0 +1,74 @@
+         803853 function calls in 0.714 seconds
+
+   Ordered by: cumulative time
+   List reduced from 228 to 35 due to restriction <35>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+       10    0.000    0.000    0.720    0.072 hermes.py:592(prefetch)
+       10    0.000    0.000    0.719    0.072 hermes.py:571(build_packet)
+       10    0.000    0.000    0.718    0.072 evidence.py:478(build_packet)
+       10    0.005    0.001    0.717    0.072 evidence.py:515(_populate)
+       20    0.002    0.000    0.588    0.029 store.py:1798(recall)
+       20    0.033    0.002    0.572    0.029 store.py:1960(_rank_once)
+       20    0.004    0.000    0.252    0.013 store.py:2357(_rank_lexical_indexed)
+       40    0.095    0.002    0.122    0.003 classical.py:181(bm25_score)
+       20    0.002    0.000    0.105    0.005 classical.py:328(rm3_scores)
+       20    0.099    0.005    0.103    0.005 store.py:2077(_trigram_scores)
+     5191    0.065    0.000    0.102    0.000 memory.py:78(from_row)
+       80    0.001    0.000    0.081    0.001 classical.py:316(top_rows)
+       46    0.037    0.001    0.059    0.001 heapq.py:537(nlargest)
+       61    0.000    0.000    0.047    0.001 store.py:573(_q)
+   210436    0.041    0.000    0.041    0.000 {method 'get' of 'dict' objects}
+      640    0.001    0.000    0.030    0.000 evidence.py:529(gate_reason)
+      640    0.001    0.000    0.029    0.000 evidence.py:327(trust_gate)
+      640    0.003    0.000    0.028    0.000 provenance.py:240(injectable)
+      640    0.004    0.000    0.028    0.000 evidence.py:211(_relevance_with_terms)
+      201    0.026    0.000    0.026    0.000 {method 'execute' of 'sqlite3.Connection' objects}
+     5191    0.005    0.000    0.025    0.000 __init__.py:304(loads)
+     5191    0.008    0.000    0.024    0.000 strength.py:40(prior)
+       20    0.017    0.001    0.023    0.001 classical.py:154(tfidf_cosine)
+       10    0.000    0.000    0.023    0.002 store.py:2769(standing)
+     4028    0.022    0.000    0.022    0.000 {method 'search' of 're.Pattern' objects}
+   128693    0.022    0.000    0.022    0.000 classical.py:318(rank)
+       61    0.021    0.000    0.021    0.000 {method 'fetchall' of 'sqlite3.Cursor' objects}
+       34    0.012    0.000    0.021    0.001 {built-in method builtins.sorted}
+     5191    0.009    0.000    0.018    0.000 decoder.py:340(decode)
+       20    0.005    0.000    0.017    0.001 classical.py:247(phrase_scores)
+      732    0.009    0.000    0.017    0.000 text.py:40(tokens)
+      567    0.002    0.000    0.016    0.000 evidence.py:431(_add)
+      423    0.000    0.000    0.016    0.000 evidence.py:268(other_entity)
+      423    0.002    0.000    0.015    0.000 evidence.py:247(_name_pairs)
+      784    0.001    0.000    0.015    0.000 threats.py:63(first_threat)
+
+
+         803853 function calls in 0.714 seconds
+
+   Ordered by: internal time
+   List reduced from 228 to 25 due to restriction <25>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+       20    0.099    0.005    0.103    0.005 store.py:2077(_trigram_scores)
+       40    0.095    0.002    0.122    0.003 classical.py:181(bm25_score)
+     5191    0.065    0.000    0.102    0.000 memory.py:78(from_row)
+   210436    0.041    0.000    0.041    0.000 {method 'get' of 'dict' objects}
+       46    0.037    0.001    0.059    0.001 heapq.py:537(nlargest)
+       20    0.033    0.002    0.572    0.029 store.py:1960(_rank_once)
+      201    0.026    0.000    0.026    0.000 {method 'execute' of 'sqlite3.Connection' objects}
+     4028    0.022    0.000    0.022    0.000 {method 'search' of 're.Pattern' objects}
+   128693    0.022    0.000    0.022    0.000 classical.py:318(rank)
+       61    0.021    0.000    0.021    0.000 {method 'fetchall' of 'sqlite3.Cursor' objects}
+       20    0.017    0.001    0.023    0.001 classical.py:154(tfidf_cosine)
+       34    0.012    0.000    0.021    0.001 {built-in method builtins.sorted}
+     5191    0.009    0.000    0.018    0.000 decoder.py:340(decode)
+      732    0.009    0.000    0.017    0.000 text.py:40(tokens)
+     5191    0.008    0.000    0.024    0.000 strength.py:40(prior)
+    10382    0.008    0.000    0.013    0.000 strength.py:36(_count)
+    49295    0.007    0.000    0.007    0.000 {built-in method builtins.len}
+      423    0.007    0.000    0.010    0.000 evidence.py:226(_words)
+      868    0.006    0.000    0.010    0.000 ranking.py:43(_ascii_fts_terms)
+     5191    0.005    0.000    0.025    0.000 __init__.py:304(loads)
+    29230    0.005    0.000    0.007    0.000 {built-in method builtins.isinstance}
+     5251    0.005    0.000    0.008    0.000 {built-in method builtins.sum}
+    23907    0.005    0.000    0.005    0.000 {method 'append' of 'list' objects}
+       10    0.005    0.001    0.717    0.072 evidence.py:515(_populate)
+       20    0.005    0.000    0.017    0.001 classical.py:247(phrase_scores)

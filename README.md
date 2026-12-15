@@ -116,6 +116,9 @@ Codex and Hermes sessions already on this machine so any connected agent can
 search past conversations and open the exact exchange.
 [Past sessions](docs/past-sessions.md).
 
+For recurring work, [persistent goals](docs/persistent-goals.md) can also carry progress and
+checks across restarts. Try the [offline example](examples/persistent_goals.py). Learning is opt-in and experimental.
+
 ## How it works
 
 <p align="center">
@@ -154,7 +157,8 @@ What you get:
 | **Safe by default** | API keys, tokens and passwords are redacted before storage. Recalled memory is marked as records, not instructions. |
 | **Many agents at once** | WAL mode and short write transactions. The tests run four processes writing together. |
 
-Design notes and the retrieval math are in [docs/how-it-works.md](docs/how-it-works.md).
+Read [how retrieval works](docs/how-it-works.md) or
+[what ten memory projects taught us about agent switches](docs/research/memory-core/README.md).
 
 ## See what your agents remember
 

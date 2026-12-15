@@ -87,7 +87,21 @@ class Project:
             origin = provenance.ASSISTANT_TOOL if self.client else provenance.USER_TOOL
             return restore.apply(self.store, self.scope, source_id, token, client=self.client, agent=agent, origin=origin)
 
-    def resume(self, *, since: str | None = None, limit: int = 5) -> dict:
+    def goal(self, operation: str, **data) -> dict:
+        """Operate on one persistent responsibility within this project's grants."""
+        from . import goals
+        from . import learning
+        if operation in learning.OPERATIONS:
+            return learning.run(self, {"id": data.get("id")}, operation, data)
+        return goals.run(self, operation, data)
+
+    def goal_context(self, goal_id: str, *, family: str, model="", host="", budget=300, task=None) -> dict:
+        """Host-only, versioned context selection within existing project grants."""
+        from . import learning
+        return learning.context(self, {"id": goal_id}, family=family, model=model, host=host, budget=budget, task=task)
+
+    def resume(self, *, since: str | None = None, limit: int = 5, include_goals: bool = True,
+               goal_model: str = "", goal_host: str = "") -> dict:
         """Pins and recent work, optionally with changes. Named clients also see actionable receipts."""
         if type(limit) is not int or not 1 <= limit <= 8:
             raise ValueError("limit must be an integer from 1 to 8")
@@ -95,8 +109,9 @@ class Project:
             result = {"scope": self.scope, "as_of": self.store._read_time()}
             shown = set()
             if self.client:
-                blocked = decisions.review_queue(self.store, self.scope, limit=limit)
-                tasks = handoff.inbox(self.store, self.scope, self.client, writable=writable, limit=limit)
+                states = decisions.live_states(self.store, [self.scope], now=result["as_of"])
+                blocked = decisions.review_queue(self.store, self.scope, limit=limit, states=states)
+                tasks = handoff.inbox(self.store, self.scope, self.client, writable=writable, limit=limit, states=states)
                 next_step = tasks.pop("next", None)
                 if blocked["items"]:
                     next_step = {"kind": "decision", "id": blocked["items"][0]["id"], "action": "inspect"}
@@ -106,6 +121,20 @@ class Project:
                 changes = checkpoints.changes(self.store, self.scope, since, client=self.client, limit=limit)
                 result["changes"] = changes
                 shown.update(row["id"] for row in changes["items"])
+            from . import goals
+            step = result.get("next") or {}
+            focus = step["id"] if step.get("kind") == "handoff" and step["action"] != "inspect" else None
+            if include_goals and (active := goals._resume(self, limit, writable=writable, focus=focus)):
+                result["goals"] = active
+                if focus:
+                    for goal in active:
+                        task = next((t for t in goal["tasks"] if t["id"] == step["id"] and t.get("family")), None)
+                        if task:
+                            guidance = self.goal_context(goal["id"], family=task["family"], task=task["id"],
+                                                         model=goal_model, host=goal_host)
+                            if guidance["text"]:
+                                result["guidance"] = guidance
+                            break
             facts = checkpoints.highlights(self.store, self.scope, limit=limit + len(shown))
             result["highlights"] = [row for row in facts if row["id"] not in shown][:limit]
             return result

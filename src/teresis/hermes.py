@@ -83,6 +83,11 @@ DEFAULTS: Dict[str, Any] = {
     "extra_scopes": "",        # comma-separated scopes also searched on recall; empty: this profile only
     "share_user_scope": False,  # True: USER facts live in the shared "user" scope (other profiles and MCP agents see them)
     "client": "",              # owner-registered client id (teresis clients): hold this profile to its grants
+    "goal_id": "",
+    "goal_task": "",
+    "goal_family": "",
+    "goal_model": "",
+    "goal_host": "",
     "prefetch_k": 16,
     "prefetch_budget_tokens": 1500,
     "prefetch_linked": False,
@@ -357,8 +362,8 @@ def _min_score(config: Dict[str, Any], default: float = 0.45) -> float:
         return default
 
 
-def _openai_schemas(client=None) -> List[Dict[str, Any]]:
-    return [{"name": t["name"], "description": t["description"], "parameters": t["inputSchema"]} for t in (TOOLS + WORKFLOW_TOOLS if client else TOOLS)]
+def _openai_schemas(tools) -> List[Dict[str, Any]]:
+    return [{"name": t["name"], "description": t["description"], "parameters": t["inputSchema"]} for t in tools]
 
 
 class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
@@ -391,6 +396,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._last_reasons: Dict[str, str] = {}  # id -> why it was injected (from the packet's reason codes)
         self._prev_reasons: Dict[str, str] = {}
         self._last_packet: Optional[_evidence.Packet] = None
+        self._last_goal = None
         self._last_error = ""
         self._turn_author = ""
         self._init_error = ""
@@ -494,6 +500,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._server = Server(self._store, default_scope=self._read_scopes, scope_guard=self._scope_allowed,
                               client=self._client)
         self._server.profile_user_scope = self._profile_user_scope
+        self._server.goal_model = self._config["goal_model"]
+        self._server.goal_host = self._config["goal_host"]
         # Feedback identity comes from this provider (profile + session), never from tool arguments.
         self._server.reporter = lambda: (f"hermes/{self._identity}", self._session_id)
         self._server.workflow_writes = self._write_enabled and not self._store.read_only
@@ -594,9 +602,19 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._last_ids = []
         self._last_reasons = {}
         self._last_packet = None
+        self._last_goal = None
+        self._last_error = ""
         if not self._store:
             return ""
         try:
+            if (self._client and _clients.is_project_scope(self._scope) and isinstance(query, str)
+                    and query.strip().casefold().rstrip(".!") in ("continue", "resume", "pick up where we left off")):
+                report, details = self._goal_resume()
+                if report is not None:
+                    if report:
+                        self._last_count = 1 + len(details.get("references", []))
+                        self._last_goal = self._goal_fingerprint(report, details)
+                    return report
             packet = self.build_packet(query)
         except Exception as exc:
             # Do not inject a synthetic warning line: sync_turn can capture text outside the
@@ -610,6 +628,112 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._last_ids = packet.ids
         self._last_reasons = {it.id: _evidence.injected_note(it) for it in packet.memories}
         return packet.text
+
+    def _goal_resume(self):
+        """A launcher pin takes precedence over an existing, unambiguous assignment."""
+        from . import continuation, goal_cli
+        from .project import Project
+        from .rendering import INJECT_LEAD, trim
+        from .text import estimate_tokens
+
+        budget = int(self._config["prefetch_budget_tokens"])
+        if budget <= 0 or int(self._config["prefetch_k"]) <= 0:
+            return "", {}
+        self._refresh_grants()
+        project = Project(self._store, self._scope, self._client, read_only=not self._server.workflow_writes)
+        with project._access() as writable:
+            if not self._scope_allowed(self._scope):
+                return "", {}
+            gid = self._config["goal_id"] or None
+            task = self._config["goal_task"] or None
+            pinned = bool(gid and task)
+            if not pinned:
+                choices = continuation.assignments(project, gid, task)
+                if len(choices) > 1:
+                    parts = [INJECT_LEAD, "Choose a task to continue. Use memory_goal show with its goal and task IDs."]
+                    for row in choices:
+                        line = f"Goal [{row['goal']}] · task [{row['task']}] · {trim(row['title'], 80)}"
+                        if estimate_tokens("\n".join([*parts, line])) > budget:
+                            break
+                        parts.append(line)
+                    if len(parts) < 4:
+                        return "", {}
+                    return "\n".join(parts), {"result": "Multiple assignments are open. No task was selected."}
+                if choices:
+                    gid, task = choices[0]["goal"], choices[0]["task"]
+                elif not gid:
+                    return None, {}
+            goal = project.goal("show", id=gid, **({"task": task} if task else {}))
+            if goal["status"] != "active":
+                return "", {}
+            details = dict(goal=gid, version=goal["version"], result=(
+                "The host selected this ongoing goal for a continuation request." if pinned or not task
+                else "This is the only current assignment for this client in the selected project or goal."))
+            family = self._config["goal_family"]
+            parts = [INJECT_LEAD]
+            if task:
+                if not goal["tasks"]:
+                    return "", {}
+                current = goal["tasks"][0]
+                details.update(task=task, task_version=current["version"])
+                family = family or current.get("family")
+                if not writable or current["owner"] != self._client:
+                    current.pop("suggestion", None)
+                    family = None
+                title = current.get("title", "Needs review" if current["needs_recheck"] else current["status"])
+                parts.append(f"Task [{task}] · {title} · {current['owner'] or 'unassigned'} · v{current['version']}")
+                progress = current.get("reported", {})
+                if progress.get("waiting"):
+                    parts.append("Waiting for · " + progress["waiting"])
+                elif current["status"] == "artifact_verified":
+                    parts.append("Draft submitted. Awaiting independent review or verification.")
+                if check := current.get("evidence"):
+                    parts.extend(goal_cli.evidence_lines(current))
+                    if check["receipt"]:
+                        details["receipt"] = check["receipt"]
+                    if check.get("previous_receipt"):
+                        details["previous_receipt"] = check["previous_receipt"]
+                    if check.get("newer_plan") and progress.get("next_check"):
+                        parts.append("Reported next check · " + progress["next_check"])
+                # Never deliver a check without its citation, or leave out a stop condition.
+                if estimate_tokens("\n".join(parts)) > budget:
+                    return "", {}
+                lines = [f"Goal [{gid}] · {goal['outcome']}"]
+                for field, label in (("done", "Reported"), ("failed", "Tried"), ("next_check", "Next check")):
+                    if progress.get(field) and not (field == "next_check" and check and check.get("newer_plan")):
+                        lines.append(f"{label} · {progress[field]}")
+                lines.append("Measure · " + goal["metric"])
+            else:
+                lines = goal_cli.lines(goal)
+            for line in lines:
+                if estimate_tokens("\n".join([*parts, line])) > budget:
+                    break
+                parts.append(line)
+            if len(parts) == 1:
+                return "", {}
+            report = "\n".join(parts)
+            room = budget - estimate_tokens(report + "\n")
+            if family and room > 0:
+                evidence = project.goal_context(gid, family=family, task=task,
+                                                model=self._server.goal_model, host=self._server.goal_host,
+                                                budget=min(room, 300))
+                if evidence["text"]:
+                    report += "\n" + evidence["text"].removeprefix(INJECT_LEAD + "\n")
+                    details.update({k: v for k, v in evidence.items() if k in ("variant", "policy", "references")})
+            return report, details
+
+    @staticmethod
+    def _goal_fingerprint(report, details):
+        return hashlib.sha256(json.dumps([report, details], sort_keys=True).encode()).digest()
+
+    def _why_goal(self):
+        try:
+            report, details = self._goal_resume()
+            if report and self._goal_fingerprint(report, details) == self._last_goal:
+                return json.dumps(details)
+        except (PermissionError, ValueError):
+            pass
+        return json.dumps({"result": "The earlier context is no longer available."})
 
     def recall_status(self):
         if not self._last_count or _RecallStatus is None:
@@ -738,7 +862,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         return {k: v for k, v in {"platform": self._platform, "profile": self._identity,
                                   "author": self._turn_author, "client": self._client}.items() if v}
 
-    def _store_explicit(self, c: "_extract.Candidate", scope: str, source: str) -> bool:
+    def _store_explicit(self, c: "_extract.Candidate", scope: str, source: str, source_event=None,
+                        *, ambiguous=False) -> bool:
         """A person said it with a strong marker: store (or promote) it as a standing memory."""
         sid = self._session_id
         meta = {**self._origin_meta(), "session_id": sid, "origin": _prov.USER_TYPED, "trust": "human",
@@ -747,6 +872,18 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if cand is not None and _review.requires_review(cand):
             # Session-end candidates are approved only by review: a repeat is one more sighting.
             return self._store_candidate(c, scope, source, human=True, quarantine_only=True)
+        if c.kind == "preference" and source_event is not None and (cand is None or ambiguous):
+            from . import hermes_preferences
+            indexer = self._capture_indexer
+            with self._store.transaction() as db:
+                outcome = hermes_preferences.save(self._store, db, c, scope, meta, source_event,
+                                                  indexer.owner if indexer else None, ambiguous=ambiguous)
+                if outcome == "review":
+                    return self._store_candidate(c, scope, source, human=True, quarantine_only=True)
+            if outcome is not None:
+                if indexer and outcome not in ("skipped", "duplicate"):
+                    indexer.wake.set()
+                return outcome not in ("skipped", "duplicate")
         if cand is not None:
             origin = self._origin_meta()
             if cand.meta.get("profile"):  # the learning profile keeps ownership of its embedding
@@ -811,23 +948,29 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         return True
 
     def _save_extracted(self, text: str, source: str, *, human: bool = False,
-                        quarantine_only: bool = False) -> List[str]:
+                        quarantine_only: bool = False, source_event=None) -> List[str]:
         """Extract claims. Explicitly marked human statements are stored; everything else is quarantined.
 
         ``human`` must come from the trust gate. Without it nothing is promoted by marker and
         nothing counts toward corroboration.
         """
         saved = []
-        for c in _extract.extract(text):
+        candidates = _extract.extract(text)
+        conflicts = set()
+        if human and source_event and len(candidates) > 1:
+            from . import hermes_preferences
+            conflicts = hermes_preferences.conflicts(candidates)
+        for c in candidates:
             if _threats.first_threat(c.content):
                 continue  # an instruction aimed at the agent is not a fact about the user
             scope = self._user_scope if c.kind == "preference" else self._scope
             if not self._may_write(scope):
                 continue
             try:
-                ok = (self._store_explicit(c, scope, source) if (human and c.explicit and not quarantine_only)
-                      else self._store_candidate(c, scope, source, human=human,
-                                                 quarantine_only=quarantine_only))
+                if human and c.explicit and not quarantine_only:
+                    ok = self._store_explicit(c, scope, source, source_event, ambiguous=c.content in conflicts)
+                else:
+                    ok = self._store_candidate(c, scope, source, human=human, quarantine_only=quarantine_only)
                 if ok:
                     saved.append(c.content)
             except Exception as exc:
@@ -853,14 +996,14 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if learn:
             trusted, _ = self._turn_is_human(turn_author, user_content, turn_origin)
             self._session_learn.observe(sid, user_content, human and trusted)
-        if (turn_author or {}).get("name"):
-            self._turn_author = str(turn_author["name"])
+        self._turn_author = str((turn_author or {}).get("name") or "")
         try:
             sid = session_id or self._session_id
             user_msg, current, prior = _capture.current_turn(messages, user_content)
             refusal = authored.casefold().strip(" .!?").replace("’", "'") in {
                 "no", "don't", "cancel", "cancel that", "stop", "undo"}
             extract_allowed = True
+            saved = None
             if (_truthy(self._config["capture_turns"]) and self._may_write(self._scope) and
                     (refusal or not _is_trivial(authored) or not _is_trivial(assistant_content))):
                 origin = _prov.USER_TYPED if human else _prov.SYSTEM_TURN
@@ -894,7 +1037,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             if human and extract_allowed and _truthy(self._config["auto_extract"]):
                 if session_id:
                     self._session_id = session_id
-                self._save_extracted(authored, "hermes:auto-extract", human=True)
+                self._save_extracted(authored, "hermes:auto-extract", human=True,
+                                     source_event=(saved.id if saved else None, user_msg, (turn_author or {}).get("id")))
                 if learn:
                     self._session_learn.mark_extracted(sid, authored)
         except Exception as exc:
@@ -987,9 +1131,14 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 
     # -- tools -------------------------------------------------------------
     def get_tool_schemas(self) -> List[Dict[str, Any]]:
-        return _openai_schemas(self._config.get("client"))
+        if self._server:
+            self._refresh_grants()
+            return _openai_schemas(self._server.tool_schemas())
+        return _openai_schemas(TOOLS + WORKFLOW_TOOLS if self._config.get("client") else TOOLS)
 
     def _why_packets(self) -> str:
+        if self._last_goal:
+            return self._why_goal()
         this_ids = list(self._last_ids)
         prev_ids = [i for i in self._prev_ids if i not in set(this_ids)]
         failure = ""
@@ -1097,7 +1246,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 
     # -- setup -------------------------------------------------------------
     def get_config_schema(self) -> List[Dict[str, Any]]:
-        return [
+        fields = [
             {"key": "db_path", "description": "SQLite file. Empty = $HERMES_HOME/teresis/memory.db, private to this "
              "profile. 'shared' = the standalone Teresis store your MCP agents and other profiles use: $TERESIS_DB, else "
              "$XDG_DATA_HOME/teresis/memory.db, else ~/.local/share/teresis/memory.db.",
@@ -1108,6 +1257,11 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             {"key": "client", "description": "Owner-registered client id (see `teresis clients`). When set, this "
              "profile reads and writes only the scopes the owner granted that id; revokes apply on the next turn. "
              "Empty = no grant check (single-owner use).", "default": ""},
+            {"key": "goal_id", "description": "Optional goal pin. Continue can also find a unique assignment in this named client's project.", "default": ""},
+            {"key": "goal_task", "description": "Optional linked handoff ID. Stops guidance after a change of brief.", "default": ""},
+            {"key": "goal_family", "description": "Exact task family for approved project examples.", "default": ""},
+            {"key": "goal_model", "description": "Pinned model@revision for tested formats. Empty uses the default.", "default": ""},
+            {"key": "goal_host", "description": "Versioned host and capability fingerprint.", "default": ""},
             {"key": "share_user_scope", "description": "Keep USER facts in the shared 'user' scope so other profiles and "
              "MCP agents on the same database see them. Off = they stay in this profile's own scope.",
              "type": "boolean", "default": False},
@@ -1155,6 +1309,11 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
              "Lexical search normalizes the best hit, so also require a distinctive shared term.",
              "type": "number", "default": 0.45, "minimum": 0, "maximum": 1},
         ]
+
+        if not self._config.get("client") and not any(self._config.get(f["key"]) for f in fields
+                                                     if f["key"].startswith("goal_")):
+            return [f for f in fields if not f["key"].startswith("goal_")]
+        return fields
 
     def save_config(self, values: Dict[str, Any], hermes_home: str) -> None:
         from hermes_cli.config import save_config

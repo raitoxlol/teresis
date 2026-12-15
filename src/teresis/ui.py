@@ -32,7 +32,7 @@ from .text import error_text
 
 _STUDIO = importlib.resources.files(__package__) / "studio"
 _SCRIPT = "\n".join((_STUDIO / name).read_text(encoding="utf-8")
-                    for name in ("studio.js", "editor.js", "views.js"))
+                    for name in ("studio.js", "editor.js", "goals.js", "views.js"))
 _SCRIPT_HASH = base64.b64encode(hashlib.sha256(_SCRIPT.encode()).digest()).decode()
 _STYLE = (_STUDIO / "studio.css").read_text(encoding="utf-8")
 _STYLE_HASH = base64.b64encode(hashlib.sha256(_STYLE.encode()).digest()).decode()
@@ -115,6 +115,13 @@ def _project_read(store, path, qs):
     from . import brief
 
     project = store.project(scope)
+    if path == "/api/goals":
+        _only_fields(qs, "scope", "id")
+        gid = qs.get("id")
+        with store._snapshot():
+            return {"goal": project.goal("show", id=gid), **project.goal("review", id=gid),
+                    "queue": project.goal("queue", id=gid),
+                    "history": project.goal("history", id=gid, latest=True, limit=12)}
     if qs.get("brief", "0") not in ("0", "1"):
         raise ValueError("brief must be 0 or 1")
     if path == "/api/changes":
@@ -159,6 +166,12 @@ def _project_post(store, path, body):
         _only_fields(body, "scope", "text")
         return project.check_citations(parse(body.get("text")))
     operation = body.get("operation")
+    if path == "/api/goals":
+        if operation not in ("create", "edit", "pause", "activate", "close", "link", "transfer",
+                             "progress", "steer", "choice", "learn", "approve", "reject", "revoke", "exclude",
+                             "publish", "revert", "dismiss", "preview"):
+            raise ValueError("unsupported Studio goal operation")
+        return project.goal(operation, **{k: v for k, v in body.items() if k not in ("operation", "scope")})
     if path == "/api/checkpoints":
         _only_fields(body, "operation", "scope", "name")
         if operation == "save":
@@ -459,7 +472,7 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
                     self._send(200, (_STUDIO / asset).read_bytes(), _ASSETS[asset])
                 elif path == "/api/stats":
                     self._json({**store.stats(), "review": len(_review.queue(store)), "version": __version__, "demo": demo})
-                elif path in ("/api/resume", "/api/changes", "/api/ask"):
+                elif path in ("/api/resume", "/api/changes", "/api/ask", "/api/goals"):
                     self._json(_project_read(store, path, qs))
                 elif path in ("/api/memories", "/api/timeline", "/api/review", "/api/conflicts"):
                     self._json(_list_items(store, path, qs))
@@ -503,6 +516,10 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
                             " GROUP BY scope ORDER BY n DESC, scope"))
                         for name in checkpoints.saved_scopes(store):
                             counts.setdefault(name, 0)
+                        from . import goals
+                        if goals.installed(conn):
+                            for row in conn.execute("SELECT DISTINCT scope FROM goals WHERE status!='closed'"):
+                                counts.setdefault(row[0], 0)
                     choices = [{"scope": name, "n": n} for name, n in counts.items()]
                     for choice in choices:
                         if not clients.is_project_scope(choice["scope"]):
@@ -578,7 +595,7 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
                         raise PermissionError("the practice project already has sample sessions")
                     from . import sessions as _sess
                     return self._json(_sess.sync(store))
-                if path in ("/api/checkpoints", "/api/restore", "/api/citations", "/api/blocks"):
+                if path in ("/api/checkpoints", "/api/restore", "/api/citations", "/api/blocks", "/api/goals"):
                     if url.query:
                         raise ValueError("put the request fields in the JSON body")
                     if path == "/api/blocks":

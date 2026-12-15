@@ -118,6 +118,8 @@ def _open_store(args):
                 raise ValueError("no database to reopen this pair in")
             return MemoryStore(path, embedder=None, reranker=None)
         if (args.cmd in ("ask", "why", "get", "timeline", "history", "conflicts", "resume", "changes", "citations")
+                or (args.cmd == "goal" and args.operation in ("list", "show", "history", "queue", "review",
+                                                              "context", "evaluate", "preview", "metrics"))
                 or (args.cmd == "handoff" and args.operation in ("list", "resume"))
                 or (args.cmd == "blocks" and args.action in ("list", "get"))
                 or (args.cmd == "decision" and args.operation != "record")
@@ -134,7 +136,7 @@ def _open_store(args):
             return MemoryStore(path, read_only=True, embedder=None, reranker=None)
         if args.cmd == "dream":
             return MemoryStore(args.db, read_only=True, embedder=None, reranker=None)
-        if args.cmd in ("checkpoint", "decision", "handoff") or (args.cmd == "blocks" and args.action == "delete"):
+        if args.cmd in ("checkpoint", "decision", "handoff", "goal") or (args.cmd == "blocks" and args.action == "delete"):
             return MemoryStore(args.db, embedder=None, reranker=None)
         return MemoryStore(args.db)
     except OSError as exc:
@@ -454,6 +456,15 @@ def _backup(args) -> int:
                 dst = sqlite3.connect(str(tmp))
                 try:
                     src.backup(dst)
+                    # A restored copy must not deliver learned material or start duplicate jobs automatically.
+                    from . import goals
+                    if goals.installed(dst):
+                        with dst:
+                            dst.execute("UPDATE goals SET status='paused',version=version+1 WHERE status='active'")
+                            if dst.execute("SELECT 1 FROM sqlite_master WHERE name='learn_versions'").fetchone():
+                                dst.execute("UPDATE learn_versions SET status='tested' WHERE status='active'")
+                            if dst.execute("SELECT 1 FROM sqlite_master WHERE name='learn_policies'").fetchone():
+                                dst.execute("UPDATE learn_policies SET status='tested' WHERE status='active'")
                     check = dst.execute("PRAGMA quick_check").fetchone()[0]
                 finally:
                     dst.close()
@@ -585,7 +596,6 @@ def build_parser() -> argparse.ArgumentParser:
                    help="use owner-granted scopes for direct memory and vault commands")
     p.add_argument("--version", action="version", version=f"teresis {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
-    project_cli.add_parsers(sub, common)
 
     r = sub.add_parser("remember", help="store a memory", parents=[common])
     r.add_argument("content")
@@ -712,6 +722,7 @@ def build_parser() -> argparse.ArgumentParser:
     rel.add_argument("-s", "--scope", action="append",
                      help="read scope (repeatable). Default: hermes/default and user")
 
+    project_cli.add_parsers(sub, common)
     sub.add_parser("stats", help="store statistics", parents=[common])
     m = sub.add_parser("maintain", help="purge expired/deleted, optimize indexes", parents=[common])
     m.add_argument("--vacuum", action="store_true")
@@ -728,6 +739,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("serve", help="run the MCP server on stdio", parents=[common])
     s.add_argument("-s", "--scope", action="append",
                    help="default scope (repeatable: writes use the first, recall searches all)")
+    s.add_argument("--goal-model", default="", help="trusted pinned model@revision for approved goal context")
+    s.add_argument("--goal-host", default="", help="versioned host capabilities for goal context")
     s.add_argument("--all-profiles", action="store_true",
                    help="admin: also reach private hermes/<profile> memories (default: shared scopes only)")
     s.add_argument("--client", metavar="ID",
@@ -749,6 +762,7 @@ def build_parser() -> argparse.ArgumentParser:
             w.add_argument("--expected-sha256", help="accepted UTF-8 artifact digest")
             w.add_argument("--artifact-id", help="artifact receipt to verify or inspect")
             w.add_argument("--content", help="UTF-8 text artifact to submit")
+            w.add_argument("--task-version", type=int, help="current goal task version for a returning worker")
             w.add_argument("--sha256", help="digest of the draft you reviewed")
             w.add_argument("--feedback", help="requested changes when rejecting a draft")
         else:
@@ -1215,7 +1229,7 @@ def main(argv: list[str] | None = None) -> int:
             server = Server(store, default_scope=args.scope, client=clean_id(args.client))
             if args.cmd == "handoff" and args.operation == "list":
                 server.workflow_writes = True  # Show the actions the client's grants permit next.
-            fields = ("operation", "scope", "id", "expected_sha256", "artifact_id", "content",
+            fields = ("operation", "scope", "id", "task_version", "expected_sha256", "artifact_id", "content",
                       "basis", "changed_id", "replace_with", "after", "state", "limit", "offset", "sha256", "feedback")
             payload = {k: getattr(args, k) for k in fields if getattr(args, k, None) is not None}
             _, result = server.call_tool("memory_" + args.cmd, payload)
@@ -1409,7 +1423,7 @@ def main(argv: list[str] | None = None) -> int:
                     mark = " explicit" if e["explicit"] else ""
                     print(f"{e['memories']:4}  {e['name']}  [{e['kind']}{mark}]")
         elif args.cmd == "dream":
-            report = dream.digest(store, scope=args.scope or None, days=args.days, limit=args.limit)
+            report = dream.digest(store, scope=args.scope or None, days=args.days, limit=args.limit, owner=True)
             print(json.dumps(report, indent=2) if args.json else dream.format_text(report))
         elif args.cmd == "conflicts":
             _conflicts(store, args)
@@ -1424,8 +1438,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.client:
                 g = _clients.load(store, args.client)  # an unregistered client is refused before serving
                 scopes = scopes or g.scopes or ["global"]
-            Server(store, default_scope=scopes or ["global"], allow_private=args.all_profiles,
-                   client=args.client).serve()
+            server = Server(store, default_scope=scopes or ["global"], allow_private=args.all_profiles,
+                            client=args.client)
+            server.goal_model, server.goal_host = args.goal_model, args.goal_host
+            server.serve()
         elif args.cmd == "http":
             from .http import serve
 
