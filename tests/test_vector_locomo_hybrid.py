@@ -13,6 +13,32 @@ except ImportError:
 
 @unittest.skipIf(np is None, "optional NumPy accelerator not installed")
 class LoCoMoHybridTests(unittest.TestCase):
+    def test_superseded_turn_never_enters_the_dense_candidate_pool(self):
+        units = [("D1:1", "Elena chose cardamom.", 1_700_000_000),
+                 ("D1:2", "Elena chose cinnamon.", 1_700_001_000)]
+        questions = [(0, "Who chose cardamom?", "single-hop", {"D1:1"})]
+        docs = np.eye(2, dtype=np.float32)
+        add_all = H.L.C.Teresis.add_all
+
+        def add_superseded(adapter, units):
+            add_all(adapter, units)
+            ids = {sid: mid for mid, sid in adapter.sid.items()}
+            with adapter.s._write() as conn:
+                conn.execute("UPDATE memories SET superseded_by=? WHERE id=?", [ids["D1:2"], ids["D1:1"]])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            np.savez(cache / "small-0.npz", sid=["D1:1", "D1:2"], context=docs, ingest_ms=0)
+            with patch.object(H, "CACHE", cache), patch.object(H, "init_model") as model, \
+                    patch.object(H, "data", return_value=[(0, units, 1_700_002_000, questions)]), \
+                    patch.object(H.L.C.Teresis, "add_all", add_superseded):
+                model.return_value.query_embed.return_value = iter([docs[0]])
+                result = H.serve("small", ["context", "score", 1, 0, False], "dev", 1000)
+        row, = result["rows"]
+        self.assertIsNone(row["fallback"])
+        self.assertEqual((row["base"], row["hit"]), (0, 0))
+        self.assertEqual(result["matrix_bytes"], [docs[0].nbytes])
+
     def test_same_session_expansion_can_admit_only_nearby_relevant_turns(self):
         scores = np.array([0, 0, 1, 0, 0, 0], dtype=np.float32)
         dense = np.array([.5, 0, 1, .6, .9, .9], dtype=np.float32)

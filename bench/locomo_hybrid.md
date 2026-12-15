@@ -1,18 +1,18 @@
 # Offline hybrid retrieval on LoCoMo10
 
 At `3aa40d4282b28ea4b272b075312f72491dc87a27`, the locked CPU hybrid moved
-exact-turn recall_any@5 from **70.18% to 76.95%**. On conversations 5–9, held out
+exact-turn recall_any@5 from **70.18% to 76.89%**. On conversations 5–9, held out
 from this pilot's tuning, it moved from **68.56% to 75.64%**. Each held-out
 conversation and category improved. This did not reach 80%; held-out open-domain
 gained only one hit. At least 1,229 hits would be needed for 80%.
 
 | Category | All 10: before → after | Gains / losses | Held-out 5–9: before → after | Gains / losses |
 | --- | ---: | ---: | ---: | ---: |
-| Multi-hop | 165/282 → 188/282 | +36 / −13 | 78/140 → 92/140 | +19 / −5 |
+| Multi-hop | 165/282 → 187/282 | +35 / −13 | 78/140 → 92/140 | +19 / −5 |
 | Temporal | 233/321 → 247/321 | +22 / −8 | 104/165 → 113/165 | +13 / −4 |
 | Open-domain | 34/92 → 41/92 | +8 / −1 | 17/48 → 18/48 | +2 / −1 |
 | Single-hop | 646/841 → 706/841 | +79 / −19 | 333/423 → 364/423 | +40 / −9 |
-| **Total** | **1,078/1,536 → 1,182/1,536** | **+145 / −41** | **532/776 → 587/776** | **+74 / −19** |
+| **Total** | **1,078/1,536 → 1,181/1,536** | **+144 / −41** | **532/776 → 587/776** | **+74 / −19** |
 
 Held-out gains by conversation (5 through 9): +7, +10, +15, +12, +11. Only
 questions in categories 1–4 with evidence were scored, using the repository's
@@ -20,14 +20,14 @@ LoCoMo fixture parser, Teresis adapter and exact dialogue IDs.
 
 | Query latency, p50 / p95 | Stock lexical | Locked hybrid |
 | --- | ---: | ---: |
-| All 10 | 10.02 / 12.76 ms | 10.72 / 16.46 ms |
-| Held-out 5–9 | 10.10 / 12.22 ms | 10.82 / 17.62 ms |
+| All 10 | 9.80 / 13.42 ms | 11.71 / 25.22 ms |
+| Held-out 5–9 | 9.91 / 13.84 ms | 10.89 / 16.32 ms |
 
-Peak process RSS: 50.86 MiB lexical / 266.29 MiB hybrid. The float32 dense
+Peak process RSS: 51.06 MiB lexical / 279.86 MiB hybrid. The float32 dense
 matrix was 0.95 MiB median / 1.01 MiB max per conversation; SQLite grew by
-1.26 / 1.35 MiB. The separate encoder file was 63.39 MiB. Latency includes
+1.27 / 1.34 MiB. The separate encoder file was 63.39 MiB. Latency includes
 live query embedding and ranking, but not startup or ingest. The 50 ms
-deadline triggered lexical fallback on 4 of 1,536 queries. The CPU-only runs
+deadline triggered lexical fallback on 6 of 1,536 queries. The CPU-only runs
 used separate processes on the same four-vCPU Xeon, with two ONNX threads and
 one BLAS thread.
 
@@ -35,7 +35,9 @@ one BLAS thread.
 
 - SQLite is authoritative. Ingest embeds turns with up to two preceding and two
   following same-session turns, then writes vectors keyed by canonical memory ID.
-  The warm matrix is derived only from active SQLite memories. No hosted calls
+  The warm matrix and tuning candidate pool use the same active-memory
+  predicate as lexical recall. The fixture contained 17 superseded turns,
+  which are not retrieval candidates. No hosted calls
   or generative models are used on writes.
 - Union the stock top 50 lexical hits and the top 50 dense hits. Blend 60%
   normalized lexical score with 40% normalized dense score. Same-session turns
@@ -45,7 +47,7 @@ one BLAS thread.
   model/index, a busy or failing encoder, or an expired deadline leaves the
   original lexical results in order. The deadline caps waiting on the dense
   path, not SQLite itself.
-- The grid uses only conversations 0–4 (546 → 595 hits out of 760 at the locked
+- The grid uses only conversations 0–4 (546 → 594 hits out of 760 at the locked
   setting; 584 without neighbor expansion). BGE-base, Arctic-embed-m and
   BGE-small were explored on development examples. A 40-query development
   microbenchmark measured encoder-only medians of 38.26, 14.17 and 7.84 ms,

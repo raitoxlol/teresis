@@ -91,8 +91,15 @@ def include(ci, split):
     return split == "all" or (ci < 5) == (split == "dev")
 
 
+def active_turns(adapter):
+    where, params = adapter.s._active_sql()
+    return {row[0]: adapter.sid[row[0]] for row in adapter.s._conn.execute(
+        f"SELECT m.id FROM memories m WHERE {where}", params
+    )}
+
+
 def lexical(split, dest):
-    output, db_sizes, times = [], [], []
+    output, db_sizes, times, active_ids = [], [], [], {}
     for ci, units, now, qs in data():
         if not include(ci, split):
             continue
@@ -100,6 +107,7 @@ def lexical(split, dest):
             adapter = L.C.Teresis(Path(td))
             adapter.add_all(units)
             adapter.clock["t"] = now
+            active_ids[str(ci)] = list(active_turns(adapter).values())
             for qi, query, category, gold in qs:
                 start = time.perf_counter()
                 found = adapter.s.recall(query, scope="bench", k=L.C.TOPN, touch=False)
@@ -109,7 +117,7 @@ def lexical(split, dest):
             adapter.close()
             db_sizes.append((Path(td) / "m.db").stat().st_size)
         print(f"lexical c{ci} {len(qs)} queries", flush=True)
-    dest.write_text(json.dumps(dict(rows=output, stats=stats(times), db_sizes=db_sizes)))
+    dest.write_text(json.dumps(dict(rows=output, stats=stats(times), db_sizes=db_sizes, active_ids=active_ids)))
 
 
 def stats(times):
@@ -192,11 +200,16 @@ def tune(size, split, selected=None, partial=False):
             continue
         if partial and not (CACHE / f"{size}-{ci}.npz").exists():
             continue
-        vs = np.load(CACHE / f"{size}-{ci}.npz")
-        ids = vs["sid"].tolist()
+        active = set(all_lex["active_ids"][str(ci)])
+        with np.load(CACHE / f"{size}-{ci}.npz") as vs:
+            stored_ids = vs["sid"].tolist()
+            positions = [i for i, sid in enumerate(stored_ids) if sid in active]
+            ids = [stored_ids[i] for i in positions]
+            by_mode = {k: vs["queries"] @ vs[k][positions].T for k in ("turn", "context")}
+        if not ids:
+            raise ValueError(f"no active turns for conversation {ci}")
         idx = {sid: i for i, sid in enumerate(ids)}
         group = np.asarray([session(sid) for sid in ids])
-        by_mode = {k: vs["queries"] @ vs[k].T for k in ("turn", "context")}
         by_mode["mix"] = .65 * by_mode["turn"] + .35 * by_mode["context"]
         for n, (row, query) in enumerate(zip((r for r in all_lex["rows"] if r["conv"] == ci), qs, strict=True)):
             assert row["qi"] == query[0]
@@ -259,14 +272,14 @@ def serve(size, selected, split, max_ms, inject=None):
                     staged = vs[mode] if mode != "mix" else .65 * vs["turn"] + .35 * vs["context"]
                     ingest_times.append(float(vs["ingest_ms"]))
                 id_lookup = dict(zip(ids, staged, strict=True))
+                active = active_turns(adapter)
                 with adapter.s._write() as writer:
                     writer.executemany("INSERT INTO vectors(memory_id, model, vec) VALUES(?, ?, ?)",
-                                       [(mid, size, id_lookup[sid].tobytes()) for mid, sid in adapter.sid.items()])
+                                       [(mid, size, id_lookup[sid].tobytes()) for mid, sid in active.items()])
                 del staged, id_lookup
                 conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                current = {adapter.sid[r[0]]: np.frombuffer(r[1], dtype=np.float32) for r in conn.execute(
-                    "SELECT v.memory_id, v.vec FROM vectors v JOIN memories m ON v.memory_id=m.id "
-                    "WHERE m.deleted_at IS NULL AND v.model=?", [size]
+                current = {active[r[0]]: np.frombuffer(r[1], dtype=np.float32) for r in conn.execute(
+                    "SELECT memory_id, vec FROM vectors WHERE model=?", [size]
                 )}
                 ids = [sid for sid in ids if sid in current]
                 if ids:
