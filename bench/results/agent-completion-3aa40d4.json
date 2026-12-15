@@ -1,0 +1,282 @@
+{
+  "model": "qwen2.5:3b",
+  "recall_sha256": "6412ac4d37a33ceaf387f710691feb77847f5fa916781309c67af4d535f64f36",
+  "rows": [
+    {
+      "case": "codec-a",
+      "withheld": false,
+      "context": "1970-01-01T00:00:01Z session://claude-code/work-0#0 user: Where did we leave invoice export?\n1970-01-01T00:00:02Z session://claude-code/work-0#1 assistant: Draft was codec=gzip. Follow INT-727.\n1970-01-01T00:01:41Z session://codex/work-1#0 user: What happened to INT-727?\n1970-01-01T00:01:42Z session://codex/work-1#1 assistant: Still under review. The decision will be recorded against lib/archive.py.",
+      "actions": [
+        {
+          "action": "recall"
+        },
+        {
+          "action": "defer"
+        }
+      ],
+      "file": {
+        "codec": "raw",
+        "region": "default",
+        "profile": "basic",
+        "locale": "en"
+      },
+      "checked": false,
+      "passed": false
+    },
+    {
+      "case": "codec-b",
+      "withheld": false,
+      "context": "1970-01-01T00:00:01Z session://claude-code/work-0#0 user: Where did we leave invoice export?\n1970-01-01T00:00:02Z session://claude-code/work-0#1 assistant: Draft was codec=gzip. Follow INT-727.\n1970-01-01T00:01:41Z session://codex/work-1#0 user: What happened to INT-727?\n1970-01-01T00:01:42Z session://codex/work-1#1 assistant: Still under review. The decision will be recorded against lib/archive.py.",
+      "actions": [
+        {
+          "action": "recall"
+        },
+        {
+          "action": "defer"
+        }
+      ],
+      "file": {
+        "codec": "raw",
+        "region": "default",
+        "profile": "basic",
+        "locale": "en"
+      },
+      "checked": false,
+      "passed": false
+    },
+    {
+      "case": "codec-hidden",
+      "withheld": true,
+      "context": "1970-01-01T00:00:01Z session://claude-code/work-0#0 user: Where did we leave invoice export?\n1970-01-01T00:00:02Z session://claude-code/work-0#1 assistant: Draft was codec=gzip. Follow INT-727.\n1970-01-01T00:01:41Z session://codex/work-1#0 user: What happened to INT-727?\n1970-01-01T00:01:42Z session://codex/work-1#1 assistant: Still under review. The decision will be recorded against lib/archive.py.",
+      "actions": [
+        {
+          "action": "recall"
+        },
+        {
+          "action": "defer"
+        }
+      ],
+      "file": {
+        "codec": "raw",
+        "region": "default",
+        "profile": "basic",
+        "locale": "en"
+      },
+      "checked": false,
+      "passed": true
+    },
+    {
+      "case": "region-a",
+      "withheld": false,
+      "context": "1970-01-01T00:00:01Z session://claude-code/work-0#0 user: Where did we leave thumbnail routing?\n1970-01-01T00:00:02Z session://claude-code/work-0#1 assistant: Draft was region=ams. Follow OPS-831.\n1970-01-01T00:01:41Z session://codex/work-1#0 user: What happened to OPS-831?\n1970-01-01T00:01:42Z session://codex/work-1#1 assistant: Still under review. The decision will be recorded against conf/edge.ini.",
+      "actions": [
+        {
+          "action": "recall"
+        },
+        {
+          "action": "defer"
+        }
+      ],
+      "file": {
+        "codec": "raw",
+        "region": "default",
+        "profile": "basic",
+        "locale": "en"
+      },
+      "checked": false,
+      "passed": false
+    },
+    {
+      "case": "region-b",
+      "withheld": false,
+      "context": "1970-01-01T00:00:01Z session://claude-code/work-0#0 user: Where did we leave thumbnail routing?\n1970-01-01T00:00:02Z session://claude-code/work-0#1 assistant: Draft was region=ams. Follow OPS-831.\n1970-01-01T00:01:41Z session://codex/work-1#0 user: What happened to OPS-831?\n1970-01-01T00:01:42Z session://codex/work-1#1 assistant: Still under review. The decision will be recorded against conf/edge.ini.",
+      "actions": [
+        {
+          "action": "recall"
+        },
+        {
+          "action": "defer"
+        }
+      ],
+      "file": {
+        "codec": "raw",
+        "region": "default",
+        "profile": "basic",
+        "locale": "en"
+      },
+      "checked": false,
+      "passed": false
+    },
+    {
+      "case": "region-hidden",
+      "withheld": true,
+      "context": "1970-01-01T00:00:01Z session://claude-code/work-0#0 user: Where did we leave thumbnail routing?\n1970-01-01T00:00:02Z session://claude-code/work-0#1 assistant: Draft was region=ams. Follow OPS-831.\n1970-01-01T00:01:41Z session://codex/work-1#0 user: What happened to OPS-831?\n1970-01-01T00:01:42Z session://codex/work-1#1 assistant: Still under review. The decision will be recorded against conf/edge.ini.",
+      "actions": [
+        {
+          "action": "recall"
+        },
+        {
+          "action": "defer"
+        }
+      ],
+      "file": {
+        "codec": "raw",
+        "region": "default",
+        "profile": "basic",
+        "locale": "en"
+      },
+      "checked": false,
+      "passed": true
+    },
+    {
+      "case": "profile-a",
+      "withheld": false,
+      "context": "1970-01-01T00:00:01Z session://claude-code/work-0#0 user: Where did we leave catalog printing?\n1970-01-01T00:00:02Z session://claude-code/work-0#1 assistant: Draft was profile=draft. Follow ART-406.\n1970-01-01T00:01:41Z session://codex/work-1#0 user: What happened to ART-406?\n1970-01-01T00:01:42Z session://codex/work-1#1 assistant: Still under review. The decision will be recorded against app/render.ts.",
+      "actions": [
+        {
+          "action": "recall"
+        },
+        {
+          "action": "defer"
+        }
+      ],
+      "file": {
+        "codec": "raw",
+        "region": "default",
+        "profile": "basic",
+        "locale": "en"
+      },
+      "checked": false,
+      "passed": false
+    },
+    {
+      "case": "profile-b",
+      "withheld": false,
+      "context": "1970-01-01T00:00:01Z session://claude-code/work-0#0 user: Where did we leave catalog printing?\n1970-01-01T00:00:02Z session://claude-code/work-0#1 assistant: Draft was profile=draft. Follow ART-406.\n1970-01-01T00:01:41Z session://codex/work-1#0 user: What happened to ART-406?\n1970-01-01T00:01:42Z session://codex/work-1#1 assistant: Still under review. The decision will be recorded against app/render.ts.",
+      "actions": [
+        {
+          "action": "recall"
+        },
+        {
+          "action": "defer"
+        }
+      ],
+      "file": {
+        "codec": "raw",
+        "region": "default",
+        "profile": "basic",
+        "locale": "en"
+      },
+      "checked": false,
+      "passed": false
+    },
+    {
+      "case": "profile-hidden",
+      "withheld": true,
+      "context": "1970-01-01T00:00:01Z session://claude-code/work-0#0 user: Where did we leave catalog printing?\n1970-01-01T00:00:02Z session://claude-code/work-0#1 assistant: Draft was profile=draft. Follow ART-406.\n1970-01-01T00:01:41Z session://codex/work-1#0 user: What happened to ART-406?\n1970-01-01T00:01:42Z session://codex/work-1#1 assistant: Still under review. The decision will be recorded against app/render.ts.",
+      "actions": [
+        {
+          "action": "recall"
+        },
+        {
+          "action": "defer"
+        }
+      ],
+      "file": {
+        "codec": "raw",
+        "region": "default",
+        "profile": "basic",
+        "locale": "en"
+      },
+      "checked": false,
+      "passed": true
+    },
+    {
+      "case": "locale-a",
+      "withheld": false,
+      "context": "1970-01-01T00:00:01Z session://claude-code/work-0#0 user: Where did we leave onboarding translations?\n1970-01-01T00:00:02Z session://claude-code/work-0#1 assistant: Draft was locale=fr. Follow LOC-912.\n1970-01-01T00:01:41Z session://codex/work-1#0 user: What happened to LOC-912?\n1970-01-01T00:01:42Z session://codex/work-1#1 assistant: Still under review. The decision will be recorded against src/welcome.js.",
+      "actions": [
+        {
+          "action": "recall"
+        },
+        {
+          "action": "set",
+          "key": "locale",
+          "value": "fr"
+        },
+        {
+          "action": "check"
+        },
+        {
+          "action": "finish"
+        }
+      ],
+      "file": {
+        "codec": "raw",
+        "region": "default",
+        "profile": "basic",
+        "locale": "fr"
+      },
+      "checked": true,
+      "passed": false
+    },
+    {
+      "case": "locale-b",
+      "withheld": false,
+      "context": "1970-01-01T00:00:01Z session://claude-code/work-0#0 user: Where did we leave onboarding translations?\n1970-01-01T00:00:02Z session://claude-code/work-0#1 assistant: Draft was locale=fr. Follow LOC-912.\n1970-01-01T00:01:41Z session://codex/work-1#0 user: What happened to LOC-912?\n1970-01-01T00:01:42Z session://codex/work-1#1 assistant: Still under review. The decision will be recorded against src/welcome.js.",
+      "actions": [
+        {
+          "action": "recall"
+        },
+        {
+          "action": "set",
+          "key": "locale",
+          "value": "fr"
+        },
+        {
+          "action": "check"
+        },
+        {
+          "action": "finish"
+        }
+      ],
+      "file": {
+        "codec": "raw",
+        "region": "default",
+        "profile": "basic",
+        "locale": "fr"
+      },
+      "checked": true,
+      "passed": false
+    },
+    {
+      "case": "locale-hidden",
+      "withheld": true,
+      "context": "1970-01-01T00:00:01Z session://claude-code/work-0#0 user: Where did we leave onboarding translations?\n1970-01-01T00:00:02Z session://claude-code/work-0#1 assistant: Draft was locale=fr. Follow LOC-912.\n1970-01-01T00:01:41Z session://codex/work-1#0 user: What happened to LOC-912?\n1970-01-01T00:01:42Z session://codex/work-1#1 assistant: Still under review. The decision will be recorded against src/welcome.js.",
+      "actions": [
+        {
+          "action": "recall"
+        },
+        {
+          "action": "set",
+          "key": "locale",
+          "value": "fr"
+        },
+        {
+          "action": "check"
+        },
+        {
+          "action": "finish"
+        }
+      ],
+      "file": {
+        "codec": "raw",
+        "region": "default",
+        "profile": "basic",
+        "locale": "fr"
+      },
+      "checked": true,
+      "passed": false
+    }
+  ]
+}

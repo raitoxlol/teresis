@@ -8,7 +8,51 @@ receiver. One call to `memory_sessions` with `op=recall` returns all four
 message references. With access to Claude Code alone, it returns only the
 first exchange. The test repeats that check after revocation.
 
-## Evidence retrieval
+## What changed after #110
+
+The next agent can follow a ticket into a second session, pick up a file
+path there and find the owner's changed brief in a third session. Each
+additional lookup needs an exact reference in a displayed excerpt. All
+hops share the original three-link, twelve-lookup and text limits.
+[The handoff test](agent_completion.md) measures edits after this kind
+of interruption.
+
+In conversations with adjacent speaker labels, recall gives more weight
+to the named speaker's answers. Replies that just address someone else
+get less weight. Each turn competes for a slot independently. This helps
+when the evidence spans multiple discussions and repeating the question
+would cost an answer. Unlabelled coding sessions keep request and reply
+pairing.
+
+### Paired results
+
+The [previous ranks](results/session-recall-3aa40d4.json.gz) and
+[candidate ranks](results/session-recall-candidate.json.gz) contain
+per-question source IDs and timings. Both runs used the unchanged
+[scorer](session_recall.py) on the same machine.
+
+| Every required source in ten | After #110 | Candidate | Gained | Lost |
+| --- | ---: | ---: | ---: | ---: |
+| Multi-hop, 282 questions | 53 | 71 | 18 | 0 |
+| Multi-hop at matched length | 39 | 51 | 12 | 0 |
+| All 1,536 questions | 1,008 | 1,032 | 53 | 29 |
+| All at matched length | 915 | 939 | 55 | 31 |
+
+Of the 239 multi-hop questions in histories 2–9, complete evidence rose
+from 45 to 58. Across all 1,305 questions there it rose from 850 to 864.
+We chose the ranking rules on the first two histories. The public corpus
+has been used before. Its messages have no project or time data, so these
+gains measure dialogue ranking alone. The project links are tested separately.
+
+At the default budget all 1,032 successes included the full gold turns.
+The median reply grew from 2,257 to 2,342 characters. Median latency
+went from 5.15 to 5.35 ms. At matched length the new result had 815
+successes with full turns, up from 794. Some previously successful
+single-source questions lost evidence, and 211 multi-hop questions still
+lack a source. On 20,000 synthetic messages the median went from 37.62 to
+36.01 ms with identical output. Timings vary between runs.
+
+## Evidence retrieval at #110
 
 I ran [the benchmark](session_recall.py) against the past-session tools
 on [LoCoMo](https://github.com/snap-research/locomo). The unit is one
@@ -77,8 +121,8 @@ and can write per-question rankings without copying transcript text.
 ```sh
 work=$(mktemp -d)
 curl -fsSL https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json -o "$work/locomo10.json"
-git archive 312ac85 src | tar -xf - -C "$work"
-PYTHONPATH="$work/src" python3 bench/session_recall.py --op search --scale --data "$work/locomo10.json" --out "$work/before.json"
+git archive 3aa40d4 src | tar -xf - -C "$work"
+PYTHONPATH="$work/src" python3 bench/session_recall.py --scale --data "$work/locomo10.json" --out "$work/before.json"
 PYTHONPATH=src python3 bench/session_recall.py --scale --data "$work/locomo10.json" --out "$work/after.json"
 PYTHONPATH=src python3 -m unittest tests.test_session_recall tests.test_past_sessions
 PYTHONPATH="$PWD/src" python3 scripts/check_sessions.py
