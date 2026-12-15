@@ -154,3 +154,53 @@ class SessionRecall(unittest.TestCase):
                 _, data = server.call_tool("memory_sessions", dict(op="recall", **a))
                 self.assertEqual(data["sessions"], [])
             self.assertFalse(s._q("SELECT 1 FROM sqlite_master WHERE name='past_sessions'"))
+
+    def test_new_session_repeating_ticket_does_not_hide_earlier_change(self):
+        self.add("claude-code", "current", 60, "Can you pick up OPS-842?", "I'll check OPS-842.")
+        self.add("hermes", "middle", 50, "OPS-842 and OPS-404 are open.")
+        text, _ = self.recall()
+        self.assertIn("SQLite", text)
+
+    def test_progress_before_answer_on_both_sides_of_a_switch(self):
+        self.add("claude-code", "packing", 30, "How should we package the archive?")
+        self.add("codex", "packing-change", 50, "OPS-312 changed.")
+        for harness, sid, start, final in (("claude-code", "packing", 31, "Use gzip. See OPS-312."),
+                                            ("codex", "packing-change", 51, "We switched to zstd.")):
+            messages = [{"role": "assistant", "text": t, "at": start + i}
+                        for i, t in enumerate(("I'll check.", "Running tests.", final))]
+            sessions.record(self.store, harness=harness, session_id=sid, path="", messages=messages)
+            self.add(harness, sid, start+5, "Another topic", "Never show this.")
+        text, _ = self.recall("package archive", limit=4)
+        self.assertIn("Use gzip", text)
+        self.assertIn("switched to zstd", text)
+        self.assertNotIn("Never show", text)
+        self.assertNotIn("I'll check", text)
+        self.assertNotIn("zstd", self.recall("package archive", until=53)[0])
+
+    def test_earlier_request_is_kept_when_confirmation_follows_progress(self):
+        self.add("hermes", "last", 100, "Switch to a flat file.", "Checking.")
+        sessions.record(self.store, harness="hermes", session_id="last", path="",
+                        messages=[{"role": "assistant", "at": 102, "text": "OPS-842 done."}])
+        self.assertIn("Switch to a flat file", self.recall()[0])
+
+    def test_common_codes_and_unrelated_files_do_not_hide_links(self):
+        self.add("claude-code", "codes", 80, "How is the banner drawn?",
+                 "UTF-8. SHA-256. ISO-8601. See src/a.py, src/b.py, src/c.py and src/art/banner.py.")
+        self.add("codex", "formats", 90, "UTF-8 plus SHA-256 and ISO-8601.", "Unrelated format change.")
+        self.add("codex", "banner", 100, "src/art/banner.py", "Use ochre.")
+        text, _ = self.recall("drawn")
+        self.assertIn("Use ochre.", text)
+        self.assertNotIn("Unrelated format change", text)
+
+    def test_stems_and_term_coverage_pick_the_decision_at_the_end(self):
+        self.add("codex", "verbose", 100, "The database work started. " + "filler " * 400 +
+                 "We decided the database handling invoices is SQLite.")
+        for question in ("invoice deciding", "Which database should handle invoices?"):
+            text, _ = self.recall(question, limit=1)
+            self.assertIn("SQLite", text)
+
+    def test_blank_optional_query_and_stopwords_resume_only_an_exact_project(self):
+        for query in ("", "What did we do before?"):
+            text, _ = self.srv.call_tool("memory_sessions", dict(op="recall", project="/work/a/", query=query))
+            self.assertIn("SQLite", text)
+        self.assertFalse(self.recall("What did we do before?")[1]["sessions"])

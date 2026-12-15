@@ -16,6 +16,7 @@ _SPEAKER = re.compile(r"^([\w'-]{2,30}):\s")
 _HEADER = "Past conversation · quotes only. Check current facts before acting."
 _COLUMNS = "m.id, m.session, m.seq, m.at, m.role, m.text, s.harness, s.session_id, s.project"
 _CANDIDATES = 48
+_STANDARDS = frozenset("AES ASCII CVE GPT HTTP IEC IEEE ISO RFC SHA TLS UTF".split())
 
 
 def _window(conn, seeds, selection):
@@ -54,31 +55,87 @@ def _rank(rows, seeds, words):
     return [(row, reason) for _, row, reason in ranked]
 
 
+def _references(body):
+    for ref in _REFERENCE.findall(body):
+        if "/" in ref or ref.partition("-")[0] not in _STANDARDS:
+            yield ref
+
+
 def _follow(conn, source, reference, selection):
-    """The latest later mention in another session at exactly the same working directory."""
+    """A live user's prompt can echo the ticket. Keep up to three distinct sessions."""
     where, params = selection
     matches = conn.execute(
         f"SELECT {_COLUMNS} FROM past_messages_fts f JOIN past_messages m ON m.id=f.rowid "
         "JOIN past_sessions s ON s.id=m.session "
         f"WHERE past_messages_fts MATCH ? AND {where} AND s.project=? AND s.id!=? AND m.at>? "
-        "ORDER BY m.at DESC, m.id DESC LIMIT 16",
+        "ORDER BY m.at DESC, m.id DESC LIMIT 48",
         (sessions._quoted([reference]), *params, source["project"], source["session"], source["at"]))
+    seen = set()
     for match in matches:
-        if reference in _REFERENCE.findall(match["text"]) and not threats.first_threat(match["text"]):
-            return match
-    return None
+        if match["session"] in seen or reference not in _references(match["text"]):
+            continue
+        if threats.first_threat(match["text"]):
+            continue
+        yield match
+        seen.add(match["session"])
+        if len(seen) == 3:
+            return
 
 
-def _excerpt(body, words, width, reference=None):
+def _earlier(conn, row, selection, *, user=False):
+    where, params = selection
+    who = " AND m.role='user'" if user else ""
+    return conn.execute(
+        f"SELECT {_COLUMNS} FROM past_messages m JOIN past_sessions s ON m.session=s.id "
+        f"WHERE m.session=? AND m.seq<?{who} AND {where} ORDER BY m.seq DESC LIMIT 1",
+        (row["session"], row["seq"], *params)).fetchone()
+
+
+def _answer(conn, row, selection):
+    """Final assistant message in this exchange, even after many progress notes."""
+    where, params = selection
+    # A user turn outside the selected time range still ends the exchange.
+    return conn.execute(
+        f"SELECT {_COLUMNS} FROM past_messages m JOIN past_sessions s ON m.session=s.id "
+        "WHERE m.session=? AND m.seq>? AND m.role='assistant' AND m.seq < coalesce(("
+        "SELECT n.seq FROM past_messages n WHERE n.session=? AND n.seq>? AND n.role='user' "
+        f"ORDER BY n.seq LIMIT 1),9223372036854775807) AND {where} ORDER BY m.seq DESC LIMIT 1",
+        (row["session"], row["seq"], row["session"], row["seq"], *params)).fetchone()
+
+
+def _terms(body):
+    for match in re.finditer(r"\w+", body):
+        yield text.porter_stem(text.fold_diacritics(match[0].casefold())), match.start(), match.end()
+
+
+def _focus(body, terms, width):
+    """Prefer a compact passage covering several query terms over an early isolated match."""
+    # Only the latest occurrence of each term matters to a window ending here.
+    positions = {}
+    best, focus = (0, 0), 0
+    for term, start, end in _terms(body):
+        if term not in terms:
+            continue
+        positions.pop(term, None)
+        positions[term] = start
+        while len(positions) > 1 and end - next(iter(positions.values())) > width:
+            del positions[next(iter(positions))]
+        left = next(iter(positions.values()))
+        score = (len(positions), left - end)
+        if score > best:
+            best = score
+            focus = max(0, left - (width - (end - left)) // 4)
+    return focus
+
+
+def _excerpt(body, terms, width, reference=None):
     """Keep a visible ellipsis at each omitted edge, including on single long lines."""
     body = " ".join(body.split())
     if len(body) <= width:
         return body
-    if reference:
-        focus = body.find(reference)
-    else:
-        focus = next((m.start() for m in re.finditer(r"\w+", body) if m[0].casefold() in words), 0)
-    start = max(0, min(focus - width // 4, len(body) - width + 1))
+    inner = width - 2
+    focus = body.find(reference) - max(0, inner - len(reference)) // 4 if reference else _focus(body, terms, inner)
+    start = max(0, min(focus, len(body) - width + 1))
     stop = start + width - int(start > 0)
     if stop < len(body):
         stop -= 1
@@ -101,22 +158,13 @@ def _recent(conn, selection, limit):
     for depth in range(2):
         previous = []
         for last in tails:
-            if last["role"] == "user":
-                request = last
-            else:
-                request = conn.execute(
-                    f"SELECT {_COLUMNS} FROM past_messages m JOIN past_sessions s ON m.session=s.id "
-                    f"WHERE m.session=? AND m.seq<? AND m.role='user' AND {where} ORDER BY m.seq DESC LIMIT 1",
-                    (last["session"], last["seq"], *params)).fetchone()
+            request = last if last["role"] == "user" else _earlier(conn, last, selection, user=True)
             if request:
                 ranked.append((request, "request"))
             if last is not request:
                 ranked.append((last, "response"))
             if depth == 0 and request and request["seq"] and len(ranked) < limit:
-                older = conn.execute(
-                    f"SELECT {_COLUMNS} FROM past_messages m JOIN past_sessions s ON m.session=s.id "
-                    f"WHERE m.session=? AND m.seq<? AND {where} ORDER BY m.seq DESC LIMIT 1",
-                    (request["session"], request["seq"], *params)).fetchone()
+                older = _earlier(conn, request, selection)
                 if older:
                     previous.append(older)
         tails = previous
@@ -126,9 +174,15 @@ def _recent(conn, selection, limit):
 def recall(store, query=None, *, harness=None, project=None, since=None, until=None,
            limit=8, budget_tokens=1200, can_read=None):
     """Rank exchanges and follow up to three explicit work references in a single snapshot."""
-    if query is None and (not isinstance(project, str) or not project.strip()):
+    if isinstance(query, str) and not query.strip():
+        query = None
+    if project is not None and not isinstance(project, str):
+        raise ValueError("expected a working directory")
+    if project:
+        project = project.rstrip("/") or "/"
+    if query is None and (not project or not project.strip()):
         raise ValueError("provide a query or the exact project directory to resume")
-    if query is not None and (not isinstance(query, str) or not query.strip() or len(query) > 4000):
+    if query is not None and (not isinstance(query, str) or len(query) > 4000):
         raise ValueError("recall requires a query of 1 to 4000 characters")
     if not 1 <= limit <= 20 or not 1 <= budget_tokens <= 4000:
         raise ValueError("expected limit 1–20 and budget 1–4000")
@@ -136,9 +190,9 @@ def recall(store, query=None, *, harness=None, project=None, since=None, until=N
         selection = sessions._selection(harness, project, since, until, can_read, exact=True)
         if not selection or not sessions._installed(conn):
             return _empty(budget_tokens)
-        if query is None:
+        words = set(text.tokens(query or ""))
+        if not words and project:
             return _pack(conn, selection, {}, _recent(conn, selection, limit), set(), limit, budget_tokens)
-        words = set(text.tokens(query))
         if not words:
             return _empty(budget_tokens)
         seeds = sessions._ranked_rows(conn, text.fts_query(query), selection, _CANDIDATES)
@@ -157,7 +211,9 @@ def _empty(budget, *, too_small=False):
 
 def _pack(conn, selection, window, ranked, words, limit, budget):
     """Reserve space for complete citations. Only a displayed quote can open a linked exchange."""
-    hits, seen, followed = [], set(), set()
+    hits, seen, attempted = [], set(), set()
+    linked = 0
+    terms = {term for word in words for term, _, _ in _terms(word)}
     rendered = _HEADER
     room = budget * 4
     too_small = False
@@ -177,7 +233,7 @@ def _pack(conn, selection, window, ranked, words, limit, budget):
             return None
         if threats.first_threat(row["text"]):
             return None
-        snippet = _excerpt(row["text"], words, min(available, 600), reference)
+        snippet = _excerpt(row["text"], terms, min(available, 600), reference)
         if reference and reference not in snippet:
             return None
         hit = dict(ref=ref, at=when, role=row["role"], project=row["project"],
@@ -198,37 +254,44 @@ def _pack(conn, selection, window, ranked, words, limit, budget):
         if len(hits) >= limit or (hits and room - len(rendered) < 32):
             break
         excerpt = add(row, reason)
-        if not excerpt or not words:
+        if not excerpt or not words or len(hits) >= limit:
             continue
         sources = [(row, excerpt)]
-        if row["text"].rstrip().endswith("?"):
+        if row["role"] == "user":
+            reply = _answer(conn, row, selection)
+            # Include the outcome of multi-step work even without a question mark.
+            pair = reply and (row["text"].rstrip().endswith("?") or reply["seq"] > row["seq"] + 1)
+        else:
             reply = window.get((row["session"], row["seq"] + 1))
+            pair = row["text"].rstrip().endswith("?")
+        if pair:
             shown = add(reply, "reply")
             if shown:
                 sources.append((reply, shown))
         for source, shown in sources:
             if not source["project"] or source["at"] is None:
                 continue
-            for reference in _REFERENCE.findall(shown):
-                # Do not turn the cut edge of a long excerpt into a shorter ticket ID.
-                if reference not in _REFERENCE.findall(source["text"]):
-                    continue
+            if len(attempted) >= 12 or linked >= 3 or len(hits) >= limit:
+                break
+            references = sorted(set(_references(shown)) & set(_references(source["text"])),
+                                key=lambda ref: ("/" in ref, shown.index(ref)))
+            for reference in references:
                 key = source["project"], reference
-                if len(followed) >= 3 or len(hits) >= limit:
+                if len(attempted) >= 12 or linked >= 3 or len(hits) >= limit:
                     break
-                if key in followed:
+                if key in attempted:
                     continue
-                followed.add(key)
-                later = _follow(conn, source, reference, selection)
+                attempted.add(key)
                 via = f"{sessions._ref(source)}#{source['seq']}"
-                if add(later, "linked", reference, via):
-                    context = _window(conn, [later], selection)
-                    if later["role"] == "user":
-                        add(context.get((later["session"], later["seq"] + 1)), "reply")
-                    else:
-                        before = context.get((later["session"], later["seq"] - 1))
-                        if before and before["role"] == "user":
-                            add(before, "request")
+                for later in _follow(conn, source, reference, selection):
+                    if not add(later, "linked", reference, via):
+                        continue
+                    linked += 1
+                    if later["role"] == "assistant":
+                        add(_earlier(conn, later, selection, user=True), "request")
+                    add(_answer(conn, later, selection), "reply")
+                    if linked >= 3 or len(hits) >= limit:
+                        break
     if not hits:
         return _empty(budget, too_small=too_small)
     return rendered, {"sessions": hits, "status": "quoted", "tokens": text.estimate_tokens(rendered)}
