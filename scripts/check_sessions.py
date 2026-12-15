@@ -113,6 +113,38 @@ def check_http(cmd, env, references):
             proc.send_signal(signal.SIGINT)
 
 
+def check_transcripts(home, cmd, env, owner, writer):
+    """A receiving agent sees a change made in a different tool, with no saved fact."""
+    claude = home / ".claude/projects/atlas/source.jsonl"
+    codex = home / ".codex/sessions/rollout-2026-01-02-later.jsonl"
+    for path in (claude, codex):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    first, second = [], [{"type": "session_meta", "payload": {"id": "later", "cwd": "/work/atlas"}}]
+    for i, (role, original, change) in enumerate((
+            ("user", "Which database should handle invoices?", "OPS-842 changed again."),
+            ("assistant", "Postgres. See OPS-842.", "Use SQLite for offline support."))):
+        first.append({"type": role, "sessionId": "source", "cwd": "/work/atlas",
+                      "timestamp": f"2026-01-01T12:00:0{i}Z", "message": {"content": original}})
+        second.append({"type": "response_item", "timestamp": f"2026-01-02T12:00:0{i}Z",
+                       "payload": {"type": "message", "role": role, "content": [
+                           {"type": "input_text" if not i else "output_text", "text": change}]}})
+    for path, lines in ((claude, first), (codex, second)):
+        path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    subprocess.run([*cmd, "sessions", "sync", "--home", str(home)], env=env, cwd=home, check=True,
+                   timeout=20, stdout=subprocess.DEVNULL)
+    owner("grant", "writer", "sessions/claude-code")
+    args = dict(op="recall", project="/work/atlas", query="Which database should handle invoices?")
+    assert "SQLite" not in str(writer("sessions", **args))
+    owner("grant", "writer", "sessions/codex")
+    hits = writer("sessions", **args)["sessions"]
+    assert [h["ref"] for h in hits] == ["session://claude-code/source#0", "session://claude-code/source#1",
+                                        "session://codex/later#0", "session://codex/later#1"], hits
+    assert "SQLite" in hits[-1]["snippet"]
+    assert "SQLite" in str(writer("sessions", op="recall", project="/work/atlas"))
+    owner("revoke", "writer", "sessions/codex")
+    assert "SQLite" not in str(writer("sessions", **args))
+
+
 def exercise(home):
     entry = [str(Path(sys.argv[1]).resolve())] if len(sys.argv) > 1 else ["-m", "teresis"]
     cmd = [sys.executable, *entry, "--db", str(home / "project.db")]
@@ -177,6 +209,7 @@ def exercise(home):
         check_http(cmd, env, refs)
         current = editor("blocks", action="get", name="printing")["block"]
         assert current["content"].endswith("Use green ink.")
+        check_transcripts(home, cmd, env, owner, writer)
         owner("revoke", "writer", "--all")
         writer("blocks", action="delete", name="printing", expected_revision=current["revision"], denied=True)
         assert editor("blocks", action="delete", name="printing", expected_revision=current["revision"])["deleted"] == 3
@@ -184,7 +217,7 @@ def exercise(home):
         writer("resume", since="trip", denied=True)
         writer("remember", content="After revocation", denied=True)
         assert editor("ask", query="North Pier")["items"][0]["id"] == restored["id"]
-    print("Two live MCP launchers and HTTP passed with private checkpoints, guarded blocks, stale writes, review and revocation.")
+    print("Two live MCP launchers and HTTP passed with private checkpoints, guarded blocks, session recall, review and revocation.")
 
 
 if __name__ == "__main__":
