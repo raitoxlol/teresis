@@ -836,6 +836,81 @@ class RetentionTests(Base):
             self.assertIn("Rotated", following["messages"][0]["text"])
             self.assertNotIn("next_ref", following)
 
+    def test_carried_turn_remains_once_after_compaction_and_parent_deletion(self):
+        self.edit_hermes("""
+            ALTER TABLE messages ADD COLUMN active INTEGER DEFAULT 1;
+            ALTER TABLE messages ADD COLUMN compacted INTEGER DEFAULT 0;
+            ALTER TABLE messages ADD COLUMN message_uid TEXT;
+            UPDATE messages SET message_uid='u'||id;
+            INSERT INTO messages(session_id, role, content, timestamp, message_uid)
+            SELECT 'hermes-ferry-002',role,content,timestamp,message_uid FROM messages WHERE id=7;
+        """)
+        self.sync()
+        self.assertEqual(len(sessions.search(self.s, "rotated")), 1)
+        self.edit_hermes("""
+            UPDATE messages SET active=0, compacted=0 WHERE id=2;
+            INSERT INTO messages(session_id, role, content, timestamp, message_uid)
+            SELECT session_id,role,content,timestamp,message_uid FROM messages WHERE id=2;
+        """)
+        self.sync()
+        self.assertEqual(len(sessions.search(self.s, "drafting", harness="hermes")), 1)
+        self.edit_hermes("DELETE FROM sessions WHERE id='hermes-ferry-001';")
+        self.sync()
+        self.assertEqual([h["session_id"] for h in sessions.search(self.s, "rotated")], ["hermes-ferry-002"])
+
+    def test_forget_survives_hermes_rewriting_the_same_turns_under_new_ids(self):
+        self.sync()
+        sessions.forget(self.s, session_id="hermes-ferry-002")
+        self.sync()
+        self.edit_hermes("""
+            CREATE TEMP TABLE copy AS SELECT * FROM messages WHERE session_id='hermes-ferry-002';
+            DELETE FROM messages WHERE session_id='hermes-ferry-002';
+            INSERT INTO messages(session_id,role,content,timestamp)
+            SELECT session_id,role,content,timestamp FROM copy;
+        """)
+        self.sync()
+        self.assertFalse(sessions.search(self.s, "puffin"))
+        self.edit_hermes("""INSERT INTO messages(session_id,role,content,timestamp)
+                            VALUES('hermes-ferry-002','user','new oriole',1768000201.0);""")
+        self.sync()
+        self.assertFalse(sessions.search(self.s, "puffin"))
+        self.assertEqual(len(sessions.search(self.s, "oriole")), 1)
+
+    def test_legacy_symlink_home_can_append_and_prune(self):
+        self.sync()
+        linked = self.home.with_name("linked")
+        linked.symlink_to(self.home, target_is_directory=True)
+        with self.s.transaction() as conn:
+            conn.execute("UPDATE past_sessions SET path=replace(path, ?, ?)", (str(self.home), str(linked)))
+        with self.codex_path.open("a") as file:
+            file.write(codex_msg("user", "avocet") + "\n")
+        self.claude_path.unlink()
+        self.sync()
+        self.assertTrue(sessions.search(self.s, "avocet"))
+        self.assertFalse(sessions.search(self.s, "lunar"))
+
+    def test_header_only_rollout_does_not_prevent_pruning(self):
+        self.sync()
+        self.codex_path.with_name("rollout-legacy.jsonl").write_text('{"id":"old"}\n')
+        self.codex_path.unlink()
+        self.sync()
+        self.assertFalse(sessions.search(self.s, "markup"))
+
+    def test_pruning_before_a_legacy_upgrade_preserves_unseen_prefix(self):
+        self.sync()
+        sessions.forget(self.s, session_id="codex-ferry-001")
+        with self.codex_path.open("a") as file:
+            file.write(codex_msg("user", "new curlew") + "\n")
+        self.sync()
+        with self.s.transaction() as conn:
+            conn.execute("UPDATE past_sessions SET forgotten=NULL, stamp=NULL, forget_stamp=NULL WHERE harness='codex'")
+        body = self.codex_path.read_bytes()
+        self.codex_path.unlink()
+        self.sync()
+        self.codex_path.write_bytes(body)
+        self.sync()
+        self.assertFalse(sessions.search(self.s, "markup"))
+
     def test_hermes_cleared_body_retires_the_old_citation(self):
         self.sync(only=["hermes"])
         self.edit_hermes("UPDATE messages SET content='' WHERE id=2;")

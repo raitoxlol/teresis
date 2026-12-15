@@ -119,13 +119,19 @@ def _retire_refs(conn, row):
 
 def _discard(conn, row):
     _retire_refs(conn, row)
-    if row["forgotten"] is None:
+    floor = row["forgotten"]
+    if floor is None and row["stamp"] is None and row["offset"] > 0:
+        # If a legacy transcript disappeared before its first reconciliation,
+        # we cannot tell how much of its prefix the owner had forgotten.
+        floor = row["offset"]
+    if floor is None:
         conn.execute("DELETE FROM past_sessions WHERE id=?", (row["id"],))
     else:
         # A restored source must still honour forget, even after post-forget messages.
         conn.execute("DELETE FROM past_messages WHERE session=?", (row["id"],))
         conn.execute("UPDATE past_sessions SET messages=0, title=NULL, started_at=NULL, ended_at=NULL,"
-                     " project=NULL, size=-1, mtime=0, offset=forgotten, stamp=NULL WHERE id=?", (row["id"],))
+                     " project=NULL, size=-1, mtime=0, offset=?, forgotten=?, stamp=NULL WHERE id=?",
+                     (floor, floor, row["id"]))
 
 
 def _legacy_boundary(conn, row, path, messages, positions):
@@ -300,8 +306,7 @@ def _parse_file(path: Path, harness: str, offset: int):
                 continue
             consumed = f.tell() - offset
             if isinstance(obj, dict):
-                if isinstance(obj.get("type"), str):
-                    state["valid"] = True
+                state["valid"] = True  # older rollouts can start with an untyped header
                 try:
                     m = read(obj, state)
                 except (AttributeError, TypeError, KeyError):
@@ -345,10 +350,22 @@ def _files(home, harness):
                     yield Path(parent) / name
 
 
+def _source_path(path):
+    """Older indexes stored the path under the owner's original home alias."""
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError):
+        return path
+
+
 def _can_adopt(row, home, path):
     old = Path(row["path"])
-    return (row["offset"] != 0 and any(old.is_relative_to(root) for root in _roots(home, row["harness"]))
-            and (old == path or _missing(old)))
+    if not row["offset"]:
+        return False
+    if old == path or _source_path(old) == path:
+        return True
+    return _missing(old) and any(old.is_relative_to(root) or _source_path(old).is_relative_to(root)
+                                 for root in _roots(home, row["harness"]))
 
 
 def _file_stamp(path, offset):
@@ -498,6 +515,16 @@ def _hermes_dbs(home: Path):
             yield candidate
 
 
+def _hermes_boundary(src, sid, floor, cols):
+    """Identify a forgotten prefix even when Hermes rewrites it under new IDs."""
+    extra = "".join(f", {c}" for c in ("active", "compacted", "message_uid") if c in cols)
+    tail, fields = src.execute(
+        "SELECT max(id), CAST(group_concat(fields) AS BLOB) FROM ("
+        "SELECT id, json_array(id, role, timestamp" + extra + ") AS fields"
+        " FROM messages WHERE session_id=? AND id<=? ORDER BY id)", (sid, floor)).fetchone()
+    return tail, hashlib.sha256(fields or b"").digest()
+
+
 def _hermes_snapshot(src, indexed, db_path):
     """Read one consistent view. Check visibility even when max(id) didn't change.
 
@@ -512,12 +539,28 @@ def _hermes_snapshot(src, indexed, db_path):
     if "content" not in cols:
         raise ValueError("unknown Hermes messages schema")
     metas = {r["id"]: r for r in src.execute("SELECT id, title, cwd FROM sessions")}
+    min_uid = {}
+    if "message_uid" in cols:
+        # Compaction can mark the original inactive and carry a live copy
+        # forward. A copy can also become canonical when a parent disappears.
+        visible = ["message_uid IS NOT NULL", "session_id IN (SELECT id FROM sessions)",
+                   "role IN ('user','assistant')", "content IS NOT NULL", "content != ''"]
+        if "active" in cols:
+            visible.append("(active OR compacted)" if "compacted" in cols else "active")
+        if "_compressed_summary" in cols:
+            visible.append("NOT coalesce(_compressed_summary, 0)")
+        min_uid = dict(src.execute("SELECT message_uid, min(id) FROM messages WHERE "
+                                   + " AND ".join(visible) + " GROUP BY message_uid"))
+        src.create_function("primary_copy", 2, lambda uid, mid: mid == min_uid.get(uid, mid))
+        extra_stamp = ", primary_copy(message_uid, id)"
+    else:
+        extra_stamp = ""
     # For Hermes, size is the byte length of the ordered metadata, and stamp
     # is its digest. Compare just the old prefix to distinguish a pure append.
     scan = ("SELECT session_id, max(id), CAST(group_concat(fields) AS BLOB) FROM ("
-            "SELECT session_id, id, json_array(id, role, timestamp, length(CAST(content AS BLOB))" + extra +
+            "SELECT session_id, id, json_array(id, role, timestamp, length(CAST(content AS BLOB))" + extra + extra_stamp +
             ") AS fields FROM messages ORDER BY id) GROUP BY session_id")
-    present, changed, min_uid = set(), {}, None
+    present, changed = set(), {}
     for sid, tail, fields in src.execute(scan):
         if sid not in metas:
             continue
@@ -528,14 +571,17 @@ def _hermes_snapshot(src, indexed, db_path):
             continue
         rebuild = row is not None and (row["path"] != str(db_path) or
                                        row["stamp"] != hashlib.sha256(fields[:row["size"]]).digest())
-        if "message_uid" in cols and min_uid is None:
-            min_uid = dict(src.execute(
-                "SELECT message_uid, min(id) FROM messages WHERE message_uid IS NOT NULL"
-                " GROUP BY message_uid"))
         floor = row["forgotten"] if row else None
+        boundary = row["forget_stamp"] if row else None
+        if floor is not None and rebuild:
+            previous, digest = _hermes_boundary(src, sid, floor, cols)
+            if floor < 0 or previous != floor or boundary not in (None, digest):
+                # The ID cutoff no longer separates old text from new. As for
+                # a rewritten JSONL file, don't import an unverifiable prefix.
+                floor = max(tail, floor)
+                _, digest = _hermes_boundary(src, sid, floor, cols)
+            boundary = digest
         start = (floor or 0) if rebuild else (row["offset"] if row else 0)
-        if floor == -1:  # unavailable at forget time: skip to the first readable boundary
-            start = tail
         kept = []
         for m in src.execute("SELECT id, role, content, timestamp" + extra +
                              " FROM messages WHERE session_id=? AND id>? ORDER BY id", (sid, start)):
@@ -548,7 +594,7 @@ def _hermes_snapshot(src, indexed, db_path):
                         and m["id"] != min_uid.get(m["message_uid"], m["id"]))):
                 continue
             kept.append({"id": m["id"], "role": m["role"], "at": m["timestamp"], "text": text})
-        changed[sid] = (metas[sid], max(tail, floor or 0), len(fields), stamp, rebuild, kept)
+        changed[sid] = (metas[sid], max(tail, floor or 0), len(fields), stamp, rebuild, kept, floor, boundary)
     return present, changed
 
 
@@ -567,9 +613,10 @@ def _index_hermes(conn, home: Path, db_path: Path) -> dict:
         return stat
 
     for sid, row in indexed.items():
-        if row["path"] == str(db_path) and row["offset"] and sid not in present and row["messages"]:
+        if (row["offset"] and sid not in present and row["messages"]
+                and (row["path"] == str(db_path) or _source_path(Path(row["path"])) == db_path)):
             _discard(conn, row)
-    for sid, (meta, tail, size, stamp, rebuild, kept) in changed.items():
+    for sid, (meta, tail, size, stamp, rebuild, kept, floor, boundary) in changed.items():
         row = indexed.get(sid)
         if row and (row["path"] != str(db_path) or not row["offset"]):
             if not _can_adopt(row, home, db_path):
@@ -587,8 +634,8 @@ def _index_hermes(conn, home: Path, db_path: Path) -> dict:
         if rebuild:
             added = _reconcile(conn, row, db_path, kept)
             conn.execute("UPDATE past_sessions SET offset=?, size=?, stamp=?, project=?,"
-                         " forgotten=CASE WHEN forgotten=-1 THEN ? ELSE forgotten END WHERE id=?",
-                         (tail, size, stamp, meta["cwd"], tail, row_id))
+                         " forgotten=?, forget_stamp=? WHERE id=?",
+                         (tail, size, stamp, meta["cwd"], floor, boundary, row_id))
         else:
             added = _add_messages(conn, row_id, kept)
             first_at, last_at = _at_bounds(kept)
@@ -602,7 +649,8 @@ def _prune_files(store, base, harness, missing):
     # Wait for moves (especially Codex archive moves) to adopt their old rows.
     # A missing directory may be an unmounted home or a partial copy.
     roots = _roots(base, harness)
-    candidates = [p for p in missing if any(p.is_relative_to(root) for root in roots)]
+    candidates = [p for p in missing if any(p.is_relative_to(root) for root in roots)
+                  or any(_source_path(p).is_relative_to(root) for root in roots)]
     if not candidates:
         return
     with store.transaction() as conn:
@@ -887,8 +935,11 @@ def _forget_session(conn, row):
             if row["harness"] == "hermes":
                 src = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
                 try:
+                    src.execute("BEGIN")
                     tail = src.execute("SELECT max(id) FROM messages WHERE session_id=?",
                                        (row["session_id"],)).fetchone()[0]
+                    cols = {r[1] for r in src.execute("PRAGMA table_info(messages)")}
+                    _, stamp = _hermes_boundary(src, row["session_id"], max(offset, tail or 0), cols)
                 finally:
                     src.close()
                 floor = max(offset, tail or 0)
