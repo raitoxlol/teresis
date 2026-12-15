@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections import deque
+from collections import Counter, deque
 
 from . import sessions, text, threats
 
@@ -220,7 +220,7 @@ def recall(store, query=None, *, harness=None, project=None, since=None, until=N
             return _empty(budget_tokens)
         words = set(text.tokens(query or ""))
         if not words and project:
-            return _pack(conn, selection, {}, _recent(conn, selection, limit), set(), limit, budget_tokens)
+            return _pack(conn, selection, {}, _recent(conn, selection, limit), set(), limit, budget_tokens, {})
         if not words:
             return _empty(budget_tokens)
         seeds = sessions._ranked_rows(conn, text.fts_query(query), selection, _CANDIDATES)
@@ -238,7 +238,7 @@ def _empty(budget, *, too_small=False):
             {"sessions": [], "status": "over_budget" if too_small else "no_match"})
 
 
-def _pack(conn, selection, window, ranked, words, limit, budget, dialogue=()):
+def _pack(conn, selection, window, ranked, words, limit, budget, dialogue):
     """Reserve space for complete citations. Only a displayed quote can open a linked exchange."""
     hits, seen, earliest = [], set(), {}
     linked = lookups = 0
@@ -279,16 +279,57 @@ def _pack(conn, selection, window, ranked, words, limit, budget, dialogue=()):
         rendered += prefix + snippet
         return snippet
 
+    chain = deque()
+
+    def follow(source, shown):
+        nonlocal linked, lookups
+        if not source["project"] or source["at"] is None:
+            return
+        if lookups >= 12 or linked >= 3 or len(hits) >= limit:
+            return
+        references = sorted(set(_references(shown)) & set(_references(source["text"])),
+                            key=lambda ref: ("/" in ref, shown.index(ref)))
+        for reference in references:
+            key = source["project"], reference
+            if lookups >= 12 or linked >= 3 or len(hits) >= limit:
+                break
+            # A newer prompt may quote an old ticket before the actual
+            # source ranks. An earlier source opens a wider time interval.
+            if key in earliest and source["at"] >= earliest[key]:
+                continue
+            earliest[key] = source["at"]
+            lookups += 1
+            via = f"{sessions._ref(source)}#{source['seq']}"
+            for later in _follow(conn, source, reference, selection, seen):
+                snippet = add(later, "linked", reference, via)
+                if not snippet:
+                    continue
+                linked += 1
+                chain.append((later, snippet))
+                if later["role"] == "assistant":
+                    request = _earlier(conn, later, selection, user=True)
+                    snippet = add(request, "request")
+                    if snippet and request["at"] is not None and request["at"] > source["at"]:
+                        chain.append((request, snippet))
+                answer = _answer(conn, later, selection)
+                snippet = add(answer, "reply")
+                if snippet and answer["at"] is not None and answer["at"] > source["at"]:
+                    chain.append((answer, snippet))
+                if linked >= 3 or len(hits) >= limit:
+                    break
+
+    counts = Counter((sid, name) for (sid, _), name in dialogue.items())
     for row, reason in ranked:
         if len(hits) >= limit or (hits and room - len(rendered) < 32):
             break
         excerpt = add(row, reason)
         if not excerpt or not words or len(hits) >= limit:
             continue
-        sources = deque([(row, excerpt)])
-        # Imported speakers alternate roles. Rank their replies independently
-        # so that a follow-up question cannot force an unrelated speaker in.
-        attributed = (row["session"], row["seq"]) in dialogue
+        sources = [(row, excerpt)]
+        # A single Error:/Fix: pair may just be headings. Require a recurring
+        # speaker in the selected window before decoupling the reply.
+        label = dialogue.get((row["session"], row["seq"]))
+        attributed = label and counts[row["session"], label] > 1
         question = not attributed and row["text"].rstrip().endswith("?")
         # A tool run may still have several assistant notes after the label.
         reply = _answer(conn, row, selection)
@@ -299,44 +340,13 @@ def _pack(conn, selection, window, ranked, words, limit, budget, dialogue=()):
             shown = add(reply, "reply")
             if shown:
                 sources.append((reply, shown))
-        # Breadth first, sharing the same lookup, quote and link budgets across
-        # *all* roots. Only enqueue excerpts that the receiver can also see.
-        while sources:
-            source, shown = sources.popleft()
-            if not source["project"] or source["at"] is None:
-                continue
-            if lookups >= 12 or linked >= 3 or len(hits) >= limit:
-                break
-            references = sorted(set(_references(shown)) & set(_references(source["text"])),
-                                key=lambda ref: ("/" in ref, shown.index(ref)))
-            for reference in references:
-                key = source["project"], reference
-                if lookups >= 12 or linked >= 3 or len(hits) >= limit:
-                    break
-                # A newer prompt may quote an old ticket before the actual
-                # source ranks. An earlier source opens a wider time interval.
-                if key in earliest and source["at"] >= earliest[key]:
-                    continue
-                earliest[key] = source["at"]
-                lookups += 1
-                via = f"{sessions._ref(source)}#{source['seq']}"
-                for later in _follow(conn, source, reference, selection, seen):
-                    snippet = add(later, "linked", reference, via)
-                    if not snippet:
-                        continue
-                    linked += 1
-                    sources.append((later, snippet))
-                    if later["role"] == "assistant":
-                        request = _earlier(conn, later, selection, user=True)
-                        snippet = add(request, "request")
-                        if snippet and request["at"] is not None and request["at"] > source["at"]:
-                            sources.append((request, snippet))
-                    answer = _answer(conn, later, selection)
-                    snippet = add(answer, "reply")
-                    if snippet and answer["at"] is not None and answer["at"] > source["at"]:
-                        sources.append((answer, snippet))
-                    if linked >= 3 or len(hits) >= limit:
-                        break
+        for source, shown in sources:
+            follow(source, shown)
+
+    # Let other direct matches and their first links compete for space
+    # before a common file path in an indirect reply spends the budget.
+    while chain and linked < 3 and lookups < 12 and len(hits) < limit:
+        follow(*chain.popleft())
     if not hits:
         return _empty(budget, too_small=too_small)
     return rendered, {"sessions": hits, "status": "quoted", "tokens": text.estimate_tokens(rendered)}

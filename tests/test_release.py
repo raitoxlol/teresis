@@ -23,7 +23,7 @@ class ReleaseTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        for name in ("pyproject.toml", "server.json", "src/teresis/__init__.py", "src/teresis/plugin.yaml",
+        for name in ("pyproject.toml", "README.md", "LICENSE", "server.json", "src/teresis/__init__.py", "src/teresis/plugin.yaml",
                      "src/teresis/README.md"):
             source = self.root / name
             source.parent.mkdir(parents=True, exist_ok=True)
@@ -65,6 +65,8 @@ class ReleaseTest(unittest.TestCase):
         for archive in (wheel, pyz):
             with zipfile.ZipFile(archive, "w") as z:
                 if archive == wheel:
+                    if bad == "stray":
+                        z.writestr("stray/__init__.py", "pass")
                     z.writestr(f"{base}.dist-info/METADATA", metadata("wheel"))
                     entries = ("[console_scripts]\nteresis = teresis.cli:main\n"
                                "[hermes_agent.memory_providers]\nteresis = teresis.hermes\n")
@@ -76,6 +78,8 @@ class ReleaseTest(unittest.TestCase):
         with tarfile.open(sdist, "w:gz") as tar:
             files = {"PKG-INFO": metadata("sdist"), "pyproject.toml": (self.root / "pyproject.toml").read_bytes(),
                      **{f"src/{k}": v for k, v in package.items()}}
+            for name in ("README.md", "LICENSE"):
+                files[name] = b"stale" if bad == name else (self.root / name).read_bytes()
             if bad == "plugin":
                 del files["src/teresis/plugin.yaml"]
             for name, data in files.items():
@@ -87,7 +91,7 @@ class ReleaseTest(unittest.TestCase):
 
     def test_archives_are_checked_even_with_consistent_checksums(self):
         release.check_archives(self.root, self.archives(), self.version)
-        for bad in ("wheel", "sdist", ".whl", ".pyz", "plugin", "entries"):
+        for bad in ("wheel", "sdist", ".whl", ".pyz", "plugin", "entries", "README.md", "LICENSE", "stray"):
             with self.subTest(bad=bad), self.assertRaises(SystemExit):
                 release.check_archives(self.root, self.archives(bad), self.version)
 

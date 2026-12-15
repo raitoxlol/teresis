@@ -101,6 +101,10 @@ def check_archives(root: Path, out: Path, version: str) -> None:
 
     for path in (wheel, pyz):
         with zipfile.ZipFile(path) as archive:
+            extras = [n for n in archive.namelist() if not n.startswith("teresis/")
+                      and not (n.startswith(f"{base}.dist-info/") if path == wheel else n == "__main__.py")]
+            if extras:
+                raise SystemExit(f"{path.name} contains unexpected entries: {extras}")
             if path == wheel:
                 check_metadata(path, archive.read(f"{base}.dist-info/METADATA"))
                 entries = ConfigParser()
@@ -114,8 +118,9 @@ def check_archives(root: Path, out: Path, version: str) -> None:
                                  if i.filename.startswith("teresis/") and not i.is_dir()})
     with tarfile.open(sdist, "r:gz") as archive:
         check_metadata(sdist, archive.extractfile(f"{base}/PKG-INFO").read())
-        if archive.extractfile(f"{base}/pyproject.toml").read() != (root / "pyproject.toml").read_bytes():
-            raise SystemExit(f"{sdist.name} contains a different pyproject.toml")
+        for name in ("pyproject.toml", "README.md", "LICENSE"):
+            if archive.extractfile(f"{base}/{name}").read() != (root / name).read_bytes():
+                raise SystemExit(f"{sdist.name} contains a different {name}")
         prefix = f"{base}/src/teresis/"
         check_package(sdist, {m.name.removeprefix(prefix): archive.extractfile(m).read()
                               for m in archive if m.name.startswith(prefix) and m.isfile()})

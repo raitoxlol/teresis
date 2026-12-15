@@ -29,7 +29,7 @@ def check_pin(root: Path, pin: str) -> None:
         raise SystemExit(f"--commit must be the checked out commit {head}")
     changes = subprocess.check_output(
         ["git", "status", "--porcelain", "--untracked-files=all", "--",
-         "src/teresis", "pyproject.toml", "server.json", "README.md", "LICENSE"], cwd=root, text=True)
+         "src", "pyproject.toml", "server.json", "README.md", "LICENSE"], cwd=root, text=True)
     if changes:
         raise SystemExit(f"release sources differ from {pin}:\n{changes}")
 

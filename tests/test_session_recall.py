@@ -284,3 +284,26 @@ class SessionRecall(unittest.TestCase):
         for link in links:
             self.assertTrue(any(h["ref"] == link["via"] and link["reference"] in h["snippet"]
                                 for h in data["sessions"]))
+
+    def test_two_labelled_lines_do_not_hide_all_fixes(self):
+        for i in range(6):
+            self.add("codex", f"fix{i}", 100+i*10,
+                     f"Error: sqlite database locked on save {i}. How do I fix this?",
+                     f"Fix: enable WAL mode answer{i}.")
+        body, result = self.recall("sqlite database locked error", limit=4)
+        self.assertEqual(body.count("enable WAL"), 2)
+        self.assertEqual(len(result["sessions"]), 4)
+
+    def test_other_direct_decision_precedes_deeper_file_mentions(self):
+        self.add("hermes", "A", 100, "billing database choice for invoices?", "Postgres. See FIN-127.",
+                 project="/work/b")
+        self.add("hermes", "B", 110, "billing database for refunds?", "MySQL for now. See FIN-128.",
+                 project="/work/b")
+        self.add("codex", "A2", 120, "FIN-127 final decision", "SQLite. Edited src/app/main.py.", project="/work/b")
+        self.add("codex", "B2", 130, "FIN-128 final decision", "DuckDB chosen for refunds.", project="/work/b")
+        for i in range(4):
+            self.add("codex", f"edit{i}", 150+i, f"rename the button in src/app/main.py {i}", project="/work/b")
+        for limit in (8, 20):
+            body, _ = self.recall("billing database choice invoices", project="/work/b", limit=limit)
+            self.assertIn("DuckDB", body)
+            self.assertIn("SQLite", body)
