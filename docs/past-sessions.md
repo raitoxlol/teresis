@@ -67,6 +67,8 @@ Check the record before acting. Recall never updates a saved fact.
   working directory, a later timestamp and an exact reference. Teresis
   tries up to 12 references, checking up to 48 recent index matches per
   reference. It never opens the files. Each additional message uses one slot.
+  Three newer sessions repeating the ticket can crowd out an older decision.
+  If that happens, set `--until` to the time of the first repeat and try again.
 - Use `--since`, `--until`, `--harness` or `--client` to narrow the results.
   The same filters and grants apply to replies and later mentions.
 - The defaults are eight messages and 1,200 estimated tokens of rendered
