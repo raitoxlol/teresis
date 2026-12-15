@@ -912,6 +912,60 @@ class RetentionTests(Base):
         self.assertFalse(sessions.search(self.s, "puffin"))
         self.assertTrue(sessions.search(self.s, "oriole"))
 
+    def _upgrade_with_hidden_prefix(self, *, branch=False):
+        self.edit_hermes("ALTER TABLE messages ADD COLUMN active INTEGER DEFAULT 1;")
+        if branch:
+            self.edit_hermes("""
+                ALTER TABLE messages ADD COLUMN message_uid TEXT;
+                UPDATE messages SET message_uid='turn-'||id;
+            """)
+        self.sync(only=["hermes"])
+        sessions.forget(self.s, session_id="hermes-ferry-002")
+        self.edit_hermes("""INSERT INTO messages(session_id,role,content,timestamp)
+                            VALUES('hermes-ferry-002','user','retained oriole',1768000201.0);""")
+        self.sync(only=["hermes"])
+        with self.s.transaction() as conn:
+            conn.execute("UPDATE past_sessions SET stamp=NULL, forgotten=NULL, forget_stamp=NULL")
+            conn.execute("UPDATE past_messages SET source_id=NULL, uid_key=NULL")
+            conn.execute("DELETE FROM past_forgotten_uids")
+        self.edit_hermes("UPDATE messages SET active=0 WHERE content LIKE '%puffin%';")
+        if branch:
+            self.edit_hermes("""
+                INSERT INTO messages(session_id,role,content,timestamp,message_uid)
+                SELECT 'hermes-ferry-001',role,content,timestamp,message_uid
+                FROM messages WHERE content LIKE '%puffin%';
+            """)
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "puffin"))
+        self.assertTrue(sessions.search(self.s, "oriole"))
+
+    def test_upgrade_remembers_an_inactive_forgotten_prefix_without_uids(self):
+        self._upgrade_with_hidden_prefix()
+        self.edit_hermes("UPDATE messages SET active=1;")
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "puffin"))
+        self.assertTrue(sessions.search(self.s, "oriole"))
+
+    def test_upgrade_blocks_a_live_copy_of_an_inactive_forgotten_turn_immediately(self):
+        self._upgrade_with_hidden_prefix(branch=True)
+        self.edit_hermes("DELETE FROM messages WHERE active=0;")
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "puffin"))
+        self.assertTrue(sessions.search(self.s, "rotated"))
+
+    def test_upgrade_does_not_forget_an_inactive_but_previously_indexed_turn(self):
+        self.edit_hermes("ALTER TABLE messages ADD COLUMN active INTEGER DEFAULT 1;")
+        self.sync(only=["hermes"])
+        with self.s.transaction() as conn:
+            conn.execute("UPDATE past_sessions SET stamp=NULL")
+            conn.execute("UPDATE past_messages SET source_id=NULL")
+        self.edit_hermes("UPDATE messages SET active=0 WHERE id=1;")
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "plan", harness="hermes"))
+        self.edit_hermes("UPDATE messages SET active=1;")
+        self.sync(only=["hermes"])
+        self.assertTrue(sessions.search(self.s, "plan", harness="hermes"))
+
     def test_forget_covers_a_carried_turn_written_since_the_last_sync(self):
         self.edit_hermes("ALTER TABLE messages ADD COLUMN message_uid TEXT;")
         self.sync(only=["hermes"])

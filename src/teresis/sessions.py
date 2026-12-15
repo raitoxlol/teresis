@@ -142,14 +142,14 @@ def _discard(conn, row):
                      (floor, floor, row["id"]))
 
 
-def _legacy_boundary(conn, row, path, messages, positions):
+def _legacy_file_boundary(conn, row, path, messages, positions):
     """Old stores lost the forget offset after indexing a subsequent append.
 
     Don't infer consent to index an unseen prefix. If it precedes the first
     surviving match, remember that boundary for future moves and rewinds.
     """
     for i, m in enumerate(messages):
-        start = m["previous_id"] if "id" in m else m["start"]
+        start = m["start"]
         if start >= row["offset"] or (None, m["role"], m["at"], _clean(m["text"])) in positions:
             if not i:
                 return messages
@@ -157,12 +157,8 @@ def _legacy_boundary(conn, row, path, messages, positions):
     else:
         start, i = row["offset"], len(messages)
     floor = min(start, row["offset"])
-    stamp = None if row["harness"] == "hermes" else _file_stamp(path, floor)
     conn.execute("UPDATE past_sessions SET forgotten=?, forget_stamp=? WHERE id=?",
-                 (floor, stamp, row["id"]))
-    if row["harness"] == "hermes":
-        conn.executemany("INSERT OR IGNORE INTO past_forgotten_uids VALUES(?)",
-                         ((m["uid_key"],) for m in messages[:i] if m.get("uid_key")))
+                 (floor, _file_stamp(path, floor), row["id"]))
     return messages[i:]
 
 
@@ -179,8 +175,8 @@ def _reconcile(conn, row, path, messages):
     for m in reversed(old):
         key = m["source_id"], m["role"], m["at"], m["text"]
         positions.setdefault(key, []).append(m["seq"])
-    if legacy and old:
-        messages = _legacy_boundary(conn, row, path, messages, positions)
+    if legacy and old and row["harness"] != "hermes":
+        messages = _legacy_file_boundary(conn, row, path, messages, positions)
     keep, added, visible = set(), [], []
     last = -1
     for m in messages:
@@ -527,9 +523,33 @@ def _hermes_dbs(home: Path):
             yield candidate
 
 
-def _hermes_boundary(src, sid, floor, cols):
+def _legacy_hermes_floor(conn, src, row):
+    """Find the prefix missing from an old index before filtering for visibility.
+
+    An inactive original can become live again or already have a live copy
+    in another session. Match even inactive retained rows so a rewind alone
+    doesn't turn a retained message into a forgotten one.
+    """
+    retained = {tuple(m) for m in conn.execute(
+        "SELECT role, at, text FROM past_messages WHERE session=?", (row["id"],))}
+    previous = None
+    for mid, role, at, text in src.execute(
+            "SELECT id, role, timestamp, content FROM messages"
+            " WHERE session_id=? AND id<=? ORDER BY id", (row["session_id"], row["offset"])):
+        if role in _HERMES_ROLES and isinstance(text, str) and (role, at, _clean(text)) in retained:
+            # IDs are shared across sessions. Include tool and hidden rows
+            # when locating the predecessor within this session.
+            return previous
+        previous = mid
+    return row["offset"]
+
+
+def _hermes_boundary(src, sid, floor, cols, *, legacy=False):
     """Identify a forgotten prefix even when Hermes rewrites it under new IDs."""
-    extra = "".join(f", {c}" for c in ("active", "compacted", "message_uid") if c in cols)
+    # Visibility changes should refresh search without advancing the bookmark
+    # over later retained messages. Accept earlier candidate digests once.
+    names = ("active", "compacted", "message_uid") if legacy else ("message_uid",)
+    extra = "".join(f", {c}" for c in names if c in cols)
     tail, fields = src.execute(
         "SELECT max(id), CAST(group_concat(fields) AS BLOB) FROM ("
         "SELECT id, json_array(id, role, timestamp" + extra + ") AS fields"
@@ -548,7 +568,7 @@ def _original_uids(src, floors):
             if sid in floors and (floors[sid] == -1 or mid <= floors[sid])}
 
 
-def _hermes_snapshot(src, indexed, db_path, forgotten, home):
+def _hermes_snapshot(conn, src, indexed, db_path, forgotten, home):
     """Read one consistent view. Check visibility even when max(id) didn't change.
 
     Hash ordered row metadata through the previous cursor. Only a changed
@@ -562,14 +582,22 @@ def _hermes_snapshot(src, indexed, db_path, forgotten, home):
     if "content" not in cols:
         raise ValueError("unknown Hermes messages schema")
     metas = {r["id"]: r for r in src.execute("SELECT id, title, cwd FROM sessions")}
+    floors = {}
+    for sid, row in indexed.items():
+        if row["stamp"] is not None and row["forgotten"] != -1:
+            continue
+        if not _can_adopt(row, home, db_path):
+            continue
+        floor = row["forgotten"]
+        if floor is None and row["messages"]:
+            floor = _legacy_hermes_floor(conn, src, row)
+        if floor is not None:
+            floors[sid] = floor
     min_uid = {}
     recovered = set()
     if "message_uid" in cols:
         # Deferred and pre-upgrade forgets could not capture identities at
         # forget time. Recover them before choosing any visible copies.
-        floors = {sid: row["forgotten"] for sid, row in indexed.items()
-                  if row["forgotten"] is not None and (row["stamp"] is None or row["forgotten"] == -1)
-                  and _can_adopt(row, home, db_path)}
         recovered = _original_uids(src, floors)
         forgotten.update(recovered)
         # Compaction can mark the original inactive and carry a live copy
@@ -608,11 +636,13 @@ def _hermes_snapshot(src, indexed, db_path, forgotten, home):
             continue
         rebuild = row is not None and (row["path"] != str(db_path) or
                                        row["stamp"] != hashlib.sha256(fields[:row["size"]]).digest())
-        floor = row["forgotten"] if row else None
+        floor = floors.get(sid, row["forgotten"]) if row else None
         boundary = row["forget_stamp"] if row else None
         if floor is not None and rebuild:
             previous, digest = _hermes_boundary(src, sid, floor, cols)
-            if floor < 0 or previous != floor or boundary not in (None, digest):
+            if (floor < 0 or previous != floor or
+                    (boundary not in (None, digest) and
+                     boundary != _hermes_boundary(src, sid, floor, cols, legacy=True)[1])):
                 # The ID cutoff no longer separates old text from new. As for
                 # a rewritten JSONL file, don't import an unverifiable prefix.
                 floor = max(tail, floor)
@@ -620,12 +650,8 @@ def _hermes_snapshot(src, indexed, db_path, forgotten, home):
             boundary = digest
         start = (floor or 0) if rebuild else (row["offset"] if row else 0)
         kept = []
-        previous_id = start
         for m in src.execute("SELECT id, role, content, timestamp" + extra +
                              " FROM messages WHERE session_id=? AND id>? ORDER BY id", (sid, start)):
-            # IDs are shared across sessions. Track the actual predecessor,
-            # including any tool/hidden records skipped below.
-            preceding, previous_id = previous_id, m["id"]
             text = m["content"]
             if (m["role"] not in _HERMES_ROLES or not isinstance(text, str) or not text.strip()
                     or (m["role"] == "user" and text.lstrip().startswith("<"))
@@ -635,7 +661,7 @@ def _hermes_snapshot(src, indexed, db_path, forgotten, home):
                         and m["id"] != min_uid.get(m["message_uid"], m["id"]))):
                 continue
             uid = m["message_uid"] if "message_uid" in cols else None
-            kept.append({"id": m["id"], "previous_id": preceding, "role": m["role"],
+            kept.append({"id": m["id"], "role": m["role"],
                          "at": m["timestamp"], "text": text,
                          "uid_key": _ref_key(str(uid)) if uid is not None else None})
         changed[sid] = (metas[sid], max(tail, floor or 0), len(fields), stamp, rebuild, kept, floor, boundary)
@@ -650,7 +676,7 @@ def _index_hermes(conn, home: Path, db_path: Path) -> dict:
         src = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
         try:
             forgotten = {r[0] for r in conn.execute("SELECT uid_key FROM past_forgotten_uids")}
-            present, changed, recovered = _hermes_snapshot(src, indexed, db_path, forgotten, home)
+            present, changed, recovered = _hermes_snapshot(conn, src, indexed, db_path, forgotten, home)
         finally:
             src.close()
     except (sqlite3.Error, OSError, ValueError):
@@ -681,7 +707,7 @@ def _index_hermes(conn, home: Path, db_path: Path) -> dict:
         if rebuild:
             added = _reconcile(conn, row, db_path, kept)
             conn.execute("UPDATE past_sessions SET offset=?, size=?, stamp=?, project=?,"
-                         " forgotten=coalesce(?, forgotten), forget_stamp=? WHERE id=?",
+                         " forgotten=?, forget_stamp=? WHERE id=?",
                          (tail, size, stamp, meta["cwd"], floor, boundary, row_id))
         else:
             added = _add_messages(conn, row_id, kept)
