@@ -822,6 +822,30 @@ class RetentionTests(Base):
         self.assertEqual(remaining["session"]["messages"], 2)
         self.assertIn("Rotated", remaining["messages"][-1]["text"])
 
+    def test_live_pagination_skips_retired_numbers_even_with_a_cut_excerpt(self):
+        self.edit_hermes("UPDATE messages SET content=printf('%05000d', 3) WHERE id=1;")
+        self.sync()
+        self.edit_hermes("DELETE FROM messages WHERE id=2;")
+        self.sync()
+        srv = self.mcp()
+        root = "session://hermes/hermes-ferry-001"
+        for after in (0, 3):
+            _, page = srv.call_tool("memory_sessions", dict(op="show", ref=root+"#0", before=0, after=after))
+            self.assertEqual(page["next_ref"], root+"#2")
+            _, following = srv.call_tool("memory_sessions", dict(op="show", ref=page["next_ref"], before=0))
+            self.assertIn("Rotated", following["messages"][0]["text"])
+            self.assertNotIn("next_ref", following)
+
+    def test_hermes_cleared_body_retires_the_old_citation(self):
+        self.sync(only=["hermes"])
+        self.edit_hermes("UPDATE messages SET content='' WHERE id=2;")
+        self.sync(only=["hermes"])
+        self.assert_retired("drafting", "session://hermes/hermes-ferry-001#1")
+        self.edit_hermes("UPDATE messages SET content='A replacement ibis entry' WHERE id=2;")
+        self.sync(only=["hermes"])
+        self.assert_retired("drafting", "session://hermes/hermes-ferry-001#1")
+        self.assertEqual(len(sessions.search(self.s, "ibis")), 1)
+
     def test_hermes_rewind_without_id_change_then_append(self):
         self.edit_hermes("""
             ALTER TABLE messages ADD COLUMN active INTEGER DEFAULT 1;

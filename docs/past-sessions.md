@@ -63,11 +63,14 @@ Check the record before acting. Recall never updates a saved fact.
   `--project` to keep every hit in one directory. Ordinary `search` still
   accepts a substring.
 - Ticket IDs and relative file paths like `src/io/write.py` in visible
-  excerpts can lead to up to three later mentions in other sessions. This requires the same known
+  excerpts can lead to up to three later mentions in other sessions.
+  For example, a ticket in Claude Code may lead to a file path in Codex
+  and then to a corrected decision in Hermes. Each hop needs the same known
   working directory, a later timestamp and an exact reference. Teresis
   tries up to 12 references, checking up to 48 recent index matches per
   reference. It never opens the files. Each additional message uses one slot.
-  Three newer sessions repeating the ticket can crowd out an older decision.
+  The limits apply across the whole chain. Several newer sessions repeating
+  the ticket can crowd out an older decision.
   If that happens, set `--until` to the time of the first repeat and try again.
 - Use `--since`, `--until`, `--harness` or `--client` to narrow the results.
   The same filters and grants apply to replies and later mentions.
@@ -168,6 +171,6 @@ message number so a new message won't take an old citation.
 
 Recall needs matching words or a project directory. It uses no embeddings.
 Sync checks file size, modification time and the append boundary. For Hermes
-it checks row IDs and message metadata. Edits in place that leave these checks
+it checks row IDs, content lengths and message metadata. Edits in place that leave these checks
 unchanged can go undetected. Only Claude Code, Codex and Hermes sessions are read.
 The Studio demo works on invented sample sessions and never reads real files.

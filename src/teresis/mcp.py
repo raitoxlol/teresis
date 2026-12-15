@@ -1719,7 +1719,7 @@ class Server:
         later = [m for m in msgs if m["seq"] > shown[-1]["seq"]]
         data["more_after"] = data["more_after"] or bool(later)
         if data["more_after"]:
-            next_ref = f"{base_ref}#{shown[-1]['seq'] + 1}"
+            next_ref = f"{base_ref}#{later[0]['seq']}" if later else data["next_ref"]
             data["next_ref"] = next_ref
             text += f"\n... [more; continue with ref {next_ref} and before=0]"
         return text, data

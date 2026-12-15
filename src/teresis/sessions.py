@@ -152,8 +152,8 @@ def _legacy_boundary(conn, row, path, messages, positions):
 def _reconcile(conn, row, path, messages):
     """Reuse citations for an ordered subsequence. Only write the changed suffix.
 
-    Hermes rows at or below the old cursor must already be in the index. In
-    particular an upgrade cannot recover a forgotten prefix from the source.
+    Legacy Hermes rows at or below the old cursor must already be in the
+    index. An upgrade cannot recover a forgotten prefix from the source.
     """
     old = conn.execute("SELECT seq, role, at, text, source_id FROM past_messages WHERE session=? ORDER BY seq",
                        (row["id"],)).fetchall()
@@ -180,7 +180,7 @@ def _reconcile(conn, row, path, messages):
             if legacy and source_id is not None:
                 conn.execute("UPDATE past_messages SET source_id=? WHERE session=? AND seq=?",
                              (source_id, row["id"], last))
-        elif source_id is None:
+        elif source_id is None or not legacy:
             added.append(m)
         else:
             continue
@@ -515,7 +515,7 @@ def _hermes_snapshot(src, indexed, db_path):
     # For Hermes, size is the byte length of the ordered metadata, and stamp
     # is its digest. Compare just the old prefix to distinguish a pure append.
     scan = ("SELECT session_id, max(id), CAST(group_concat(fields) AS BLOB) FROM ("
-            "SELECT session_id, id, json_array(id, role, timestamp, content IS NULL" + extra +
+            "SELECT session_id, id, json_array(id, role, timestamp, length(CAST(content AS BLOB))" + extra +
             ") AS fields FROM messages ORDER BY id) GROUP BY session_id")
     present, changed, min_uid = set(), {}, None
     for sid, tail, fields in src.execute(scan):
@@ -861,13 +861,17 @@ def show(store, ref, *, before=3, after=3, can_read=None) -> dict:
             prior = conn.execute(select + " AND seq<? ORDER BY seq DESC LIMIT ?",
                                  (s["id"], seq, before)).fetchall()
             rows = prior[::-1] + rows
-        bounds = conn.execute("SELECT min(seq) AS lo, max(seq) AS hi FROM past_messages WHERE session=?",
-                              (s["id"],)).fetchone()
+        # Retired citations leave gaps. Seek to the next live row in this
+        # snapshot rather than guessing its number from the last quote.
+        earlier = rows and conn.execute("SELECT 1 FROM past_messages WHERE session=? AND seq<? LIMIT 1",
+                                        (s["id"], rows[0]["seq"])).fetchone()
+        later = rows and conn.execute("SELECT seq FROM past_messages WHERE session=? AND seq>? ORDER BY seq LIMIT 1",
+                                      (s["id"], rows[-1]["seq"])).fetchone()
     return {"session": _session_dict(s),
             "messages": [{"seq": r["seq"], "role": r["role"], "at": _iso(r["at"]), "text": r["text"]}
                          for r in rows],
-            "more_before": bool(rows) and bounds["lo"] is not None and rows[0]["seq"] > bounds["lo"],
-            "more_after": bool(rows) and bounds["hi"] is not None and rows[-1]["seq"] < bounds["hi"]}
+            "more_before": bool(earlier), "more_after": bool(later),
+            **({"next_ref": f"{_ref(s)}#{later[0]}"} if later else {})}
 
 
 def _forget_session(conn, row):
