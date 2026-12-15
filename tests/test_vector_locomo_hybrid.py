@@ -1,0 +1,43 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from bench import locomo_hybrid as H
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
+
+@unittest.skipIf(np is None, "optional NumPy accelerator not installed")
+class LoCoMoHybridTests(unittest.TestCase):
+    def test_same_session_expansion_can_admit_only_nearby_relevant_turns(self):
+        scores = np.array([0, 0, 1, 0, 0, 0], dtype=np.float32)
+        dense = np.array([.5, 0, 1, .6, .9, .9], dtype=np.float32)
+        groups = np.array(["D1", "D1", "D1", "D1", "D2", "D2"])
+        ranked = H.expand(dense, scores, groups, .2)
+        np.testing.assert_allclose(ranked, [.05, 0, 1, .12, 0, 0])
+        np.testing.assert_array_equal(H.expand(dense, scores, groups, 0), scores)
+
+    def test_missing_model_index_and_expired_deadline_preserve_lexical_order(self):
+        units = [("D1:1", "Elena prefers cardamom in coffee.", 1_700_000_000),
+                 ("D2:1", "David ordered lemon seltzer.", 1_700_001_000)]
+        questions = [(0, "Who prefers cardamom in coffee?", "single-hop", {"D1:1"})]
+        docs = np.eye(2, dtype=np.float32)
+
+        class Model:
+            def query_embed(self, query):
+                yield docs[0]
+
+        for inject, expected in (("model", "no-model"), ("index", "no-index"), ("deadline", "deadline")):
+            with self.subTest(inject=inject), tempfile.TemporaryDirectory() as tmp:
+                cache = Path(tmp)
+                np.savez(cache / "small-0.npz", sid=["D1:1", "D2:1"], context=docs, ingest_ms=0)
+                with patch.object(H, "CACHE", cache), patch.object(H, "init_model", return_value=Model()), \
+                        patch.object(H, "data", return_value=[(0, units, 1_700_001_000, questions)]):
+                    result = H.serve("small", ["context", "score", .4, .15, False], "dev", 0, inject)
+                row, = result["rows"]
+                self.assertEqual(row["fallback"], expected)
+                self.assertEqual((row["base"], row["hit"]), (1, 1))
