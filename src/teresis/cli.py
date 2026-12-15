@@ -521,7 +521,7 @@ def _sessions_command(store, args, can_read) -> int:
 
         text, data = session_recall.recall(store, args.query, harness=args.harness, project=args.project,
                                            since=args.since, until=args.until, limit=args.limit,
-                                           budget_tokens=args.budget, can_read=can_read)
+                                           budget_tokens=args.budget, can_read=can_read, cursor=args.cursor)
         print(json.dumps(data, indent=2) if args.json else text)
         return 0
     if sub == "search":
@@ -821,6 +821,7 @@ def build_parser() -> argparse.ArgumentParser:
         ss.add_argument("--client", dest="project_client", metavar="ID", help="use this client's read grants")
         if op == "recall":
             ss.add_argument("--budget", type=int, default=1200, help="estimated tokens including citations")
+            ss.add_argument("--cursor", help="continue the same query with next_cursor from --json")
     sh = se_sub.add_parser("show", help="open messages around a session ref", parents=[common])
     sh.add_argument("ref", help="session://<harness>/<session_id>[#<seq>]")
     sh.add_argument("--before", type=int, default=3)

@@ -82,6 +82,31 @@ Check the record before acting. Recall never updates a saved fact.
   ellipsis marks omitted text. JSON also carries metadata outside the
   text budget.
 
+### Read more evidence
+
+If a question spans several sessions, start with a normal recall query.
+The JSON result can include `next_cursor`. Pass it back as `cursor` with the
+same query, filters, limit and budget. The CLI accepts `--cursor`.
+
+```sh
+query="Which storage engine did we choose?"
+teresis sessions recall "$query" --project "$PWD" --json
+# Use the next_cursor from that response.
+teresis sessions recall "$query" --project "$PWD" --json --cursor "<next_cursor>"
+```
+
+Each page has its own quote and token limits. The second page widens the
+initial pool from 48 to 192 matching messages. When the first search has
+no matches or you request more evidence, recall also tries irregular verb
+forms such as “chose” and “chosen”. It returns each reference once across
+up to eight pages. Stop when the evidence is sufficient or the
+response has no `next_cursor`.
+
+Each call rechecks access and reconstructs the pages already read. If a
+previous page or the filters changed, restart without the cursor. The
+response reports `status: changed` and contains no quotes. Project resume
+without a query has no continuation.
+
 [Reproduce the retrieval and latency measurements](../bench/session_recall.md).
 
 ## Try it

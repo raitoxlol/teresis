@@ -325,3 +325,100 @@ class SessionRecall(unittest.TestCase):
                      "Fix: enable WAL mode.", "Error: database locked again. What next?", "Fix: close the reader.")
         body, _ = self.recall("database locked error")
         self.assertIn("Fix:", body)
+
+    def test_named_speaker_survives_a_busy_topic_and_a_change_of_verb_tense(self):
+        self.add("hermes", "order", 80, "Tess: How did it go?", "Jules: I bought the pipettes.")
+        self.add("hermes", "second", 90, "Tess: And the delivery?", "Jules: I bought two stands too.")
+        for i in range(55):
+            self.add("hermes", f"lab{i}", 100+i*2, "Tess: Is the lab ready?",
+                     f"Jules: Lab {i} works.")
+        q = "What did Jules buy for the lab?"
+        _, first = self.recall(q, limit=2)
+        text, _ = self.recall(q, limit=2, cursor=first["next_cursor"])
+        self.assertIn("pipettes", text)
+        self.assertIn("stands", text)
+
+    def test_recall_tries_other_verb_forms_only_after_exact_evidence(self):
+        self.add("codex", "ran", 110, "We ran the profiler yesterday.")
+        self.assertIn("profiler", self.recall("run")[0])
+        self.add("codex", "run", 120, "Run the benchmark again.")
+        body, first = self.recall("run")
+        self.assertIn("benchmark", body)
+        self.assertNotIn("profiler", body)
+        body, last = self.recall("run", cursor=first["next_cursor"])
+        self.assertIn("profiler", body)
+        self.assertNotIn("next_cursor", last)
+
+    def test_more_quotes_cover_distinct_sessions_and_repeat_the_same_page(self):
+        for i in range(8):
+            self.add("hermes", f"batch{i}", 100+i*2, f"Orchard report {i}?", f"Counted {i} trees.")
+        first_text, first = self.recall("orchard", limit=4)
+        self.assertIn("next_cursor", first)
+        args = dict(query="orchard", limit=4, cursor=first["next_cursor"])
+        page = self.recall(**args)
+        self.assertEqual(page, self.recall(**args))
+        seen = set()
+        text, data = first_text, first
+        for i in range(4):
+            self.assertEqual(len(data["sessions"]), 4)
+            self.assertLessEqual(estimate_tokens(text), 1200)
+            for hit in data["sessions"]:
+                self.assertIn(hit["ref"], text)
+                self.assertNotIn(hit["ref"], seen)
+                seen.add(hit["ref"])
+            if i < 3:
+                text, data = self.recall("orchard", limit=4, cursor=data["next_cursor"])
+        self.assertNotIn("next_cursor", data)
+        self.assertEqual(len(seen), 16)
+
+    def test_continue_past_the_first_candidate_pool_from_cli(self):
+        for i in range(54):
+            self.add("hermes", f"pool{i}", 500+i, f"Freight receipt number {i:02}")
+        args = ["sessions", "recall", "freight", "--db", str(self.db), "--limit", "20",
+                "--budget", "2000", "--json"]
+        results = set()
+        for i in range(3):
+            buf = StringIO()
+            extra = ["--cursor", page["next_cursor"]] if i else []
+            with redirect_stdout(buf):
+                self.assertEqual(main(args + extra), 0)
+            page = json.loads(buf.getvalue())
+            results.update(hit["ref"] for hit in page["sessions"])
+        self.assertEqual(len(results), 54)
+        self.assertNotIn("next_cursor", page)
+
+    def test_cursor_cannot_restore_a_revoked_harness(self):
+        clients.grant(self.store, "next", "sessions/claude-code")
+        clients.grant(self.store, "next", "sessions/codex")
+        self.srv = Server(self.store, default_scope=["global"], client="next")
+        self.add("codex", "one", 100, "Orchard inventory")
+        self.add("codex", "two", 105, "Orchard delivery")
+        self.add("claude-code", "three", 110, "Orchard order")
+        _, first = self.recall("orchard", limit=1)
+        clients.revoke(self.store, "next", "sessions/codex")
+        _, changed = self.recall("orchard", limit=1, cursor=first["next_cursor"])
+        self.assertEqual(changed, {"sessions": [], "status": "changed"})
+        with self.assertRaises(ValueError):
+            self.recall("orchard", cursor="9.bad")
+
+    def test_more_quotes_recheck_the_visible_prefix_after_forget(self):
+        for i in range(5):
+            self.add("hermes", f"batch{i}", 100+i, f"orchard count {i}")
+        _, page = self.recall("orchard", limit=1)
+        cursor = page["next_cursor"]
+        sid = page["sessions"][0]["ref"].split("/")[-1].split("#")[0]
+        sessions.forget(self.store, harness="hermes", session_id=sid)
+        text, changed = self.recall("orchard", limit=1, cursor=cursor)
+        self.assertEqual(changed, {"sessions": [], "status": "changed"})
+        self.assertNotIn("session://", text)
+        self.assertNotIn(page["sessions"][0]["ref"], self.recall("orchard")[0])
+
+    def test_more_quotes_bind_query_filters_and_budget(self):
+        for i in range(4):
+            self.add("hermes", f"batch{i}", 100+i*2, f"orchard report {i}")
+        _, page = self.recall("orchard", limit=1)
+        for override in (dict(query="report"), dict(limit=2), dict(project="/work/a"),
+                         dict(since=100), dict(until=500), dict(budget_tokens=80)):
+            with self.subTest(override=override):
+                _, data = self.recall(**(dict(query="orchard", limit=1, cursor=page["next_cursor"]) | override))
+                self.assertEqual(data, {"sessions": [], "status": "changed"})

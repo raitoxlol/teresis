@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections import deque
@@ -19,6 +20,20 @@ _SELF = re.compile(r"\b(?:I|we|my|our|me|us)\b", re.I)
 _HEADER = "Past conversation · quotes only. Check current facts before acting."
 _COLUMNS = "m.id, m.session, m.seq, m.at, m.role, m.text, s.harness, s.session_id, s.project"
 _CANDIDATES = 48
+_MAX_PAGES = 8
+_CURSOR = re.compile(rf"[1-{_MAX_PAGES - 1}]\.[0-9a-f]{{24}}")
+# FTS5's Porter tokenizer already handles regular verbs. Include common
+# irregular forms so a question about what someone chose can find "chosen".
+_VERB_FORMS = tuple(frozenset(forms.split()) for forms in (
+    "bring brought", "build built", "buy bought", "choose chose chosen",
+    "drive drove driven", "eat ate eaten", "find found", "fly flew flown",
+    "grow grew grown", "hear heard",
+    "hold held", "keep kept", "know knew known", "lead led", "leave left", "lose lost",
+    "make made", "meet met", "pay paid", "run ran", "say said", "see saw seen",
+    "send sent", "show shown", "speak spoke spoken", "spend spent",
+    "teach taught", "tell told", "think thought", "wear wore worn", "win won",
+    "write wrote written",
+))
 _STANDARDS = frozenset("AES ASCII CVE GPT HTTP IEC IEEE ISO PEP RFC SHA TLS UTF".split())
 
 
@@ -199,8 +214,55 @@ def _recent(conn, selection, limit):
     return ranked
 
 
+def _changed(budget):
+    note = "The results or filters changed. Restart recall without a cursor."
+    return (note if text.estimate_tokens(note) <= budget else "",
+            {"sessions": [], "status": "changed"})
+
+
+def _pages(conn, selection, query, words, limit, budget, cursor):
+    """Rebuild the visible prefix inside this read. A cursor holds no quotes or permissions."""
+    count = int(cursor.partition(".")[0]) if cursor else 0
+    digest = hashlib.blake2s(digest_size=12)
+    digest.update(json.dumps((query, selection, limit, budget)).encode())
+    seen = set()
+    extra = {word for group in _VERB_FORMS if words & group for word in group} - words - text.STOPWORDS
+    match = text.fts_query(query)
+
+    def candidates(wide):
+        # Preserve the original first page. Variants can otherwise displace
+        # exact evidence, especially when the verb occurs in many sessions.
+        terms = words | extra if wide else words
+        expression = match + " OR " + sessions._quoted(sorted(extra)) if wide and extra else match
+        seeds = sessions._ranked_rows(conn, expression, selection, _CANDIDATES * (4 if wide else 1))
+        window = _window(conn, seeds, selection)
+        dialogue = _dialogue(window, terms)
+        return window, _rank(window, seeds, terms, dialogue), terms, dialogue
+
+    window, ranked, terms, dialogue = candidates(False)
+    if not ranked and extra:
+        window, ranked, terms, dialogue = candidates(True)
+    for page in range(1, count + 2):
+        if page == 2:
+            window, ranked, terms, dialogue = candidates(True)
+        rendered, data = _pack(conn, selection, window, ranked, terms, limit, budget, dialogue, seen=seen)
+        if not data["sessions"]:
+            return _changed(budget) if cursor else (rendered, data)
+        digest.update(json.dumps(data["sessions"], ensure_ascii=False).encode())
+        token = f"{page}.{digest.hexdigest()}"
+        if page == count and token != cursor:
+            return _changed(budget)
+
+    def remaining(rows):
+        return any(row["id"] not in seen and not threats.first_threat(row["text"]) for row, _ in rows)
+
+    if page < _MAX_PAGES and (remaining(ranked) or (page == 1 and extra and remaining(candidates(True)[1]))):
+        data["next_cursor"] = token
+    return rendered, data
+
+
 def recall(store, query=None, *, harness=None, project=None, since=None, until=None,
-           limit=8, budget_tokens=1200, can_read=None):
+           limit=8, budget_tokens=1200, can_read=None, cursor=None):
     """Rank exchanges and follow up to three explicit work references in a single snapshot."""
     if isinstance(query, str) and not query.strip():
         query = None
@@ -214,22 +276,20 @@ def recall(store, query=None, *, harness=None, project=None, since=None, until=N
         raise ValueError("recall requires a query of 1 to 4000 characters")
     if not 1 <= limit <= 20 or not 1 <= budget_tokens <= 4000:
         raise ValueError("expected limit 1–20 and budget 1–4000")
+    if cursor is not None and (not query or not isinstance(cursor, str) or not _CURSOR.fullmatch(cursor)):
+        raise ValueError("pass a recall cursor with the original query")
     with store._snapshot() as conn:
         selection = sessions._selection(harness, project, since, until, can_read, exact=True)
         if not selection or not sessions._installed(conn):
-            return _empty(budget_tokens)
+            return _changed(budget_tokens) if cursor else _empty(budget_tokens)
         words = set(text.tokens(query or ""))
+        if not words and cursor:
+            return _changed(budget_tokens)
         if not words and project:
             return _pack(conn, selection, {}, _recent(conn, selection, limit), set(), limit, budget_tokens, {})
         if not words:
             return _empty(budget_tokens)
-        seeds = sessions._ranked_rows(conn, text.fts_query(query), selection, _CANDIDATES)
-        if not seeds:
-            return _empty(budget_tokens)
-        window = _window(conn, seeds, selection)
-        dialogue = _dialogue(window, words)
-        ranked = _rank(window, seeds, words, dialogue)
-        return _pack(conn, selection, window, ranked, words, limit, budget_tokens, dialogue)
+        return _pages(conn, selection, query, words, limit, budget_tokens, cursor)
 
 
 def _empty(budget, *, too_small=False):
@@ -238,9 +298,11 @@ def _empty(budget, *, too_small=False):
             {"sessions": [], "status": "over_budget" if too_small else "no_match"})
 
 
-def _pack(conn, selection, window, ranked, words, limit, budget, dialogue):
+def _pack(conn, selection, window, ranked, words, limit, budget, dialogue, *, seen=None):
     """Reserve space for complete citations. Only a displayed quote can open a linked exchange."""
-    hits, seen, earliest = [], set(), {}
+    hits, earliest = [], {}
+    if seen is None:
+        seen = set()
     linked = lookups = 0
     terms = {term for word in words for term, _, _ in _terms(word)}
     rendered = _HEADER
