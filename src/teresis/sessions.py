@@ -523,7 +523,12 @@ def _hermes_dbs(home: Path):
             yield candidate
 
 
-def _legacy_hermes_floor(conn, src, row):
+def _hermes_turn(role, text, summary):
+    return (role in _HERMES_ROLES and not summary and isinstance(text, str) and bool(text.strip())
+            and not (role == "user" and text.lstrip().startswith("<")))
+
+
+def _legacy_hermes_floor(conn, src, row, cols):
     """Find the prefix missing from an old index before filtering for visibility.
 
     An inactive original can become live again or already have a live copy
@@ -532,14 +537,20 @@ def _legacy_hermes_floor(conn, src, row):
     """
     retained = {tuple(m) for m in conn.execute(
         "SELECT role, at, text FROM past_messages WHERE session=?", (row["id"],))}
-    previous = None
-    for mid, role, at, text in src.execute(
-            "SELECT id, role, timestamp, content FROM messages"
-            " WHERE session_id=? AND id<=? ORDER BY id", (row["session_id"], row["offset"])):
-        if role in _HERMES_ROLES and isinstance(text, str) and (role, at, _clean(text)) in retained:
-            # IDs are shared across sessions. Include tool and hidden rows
-            # when locating the predecessor within this session.
-            return previous
+    # A rewrite can move the first retained turn past the old cursor.
+    summary = "_compressed_summary" if "_compressed_summary" in cols else "0"
+    previous, unseen = None, False
+    for mid, role, at, text, compressed in src.execute(
+            f"SELECT id, role, timestamp, content, {summary} FROM messages"
+            " WHERE session_id=? ORDER BY id", (row["session_id"],)):
+        if _hermes_turn(role, text, compressed):
+            if (role, at, _clean(text)) in retained:
+                # Track the actual predecessor across interleaved IDs. Tool
+                # records alone are no evidence that a turn was forgotten.
+                return previous if unseen else None
+            # Old indexes can't distinguish a missing inherited copy from
+            # a forgotten turn. Keep that prefix hidden in this branch.
+            unseen = True
         previous = mid
     return row["offset"]
 
@@ -590,7 +601,7 @@ def _hermes_snapshot(conn, src, indexed, db_path, forgotten, home):
             continue
         floor = row["forgotten"]
         if floor is None and row["messages"]:
-            floor = _legacy_hermes_floor(conn, src, row)
+            floor = _legacy_hermes_floor(conn, src, row, cols)
         if floor is not None:
             floors[sid] = floor
     min_uid = {}
@@ -653,9 +664,7 @@ def _hermes_snapshot(conn, src, indexed, db_path, forgotten, home):
         for m in src.execute("SELECT id, role, content, timestamp" + extra +
                              " FROM messages WHERE session_id=? AND id>? ORDER BY id", (sid, start)):
             text = m["content"]
-            if (m["role"] not in _HERMES_ROLES or not isinstance(text, str) or not text.strip()
-                    or (m["role"] == "user" and text.lstrip().startswith("<"))
-                    or ("_compressed_summary" in cols and m["_compressed_summary"])
+            if (not _hermes_turn(m["role"], text, "_compressed_summary" in cols and m["_compressed_summary"])
                     or ("active" in cols and not m["active"] and not ("compacted" in cols and m["compacted"]))
                     or ("message_uid" in cols and m["message_uid"] is not None
                         and m["id"] != min_uid.get(m["message_uid"], m["id"]))):

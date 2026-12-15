@@ -176,6 +176,12 @@ index with `forget --harness hermes` also clears those bookmarks. If you
 opt in again, Teresis can read the original transcripts again. Without
 a stable UID, Teresis cannot identify copies in unrelated sessions.
 
+Older indexes kept no separate forget bookmark after a later append. On
+upgrade, Teresis looks for the first retained turn even if Hermes has
+renumbered the rows. Earlier dialogue missing from the index stays hidden.
+This can include a branch's inherited turns if the parent later disappears.
+Teresis cannot recover IDs that were never indexed if the source is already gone.
+
 ## Limits
 
 Recall needs matching words or a project directory. It uses no embeddings.

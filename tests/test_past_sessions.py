@@ -924,10 +924,7 @@ class RetentionTests(Base):
         self.edit_hermes("""INSERT INTO messages(session_id,role,content,timestamp)
                             VALUES('hermes-ferry-002','user','retained oriole',1768000201.0);""")
         self.sync(only=["hermes"])
-        with self.s.transaction() as conn:
-            conn.execute("UPDATE past_sessions SET stamp=NULL, forgotten=NULL, forget_stamp=NULL")
-            conn.execute("UPDATE past_messages SET source_id=NULL, uid_key=NULL")
-            conn.execute("DELETE FROM past_forgotten_uids")
+        self._legacy_hermes_index()
         self.edit_hermes("UPDATE messages SET active=0 WHERE content LIKE '%puffin%';")
         if branch:
             self.edit_hermes("""
@@ -965,6 +962,40 @@ class RetentionTests(Base):
         self.edit_hermes("UPDATE messages SET active=1;")
         self.sync(only=["hermes"])
         self.assertTrue(sessions.search(self.s, "plan", harness="hermes"))
+
+    def _legacy_hermes_index(self):
+        with self.s.transaction() as conn:
+            conn.execute("UPDATE past_sessions SET stamp=NULL, forgotten=NULL, forget_stamp=NULL")
+            conn.execute("UPDATE past_messages SET source_id=NULL, uid_key=NULL")
+            conn.execute("DELETE FROM past_forgotten_uids")
+
+    def test_legacy_non_dialogue_prefix_does_not_hide_turns_after_a_rewrite(self):
+        # A tool result, an empty reply, injected user text and a summary.
+        self.edit_hermes("DELETE FROM messages WHERE id IN (1,2);")
+        self.sync(only=["hermes"])
+        self._legacy_hermes_index()
+        self.sync(only=["hermes"])
+        self.assertTrue(sessions.search(self.s, "rotated"))
+        self.edit_hermes("UPDATE messages SET id=id+100;")
+        self.sync(only=["hermes"])
+        self.assertTrue(sessions.search(self.s, "rotated"))
+
+    def test_legacy_rewrite_before_upgrade_preserves_only_retained_turns(self):
+        self.sync(only=["hermes"])
+        sessions.forget(self.s, session_id="hermes-ferry-002")
+        self.edit_hermes("""INSERT INTO messages(session_id,role,content,timestamp)
+                            VALUES('hermes-ferry-002','user','retained oriole',1768000201.0);""")
+        self.sync(only=["hermes"])
+        self._legacy_hermes_index()
+        self.edit_hermes("UPDATE messages SET id=id+100;")
+        self.sync(only=["hermes"])
+        self.assertTrue(sessions.search(self.s, "rotated"))
+        self.assertTrue(sessions.search(self.s, "oriole"))
+        self.assertFalse(sessions.search(self.s, "puffin"))
+        self.edit_hermes("DELETE FROM messages WHERE id=102;")
+        self.sync(only=["hermes"])
+        self.assertTrue(sessions.search(self.s, "rotated"))
+        self.assertFalse(sessions.search(self.s, "puffin"))
 
     def test_forget_covers_a_carried_turn_written_since_the_last_sync(self):
         self.edit_hermes("ALTER TABLE messages ADD COLUMN message_uid TEXT;")
