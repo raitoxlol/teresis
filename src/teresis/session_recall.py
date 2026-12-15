@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections import Counter, deque
+from collections import deque
 
 from . import sessions, text, threats
 
@@ -279,17 +279,23 @@ def _pack(conn, selection, window, ranked, words, limit, budget, dialogue):
         rendered += prefix + snippet
         return snippet
 
-    chain = deque()
+    tickets, paths = deque(), deque()
 
-    def follow(source, shown):
+    def collect(source, shown):
+        if not source["project"] or source["at"] is None or lookups >= 12 or linked >= 3:
+            return
+        visible = set(_references(shown))
+        if visible:
+            for ref in dict.fromkeys(_references(source["text"])):
+                if ref in visible:
+                    (paths if "/" in ref else tickets).append((source, ref))
+
+    def follow(*, include_paths=False):
         nonlocal linked, lookups
-        if not source["project"] or source["at"] is None:
-            return
-        if lookups >= 12 or linked >= 3 or len(hits) >= limit:
-            return
-        references = sorted(set(_references(shown)) & set(_references(source["text"])),
-                            key=lambda ref: ("/" in ref, shown.index(ref)))
-        for reference in references:
+        # Follow superseding tickets immediately. A common path can lead to
+        # unrelated work, so leave it until direct matches have had a turn.
+        while tickets or (include_paths and paths):
+            source, reference = (tickets or paths).popleft()
             key = source["project"], reference
             if lookups >= 12 or linked >= 3 or len(hits) >= limit:
                 break
@@ -305,31 +311,32 @@ def _pack(conn, selection, window, ranked, words, limit, budget, dialogue):
                 if not snippet:
                     continue
                 linked += 1
-                chain.append((later, snippet))
+                collect(later, snippet)
                 if later["role"] == "assistant":
                     request = _earlier(conn, later, selection, user=True)
                     snippet = add(request, "request")
                     if snippet and request["at"] is not None and request["at"] > source["at"]:
-                        chain.append((request, snippet))
+                        collect(request, snippet)
                 answer = _answer(conn, later, selection)
                 snippet = add(answer, "reply")
                 if snippet and answer["at"] is not None and answer["at"] > source["at"]:
-                    chain.append((answer, snippet))
+                    collect(answer, snippet)
                 if linked >= 3 or len(hits) >= limit:
                     break
 
-    counts = Counter((sid, name) for (sid, _), name in dialogue.items())
+    statements = {(key[0], name) for key, name in dialogue.items()
+                  if not window[key]["text"].rstrip().endswith("?")}
     for row, reason in ranked:
         if len(hits) >= limit or (hits and room - len(rendered) < 32):
             break
         excerpt = add(row, reason)
         if not excerpt or not words or len(hits) >= limit:
             continue
-        sources = [(row, excerpt)]
-        # A single Error:/Fix: pair may just be headings. Require a recurring
-        # speaker in the selected window before decoupling the reply.
+        collect(row, excerpt)
+        # Repeated Error:/Fix: headings can look like speakers. Only separate
+        # a question from its reply if the speaker also makes statements.
         label = dialogue.get((row["session"], row["seq"]))
-        attributed = label and counts[row["session"], label] > 1
+        attributed = (row["session"], label) in statements
         question = not attributed and row["text"].rstrip().endswith("?")
         # A tool run may still have several assistant notes after the label.
         reply = _answer(conn, row, selection)
@@ -339,14 +346,9 @@ def _pack(conn, selection, window, ranked, words, limit, budget, dialogue):
         if reply and (question or row["role"] == "assistant" or reply["seq"] > row["seq"] + 1):
             shown = add(reply, "reply")
             if shown:
-                sources.append((reply, shown))
-        for source, shown in sources:
-            follow(source, shown)
-
-    # Let other direct matches and their first links compete for space
-    # before a common file path in an indirect reply spends the budget.
-    while chain and linked < 3 and lookups < 12 and len(hits) < limit:
-        follow(*chain.popleft())
+                collect(reply, shown)
+        follow()
+    follow(include_paths=True)
     if not hits:
         return _empty(budget, too_small=too_small)
     return rendered, {"sessions": hits, "status": "quoted", "tokens": text.estimate_tokens(rendered)}

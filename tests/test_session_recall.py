@@ -307,3 +307,21 @@ class SessionRecall(unittest.TestCase):
             body, _ = self.recall("billing database choice invoices", project="/work/b", limit=limit)
             self.assertIn("DuckDB", body)
             self.assertIn("SQLite", body)
+
+    def test_superseding_ticket_precedes_weak_keyword_matches(self):
+        self.add("hermes", "A", 100, "billing database choice for invoices?", "Postgres. See FIN-127.",
+                 project="/work/b")
+        self.add("codex", "A2", 120, "FIN-127 changed", "MySQL instead. Superseded by FIN-200.", project="/work/b")
+        self.add("codex", "A3", 130, "FIN-200 final", "SQLite is the final answer.", project="/work/b")
+        for i in range(15):
+            self.add("codex", f"extra{i}", 150+i, "tidy the database folder", project="/work/b")
+        for limit in (8, 20):
+            body, _ = self.recall("billing database choice invoices", project="/work/b", limit=limit)
+            self.assertIn("SQLite", body)
+
+    def test_repeated_problem_headings_still_get_their_answers(self):
+        for i in range(4):
+            self.add("codex", f"issue{i}", 100+i*10, "Error: database locked. How do I fix it?",
+                     "Fix: enable WAL mode.", "Error: database locked again. What next?", "Fix: close the reader.")
+        body, _ = self.recall("database locked error")
+        self.assertIn("Fix:", body)

@@ -60,7 +60,8 @@ class ReleaseTest(unittest.TestCase):
 
         def metadata(kind):
             version = "9.9.9" if bad == kind else self.version
-            return f"Name: teresis\nVersion: {version}\n".encode()
+            readme = b"stale" if bad == "description" else (self.root / "README.md").read_bytes()
+            return f"Name: teresis\nVersion: {version}\n\n".encode() + readme
 
         for archive in (wheel, pyz):
             with zipfile.ZipFile(archive, "w") as z:
@@ -68,6 +69,8 @@ class ReleaseTest(unittest.TestCase):
                     if bad == "stray":
                         z.writestr("stray/__init__.py", "pass")
                     z.writestr(f"{base}.dist-info/METADATA", metadata("wheel"))
+                    license = b"stale" if bad == "license" else (self.root / "LICENSE").read_bytes()
+                    z.writestr(f"{base}.dist-info/licenses/LICENSE", license)
                     entries = ("[console_scripts]\nteresis = teresis.cli:main\n"
                                "[hermes_agent.memory_providers]\nteresis = teresis.hermes\n")
                     z.writestr(f"{base}.dist-info/entry_points.txt", "" if bad == "entries" else entries)
@@ -80,6 +83,8 @@ class ReleaseTest(unittest.TestCase):
                      **{f"src/{k}": v for k, v in package.items()}}
             for name in ("README.md", "LICENSE"):
                 files[name] = b"stale" if bad == name else (self.root / name).read_bytes()
+            if bad in ("setup.py", "src/extra/m.py"):
+                files[bad] = b"pass"
             if bad == "plugin":
                 del files["src/teresis/plugin.yaml"]
             for name, data in files.items():
@@ -91,7 +96,8 @@ class ReleaseTest(unittest.TestCase):
 
     def test_archives_are_checked_even_with_consistent_checksums(self):
         release.check_archives(self.root, self.archives(), self.version)
-        for bad in ("wheel", "sdist", ".whl", ".pyz", "plugin", "entries", "README.md", "LICENSE", "stray"):
+        for bad in ("wheel", "sdist", ".whl", ".pyz", "plugin", "entries", "README.md", "LICENSE", "stray",
+                    "setup.py", "src/extra/m.py", "description", "license"):
             with self.subTest(bad=bad), self.assertRaises(SystemExit):
                 release.check_archives(self.root, self.archives(bad), self.version)
 

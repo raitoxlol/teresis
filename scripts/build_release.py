@@ -98,6 +98,8 @@ def check_archives(root: Path, out: Path, version: str) -> None:
         headers = BytesParser().parsebytes(data, headersonly=True)
         if headers.get_all("Name") != ["teresis"] or headers.get_all("Version") != [version]:
             raise SystemExit(f"{path.name} metadata must identify teresis {version}")
+        if data.partition(b"\n\n")[2] != (root / "README.md").read_bytes():
+            raise SystemExit(f"{path.name} has a stale project description")
 
     for path in (wheel, pyz):
         with zipfile.ZipFile(path) as archive:
@@ -107,6 +109,8 @@ def check_archives(root: Path, out: Path, version: str) -> None:
                 raise SystemExit(f"{path.name} contains unexpected entries: {extras}")
             if path == wheel:
                 check_metadata(path, archive.read(f"{base}.dist-info/METADATA"))
+                if archive.read(f"{base}.dist-info/licenses/LICENSE") != (root / "LICENSE").read_bytes():
+                    raise SystemExit(f"{path.name} has a stale license")
                 entries = ConfigParser()
                 entries.read_string(archive.read(f"{base}.dist-info/entry_points.txt").decode("utf-8"))
                 if (entries.get("console_scripts", "teresis", fallback=None) != "teresis.cli:main"
@@ -117,6 +121,11 @@ def check_archives(root: Path, out: Path, version: str) -> None:
             check_package(path, {i.filename.removeprefix("teresis/"): archive.read(i) for i in archive.infolist()
                                  if i.filename.startswith("teresis/") and not i.is_dir()})
     with tarfile.open(sdist, "r:gz") as archive:
+        for item in archive:
+            name = item.name.removeprefix(f"{base}/")
+            if (not item.isdir() and name not in {"LICENSE", "README.md", "pyproject.toml", "PKG-INFO", "setup.cfg"}
+                    and not name.startswith(("src/teresis/", "src/teresis.egg-info/", "tests/"))):
+                raise SystemExit(f"{sdist.name} contains unexpected entry {item.name}")
         check_metadata(sdist, archive.extractfile(f"{base}/PKG-INFO").read())
         for name in ("pyproject.toml", "README.md", "LICENSE"):
             if archive.extractfile(f"{base}/{name}").read() != (root / name).read_bytes():
