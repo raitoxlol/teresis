@@ -16,7 +16,7 @@ _SPEAKER = re.compile(r"^([\w'-]{2,30}):\s")
 _HEADER = "Past conversation · quotes only. Check current facts before acting."
 _COLUMNS = "m.id, m.session, m.seq, m.at, m.role, m.text, s.harness, s.session_id, s.project"
 _CANDIDATES = 48
-_STANDARDS = frozenset("AES ASCII CVE GPT HTTP IEC IEEE ISO RFC SHA TLS UTF".split())
+_STANDARDS = frozenset("AES ASCII CVE GPT HTTP IEC IEEE ISO PEP RFC SHA TLS UTF".split())
 
 
 def _window(conn, seeds, selection):
@@ -64,12 +64,19 @@ def _references(body):
 def _follow(conn, source, reference, selection):
     """A live user's prompt can echo the ticket. Keep up to three distinct sessions."""
     where, params = selection
+    # Bound snippets *after* giving different sessions a chance. A long run of
+    # progress messages about one issue must not consume all 48 candidate slots.
     matches = conn.execute(
-        f"SELECT {_COLUMNS} FROM past_messages_fts f JOIN past_messages m ON m.id=f.rowid "
+        "WITH mentions AS (SELECT m.id, m.at, row_number() OVER ("
+        "PARTITION BY m.session ORDER BY m.at DESC, m.id DESC) AS position "
+        "FROM past_messages_fts f JOIN past_messages m ON m.id=f.rowid "
         "JOIN past_sessions s ON s.id=m.session "
         f"WHERE past_messages_fts MATCH ? AND {where} AND s.project=? AND s.id!=? AND m.at>? "
-        "ORDER BY m.at DESC, m.id DESC LIMIT 48",
-        (sessions._quoted([reference]), *params, source["project"], source["session"], source["at"]))
+        "AND instr(m.text, ?) > 0), candidates AS ("
+        "SELECT id FROM mentions ORDER BY position, at DESC, id DESC LIMIT 48) "
+        f"SELECT {_COLUMNS} FROM candidates c JOIN past_messages m ON m.id=c.id "
+        "JOIN past_sessions s ON s.id=m.session ORDER BY m.at DESC, m.id DESC",
+        (sessions._quoted([reference]), *params, source["project"], source["session"], source["at"], reference))
     seen = set()
     for match in matches:
         if match["session"] in seen or reference not in _references(match["text"]):
@@ -104,7 +111,7 @@ def _answer(conn, row, selection):
 
 
 def _terms(body):
-    for match in re.finditer(r"\w+", body):
+    for match in re.finditer(r"[^\W_]+", body):
         yield text.porter_stem(text.fold_diacritics(match[0].casefold())), match.start(), match.end()
 
 
@@ -211,8 +218,8 @@ def _empty(budget, *, too_small=False):
 
 def _pack(conn, selection, window, ranked, words, limit, budget):
     """Reserve space for complete citations. Only a displayed quote can open a linked exchange."""
-    hits, seen, attempted = [], set(), set()
-    linked = 0
+    hits, seen, earliest = [], set(), {}
+    linked = lookups = 0
     terms = {term for word in words for term, _, _ in _terms(word)}
     rendered = _HEADER
     room = budget * 4
@@ -257,31 +264,32 @@ def _pack(conn, selection, window, ranked, words, limit, budget):
         if not excerpt or not words or len(hits) >= limit:
             continue
         sources = [(row, excerpt)]
-        if row["role"] == "user":
-            reply = _answer(conn, row, selection)
-            # Include the outcome of multi-step work even without a question mark.
-            pair = reply and (row["text"].rstrip().endswith("?") or reply["seq"] > row["seq"] + 1)
-        else:
+        question = row["text"].rstrip().endswith("?")
+        reply = _answer(conn, row, selection)
+        if not reply and question and row["role"] == "assistant":
             reply = window.get((row["session"], row["seq"] + 1))
-            pair = row["text"].rstrip().endswith("?")
-        if pair:
+        # A matching assistant note can itself be midway through an exchange.
+        if reply and (question or row["role"] == "assistant" or reply["seq"] > row["seq"] + 1):
             shown = add(reply, "reply")
             if shown:
                 sources.append((reply, shown))
         for source, shown in sources:
             if not source["project"] or source["at"] is None:
                 continue
-            if len(attempted) >= 12 or linked >= 3 or len(hits) >= limit:
+            if lookups >= 12 or linked >= 3 or len(hits) >= limit:
                 break
             references = sorted(set(_references(shown)) & set(_references(source["text"])),
                                 key=lambda ref: ("/" in ref, shown.index(ref)))
             for reference in references:
                 key = source["project"], reference
-                if len(attempted) >= 12 or linked >= 3 or len(hits) >= limit:
+                if lookups >= 12 or linked >= 3 or len(hits) >= limit:
                     break
-                if key in attempted:
+                # A newer prompt may quote an old ticket before the actual
+                # source ranks. An earlier source opens a wider time interval.
+                if key in earliest and source["at"] >= earliest[key]:
                     continue
-                attempted.add(key)
+                earliest[key] = source["at"]
+                lookups += 1
                 via = f"{sessions._ref(source)}#{source['seq']}"
                 for later in _follow(conn, source, reference, selection):
                     if not add(later, "linked", reference, via):

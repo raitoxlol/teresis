@@ -204,3 +204,28 @@ class SessionRecall(unittest.TestCase):
             text, _ = self.srv.call_tool("memory_sessions", dict(op="recall", project="/work/a/", query=query))
             self.assertIn("SQLite", text)
         self.assertFalse(self.recall("What did we do before?")[1]["sessions"])
+
+    def test_current_query_repeating_ticket_and_topic_does_not_block_an_older_lookup(self):
+        self.add("claude-code", "current", 60, "Can you pick up OPS-842? Check which database we picked for billing.",
+                 "I'll check past sessions.")
+        text, _ = self.recall()
+        self.assertIn("SQLite", text)
+
+    def test_progress_note_as_the_only_match_leads_to_the_outcome(self):
+        self.add("claude-code", "progress", 60, "Take a look and pick one.")
+        messages = ("I'll check.", "Reading code.", "Comparing archive packaging formats.",
+                    "Running tests.", "Still running.", "Use gzip. OPS-312.")
+        sessions.record(self.store, harness="claude-code", session_id="progress", path="", messages=[
+            {"role": "assistant", "at": 61+i, "text": t} for i, t in enumerate(messages)])
+        self.add("codex", "update", 100, "OPS-312", "We switched to zstd.")
+        text, _ = self.recall("archive packaging")
+        self.assertIn("gzip", text)
+        self.assertIn("zstd", text)
+
+    def test_fts_identifier_components_center_the_excerpt(self):
+        self.add("hermes", "setting", 60, "Starting. " + "filler " * 400 + "Set archive_packaging_format to gzip.")
+        self.assertIn("archive_packaging_format", self.recall("archive packaging")[0])
+
+    def test_one_chatty_session_does_not_take_all_link_candidates(self):
+        self.add("claude-code", "chatty", 60, *(f"OPS-842 step {i}" for i in range(100)))
+        self.assertIn("SQLite", self.recall()[0])
