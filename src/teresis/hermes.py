@@ -362,8 +362,8 @@ def _min_score(config: Dict[str, Any], default: float = 0.45) -> float:
         return default
 
 
-def _openai_schemas(client=None) -> List[Dict[str, Any]]:
-    return [{"name": t["name"], "description": t["description"], "parameters": t["inputSchema"]} for t in (TOOLS + WORKFLOW_TOOLS if client else TOOLS)]
+def _openai_schemas(tools) -> List[Dict[str, Any]]:
+    return [{"name": t["name"], "description": t["description"], "parameters": t["inputSchema"]} for t in tools]
 
 
 class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
@@ -862,7 +862,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         return {k: v for k, v in {"platform": self._platform, "profile": self._identity,
                                   "author": self._turn_author, "client": self._client}.items() if v}
 
-    def _store_explicit(self, c: "_extract.Candidate", scope: str, source: str) -> bool:
+    def _store_explicit(self, c: "_extract.Candidate", scope: str, source: str, source_event=None,
+                        *, ambiguous=False) -> bool:
         """A person said it with a strong marker: store (or promote) it as a standing memory."""
         sid = self._session_id
         meta = {**self._origin_meta(), "session_id": sid, "origin": _prov.USER_TYPED, "trust": "human",
@@ -871,6 +872,18 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if cand is not None and _review.requires_review(cand):
             # Session-end candidates are approved only by review: a repeat is one more sighting.
             return self._store_candidate(c, scope, source, human=True, quarantine_only=True)
+        if c.kind == "preference" and source_event is not None and (cand is None or ambiguous):
+            from . import hermes_preferences
+            indexer = self._capture_indexer
+            with self._store.transaction() as db:
+                outcome = hermes_preferences.save(self._store, db, c, scope, meta, source_event,
+                                                  indexer.owner if indexer else None, ambiguous=ambiguous)
+                if outcome == "review":
+                    return self._store_candidate(c, scope, source, human=True, quarantine_only=True)
+            if outcome is not None:
+                if indexer and outcome not in ("skipped", "duplicate"):
+                    indexer.wake.set()
+                return outcome not in ("skipped", "duplicate")
         if cand is not None:
             origin = self._origin_meta()
             if cand.meta.get("profile"):  # the learning profile keeps ownership of its embedding
@@ -935,23 +948,29 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         return True
 
     def _save_extracted(self, text: str, source: str, *, human: bool = False,
-                        quarantine_only: bool = False) -> List[str]:
+                        quarantine_only: bool = False, source_event=None) -> List[str]:
         """Extract claims. Explicitly marked human statements are stored; everything else is quarantined.
 
         ``human`` must come from the trust gate. Without it nothing is promoted by marker and
         nothing counts toward corroboration.
         """
         saved = []
-        for c in _extract.extract(text):
+        candidates = _extract.extract(text)
+        conflicts = set()
+        if human and source_event and len(candidates) > 1:
+            from . import hermes_preferences
+            conflicts = hermes_preferences.conflicts(candidates)
+        for c in candidates:
             if _threats.first_threat(c.content):
                 continue  # an instruction aimed at the agent is not a fact about the user
             scope = self._user_scope if c.kind == "preference" else self._scope
             if not self._may_write(scope):
                 continue
             try:
-                ok = (self._store_explicit(c, scope, source) if (human and c.explicit and not quarantine_only)
-                      else self._store_candidate(c, scope, source, human=human,
-                                                 quarantine_only=quarantine_only))
+                if human and c.explicit and not quarantine_only:
+                    ok = self._store_explicit(c, scope, source, source_event, ambiguous=c.content in conflicts)
+                else:
+                    ok = self._store_candidate(c, scope, source, human=human, quarantine_only=quarantine_only)
                 if ok:
                     saved.append(c.content)
             except Exception as exc:
@@ -977,14 +996,14 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if learn:
             trusted, _ = self._turn_is_human(turn_author, user_content, turn_origin)
             self._session_learn.observe(sid, user_content, human and trusted)
-        if (turn_author or {}).get("name"):
-            self._turn_author = str(turn_author["name"])
+        self._turn_author = str((turn_author or {}).get("name") or "")
         try:
             sid = session_id or self._session_id
             user_msg, current, prior = _capture.current_turn(messages, user_content)
             refusal = authored.casefold().strip(" .!?").replace("’", "'") in {
                 "no", "don't", "cancel", "cancel that", "stop", "undo"}
             extract_allowed = True
+            saved = None
             if (_truthy(self._config["capture_turns"]) and self._may_write(self._scope) and
                     (refusal or not _is_trivial(authored) or not _is_trivial(assistant_content))):
                 origin = _prov.USER_TYPED if human else _prov.SYSTEM_TURN
@@ -1018,7 +1037,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             if human and extract_allowed and _truthy(self._config["auto_extract"]):
                 if session_id:
                     self._session_id = session_id
-                self._save_extracted(authored, "hermes:auto-extract", human=True)
+                self._save_extracted(authored, "hermes:auto-extract", human=True,
+                                     source_event=(saved.id if saved else None, user_msg, (turn_author or {}).get("id")))
                 if learn:
                     self._session_learn.mark_extracted(sid, authored)
         except Exception as exc:
@@ -1111,7 +1131,10 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 
     # -- tools -------------------------------------------------------------
     def get_tool_schemas(self) -> List[Dict[str, Any]]:
-        return _openai_schemas(self._config.get("client"))
+        if self._server:
+            self._refresh_grants()
+            return _openai_schemas(self._server.tool_schemas())
+        return _openai_schemas(TOOLS + WORKFLOW_TOOLS if self._config.get("client") else TOOLS)
 
     def _why_packets(self) -> str:
         if self._last_goal:
@@ -1223,7 +1246,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 
     # -- setup -------------------------------------------------------------
     def get_config_schema(self) -> List[Dict[str, Any]]:
-        return [
+        fields = [
             {"key": "db_path", "description": "SQLite file. Empty = $HERMES_HOME/teresis/memory.db, private to this "
              "profile. 'shared' = the standalone Teresis store your MCP agents and other profiles use: $TERESIS_DB, else "
              "$XDG_DATA_HOME/teresis/memory.db, else ~/.local/share/teresis/memory.db.",
@@ -1286,6 +1309,11 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
              "Lexical search normalizes the best hit, so also require a distinctive shared term.",
              "type": "number", "default": 0.45, "minimum": 0, "maximum": 1},
         ]
+
+        if not self._config.get("client") and not any(self._config.get(f["key"]) for f in fields
+                                                     if f["key"].startswith("goal_")):
+            return [f for f in fields if not f["key"].startswith("goal_")]
+        return fields
 
     def save_config(self, values: Dict[str, Any], hermes_home: str) -> None:
         from hermes_cli.config import save_config

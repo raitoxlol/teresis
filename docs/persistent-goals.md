@@ -16,7 +16,9 @@ It uses a temporary database, two guide tasks, the Hermes provider and a named M
 
 The next line cites the release, a SHA-256 prefix and the receipt ID. The previous writer's report and the owner's approved layout choice stay distinct from that measurement. Changing B to print withdraws the preview. Guide A remains eligible. Pausing three days produces one catch-up. No model, cloud account or external service is involved. [The restart test](../tests/test_goal_runner.py) also kills a real child process.
 
-In **Studio → Resume**, select an exact project and choose **New goal**. Choose **Progress & review** to link an offer, save progress, transfer a task or change its brief. **Change brief** stops that task, withdraws linked checks and asks for a fresh offer. **Edit goal** changes the whole responsibility. A new outcome or measure starts a new revision. Pausing stops new work and delivery. Reopening a closed goal starts a new revision.
+In **Studio → Resume**, select an exact project. For your first goal, open **Optional workflows → New goal** below your pinned and recent memories. Once a goal exists, its controls appear there directly. Choose **Progress & review** to link an offer, save progress, transfer a task or change its brief. **Change brief** stops that task, withdraws linked checks and asks for a fresh offer. **Edit goal** changes the whole responsibility. A new outcome or measure starts a new revision. Pausing stops new work and delivery. Reopening a closed goal starts a new revision.
+
+MCP and initialized Hermes sessions advertise `memory_goal` to a named client when it can read an active or paused goal. If your host caches tools, refresh its tool list or reconnect after creating the first goal. Each call still checks the client's access.
 
 ## Run the switch from a terminal
 

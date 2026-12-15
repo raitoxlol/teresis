@@ -596,7 +596,6 @@ def build_parser() -> argparse.ArgumentParser:
                    help="use owner-granted scopes for direct memory and vault commands")
     p.add_argument("--version", action="version", version=f"teresis {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
-    project_cli.add_parsers(sub, common)
 
     r = sub.add_parser("remember", help="store a memory", parents=[common])
     r.add_argument("content")
@@ -723,6 +722,7 @@ def build_parser() -> argparse.ArgumentParser:
     rel.add_argument("-s", "--scope", action="append",
                      help="read scope (repeatable). Default: hermes/default and user")
 
+    project_cli.add_parsers(sub, common)
     sub.add_parser("stats", help="store statistics", parents=[common])
     m = sub.add_parser("maintain", help="purge expired/deleted, optimize indexes", parents=[common])
     m.add_argument("--vacuum", action="store_true")

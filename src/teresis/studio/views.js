@@ -154,7 +154,6 @@ async function resumeView(read) {
   const data = await read("resume", {limit: 6, brief: 1});
   return `<div class="home">
     <section class="highlights">
-      ${goalOverview(data.goals)}
       <div class="section-head"><h2>Pinned &amp; recent</h2>
         ${data.highlights.length ? copyButton("Copy brief", data.markdown) : ""}
       </div>
@@ -163,8 +162,11 @@ async function resumeView(read) {
       <div class="actions">
         <button class="quiet" data-view="browse">Browse all ${icon("arrow")}</button>
         <button class="quiet" data-action="citations">${icon("review")}Check citations</button>
-        ${data.goals?.length ? "" : goalButton("create", "New goal")}
       </div>
+      ${data.goals?.length ? goalOverview(data.goals) :
+        `<details><summary>Optional workflows</summary>
+         <p class="subtle">Track recurring work across agents in this project.</p>
+         ${goalButton("create", "New goal")}</details>`}
     </section>
     ${checkpointPanel(data.checkpoints)}
   </div>`;

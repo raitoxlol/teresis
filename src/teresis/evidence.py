@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass, field, replace
 from functools import lru_cache
 from typing import Any, Callable, Iterable, Optional, Sequence
 
+from . import blocks as _blocks
 from . import decisions as _decisions
 from . import provenance as _prov
 from . import relations as _relations
@@ -33,7 +34,7 @@ from .rendering import INJECT_LEAD
 from . import text as T
 from .text import estimate_tokens, tokens
 
-ITEM_CHARS = 1200  # per memory in the injected block, so one legacy row cannot crowd out the rest
+ITEM_CHARS = _rendering.CONTEXT_CHARS
 MAX_ITEMS = 30     # hard cap on memories per packet, whatever the caller asks for
 MAX_EPISODES = 6   # past-conversation excerpts per packet
 EPISODE_SCAN = 16   # past-conversation candidates considered
@@ -144,11 +145,11 @@ def _trim(text: str, n: int) -> str:
 def render_content(memory: Memory) -> str:
     """The text injected for one memory: flattened, trimmed, plus the day it was saved when it says
     "tomorrow" or "next week" (detected on the full content, so a trimmed phrase still counts)."""
-    return _rendering.memory_content(memory, max_chars=ITEM_CHARS)
+    return _rendering.memory_content(memory, max_chars=_rendering.context_limit(memory))
 
 
 def render_line(memory: Memory, via: str | None = None) -> str:
-    return _rendering.recorded_line(memory, max_chars=ITEM_CHARS, via=via)
+    return _rendering.recorded_line(memory, max_chars=_rendering.context_limit(memory), via=via)
 
 
 def _fragment(has_text: bool, prev_section: str, section: str, line: str) -> str:
@@ -291,6 +292,30 @@ def relevance(query: str, content: str, *, floor: float, score: float | None) ->
     if (score or 0) < floor:
         return BELOW_FLOOR
     return _relevance_with_terms(_distinctive_terms_cached(query), content, floor=floor, score=score)
+
+
+def standing_cuts(query: str, fact: Memory, standing: Sequence[Memory]) -> Iterable[int]:
+    """Possible prefix lengths, longest first, when a direct fact needs room.
+
+    Protect the first row and stop at any matching block, explicit pin or user fact.
+    Callers check scope, provenance and fit before applying any cut.
+    """
+    meta = fact.meta or {}
+    if (len(standing) < 2 or fact.kind != "fact" or fact.pinned or len(fact.content) > ITEM_CHARS
+            or getattr(fact, "_context_of", None) or meta.get("corrected_by") or meta.get("capture_id")
+            or _strength.count(meta.get("stale_count"))):
+        return
+    terms = _distinctive_terms_cached(query)
+    if len(set(terms).intersection(tokens(fact.content))) < 2 or other_entity(query, fact.content):
+        return
+    for i in range(len(standing) - 1, 0, -1):
+        pin = standing[i]
+        if not _blocks.is_block(pin):
+            return
+        name = re.sub(r"[_.-]+", " ", (pin.key or "").removeprefix("block."))
+        if _relevance_with_terms(terms, f"{name} {pin.content}", floor=0, score=0) != NO_ANCHOR:
+            return
+        yield i
 
 
 def prefetch_relevant(query: str, content: str, *, floor: float, score: float | None) -> bool:
@@ -533,15 +558,18 @@ def _populate(store, p: Packet, opts: PacketOptions, profile_user_scope: str | N
     # they share a word with the question. They draw from the same budget and item cap as
     # query-matched rows, and a row the question also matches is reported here, not duplicated
     # in the direct stage.
+    standing: list[Memory] = []
     if opts.core and not p.full:
         for m in store.standing(scopes, inherit=p.inherit, limit=CORE_SCAN, profile_user_scope=profile_user_scope,
                                 shadowed_user_keys=shadowed_user_keys):
             reason = PINNED if m.pinned else USER_KEY
             why = (gate_reason(m)
-                   or (CORE_CAP if sum(1 for it in p.items if it.role == ROLE_CORE) >= MAX_CORE else "")
+                   or (CORE_CAP if len(standing) >= MAX_CORE else "")
                    or p._add(m, SECTION_CORE, ROLE_CORE, reason))
             if why:
                 p.dropped.append(_drop(m, ROLE_CORE, why))
+            else:
+                standing.append(m)
 
     # Facts may not take every slot: a third of what is left is kept for past conversation.
     kept = max(0, p.limit - len(p._ids)) // 3 if opts.episodes and p.episode_scope else 0
@@ -557,6 +585,16 @@ def _populate(store, p: Packet, opts: PacketOptions, profile_user_scope: str | N
         why = (gate_reason(m) or _relevance_with_terms(query_terms, m.content, floor=floor, score=m.score)
                or (OTHER_ENTITY if other_entity(q, m.content) else "")
                or p._add(m, SECTION_DIRECT, ROLE_DIRECT, DIRECT_HIT))
+        # Until a direct hit fits, try successively shorter standing prefixes. The usual
+        # admission path checks the complete line, heading, citation and confirmation note.
+        if why in (OVER_BUDGET, PACKET_FULL) and not anchors:
+            for cut in standing_cuts(q, m, standing):
+                prefix = p.items[:cut]
+                trial = replace(p, items=prefix, text=render(prefix), _ids={it.id for it in prefix})
+                if not trial._add(m, SECTION_DIRECT, ROLE_DIRECT, DIRECT_HIT):
+                    trial.dropped.extend(_drop(pin, ROLE_CORE, why) for pin in standing[cut:])
+                    p, why = trial, ""
+                    break
         if why:
             p.dropped.append(_drop(m, ROLE_DIRECT, why))
         else:
@@ -611,6 +649,8 @@ def _populate(store, p: Packet, opts: PacketOptions, profile_user_scope: str | N
         ordered = [e for m in ordinary for e in (m, *replies.get(m.id, ()))]
         # Deduplicate against all accepted facts, including a linked fact.
         known = [" ".join(m.content.casefold().split()).removeprefix("user: ") for m in anchors]
+        from . import hermes_preferences
+        hidden = hermes_preferences.historical(store, episodes)
         stale_check = _stale.Checker(store, scopes, inherit=p.inherit, shadowed_user_keys=shadowed_user_keys)
         accepted = 0
         for m in ordered:
@@ -619,6 +659,13 @@ def _populate(store, p: Packet, opts: PacketOptions, profile_user_scope: str | N
             # current: the excerpt is left out when nothing else in it matters, otherwise
             # rendered with that sentence omitted. The stored row is unchanged.
             gate = gate_reason(m)
+            if not gate and hidden:
+                excerpt = hermes_preferences.current_excerpt(m, hidden)
+                if not excerpt:
+                    p.dropped.append(_drop(m, ROLE_EPISODE, STALE, preview=False))
+                    continue
+                if excerpt != m.content:
+                    m = replace(m, content=excerpt)
             verdict = None if gate else stale_check(m)
             detail = verdict.note() if verdict else ""
             if verdict and verdict.whole:

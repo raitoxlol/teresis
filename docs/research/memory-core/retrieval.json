@@ -1,0 +1,102 @@
+{
+  "python": "3.14.8",
+  "rows": 10000,
+  "runs_per_path": 100,
+  "queries": 10,
+  "hermes": {
+    "warmup_outputs": {
+      "How do I fix checkout rounding in Atlas?": "c7c863d2309ba039f042cd50493fe2426c0eca9ebbd6bff19ea880234b3fe710",
+      "Which typography did we pick for the dashboard?": "36e829cc0857ee8b605044e7d9676d01dff6f130f4c144d6b2101a4a609264d9",
+      "What did we try for the inventory import?": "b510de5531807225303d3e5c8f6772cda76702dc55442e120669a014dfcb455c",
+      "Which style do we use on mobile?": "00bcd3ea2b85ab86b5e8bd350ef57f6435081dd30e5e079eb7c9173d854214f0",
+      "checkout retries": "ddd3521c1a393d62fc0c590f4be1ef0ffdb41e6a69dba848d7b4cdc8387ee5a5",
+      "Which template handles invoices?": "012648349a3ad2ca2b68702c181057c2882665beb9a19dd7e9fa59e19746af8b",
+      "What caused the old sidebar layout to fail?": "bc7ae1e1a1816dd8fbc5d1c7e820749f47e4fe8dae784f3edfe7c63b3544b3a7",
+      "When did the team rotate report formats?": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "Which library powers the animation?": "32cbed420b89b833ba17c9a1f8b48cf83218b4ae9fe9baf93c1143e83559fc54",
+      "How does the billing worker handle refunds?": "4559c310fadbc77fafe98accda504642f0e86c99d0a3c5270e1d85e7ad7f68c7"
+    },
+    "sequence_sha256": "ea8d8ea8c0e9aa93ba7f8a5bf914aa073cae1966da2f3b8ee34be4de7fd070bd",
+    "mean_estimated_tokens": 443.7,
+    "timings": {
+      "old1": {
+        "first_ms": 265.47,
+        "warm_p50_ms": 14.44,
+        "warm_p95_ms": 26.47
+      },
+      "new1": {
+        "first_ms": 197.54,
+        "warm_p50_ms": 16.74,
+        "warm_p95_ms": 22.04
+      },
+      "new2": {
+        "first_ms": 192.3,
+        "warm_p50_ms": 13.15,
+        "warm_p95_ms": 18.35
+      },
+      "old2": {
+        "first_ms": 235.08,
+        "warm_p50_ms": 14.42,
+        "warm_p95_ms": 25.25
+      },
+      "old3": {
+        "first_ms": 207.63,
+        "warm_p50_ms": 15.33,
+        "warm_p95_ms": 27.27
+      },
+      "new3": {
+        "first_ms": 190.1,
+        "warm_p50_ms": 13.3,
+        "warm_p95_ms": 19.42
+      }
+    }
+  },
+  "mcp": {
+    "warmup_outputs": {
+      "How do I fix checkout rounding in Atlas?": "209729094990842f298b080ebf1cdec3cb0b4eda388b433bb9ec3783cf7bf797",
+      "Which typography did we pick for the dashboard?": "66dca1f130fb6724e9d1c32a99534d2135d089c1be2df30e2db4de1b75fe698f",
+      "What did we try for the inventory import?": "998a085f638da157acc300000fe3b5e5645ec2107425c4ee93c9a9afbfe894df",
+      "Which style do we use on mobile?": "fb93bee5141a5d5eacb5e446271371f055a91b7eb9b276ca54a494dc8707f3bd",
+      "checkout retries": "de16609003d6b0c44d65dc28e727fe9a139a1a63f6cc950f00c56b284a758d9d",
+      "Which template handles invoices?": "96a4f20372c689aa1a111a30552346442a65bfd5278193372737ef9f0592e9ca",
+      "What caused the old sidebar layout to fail?": "1a8293a66c04ef54204f16eecf6a2f0eb1dcd8c3791a6fa35730e39fd49835c7",
+      "When did the team rotate report formats?": "b5d163c0f8a6f5c43eb902019fc6013bd3a95623a17ea8703148ea20f0b6c1bb",
+      "Which library powers the animation?": "a9e0b12e952ae6f54ebf4f3cbcecff1d97b77f510174f429ba552279bc4b9ec6",
+      "How does the billing worker handle refunds?": "cc376a4c78e793740bdc424fcccdbf7005c3c87d287538b42903f3c94572ff3e"
+    },
+    "sequence_sha256": "fee8dceec26975f50027339d8cd74bade3d210aea3a4b677525bbef74fab6015",
+    "mean_estimated_tokens": 1184.0,
+    "timings": {
+      "old1": {
+        "first_ms": 139.89,
+        "warm_p50_ms": 25.15,
+        "warm_p95_ms": 35.37
+      },
+      "new1": {
+        "first_ms": 157.81,
+        "warm_p50_ms": 33.44,
+        "warm_p95_ms": 53.41
+      },
+      "new2": {
+        "first_ms": 127.33,
+        "warm_p50_ms": 25.67,
+        "warm_p95_ms": 34.57
+      },
+      "old2": {
+        "first_ms": 149.97,
+        "warm_p50_ms": 25.76,
+        "warm_p95_ms": 36.77
+      },
+      "old3": {
+        "first_ms": 482.43,
+        "warm_p50_ms": 32.68,
+        "warm_p95_ms": 65.99
+      },
+      "new3": {
+        "first_ms": 143.92,
+        "warm_p50_ms": 25.07,
+        "warm_p95_ms": 33.22
+      }
+    }
+  }
+}

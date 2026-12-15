@@ -863,6 +863,21 @@ class Server:
         self.local_import_paths = True
         self.touch = True  # recall bookkeeping (access counts); off for read-only callers
 
+    def tool_schemas(self):
+        """A goal tool is useful only after the owner starts a goal the client can see."""
+        if not self.client:
+            return TOOLS
+        from . import goals
+        with self.store._snapshot() as db:
+            self._grants = None
+            try:
+                visible = goals.installed(db) and any(
+                    self._scope_ok(scope) for scope, in db.execute(
+                        "SELECT DISTINCT scope FROM goals WHERE status!='closed'"))
+            except PermissionError:
+                visible = False
+        return TOOLS + [t for t in WORKFLOW_TOOLS if t["name"] != "memory_goal" or visible]
+
     def _scope_ok(self, scope: str) -> bool:
         """May a by-id call touch a memory in ``scope``? ``scope_guard`` decides when given. Otherwise
         ``hermes/<profile>`` namespaces are private (as in the Hermes provider): a server reaches one
@@ -1717,7 +1732,7 @@ class Server:
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
-                result = {"tools": TOOLS + WORKFLOW_TOOLS if self.client else TOOLS}
+                result = {"tools": self.tool_schemas()}
             elif method == "tools/call":
                 tool_name = params.get("name")
                 if not tool_name:

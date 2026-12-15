@@ -20,8 +20,6 @@ def add_parsers(sub, common):
         parser.add_argument("--client", dest="project_client", metavar="ID", help="registered local client ID")
         return parser
 
-    from . import goal_cli
-    goal_cli.parser(command("goal", "manage continuing work, local checks and approved guidance"))
     resume = command("resume", "return to a project with current facts, changes and open work")
     resume.add_argument("--since", metavar="NAME", help="compare with this private checkpoint")
     resume.add_argument("--limit", type=int, default=5, help="items per section (1–8)")
@@ -44,6 +42,9 @@ def add_parsers(sub, common):
     restore = command("restore", "preview an earlier version or apply a reviewed preview")
     restore.add_argument("id", help="retained earlier memory ID")
     restore.add_argument("--apply", metavar="TOKEN", help="copy the previewed text to a new version")
+
+    from . import goal_cli
+    goal_cli.parser(command("goal", "optional recurring work, local checks and approved guidance"))
 
 
 def _time(value):
@@ -91,12 +92,14 @@ def resume_text(report):
         lines.append(report["guidance"]["text"])
     if "blocked" in report:
         blocked = report["blocked"]
-        lines.append(f"Needs a check · {blocked['total']}")
+        if blocked["total"]:
+            lines.append(f"Needs a check · {blocked['total']}")
         for item in blocked["items"]:
             reasons = ", ".join(r.replace("_", " ") for r in item["reasons"])
             lines.append(f"  [{prompt_label(item['id'])}] {reasons}")
         tasks = report["handoffs"]
-        lines.append(f"Open handoffs · {tasks['total']}")
+        if tasks["total"]:
+            lines.append(f"Open handoffs · {tasks['total']}")
         for item in tasks["items"]:
             title = item["task"] or ("goal work stopped" if item.get("stopped") else "supporting evidence changed")
             lines.append(f"  [{item['id']}] {item['action']} · {title}")

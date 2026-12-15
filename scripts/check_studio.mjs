@@ -443,6 +443,8 @@ async function exercise(url) {
   await view(p, "resume");
   await p.locator("#scope").selectOption("project/atlas");
   await ready(p);
+  assert.equal(await button(p, "New goal").isVisible(), false);
+  await p.getByText("Optional workflows", {exact: true}).click();
   await click(p, "New goal");
   await p.getByLabel("What should stay true?").fill("Keep guide captions readable");
   await p.getByLabel("Learn locally").check();

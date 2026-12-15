@@ -2837,7 +2837,8 @@ class MemoryStore:
     ) -> str:
         """Build a prompt of whole records, counting the wrapper, headings and citations.
 
-        Pins get first choice. Disable background to return only pins and task matches.
+        Pins get first choice. Trailing unrelated blocks may yield to the first strong fact.
+        Disable background to return only pins and task matches.
         If supplied, references receives the id, revision, scope and section of each
         included record, in prompt order. Only these records get access credit.
         """
@@ -2848,6 +2849,7 @@ class MemoryStore:
             return ""
 
         from .decisions import support_reader
+        from .evidence import standing_cuts
 
         def injectable(m: Memory) -> bool:
             return support(m.id) is not False and _prov.injectable(m.kind, m.content, m.meta, m.source)[0]
@@ -2855,22 +2857,42 @@ class MemoryStore:
         query = (query or "").strip()
         fragments = [opening]
         chosen: set[str] = set()
+        standing: list[Memory] = []
         min_line = len("\n- [] Recorded:  (id )")
 
         def fill(section: str, heading: str, memories: Iterable[Memory]) -> None:
             nonlocal remaining
             prefix = f"\n{heading}:" if heading else ""
-            if remaining < len(prefix) + min_line:
+            can_swap = section == "relevant" and len(standing) > 1
+            if not can_swap and remaining < len(prefix) + min_line:
                 return
             for m in memories:
                 if m.id in chosen or not chosen.isdisjoint(_corrections(m)):
                     continue
                 if m.id in parents and parents[m.id] not in chosen:
                     continue
-                line = _rendering.recorded_line(m, max_chars=1200, show_source=True)
+                line = _rendering.recorded_line(m, max_chars=_rendering.context_limit(m), show_source=True)
                 fragment = f"{prefix}\n{line}"
                 if len(fragment) > remaining:
-                    continue
+                    if not can_swap:
+                        continue
+                    # Keep the opening and first heading. Commit a shorter standing section
+                    # only when the full direct fact fits, including its own heading.
+                    room = remaining
+                    for cut in standing_cuts(query, m, standing):
+                        room += len(fragments[cut + 1])
+                        if len(fragment) <= room:
+                            break
+                    else:
+                        continue
+                    remaining = room
+                    del fragments[cut + 1:]
+                    chosen.difference_update(pin.id for pin in standing[cut:])
+                    if references is not None:
+                        del references[cut - len(standing):]
+                if section == "standing":
+                    standing.append(m)
+                can_swap = False
                 fragments.append(fragment)
                 remaining -= len(fragment)
                 prefix = ""
@@ -2893,7 +2915,7 @@ class MemoryStore:
                 if (len(row["content"]) + len(row["kind"]) + len(row["id"]) > room
                         and not (row["kind"] in ("lesson", "candidate") and row["meta"] != "{}")):
                     body = _rendering.prompt_text(row["content"])
-                    if (min(1200, len(body)) + len(_rendering.prompt_label(row["kind"]))
+                    if (min(_rendering.CONTEXT_CHARS, len(body)) + len(_rendering.prompt_label(row["kind"]))
                             + len(_rendering.prompt_label(row["id"])) > room):
                         continue
                 full = c.execute("SELECT * FROM memories WHERE rowid=?", [row["rowid"]]).fetchone()
