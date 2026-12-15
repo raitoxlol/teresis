@@ -20,14 +20,14 @@ LoCoMo fixture parser, Teresis adapter and exact dialogue IDs.
 
 | Query latency, p50 / p95 | Stock lexical | Locked hybrid |
 | --- | ---: | ---: |
-| All 10 | 9.80 / 13.42 ms | 11.71 / 25.22 ms |
-| Held-out 5–9 | 9.91 / 13.84 ms | 10.89 / 16.32 ms |
+| All 10 | 9.80 / 13.42 ms | 10.70 / 15.57 ms |
+| Held-out 5–9 | 9.91 / 13.84 ms | 10.60 / 14.77 ms |
 
-Peak process RSS: 51.06 MiB lexical / 279.86 MiB hybrid. The float32 dense
+Peak process RSS: 51.06 MiB lexical / 302.02 MiB hybrid. The float32 dense
 matrix was 0.95 MiB median / 1.01 MiB max per conversation; SQLite grew by
 1.27 / 1.34 MiB. The separate encoder file was 63.39 MiB. Latency includes
 live query embedding and ranking, but not startup or ingest. The 50 ms
-deadline triggered lexical fallback on 6 of 1,536 queries. The CPU-only runs
+deadline triggered lexical fallback on 3 of 1,536 queries. The CPU-only runs
 used separate processes on the same four-vCPU Xeon, with two ONNX threads and
 one BLAS thread.
 
@@ -41,7 +41,7 @@ one BLAS thread.
   or generative models are used on writes.
 - Union the stock top 50 lexical hits and the top 50 dense hits. Blend 60%
   normalized lexical score with 40% normalized dense score. Same-session turns
-  within two positions can enter the pool via the product of their own dense
+  within two original dialogue positions can enter the pool via the product of their own dense
   relevance and a distance-discounted anchor score (weighted 0.15).
 - A single worker embeds queries concurrently with SQLite retrieval. Missing
   model/index, a busy or failing encoder, or an expired deadline leaves the

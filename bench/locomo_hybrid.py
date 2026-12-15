@@ -156,17 +156,25 @@ def dense_scores(sims, method):
     return dense
 
 
-def expand(dense, score, group, strength):
+def turn_layout(ids):
+    import numpy as np
+    layout = [sid.split(":", 1) for sid in ids]
+    return np.asarray([group for group, _ in layout]), np.asarray([int(pos) for _, pos in layout])
+
+
+def expand(dense, score, group, positions, strength):
     import numpy as np
     if not strength:
         return score
     # Encourage an adjacent turn only if it independently matches the question.
     # At most two same-session turns on each side can corroborate it.
     support = np.zeros_like(score)
-    for gap in (1, 2):
-        same = group[gap:] == group[:-gap]
-        support[gap:] = np.maximum(support[gap:], score[:-gap] * same / gap)
-        support[:-gap] = np.maximum(support[:-gap], score[gap:] * same / gap)
+    for offset in (1, 2):
+        distance = positions[offset:] - positions[:-offset]
+        nearby = (group[offset:] == group[:-offset]) & (distance >= 1) & (distance <= 2)
+        weight = nearby / np.maximum(distance, 1)
+        support[offset:] = np.maximum(support[offset:], score[:-offset] * weight)
+        support[:-offset] = np.maximum(support[:-offset], score[offset:] * weight)
     # Out-of-pool neighbors can enter via their raw dense similarity.
     return score + strength * dense * support
 
@@ -185,7 +193,7 @@ def guarded_weight(w, time_guard, query):
     return w
 
 
-def scores_for(base, dense, raw, group, method, w, support):
+def scores_for(base, dense, raw, group, positions, method, w, support):
     import numpy as np
     if method == "rrf":
         idx = np.argsort(-base, kind="stable")
@@ -193,7 +201,7 @@ def scores_for(base, dense, raw, group, method, w, support):
         scale[idx] = (8 / (8 + np.arange(len(idx)))) * (base[idx] > 0)
         base = scale
     score = (1-w)*base + w*dense
-    return expand(raw, score, group, support)
+    return expand(raw, score, group, positions, support)
 
 
 def tune(size, split, selected=None, partial=False):
@@ -219,7 +227,7 @@ def tune(size, split, selected=None, partial=False):
         if not ids:
             raise ValueError(f"no active turns for conversation {ci}")
         idx = {sid: i for i, sid in enumerate(ids)}
-        group = np.asarray([session(sid) for sid in ids])
+        group, positions = turn_layout(ids)
         by_mode["mix"] = .65 * by_mode["turn"] + .35 * by_mode["context"]
         for n, (row, query) in enumerate(zip((r for r in lexical_data["rows"] if r["conv"] == ci), qs, strict=True)):
             assert row["qi"] == query[0]
@@ -230,7 +238,8 @@ def tune(size, split, selected=None, partial=False):
             ds = {(v, m): dense_scores(sim[n], m) for v, sim in by_mode.items() for m in ("score", "rrf")}
             for setting in mode_settings:
                 v, m, w, b, time_guard = setting
-                sc = scores_for(base, ds[v, m], raw[v], group, m, guarded_weight(w, time_guard, query[1]), b)
+                sc = scores_for(base, ds[v, m], raw[v], group, positions, m,
+                                guarded_weight(w, time_guard, query[1]), b)
                 ranks = np.argsort(-sc, kind="stable")[:5]
                 hits = int(any(ids[i] in row["gold"] for i in ranks if sc[i] > 0))
                 outputs[setting].append((ci, row["qi"], row["cat"], int(baseline), hits, [ids[i] for i in ranks]))
@@ -296,7 +305,7 @@ def serve(size, selected, split, max_ms, inject=None):
                 if ids:
                     mat = np.stack([current[sid] for sid in ids])
                     idx = {sid: i for i, sid in enumerate(ids)}
-                    group = np.asarray([session(sid) for sid in ids])
+                    group, positions = turn_layout(ids)
                 del current
             index_sizes.append(0 if mat is None else mat.nbytes)
             disk_extra.append(db.stat().st_size-base_disk)
@@ -321,7 +330,7 @@ def serve(size, selected, split, max_ms, inject=None):
                         vector = pending.result(timeout=max(0, deadline-time.perf_counter()))
                         sim = mat @ vector
                         raw = np.clip((sim-np.median(sim))/max(sim.max()-np.median(sim), 1e-8), 0, 1)
-                        sc = scores_for(row_scores(lex, idx), dense_scores(sim, method), raw, group,
+                        sc = scores_for(row_scores(lex, idx), dense_scores(sim, method), raw, group, positions,
                                         method, guarded_weight(weight, time_guard, query), expansion)
                         order = np.argsort(-sc, kind="stable")
                         if time.perf_counter() <= deadline:

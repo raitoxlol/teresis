@@ -72,9 +72,15 @@ class LoCoMoHybridTests(unittest.TestCase):
         scores = np.array([0, 0, 1, 0, 0, 0], dtype=np.float32)
         dense = np.array([.5, 0, 1, .6, .9, .9], dtype=np.float32)
         groups = np.array(["D1", "D1", "D1", "D1", "D2", "D2"])
-        ranked = H.expand(dense, scores, groups, .2)
+        positions = np.arange(len(groups))
+        ranked = H.expand(dense, scores, groups, positions, .2)
         np.testing.assert_allclose(ranked, [.05, 0, 1, .12, 0, 0])
-        np.testing.assert_array_equal(H.expand(dense, scores, groups, 0), scores)
+        np.testing.assert_array_equal(H.expand(dense, scores, groups, positions, 0), scores)
+
+    def test_expansion_preserves_distance_across_inactive_turns(self):
+        groups, positions = H.turn_layout(["D1:1", "D1:3", "D1:4"])
+        scores = np.array([1, 0, 0], dtype=np.float32)
+        np.testing.assert_allclose(H.expand(np.ones_like(scores), scores, groups, positions, .2), [1, .1, 0])
 
     def test_missing_model_index_and_expired_deadline_preserve_lexical_order(self):
         units = [("D1:1", "Elena prefers cardamom in coffee.", 1_700_000_000),
