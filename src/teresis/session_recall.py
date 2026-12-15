@@ -22,6 +22,7 @@ _COLUMNS = "m.id, m.session, m.seq, m.at, m.role, m.text, s.harness, s.session_i
 _CANDIDATES = 48
 _MAX_PAGES = 8
 _CURSOR = re.compile(rf"[1-{_MAX_PAGES - 1}]\.[0-9a-f]{{24}}")
+_STRUCTURED_ROOM = 19_800  # leave space for the MCP response envelope
 # FTS5's Porter tokenizer already handles regular verbs. Include common
 # irregular forms so a question about what someone chose can find "chosen".
 _VERB_FORMS = tuple(frozenset(forms.split()) for forms in (
@@ -225,16 +226,23 @@ def _pages(conn, selection, query, words, limit, budget, cursor):
     count = int(cursor.partition(".")[0]) if cursor else 0
     digest = hashlib.blake2s(digest_size=12)
     digest.update(json.dumps((query, selection, limit, budget)).encode())
-    seen = set()
+    trail = _FollowUps()
     extra = {word for group in _VERB_FORMS if words & group for word in group} - words - text.STOPWORDS
     match = text.fts_query(query)
+    original = sessions._ranked_rows(conn, match, selection, _CANDIDATES)
 
     def candidates(wide):
-        # Preserve the original first page. Variants can otherwise displace
-        # exact evidence, especially when the verb occurs in many sessions.
-        terms = words | extra if wide else words
-        expression = match + " OR " + sessions._quoted(sorted(extra)) if wide and extra else match
-        seeds = sessions._ranked_rows(conn, expression, selection, _CANDIDATES * (4 if wide else 1))
+        seeds, terms = original, words
+        if wide and (extra or len(original) == _CANDIDATES):
+            terms = words | extra
+            expression = match + " OR " + sessions._quoted(sorted(extra)) if extra else match
+            size = _CANDIDATES * 4
+            expanded = sessions._ranked_rows(conn, expression, selection, size)
+            # Keep all the original matches eligible even when many
+            # instances of a new verb form would crowd them out.
+            by_id = {r["id"]: r for r in original}
+            by_id.update((r["id"], r) for r in expanded)
+            seeds = list(by_id.values())[:size]
         window = _window(conn, seeds, selection)
         dialogue = _dialogue(window, terms)
         return window, _rank(window, seeds, terms, dialogue), terms, dialogue
@@ -245,7 +253,7 @@ def _pages(conn, selection, query, words, limit, budget, cursor):
     for page in range(1, count + 2):
         if page == 2:
             window, ranked, terms, dialogue = candidates(True)
-        rendered, data = _pack(conn, selection, window, ranked, terms, limit, budget, dialogue, seen=seen)
+        rendered, data = _pack(conn, selection, window, ranked, terms, limit, budget, dialogue, trail=trail)
         if not data["sessions"]:
             return _changed(budget) if cursor else (rendered, data)
         digest.update(json.dumps(data["sessions"], ensure_ascii=False).encode())
@@ -254,9 +262,12 @@ def _pages(conn, selection, query, words, limit, budget, cursor):
             return _changed(budget)
 
     def remaining(rows):
-        return any(row["id"] not in seen and not threats.first_threat(row["text"]) for row, _ in rows)
+        return any(row["id"] not in trail.seen and not threats.first_threat(row["text"])
+                   and _quote(row, reason, None, None, set(), budget * 4 - len(_HEADER), _STRUCTURED_ROOM)
+                   for row, reason in rows)
 
-    if page < _MAX_PAGES and (remaining(ranked) or (page == 1 and extra and remaining(candidates(True)[1]))):
+    if page < _MAX_PAGES and (trail.pending or remaining(ranked)
+                              or (page == 1 and extra and remaining(candidates(True)[1]))):
         data["next_cursor"] = token
     return rendered, data
 
@@ -298,119 +309,141 @@ def _empty(budget, *, too_small=False):
             {"sessions": [], "status": "over_budget" if too_small else "no_match"})
 
 
-def _pack(conn, selection, window, ranked, words, limit, budget, dialogue, *, seen=None):
-    """Reserve space for complete citations. Only a displayed quote can open a linked exchange."""
-    hits, earliest = [], {}
-    if seen is None:
-        seen = set()
-    linked = lookups = 0
-    terms = {term for word in words for term, _, _ in _terms(word)}
-    rendered = _HEADER
-    room = budget * 4
-    too_small = False
-    structured_room = 19_800  # leave space for the MCP response envelope
+class _FollowUps:
+    """Per-read state, reconstructed from visible quotes when replaying a cursor."""
 
-    def add(row, reason, reference=None, via=None):
-        nonlocal rendered, too_small, structured_room
-        if row is None or row["id"] in seen or len(hits) >= limit:
-            return None
-        ref = f"{sessions._ref(row)}#{row['seq']}"
-        when = sessions._iso(row["at"])
-        label = f"later mention of {reference}" if reference else reason
-        prefix = f"\n\n{ref} · {when or '?'} · {row['role']} · {label}\n> "
-        available = room - len(rendered) - len(prefix)
-        if available < min(48, len(row["text"])):
-            too_small = True
-            return None
-        if threats.first_threat(row["text"]):
-            return None
-        snippet = _excerpt(row["text"], terms, min(available, 600), reference)
-        if reference and reference not in snippet:
-            return None
-        hit = dict(ref=ref, at=when, role=row["role"], project=row["project"],
-                   harness=row["harness"], reason=reason, snippet=snippet)
-        if reference:
-            hit.update(reference=reference, via=via)
-        size = len(json.dumps(hit, ensure_ascii=False)) + 2
-        if size > structured_room:
-            too_small = True
-            return None
-        structured_room -= size
-        hits.append(hit)
-        seen.add(row["id"])
-        rendered += prefix + snippet
-        return snippet
+    def __init__(self):
+        self.seen = set()
+        self.pending = deque()
+        self.tickets = deque()
+        self.paths = deque()
+        self.earliest = {}
+        self.linked = self.lookups = 0
 
-    tickets, paths = deque(), deque()
-
-    def collect(source, shown):
-        if not source["project"] or source["at"] is None or lookups >= 12 or linked >= 3:
+    def collect(self, source, shown):
+        if not source["project"] or source["at"] is None or self.lookups >= 12 or self.linked >= 3:
             return
         visible = set(_references(shown))
         if visible:
             for ref in dict.fromkeys(_references(source["text"])):
                 if ref in visible:
-                    (paths if "/" in ref else tickets).append((source, ref))
+                    (self.paths if "/" in ref else self.tickets).append((source, ref))
 
-    def follow(*, include_paths=False):
-        nonlocal linked, lookups
-        # Follow superseding tickets immediately. A common path can lead to
-        # unrelated work, so leave it until direct matches have had a turn.
-        while tickets or (include_paths and paths):
-            source, reference = (tickets or paths).popleft()
+    def follow(self, conn, selection, *, include_paths=False):
+        # Finish the current exchange before expanding the next reference.
+        # A common path can lead to unrelated work, so try tickets first.
+        while not self.pending and (self.tickets or (include_paths and self.paths)):
+            if self.lookups >= 12 or self.linked >= 3:
+                return
+            source, reference = (self.tickets or self.paths).popleft()
             key = source["project"], reference
-            if lookups >= 12 or linked >= 3 or len(hits) >= limit:
-                break
             # A newer prompt may quote an old ticket before the actual
             # source ranks. An earlier source opens a wider time interval.
-            if key in earliest and source["at"] >= earliest[key]:
+            if key in self.earliest and source["at"] >= self.earliest[key]:
                 continue
-            earliest[key] = source["at"]
-            lookups += 1
+            self.earliest[key] = source["at"]
+            self.lookups += 1
             via = f"{sessions._ref(source)}#{source['seq']}"
-            for later in _follow(conn, source, reference, selection, seen):
-                snippet = add(later, "linked", reference, via)
-                if not snippet:
-                    continue
-                linked += 1
-                collect(later, snippet)
-                if later["role"] == "assistant":
-                    request = _earlier(conn, later, selection, user=True)
-                    snippet = add(request, "request")
-                    if snippet and request["at"] is not None and request["at"] > source["at"]:
-                        collect(request, snippet)
-                answer = _answer(conn, later, selection)
-                snippet = add(answer, "reply")
-                if snippet and answer["at"] is not None and answer["at"] > source["at"]:
-                    collect(answer, snippet)
-                if linked >= 3 or len(hits) >= limit:
-                    break
+            for later in _follow(conn, source, reference, selection, self.seen):
+                self.pending.append((later, "linked", reference, via, source["at"]))
 
+
+def _quote(row, reason, reference, via, terms, room, structured_room):
+    """Return both views of the same quote, or None when either would overflow."""
+    ref = f"{sessions._ref(row)}#{row['seq']}"
+    when = sessions._iso(row["at"])
+    label = f"later mention of {reference}" if reference else reason
+    prefix = f"\n\n{ref} · {when or '?'} · {row['role']} · {label}\n> "
+    available = room - len(prefix)
+    if available < min(48, len(row["text"])):
+        return None
+    snippet = _excerpt(row["text"], terms, min(available, 600), reference)
+    if reference and reference not in snippet:
+        return None
+    hit = dict(ref=ref, at=when, role=row["role"], project=row["project"],
+               harness=row["harness"], reason=reason, snippet=snippet)
+    if reference:
+        hit.update(reference=reference, via=via)
+    size = len(json.dumps(hit, ensure_ascii=False)) + 2
+    if size > structured_room:
+        return None
+    return hit, prefix + snippet, size
+
+
+def _pack(conn, selection, window, ranked, words, limit, budget, dialogue, *, trail=None):
+    """Finish any split exchange before starting another ranked match."""
+    if trail is None:
+        trail = _FollowUps()
+    hits = []
+    terms = {term for word in words for term, _, _ in _terms(word)}
+    rendered = _HEADER
+    room = budget * 4
+    too_small = False
+    structured_room = _STRUCTURED_ROOM
     statements = {(key[0], name) for key, name in dialogue.items()
                   if not window[key]["text"].rstrip().endswith("?")}
-    for row, reason in ranked:
-        if len(hits) >= limit or (hits and room - len(rendered) < 32):
-            break
-        excerpt = add(row, reason)
-        if not excerpt or not words or len(hits) >= limit:
+    direct = ((row, reason) for row, reason in ranked if row["id"] not in trail.seen)
+    while True:
+        trail.follow(conn, selection)
+        if not trail.pending:
+            match = next(direct, None)
+            if match is None:
+                trail.follow(conn, selection, include_paths=True)
+                if not trail.pending:
+                    break
+            elif len(hits) >= limit or (hits and room - len(rendered) < 32):
+                break
+        paired = bool(trail.pending)
+        if paired:
+            row, reason, reference, via, source_at = trail.pending.popleft()
+            if reference and trail.linked >= 3:
+                continue
+        else:
+            row, reason = match
+            reference = via = source_at = None
+        if row["id"] in trail.seen or threats.first_threat(row["text"]):
             continue
-        collect(row, excerpt)
-        # Repeated Error:/Fix: headings can look like speakers. Only separate
-        # a question from its reply if the speaker also makes statements.
-        label = dialogue.get((row["session"], row["seq"]))
-        attributed = (row["session"], label) in statements
-        question = not attributed and row["text"].rstrip().endswith("?")
-        # A tool run may still have several assistant notes after the label.
-        reply = _answer(conn, row, selection)
-        if not reply and question and row["role"] == "assistant":
-            reply = window.get((row["session"], row["seq"] + 1))
-        # A matching assistant note can itself be midway through an exchange.
-        if reply and (question or row["role"] == "assistant" or reply["seq"] > row["seq"] + 1):
-            shown = add(reply, "reply")
-            if shown:
-                collect(reply, shown)
-        follow()
-    follow(include_paths=True)
+
+        quote = None
+        if len(hits) < limit:
+            quote = _quote(row, reason, reference, via, terms, room - len(rendered), structured_room)
+        if quote is None:
+            # Unlike ranked rows, an answer or linked quote may have no query
+            # words. Keep it for the next page only if a fresh page can fit it.
+            if paired and hits and _quote(row, reason, reference, via, terms, room - len(_HEADER), _STRUCTURED_ROOM):
+                trail.pending.appendleft((row, reason, reference, via, source_at))
+                break
+            too_small = True
+            continue
+        hit, block, size = quote
+        trail.seen.add(row["id"])
+        hits.append(hit)
+        rendered += block
+        structured_room -= size
+        if not words:
+            continue
+        if source_at is None or (row["at"] is not None and row["at"] > source_at):
+            trail.collect(row, hit["snippet"])
+        if reference:
+            trail.linked += 1
+            answer = _answer(conn, row, selection)
+            if answer:
+                trail.pending.appendleft((answer, "reply", None, None, source_at))
+            if row["role"] == "assistant":
+                request = _earlier(conn, row, selection, user=True)
+                if request:
+                    trail.pending.appendleft((request, "request", None, None, source_at))
+        elif not paired:
+            # Repeated Error:/Fix: headings can look like speakers. Only separate
+            # a question from its reply if the speaker also makes statements.
+            label = dialogue.get((row["session"], row["seq"]))
+            attributed = (row["session"], label) in statements
+            question = not attributed and row["text"].rstrip().endswith("?")
+            reply = _answer(conn, row, selection)
+            if not reply and question and row["role"] == "assistant":
+                reply = window.get((row["session"], row["seq"] + 1))
+            if reply and (question or row["role"] == "assistant" or reply["seq"] > row["seq"] + 1):
+                trail.pending.append((reply, "reply", None, None, None))
     if not hits:
         return _empty(budget, too_small=too_small)
     return rendered, {"sessions": hits, "status": "quoted", "tokens": text.estimate_tokens(rendered)}

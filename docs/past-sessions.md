@@ -99,8 +99,10 @@ Each page has its own quote and token limits. The second page widens the
 initial pool from 48 to 192 matching messages. When the first search has
 no matches or you request more evidence, recall also tries irregular verb
 forms such as “chose” and “chosen”. It returns each reference once across
-up to eight pages. Stop when the evidence is sufficient or the
-response has no `next_cursor`.
+up to eight pages. A page can end on a question or a ticket. Continue
+to get its reply or the later decision, even if it uses different words.
+The three-link and twelve-lookup limits apply across all pages of the query.
+Stop when the evidence is sufficient or the response has no `next_cursor`.
 
 Each call rechecks access and reconstructs the pages already read. If a
 previous page or the filters changed, restart without the cursor. The

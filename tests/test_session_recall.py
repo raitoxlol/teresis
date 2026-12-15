@@ -371,6 +371,52 @@ class SessionRecall(unittest.TestCase):
         self.assertNotIn("next_cursor", data)
         self.assertEqual(len(seen), 16)
 
+    def test_page_break_keeps_the_link_and_the_answer_it_leads_to(self):
+        expected = self.recall()[1]["sessions"]
+        for limit, budget in ((1, 1200), (2, 1200), (3, 1200), (8, 60)):
+            with self.subTest(limit=limit, budget=budget):
+                found, args = [], {}
+                for _ in range(8):
+                    text, page = self.recall(limit=limit, budget_tokens=budget, **args)
+                    self.assertLessEqual(estimate_tokens(text), budget)
+                    self.assertLessEqual(len(page["sessions"]), limit)
+                    found.extend(page["sessions"])
+                    if "next_cursor" not in page:
+                        break
+                    args = {"cursor": page["next_cursor"]}
+                self.assertEqual(found, expected)
+                self.assertNotIn("next_cursor", page)
+
+    def test_chain_across_pages_still_stops_after_three_links(self):
+        self.add("hermes", "start", 100, "Plover deployment?", "See WEB-71.")
+        for i in range(4):
+            self.add("codex", f"revision{i}", 110+i*2, f"WEB-{71+i}", f"Moved to WEB-{72+i}.")
+        args, hits = {}, []
+        for _ in range(8):
+            _, page = self.recall("plover", limit=2, **args)
+            hits.extend(page["sessions"])
+            if "next_cursor" not in page:
+                break
+            args = {"cursor": page["next_cursor"]}
+        self.assertEqual([h["reference"] for h in hits if "via" in h], ["WEB-71", "WEB-72", "WEB-73"])
+        self.assertEqual(len(hits), 8)
+
+    def test_file_followup_after_the_last_direct_answer(self):
+        self.add("hermes", "tar", 60, "How do we pack the tarball?", "Check src/io/pack.py.")
+        self.add("codex", "rename", 70, "Updated src/io/pack.py.", "Use lz4 from now on.")
+        _, first = self.recall("tarball", limit=2)
+        body, last = self.recall("tarball", limit=2, cursor=first["next_cursor"])
+        self.assertIn("lz4", body)
+        self.assertEqual(last["sessions"][0]["via"], first["sessions"][-1]["ref"])
+        self.assertNotIn("next_cursor", last)
+
+    def test_no_empty_continuation_for_a_citation_larger_than_a_page(self):
+        self.add("hermes", "r" * 220, 75, "Starling build")
+        self.add("hermes", "short", 76, "Starling now")
+        body, page = self.recall("starling", budget_tokens=56)
+        self.assertIn("Starling now", body)
+        self.assertNotIn("next_cursor", page)
+
     def test_continue_past_the_first_candidate_pool_from_cli(self):
         for i in range(54):
             self.add("hermes", f"pool{i}", 500+i, f"Freight receipt number {i:02}")

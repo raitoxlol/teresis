@@ -146,8 +146,15 @@ def check_transcripts(home, cmd, env, owner, writer):
     assert [h["ref"] for h in hits] == ["session://claude-code/source#0", "session://claude-code/source#1",
                                         "session://codex/later#0", "session://codex/later#1"], hits
     assert "SQLite" in hits[-1]["snippet"]
+    # Split the exchange exactly at the ticket. The next page must reach the
+    # later decision, even though that session never mentions invoices.
+    page = writer("sessions", limit=2, **args)
+    assert page["sessions"] == hits[:2]
+    continuation = dict(args, limit=2, cursor=page["next_cursor"])
+    assert writer("sessions", **continuation)["sessions"] == hits[2:]
     assert "SQLite" in str(writer("sessions", op="recall", project="/work/atlas"))
     owner("revoke", "writer", "sessions/codex")
+    assert writer("sessions", **continuation)["sessions"] == []
     assert "SQLite" not in str(writer("sessions", **args))
     owner("grant", "writer", "sessions/codex")
 

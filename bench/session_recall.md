@@ -54,6 +54,27 @@ single-source questions lost evidence, and 211 multi-hop questions still
 lack a source. On 20,000 synthetic messages the median went from 37.62 to
 37.31 ms with identical output. Timings vary between runs.
 
+### Following a cursor
+
+Some questions need more sources than one reply can hold. I repeated each
+of the 282 multi-hop queries with its returned `next_cursor`, stopping when
+the tool provided no cursor or after eight pages. Each call allowed ten
+quotes and 1,200 estimated tokens. The first page had the same source IDs,
+full turns and text length as the one-call run above.
+
+| Maximum calls | Every required source | All required quotes in full | Median total characters |
+| ---: | ---: | ---: | ---: |
+| 1 | 71 | 71 | 2,401.5 |
+| 2 | 88 | 88 | 4,757 |
+| 4 | 109 | 109 | 9,320 |
+| 8 | 125 | 125 | 17,822.5 |
+
+Following cursors recovered 54 additional questions at a higher reading
+cost. The one-call score remains 71. The [page benchmark](session_recall_pages.py)
+checks for repeated quotes and counts the rendered text across calls.
+It follows every available page up to each cap without consulting the
+answer labels to decide when to stop.
+
 ## Evidence retrieval at #110
 
 I ran [the benchmark](session_recall.py) against the past-session tools
@@ -126,6 +147,7 @@ curl -fsSL https://raw.githubusercontent.com/snap-research/locomo/main/data/loco
 git archive 3aa40d4 src | tar -xf - -C "$work"
 PYTHONPATH="$work/src" python3 bench/session_recall.py --scale --data "$work/locomo10.json" --out "$work/before.json"
 PYTHONPATH=src python3 bench/session_recall.py --scale --data "$work/locomo10.json" --out "$work/after.json"
+PYTHONPATH=src python3 -m bench.session_recall_pages --data "$work/locomo10.json" --out "$work/pages.json"
 PYTHONPATH=src python3 -m unittest tests.test_session_recall tests.test_past_sessions
 PYTHONPATH="$PWD/src" python3 scripts/check_sessions.py
 ```
