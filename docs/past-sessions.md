@@ -70,7 +70,9 @@ Check the record before acting. Recall never updates a saved fact.
   tries up to 12 references, checking up to 48 recent index matches per
   reference. It never opens the files. Each additional message uses one slot.
   The limits apply across the whole chain. Several newer sessions repeating
-  the ticket can crowd out an older decision.
+  the ticket can crowd out an older decision. Ticket chains take priority
+  over file references, which are checked after direct matches. Two full
+  decision chains may need more than the default eight messages.
   If that happens, set `--until` to the time of the first repeat and try again.
 - Use `--since`, `--until`, `--harness` or `--client` to narrow the results.
   The same filters and grants apply to replies and later mentions.
@@ -166,6 +168,13 @@ first readable sync sets the cutoff. A rewrite that shifts the bookmark can
 also move the cutoff forward. In either case some new messages may be skipped.
 For removed citations, Teresis keeps a hash of the session ID and the next
 message number so a new message won't take an old citation.
+
+When Hermes provides a message UID, the index keeps a hash of that ID.
+A session forget records those hashes so that a copied turn in a branch
+stays hidden after the original disappears. Resetting the entire Hermes
+index with `forget --harness hermes` also clears those bookmarks. If you
+opt in again, Teresis can read the original transcripts again. Without
+a stable UID, Teresis cannot identify copies in unrelated sessions.
 
 ## Limits
 

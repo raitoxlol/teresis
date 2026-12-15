@@ -10,6 +10,11 @@
 ### Changed
 - With automatic preference extraction enabled, a clear correction can replace the earlier preference for the next authorized agent. The earlier value stays in history. Ambiguous corrections and changes to pins go to review ([#109](https://github.com/raitoxlol/teresis/pull/109)).
 - Session search ranks matches before building excerpts for the results ([#110](https://github.com/raitoxlol/teresis/pull/110)).
+- Recall follows replacement tickets and checks file references after direct matches. In labelled exchanges it gives more weight to the named speaker's own answers. See the [retrieval results](bench/session_recall.md) and [local agent experiment](bench/agent_completion.md).
+- The [release build](docs/release.md) checks version consistency and archive contents before preparing local Homebrew and Hermes updates.
+
+### Fixed
+- Successful syncs now [remove missing transcripts and rewound turns](docs/past-sessions.md#when-you-delete-a-conversation) from the local index. Message links skip deleted numbers. Unavailable sources can retain old results until a successful sync.
 
 ## [v0.7.0](https://github.com/raitoxlol/teresis/releases/tag/v0.7.0) (2026-12-13)
 

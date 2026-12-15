@@ -19,7 +19,8 @@ of interruption.
 
 In conversations with adjacent speaker labels, recall gives more weight
 to the named speaker's answers. Replies that just address someone else
-get less weight. Each turn competes for a slot independently. This helps
+get less weight. When a speaker also makes statements in the selected
+window, their questions and answers compete for slots independently. This helps
 when the evidence spans multiple discussions and repeating the question
 would cost an answer. Unlabelled coding sessions keep request and reply
 pairing.
@@ -35,22 +36,23 @@ per-question source IDs and timings. Both runs used the unchanged
 | --- | ---: | ---: | ---: | ---: |
 | Multi-hop, 282 questions | 53 | 71 | 18 | 0 |
 | Multi-hop at matched length | 39 | 51 | 12 | 0 |
-| All 1,536 questions | 1,008 | 1,032 | 53 | 29 |
-| All at matched length | 915 | 939 | 55 | 31 |
+| All 1,536 questions | 1,008 | 1,029 | 52 | 31 |
+| All at matched length | 915 | 938 | 55 | 32 |
 
 Of the 239 multi-hop questions in histories 2–9, complete evidence rose
-from 45 to 58. Across all 1,305 questions there it rose from 850 to 864.
-We chose the ranking rules on the first two histories. The public corpus
-has been used before. Its messages have no project or time data, so these
+from 45 to 58. Across all 1,305 questions there it rose from 850 to 862.
+We explored ranking rules on the first two histories, then
+rechecked all histories after fixing regressions in short labelled exchanges.
+The public corpus has been used before. Its messages have no project or time data, so these
 gains measure dialogue ranking alone. The project links are tested separately.
 
-At the default budget all 1,032 successes included the full gold turns.
-The median reply grew from 2,257 to 2,342 characters. Median latency
-went from 5.15 to 5.35 ms. At matched length the new result had 815
+At the default budget all 1,029 successes included the full gold turns.
+The median reply grew from 2,257 to 2,350 characters. Median latency
+went from 5.15 to 5.74 ms. At matched length the new result had 814
 successes with full turns, up from 794. Some previously successful
 single-source questions lost evidence, and 211 multi-hop questions still
 lack a source. On 20,000 synthetic messages the median went from 37.62 to
-36.01 ms with identical output. Timings vary between runs.
+37.31 ms with identical output. Timings vary between runs.
 
 ## Evidence retrieval at #110
 
