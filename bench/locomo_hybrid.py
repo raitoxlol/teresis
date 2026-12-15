@@ -1,6 +1,7 @@
 """Offline LoCoMo10 hybrid retrieval pilot. See locomo_hybrid.md for staging."""
 import argparse
 import concurrent.futures
+import hashlib
 import itertools
 import json
 import math
@@ -19,9 +20,14 @@ sys.path.insert(0, str(ROOT / "bench"))
 import locomo as L
 
 CACHE = ROOT / ".data" / "locomo-hybrid"
+ARTIFACTS = CACHE
 DATA = ROOT / ".data" / "locomo10.json"
 KEY = "recall_any@5"
 PREFIX = "Represent this sentence for searching relevant passages: "
+
+
+def fixture_cache(cache, fixture):
+    return cache / hashlib.sha256(fixture.read_bytes()).hexdigest()
 
 
 def data():
@@ -72,7 +78,7 @@ def encode(size, split):
         if not include(ci, split):
             continue
         start = time.perf_counter()
-        filename = CACHE / f"{size}-{ci}.npz"
+        filename = ARTIFACTS / f"{size}-{ci}.npz"
         keys = [u[0] for u in units]
         docs = {v: np.asarray(list(model.passage_embed(get_docs(units, v), batch_size=12)), dtype=np.float32)
                 for v in ("turn", "context")}
@@ -193,15 +199,16 @@ def scores_for(base, dense, raw, group, method, w, support):
 def tune(size, split, selected=None, partial=False):
     import numpy as np
     mode_settings = list(params()) if selected is None else [tuple(selected)]
-    all_lex = json.loads((CACHE / "lex-all.json").read_text())
+    all_lex = json.loads((ARTIFACTS / "lex-all.json").read_text())
     outputs = {setting: [] for setting in mode_settings}
     for ci, units, _, qs in data():
         if not include(ci, split):
             continue
-        if partial and not (CACHE / f"{size}-{ci}.npz").exists():
+        path = ARTIFACTS / f"{size}-{ci}.npz"
+        if partial and not path.exists():
             continue
         active = set(all_lex["active_ids"][str(ci)])
-        with np.load(CACHE / f"{size}-{ci}.npz") as vs:
+        with np.load(path) as vs:
             stored_ids = vs["sid"].tolist()
             positions = [i for i, sid in enumerate(stored_ids) if sid in active]
             ids = [stored_ids[i] for i in positions]
@@ -266,8 +273,9 @@ def serve(size, selected, split, max_ms, inject=None):
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             base_disk = db.stat().st_size
             mat = None
-            if model is not None and inject != "index" and (CACHE / f"{size}-{ci}.npz").exists():
-                with np.load(CACHE / f"{size}-{ci}.npz") as vs:
+            path = ARTIFACTS / f"{size}-{ci}.npz"
+            if model is not None and inject != "index" and path.exists():
+                with np.load(path) as vs:
                     ids = vs["sid"].tolist()
                     staged = vs[mode] if mode != "mix" else .65 * vs["turn"] + .35 * vs["context"]
                     ingest_times.append(float(vs["ingest_ms"]))
@@ -333,7 +341,7 @@ def serve(size, selected, split, max_ms, inject=None):
 
 
 def main():
-    global CACHE, DATA
+    global ARTIFACTS, CACHE, DATA
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["encode", "lexical", "tune", "serve"])
     parser.add_argument("split", choices=["dev", "holdout", "all"])
@@ -349,11 +357,12 @@ def main():
     if os.environ.get("HF_HUB_OFFLINE") != "1" or devices != ["lo"]:
         raise SystemExit("run in unshare -Urn with HF_HUB_OFFLINE=1")
     CACHE, DATA = args.cache, args.data
-    CACHE.mkdir(parents=True, exist_ok=True)
+    ARTIFACTS = fixture_cache(CACHE, DATA)
+    ARTIFACTS.mkdir(parents=True, exist_ok=True)
     if args.mode == "encode":
         encode(args.size, args.split)
     elif args.mode == "lexical":
-        lexical(args.split, CACHE / f"lex-{args.split}.json")
+        lexical(args.split, ARTIFACTS / f"lex-{args.split}.json")
     elif args.mode == "tune":
         if args.split != "dev" and args.selected is None:
             parser.error("non-development runs require locked parameters")
@@ -361,7 +370,7 @@ def main():
             parser.error("partial runs only on development data")
         out = tune(args.size, args.split, args.selected, args.partial_dev)
         stage = "partial" if args.partial_dev else "fixed" if args.selected else "tune"
-        (CACHE / f"{args.size}-{args.split}-{stage}.json").write_text(json.dumps(out))
+        (ARTIFACTS / f"{args.size}-{args.split}-{stage}.json").write_text(json.dumps(out))
     else:
         if args.selected is None:
             parser.error("serving runs require locked parameters")
@@ -371,7 +380,7 @@ def main():
             assert out["rows"] and all(r["fallback"] and r["hit"] == r["base"] for r in out["rows"])
             print(f"{args.inject_fallback}: all {len(out['rows'])} queries took fallback with matching baseline hits")
         else:
-            (CACHE / f"{args.size}-{args.split}-serve.json").write_text(json.dumps(out))
+            (ARTIFACTS / f"{args.size}-{args.split}-serve.json").write_text(json.dumps(out))
 
 
 if __name__ == "__main__":

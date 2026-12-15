@@ -11,6 +11,21 @@ except ImportError:
     np = None
 
 
+class FixtureCacheTests(unittest.TestCase):
+    def test_different_fixture_content_uses_a_different_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = root / "first.json"
+            second = root / "second.json"
+            original = '{"qa":[{"question":"Which spice?","evidence":["D1:1"]}]}'
+            first.write_text(original)
+            second.write_text(original)
+            initial = H.fixture_cache(root, first)
+            self.assertEqual(initial, H.fixture_cache(root, second))
+            second.write_text(original.replace("spice", "vegetable"))
+            self.assertNotEqual(initial, H.fixture_cache(root, second))
+
+
 @unittest.skipIf(np is None, "optional NumPy accelerator not installed")
 class LoCoMoHybridTests(unittest.TestCase):
     def test_superseded_turn_never_enters_the_dense_candidate_pool(self):
@@ -29,7 +44,7 @@ class LoCoMoHybridTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cache = Path(tmp)
             np.savez(cache / "small-0.npz", sid=["D1:1", "D1:2"], context=docs, ingest_ms=0)
-            with patch.object(H, "CACHE", cache), patch.object(H, "init_model") as model, \
+            with patch.object(H, "ARTIFACTS", cache), patch.object(H, "init_model") as model, \
                     patch.object(H, "data", return_value=[(0, units, 1_700_002_000, questions)]), \
                     patch.object(H.L.C.Teresis, "add_all", add_superseded):
                 model.return_value.query_embed.return_value = iter([docs[0]])
@@ -61,7 +76,7 @@ class LoCoMoHybridTests(unittest.TestCase):
             with self.subTest(inject=inject), tempfile.TemporaryDirectory() as tmp:
                 cache = Path(tmp)
                 np.savez(cache / "small-0.npz", sid=["D1:1", "D2:1"], context=docs, ingest_ms=0)
-                with patch.object(H, "CACHE", cache), patch.object(H, "init_model", return_value=Model()), \
+                with patch.object(H, "ARTIFACTS", cache), patch.object(H, "init_model", return_value=Model()), \
                         patch.object(H, "data", return_value=[(0, units, 1_700_001_000, questions)]):
                     result = H.serve("small", ["context", "score", .4, .15, False], "dev", 0, inject)
                 row, = result["rows"]

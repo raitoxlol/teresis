@@ -82,8 +82,9 @@ python bench/locomo_hybrid.py encode holdout
 python bench/locomo_hybrid.py serve all --selected '["context","score",0.4,0.15,false]'
 ```
 
-The runner writes per-question evidence and measurements to
-`.data/locomo-hybrid/lex-all.json` and `.data/locomo-hybrid/small-all-serve.json`.
+The runner writes embeddings, per-question evidence and measurements under
+`.data/locomo-hybrid/<fixture-sha256>/`, including `lex-all.json` and
+`small-all-serve.json`. Model snapshots stay outside the fixture directory.
 Model loading is local-only and the script verifies the namespace has only a
 loopback device. The actual isolation check found `lo` only and a TCP connect
 returned `ENETUNREACH`. No paid APIs were used.
