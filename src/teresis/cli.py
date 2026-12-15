@@ -821,7 +821,7 @@ def build_parser() -> argparse.ArgumentParser:
         ss.add_argument("--client", dest="project_client", metavar="ID", help="use this client's read grants")
         if op == "recall":
             ss.add_argument("--budget", type=int, default=1200, help="estimated tokens including citations")
-            ss.add_argument("--cursor", help="continue the same query with next_cursor from --json")
+            ss.add_argument("--cursor", help="continue the same query with the previous reply's next_cursor")
     sh = se_sub.add_parser("show", help="open messages around a session ref", parents=[common])
     sh.add_argument("ref", help="session://<harness>/<session_id>[#<seq>]")
     sh.add_argument("--before", type=int, default=3)

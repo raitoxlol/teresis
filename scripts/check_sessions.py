@@ -74,6 +74,10 @@ def session(cmd, env, client):
             if allow_error and result["isError"]:
                 return {}
             assert result["isError"] == denied, (tool, result)
+            if tool == "sessions" and fields.get("op") == "recall" and not denied:
+                cursor = result["structuredContent"].get("next_cursor")
+                if cursor:
+                    assert result["content"][0]["text"].endswith(f"[next_cursor={cursor}]")
             return result["content"][0]["text"] if denied else result["structuredContent"]
 
         rpc("initialize", protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": "same-app", "version": "1"})

@@ -18,6 +18,7 @@ _SPEAKER = re.compile(r"^([\w'-]{2,30}):\s")
 _ADDRESSEE = re.compile(r"\b(?:you|your)\b", re.I)
 _SELF = re.compile(r"\b(?:I|we|my|our|me|us)\b", re.I)
 _HEADER = "Past conversation · quotes only. Check current facts before acting."
+_CONTINUED = "Past quotes. Check first.{}\n\n[next_cursor={}]"
 _COLUMNS = "m.id, m.session, m.seq, m.at, m.role, m.text, s.harness, s.session_id, s.project"
 _CANDIDATES = 48
 _MAX_PAGES = 8
@@ -226,14 +227,18 @@ def _pages(conn, selection, query, words, limit, budget, cursor):
     count = int(cursor.partition(".")[0]) if cursor else 0
     digest = hashlib.blake2s(digest_size=12)
     digest.update(json.dumps((query, selection, limit, budget)).encode())
+    # Reserve the longer frame before choosing quotes. The cursor itself
+    # depends on those quotes, but its length is known in advance.
+    overhead = max(len(_HEADER), len(_CONTINUED.format("", "1." + digest.hexdigest())))
     trail = _FollowUps()
     extra = {word for group in _VERB_FORMS if words & group for word in group} - words - text.STOPWORDS
     match = text.fts_query(query)
     original = sessions._ranked_rows(conn, match, selection, _CANDIDATES)
+    can_widen = bool(extra) or len(original) == _CANDIDATES
 
     def candidates(wide):
         seeds, terms = original, words
-        if wide and (extra or len(original) == _CANDIDATES):
+        if wide:
             terms = words | extra
             expression = match + " OR " + sessions._quoted(sorted(extra)) if extra else match
             size = _CANDIDATES * 4
@@ -247,13 +252,18 @@ def _pages(conn, selection, query, words, limit, budget, cursor):
         dialogue = _dialogue(window, terms)
         return window, _rank(window, seeds, terms, dialogue), terms, dialogue
 
+    def has_wider_match():
+        return any(row["id"] not in trail.seen and not threats.first_threat(row["text"])
+                   and _quote(row, reason, None, None, set(), budget * 4 - overhead, _STRUCTURED_ROOM)
+                   for row, reason in candidates(True)[1])
+
     window, ranked, terms, dialogue = candidates(False)
-    if not ranked and extra:
-        window, ranked, terms, dialogue = candidates(True)
     for page in range(1, count + 2):
-        if page == 2:
+        if can_widen and (page == 2 or not ranked):
             window, ranked, terms, dialogue = candidates(True)
-        rendered, data = _pack(conn, selection, window, ranked, terms, limit, budget, dialogue, trail=trail)
+            can_widen = False
+        rendered, data = _pack(conn, selection, window, ranked, terms, limit, budget, dialogue,
+                               trail=trail, overhead=overhead)
         if not data["sessions"]:
             return _changed(budget) if cursor else (rendered, data)
         digest.update(json.dumps(data["sessions"], ensure_ascii=False).encode())
@@ -261,14 +271,9 @@ def _pages(conn, selection, query, words, limit, budget, cursor):
         if page == count and token != cursor:
             return _changed(budget)
 
-    def remaining(rows):
-        return any(row["id"] not in trail.seen and not threats.first_threat(row["text"])
-                   and _quote(row, reason, None, None, set(), budget * 4 - len(_HEADER), _STRUCTURED_ROOM)
-                   for row, reason in rows)
-
-    if page < _MAX_PAGES and (trail.pending or remaining(ranked)
-                              or (page == 1 and extra and remaining(candidates(True)[1]))):
-        data["next_cursor"] = token
+    if page < _MAX_PAGES and (trail.more or (can_widen and has_wider_match())):
+        rendered = _CONTINUED.format(rendered.removeprefix(_HEADER), token)
+        data.update(next_cursor=token, tokens=text.estimate_tokens(rendered))
     return rendered, data
 
 
@@ -277,6 +282,8 @@ def recall(store, query=None, *, harness=None, project=None, since=None, until=N
     """Rank exchanges and follow up to three explicit work references in a single snapshot."""
     if isinstance(query, str) and not query.strip():
         query = None
+    if isinstance(cursor, str) and not cursor.strip():
+        cursor = None
     if project is not None and not isinstance(project, str):
         raise ValueError("expected a working directory")
     if project:
@@ -313,6 +320,7 @@ class _FollowUps:
     """Per-read state, reconstructed from visible quotes when replaying a cursor."""
 
     def __init__(self):
+        self.more = False
         self.seen = set()
         self.pending = deque()
         self.tickets = deque()
@@ -353,7 +361,8 @@ def _quote(row, reason, reference, via, terms, room, structured_room):
     ref = f"{sessions._ref(row)}#{row['seq']}"
     when = sessions._iso(row["at"])
     label = f"later mention of {reference}" if reference else reason
-    prefix = f"\n\n{ref} · {when or '?'} · {row['role']} · {label}\n> "
+    date = f"{when} · " if when else ""
+    prefix = f"\n\n{ref} · {date}{row['role']} · {label}\n> "
     available = room - len(prefix)
     if available < min(48, len(row["text"])):
         return None
@@ -370,14 +379,15 @@ def _quote(row, reason, reference, via, terms, room, structured_room):
     return hit, prefix + snippet, size
 
 
-def _pack(conn, selection, window, ranked, words, limit, budget, dialogue, *, trail=None):
+def _pack(conn, selection, window, ranked, words, limit, budget, dialogue, *, trail=None, overhead=len(_HEADER)):
     """Finish any split exchange before starting another ranked match."""
     if trail is None:
         trail = _FollowUps()
+    trail.more = False
     hits = []
     terms = {term for word in words for term, _, _ in _terms(word)}
-    rendered = _HEADER
-    room = budget * 4
+    rendered = ""
+    room = budget * 4 - overhead
     too_small = False
     structured_room = _STRUCTURED_ROOM
     statements = {(key[0], name) for key, name in dialogue.items()
@@ -391,8 +401,6 @@ def _pack(conn, selection, window, ranked, words, limit, budget, dialogue, *, tr
                 trail.follow(conn, selection, include_paths=True)
                 if not trail.pending:
                     break
-            elif len(hits) >= limit or (hits and room - len(rendered) < 32):
-                break
         paired = bool(trail.pending)
         if paired:
             row, reason, reference, via, source_at = trail.pending.popleft()
@@ -404,18 +412,22 @@ def _pack(conn, selection, window, ranked, words, limit, budget, dialogue, *, tr
         if row["id"] in trail.seen or threats.first_threat(row["text"]):
             continue
 
-        quote = None
-        if len(hits) < limit:
-            quote = _quote(row, reason, reference, via, terms, room - len(rendered), structured_room)
+        # Size each query result as if it were first on a page. Clipping it
+        # to the remaining space can hide a ticket or the decision it leads to.
+        # Project-only resume has no continuation and uses the space left.
+        quote = _quote(row, reason, reference, via, terms, room if words else room - len(rendered),
+                       _STRUCTURED_ROOM if words else structured_room)
         if quote is None:
-            # Unlike ranked rows, an answer or linked quote may have no query
-            # words. Keep it for the next page only if a fresh page can fit it.
-            if paired and hits and _quote(row, reason, reference, via, terms, room - len(_HEADER), _STRUCTURED_ROOM):
-                trail.pending.appendleft((row, reason, reference, via, source_at))
-                break
             too_small = True
             continue
         hit, block, size = quote
+        if len(hits) >= limit or len(rendered) + len(block) > room or size > structured_room:
+            # Only a visible, quotable row can end a page. Skip ineligible
+            # neighbors above so queued paths can still supply a next page.
+            if paired:
+                trail.pending.appendleft((row, reason, reference, via, source_at))
+            trail.more = True
+            break
         trail.seen.add(row["id"])
         hits.append(hit)
         rendered += block
@@ -446,4 +458,5 @@ def _pack(conn, selection, window, ranked, words, limit, budget, dialogue, *, tr
                 trail.pending.append((reply, "reply", None, None, None))
     if not hits:
         return _empty(budget, too_small=too_small)
+    rendered = _HEADER + rendered
     return rendered, {"sessions": hits, "status": "quoted", "tokens": text.estimate_tokens(rendered)}
