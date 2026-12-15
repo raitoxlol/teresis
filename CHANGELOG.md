@@ -1,10 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (unreleased)
 
 ### Added
-- **Resume from transcripts.** `teresis sessions recall --project "$PWD"` and `memory_sessions` with `op=recall` return recent requests and replies. Ask a question to include nearby turns and later mentions of the same ticket or file in another agent's session. Every quote has a message reference.
-- **Past sessions.** `teresis sessions sync` indexes the Claude Code, Codex and Hermes sessions already on this machine into the same local memory file. Only what you and the assistant wrote is kept — no tool output and no hidden instructions — secrets are redacted, the transcripts and the Hermes database are never changed and nothing leaves the machine. Agents search with `memory_sessions` and open the conversation around a hit; named clients need a read grant on `sessions`. Studio's Sessions page searches and shows the conversations, and its button runs the same sync. After the first sync, the `memory_sessions` tool and Studio's Sessions page pick up new sessions by themselves, at most once a minute. When saved memory has no answer, `ask` points to matching past sessions.
+- **Search past sessions** ([#108](https://github.com/raitoxlol/teresis/pull/108)). Run `teresis sessions sync` to index local Hermes, Claude Code and Codex conversations. The index keeps user and assistant messages, redacts recognized secrets and leaves the original files untouched. Search the messages in Studio or with `memory_sessions` and open the surrounding turns. After the first sync, those two readers check for new sessions at most once a minute. Named clients need read access to `sessions`. When saved memory has no answer, `ask` points to matching sessions.
+- **Keep work across agent switches** ([#109](https://github.com/raitoxlol/teresis/pull/109)). [Persistent goals](docs/persistent-goals.md) keep assignments, progress reports and checks tied to the draft they verified. Resume shows the next agent what still needs checking. The owner can transfer work and review proposed guidance in Studio. Learning is experimental and opt-in.
+- **Resume from transcripts** ([#110](https://github.com/raitoxlol/teresis/pull/110)). `teresis sessions recall --project "$PWD"` and `memory_sessions` with `op=recall` pair recent requests with final replies, even after many progress messages. Ask a question to follow a ticket or file into another session. Each quote has a message reference.
+
+### Changed
+- With automatic preference extraction enabled, a clear correction can replace the earlier preference for the next authorized agent. The earlier value stays in history. Ambiguous corrections and changes to pins go to review ([#109](https://github.com/raitoxlol/teresis/pull/109)).
+- Session search ranks matches before building excerpts for the results ([#110](https://github.com/raitoxlol/teresis/pull/110)).
 
 ## [v0.7.0](https://github.com/raitoxlol/teresis/releases/tag/v0.7.0) (2026-12-13)
 

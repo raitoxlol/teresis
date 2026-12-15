@@ -14,16 +14,40 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
+import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import zipapp
 import zipfile
+from configparser import ConfigParser
+from email.parser import BytesParser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = "import sys\nfrom teresis.cli import main\n\nsys.exit(main())\n"
+
+
+def release_version(root: Path) -> str:
+    """Check the literal versions before building, including on Python 3.10 without tomllib."""
+    project = (root / "pyproject.toml").read_text(encoding="utf-8").partition("\n[project]\n")[2]
+    versions = re.findall(r'^version = "(\d+\.\d+\.\d+)"$', project.partition("\n[")[0], re.M)
+    if len(versions) != 1:
+        raise SystemExit("expected one literal [project] version in pyproject.toml")
+    version = versions[0]
+    for name, pattern in (("__init__.py", r'^__version__ = "([^"]+)"$'), ("plugin.yaml", r"^version: (.+)$")):
+        path = root / "src/teresis" / name
+        if re.findall(pattern, path.read_text(encoding="utf-8"), re.M) != [version]:
+            raise SystemExit(f"{path} must declare version {version} from pyproject.toml")
+    server = json.loads((root / "server.json").read_text(encoding="utf-8"))
+    packages = server.get("packages", [])
+    if (server.get("version") != version or not packages
+            or any(p.get("identifier") != "teresis" or p.get("version") != version for p in packages)):
+        raise SystemExit(f"server.json and all its Teresis packages must declare version {version}")
+    return version
 
 
 def build_pyz(package_root: Path, out: Path) -> Path:
@@ -37,52 +61,115 @@ def build_pyz(package_root: Path, out: Path) -> Path:
     return Path(out)
 
 
-def write_sums(files: list[Path], out: Path) -> Path:
+def checksums(files: list[Path]) -> str:
     lines = [f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}" for f in sorted(files)]
-    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return "\n".join(lines) + "\n"
+
+
+def write_sums(files: list[Path], out: Path) -> Path:
+    out.write_text(checksums(files), encoding="utf-8")
     return out
+
+
+def release_files(out: Path, version: str) -> tuple[Path, Path, Path]:
+    return out / f"teresis-{version}-py3-none-any.whl", out / f"teresis-{version}.tar.gz", out / "teresis.pyz"
+
+
+def check_archives(root: Path, out: Path, version: str) -> None:
+    """Reject stale files, including a stale package with fresh checksums and the right name."""
+    base = f"teresis-{version}"
+    wheel, sdist, pyz = release_files(out, version)
+    sums = out / "SHA256SUMS"
+    if set(out.iterdir()) != {wheel, sdist, pyz, sums}:
+        raise SystemExit(f"expected only {wheel.name}, {sdist.name}, {pyz.name} and {sums.name} in {out}")
+    if sums.read_text(encoding="utf-8") != checksums([wheel, sdist, pyz]):
+        raise SystemExit(f"{sums} does not match release files")
+
+    package = root / "src/teresis"
+    expected = {p.relative_to(package).as_posix(): p.read_bytes() for p in package.rglob("*")
+                if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"}
+
+    def check_package(path: Path, files: dict[str, bytes]) -> None:
+        if files != expected:
+            changed = sorted(k for k in files.keys() | expected.keys() if files.get(k) != expected.get(k))
+            raise SystemExit(f"{path.name} differs from src/teresis: {changed}")
+
+    def check_metadata(path: Path, data: bytes) -> None:
+        headers = BytesParser().parsebytes(data, headersonly=True)
+        if headers.get_all("Name") != ["teresis"] or headers.get_all("Version") != [version]:
+            raise SystemExit(f"{path.name} metadata must identify teresis {version}")
+
+    for path in (wheel, pyz):
+        with zipfile.ZipFile(path) as archive:
+            if path == wheel:
+                check_metadata(path, archive.read(f"{base}.dist-info/METADATA"))
+                entries = ConfigParser()
+                entries.read_string(archive.read(f"{base}.dist-info/entry_points.txt").decode("utf-8"))
+                if (entries.get("console_scripts", "teresis", fallback=None) != "teresis.cli:main"
+                        or entries.get("hermes_agent.memory_providers", "teresis", fallback=None) != "teresis.hermes"):
+                    raise SystemExit(f"{wheel.name} lacks the CLI or Hermes entry point")
+            elif archive.read("__main__.py") != MAIN.encode():
+                raise SystemExit(f"{pyz.name} has an unexpected entry point")
+            check_package(path, {i.filename.removeprefix("teresis/"): archive.read(i) for i in archive.infolist()
+                                 if i.filename.startswith("teresis/") and not i.is_dir()})
+    with tarfile.open(sdist, "r:gz") as archive:
+        check_metadata(sdist, archive.extractfile(f"{base}/PKG-INFO").read())
+        if archive.extractfile(f"{base}/pyproject.toml").read() != (root / "pyproject.toml").read_bytes():
+            raise SystemExit(f"{sdist.name} contains a different pyproject.toml")
+        prefix = f"{base}/src/teresis/"
+        check_package(sdist, {m.name.removeprefix(prefix): archive.extractfile(m).read()
+                              for m in archive if m.name.startswith(prefix) and m.isfile()})
+
+
+def smoke_version(archive: Path, version: str) -> None:
+    """Run the packaged CLI without importing a checkout from PYTHONPATH."""
+    args = [sys.executable, "-I"]
+    if archive.suffix == ".whl":
+        args += ["-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); from teresis.cli import main; sys.exit(main())"]
+    ran = subprocess.run([*args, str(archive), "--version"], capture_output=True, text=True)
+    if ran.returncode != 0 or ran.stdout.strip() != f"teresis {version}":
+        raise SystemExit(f"{archive.name} --version printed {ran.stdout.strip()!r} (exit {ran.returncode}); "
+                         f"expected 'teresis {version}'\n{ran.stderr}")
 
 
 def smoke_pyz(pyz: Path, version: str) -> None:
     """The zip app must start, report this version and carry its exit code."""
-    ran = subprocess.run([sys.executable, str(pyz), "--version"], capture_output=True, text=True)
-    if ran.returncode != 0 or ran.stdout.strip() != f"teresis {version}":
-        raise SystemExit(f"{pyz.name} --version printed {ran.stdout.strip()!r} (exit {ran.returncode}); "
-                         f"expected 'teresis {version}'\n{ran.stderr}")
-    failing = subprocess.run([sys.executable, str(pyz), "hermes", "install", "--link", "--home", "/nonexistent/x"],
+    smoke_version(pyz, version)
+    failing = subprocess.run([sys.executable, "-I", str(pyz), "hermes", "install", "--link", "--home", "/nonexistent/x"],
                              capture_output=True, text=True)
-    if failing.returncode == 0:
-        raise SystemExit(f"{pyz.name} exits 0 for a command that fails")
+    if failing.returncode != 1:
+        raise SystemExit(f"{pyz.name} must exit 1 for a link install, got {failing.returncode}")
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", default="dist", help="directory for the release files (default: dist)")
     ap.add_argument("--pyz-only", action="store_true", help="build only teresis.pyz, from src/ (no `build` needed)")
+    ap.add_argument("--no-isolation", action="store_true", help="use locally installed build dependencies offline")
     args = ap.parse_args(argv)
+    version = release_version(ROOT)
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
 
     if args.pyz_only:
-        version = next(line.split('"')[1] for line in (ROOT / "src/teresis/__init__.py").read_text().splitlines()
-                       if line.startswith("__version__"))
+        if (out / "SHA256SUMS").exists():
+            raise SystemExit("--pyz-only would invalidate SHA256SUMS, use a separate output directory")
         pyz = build_pyz(ROOT / "src", out / "teresis.pyz")
         smoke_pyz(pyz, version)
         print(f"built {pyz}")
         return 0
 
-    subprocess.run([sys.executable, "-m", "build", "--outdir", str(out), str(ROOT)], check=True)
-    wheels = sorted(out.glob("teresis-*.whl"))
-    sdists = sorted(out.glob("teresis-*.tar.gz"))
-    if len(wheels) != 1 or len(sdists) != 1:
-        raise SystemExit(f"expected one wheel and one sdist in {out}, found {[p.name for p in wheels + sdists]}")
-    version = wheels[0].name.split("-")[1]
-    with tempfile.TemporaryDirectory() as td, zipfile.ZipFile(wheels[0]) as z:
+    flags = ["--no-isolation"] if args.no_isolation else []
+    subprocess.run([sys.executable, "-m", "build", *flags, "--outdir", str(out), str(ROOT)], check=True)
+    wheel, sdist, pyz = release_files(out, version)
+    with tempfile.TemporaryDirectory() as td, zipfile.ZipFile(wheel) as z:
         z.extractall(td)
-        pyz = build_pyz(Path(td), out / "teresis.pyz")
+        build_pyz(Path(td), pyz)
+    sums = write_sums([wheel, sdist, pyz], out / "SHA256SUMS")
+    check_archives(ROOT, out, version)
+    smoke_version(wheel, version)
     smoke_pyz(pyz, version)
-    sums = write_sums([wheels[0], sdists[0], pyz], out / "SHA256SUMS")
-    print(f"built {wheels[0].name}, {sdists[0].name}, {pyz.name}, {sums.name} in {out}")
+    print(f"built {wheel.name}, {sdist.name}, {pyz.name}, {sums.name} in {out}")
     return 0
 
 
