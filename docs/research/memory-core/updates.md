@@ -4,7 +4,7 @@ An agent remembers whole milk. The user corrects the order to oat milk. A new se
 
 ## A real Teresis failure
 
-At `ac8df02`, I reopened Hermes on the same disposable database for each turn. Both preferences appeared in the third session's prompt as ordinary current records. Both rows had an empty `superseded_by`. Direct unkeyed `MemoryStore.remember` calls with kind `preference` also returned `created` twice. A separate run with “Actually, use oat milk.” kept only whole milk. The short sentence yielded no extraction candidate. These are two distinct problems.
+At `a9eb446`, I reopened Hermes on the same disposable database for each turn. Both preferences appeared in the third session's prompt as ordinary current records. Both rows had an empty `superseded_by`. Direct unkeyed `MemoryStore.remember` calls with kind `preference` also returned `created` twice. A separate run with “Actually, use oat milk.” kept only whole milk. The short sentence yielded no extraction candidate. These are two distinct problems.
 
 Run from the checkout root. This explicitly enables extraction, which [defaults to off](../../../src/teresis/hermes.py#L80-L102). No saved transcript, goal, task or model is needed.
 

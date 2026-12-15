@@ -135,6 +135,29 @@ class Preferences(unittest.TestCase):
         self.say(line(80), 2)
         self.assertFalse(self.p._store.get(saved.id).retired)
 
+    def test_correction_awaiting_review_is_visible_only_as_conversation(self):
+        p = self.open(capture_turns=True)
+        self.say("I prefer whole milk in my tea.", 1)
+        self.say("I prefer soy milk in my tea.", 2)
+        correction = "Actually, I prefer rice milk in my tea. The gingernut biscuit tin belongs to Arun."
+        self.say(correction, 3)
+        self.say(correction, 3)
+        prompt = p.prefetch("Who owns the gingernut biscuit tin? And what milk in tea?")
+        self.assertIn(correction, prompt)
+        self.assertNotIn("rice milk", Server(p._store, p._user_scope).call_tool(
+            "memory_context", {"query": MILK})[0])
+        self.assertEqual(len(self.versions()), 2)
+        self.assertEqual(p._store._conn.execute("SELECT count(*) FROM memories WHERE kind='candidate'").fetchone()[0], 1)
+
+    def test_pending_change_to_a_pin_preserves_the_newer_user_quote(self):
+        p = self.open(capture_turns=True)
+        pin = p._store.remember(line(70).removeprefix("Remember that "), scope=p._user_scope,
+                                kind="preference", pinned=True, source="owner", key="print.rule")
+        self.say(line(80), 2)
+        self.assertIn("80 characters", p.prefetch(QUERY))
+        self.assertFalse(p._store.get(pin.id).retired)
+        self.assertEqual(len(self.versions()), 1)
+
     def test_retry_after_capture_before_extraction_can_finish(self):
         self.open(capture_turns=True)
         with patch.object(self.p, "_store_explicit", side_effect=ValueError("interrupted")):

@@ -1035,7 +1035,10 @@ Automatic extraction is off by default; the following behavior applies only when
 For example, after “I prefer whole milk in my tea” and “Actually, I prefer oat milk in my tea,”
 the next authorized agent sees oat milk. The earlier preference remains in history. This works
 for simple English corrections to an automatically saved preference and changes to a single
-number in the same statement. A competing edit in the same message goes to **Review**.
+number in the same statement. A correction to a pin or several possible matches goes to
+**Review**. With turn capture enabled, the original statement can still appear as past
+conversation while it awaits review. If a single message proposes competing values, both
+go to review and neither appears in automatic context.
 Use a key for rules you want to update explicitly.
 
 Stable message IDs let Teresis recognize retries. Comparable host times let it order late

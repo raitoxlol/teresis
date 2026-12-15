@@ -115,17 +115,18 @@ def save(store, db, candidate, scope, meta, source_event, owner, *, ambiguous=Fa
         return "skipped"
     options = list(islice(_matches(store, scope, frame), 2))
     old, previous = options[0] if len(options) == 1 else (None, None)
+    needs_review = ambiguous
     if len(options) > 1 or (old and not _eligible(old, meta)):
         if not correction and not ambiguous:
             return None
-        ambiguous = True
+        needs_review = True
     latest = db.execute("SELECT max(observed) FROM hermes_preference_events WHERE memory_id=?",
                         (old.id,)).fetchone()[0] if old else None
     status = "skipped"
     late = latest is not None and stamp is not None and stamp < latest
-    if not ambiguous and old and previous != value and not correction and not (late and _shape(old.content)[2]):
+    if not needs_review and old and previous != value and not correction and not (late and _shape(old.content)[2]):
         return None  # two compatible modifiers, e.g. warm milk and whole milk
-    if ambiguous or (old and previous != value and latest is not None and stamp == latest):
+    if needs_review or (old and previous != value and latest is not None and stamp == latest):
         status, mid = "review", None
     elif late:
         # Retain the episode as historical without creating a new active preference.
@@ -139,6 +140,11 @@ def save(store, db, candidate, scope, meta, source_event, owner, *, ambiguous=Fa
                                 _expected_revision=old.revision if old else None)
         mid, status = result.id, result.status
     if event:
+        # A single fresh correction still belongs in past conversation while
+        # the owner reviews it. Keep only its retry key. Competing edits in
+        # one turn have no winner, so neither proposed value should be shown.
+        if status == "review" and not ambiguous and not late:
+            episode = None
         clause = hermes_capture.fingerprint(episode, candidate.content) if episode else None
         db.execute("INSERT INTO hermes_preference_events(event,memory_id,episode,clause,observed) VALUES(?,?,?,?,?)",
                    (event, mid, episode, clause, stamp))

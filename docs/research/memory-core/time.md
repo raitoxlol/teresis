@@ -1,6 +1,6 @@
 # When an old message arrives after a correction
 
-**A replay can undo a user's correction.** At Teresis revision `ac8df02`, I gave the Hermes provider two explicit preferences for the same Atlas line limit. The first said 70 characters and the second said 80. Replaying the first message brought 70 back as the active preference. Two episodes produced three versions of the preference. Reversing delivery order also made 70 current.
+**A replay can undo a user's correction.** At Teresis revision `a9eb446`, I gave the Hermes provider two explicit preferences for the same Atlas line limit. The first said 70 characters and the second said 80. Replaying the first message brought 70 back as the active preference. Two episodes produced three versions of the preference. Reversing delivery order also made 70 current.
 
 This is a memory problem a user can hit without ever creating a goal. It gives us a simple acceptance test. After reconnecting another agent to the same authorized project and profile, all three deliveries should yield the same current preference.
 
@@ -18,7 +18,7 @@ These are **baseline** observations, recorded before subsequent fixes. In every 
 
 **After the change.** All three orders yield only 80 in prefetch. Each retains two captured episodes. The late arrival in the second order creates no extra preference version. A retry in the third order creates no extra version either. The [automated cases](../../../tests/test_preference_switch.py) also cover restatement, deletion, interrupted extraction, a second database connection and revoked access.
 
-Run this from the repository root with `PYTHONPATH=src python3`. For the original behavior, use a checkout of `ac8df02`.
+Run this from the repository root with `PYTHONPATH=src python3`. For the original behavior, use a checkout of `a9eb446`.
 
 ```python
 from tempfile import TemporaryDirectory

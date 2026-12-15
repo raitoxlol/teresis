@@ -4,13 +4,13 @@ A writer learns “Use one column for all guides. For print use two columns.” 
 
 **Fit the condition, rule and exception together.** Keep one strong task match when unrelated standing notes fill the prompt. The ordinary Hermes and MCP paths now do both in the examples below.
 
-This is a source audit of [Letta Code](https://github.com/letta-ai/letta-code/tree/a84f3bcb17076785575645478434335e4a5c4d42) and [Mastra](https://github.com/mastra-ai/mastra/tree/2b42f5526da1c7baf8a3f788347d796cee58cc26), plus a local comparison of Teresis at `ac8df02` and the updated code. I read the providers' implementations and test assertions. I ran only the Teresis experiments. No paid inference or hosted service was involved. The examples measure the text delivered to the host. An agent can still answer incorrectly with all the right evidence.
+This is a source audit of [Letta Code](https://github.com/letta-ai/letta-code/tree/a84f3bcb17076785575645478434335e4a5c4d42) and [Mastra](https://github.com/mastra-ai/mastra/tree/2b42f5526da1c7baf8a3f788347d796cee58cc26), plus a local comparison of Teresis at `a9eb446` and the updated code. I read the providers' implementations and test assertions. I ran only the Teresis experiments. No paid inference or hosted service was involved. The examples measure the text delivered to the host. An agent can still answer incorrectly with all the right evidence.
 
 ## Two ways a correct memory can disappear
 
 ### A saved exception gets cut off
 
-The 1,257-character layout note in the [reproduction](#reproduce-the-teresis-results) fits its declared 1,800-character block. A direct read returns the entire note. At `ac8df02`, both adapters delivered the general rule followed by filler and an ellipsis. Neither delivered the print exception. Hermes used about 338 of its 1,500 estimated tokens, and MCP used 368 of 1,200. There was space for the rest.
+The 1,257-character layout note in the [reproduction](#reproduce-the-teresis-results) fits its declared 1,800-character block. A direct read returns the entire note. At `a9eb446`, both adapters delivered the general rule followed by filler and an ellipsis. Neither delivered the print exception. Hermes used about 338 of its 1,500 estimated tokens, and MCP used 368 of 1,200. There was space for the rest.
 
 At the tested revision, [blocks](../../../src/teresis/blocks.py) allowed up to 4,000 characters and defaulted to 1,200. [Hermes evidence](../../../src/teresis/evidence.py) and [MCP context](../../../src/teresis/store.py) both passed a 1,200-character cap to the [record renderer](../../../src/teresis/rendering.py). A faithful database record and a valid citation can therefore support a misleading excerpt. The retrieval score cannot fix this.
 
@@ -75,7 +75,7 @@ First measure correct inclusion, obsolete evidence, private leakage, input size 
 
 ## Reproduce the Teresis results
 
-Run the following with `PYTHONPATH=src python3` from the repository root. Use `ac8df02` for the baseline or the updated checkout for the new behavior. Each case uses a disposable in-memory store. The output gives repetitions, adapter, estimated tokens, whether the full print rule appeared, and either general-rule presence or the number of unrelated pins.
+Run the following with `PYTHONPATH=src python3` from the repository root. Use `a9eb446` for the baseline or the updated checkout for the new behavior. Each case uses a disposable in-memory store. The output gives repetitions, adapter, estimated tokens, whether the full print rule appeared, and either general-rule presence or the number of unrelated pins.
 
 ```python
 from tempfile import TemporaryDirectory

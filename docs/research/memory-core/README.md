@@ -36,7 +36,7 @@ The ranking follows the harm a mistake causes and whether the user can notice it
 
 ## What changed in the local probes
 
-The baseline is `ac8df02`. These are targeted regressions in **the text delivered by Teresis**, before the receiving model responds. They are small deterministic cases, with no statistical claim about users or other providers.
+I repeated the three probes on `a9eb446` after integrating past-session search. They reproduced the original results on `ac8df02`, the local revision used for the timing runs. These are targeted regressions in **the text delivered by Teresis**, before the receiving model responds. They are small deterministic cases, with no statistical claim about users or other providers.
 
 | Probe | Baseline | Updated checkout |
 | --- | --- | --- |
@@ -77,13 +77,13 @@ PYTHONPATH=src python3 -m unittest tests.test_preference_switch tests.test_compl
 PYTHONPATH=src python3 docs/research/memory-core/measure_writes.py
 ```
 
-To repeat the latency comparison, point the same script at each source tree. Run each iteration in a new directory because the script writes profiles. The recorded order was old, new, new, old, old, new.
+To repeat the latency comparison, point the same script at each source tree. Run each iteration in a new directory because the script writes profiles. The recorded order was old, new, new, old, old, new. The command uses the rebased baseline, which includes past-session search.
 
 ```sh
 root=$PWD
 work=$(mktemp -d)
 mkdir "$work/old"
-git archive ac8df02 src | tar -x -C "$work/old"
+git archive a9eb446 src | tar -x -C "$work/old"
 for run in old1 new1 new2 old2 old3 new3
 do
     case "$run" in
