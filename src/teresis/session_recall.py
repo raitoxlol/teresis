@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import deque
 
 from . import sessions, text, threats
 
@@ -13,6 +14,8 @@ _REFERENCE = re.compile(
     r"(?<![\w./-])(?:[A-Z][A-Z0-9]{1,15}-[1-9]\d{0,10}|"
     r"(?:[\w.-]{1,64}/){1,6}[\w.-]{1,80}\.[a-zA-Z0-9]{1,10})(?![\w/-]|\.\w)")
 _SPEAKER = re.compile(r"^([\w'-]{2,30}):\s")
+_ADDRESSEE = re.compile(r"\b(?:you|your)\b", re.I)
+_SELF = re.compile(r"\b(?:I|we|my|our|me|us)\b", re.I)
 _HEADER = "Past conversation · quotes only. Check current facts before acting."
 _COLUMNS = "m.id, m.session, m.seq, m.at, m.role, m.text, s.harness, s.session_id, s.project"
 _CANDIDATES = 48
@@ -31,7 +34,20 @@ def _window(conn, seeds, selection):
     return {(r["session"], r["seq"]): r for r in rows}
 
 
-def _rank(rows, seeds, words):
+def _dialogue(rows, words):
+    """Recognize labelled exchanges with a named participant, not a lone 'Note:'."""
+    speakers = {k: m[1].casefold() for k, row in rows.items() if (m := _SPEAKER.match(row["text"]))}
+    dialogue = {}
+    for (sid, seq), name in speakers.items():
+        other = speakers.get((sid, seq + 1))
+        if (other and other != name and (name in words or other in words)
+                and rows[sid, seq]["role"] != rows[sid, seq + 1]["role"]):
+            dialogue[sid, seq] = name
+            dialogue[sid, seq + 1] = other
+    return dialogue
+
+
+def _rank(rows, seeds, words, dialogue):
     """Accumulate BM25 evidence across the exchange, still charging one slot per turn."""
     scores = {(r["session"], r["seq"]): r["score"] for r in seeds
               if not threats.first_threat(rows[r["session"], r["seq"]]["text"])}
@@ -40,13 +56,18 @@ def _rank(rows, seeds, words):
         direct = scores.get((sid, seq), 0)
         prior = scores.get((sid, seq - 1), 0)
         following = scores.get((sid, seq + 1), 0)
-        score = direct + .55 * prior + .35 * following
-        if not score:
+        if not (direct or prior or following):
             continue
-        # Some imported transcripts carry speaker labels in the message itself.
-        speaker = _SPEAKER.match(row["text"])
-        if speaker and speaker[1].casefold() in words:
-            score *= 1.4
+        # In attributed dialogue, a person's own reply is stronger evidence
+        # than someone else's question containing both their name and topic.
+        score = direct + .55 * prior + .35 * following
+        speaker = dialogue.get((sid, seq))
+        if speaker:
+            if speaker in words:
+                asked = prior and rows[sid, seq - 1]["text"].rstrip().endswith("?")
+                score = 3 * (direct + (1 if asked else .65) * prior + .35 * following)
+            if _ADDRESSEE.search(row["text"]) and not _SELF.search(row["text"]):
+                score *= .5
         if row["text"].rstrip().endswith("?"):
             score *= .85
         reason = "match" if direct else "reply" if prior >= following else "before"
@@ -61,7 +82,7 @@ def _references(body):
             yield ref
 
 
-def _follow(conn, source, reference, selection):
+def _follow(conn, source, reference, selection, shown):
     """A live user's prompt can echo the ticket. Keep up to three distinct sessions."""
     where, params = selection
     # Bound snippets *after* giving different sessions a chance. A long run of
@@ -79,7 +100,7 @@ def _follow(conn, source, reference, selection):
         (sessions._quoted([reference]), *params, source["project"], source["session"], source["at"], reference))
     seen = set()
     for match in matches:
-        if match["session"] in seen or reference not in _references(match["text"]):
+        if match["id"] in shown or match["session"] in seen or reference not in _references(match["text"]):
             continue
         if threats.first_threat(match["text"]):
             continue
@@ -206,8 +227,9 @@ def recall(store, query=None, *, harness=None, project=None, since=None, until=N
         if not seeds:
             return _empty(budget_tokens)
         window = _window(conn, seeds, selection)
-        ranked = _rank(window, seeds, words)
-        return _pack(conn, selection, window, ranked, words, limit, budget_tokens)
+        dialogue = _dialogue(window, words)
+        ranked = _rank(window, seeds, words, dialogue)
+        return _pack(conn, selection, window, ranked, words, limit, budget_tokens, dialogue)
 
 
 def _empty(budget, *, too_small=False):
@@ -216,7 +238,7 @@ def _empty(budget, *, too_small=False):
             {"sessions": [], "status": "over_budget" if too_small else "no_match"})
 
 
-def _pack(conn, selection, window, ranked, words, limit, budget):
+def _pack(conn, selection, window, ranked, words, limit, budget, dialogue=()):
     """Reserve space for complete citations. Only a displayed quote can open a linked exchange."""
     hits, seen, earliest = [], set(), {}
     linked = lookups = 0
@@ -263,8 +285,12 @@ def _pack(conn, selection, window, ranked, words, limit, budget):
         excerpt = add(row, reason)
         if not excerpt or not words or len(hits) >= limit:
             continue
-        sources = [(row, excerpt)]
-        question = row["text"].rstrip().endswith("?")
+        sources = deque([(row, excerpt)])
+        # Imported speakers alternate roles. Rank their replies independently
+        # so that a follow-up question cannot force an unrelated speaker in.
+        attributed = (row["session"], row["seq"]) in dialogue
+        question = not attributed and row["text"].rstrip().endswith("?")
+        # A tool run may still have several assistant notes after the label.
         reply = _answer(conn, row, selection)
         if not reply and question and row["role"] == "assistant":
             reply = window.get((row["session"], row["seq"] + 1))
@@ -273,7 +299,10 @@ def _pack(conn, selection, window, ranked, words, limit, budget):
             shown = add(reply, "reply")
             if shown:
                 sources.append((reply, shown))
-        for source, shown in sources:
+        # Breadth first, sharing the same lookup, quote and link budgets across
+        # *all* roots. Only enqueue excerpts that the receiver can also see.
+        while sources:
+            source, shown = sources.popleft()
             if not source["project"] or source["at"] is None:
                 continue
             if lookups >= 12 or linked >= 3 or len(hits) >= limit:
@@ -291,13 +320,21 @@ def _pack(conn, selection, window, ranked, words, limit, budget):
                 earliest[key] = source["at"]
                 lookups += 1
                 via = f"{sessions._ref(source)}#{source['seq']}"
-                for later in _follow(conn, source, reference, selection):
-                    if not add(later, "linked", reference, via):
+                for later in _follow(conn, source, reference, selection, seen):
+                    snippet = add(later, "linked", reference, via)
+                    if not snippet:
                         continue
                     linked += 1
+                    sources.append((later, snippet))
                     if later["role"] == "assistant":
-                        add(_earlier(conn, later, selection, user=True), "request")
-                    add(_answer(conn, later, selection), "reply")
+                        request = _earlier(conn, later, selection, user=True)
+                        snippet = add(request, "request")
+                        if snippet and request["at"] is not None and request["at"] > source["at"]:
+                            sources.append((request, snippet))
+                    answer = _answer(conn, later, selection)
+                    snippet = add(answer, "reply")
+                    if snippet and answer["at"] is not None and answer["at"] > source["at"]:
+                        sources.append((answer, snippet))
                     if linked >= 3 or len(hits) >= limit:
                         break
     if not hits:
