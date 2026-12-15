@@ -243,6 +243,15 @@ class StoreTests(unittest.TestCase):
         hits = self.s.recall("Which started first, 'Project Atlas' or 'Project Helios'?", scope="u", k=3)
         self.assertIn(m_helios.id, [h.id for h in hits[:3]])
 
+    def test_lexical_recall_covers_complementary_query_terms(self):
+        for note in ("kickoff is Monday", "cutover is Thursday", "rehearsal is Friday"):
+            self.s.remember(f"Atlas migration plan {note}", scope="u", importance=0.75)
+        rollback = self.s.remember("Atlas rollback uses snapshots", scope="u")
+        hits = self.s.recall("What is the Atlas migration and rollback plan?", scope="u", k=2, explain=True)
+        self.assertIn("migration plan", hits[0].content)
+        self.assertEqual(hits[1].id, rollback.id)
+        self.assertGreater(hits[1].why["query_coverage"], 0)
+
     def test_pluggable_reranker(self):
         class FakeReranker:
             name = "fake-ce"

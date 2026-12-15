@@ -63,6 +63,7 @@ from .ranking import (  # noqa: F401
     _TERMS_MAX_TERMS,
     Weights,
     _ascii_fts_terms,
+    _cover_query_terms,
     _idf,
     _index_tokenizer,
     _LazyIndexTokenizer,
@@ -1915,6 +1916,9 @@ class MemoryStore:
                             m.why["sub_query"] = sq
                         by_id[m.id] = m
             scored = sorted(by_id.values(), key=lambda m: m.score or 0, reverse=True)
+
+        if w.fts > 0 and w.mmr <= 0 and (lexical_only or (not qvecs and not self.reranker)):
+            scored = _cover_query_terms(query, scored, explain)
 
         if not lexical_only and self.reranker and w.rerank > 0 and len(scored) > 1:
             scored = self._rerank(query, scored, explain)

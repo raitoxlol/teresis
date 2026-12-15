@@ -57,6 +57,49 @@ _FRAME_STEMS = frozenset({
     "recent", "late", "mention", "talk", "said", "told", "say", "tell", "ask",
     "happen", "wai", "activ", "particip", "partak", "thing", "exampl",
 })
+_COMPOUND_QUERY = re.compile(r"\b(?:and|or|both|between|compare|versus)\b", re.I)
+
+
+def _cover_query_terms(query, ranked, explain):
+    """Promote complementary lexical evidence within a bounded first-stage pool."""
+    if len(ranked) < 2 or not _COMPOUND_QUERY.search(query):
+        return ranked
+    terms = {T.porter_stem(T.fold_diacritics(t)) for t in T.tokens(query)} - _FRAME_STEMS
+    if len(terms) < 3:
+        return ranked
+    head = ranked[:20]
+    matches = [
+        terms.intersection(_ascii_fts_terms(m.content)) if m.content.isascii() else
+        terms.intersection(T.porter_stem(T.fold_diacritics(t)) for t in T.tokens(m.content))
+        for m in head
+    ]
+    counts = Counter(t for hits in matches for t in hits)
+    weights = {t: len(head) - n for t, n in sorted(counts.items()) if n < len(head)}
+    if len(weights) < 2:
+        return ranked
+    scale = 0.75 / sum(weights.values())
+    uncovered = weights.keys() - matches[0]
+    out = head[:1]
+    left = list(range(1, len(head)))
+    top = head[0].score or 0.0
+
+    def bonus(i):
+        return scale * sum(weights[t] for t in matches[i] & uncovered)
+
+    while uncovered and left and len(out) < 10:
+        best = max(left, key=lambda i: (head[i].score or 0.0) * (1 + bonus(i)))
+        gain = bonus(best)
+        mem = head[best]
+        if gain:
+            mem.score = min(top, round((mem.score or 0.0) * (1 + gain), 6))
+            if explain and mem.why is not None:
+                mem.why["query_coverage"] = round(gain, 4)
+        left.remove(best)
+        out.append(mem)
+        uncovered -= matches[best]
+    out.extend(head[i] for i in left)
+    out.sort(key=lambda m: m.score or 0.0, reverse=True)
+    return out + ranked[len(head):]
 
 
 @contextmanager
