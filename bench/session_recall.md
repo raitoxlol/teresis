@@ -55,16 +55,16 @@ path and ranking baseline.
 ## Search latency
 
 On 20,000 synthetic messages, median search time dropped from 196.06 ms
-on `312ac85` to 32.54 ms on `914229e`. The 95th percentile moved from
-210.80 to 46.39 ms. The rendered replies had the same SHA-256 digest.
+on `312ac85` to 29.51 ms on `cb72bb6`. The 95th percentile moved from
+210.80 to 36.45 ms. The rendered replies had the same SHA-256 digest.
 All 1,536 public search rankings also agreed across those revisions.
 
 The workload deliberately repeats words and creates many ties with newer
 timestamps. Formatting excerpts only after ranking saves the most there.
 Each measured run has 30 calls after three warmups. The richer recall
-operation took 34.53 ms at the median on that workload. The smaller
+operation took 33.97 ms at the median on that workload. The smaller
 LoCoMo histories showed no search speedup. Search medians were 2.35 ms
-before and 2.85 ms after, and default recall took 4.30 ms. These are
+before and 2.90 ms after, and default recall took 4.50 ms. These are
 single-machine timings with Python 3.14 and SQLite 3.54.0. They include
 the in-process tool call and exclude transcript sync and model time.
 
