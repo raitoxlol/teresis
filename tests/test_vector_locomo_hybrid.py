@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,6 +29,19 @@ class FixtureCacheTests(unittest.TestCase):
 
 @unittest.skipIf(np is None, "optional NumPy accelerator not installed")
 class LoCoMoHybridTests(unittest.TestCase):
+    def test_tune_reads_dev_lexical_capture_without_all_conversations(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(H, "ARTIFACTS", Path(tmp)):
+            docs = np.eye(2, dtype=np.float32)
+            np.savez(Path(tmp) / "small-0.npz", sid=["D1:1", "D1:2"], turn=docs, context=docs, queries=docs[:1])
+            (Path(tmp) / "lex-dev.json").write_text(json.dumps({
+                "active_ids": {"0": ["D1:1", "D1:2"]},
+                "rows": [{"conv": 0, "qi": 0, "cat": "single-hop", "gold": ["D1:1"], "lex": [["D1:1", 1]]}],
+            }))
+            questions = [(0, "Which spice?", "single-hop", {"D1:1"})]
+            with patch.object(H, "data", return_value=[(0, [], 0, questions)]):
+                result, = H.tune("small", "dev", selected=["context", "score", .4, .15, False]).values()
+        self.assertEqual(result["rows"][0][:5], (0, 0, "single-hop", 1, 1))
+
     def test_superseded_turn_never_enters_the_dense_candidate_pool(self):
         units = [("D1:1", "Elena chose cardamom.", 1_700_000_000),
                  ("D1:2", "Elena chose cinnamon.", 1_700_001_000)]

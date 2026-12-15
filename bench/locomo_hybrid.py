@@ -199,7 +199,10 @@ def scores_for(base, dense, raw, group, method, w, support):
 def tune(size, split, selected=None, partial=False):
     import numpy as np
     mode_settings = list(params()) if selected is None else [tuple(selected)]
-    all_lex = json.loads((ARTIFACTS / "lex-all.json").read_text())
+    lex_path = ARTIFACTS / f"lex-{split}.json"
+    if not lex_path.exists():
+        lex_path = ARTIFACTS / "lex-all.json"
+    lexical_data = json.loads(lex_path.read_text())
     outputs = {setting: [] for setting in mode_settings}
     for ci, units, _, qs in data():
         if not include(ci, split):
@@ -207,7 +210,7 @@ def tune(size, split, selected=None, partial=False):
         path = ARTIFACTS / f"{size}-{ci}.npz"
         if partial and not path.exists():
             continue
-        active = set(all_lex["active_ids"][str(ci)])
+        active = set(lexical_data["active_ids"][str(ci)])
         with np.load(path) as vs:
             stored_ids = vs["sid"].tolist()
             positions = [i for i, sid in enumerate(stored_ids) if sid in active]
@@ -218,7 +221,7 @@ def tune(size, split, selected=None, partial=False):
         idx = {sid: i for i, sid in enumerate(ids)}
         group = np.asarray([session(sid) for sid in ids])
         by_mode["mix"] = .65 * by_mode["turn"] + .35 * by_mode["context"]
-        for n, (row, query) in enumerate(zip((r for r in all_lex["rows"] if r["conv"] == ci), qs, strict=True)):
+        for n, (row, query) in enumerate(zip((r for r in lexical_data["rows"] if r["conv"] == ci), qs, strict=True)):
             assert row["qi"] == query[0]
             base = row_scores(row["lex"], idx)
             baseline = L.C.score([sid for sid, _ in row["lex"]], set(row["gold"]))[KEY]
