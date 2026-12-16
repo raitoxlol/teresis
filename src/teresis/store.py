@@ -2189,20 +2189,19 @@ class MemoryStore:
         w = self.w
         model = self.embedder.name
         pool = max(1, w.hybrid_pool)
-        n = max(pool, k * 3)
         measure_background = bool(lexical and not sub_vectors)
         hits, background = self._vector_hits(
-            model, qvec, where, params, n, deadline=deadline, measure_background=measure_background,
+            model, qvec, where, params, pool, deadline=deadline, measure_background=measure_background,
         ) if qvec else ([], 0.0)
-        dense = {mid: max(0.0, sim) for mid, sim in hits[:pool] if sim >= w.min_cosine}
+        dense = {mid: max(0.0, sim) for mid, sim in hits if sim >= w.min_cosine}
         dense_clauses = {}
         for clause, vector in sub_vectors:
             if not vector:
                 continue
             if time.monotonic() >= deadline:
                 raise TimeoutError
-            clause_hits, _ = self._vector_hits(model, vector, where, params, n, deadline=deadline)
-            for mid, sim in clause_hits[:pool]:
+            clause_hits, _ = self._vector_hits(model, vector, where, params, pool, deadline=deadline)
+            for mid, sim in clause_hits:
                 score = max(0.0, sim) * w.sub_query
                 if sim >= w.min_cosine and (mid not in dense or score > dense[mid]):
                     dense[mid], dense_clauses[mid] = score, clause

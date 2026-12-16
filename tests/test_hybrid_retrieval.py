@@ -285,6 +285,17 @@ class HybridRetrieval(unittest.TestCase):
             self.put(f"background-{i}", f"unrelated {i}", [0.59, 0.807403])
         self.assertEqual([m.id for m in self.recall(k=2)], ["lex", "fix"])
 
+    def test_background_is_independent_of_requested_result_count(self):
+        self.store.w.hybrid_pool = 2
+        self.put("lex", "woodland grove")
+        self.put("strong", "underwater cave", [1, 0])
+        self.put("ordinary", "mountain summit", [0.8, 0.6])
+        for i in range(8):
+            self.put(f"background-{i}", f"unrelated {i}", [0.75, 0.661437828])
+        for k in (5, 2, 5):
+            hits = {m.id: m for m in self.recall(k=k, budget_tokens=100, defer_budget=True)}
+            self.assertAlmostEqual(hits["ordinary"].why["hybrid"]["dense"], 1 / 11, places=6)
+
     def test_hybrid_neighbors_are_bounded_by_visible_version_scope_session_and_position(self):
         self.store.w.hybrid_pool = 1
         self.put("far", "Far back", [0.8, 0.6], at=993, session="same", tags=["allowed"])
