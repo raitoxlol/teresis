@@ -1,0 +1,197 @@
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+from teresis import MemoryStore
+from teresis.branches import RecallProbe
+
+
+class MemoryBranchesTest(unittest.TestCase):
+    def setUp(self):
+        self.store = MemoryStore(":memory:", embedder=None, reranker=None, clock=lambda: 1000)
+        self.addCleanup(self.store.close)
+        self.scope = "project/atlas"
+        self.branches = self.store.branches(self.scope)
+
+    def test_fork_from_branch_and_keep_frozen_view(self):
+        old = self.store.remember("The handbook describes incident escalation.", scope=self.scope).id
+        self.branches.fork("parent")
+        self.branches.fork("child", parent="parent")
+        incoming = self.branches.remember("child", "Artifacts include detached signatures.").id
+        late = self.store.remember("Local notebooks use numbered pages.", scope=self.scope).id
+        self.assertEqual({m.id for m in self.branches.recall("child")}, {old, incoming})
+        self.assertEqual([d["id"] for d in self.branches.diff("child")["changes"]], [incoming])
+        self.assertEqual(self.branches.diff("parent")["changes"], [])
+        with self.assertRaisesRegex(ValueError, "open child branches"):
+            self.branches.merge("parent")
+        nested = self.branches.merge("child")
+        self.assertEqual(nested["target"], "parent")
+        self.assertIsNone(self.store.get(incoming))
+        self.assertEqual(self.branches.rollback(nested["merge_id"])["status"], "rolled_back")
+        self.assertEqual(self.branches.diff("parent")["changes"], [])
+        self.branches.delete("child")
+        self.branches.delete("parent")
+        self.assertEqual({m.id for m in self.store.recall(scope=self.scope, inherit=False)}, {old, late})
+
+    def test_contradiction_uses_live_target_and_rejects_whole_merge(self):
+        self.branches.fork("task")
+        bad = self.branches.remember("task", "Atlas connects to Redis.", key="atlas.backend").id
+        good = self.branches.remember("task", "Artifacts include detached signatures.").id
+        current = self.store.remember("Atlas connects to Postgres.", scope=self.scope, key="atlas.backend").id
+        result = self.branches.merge("task")
+        self.assertEqual(result, {"status": "blocked", "reason": "contradiction",
+                                  "conflicts": [{"incoming_id": bad, "target_id": current}]})
+        self.assertIsNone(self.store.get(bad))
+        self.assertIsNone(self.store.get(good))
+        self.assertFalse(self.branches.list()[1]["merged"])
+        self.assertEqual(len(self.branches.diff("task")["changes"]), 2)
+
+    def test_unkeyed_negation_is_a_contradiction_even_when_staged_as_supersession(self):
+        known = self.store.remember("The exporter supports pagination.", scope=self.scope).id
+        self.branches.fork("task")
+        new = self.branches.remember("task", "The exporter does not support pagination.").id
+        self.assertEqual(self.branches.merge("task")["conflicts"], [{"incoming_id": new, "target_id": known}])
+        self.assertIsNone(self.store.get(known).superseded_by)
+
+    def test_independent_merges_do_not_duplicate_an_identical_keyed_value(self):
+        self.branches.fork("first")
+        self.branches.fork("second")
+        key = "atlas.backend"
+        first = self.branches.remember("first", "Atlas connects to SQLite.", key=key).id
+        second = self.branches.remember("second", "Atlas connects to SQLite.", key=key).id
+        self.assertEqual(self.branches.merge("first")["status"], "merged")
+        self.assertEqual(self.branches.merge("second"), {"status": "blocked", "reason": "duplicate_key",
+                                                       "conflicts": [{"incoming_id": second, "target_id": first}]})
+        self.assertEqual([m.id for m in self.store.recall(scope=self.scope) if m.key == key], [first])
+        self.assertEqual([d["id"] for d in self.branches.diff("second")["changes"]], [second])
+
+    def test_recall_gate_checks_actual_top_k_offline_and_leaves_target_unchanged(self):
+        old = self.store.remember("Release artifacts use a detached signature.", scope=self.scope).id
+        self.branches.fork("task")
+        with patch("teresis.embed.from_env", side_effect=AssertionError("must not load embedder")), \
+                patch("teresis.embed.reranker_from_env", side_effect=AssertionError("must not load reranker")):
+            next_id = self.branches.remember("task", "Wallpapers rotate every weekend.", replaces=old).id
+            probe = RecallProbe("release artifacts signature", old, k=1)
+            result = self.branches.merge("task", probes=[probe])
+        self.assertEqual(result, {"status": "blocked", "reason": "recall_regression",
+                                  "regressions": [{"probe": 0, "expected_id": old, "before": 1, "after": None}]})
+        self.assertIsNone(self.store.get(next_id))
+        self.assertIsNone(self.store.get(old).superseded_by)
+        self.assertFalse(self.branches.list()[1]["merged"])
+        self.assertEqual(self.branches.merge("task", probes=[RecallProbe("absent", "no-id")])["reason"],
+                         "recall_regression")
+
+    def test_merge_and_rollback_restore_recall_and_prior_version(self):
+        original = self.store.remember("Release artifacts use a detached signature.", scope=self.scope).id
+        self.branches.fork("task")
+        new = self.branches.remember("task", "Wallpapers rotate every weekend.", replaces=original).id
+        saved = self.branches.merge("task")
+        self.assertEqual(saved["changed"], 2)
+        self.assertEqual(self.store.get(original).superseded_by, new)
+        self.assertEqual(self.store.recall("wallpapers", scope=self.scope)[0].id, new)
+        self.assertEqual(self.branches.rollback(saved["merge_id"])["status"], "rolled_back")
+        self.assertIsNone(self.store.get(new))
+        self.assertIsNone(self.store.get(original).superseded_by)
+        self.assertEqual([m.id for m in self.store.recall("signature", scope=self.scope)], [original])
+        self.assertFalse(self.store.recall("wallpapers", scope=self.scope))
+        with self.assertRaisesRegex(ValueError, "unknown merge id"):
+            self.branches.rollback(saved["merge_id"])
+
+    def test_rollback_does_not_overwrite_later_writes(self):
+        self.branches.fork("task")
+        new = self.branches.remember("task", "The release manifest lists package checksums.").id
+        merge_id = self.branches.merge("task")["merge_id"]
+        other = self.store.remember("Wallpaper rotation is scheduled weekly.", scope=self.scope).id
+        self.assertEqual(self.branches.rollback(merge_id), {"status": "blocked", "reason": "diverged"})
+        self.assertIsNotNone(self.store.get(new))
+        self.assertIsNotNone(self.store.get(other))
+
+    def test_rollback_preserves_unrelated_work_in_later_forks(self):
+        old = self.store.remember("Release artifacts use detached signatures.", scope=self.scope).id
+        self.branches.fork("published")
+        new = self.branches.remember("published", "Wallpapers rotate every weekend.", replaces=old).id
+        merge_id = self.branches.merge("published")["merge_id"]
+        self.branches.fork("later")
+        self.branches.fork("nested", parent="later")
+        keep = self.branches.remember("nested", "The handbook describes escalation.").id
+        self.assertEqual(self.branches.rollback(merge_id)["status"], "rolled_back")
+        self.assertEqual({m.id for m in self.branches.recall("nested")}, {old, keep})
+        self.assertEqual([d["id"] for d in self.branches.diff("nested")["changes"]], [keep])
+        self.assertEqual(self.branches.merge("nested")["status"], "merged")
+        self.assertEqual(self.branches.merge("later")["status"], "merged")
+        self.assertIsNotNone(self.store.get(keep))
+        self.assertIsNone(self.store.get(new))
+
+    def test_as_of_recall_uses_publication_time_for_branch_replacement(self):
+        known = self.store.remember("Release artifacts use detached signatures.", scope=self.scope).id
+        self.branches.fork("parent")
+        self.branches.fork("child", parent="parent")
+        self.store.clock = lambda: 2000
+        incoming = self.branches.remember("child", "Wallpapers rotate every weekend.", replaces=known).id
+        self.store.clock = lambda: 3000
+        self.assertEqual(self.branches.merge("child")["status"], "merged")
+        self.store.clock = lambda: 4000
+        result = self.branches.merge("parent")
+        self.assertEqual(result["status"], "merged")
+        for when, expected in ((2500, known), (3500, known), (4000, incoming)):
+            with self.subTest(when=when):
+                self.assertEqual([m.id for m in self.store.recall(scope=self.scope, as_of=when)], [expected])
+        self.assertEqual(self.store.get(known).superseded_at, 4000)
+        self.assertEqual(self.store.get(incoming).created_at, 4000)
+        self.assertEqual(self.branches.rollback(result["merge_id"])["status"], "rolled_back")
+
+    def test_rollback_keeps_later_branch_replacement_linked_to_restored_predecessor(self):
+        old = self.store.remember("Release artifacts use detached signatures.", scope=self.scope).id
+        self.branches.fork("published")
+        withdrawn = self.branches.remember("published", "Wallpapers rotate every weekend.", replaces=old).id
+        merge_id = self.branches.merge("published")["merge_id"]
+        self.branches.fork("later")
+        replacement = self.branches.remember("later", "The handbook describes escalation.", replaces=withdrawn).id
+        self.branches.fork("nested", parent="later")
+        self.assertEqual(self.branches.rollback(merge_id)["status"], "rolled_back")
+        self.assertEqual([m.id for m in self.branches.recall("nested")], [replacement])
+        self.assertEqual(self.branches.diff("nested")["changes"], [])
+        self.assertIsNone(self.store.get(old).superseded_by)
+        self.assertEqual(self.branches.merge("nested")["status"], "merged")
+        self.assertEqual(self.branches.merge("later")["status"], "merged")
+        self.assertEqual(self.store.get(old).superseded_by, replacement)
+        self.assertEqual([m.id for m in self.store.recall(scope=self.scope)], [replacement])
+
+    def test_failed_merge_transaction_rolls_back_records_and_branch_metadata(self):
+        self.branches.fork("task")
+        new = self.branches.remember("task", "The release manifest lists package checksums.").id
+        with patch.object(self.store, "_link_entities", side_effect=RuntimeError("injected failure")):
+            with self.assertRaisesRegex(RuntimeError, "injected failure"):
+                self.branches.merge("task")
+        self.assertIsNone(self.store.get(new))
+        self.assertFalse(self.branches.list()[1]["merged"])
+        self.assertEqual(self.branches.merge("task")["status"], "merged")
+
+    def test_hard_forget_discards_retaining_branches_and_descendants(self):
+        old = self.store.remember("The confidential album uses the label crabapple.", scope=self.scope).id
+        self.branches.fork("parent")
+        self.branches.fork("child", parent="parent")
+        self.store.forget(old, hard=True)
+        self.assertEqual([b["name"] for b in self.branches.list()], ["main"])
+        self.assertIsNone(self.store.get(old))
+
+    def test_existing_database_opens_without_branch_migration_until_used(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "memory.db"
+        with MemoryStore(path, embedder=None, reranker=None) as previous:
+            old = previous.remember("Release artifacts use a detached signature.", scope=self.scope).id
+        with closing(sqlite3.connect(path)) as conn:
+            before = conn.execute("PRAGMA user_version").fetchone()[0]
+            self.assertIsNone(conn.execute("SELECT 1 FROM sqlite_master WHERE name='memory_branches'").fetchone())
+        with MemoryStore(path, read_only=True, embedder=None, reranker=None) as reader:
+            self.assertEqual(reader.get(old).content, "Release artifacts use a detached signature.")
+            self.assertEqual(reader.branches(self.scope).list()[0]["name"], "main")
+        with MemoryStore(path, embedder=None, reranker=None) as current:
+            branches = current.branches(self.scope)
+            branches.fork("legacy-task")
+            self.assertEqual([m.id for m in branches.recall("legacy-task", "signature")], [old])
+            self.assertEqual(current._q("PRAGMA user_version")[0][0], before)

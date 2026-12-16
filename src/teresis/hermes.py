@@ -40,7 +40,7 @@ from . import secrets as _secrets
 from . import threats as _threats
 from . import evidence as _evidence
 from . import hermes_capture as _capture
-from .mcp import TOOLS, WORKFLOW_TOOLS, Server, why_reply, workflow_write
+from .mcp import BRANCH_TOOL, TOOLS, WORKFLOW_TOOLS, Server, why_reply, workflow_write
 from .store import MemoryStore, default_db_path  # noqa: F401  (default_db_path kept for importers)
 # Disk-side setup helpers live in hermes_setup; re-exported so existing imports keep working.
 from .hermes_setup import (  # noqa: F401
@@ -1135,7 +1135,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if self._server:
             self._refresh_grants()
             return _openai_schemas(self._server.tool_schemas())
-        return _openai_schemas(TOOLS + WORKFLOW_TOOLS if self._config.get("client") else TOOLS)
+        return _openai_schemas([*TOOLS, BRANCH_TOOL, *(WORKFLOW_TOOLS if self._config.get("client") else ())])
 
     def _why_packets(self) -> str:
         if self._last_goal:
