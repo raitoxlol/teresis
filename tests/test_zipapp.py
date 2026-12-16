@@ -37,6 +37,16 @@ class PackageFilesTest(unittest.TestCase):
         package = next(item for item in registry["packages"] if item["identifier"] == "teresis")
         self.assertEqual(package["version"], __version__)
 
+    def test_mcp_registry_launch_configuration(self):
+        registry = json.loads((ROOT / "server.json").read_text())
+        package, = registry["packages"]
+        self.assertEqual(package["registryType"], "pypi")
+        self.assertEqual(package["registryBaseUrl"], "https://pypi.org")
+        self.assertEqual(package["runtimeHint"], "uvx")
+        self.assertEqual(package["transport"], {"type": "stdio"})
+        self.assertEqual(package["packageArguments"], [{"type": "positional", "value": "serve"}])
+        self.assertIn(f'<!-- mcp-name: {registry["name"]} -->', (ROOT / "README.md").read_text())
+
     def test_package_tree_matches_the_directory_without_bytecode(self):
         self.assertEqual(hermes_setup.package_tree(), _tree(SRC / "teresis"))
         self.assertIn("plugin.yaml", hermes_setup.package_tree())
