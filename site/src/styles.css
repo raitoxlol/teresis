@@ -46,14 +46,54 @@ html[data-buttons="pill"] .btn--secondary{border-color:color-mix(in oklab,var(--
 .hero .hero__c{gap:0;max-width:none;width:100%}
 .hero h1{position:relative;margin-top:0;max-width:none;font-size:clamp(76px,min(13vw,16.8svh),186px);line-height:.89;letter-spacing:-.045em}
 .hero h1 em{display:block;letter-spacing:-.05em;font-size:1.16em}
-.butterfly{position:absolute;top:-.085em;right:-.39em;width:.52em;height:.4em;transform:rotate(29deg);pointer-events:none}
-.butterfly::before,.butterfly::after{content:"";position:absolute;inset:0;background:url('/art/butterfly.svg') center/contain no-repeat}
-.butterfly::before{clip-path:inset(0 49.5% 0 0)}
-.butterfly::after{clip-path:inset(0 0 0 49.5%)}
+/* Only the outer span drifts. The inner span can still visit a planted flower. */
+.butterfly-path{
+  position:absolute;left:calc(100% + .14em);top:.04em;
+  width:clamp(64px,8.2vw,132px);aspect-ratio:1160/720;pointer-events:none;
+  --drift:clamp(12px,calc(38vw - 2.3em),220px);
+}
+.butterfly{position:absolute;inset:0;transform:rotate(18deg);filter:blur(clamp(.65px,.075vw,1.25px))}
+.butterfly::before,.butterfly::after{
+  content:"";position:absolute;inset:0 0 0 49.7%;transform-origin:left 53%;
+  background:url('/art/cloud-wing.svg') center/contain no-repeat;
+}
+.butterfly::before{--side:-1;transform:scaleX(-1)}
+.butterfly::after{--side:1}
 @media(prefers-reduced-motion:no-preference){
-  .butterfly[data-flying]::before,.butterfly[data-flying]::after{animation:wingbeat 200ms ease-in-out 12}
-  .butterfly[data-flying]::after{animation-direction:reverse}
-  @keyframes wingbeat{50%{transform:rotateY(65deg)}}
+  .butterfly-path{animation:drift 20s ease-in-out infinite paused}
+  .butterfly-path[data-moving]:not(:has([data-flying])){animation-play-state:running}
+  .butterfly::before,.butterfly::after{animation:wingbeat 5s ease-in-out infinite paused}
+  .butterfly-path[data-moving] .butterfly::before,.butterfly-path[data-moving] .butterfly::after{animation-play-state:running}
+  .butterfly[data-flying]::before,.butterfly[data-flying]::after{
+    animation-name:visit-wingbeat;animation-duration:4.6s;animation-iteration-count:1;
+  }
+  @keyframes visit-wingbeat{
+    0%,10%,20%,30%,40%,63%,72%,81%,90%,100%{transform:scaleX(var(--side)) rotateY(10deg) rotate(-3deg)}
+    5%,15%,25%,35%,67%,76%,85%,95%{transform:scaleX(var(--side)) rotateY(59deg) rotate(5deg)}
+    52%{transform:scaleX(var(--side)) rotateY(34deg)}
+  }
+  @keyframes wingbeat{
+    0%,100%{transform:scaleX(var(--side)) rotateY(9deg) rotate(-3deg)}
+    50%{transform:scaleX(var(--side)) rotateY(55deg) rotate(6deg)}
+  }
+  @keyframes drift{
+    0%,100%{translate:0 0}
+    28%{translate:var(--drift) .38em}
+    54%{translate:calc(var(--drift) * .65) 1.52em}
+    78%{translate:.08em .89em}
+  }
+}
+@media(max-width:900px){
+  .butterfly-path{width:clamp(48px,7.3vw,65px);left:calc(100% + .04em)}
+}
+@media(max-width:639px){
+  .butterfly-path{width:min(15vw,62px);left:74%;top:calc(-1 * min(12vw,52px));animation-name:float-above}
+  @keyframes float-above{
+    0%,100%{translate:0 0}
+    32%{translate:-21vw -.08em}
+    60%{translate:-47vw .01em}
+    82%{translate:-36vw -.1em}
+  }
 }
 .hero .hero__lead{max-width:29em;color:var(--ink);margin-top:clamp(12px,1.8svh,28px);font-size:clamp(18px,.5vw + 13px,22px);line-height:1.45;text-wrap:balance}
 .hero .btn-row{margin-top:clamp(20px,3svh,32px);--btn-h:50px;gap:16px}
@@ -283,12 +323,11 @@ footer.closing>.wrap{display:flex;flex-direction:column;justify-content:space-be
   .stage{flex:auto;min-height:0;padding:16px}
 }
 @media(max-width:639px){
-  .hero{--hgap:clamp(36px,6svh,76px)}
+  .hero{--hgap:clamp(min(14vw,66px),6svh,76px)}
   .questions__head img{height:clamp(210px,40svh,380px)}
   .questions .faq__item{padding-block:28px}
   .hero::after{height:30vw;background-size:150% 100%;background-position:10% 100%}
   .hero h1{font-size:min(19vw,10svh);line-height:.92;margin-top:2svh}
-  .butterfly{right:0;top:-.31em;width:.61em;height:.5em}
   .hero .hero__lead{max-width:26em;font-size:17px;line-height:1.5;margin-top:24px}
   .hero .btn-row{gap:10px;--btn-h:50px;max-width:360px;justify-self:center}
   .hero .meadow-pause,.meadow-plant{bottom:0}
@@ -319,7 +358,6 @@ footer.closing>.wrap{display:flex;flex-direction:column;justify-content:space-be
   .capture{font-size:15px}
 }
 @media(max-width:639px) and (max-height:700px){
-  .hero{--hgap:20px}
   .hero h1{margin-top:10px}
   .hero .hero__lead,.hero .btn-row{margin-top:16px}
   .hero .btn-row{--btn-h:44px;flex-direction:row;flex-wrap:nowrap}
@@ -331,6 +369,8 @@ footer.closing>.wrap{display:flex;flex-direction:column;justify-content:space-be
   .hero h1{font-size:74px}
 }
 @media(max-width:370px){
+  .hero .btn-row{width:100%;max-width:calc(100vw - 48px)}
+  .hero .btn{min-width:0;padding:0 4px;font-size:14px;gap:4px}
   .nav__logo img{height:21px}
   .memory__bar{flex-wrap:wrap}
   .memory__bar h3{font-size:15px}

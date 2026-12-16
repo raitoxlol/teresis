@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -380 580 720">
+  <defs>
+    <radialGradient id="sky" cx="4%" cy="92%" r="109%">
+      <stop stop-color="#604589"/>
+      <stop offset=".29" stop-color="#8b85ce"/>
+      <stop offset=".52" stop-color="#8ebeed"/>
+      <stop offset=".68" stop-color="#bbe7ef"/>
+      <stop offset=".86" stop-color="#b198e7"/>
+      <stop offset="1" stop-color="#9778c6"/>
+    </radialGradient>
+    <radialGradient id="peach" cx="5%" cy="10%" r="96%">
+      <stop stop-color="#7056a2"/>
+      <stop offset=".48" stop-color="#b1a7ed"/>
+      <stop offset=".75" stop-color="#f0a3c6"/>
+      <stop offset="1" stop-color="#ffba9a"/>
+    </radialGradient>
+    <radialGradient id="light">
+      <stop stop-color="#fff8de" stop-opacity=".76"/>
+      <stop offset="1" stop-color="#fff8de" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#peach)" d="M8 0C106-29 246-57 379-28C407 65 351 174 274 251C197 326 87 314 54 232Q33 171 8 0"/>
+  <path fill="url(#sky)" d="M4-32C138-190 401-352 512-353C594-359 516-152 431-67C320 47 155 91 4 14Z"/>
+  <ellipse cx="373" cy="-192" rx="166" ry="54" transform="rotate(-34 373 -192)" fill="url(#light)"/>
+  <path fill="#584176" d="M0-73Q34-39 0 137Z"/>
+  <path fill="none" stroke="#6c5488" stroke-width="7" stroke-linecap="round" d="M3-48Q11-129 65-166"/>
+</svg>

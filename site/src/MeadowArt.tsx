@@ -9,6 +9,33 @@ const art = (file: string) => `${BASE}art/${file}.webp`;
 // An upright screen needs the taller painting. The closing box is short on a tablet, so only phones.
 const TALL = {hero: '(max-width: 639px), (max-width: 1100px) and (orientation: portrait)', close: '(max-width: 639px)'};
 
+// Bow out beside the headline, cross low over the grass, then settle on the flower.
+// Sample once per trip so the browser can animate the transforms without a frame loop.
+function flightPath(start: DOMMatrixReadOnly, dx: number, dy: number, arc: number): Keyframe[] {
+  const side = Math.sign(arc) || 1;
+  const startAngle = Math.atan2(start.b, start.a) * 180 / Math.PI;
+  const startScale = Math.hypot(start.a, start.b);
+  function leg(returning: boolean) {
+    return Array.from({length: 33}, (_, i) => {
+      const progress = i / 32;
+      const t = (1 - Math.cos(Math.PI * (returning ? 1 - progress : progress))) / 2;
+      const u = 1 - t;
+      const bend = returning ? arc * .56 : arc;
+      const x = (returning ? 0 : start.e * u) + bend * 3 * u * t + dx * t ** 3;
+      const y = (returning ? 0 : start.f * u ** 3) + dy * (1 - u ** 2);
+      const angle = (returning ? 18 : startAngle) * u - 14 * side * t
+        + side * (returning ? -23 : 23) * Math.sin(2 * Math.PI * t);
+      const size = (returning ? 1 : startScale) * u + .63 * t;
+      return {
+        offset: returning ? .63 + .37 * progress : .4 * progress,
+        transform: `translate(${x}px, ${y}px) rotate(${angle}deg) scale(${size})`,
+      };
+    });
+  }
+  // Identical poses at 40% and 63% leave a second to rest.
+  return [...leg(false), ...leg(true)];
+}
+
 export function useMeadow(sky: 'hero' | 'close') {
   const canvas = useRef<HTMLCanvasElement>(null);
   const meadow = useRef<Meadow | null>(null);
@@ -16,34 +43,61 @@ export function useMeadow(sky: 'hero' | 'close') {
   const [count, setCount] = useState(0);
   const [ready, setReady] = useState(false);
   const [planted, setPlanted] = useState(false);
+  const [visible, setVisible] = useState(false);
   const [paused, setPaused] = useState(false);
 
   useEffect(() => {
     const node = canvas.current!;
+    const visibility = new IntersectionObserver(([entry]) => {
+      setVisible(entry.isIntersecting);
+      if (!entry.isIntersecting) cancelFlight();
+    });
+    if (sky === 'hero') visibility.observe(node);
     let gone = false;
-    let timer: number;
-    function onPlant(x: number, y: number) {
-      setPlanted(true);
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => setPlanted(false), 2400);
+    let notice: number;
+    let welcome: number;
+    const insect = butterfly.current;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let flight: Animation | undefined;
 
-      const insect = butterfly.current;
-      if (!insect?.animate || !insect.dataset.active || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-      insect.getAnimations().forEach((flight) => flight.cancel());
-      const origin = insect.getBoundingClientRect();
+    function cancelFlight() {
+      flight?.cancel();
+    }
+    function visit(x: number, y: number) {
+      if (!insect?.animate || reduced.matches || document.hidden ||
+          !insect.parentElement?.hasAttribute('data-moving')) return;
       const field = node.getBoundingClientRect();
-      const dx = field.left + x - origin.left - origin.width / 2;
-      const dy = field.top + y - origin.top - origin.height * .75;
-      const arc = Math.min(120, field.width * .08);
-      const landing = `translate(${dx}px, ${dy}px) rotate(-26deg) scale(.68)`;
-      insect.animate([
-        {transform: 'rotate(29deg)'},
-        {transform: `translate(${dx * .15 + arc}px, ${dy * .57}px) rotate(150deg)`, offset: .2},
-        {transform: landing, offset: .42},
-        {transform: landing, offset: .60},
-        {transform: `translate(${dx * .55 - arc}px, ${dy * .38}px) rotate(-10deg)`, offset: .8},
-        {transform: 'rotate(29deg)'},
-      ], {duration: 2400, easing: 'ease-in-out'});
+      if (field.top + y > window.innerHeight || field.top + y < 0) return;
+
+      // A second click redirects the butterfly from its current pose.
+      const start = new DOMMatrixReadOnly(getComputedStyle(insect).transform);
+      cancelFlight();
+      insect.dataset.flying = 'true';
+      const home = insect.getBoundingClientRect();
+      const dx = field.left + x - home.left - home.width / 2;
+      const dy = field.top + y - home.top - home.height / 2 - insect.offsetHeight * .21;
+      const side = home.left + home.width / 2 < field.left + field.width / 2 ? -1 : 1;
+      const edge = side > 0 ? field.right - home.right : field.left - home.left;
+      const arc = Math.sign(edge) * Math.min(Math.abs(edge) * .7, 125);
+      const trip = insect.animate(flightPath(start, dx, dy, arc), {duration: 4600});
+      flight = trip;
+      trip.onfinish = trip.oncancel = () => {
+        if (flight !== trip) return;
+        flight = undefined;
+        delete insect.dataset.flying;
+      };
+    }
+    function onPlant(x: number, y: number) {
+      window.clearTimeout(welcome);
+      setPlanted(true);
+      window.clearTimeout(notice);
+      notice = window.setTimeout(() => setPlanted(false), 2400);
+      visit(x, y);
+    }
+    if (insect) {
+      reduced.addEventListener('change', cancelFlight);
+      window.addEventListener('resize', cancelFlight);
+      document.addEventListener('visibilitychange', cancelFlight);
     }
     const phone = window.matchMedia('(max-width: 639px)').matches;
     const tall = window.matchMedia(TALL[sky]).matches;
@@ -63,27 +117,44 @@ export function useMeadow(sky: 'hero' | 'close') {
           if (gone) return mounted.destroy();
           meadow.current = mounted;
           setReady(true);
+          // Look up the position after the entrance, without planting or announcing a new flower.
+          if (insect && !reduced.matches) {
+            welcome = window.setTimeout(() => {
+              const flower = mounted.lastFlower();
+              if (flower) visit(flower.x, flower.y);
+            }, 1600);
+          }
         })
         .catch((error) => console.warn('Teresis meadow stayed still', error));
     }, {rootMargin: '40% 0px'});
     watcher.observe(node);
     return () => {
       gone = true;
-      window.clearTimeout(timer);
+      visibility.disconnect();
+      cancelFlight();
+      window.clearTimeout(welcome);
+      window.clearTimeout(notice);
+      reduced.removeEventListener('change', cancelFlight);
+      window.removeEventListener('resize', cancelFlight);
+      document.removeEventListener('visibilitychange', cancelFlight);
       watcher.disconnect();
       meadow.current?.destroy();
     };
   }, [sky]);
 
   function toggle() {
-    butterfly.current?.getAnimations?.().forEach((flight) => flight.cancel());
+    butterfly.current?.getAnimations?.().forEach((flight) => paused ? flight.play() : flight.pause());
     meadow.current?.setPaused(!paused);
     setPaused(!paused);
   }
 
   return {
     count,
-    butterfly: <span className="butterfly" ref={butterfly} data-active={!paused || undefined} data-flying={planted && !paused || undefined} aria-hidden="true" />,
+    butterfly: (
+      <span className="butterfly-path" data-moving={ready && visible && !paused || undefined} aria-hidden="true">
+        <span className="butterfly" ref={butterfly} />
+      </span>
+    ),
     layer: <canvas className={`meadow meadow--${sky}`} ref={canvas} aria-hidden="true" />,
     plant: ready && (
       <button className="meadow-plant" type="button" onClick={() => meadow.current?.plant()}>
