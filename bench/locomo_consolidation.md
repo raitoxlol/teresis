@@ -40,38 +40,39 @@ deployment offline, pass an in-process local encoder explicitly (or set
 ## LoCoMo10 results
 
 Exact-turn recall_any@5. The historical lexical revision (`3aa40d42`) and
-current `main` (`f42f2344`) matched on all aggregate counts. The hybrid arm is
+current `main` (`b0c93b9`) matched on all aggregate counts. The hybrid arm is
 the stock store's ranking with cached local vectors, not the earlier
 [benchmark-only fusion experiment](locomo_hybrid.md).
 
 | Split | Category | Historical lexical | Current main lexical | Hybrid | Hybrid + bridges | Hybrid + bridges + tuning |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| All | Multi-hop | 165/282 | 165/282 | 178/282 | 175/282 | 180/282 |
-| All | Temporal | 233/321 | 233/321 | 243/321 | 243/321 | 245/321 |
+| All | Multi-hop | 165/282 | 165/282 | 178/282 | 175/282 | 181/282 |
+| All | Temporal | 233/321 | 233/321 | 243/321 | 243/321 | 244/321 |
 | All | Open-domain | 34/92 | 34/92 | 37/92 | 36/92 | 35/92 |
-| All | Single-hop | 646/841 | 646/841 | 656/841 | 661/841 | 657/841 |
-| **All** | **Overall** | **1078/1536** | **1078/1536** | **1114/1536** | **1115/1536** | **1117/1536** |
-| Held-out 5–9 | Multi-hop | 78/140 | 78/140 | 87/140 | 87/140 | 90/140 |
-| Held-out 5–9 | Temporal | 104/165 | 104/165 | 108/165 | 109/165 | 110/165 |
+| All | Single-hop | 646/841 | 646/841 | 656/841 | 661/841 | 656/841 |
+| **All** | **Overall** | **1078/1536** | **1078/1536** | **1114/1536** | **1115/1536** | **1116/1536** |
+| Held-out 5–9 | Multi-hop | 78/140 | 78/140 | 87/140 | 87/140 | 91/140 |
+| Held-out 5–9 | Temporal | 104/165 | 104/165 | 108/165 | 109/165 | 108/165 |
 | Held-out 5–9 | Open-domain | 17/48 | 17/48 | 16/48 | 17/48 | 16/48 |
 | Held-out 5–9 | Single-hop | 333/423 | 333/423 | 341/423 | 341/423 | 337/423 |
-| **Held-out 5–9** | **Overall** | **532/776** | **532/776** | **552/776** | **554/776** | **553/776** |
+| **Held-out 5–9** | **Overall** | **532/776** | **532/776** | **552/776** | **554/776** | **552/776** |
 
-The full prototype improved on stock lexical recall (70.18% → 72.72% overall,
-68.56% → 71.26% held out). Most of the gain came from embeddings. Compared
-with hybrid alone, the full prototype gained three hits overall and one held
-out. Compared with bridges alone, tuning gained two overall but lost one
-held-out hit: +3 multi-hop, +1 temporal, −1 open-domain and −4 single-hop.
+The full prototype improved on stock lexical recall (70.18% → 72.66% overall,
+68.56% → 71.13% held out). Most of the gain came from embeddings. Compared
+with hybrid alone, the full prototype gained two hits overall and tied on
+held-out conversations. Compared with bridges alone, tuning gained one hit
+overall but lost two held-out hits: +4 multi-hop, −1 temporal, −1 open-domain
+and −4 single-hop.
 Held-out open-domain was also one hit worse than stock lexical. This does not
 justify enabling either prototype by default.
 
 The idle worker processed 5,882 rows and wrote 35,190 directed bridge edges
-in 429 slices across 10 databases. Active work totaled **22.08 s**
-(1.56–2.89 s per conversation; maximum observed slice **63.82 ms**, since
-the deadline is checked between rows). Worker **peak RSS was 26.99 MiB**,
-up from 26.52 MiB before opening the first store. These measurements exclude
+in 439 slices across 10 databases. Active work totaled **22.65 s**
+(1.34–2.76 s per conversation; maximum observed slice **73.17 ms**, since
+the deadline is checked between rows). Worker **peak RSS was 26.89 MiB**,
+up from 26.54 MiB before opening the first store. These measurements exclude
 encoder loading, vector generation, and idle sleeps. The held-out run used
-fixed log adjustments of −0.078 FTS, −0.187 trigram, and +0.265 vector.
+fixed log adjustments of −0.073 FTS, −0.186 trigram, and +0.259 vector.
 
 ## Reproduce
 
@@ -85,7 +86,7 @@ must not be compared.
 
 ```sh
 git worktree add --detach .data/historical 3aa40d4282b28ea4b272b075312f72491dc87a27
-git worktree add --detach .data/current f42f2344e58af74b8dcb49c12d7f3c7d5902bab2
+git worktree add --detach .data/current b0c93b9
 unshare -Urn env HF_HUB_OFFLINE=1 OPENBLAS_NUM_THREADS=1 sh
 python .data/historical/bench/locomo.py --data .data/locomo10.json --system teresis --out .data/historical-report
 python .data/current/bench/locomo.py --data .data/locomo10.json --system teresis --out .data/main-report
