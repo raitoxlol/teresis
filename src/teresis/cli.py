@@ -138,6 +138,8 @@ def _open_store(args):
             return MemoryStore(path, read_only=True, embedder=None, reranker=None)
         if args.cmd == "dream":
             return MemoryStore(args.db, read_only=True, embedder=None, reranker=None)
+        if args.cmd == "branch" and args.branch_cmd == "merge":
+            return MemoryStore(args.db, reranker=None)
         if args.cmd in ("branch", "checkpoint", "decision", "handoff", "goal") or (
                 args.cmd == "blocks" and args.action == "delete"):
             return MemoryStore(args.db, embedder=None, reranker=None)

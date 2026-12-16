@@ -55,6 +55,9 @@ with MemoryStore("memory.db") as store:
 Branch names are not an access boundary. The prototype snapshots one exact scope per branch
 and rebuilds its lexical index in memory as needed; use it for bounded task scopes. It stages
 `remember` operations (including keyed or explicit replacement), not arbitrary store mutations.
+Dependency edges stay with the branch until merge and still support belief revision in its
+lexical worktree. Merging into main indexes newly published live memories with the store's
+configured encoder, if any; staging and recall probes never call it.
 Pending review candidates, Hermes native dialogue pointers and managed block writes are not
 branch workflows. Branch data is local to the SQLite file and isn't exported or synced as a
 branch; main memories published by a merge follow the existing sync and export rules. Hard

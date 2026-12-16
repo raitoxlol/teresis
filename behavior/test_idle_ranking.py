@@ -20,6 +20,63 @@ def stage(s, mid, degrees):
 
 
 class IdleRankingScenario(ScenarioCase):
+    def test_nested_branch_publication_composes_hybrid_revision_idle_ranking_and_feedback(self):
+        scope = "project/x"
+        query = "what port does the Kestrel health check probe"
+        now = [1000.]
+
+        class Encoder(LocalEncoder):
+            embed_query = LocalEncoder.embed
+
+            def embed(self, texts):
+                return [[0.0, 1.0] if text.startswith("Kestrel listens") else
+                        [0.8, -0.6] if text.startswith("Night operations") else [1.0, 0.0] for text in texts]
+
+        with MemoryStore(self.db, embedder=Encoder(), reranker=None, adaptive_retrieval=True,
+                         consolidated_retrieval=True, clock=lambda: now[0],
+                         weights=Weights(graph=0.1, min_cosine=0.9, vector_deadline_ms=500)) as s:
+            basis = s.remember("Kestrel listens on port 4400", scope=scope).id
+            peer = s.remember("Night operations follow a separate schedule.", scope=scope).id
+            self.assertEqual(s.consolidate_batch()["processed"], 2)
+            branches = s.branches(scope)
+            branches.fork("task")
+            dependent = branches.remember("task", "The Kestrel health check probes port 4400 every minute").id
+            branches.fork("child", parent="task")
+            fix = branches.remember("child", "The runbook now uses a managed service.", replaces=basis).id
+            self.assertEqual([m.id for m in branches.recall("child", query)[:2]], [fix, dependent])
+            self.assertEqual(s.record_retrieval_feedback(used=branches.recall("child", query)), 0)
+            self.assertEqual(branches.merge("child")["target"], "task")
+            self.assertEqual(s.consolidate_batch()["processed"], 0)
+            args = dict(scope=scope, inherit=False, explain=True, touch=False)
+            self.assertEqual([m.id for m in s.recall(query, **args)], [basis])
+            self.assertEqual(s.retrieval_multipliers(), {})
+
+            now[0] += 1
+            merged = branches.merge("task")
+            self.assertEqual(merged["status"], "merged")
+            self.assertEqual(s.stats()["vectors"], 4)
+            while s.consolidate_batch(limit=1)["more"]:
+                pass
+            hits = s.recall(query, **args)
+            ids = [m.id for m in hits]
+            self.assertEqual(set(ids), {fix, dependent, peer})
+            self.assertLess(ids.index(fix), ids.index(dependent))
+            stale = hits[ids.index(dependent)]
+            self.assertEqual(stale.why["revised"]["by"], fix)
+            self.assertIn("hybrid", stale.why)
+            self.assertIn("consolidation", hits[ids.index(peer)].why)
+            self.assertEqual(s.record_retrieval_feedback(corrected=[stale]), 1)
+            weights = s.retrieval_multipliers()
+            self.assertTrue(weights)
+
+            self.assertEqual(branches.rollback(merged["merge_id"])["status"], "rolled_back")
+            self.assertEqual([m.id for m in s.recall(query, **args)], [basis])
+            self.assertEqual(s.stats()["vectors"], 2)
+            self.assertFalse(s._q("SELECT 1 FROM memory_edges"))
+            self.assertFalse(s._q("SELECT 1 FROM consolidation_links"))
+            self.assertEqual(s.record_retrieval_feedback(corrected=[stale]), 0)
+            self.assertEqual(s.retrieval_multipliers(), weights)
+
     def test_consolidation_only_processes_branch_writes_after_merge(self):
         scope = "project/x"
         with MemoryStore(self.db, embedder=None, reranker=None, adaptive_retrieval=True) as s:
