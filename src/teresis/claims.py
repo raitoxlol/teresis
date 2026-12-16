@@ -230,17 +230,20 @@ def _slot_change_correct(old: Claim, new: Claim, old_text: str, new_text: str,
     return _frames_compatible(old, new, new_text, allow_cue_relaxation=allow_cue_relaxation)
 
 
-def relation(old_text: str, new_text: str, *, allow_cue_relaxation: bool = True) -> str | None:
+def relation(old_text: str, new_text: str, *, allow_cue_relaxation: bool = True,
+             symmetric_qualifiers: bool = False) -> str | None:
     old_negative = _negative(old_text)
     new_negative = _negative(new_text)
     old_terms, new_terms = _comparison_terms(old_text), _comparison_terms(new_text)
     # A negation that adds a qualifying phrase ("... not ... on staging") narrows the old claim
     # instead of reversing it, so both stay true unless the user marks it as a correction. An added
     # filler word ("doesn't support pagination yet") does not narrow it.
-    narrows = bool((new_terms - old_terms) & _qualifier_terms(new_text))
-    if (old_negative != new_negative and T.jaccard(old_terms, new_terms) >= 0.75
-            and (not narrows or CUE.search(new_text))):
-        return "correct"
+    if old_negative != new_negative and T.jaccard(old_terms, new_terms) >= 0.75:
+        narrows = bool((new_terms - old_terms) & _qualifier_terms(new_text)) and not CUE.search(new_text)
+        if symmetric_qualifiers and not narrows:
+            narrows = bool((old_terms - new_terms) & _qualifier_terms(old_text)) and not CUE.search(old_text)
+        if not narrows:
+            return "correct"
 
     old_copula = _copula_terms(old_text)
     new_copula = _copula_terms(new_text)

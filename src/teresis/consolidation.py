@@ -57,8 +57,8 @@ def _links(store, c, mid):
         old = subject["content"]
         if (subject["kind"] == peer["kind"] and peer["kind"] != "episode"
                 and max(len(old), len(text)) <= _MAX_CLAIM_CHARS
-                and (claims.relation(old, text, allow_cue_relaxation=False)
-                     or claims.relation(text, old, allow_cue_relaxation=False))):
+                and (claims.relation(old, text, allow_cue_relaxation=False, symmetric_qualifiers=True)
+                     or claims.relation(text, old, allow_cue_relaxation=False, symmetric_qualifiers=True))):
             groups["conflict"].append((1.0, peer["rowid"], other))
             continue
         shared = len(entities & _entities(c, other)) if entities else 0
