@@ -4,6 +4,7 @@ Every number here comes from a script in [`bench/`](../bench) with its result fi
 [`bench/results/`](../bench/results). The [README](../README.md) shows the short version.
 
 - [Benchmarks at a glance](#benchmarks-at-a-glance)
+- [Past-session evidence](../bench/session_recall.md) · [Agent task completion](../bench/agent_completion.md)
 - [Fair multi-provider benchmark](#fair-multi-provider-benchmark)
 - [LongMemEval](#head-to-head-longmemeval) · [LoCoMo retrieval](#head-to-head-locomo) · [LoCoMo answers](#locomo-answer-accuracy-mem0-paper-method)
 - [Corrections](#corrections) · [Integrity](#integrity-does-memory-stay-honest) · [200-fact E2E](#head-to-head-200-fact-e2e-including-llm-backed-mem0-infertrue)

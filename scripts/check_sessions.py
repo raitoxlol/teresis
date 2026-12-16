@@ -69,9 +69,15 @@ def session(cmd, env, client):
             assert reply["id"] == seq and "result" in reply, reply
             return reply["result"]
 
-        def call(tool, *, denied=False, **fields):
+        def call(tool, *, denied=False, allow_error=False, **fields):
             result = rpc("tools/call", name="memory_" + tool, arguments=fields)
+            if allow_error and result["isError"]:
+                return {}
             assert result["isError"] == denied, (tool, result)
+            if tool == "sessions" and fields.get("op") == "recall" and not denied:
+                cursor = result["structuredContent"].get("next_cursor")
+                if cursor:
+                    assert result["content"][0]["text"].endswith(f"[next_cursor={cursor}]")
             return result["content"][0]["text"] if denied else result["structuredContent"]
 
         rpc("initialize", protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": "same-app", "version": "1"})
@@ -130,8 +136,12 @@ def check_transcripts(home, cmd, env, owner, writer):
                            {"type": "input_text" if not i else "output_text", "text": change}]}})
     for path, lines in ((claude, first), (codex, second)):
         path.write_text("".join(json.dumps(line) + "\n" for line in lines))
-    subprocess.run([*cmd, "sessions", "sync", "--home", str(home)], env=env, cwd=home, check=True,
-                   timeout=20, stdout=subprocess.DEVNULL)
+
+    def sync():
+        subprocess.run([*cmd, "sessions", "sync", "--home", str(home)], env=env, cwd=home, check=True,
+                       timeout=20, stdout=subprocess.DEVNULL)
+
+    sync()
     owner("grant", "writer", "sessions/claude-code")
     args = dict(op="recall", project="/work/atlas", query="Which database should handle invoices?")
     assert "SQLite" not in str(writer("sessions", **args))
@@ -140,9 +150,36 @@ def check_transcripts(home, cmd, env, owner, writer):
     assert [h["ref"] for h in hits] == ["session://claude-code/source#0", "session://claude-code/source#1",
                                         "session://codex/later#0", "session://codex/later#1"], hits
     assert "SQLite" in hits[-1]["snippet"]
+    # Split the exchange exactly at the ticket. The next page must reach the
+    # later decision, even though that session never mentions invoices.
+    page = writer("sessions", limit=2, **args)
+    assert page["sessions"] == hits[:2]
+    continuation = dict(args, limit=2, cursor=page["next_cursor"])
+    assert writer("sessions", **continuation)["sessions"] == hits[2:]
     assert "SQLite" in str(writer("sessions", op="recall", project="/work/atlas"))
     owner("revoke", "writer", "sessions/codex")
+    assert writer("sessions", **continuation)["sessions"] == []
     assert "SQLite" not in str(writer("sessions", **args))
+    owner("grant", "writer", "sessions/codex")
+
+    # The live reader must pick up a changed brief across two links, then
+    # lose the old quote even when a caller has kept its exact reference.
+    third = claude.with_name("decision.jsonl")
+    third.write_text(json.dumps(dict(first[0], sessionId="decision", timestamp="2026-01-03T12:00:00Z",
+                                     message={"content": "Switch conf/local.ini to DuckDB."})) + "\n")
+    second[-1]["payload"]["content"][0]["text"] = "SQLite. Recheck conf/local.ini."
+    codex.write_text("".join(json.dumps(line) + "\n" for line in second))
+    sync()
+    hits = writer("sessions", **args)["sessions"]
+    decision = next(h for h in hits if "DuckDB" in h["snippet"])
+    assert decision["via"] == "session://codex/later#2"
+    assert "no such session" in writer("sessions", op="show", ref="session://codex/later#1", denied=True)
+    third.unlink()
+    sync()
+    assert "DuckDB" not in str(writer("sessions", **args))
+    assert "no such session" in writer("sessions", op="show", ref=decision["ref"], denied=True)
+    assert not writer("sessions", op="search", query="DuckDB")["sessions"]
+    assert "SQLite" in str(writer("sessions", **args))
 
 
 def exercise(home):

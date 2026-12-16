@@ -373,11 +373,13 @@ TOOLS: list[dict[str, Any]] = [
                        "themselves after the first sync. Use it for 'what did we decide or try last "
                        "time': hits are quotes from old sessions, not current facts. Use op=recall to "
                        "recover exchanges and later references to tickets or files in one call. Omit query "
-                       "and provide the exact project directory to pick up recent work. op=search finds "
+                       "and provide the exact project directory to pick up recent work. For more quotes, "
+                       "repeat a recall query with cursor set to next_cursor. op=search finds "
                        "messages, op=show opens context around a hit's ref, op=recent lists sessions.",
         "inputSchema": {"type": "object", "properties": {
             "op": {"type": "string", "enum": ["search", "recall", "show", "recent"]},
             "query": {"type": "string", "maxLength": 4000, "description": "A question for recall or keywords for search."},
+            "cursor": {"type": "string", "maxLength": 26, "description": "Recall only. Keep the same query, filters, limit and budget."},
             "ref": {"type": "string", "description": "show: a ref from a hit, session://<harness>/<session_id>[#<seq>]."},
             "harness": {"type": "string", "enum": ["claude-code", "codex", "hermes"]},
             "project": {"type": "string", "description": "Exact working directory for recall, substring for search and recent."},
@@ -1759,6 +1761,8 @@ class Server:
         if op not in ("search", "recall", "show", "recent"):
             raise ValueError("memory_sessions op must be search, recall, show or recent")
         can_read = self._scope_ok
+        if "cursor" in a and op != "recall":
+            raise ValueError("cursor is only for session recall")
         if not any(can_read(f"sessions/{h}") for h in sessions.HARNESSES):
             return ("no read grant covers past sessions; the owner grants one with "
                     "`teresis clients grant <client> sessions`", {"sessions": [], "denied": True})
@@ -1769,6 +1773,7 @@ class Server:
             from . import session_recall
 
             return session_recall.recall(self.store, a.get("query"), since=a.get("since"), until=a.get("until"),
+                                         cursor=a.get("cursor"),
                                          budget_tokens=_clamp_int(a.get("budget_tokens", 1200), 1, MAX_BUDGET_TOKENS),
                                          **common)
         if op == "search":
@@ -1823,7 +1828,7 @@ class Server:
         later = [m for m in msgs if m["seq"] > shown[-1]["seq"]]
         data["more_after"] = data["more_after"] or bool(later)
         if data["more_after"]:
-            next_ref = f"{base_ref}#{shown[-1]['seq'] + 1}"
+            next_ref = f"{base_ref}#{later[0]['seq']}" if later else data["next_ref"]
             data["next_ref"] = next_ref
             text += f"\n... [more; continue with ref {next_ref} and before=0]"
         return text, data
