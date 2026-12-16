@@ -129,10 +129,12 @@ bool incomplete_tail(std::string_view bytes) {
     constexpr auto minimum_frame = frame_header + payload_header + 1 + commit.size();
     if (bytes.size() < minimum_frame) return true;
     Reader header{bytes};
-    header.number<std::uint32_t>();
+    const auto declared = header.number<std::uint32_t>();
     const auto crc = header.number<std::uint32_t>();
     const auto size = payload_extent(header.rest);
-    if (!size || header.rest.size() < size || checksum(header.rest.substr(0, size)) != crc) return false;
+    if (!size) return false;
+    if (header.rest.size() < size) return declared == size;
+    if (checksum(header.rest.substr(0, size)) != crc) return false;
     const auto extent = frame_header + size + commit.size();
     if (bytes.size() < extent) return true;
 

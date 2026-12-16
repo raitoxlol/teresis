@@ -129,6 +129,42 @@ class MmapStoreTests(unittest.TestCase):
                 self.assertEqual(self.path.read_bytes(), blob)
             self.assertEqual(recovery.read_bytes(), blob[start:])
 
+    def test_recovery_with_no_capacity_to_copy_a_suffix(self):
+        script = """
+import resource
+import signal
+import sys
+from teresis.mmap_store import MmapStore
+
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+resource.setrlimit(resource.RLIMIT_FSIZE, (64, resource.RLIM_INFINITY))
+try:
+    with MmapStore(sys.argv[1]) as store:
+        assert store.get(1).content == "kept"
+        assert store.quarantined_bytes == 0
+except RuntimeError as exc:
+    assert sys.argv[2] == "ambiguous" and "File too large" in str(exc), exc
+else:
+    assert sys.argv[2] == "partial"
+"""
+        for mode in ("partial", "ambiguous"):
+            with self.subTest(mode=mode):
+                path = self.path.with_name(f"{mode}.teresis")
+                with MmapStore(path) as store:
+                    store.add("kept")
+                    prefix = path.read_bytes()
+                    store.add("x" * 512)
+                if mode == "partial":
+                    on_disk = path.read_bytes()[:len(prefix) + 128]
+                else:
+                    on_disk = bytearray(path.read_bytes())
+                    on_disk[len(prefix)] ^= 0xff
+                    on_disk[len(prefix) + 4] ^= 0xff
+                path.write_bytes(on_disk)
+                subprocess.run([sys.executable, "-c", script, str(path), mode], check=True, timeout=5)
+                self.assertEqual(path.read_bytes(), prefix if mode == "partial" else on_disk)
+                self.assertEqual(list(path.parent.glob(f"{path.name}.recovery*")), [])
+
     def test_sigkill_after_body_before_commit(self):
         with MmapStore(self.path) as store:
             old = store.add("kept", [[1, 0]], key="state")

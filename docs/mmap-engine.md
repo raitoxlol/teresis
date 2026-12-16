@@ -42,7 +42,8 @@ with MmapStore("memory.teresis") as store:
   `fdatasync`, then appends and flushes its commit marker. The mmap is read-only.
   An open handle belongs to its opening process and cannot be used after fork.
   On open, the engine replays the committed prefix, rebuilds graph and vector
-  metadata, and truncates an incomplete tail. A bad committed payload checksum
+  metadata, and truncates a recognized incomplete tail without copying it.
+  A bad committed payload checksum
   or framing damage followed by a verified committed successor is rejected on
   open. If the damaged suffix cannot be classified, recovery saves a copy
   in a private `.teresis.recovery` sidecar and exposes only the verified prefix
