@@ -283,8 +283,16 @@ class MemoryBranches:
             if stale:
                 return {"status": "blocked", "reason": "diverged", "ids": stale}
             if parent == "main":
-                delta = {i: {**r, **{k: target[i][k] for k in _ACCESS}} if i in target else r
-                         for i, r in delta.items()}
+                for i, row in delta.items():
+                    prior = target.get(i)
+                    row = delta[i] = dict(row)
+                    if prior is None:
+                        row.update(created_at=now, updated_at=now)
+                    else:
+                        row.update({k: prior[k] for k in _ACCESS})
+                        row["updated_at"] = max(now, prior["updated_at"] + 0.001)
+                    if row["superseded_by"] and (prior is None or row["superseded_by"] != prior["superseded_by"]):
+                        row["superseded_at"] = now
             proposed = {**target, **delta}
             if probes and (regressions := self._regressions(target, proposed, probes, now)):
                 return {"status": "blocked", "reason": "recall_regression", "regressions": regressions}

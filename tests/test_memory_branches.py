@@ -113,6 +113,22 @@ class MemoryBranchesTest(unittest.TestCase):
         self.assertIsNotNone(self.store.get(keep))
         self.assertIsNone(self.store.get(new))
 
+    def test_as_of_recall_uses_publication_time_for_branch_replacement(self):
+        known = self.store.remember("Release artifacts use detached signatures.", scope=self.scope).id
+        self.branches.fork("parent")
+        self.branches.fork("child", parent="parent")
+        self.store.clock = lambda: 2000
+        incoming = self.branches.remember("child", "Wallpapers rotate every weekend.", replaces=known).id
+        self.store.clock = lambda: 3000
+        self.assertEqual(self.branches.merge("child")["status"], "merged")
+        self.store.clock = lambda: 4000
+        self.assertEqual(self.branches.merge("parent")["status"], "merged")
+        for when, expected in ((2500, known), (3500, known), (4000, incoming)):
+            with self.subTest(when=when):
+                self.assertEqual([m.id for m in self.store.recall(scope=self.scope, as_of=when)], [expected])
+        self.assertEqual(self.store.get(known).superseded_at, 4000)
+        self.assertEqual(self.store.get(incoming).created_at, 4000)
+
     def test_failed_merge_transaction_rolls_back_records_and_branch_metadata(self):
         self.branches.fork("task")
         new = self.branches.remember("task", "The release manifest lists package checksums.").id
