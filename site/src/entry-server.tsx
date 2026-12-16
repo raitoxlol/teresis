@@ -8,6 +8,7 @@ import {ANSWERS} from './answers';
 export {ANSWERS};
 export {FAQ, HOME_FAQ, WHAT_IS} from './content';
 export {RELEASE} from './data';
+export {ARCH_TABLES, BENCH_FAQ, PARTS, REPRO} from './architecture';
 
 export function renderHome() {
   return renderToString(<App />);

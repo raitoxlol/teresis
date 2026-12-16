@@ -370,7 +370,7 @@ main.page.page > section.compare-section{padding-block:var(--s-9)}
 .page__head p,.compare-lead{max-width:60ch;margin-top:var(--s-4);color:var(--muted);font-size:19px}
 .page .faq{padding-bottom:var(--s-9)}
 .bench{padding-bottom:var(--s-8)}
-#local.bench{scroll-margin-top:calc(var(--nav) + 20px)}
+.page :is(section,article,.repro)[id]{scroll-margin-top:calc(var(--nav) + 20px)}
 #local.bench table{min-width:0}
 #local.bench td{white-space:nowrap}
 @media(max-width:540px){
@@ -396,6 +396,14 @@ main.page.page > section.compare-section{padding-block:var(--s-9)}
 }
 .table-scroll tr.is-teresis th{font-weight:500}
 .bench__note{max-width:80ch;margin-top:var(--s-4);color:var(--muted);font-size:15px}
+.bench-toc{display:flex;flex-wrap:wrap;gap:var(--s-2) var(--s-5)}
+.arch-facts{display:grid;gap:var(--s-2);margin-top:var(--s-4);font:14px/1.5 var(--font-mono);color:var(--ink)}
+.repro + .repro{margin-top:var(--s-8)}
+.repro h3{font-size:26px}
+.repro .code-window{max-width:none;margin-top:var(--s-4)}
+.repro .answer-note{max-width:80ch}
+.faq .bench-faq__title{margin-bottom:var(--s-5);font:400 clamp(32px,3.2vw,48px)/1.1 var(--font-display);letter-spacing:-.018em}
+#benchmark-questions{padding-bottom:var(--s-9)}
 
 .compare-hero{padding-bottom:var(--s-8)}
 .compare-kicker{margin-bottom:var(--s-4);color:var(--muted);font-size:15px}
