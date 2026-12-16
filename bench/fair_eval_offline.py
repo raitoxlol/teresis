@@ -144,7 +144,7 @@ def measure(system, fixture, model, hermes, holographic_plugin, sanity_facts):
         units = [(f"S:{i}", fact, 1_700_000_000.0 + i) for i, (fact, _, _) in enumerate(sanity_facts)]
         store.add_all(units)
         for i, (_, ask, _) in enumerate(sanity_facts):
-            if units[i][0] not in store.search(ask, 1_700_086_400.0, k=K):
+            if store.search(ask, 1_700_086_400.0, k=K)[:1] != [units[i][0]]:
                 raise ValueError(f"positive recall sanity gate failed on fact {i + 1}")
 
     query_ms, batch_ms = [], []

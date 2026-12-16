@@ -44,7 +44,9 @@ reported for these modes.
 - Every mode receives the same chronological LoCoMo10 turns, date/speaker
   annotations and text truncation from `bench/locomo.py`. Each conversation
   uses a fresh temporary store. The same three synthetic positive controls
-  pass before scoring; one fixed, unscored query warms each conversation.
+  must rank the expected turn first before scoring; one fixed, unscored
+  query warms each conversation. The checked-in JSON predates the rank-one
+  requirement and records the original harness revision.
 - Score exact dialogue-turn IDs at **k=5** for categories 1–4 with nonempty
   annotated evidence; exclude the adversarial category and rows without
   evidence. Missing annotated turn IDs remain in the gold sets. **Any** is the

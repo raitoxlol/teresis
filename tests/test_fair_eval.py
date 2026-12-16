@@ -10,6 +10,24 @@ import fair_eval_offline as offline
 
 
 class OfflineFairEvalTests(unittest.TestCase):
+    def test_sanity_rejects_a_query_blind_adapter(self):
+        class QueryBlind:
+            def add_all(self, units):
+                self.ids = [unit[0] for unit in units]
+
+            def search(self, query, now, *, k):
+                return self.ids[:k]
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as root, patch.object(offline, "make_adapter", return_value=QueryBlind()):
+            root = Path(root)
+            fixture = root / "fixture.json"
+            fixture.write_text("[]")
+            with self.assertRaisesRegex(ValueError, "positive recall sanity gate failed on fact 2"):
+                offline.measure("chroma", fixture, root, None, None, fair_eval.SANITY_FACTS)
+
     def test_missing_optional_assets_keep_completed_results(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
@@ -22,8 +40,10 @@ class OfflineFairEvalTests(unittest.TestCase):
                 {"system": "teresis-offline-hybrid", "status": "not-run", "reason": "missing model"},
             ]
             workers = [subprocess.CompletedProcess([], 0, stdout=json.dumps(row)) for row in responses]
-            with patch.object(offline, "isolated_network"), patch.object(offline, "revision") as revision, \
+            with patch.object(offline, "isolated_network", return_value={}), \
+                    patch.object(offline, "revision") as revision, \
                     patch.object(offline, "SYSTEMS", ("teresis", "teresis-offline-hybrid")), \
+                    patch.object(offline.platform, "platform", return_value="test"), \
                     patch.object(offline.subprocess, "run", side_effect=workers):
                 revision.return_value = "source"
                 self.assertEqual(offline.run(fixture, missing, missing, missing, output), 1)
