@@ -155,6 +155,8 @@ SH`,
     id: 'repro-graph',
     label: 'Evidence graph and belief revision',
     code: `unshare -Urn env HF_HUB_OFFLINE=1 OPENBLAS_NUM_THREADS=1 sh -eux <<'SH'
+python bench/locomo_hybrid.py encode dev
+python bench/locomo_hybrid.py encode holdout
 python bench/locomo_graph.py tune dev
 python bench/locomo_graph.py serve all --selected '{"graph": 0.1, "graph_seeds": 10, "graph_alpha": 0.3}'
 SH
@@ -166,31 +168,33 @@ PYTHONPATH=src python bench/corrections_downstream.py --revision 0`,
   {
     id: 'repro-consolidation',
     label: 'Idle consolidation',
-    code: `git worktree add --detach .data/historical 3aa40d4282b28ea4b272b075312f72491dc87a27
-git worktree add --detach .data/current b0c93b9
+    code: `test -d .data/historical || git worktree add --detach .data/historical 3aa40d4282b28ea4b272b075312f72491dc87a27
+test -d .data/current || git worktree add --detach .data/current b0c93b9
 unshare -Urn env HF_HUB_OFFLINE=1 OPENBLAS_NUM_THREADS=1 sh -eux <<'SH'
 python .data/historical/bench/locomo.py --data .data/locomo10.json --system teresis --out .data/historical-report
 python .data/current/bench/locomo.py --data .data/locomo10.json --system teresis --out .data/main-report
 python bench/locomo_hybrid.py encode all
+rm -rf .data/locomo-consolidation
 python bench/locomo_consolidation.py prepare
 python bench/locomo_consolidation.py profile
 python bench/locomo_consolidation.py eval
 python bench/locomo_consolidation.py compare --historical .data/historical-report/locomo-teresis.json --main .data/main-report/locomo-teresis.json
 SH`,
-    note: 'Prepares one database per conversation, profiles the idle worker, then compares recall with and without bridge edges.',
+    note: 'Safe to rerun: it reuses the worktrees and rebuilds the work directory. Prepares one database per conversation, profiles the idle worker, then compares recall with and without bridge edges.',
     source: SOURCES.consolidation,
   },
   {
     id: 'repro-branches',
     label: 'Memory branches from a source checkout',
-    code: `export PYTHONPATH=src TERESIS_DB=/tmp/branch-demo.db
+    code: `env PYTHONPATH=src TERESIS_DB=/tmp/branch-demo.db sh -eux <<'SH'
 python -m teresis remember "Atlas release bundles are signed." -s project/atlas
 python -m teresis branch fork codex/task-43 --scope project/atlas
 python -m teresis branch remember codex/task-43 "Atlas release bundles include a checksum." --scope project/atlas
 python -m teresis recall "release checksum" -s project/atlas
 python -m teresis branch diff codex/task-43 --scope project/atlas
 python -m teresis branch merge codex/task-43 --scope project/atlas
-python -m teresis recall "release checksum" -s project/atlas`,
+python -m teresis recall "release checksum" -s project/atlas
+SH`,
     note: 'The first recall prints only the signed-bundles fact because the checksum is still on the branch. After the merge, recall lists both. Branches are on main and not in the 0.7.0 wheel.',
     source: SOURCES.branches,
   },
