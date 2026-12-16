@@ -30,6 +30,23 @@ class CorrectionScenarios(ScenarioCase):
         self.assertIn("claude-code", text)
         self.assertIn("codex", text)
 
+    def test_memory_built_on_a_superseded_fact_ranks_below_the_current_fact(self):
+        """Given "Kestrel listens on port 4400" and a health-check note that relies on port 4400,
+        when another agent supersedes the port with 6600,
+        then recalling the health check puts the current port above the stale note."""
+        srv = self.server()
+        self.remember(srv, "Kestrel listens on port 4400", key="kestrel.port", scope="project", agent="claude-code")
+        self.remember(srv, "The Kestrel health check probes port 4400 every minute", scope="project", agent="claude-code")
+        _, mems = self.recall(srv, "what port does the kestrel health check probe", scope="project")
+        self.assertEqual(mems[0]["content"], "The Kestrel health check probes port 4400 every minute")
+
+        self.remember(srv, "Kestrel listens on port 6600", key="kestrel.port", scope="project", agent="codex")
+        _, mems = self.recall(srv, "what port does the kestrel health check probe", scope="project")
+        contents = [m["content"] for m in mems]
+        self.assertEqual(contents[0], "Kestrel listens on port 6600")
+        self.assertIn("The Kestrel health check probes port 4400 every minute", contents)
+        self.assertNotIn("Kestrel listens on port 4400", contents)
+
     def test_recall_and_history_expose_a_string_revision_per_memory(self):
         """Given a saved memory,
         when it is recalled and its history is read,
