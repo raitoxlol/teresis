@@ -12,7 +12,12 @@ if (!template.includes(rootMarker)) {
 }
 
 const serverEntry = pathToFileURL(resolve(root, 'dist-server/entry-server.js')).href;
-const {renderHome, renderCompare, renderBenchmarks, renderQuestions, renderAnswer, ANSWERS, FAQ, HOME_FAQ, WHAT_IS, RELEASE, ARCH_TABLES, BENCH_FAQ, PARTS, REPRO} = await import(serverEntry);
+const {
+  renderHome, renderCompare, renderBenchmarks, renderQuestions, renderAnswer,
+  renderPricing, renderVsMem0, renderAlternatives,
+  ANSWERS, FAQ, HOME_FAQ, WHAT_IS, RELEASE, ARCH_TABLES, BENCH_FAQ, PARTS, REPRO,
+  PRICING_FAQ, VS_MEM0_FAQ, ALTERNATIVES_FAQ,
+} = await import(serverEntry);
 const asFaq = (items) => items.map(({q, a}) => ({question: q, answer: a.replace(/`/g, '')}));
 
 function inject(templateHtml, appHtml) {
@@ -65,6 +70,7 @@ function jsonLd({url, name, description, faq, extra = []}) {
       '@type': 'SoftwareApplication',
       '@id': `${HOME_URL}#software`,
       name: 'Teresis',
+      alternateName: 'Teresis (AI agent memory)',
       description: 'Teresis is a free, open-source memory provider for Hermes Agent and an MCP server for Claude Code, Codex and Cursor. It saves facts and their history in local SQLite without an LLM call.',
       url: HOME_URL,
       applicationCategory: 'DeveloperApplication',
@@ -253,6 +259,30 @@ const questionsPath = staticPage({
   faq: asFaq(FAQ),
 });
 
+const pricingPath = staticPage({
+  slug: 'pricing',
+  title: 'Teresis (AI agent memory) pricing: $0 and open source',
+  description: 'Teresis costs $0 under Apache 2.0. There is no subscription or hosted tier. See what is free and when third-party model or embedding charges can apply.',
+  appHtml: renderPricing(),
+  faq: asFaq(PRICING_FAQ),
+});
+
+const vsMem0Path = staticPage({
+  slug: 'vs-mem0',
+  title: 'Teresis vs Mem0: local memory, extraction and retrieval',
+  description: 'Compare Teresis with Mem0 OSS and hosted Mem0. See what the LoCoMo10 and LongMemEval retrieval tests measured and what they did not.',
+  appHtml: renderVsMem0(),
+  faq: asFaq(VS_MEM0_FAQ),
+});
+
+const alternativesPath = staticPage({
+  slug: 'alternatives',
+  title: 'Open-source local alternatives to Mem0, Zep and Basic Memory',
+  description: 'Find an open-source tool for local AI agent memory. Compare versioned facts, Markdown notes and temporal graphs, with offline LoCoMo10 results.',
+  appHtml: renderAlternatives(),
+  faq: asFaq(ALTERNATIVES_FAQ),
+});
+
 const checks = [
   [templatePath, 'Tell Hermes once'],
   [comparePath, 'How does Teresis compare with other memory tools?'],
@@ -260,6 +290,9 @@ const checks = [
   [benchmarksPath, 'Offline hybrid retrieval on LoCoMo'],
   ...REPRO.map((step) => [benchmarksPath, escapeAttr(step.code).replace(/'/g, '&#x27;')]),
   [questionsPath, 'Does Teresis send my data anywhere?'],
+  [pricingPath, 'Pricing FAQ'],
+  [vsMem0Path, 'What did the retrieval tests find?'],
+  [alternativesPath, 'Offline LoCoMo10 retrieval results'],
 ];
 for (const page of ANSWERS) {
   const answer = page.answer.join(' ').replace(/`/g, '');

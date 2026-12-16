@@ -224,6 +224,7 @@ export function ComparePage() {
             <PageIntro mood="dusk">
               <h1 id="compare-title">How does Teresis compare with other memory tools?</h1>
               <p className="compare-lead">Choose Teresis for local facts you can correct and share across agents for $0. For editable notes, try Basic Memory. For automatic extraction from conversations, consider Mem0.</p>
+              <p className="compare-source-note">Read the <a href={`${BASE}vs-mem0`}>Teresis vs Mem0 comparison</a>, the guide to <a href={`${BASE}alternatives`}>open-source local alternatives</a> or <a href={`${BASE}pricing`}>Teresis pricing</a>.</p>
             </PageIntro>
           </div>
         </section>
