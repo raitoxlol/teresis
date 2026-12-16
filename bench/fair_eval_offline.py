@@ -110,7 +110,10 @@ def make_adapter(system, root, embedder, hermes, holographic_plugin):
     if system == "fts5":
         return adapters.SQLiteFTS5(root)
     if system == "holographic":
-        if hermes is None or (holographic_plugin is None and not (hermes / "plugins/memory/holographic").is_dir()):
+        if hermes is None or not hermes.is_dir():
+            raise ValueError("stage the Hermes checkout and pass --hermes")
+        plugin = holographic_plugin if holographic_plugin is not None else hermes / "plugins/memory/holographic"
+        if not plugin.is_dir():
             raise ValueError("stage --hermes and (for out-of-tree releases) --holographic-plugin")
         return adapters.Holographic(root, hermes, plugin_dir=holographic_plugin)
     if system == "chroma":
@@ -246,9 +249,11 @@ def run(fixture, model, hermes, holographic_plugin, output):
                     "memory": Path("/proc/meminfo").read_text().splitlines()[0].split(":", 1)[1].strip(),
                     "python": platform.python_version(), "sqlite": sqlite3.sqlite_version},
         "packages": {d.metadata["Name"]: d.version for d in sorted(distributions(), key=lambda d: d.metadata["Name"])},
-        "hermes_revision": revision(hermes) if hermes else None,
-        "holographic_revision": revision(holographic_plugin) if holographic_plugin else None,
-        "encoder_files_sha256": {p.name: sha256(p) for p in sorted(model.iterdir()) if p.is_file()} if model else {},
+        "hermes_revision": revision(hermes) if hermes and hermes.is_dir() else None,
+        "holographic_revision": revision(holographic_plugin)
+        if holographic_plugin and holographic_plugin.is_dir() else None,
+        "encoder_files_sha256": {p.name: sha256(p) for p in sorted(model.iterdir()) if p.is_file()}
+        if model and model.is_dir() else None,
         "network": network,
         "worker_env": {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
         "k": K,

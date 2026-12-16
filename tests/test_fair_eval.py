@@ -1,4 +1,5 @@
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +10,29 @@ import fair_eval_offline as offline
 
 
 class OfflineFairEvalTests(unittest.TestCase):
+    def test_missing_optional_assets_keep_completed_results(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            fixture = root / "fixture.json"
+            fixture.write_text("[]")
+            output = root / "report.json"
+            missing = root / "missing"
+            responses = [
+                {"system": "teresis", "status": "ok", "input_turns": 1, "query_ids_sha256": "example"},
+                {"system": "teresis-offline-hybrid", "status": "not-run", "reason": "missing model"},
+            ]
+            workers = [subprocess.CompletedProcess([], 0, stdout=json.dumps(row)) for row in responses]
+            with patch.object(offline, "isolated_network"), patch.object(offline, "revision") as revision, \
+                    patch.object(offline, "SYSTEMS", ("teresis", "teresis-offline-hybrid")), \
+                    patch.object(offline.subprocess, "run", side_effect=workers):
+                revision.return_value = "source"
+                self.assertEqual(offline.run(fixture, missing, missing, missing, output), 1)
+                revision.assert_called_once_with(offline.ROOT)
+            report = json.loads(output.read_text())
+        self.assertEqual(report["systems"][:2], responses)
+        for field in ("hermes_revision", "holographic_revision", "encoder_files_sha256"):
+            self.assertIsNone(report[field])
+
     def test_same_queries_and_turns_for_sqlite_adapters(self):
         data = [{
             "conversation": {"session_1": [
