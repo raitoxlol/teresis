@@ -643,6 +643,36 @@ class MemoryStore:
         ).fetchall()
         return "\n".join([*(_secrets.redact_secrets(r[0])[0] for r in reversed(rows)), content])
 
+    def _invalidate_episode_successors(self, c: sqlite3.Connection, ids: Iterable[str]) -> None:
+        changed = False
+        for mid in ids:
+            row = c.execute(
+                "SELECT rowid, scope, created_at, superseded_at, deleted_at, expires_at, meta"
+                " FROM memories WHERE id=? AND kind='episode' AND source IS NOT ?",
+                [mid, _capture.NATIVE],
+            ).fetchone()
+            if row is None or (sid := _session_id(json.loads(row["meta"]))) is None:
+                continue
+            bounds = [row[field] for field in ("superseded_at", "deleted_at", "expires_at") if row[field] is not None]
+            cutoff = min(bounds, default=math.inf)
+            n = c.execute(
+                "DELETE FROM vectors WHERE memory_id IN ("
+                f"SELECT m.id FROM memories m WHERE {_SESSION_SQL} AND m.source IS NOT ?"
+                " AND (m.created_at, m.rowid) > (?, ?) AND m.created_at <= ?"
+                " AND EXISTS (SELECT 1 FROM vectors WHERE memory_id=m.id)"
+                " AND NOT EXISTS (SELECT 1 FROM memories p"
+                f" WHERE {_SESSION_SQL.replace('m.', 'p.')} AND p.source IS NOT ?"
+                " AND (p.created_at, p.rowid) > (?, ?) AND (p.created_at, p.rowid) < (m.created_at, m.rowid)"
+                " AND (p.superseded_at IS NULL OR p.superseded_at > m.created_at)"
+                " AND (p.deleted_at IS NULL OR p.deleted_at > m.created_at)"
+                " AND (p.expires_at IS NULL OR p.expires_at > m.created_at) LIMIT 1 OFFSET 1))",
+                [row["scope"], sid, _capture.NATIVE, row["created_at"], row["rowid"], cutoff,
+                 row["scope"], sid, _capture.NATIVE, row["created_at"], row["rowid"]],
+            ).rowcount
+            changed |= n > 0
+        if changed:
+            self._vector_index_cache.clear()
+
     # ------------------------------------------------------------------ write
     def branches(self, scope: str = "global"):
         """Open the named memory branches for one exact scope in this database."""
@@ -822,6 +852,7 @@ class MemoryStore:
                     _expires_at, _expires_specified = row["expires_at"], True
                 replaced.append(row["id"])
             replaced = list(dict.fromkeys(replaced))
+            self._invalidate_episode_successors(c, replaced)
 
             c.execute(
                 "INSERT INTO memories (id, scope, kind, key, content, tags, meta, source, importance, pinned,"
@@ -1196,6 +1227,8 @@ class MemoryStore:
                 "UPDATE memories SET superseded_by=?, superseded_at=?, updated_at=max(?, updated_at + 0.001)"
                 " WHERE id=? AND superseded_by IS NULL AND deleted_at IS NULL",
                 [new_id, (now := self.clock()), now, old_id]).rowcount
+            if n:
+                self._invalidate_episode_successors(c, [old_id])
         return bool(n)
 
     def evaluate_lesson(self, memory_id: str, *, observed: str, exception_present: bool | None = None,
@@ -1247,6 +1280,9 @@ class MemoryStore:
             if memory_id:
                 _check_revision(c, memory_id, expected_revision)
             if not hard:
+                turns = c.execute(f"SELECT id FROM memories WHERE {where} AND deleted_at IS NULL AND kind='episode'",
+                                  params).fetchall()
+                self._invalidate_episode_successors(c, (row[0] for row in turns))
                 return c.execute(
                     f"UPDATE memories SET deleted_at=?, updated_at=max(?, updated_at + 0.001)"
                     f" WHERE {where} AND deleted_at IS NULL",
@@ -1290,6 +1326,7 @@ class MemoryStore:
         doomed = sorted(seen)
         from .branches import purge_forgotten
 
+        self._invalidate_episode_successors(c, doomed)
         purge_forgotten(c, doomed)
         scopes = {i: scope for i in doomed} if scope and not cascade else None
         self._add_tombstones(c, doomed, at=at, scopes=scopes, versions=versions, claims=claims,
@@ -4302,6 +4339,7 @@ class MemoryStore:
                                 new_sup = None
                         new_del = d.get("deleted_at") if local["deleted_at"] is None else None
                         if new_sup or new_del is not None:
+                            self._invalidate_episode_successors(c, [d["id"]])
                             c.execute(
                                 "UPDATE memories SET superseded_by=COALESCE(superseded_by, ?),"
                                 " superseded_at=COALESCE(superseded_at, ?), deleted_at=COALESCE(deleted_at, ?)"

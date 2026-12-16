@@ -78,6 +78,47 @@ class HybridRetrieval(unittest.TestCase):
         self.encoder.embed.assert_called_once_with(["Earlier turn\nSame instant, inserted earlier\nNew turn"])
         self.assertEqual(self.store.get(result.id).content, "New turn")
 
+    def test_retiring_an_episode_discards_its_context_vectors_only(self):
+        for action in ("soft", "hard", "supersede", "replace"):
+            with self.subTest(action=action), MemoryStore(":memory:", embedder=self.encoder, reranker=None,
+                                                        clock=lambda: self.now) as store:
+                def remember(content, session="a", scope="team", **fields):
+                    self.now += 1
+                    return store.remember(content, scope=scope, kind="episode", meta={"session_id": session}, **fields).id
+
+                old = remember("Original episode", key="original")
+                first = remember("Follow-up car")
+                other = remember("Unrelated horse", session="b")
+                foreign = remember("Foreign boat", scope="other")
+                second = remember("Follow-up bike")
+                third = remember("Following train")
+                store.recall("sea", scope="team", touch=False)
+                if action == "supersede":
+                    store.supersede(old, third)
+                elif action == "replace":
+                    remember("Updated original episode", key="original")
+                else:
+                    store.forget(old, hard=action == "hard")
+                remaining = {r[0] for r in store._q("SELECT memory_id FROM vectors")}
+                self.assertTrue({first, second}.isdisjoint(remaining))
+                self.assertTrue({other, foreign, third} <= remaining)
+                self.assertFalse(store._vector_index_cache)
+
+    def test_expired_intervening_turn_cannot_leave_a_forgotten_vector(self):
+        def remember(content, **fields):
+            self.now += 1
+            return self.store.remember(content, scope="team", kind="episode", meta={"session_id": "a"}, **fields).id
+
+        old = remember("Original episode")
+        expired = remember("First follow-up", ttl_days=0.5 / 86400)
+        first = remember("Another follow-up")
+        second = remember("Last affected follow-up")
+        third = remember("Unrelated to the original")
+        self.store.forget(old, hard=True)
+        remaining = {r[0] for r in self.store._q("SELECT memory_id FROM vectors")}
+        self.assertTrue({expired, first, second}.isdisjoint(remaining))
+        self.assertIn(third, remaining)
+
     def test_fusion_preserves_lexical_authority_and_supports_pure_dense_matches(self):
         self.put("lex", "woodland grove")
         self.put("dense", "underwater cave", [1, 0])
@@ -98,9 +139,9 @@ class HybridRetrieval(unittest.TestCase):
         self.put("foreign", "Other scope", [1, 0], at=996, scope="other", session="same", tags=["allowed"])
         self.put("other", "Other session", [0.8, 0.6], at=997, session="other", tags=["allowed"])
         self.put("retired", "Old version", [0.8, 0.6], at=997, session="same", tags=["allowed"])
-        self.put("anchor", "woodland grove", [1, 0], at=998, session="same", tags=["allowed"])
         self.now = 998
         self.store.supersede("retired", "anchor")
+        self.put("anchor", "woodland grove", [1, 0], at=998, session="same", tags=["allowed"])
         self.put("forward", "Forward turn", [0.8, 0.6], at=999, session="same", tags=["allowed"])
         self.put("future", "Future turn", [1, 0], at=1000, session="same", tags=["allowed"])
         self.now = 1000

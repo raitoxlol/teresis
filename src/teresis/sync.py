@@ -748,6 +748,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                     if dry_run:
                         stage({**local, **changes})
                     else:
+                        store._invalidate_episode_successors(c, [rec["id"]])
                         sets = ", ".join(f"{field}=?" for field in changes)
                         c.execute(f"UPDATE memories SET {sets} WHERE id=?", [*changes.values(), rec["id"]])
                     counts["updated"] += 1
@@ -795,6 +796,8 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 stage(dict(rec, superseded_by=sup_by, superseded_at=sup_at, deleted_at=del_at))
                 counts["updated"] += 1
                 return
+            if (sup_by and not local["superseded_by"]) or (del_at is not None and local["deleted_at"] is None):
+                store._invalidate_episode_successors(c, [rec["id"]])
             c.execute(
                 "UPDATE memories SET kind=?, key=?, content=?, tags=?, meta=?, source=?,"
                 " importance=?, pinned=?, created_at=?, updated_at=?, accessed_at=?, access_count=?,"
@@ -906,6 +909,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                         stage({**local_row(clash["id"]), "superseded_by": rec["id"],
                                "superseded_at": rec["updated_at"]})
                     else:
+                        store._invalidate_episode_successors(c, [clash["id"]])
                         c.execute(
                             "UPDATE memories SET superseded_by=?, superseded_at=? WHERE id=?",
                             [rec["id"], rec["updated_at"], clash["id"]],
