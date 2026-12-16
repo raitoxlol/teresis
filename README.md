@@ -221,6 +221,9 @@ embeddings, the reranker, auto-capture review and cleanup.
 Claude Code, Codex and Hermes can stage writes independently in
 [memory branches](docs/memory-branches.md) and merge them back into the same SQLite store.
 
+For Python hosts, [experimental idle consolidation and ranking feedback](bench/locomo_consolidation.md)
+can use locally staged embeddings, without changing the default SQLite recall path.
+
 ## Limits
 
 - Corrections need a shared `key` or a cue. "Actually, the port is 6600" replaces the old value; a
