@@ -2017,11 +2017,12 @@ class MemoryStore:
         if future is not None:
             try:
                 vectors = future.result(timeout=max(0.0, deadline - time.monotonic()))
-                if vectors and vectors[0] and time.monotonic() < deadline:
+                if vectors and any(vectors) and time.monotonic() < deadline:
                     with self._snapshot():
                         lexical = self._demote_corrected([copy(m) for m in scored])
                         fused = self._hybrid_pool(lexical, vectors[0], stored_where, stored_params, k, deadline, explain,
-                                                  adaptive=self.adaptive_retrieval and as_of is None)
+                                                  adaptive=self.adaptive_retrieval and as_of is None,
+                                                  sub_vectors=list(zip(subs, vectors[1:])))
                         if (self.consolidated_retrieval and self._local_ranking and expand_entities and as_of is None
                                 and time.monotonic() < deadline and any(getattr(m, "_dense_hit", False) for m in fused)):
                             fused = _consolidation.expand(self, fused, stored_where, stored_params, explain)
@@ -2183,12 +2184,27 @@ class MemoryStore:
             return self._vector_future
 
     def _hybrid_pool(self, lexical: list[Memory], qvec: Sequence[float], where: str, params: list[Any],
-                     k: int, deadline: float, explain: bool, *, adaptive: bool = False) -> list[Memory]:
+                     k: int, deadline: float, explain: bool, *, adaptive: bool = False,
+                     sub_vectors: Sequence[tuple[str, Sequence[float]]] = ()) -> list[Memory]:
         w = self.w
         model = self.embedder.name
         pool = max(1, w.hybrid_pool)
-        hits = self._vector_hits(model, qvec, where, params, max(pool, k * 3), deadline=deadline)
+        n = max(pool, k * 3)
+        hits = self._vector_hits(model, qvec, where, params, n, deadline=deadline) if qvec else []
         dense = {mid: max(0.0, sim) for mid, sim in hits[:pool] if sim >= w.min_cosine}
+        dense_clauses = {}
+        for clause, vector in sub_vectors:
+            if not vector:
+                continue
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            clause_hits = self._vector_hits(model, vector, where, params, n, deadline=deadline)
+            for mid, sim in clause_hits[:pool]:
+                score = max(0.0, sim) * w.sub_query
+                if sim >= w.min_cosine and (mid not in dense or score > dense[mid]):
+                    dense[mid], dense_clauses[mid] = score, clause
+        if dense_clauses:
+            dense = dict(sorted(dense.items(), key=lambda hit: hit[1], reverse=True)[:pool])
         if not dense:
             return []
         head = {m.id: copy(m) for m in lexical[:pool]}
@@ -2233,8 +2249,10 @@ class MemoryStore:
                     mem.why["channels"] = {**mem.why.get("channels", {}), "vector": round(sem, 3)}
                 if len(groups) > 1:
                     mem.why["adaptive_channels"] = groups
+                if mem.id in dense_clauses:
+                    mem.why["sub_query"] = dense_clauses[mem.id]
         fused.sort(key=lambda m: m.score or 0.0, reverse=True)
-        if w.hybrid_neighbor_weight > 0:
+        if qvec and w.hybrid_neighbor_weight > 0:
             self._expand_hybrid_neighbors(fused, model, qvec, where, params, k, deadline, explain)
         # Keep the remaining lexical matches available for large k, packing and rest.
         seen = {m.id for m in fused}

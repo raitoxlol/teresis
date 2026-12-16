@@ -233,6 +233,23 @@ class HybridRetrieval(unittest.TestCase):
         self.assertEqual({m.id for m in hits}, {m.id for m in control})
         self.assertTrue(all("rerank" in m.why and "hybrid" not in m.why for m in hits))
 
+    def test_comparison_matches_each_semantic_clause_in_one_batch(self):
+        query = "Compare woodland with roadside"
+        self.store.w.min_cosine = 0.1
+        self.put("forest", "Pine grove", [1, 0, 0], tags=["visible"])
+        self.put("road", "Tarmac shoulder", [0, 1, 0], tags=["visible"])
+        self.put("hidden", "Not permitted", [0, 1, 0])
+        self.encoder.embed_query.return_value = [[0, 0, 1], [1, 0, 0], [0, 1, 0]]
+        hits = self.store.recall(query, scope="team", tags=["visible"], explain=True, touch=False)
+        self.encoder.embed_query.assert_called_once_with([query, "woodland", "roadside"])
+        self.assertEqual({m.id: m.why["sub_query"] for m in hits}, {"forest": "woodland", "road": "roadside"})
+
+        self.encoder.embed_query.return_value = [[0, 0, 1], [], []]
+        self.assertEqual(self.store.recall(query, scope="team", tags=["visible"], touch=False), [])
+        self.encoder.embed_query.return_value = [[0, 0, 1], [1, 0, 0], [0, 1, 0]]
+        with patch.object(self.store, "_vector_hits", side_effect=[[], [("forest", 1.0)], TimeoutError]):
+            self.assertEqual(self.store.recall(query, scope="team", tags=["visible"], touch=False), [])
+
     def test_revision_filters_replacements_for_dense_only_hits(self):
         basis = self.store.remember("Backups use AWS", scope="team", key="backup.cloud").id
         dependent = self.store.remember("Recovery reads S3", scope="team", tags=["allowed"],
