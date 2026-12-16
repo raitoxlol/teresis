@@ -1,6 +1,8 @@
 import os
 import sys
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -118,6 +120,25 @@ class HybridRetrieval(unittest.TestCase):
         remaining = {r[0] for r in self.store._q("SELECT memory_id FROM vectors")}
         self.assertTrue({expired, first, second}.isdisjoint(remaining))
         self.assertIn(third, remaining)
+
+    def test_episode_embedding_does_not_hold_the_writer_or_store_stale_context(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "shared.db"
+            with MemoryStore(path, embedder=self.encoder, clock=lambda: self.now) as store, \
+                    MemoryStore(path, embedder=None, clock=lambda: self.now) as peer:
+                old = peer.remember("Original episode", kind="episode", meta={"session_id": "a"}).id
+
+                def encode(texts):
+                    self.assertEqual(texts, ["Original episode\nNew episode"])
+                    self.assertEqual(peer.forget(old, hard=True), 1)
+                    return [[1, 0]]
+
+                self.encoder.embed.side_effect = encode
+                self.now += 1
+                new = store.remember("New episode", kind="episode", meta={"session_id": "a"}).id
+                self.assertIsNone(store.get(old))
+                self.assertEqual(store.get(new).content, "New episode")
+                self.assertFalse(store._q("SELECT 1 FROM vectors WHERE memory_id=?", [new]))
 
     def test_fusion_preserves_lexical_authority_and_supports_pure_dense_matches(self):
         self.put("lex", "woodland grove")

@@ -633,14 +633,18 @@ class MemoryStore:
             log.warning("embedding failed, storing without vector: %s", exc)
             return None
 
-    def _episode_embedding_text(self, c: sqlite3.Connection, memory_id: str, content: str, scope: str,
-                                session_id: str, now: float) -> str:
-        rows = c.execute(
+    def _episode_embedding_text(self, content: str, scope: str, session_id: str, now: float, *,
+                                memory_id: str | None = None, key: str | None = None,
+                                replaces: str | None = None) -> str:
+        boundary = ("m.created_at <= ?" if memory_id is None else
+                    "(m.created_at, m.rowid) < (?, (SELECT rowid FROM memories WHERE id=?))")
+        params = [now] if memory_id is None else [now, memory_id]
+        rows = self._q(
             f"SELECT m.content FROM memories m WHERE {_SESSION_SQL} AND {_LIVE_SQL.format(a='m')}"
-            " AND (m.created_at, m.rowid) < (?, (SELECT rowid FROM memories WHERE id=?))"
+            f" AND {boundary} AND m.id IS NOT ? AND (? IS NULL OR m.key IS NOT ?)"
             " AND m.source IS NOT ? ORDER BY m.created_at DESC, m.rowid DESC LIMIT 2",
-            [scope, session_id, now, now, memory_id, _capture.NATIVE],
-        ).fetchall()
+            [scope, session_id, now, *params, replaces, key, key, _capture.NATIVE],
+        )
         return "\n".join([*(_secrets.redact_secrets(r[0])[0] for r in reversed(rows)), content])
 
     def _invalidate_episode_successors(self, c: sqlite3.Connection, ids: Iterable[str]) -> None:
@@ -755,6 +759,7 @@ class MemoryStore:
         session_id = _session_id(meta) if kind == "episode" else None
         contextual_embedding = bool(self.embedder and session_id is not None and not embedding_owner
                                     and not quarantine_only and _prepared_embedding is None)
+        embedding_text = None
         # A candidate is never embedded until it is approved, however it is written or edited.
         if embedding_owner or quarantine_only or kind == _prov.CANDIDATE_KIND:
             vec = None
@@ -762,8 +767,14 @@ class MemoryStore:
             clean, vec = _prepared_embedding
             if clean != content:
                 raise ValueError("prepared embedding does not match the stored text")
+        elif contextual_embedding:
+            vec = None
+            if not self._in_write():
+                embedding_text = self._episode_embedding_text(content, scope, session_id, now, key=key or None,
+                                                              replaces=replaces)
+                vec = self._embed_one(embedding_text)
         else:
-            vec = None if contextual_embedding else self._embed_one(content)
+            vec = self._embed_one(content)
         active, active_params = self._active_sql("m")
 
         refined = False
@@ -868,8 +879,9 @@ class MemoryStore:
                     "UPDATE memories SET superseded_by=?, superseded_at=?, updated_at=max(?, updated_at + 0.001)"
                     " WHERE id=?", [new_id, now, now, rid]
                 )
-            if contextual_embedding:
-                vec = self._embed_one(self._episode_embedding_text(c, new_id, content, scope, session_id, now))
+            if vec is not None and embedding_text is not None and embedding_text != self._episode_embedding_text(
+                    content, scope, session_id, now, memory_id=new_id):
+                vec = None
             if vec is not None:
                 c.execute(
                     "INSERT INTO vectors(memory_id, model, vec) VALUES (?,?,?)", [new_id, self.embedder.name, vec]
