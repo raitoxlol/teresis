@@ -9,6 +9,20 @@ from teresis import MemoryStore
 
 
 class IdleConsolidationTests(unittest.TestCase):
+    def test_entity_upserts_accept_an_already_queued_memory(self):
+        for operation in ("remember", "link"):
+            with self.subTest(operation=operation), MemoryStore(":memory:", embedder=None, reranker=None) as s:
+                self.assertEqual(s.consolidate_batch()["processed"], 0)
+                content = "The endpoint serves [[Falcon API]]."
+                mid = s.remember(content).id
+                self.assertTrue(s.entities_for(mid))
+                if operation == "remember":
+                    self.assertEqual(s.remember(content).id, mid)
+                else:
+                    s.link(mid, "Falcon")
+                    s.link(mid, "Falcon", weight=0.9)
+                self.assertEqual(s.consolidate_batch()["processed"], 1)
+
     def test_resumes_and_updates_conflicts_without_rewriting_claims(self):
         with tempfile.TemporaryDirectory() as temp:
             db = Path(temp) / "memory.db"

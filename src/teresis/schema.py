@@ -191,7 +191,7 @@ CREATE TABLE IF NOT EXISTS retrieval_weights (
 
 CONSOLIDATION_TRIGGERS = """
 CREATE TRIGGER IF NOT EXISTS consolidation_insert AFTER INSERT ON memories BEGIN
-    INSERT OR IGNORE INTO consolidation_dirty VALUES(new.id);
+    INSERT INTO consolidation_dirty VALUES(new.id) ON CONFLICT(memory_id) DO NOTHING;
 END;
 CREATE TRIGGER IF NOT EXISTS consolidation_update AFTER UPDATE OF content, scope, kind, source,
     key, expires_at, deleted_at, superseded_by, created_at ON memories
@@ -202,13 +202,14 @@ WHEN (
     OR old.created_at IS NOT new.created_at
 ) BEGIN
     DELETE FROM consolidation_links WHERE source=old.id OR target=old.id;
-    INSERT OR IGNORE INTO consolidation_dirty VALUES(new.id);
+    INSERT INTO consolidation_dirty VALUES(new.id) ON CONFLICT(memory_id) DO NOTHING;
 END;
 """ + "".join(
     f"""
 CREATE TRIGGER IF NOT EXISTS consolidation_{table}_{action} AFTER {action} ON {table} BEGIN
     DELETE FROM consolidation_links WHERE source={row}.memory_id OR target={row}.memory_id;
-    INSERT OR IGNORE INTO consolidation_dirty SELECT id FROM memories WHERE id={row}.memory_id;
+    INSERT INTO consolidation_dirty SELECT id FROM memories WHERE id={row}.memory_id
+    ON CONFLICT(memory_id) DO NOTHING;
 END;
 """
     for table in ("vectors", "memory_entities")
