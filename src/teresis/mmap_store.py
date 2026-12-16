@@ -46,6 +46,11 @@ class MmapStore:
     def __len__(self) -> int:
         return len(self._open())
 
+    @property
+    def quarantined_bytes(self) -> int:
+        """Number of quarantined suffix bytes; nonzero means the store is read-only."""
+        return self._open().quarantined_bytes
+
     def add(
         self, content: str, vectors: Sequence[Sequence[float]] = (), *,
         key: str = "", replaces: int = 0, evidence: Sequence[Evidence] = (),

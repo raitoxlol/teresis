@@ -222,6 +222,7 @@ struct Engine::Impl {
     const pid_t owner = getpid();
     std::size_t end = magic.size();
     std::size_t dimension = 0;
+    std::size_t quarantined = 0;
     bool healthy = true;
     std::vector<Record> records{1};
     std::unordered_map<std::string, Id> keys;
@@ -257,14 +258,12 @@ struct Engine::Impl {
         File directory(open(parent.empty() ? "." : parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
         if (length != end) {
             const std::string_view suffix(map.data + end, length - end);
-            if (!incomplete_tail(suffix)) {
-                auto recovery_path = path + ".recovery-XXXXXX";
-                File recovery(mkostemp(recovery_path.data(), O_CLOEXEC));
-                write_at(recovery.fd, suffix, 0);
-                flush(recovery.fd);
-                flush(directory.fd, true);
+            if (incomplete_tail(suffix)) {
+                if (ftruncate(file.fd, static_cast<off_t>(end)) < 0) io_error("recover .teresis");
+            } else {
+                quarantine(path, suffix);
+                quarantined = suffix.size();
             }
-            if (ftruncate(file.fd, static_cast<off_t>(end)) < 0) io_error("recover .teresis");
         }
         flush(file.fd);
         flush(directory.fd, true);
@@ -273,6 +272,35 @@ struct Engine::Impl {
     void check() const {
         if (getpid() != owner) throw std::runtime_error("cannot use an inherited .teresis handle after fork");
         if (!healthy) throw std::runtime_error(".teresis write failed; close and reopen");
+    }
+
+    static void quarantine(const std::string& path, std::string_view suffix) {
+        const auto saved_path = path + ".recovery";
+        const auto descriptor = open(saved_path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+        if (descriptor >= 0) {
+            File saved(descriptor);
+            struct stat info{};
+            if (fstat(saved.fd, &info) < 0) io_error("fstat .teresis recovery file");
+            if (!S_ISREG(info.st_mode) || static_cast<std::size_t>(info.st_size) != suffix.size())
+                throw std::runtime_error("existing .teresis recovery file does not match the damaged suffix");
+            Mapping copy;
+            copy.grow(saved.fd, suffix.size());
+            if (std::string_view(copy.data, suffix.size()) != suffix)
+                throw std::runtime_error("existing .teresis recovery file does not match the damaged suffix");
+            return;
+        }
+        if (errno != ENOENT) io_error("open .teresis recovery file");
+        auto temporary = saved_path + "-XXXXXX";
+        File recovery(mkostemp(temporary.data(), O_CLOEXEC));
+        try {
+            write_at(recovery.fd, suffix, 0);
+            flush(recovery.fd);
+            if (link(temporary.c_str(), saved_path.c_str()) < 0) io_error("publish .teresis recovery file");
+        } catch (...) {
+            unlink(temporary.c_str());
+            throw;
+        }
+        if (unlink(temporary.c_str()) < 0) io_error("remove temporary .teresis recovery file");
     }
 
     const Record& get(Id id) const {
@@ -356,10 +384,16 @@ std::size_t Engine::size() const {
     return impl_->records.size() - 1;
 }
 
+std::size_t Engine::quarantined_bytes() const {
+    impl_->check();
+    return impl_->quarantined;
+}
+
 Id Engine::add(const std::string& content, const Vectors& vectors, const std::string& key, Id replaces,
                const std::vector<Evidence>& evidence) {
     auto& s = *impl_;
     s.check();
+    if (s.quarantined) throw std::runtime_error(".teresis store is read-only after quarantine");
     const auto dim = validate_vectors(vectors, s.dimension);
     if (!key.empty()) {
         const auto old = s.keys.find(key);

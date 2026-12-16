@@ -107,7 +107,7 @@ class MmapStoreTests(unittest.TestCase):
             self.assertEqual(store.get(1).content, "kept")
             self.assertEqual(self.path.read_bytes(), prefix)
             self.assertEqual(store.add("after recovery"), 2)
-        self.assertEqual(list(self.path.parent.glob("*.recovery-*")), [])
+        self.assertFalse(self.path.with_suffix(".teresis.recovery").exists())
 
     def test_preserve_suffix_when_frame_extent_cannot_be_verified(self):
         with MmapStore(self.path) as store:
@@ -119,11 +119,15 @@ class MmapStoreTests(unittest.TestCase):
         blob[start] ^= 0xff
         blob[start + 4] ^= 0xff
         self.path.write_bytes(blob)
-        with MmapStore(self.path) as store:
-            self.assertEqual(store.get(1).content, "kept")
-            self.assertEqual(self.path.read_bytes(), blob[:start])
-        recovery, = self.path.parent.glob("*.recovery-*")
-        self.assertEqual(recovery.read_bytes(), blob[start:])
+        recovery = self.path.with_suffix(".teresis.recovery")
+        for _ in range(2):
+            with MmapStore(self.path) as store:
+                self.assertEqual(store.get(1).content, "kept")
+                self.assertEqual(store.quarantined_bytes, len(blob) - start)
+                with self.assertRaisesRegex(RuntimeError, "read-only after quarantine"):
+                    store.add("must not reuse an acknowledged id")
+                self.assertEqual(self.path.read_bytes(), blob)
+            self.assertEqual(recovery.read_bytes(), blob[start:])
 
     def test_sigkill_after_body_before_commit(self):
         with MmapStore(self.path) as store:

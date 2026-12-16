@@ -44,8 +44,10 @@ with MmapStore("memory.teresis") as store:
   On open, the engine replays the committed prefix, rebuilds graph and vector
   metadata, and truncates an incomplete tail. A bad committed payload checksum
   or framing damage followed by a verified committed successor is rejected on
-  open. If the damaged suffix cannot be classified, recovery saves it in a
-  private `.recovery-*` sidecar before truncating to the last good frame.
+  open. If the damaged suffix cannot be classified, recovery saves a copy
+  in a private `.teresis.recovery` sidecar and exposes only the verified prefix
+  as read-only (`quarantined_bytes > 0`). The original file stays intact so
+  acknowledged IDs cannot be reused.
   An interrupted write without an acknowledgement
   can have committed if its marker survived. Directory sync makes file creation
   durable on filesystems that honor these sync operations.

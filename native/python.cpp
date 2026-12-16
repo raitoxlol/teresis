@@ -32,6 +32,7 @@ PYBIND11_MODULE(_mmap_native, module) {
     py::class_<Engine>(module, "Engine")
         .def(py::init<const std::string&>())
         .def("__len__", &Engine::size)
+        .def_property_readonly("quarantined_bytes", &Engine::quarantined_bytes)
         .def("add", &Engine::add, py::arg("content"), py::arg("vectors") = Vectors{},
              py::kw_only(), py::arg("key") = "", py::arg("replaces") = Id{0},
              py::arg("evidence") = std::vector<Evidence>{})

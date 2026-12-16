@@ -41,6 +41,7 @@ public:
     explicit Engine(const std::string& path);
     ~Engine();
     std::size_t size() const;
+    std::size_t quarantined_bytes() const;
     Id add(const std::string& content, const Vectors& vectors, const std::string& key = {},
            Id replaces = 0, const std::vector<Evidence>& evidence = {});
     Node get(Id id) const;
