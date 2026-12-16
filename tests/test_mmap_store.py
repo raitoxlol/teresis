@@ -94,6 +94,37 @@ class MmapStoreTests(unittest.TestCase):
                     MmapStore(path)
                 self.assertEqual(path.read_bytes(), blob)
 
+    def test_recover_interrupted_append_containing_serialized_frame(self):
+        embedded = self.path.with_name("embedded.teresis")
+        with MmapStore(embedded) as store:
+            store.add("embedded record")
+        with MmapStore(self.path) as store:
+            store.add("kept")
+            prefix = self.path.read_bytes()
+            store.add(embedded.read_bytes()[8:])
+        self.path.write_bytes(self.path.read_bytes()[:-8])
+        with MmapStore(self.path) as store:
+            self.assertEqual(store.get(1).content, "kept")
+            self.assertEqual(self.path.read_bytes(), prefix)
+            self.assertEqual(store.add("after recovery"), 2)
+        self.assertEqual(list(self.path.parent.glob("*.recovery-*")), [])
+
+    def test_preserve_suffix_when_frame_extent_cannot_be_verified(self):
+        with MmapStore(self.path) as store:
+            store.add("kept")
+            start = self.path.stat().st_size
+            store.add("damaged")
+            store.add("intact successor")
+        blob = bytearray(self.path.read_bytes())
+        blob[start] ^= 0xff
+        blob[start + 4] ^= 0xff
+        self.path.write_bytes(blob)
+        with MmapStore(self.path) as store:
+            self.assertEqual(store.get(1).content, "kept")
+            self.assertEqual(self.path.read_bytes(), blob[:start])
+        recovery, = self.path.parent.glob("*.recovery-*")
+        self.assertEqual(recovery.read_bytes(), blob[start:])
+
     def test_sigkill_after_body_before_commit(self):
         with MmapStore(self.path) as store:
             old = store.add("kept", [[1, 0]], key="state")

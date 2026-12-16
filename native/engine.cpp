@@ -4,6 +4,7 @@
 #include <array>
 #include <cerrno>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <limits>
@@ -110,16 +111,41 @@ std::uint32_t checksum(std::string_view bytes) {
     return ~crc;
 }
 
-bool contains_committed_frame(std::string_view remaining) {
-    constexpr auto min_payload = payload_header + 1;
-    while (remaining.size() >= frame_header + min_payload + commit.size()) {
-        Reader header{remaining};
-        const auto size = header.number<std::uint32_t>();
-        const auto crc = header.number<std::uint32_t>();
-        if (size >= min_payload && size <= max_payload &&
-            header.rest.size() >= size + commit.size() && header.rest.substr(size).starts_with(commit) &&
-            checksum(header.rest.substr(0, size)) == crc) return true;
-        remaining.remove_prefix(1);
+std::size_t payload_extent(std::string_view bytes) {
+    if (bytes.size() < payload_header) return 0;
+    Reader body{bytes};
+    const auto text = body.number<std::uint32_t>();
+    const auto key = body.number<std::uint32_t>();
+    const auto count = body.number<std::uint32_t>();
+    const auto dim = body.number<std::uint32_t>();
+    const auto links = body.number<std::uint32_t>();
+    if (!text || count > max_vectors || dim > max_dimension || (!count != !dim)) return 0;
+    const auto size = payload_header + std::uint64_t{text} + key + count * dim +
+                      std::uint64_t{links} * (sizeof(Id) + sizeof(std::uint32_t));
+    return size <= max_payload ? size : 0;
+}
+
+bool incomplete_tail(std::string_view bytes) {
+    constexpr auto minimum_frame = frame_header + payload_header + 1 + commit.size();
+    if (bytes.size() < minimum_frame) return true;
+    Reader header{bytes};
+    header.number<std::uint32_t>();
+    const auto crc = header.number<std::uint32_t>();
+    const auto size = payload_extent(header.rest);
+    if (!size || header.rest.size() < size || checksum(header.rest.substr(0, size)) != crc) return false;
+    const auto extent = frame_header + size + commit.size();
+    if (bytes.size() < extent) return true;
+
+    // Only a boundary recovered from the checksummed payload can point to a successor.
+    const auto next = bytes.substr(extent);
+    if (next.size() >= minimum_frame) {
+        Reader candidate{next};
+        const auto next_size = candidate.number<std::uint32_t>();
+        const auto next_crc = candidate.number<std::uint32_t>();
+        if (next_size && next_size == payload_extent(candidate.rest) &&
+            candidate.rest.size() >= next_size + commit.size() &&
+            candidate.rest.substr(next_size).starts_with(commit) &&
+            checksum(candidate.rest.substr(0, next_size)) == next_crc) corrupt();
     }
     return false;
 }
@@ -227,13 +253,20 @@ struct Engine::Impl {
             replay(body, size);
             end = body + size + commit.size();
         }
+        auto parent = std::filesystem::path(path).parent_path();
+        File directory(open(parent.empty() ? "." : parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
         if (length != end) {
-            if (contains_committed_frame({map.data + end + 1, length - end - 1})) corrupt();
+            const std::string_view suffix(map.data + end, length - end);
+            if (!incomplete_tail(suffix)) {
+                auto recovery_path = path + ".recovery-XXXXXX";
+                File recovery(mkostemp(recovery_path.data(), O_CLOEXEC));
+                write_at(recovery.fd, suffix, 0);
+                flush(recovery.fd);
+                flush(directory.fd, true);
+            }
             if (ftruncate(file.fd, static_cast<off_t>(end)) < 0) io_error("recover .teresis");
         }
         flush(file.fd);
-        auto parent = std::filesystem::path(path).parent_path();
-        File directory(open(parent.empty() ? "." : parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
         flush(directory.fd, true);
     }
 

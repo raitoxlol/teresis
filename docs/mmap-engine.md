@@ -42,8 +42,10 @@ with MmapStore("memory.teresis") as store:
   `fdatasync`, then appends and flushes its commit marker. The mmap is read-only.
   An open handle belongs to its opening process and cannot be used after fork.
   On open, the engine replays the committed prefix, rebuilds graph and vector
-  metadata, and truncates an incomplete tail. A bad payload checksum or
-  framing damage followed by another committed record is rejected on open.
+  metadata, and truncates an incomplete tail. A bad committed payload checksum
+  or framing damage followed by a verified committed successor is rejected on
+  open. If the damaged suffix cannot be classified, recovery saves it in a
+  private `.recovery-*` sidecar before truncating to the last good frame.
   An interrupted write without an acknowledgement
   can have committed if its marker survived. Directory sync makes file creation
   durable on filesystems that honor these sync operations.
