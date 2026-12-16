@@ -20,6 +20,44 @@ def stage(s, mid, degrees):
 
 
 class IdleRankingScenario(ScenarioCase):
+    def test_consolidation_only_processes_branch_writes_after_merge(self):
+        scope = "project/x"
+        with MemoryStore(self.db, embedder=None, reranker=None, adaptive_retrieval=True) as s:
+            main = s.remember("Aardvark investigation", scope=scope).id
+            self.assertEqual(s.consolidate_batch()["processed"], 1)
+            branches = s.branches(scope)
+            branches.fork("task")
+            staged = branches.remember("task", "Cymbal rehearsal").id
+            branch_hit = next(m for m in branches.recall("task", "cymbal") if m.id == staged)
+            self.assertEqual(s.record_retrieval_feedback(used=[branch_hit]), 0)
+            self.assertEqual(s.retrieval_multipliers(), {})
+            self.assertEqual(s.consolidate_batch()["processed"], 0)
+            self.assertEqual([m.id for m in s.recall(scope=scope, touch=False)], [main])
+            merged = branches.merge("task")
+            self.assertEqual(merged["status"], "merged")
+            self.assertEqual(s.consolidate_batch()["processed"], 1)
+            self.assertEqual(branches.rollback(merged["merge_id"])["status"], "rolled_back")
+            self.assertEqual([m.id for m in s.recall(scope=scope, touch=False)], [main])
+
+    def test_evidence_revision_still_runs_with_consolidation_and_feedback_enabled(self):
+        scope = "project/x"
+        with MemoryStore(self.db, embedder=None, reranker=None, adaptive_retrieval=True,
+                         consolidated_retrieval=True) as s:
+            basis = s.remember("Our cloud provider is AWS", scope=scope, key="infra.cloud").id
+            dependent = s.remember("We store backups in S3 buckets with weekly lifecycle rules",
+                                   scope=scope, meta={"derived_from": [basis]}).id
+            replacement = s.remember("Our cloud provider is GCP", scope=scope, key="infra.cloud").id
+            stage(s, dependent, 0)
+            stage(s, replacement, 10)
+            s.consolidate_batch()
+            s.embedder = LocalEncoder()
+            results = s.recall("where do we store backups", scope=scope, touch=False, explain=True)
+            ids = [m.id for m in results]
+            self.assertLess(ids.index(replacement), ids.index(dependent))
+            old = results[ids.index(dependent)]
+            self.assertEqual(old.why["revised"]["by"], replacement)
+            self.assertEqual(s.record_retrieval_feedback(corrected=[old]), 1)
+
     def test_filtered_recall_keeps_incoming_bridge_below_unreadable_peers(self):
         with MemoryStore(self.db, embedder=None, reranker=None, consolidated_retrieval=True,
                          weights=Weights(neighbor=0, entity_hop=0)) as s:
