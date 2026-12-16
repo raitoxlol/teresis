@@ -20,6 +20,21 @@ def stage(s, mid, degrees):
 
 
 class IdleRankingScenario(ScenarioCase):
+    def test_filtered_recall_keeps_incoming_bridge_below_unreadable_peers(self):
+        with MemoryStore(self.db, embedder=None, reranker=None, consolidated_retrieval=True,
+                         weights=Weights(neighbor=0, entity_hop=0)) as s:
+            anchor = s.remember("Aardvark investigation", scope="project/x", tags=["visible"]).id
+            reachable = s.remember("Cymbal rehearsal", scope="project/x", tags=["visible"]).id
+            hidden = [s.remember(f"Extra turn {n}", scope="project/x", kind="episode").id for n in range(6)]
+            stage(s, anchor, 0)
+            with s.transaction() as c:
+                c.executemany("INSERT INTO consolidation_links VALUES (?, ?, 'bridge', ?)",
+                              [(peer, anchor, 0.9) for peer in hidden] + [(reachable, anchor, 0.7)])
+            s.embedder = LocalEncoder()
+            results = s.recall("aardvark", scope="project/x", tags=["visible"], touch=False, explain=True)
+            self.assertEqual([m.id for m in results], [anchor, reachable])
+            self.assertEqual(results[1].why["consolidation"]["hops"], 1)
+
     def test_idle_bridges_are_two_hop_scoped_live_and_optional(self):
         opts = dict(embedder=None, reranker=None, consolidated_retrieval=True,
                     weights=Weights(min_cosine=0.85, neighbor=0, entity_hop=0))

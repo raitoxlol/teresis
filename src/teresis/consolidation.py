@@ -150,12 +150,14 @@ def expand(store, scored, where, params, explain):
                 edges[mid] = c.execute(
                     "WITH peers AS ("
                     " SELECT target AS id, strength FROM consolidation_links WHERE source=? AND kind='bridge'"
-                    " UNION ALL SELECT * FROM (SELECT source, strength FROM consolidation_links"
-                    f" WHERE target=? AND kind='bridge' ORDER BY strength DESC, source LIMIT {_EDGE_LIMIT})"
+                    " UNION ALL SELECT * FROM (SELECT l.source, l.strength FROM consolidation_links l"
+                    " CROSS JOIN memories m ON m.id=l.source WHERE l.target=? AND l.kind='bridge'"
+                    " AND m.scope=(SELECT scope FROM memories WHERE id=?)"
+                    f" AND {where} ORDER BY l.strength DESC, l.source LIMIT {_EDGE_LIMIT})"
                     ") SELECT m.*, max(peers.strength) AS bridge_strength"
                     " FROM peers JOIN memories m ON m.id=peers.id JOIN memories a ON a.id=? AND a.scope=m.scope"
                     f" WHERE {where} GROUP BY m.id ORDER BY bridge_strength DESC, m.rowid LIMIT {_EDGE_LIMIT}",
-                    [mid, mid, mid, *params],
+                    [mid, mid, mid, *params, mid, *params],
                 ).fetchall()
             return edges[mid]
 
