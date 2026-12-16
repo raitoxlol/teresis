@@ -12,7 +12,11 @@ Rules enforced to prevent home-field bias:
      integer delete_knowledge, and Holographic with 1 store per scope).
 
 Usage:
-    TMPDIR=~/.cache/teresis-kill-tmp PYTHONPATH=src /home/nuc/teresis/.venv/bin/python bench/fair_eval.py --all --json bench/results/fair-eval.json
+    python bench/fair_eval.py --system all --json bench/results/fair-eval.json
+    unshare -Urn python bench/fair_eval.py --offline-locomo PATH --json OUTPUT
+
+The offline mode scores a fresh common LoCoMo workload, never historical result files.
+See bench/fair_eval.md for dependencies and reproduction.
 """
 
 from __future__ import annotations
@@ -1283,11 +1287,40 @@ def print_tables(results: list[dict[str, Any]]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from fair_eval_offline import SYSTEMS as OFFLINE_SYSTEMS
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--system", choices=[*ALL_SYSTEMS, "all"], default="all")
     ap.add_argument("--json", type=Path)
     ap.add_argument("--worker", choices=ALL_SYSTEMS, help=argparse.SUPPRESS)
+    ap.add_argument("--offline-locomo", type=Path, metavar="FIXTURE")
+    ap.add_argument("--model-dir", type=Path)
+    ap.add_argument("--hermes", type=Path)
+    ap.add_argument("--holographic-plugin", type=Path)
+    ap.add_argument("--offline-worker", choices=OFFLINE_SYSTEMS, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
+
+    if args.offline_locomo:
+        from fair_eval_offline import isolated_network, measure, run
+
+        try:
+            if args.offline_worker:
+                isolated_network()
+                try:
+                    result = measure(args.offline_worker, args.offline_locomo, args.model_dir,
+                                     args.hermes, args.holographic_plugin, SANITY_FACTS)
+                except (ImportError, FileNotFoundError, ValueError, RuntimeError) as exc:
+                    result = {"system": args.offline_worker, "status": "not-run",
+                              "reason": f"{type(exc).__name__}: {exc}"}
+                print(json.dumps(result))
+                return 0
+            if args.json is None or args.system != "all" or args.worker:
+                ap.error("--offline-locomo requires --json and runs all offline systems")
+            return run(args.offline_locomo, args.model_dir, args.hermes, args.holographic_plugin, args.json)
+        except ValueError as exc:
+            ap.error(str(exc))
+    if args.offline_worker or args.model_dir or args.hermes or args.holographic_plugin:
+        ap.error("offline options require --offline-locomo")
 
     if args.worker:
         print(json.dumps(run_fair_system(args.worker)))

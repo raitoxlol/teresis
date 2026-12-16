@@ -130,10 +130,10 @@ class Teresis:
 class Holographic:
     name = "holographic (Hermes)"
 
-    def __init__(self, tmp: Path, hermes: Path):
+    def __init__(self, tmp: Path, hermes: Path, *, plugin_dir: Path | None = None):
         if str(hermes) not in sys.path:
             sys.path.insert(0, str(hermes))  # for hermes_state_wal
-        pkg_dir = hermes / "plugins" / "memory" / "holographic"
+        pkg_dir = plugin_dir if plugin_dir is not None else hermes / "plugins" / "memory" / "holographic"
         if "holo" not in sys.modules:  # load submodules without the plugin __init__ (it needs the agent runtime)
             pkg = types.ModuleType("holo")
             pkg.__path__ = [str(pkg_dir)]
@@ -154,8 +154,8 @@ class Holographic:
         for sid, text, t in units:
             self.sid.setdefault(self.store.add_fact(text), sid)
 
-    def search(self, query, now):
-        return [self.sid[r["fact_id"]] for r in self.ret.search(query, min_trust=0.3, limit=TOPN)]
+    def search(self, query, now, *, k=TOPN):
+        return [self.sid[r["fact_id"]] for r in self.ret.search(query, min_trust=0.3, limit=k)]
 
     def close(self):
         self.store.close()
@@ -239,13 +239,13 @@ class SQLiteFTS5:
         self.c.executemany("INSERT INTO u(sid, text) VALUES (?,?)", [(sid, text) for sid, text, _ in units])
         self.c.commit()
 
-    def search(self, query, now):
+    def search(self, query, now, *, k=TOPN):
         toks = self._tokens(query) or self._tokens(query, keep_stopwords=True)
         q = " OR ".join(f'"{t}"' for t in toks if t.isalnum())
         if not q:
             return []
         try:
-            return [r[0] for r in self.c.execute(f"SELECT sid FROM u WHERE u MATCH ? ORDER BY bm25(u) LIMIT {TOPN}", (q,))]
+            return [r[0] for r in self.c.execute("SELECT sid FROM u WHERE u MATCH ? ORDER BY bm25(u) LIMIT ?", (q, k))]
         except sqlite3.OperationalError:
             return []
 
@@ -316,12 +316,12 @@ def _embed_batched(emb, texts: list[str], batch: int = 16) -> list[list[float]]:
 
 
 class Chroma:
-    def __init__(self, tmp: Path):
+    def __init__(self, tmp: Path, *, embedder=None):
         os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
         import chromadb
-        self.model = os.environ.get("TERESIS_EMBED_MODEL", "all-minilm")
+        self.model = embedder.name if embedder is not None else os.environ.get("TERESIS_EMBED_MODEL", "all-minilm")
         self.name = f"ChromaDB ({self.model})"
-        self.emb = _ollama_embedder()
+        self.emb = embedder if embedder is not None else _ollama_embedder()
         self.client = chromadb.PersistentClient(path=str(tmp / "chroma"))
         self.col = self.client.create_collection("bench", metadata={"hnsw:space": "cosine"})
 
@@ -339,9 +339,10 @@ class Chroma:
                 documents=texts[sl],
             )
 
-    def search(self, query, now):
-        qv = self.emb.embed([query])[0]
-        n = min(TOPN, self.col.count())
+    def search(self, query, now, *, k=TOPN):
+        encode = getattr(self.emb, "embed_query", self.emb.embed)
+        qv = encode([query])[0]
+        n = min(k, self.col.count())
         if n <= 0:
             return []
         res = self.col.query(query_embeddings=[qv], n_results=n)
@@ -349,19 +350,21 @@ class Chroma:
         return [m["sid"] for m in metas]
 
     def close(self):
-        pass
+        if close := getattr(self.client, "close", None):
+            close()
 
 
 class LanceDBHybrid:
-    def __init__(self, tmp: Path):
+    def __init__(self, tmp: Path, *, embedder=None):
         import lancedb
         from lancedb.rerankers import RRFReranker
-        self.model = os.environ.get("TERESIS_EMBED_MODEL", "all-minilm")
+        self.model = embedder.name if embedder is not None else os.environ.get("TERESIS_EMBED_MODEL", "all-minilm")
         self.name = f"LanceDB hybrid (BM25 + {self.model})"
-        self.emb = _ollama_embedder()
+        self.emb = embedder if embedder is not None else _ollama_embedder()
         self.db = lancedb.connect(str(tmp / "lance"))
         self.reranker = RRFReranker()
         self.tbl = None
+        self.vector_fallbacks = 0
 
     def add_all(self, units):
         if not units:
@@ -372,19 +375,22 @@ class LanceDBHybrid:
         self.tbl = self.db.create_table("mem", rows)
         self.tbl.create_fts_index("text", replace=True)
 
-    def search(self, query, now):
+    def search(self, query, now, *, k=TOPN):
         if self.tbl is None:
             return []
-        qv = self.emb.embed([query])[0]
+        encode = getattr(self.emb, "embed_query", self.emb.embed)
+        qv = encode([query])[0]
         clean_q = " ".join(w for w in query.split() if any(c.isalnum() for c in w))
         try:
             if clean_q:
                 res = (self.tbl.search(query_type="hybrid")
-                       .vector(qv).text(clean_q).rerank(self.reranker).limit(TOPN).to_list())
+                       .vector(qv).text(clean_q).rerank(self.reranker).limit(k).to_list())
             else:
-                res = self.tbl.search(qv).limit(TOPN).to_list()
+                self.vector_fallbacks += 1
+                res = self.tbl.search(qv).limit(k).to_list()
         except Exception:
-            res = self.tbl.search(qv).limit(TOPN).to_list()
+            self.vector_fallbacks += 1
+            res = self.tbl.search(qv).limit(k).to_list()
         return [r["sid"] for r in res]
 
     def close(self):

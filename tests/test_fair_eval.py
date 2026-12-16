@@ -1,0 +1,51 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from bench import fair_eval
+import fair_eval_offline as offline
+
+
+class OfflineFairEvalTests(unittest.TestCase):
+    def test_same_queries_and_turns_for_sqlite_adapters(self):
+        data = [{
+            "conversation": {"session_1": [
+                {"dia_id": "D1:1", "speaker": "A", "text": "Zebras migrate in winter."},
+                {"dia_id": "D1:2", "speaker": "B", "text": "Eagles nest near rivers."},
+            ]},
+            "qa": [
+                {"question": "When do zebras migrate?", "evidence": ["D1:1"], "category": 4},
+                {"question": "Where do eagles nest?", "evidence": ["D1:2;D1:3"], "category": 1},
+                {"question": "An adversarial query", "evidence": ["D1:1"], "category": 5},
+                {"question": "No annotated evidence", "evidence": [], "category": 4},
+            ],
+        }]
+        with tempfile.TemporaryDirectory() as root:
+            fixture = Path(root) / "fixture.json"
+            fixture.write_text(json.dumps(data))
+            teresis, fts = (
+                offline.measure(system, fixture, None, None, None, fair_eval.SANITY_FACTS)
+                for system in ("teresis", "fts5")
+            )
+        self.assertEqual(teresis["query_ids_sha256"], fts["query_ids_sha256"])
+        for result in (teresis, fts):
+            self.assertEqual(result["input_turns"], 2)
+            self.assertEqual(result["unavailable_gold_ids"], 1)
+            self.assertEqual(result["query_ms"]["n"], 2)
+            self.assertEqual(result["write_batch_ms"]["n"], 1)
+            self.assertEqual(result["recall"]["overall"]["any_at_5"], 1.0)
+            self.assertEqual(result["recall"]["overall"]["all_at_5"], 0.5)
+            self.assertAlmostEqual(result["recall"]["overall"]["micro_evidence_at_5"], 2 / 3)
+
+    def test_isolation_rejects_even_up_loopback(self):
+        with patch.object(offline.subprocess, "check_output") as links:
+            links.return_value = '[{"ifname":"lo","flags":["LOOPBACK","UP"]}]'
+            with self.assertRaisesRegex(ValueError, "unshare"):
+                offline.isolated_network()
+            links.return_value = '[{"ifname":"lo","flags":["LOOPBACK"]}]'
+            self.assertFalse(offline.isolated_network()["loopback_up"])
+
+    def test_p95_is_nearest_rank(self):
+        self.assertEqual(offline.percentiles(list(range(20, 0, -1))), {"n": 20, "p50": 10.5, "p95": 19})
