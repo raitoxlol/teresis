@@ -39,6 +39,7 @@ class EvidenceGraphTests(unittest.TestCase):
         self.assertFalse(G.depends_on("Kestrel listens on port 4400", "Kestrel listens on port 4400 now"))
         self.assertFalse(G.depends_on("My editor is vim", "My editor is now helix"))
         self.assertFalse(G.depends_on("Maya lives in Osaka", "The Osaka office opens at nine"))
+        self.assertFalse(G.depends_on("The API port is 8080", "The billing service port is 8080 behind the proxy"))
 
     def test_write_links_inferred_and_explicit_edges_without_episodes(self):
         basis = self.put("Kestrel listens on port 4400", key="kestrel.port")
@@ -56,6 +57,7 @@ class EvidenceGraphTests(unittest.TestCase):
         self.assertLess(ids.index(new), ids.index(dep))
         revised = next(m for m in hits if m.id == dep).why["revised"]
         self.assertEqual((revised["hops"], revised["by"]), (1, new))
+        self.assertIsNone(revised["basis"])  # the retired basis is not a hit, so its id is not shown
 
     def test_revision_surfaces_replacement_of_basis(self):
         basis = self.put("Our cloud provider is AWS", key="infra.cloud")

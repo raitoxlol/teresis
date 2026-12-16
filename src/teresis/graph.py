@@ -76,8 +76,9 @@ def depends_on(basis: str, content: str, terms: set[str] | None = None) -> bool:
     terms = T.term_set(content) if terms is None else terms
     if not vterms <= terms:
         return False
-    if not (sterms & terms) and not any(ch.isdigit() for t in vterms for ch in t):
-        return False
+    numeric = all(any(ch.isdigit() for ch in t) for t in vterms)
+    if len(sterms & terms) < (min(2, len(sterms)) if numeric else 1):
+        return False  # a bare number is shared by unrelated facts: it needs more of the subject
     if len(terms - sterms - vterms) < 2:
         return False  # a restatement, not a memory that builds on the fact
     own = basis_parts(content)
