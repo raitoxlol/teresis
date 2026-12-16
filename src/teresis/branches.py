@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import sqlite3
 import uuid
@@ -17,6 +18,8 @@ from .clients import is_project_scope
 from .hermes_capture import NATIVE
 from .memory import Memory, RememberResult
 from .schema import _execute_schema
+
+log = logging.getLogger("teresis")
 
 if TYPE_CHECKING:
     from .store import MemoryStore
@@ -338,7 +341,10 @@ class MemoryBranches:
                       (merge_id, self.scope, parent, _dump(undo), _digest(proposed)))
             c.execute("UPDATE memory_branches SET merged=1 WHERE scope=? AND name=?", (self.scope, name))
         if parent == "main" and self.store.embedder is not None:
-            self._index_published(row for mid, row in delta.items() if mid not in target)
+            try:
+                self._index_published(row for mid, row in delta.items() if mid not in target)
+            except Exception as exc:
+                log.warning("could not index published branch memories after merge %s: %s", merge_id, exc)
         return {"status": "merged", "merge_id": merge_id, "target": parent, "changed": len(delta)}
 
     def _index_published(self, rows):

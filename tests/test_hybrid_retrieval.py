@@ -105,6 +105,24 @@ class HybridRetrieval(unittest.TestCase):
         self.assertEqual([m.id for m in self.store.recall("birch", scope=scope, touch=False)], [staged])
         self.assertEqual(self.store.stats()["vectors"], 0)
 
+    def test_branch_merge_returns_rollback_id_if_vector_insert_fails(self):
+        scope = "project/woodland"
+        branches = self.store.branches(scope)
+        branches.fork("task")
+        staged = branches.remember("task", "The grove contains birch trees").id
+        with self.store.transaction() as c:
+            c.execute("CREATE TRIGGER reject_vector BEFORE INSERT ON vectors "
+                      "BEGIN SELECT RAISE(ABORT, 'injected vector failure'); END")
+
+        with self.assertLogs("teresis", "WARNING") as logs:
+            merged = branches.merge("task")
+        self.assertEqual(merged["status"], "merged")
+        self.assertIn("injected vector failure", logs.output[0])
+        self.assertEqual([m.id for m in self.store.recall("birch", scope=scope, touch=False)], [staged])
+        self.assertEqual(self.store.stats()["vectors"], 0)
+        self.assertEqual(branches.rollback(merged["merge_id"])["status"], "rolled_back")
+        self.assertIsNone(self.store.get(staged))
+
     def test_cli_branch_merge_loads_the_configured_encoder(self):
         scope = "project/woodland"
         with TemporaryDirectory() as tmp:
