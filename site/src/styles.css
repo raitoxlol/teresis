@@ -370,7 +370,7 @@ main.page.page > section.compare-section{padding-block:var(--s-9)}
 .page__head p,.compare-lead{max-width:60ch;margin-top:var(--s-4);color:var(--muted);font-size:19px}
 .page .faq{padding-bottom:var(--s-9)}
 .bench{padding-bottom:var(--s-8)}
-#local.bench{scroll-margin-top:calc(var(--nav) + 20px)}
+.page :is(section,article,.repro)[id]{scroll-margin-top:calc(var(--nav) + 20px)}
 #local.bench table{min-width:0}
 #local.bench td{white-space:nowrap}
 @media(max-width:540px){
