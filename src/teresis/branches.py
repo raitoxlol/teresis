@@ -341,14 +341,25 @@ class MemoryBranches:
         for branch in snapshots:
             base, head = json.loads(branch["base"]), json.loads(branch["head"])
             for rows in (base, head):
-                for mid in withdrawn:
-                    rows.pop(mid, None)
                 for mid, before in undo.items():
                     row = rows.get(mid)
-                    if before is not None and row is not None and row["superseded_by"] in withdrawn:
-                        row.update({k: v for k, v in before.items()
-                                    if k not in _ACCESS and row[k] == published[mid][k]})
+                    if before is None or row is None or row["superseded_by"] not in withdrawn:
+                        continue
+                    successor = row["superseded_by"]
+                    superseded_at = row["superseded_at"]
+                    seen = {mid}
+                    while successor in withdrawn and successor in rows and successor not in seen:
+                        seen.add(successor)
+                        link = rows[successor]
+                        successor, superseded_at = link["superseded_by"], link["superseded_at"]
+                    row.update({k: v for k, v in before.items() if k not in _ACCESS and row[k] == published[mid][k]})
+                    if successor in rows and successor not in withdrawn and successor not in seen:
+                        row.update(superseded_by=successor, superseded_at=superseded_at,
+                                   updated_at=max(row["updated_at"], superseded_at or 0))
+                    else:
                         row.update(superseded_by=before["superseded_by"], superseded_at=before["superseded_at"])
+                for mid in withdrawn:
+                    rows.pop(mid, None)
             c.execute("UPDATE memory_branches SET base=?, head=? WHERE scope=? AND name=?",
                       (_dump(base), _dump(head), self.scope, branch["name"]))
 

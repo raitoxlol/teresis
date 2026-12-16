@@ -27,7 +27,9 @@ teresis branch merge codex/task-43 --scope project/atlas
   expansion. A blocked CLI merge exits 1 and reports its reason without publishing any changes.
 - Save the returned `merge_id` for `teresis branch rollback MERGE_ID --scope project/atlas`.
   Rollback is transactional and refuses if the target changed since that merge (ordinary
-  recall bookkeeping does not count). It does not reopen the source branch.
+  recall bookkeeping does not count). It does not reopen the source branch. Later forks keep
+  their staged work: if they replaced a withdrawn version, that replacement still follows
+  the restored predecessor and is subject to the normal merge gates.
 
 **MCP / Hermes:** use `memory_branch` with an `op` (`fork`, `list`, `remember`, `recall`,
 `diff`, `merge`, `rollback` or `delete`), an exact `scope`, and `name` for branch operations.

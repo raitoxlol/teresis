@@ -143,6 +143,23 @@ class MemoryBranchesTest(unittest.TestCase):
         self.assertEqual(self.store.get(incoming).created_at, 4000)
         self.assertEqual(self.branches.rollback(result["merge_id"])["status"], "rolled_back")
 
+    def test_rollback_keeps_later_branch_replacement_linked_to_restored_predecessor(self):
+        old = self.store.remember("Release artifacts use detached signatures.", scope=self.scope).id
+        self.branches.fork("published")
+        withdrawn = self.branches.remember("published", "Wallpapers rotate every weekend.", replaces=old).id
+        merge_id = self.branches.merge("published")["merge_id"]
+        self.branches.fork("later")
+        replacement = self.branches.remember("later", "The handbook describes escalation.", replaces=withdrawn).id
+        self.branches.fork("nested", parent="later")
+        self.assertEqual(self.branches.rollback(merge_id)["status"], "rolled_back")
+        self.assertEqual([m.id for m in self.branches.recall("nested")], [replacement])
+        self.assertEqual(self.branches.diff("nested")["changes"], [])
+        self.assertIsNone(self.store.get(old).superseded_by)
+        self.assertEqual(self.branches.merge("nested")["status"], "merged")
+        self.assertEqual(self.branches.merge("later")["status"], "merged")
+        self.assertEqual(self.store.get(old).superseded_by, replacement)
+        self.assertEqual([m.id for m in self.store.recall(scope=self.scope)], [replacement])
+
     def test_failed_merge_transaction_rolls_back_records_and_branch_metadata(self):
         self.branches.fork("task")
         new = self.branches.remember("task", "The release manifest lists package checksums.").id
