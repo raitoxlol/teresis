@@ -2026,13 +2026,13 @@ class MemoryStore:
                                 and time.monotonic() < deadline and any(getattr(m, "_dense_hit", False) for m in fused)):
                             fused = _consolidation.expand(self, fused, stored_where, stored_params, explain)
                     if fused and time.monotonic() < deadline:
-                        if rerank and len(fused) > 1:
-                            fused = self._rerank(query, fused, explain)
                         scored = fused
             except TimeoutError:
                 pass
             except Exception as exc:
                 log.warning("vector channel unavailable: %s", exc)
+        if rerank and use_vectors and len(scored) > 1:
+            scored = self._rerank(query, scored, explain)
         if w.graph > 0 and scored:
             scored = self._propagate(scored, stored_where, stored_params, explain)
         if w.revision > 0 and scored:

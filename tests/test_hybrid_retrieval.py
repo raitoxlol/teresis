@@ -220,6 +220,19 @@ class HybridRetrieval(unittest.TestCase):
         self.assertEqual([m.id for m in self.recall()], ["dense", "lex"])
         self.store.reranker.rerank.assert_called_once_with("woodland", ["woodland grove", "underwater cave"])
 
+    def test_reranker_runs_on_lexical_fallback_but_not_lexical_only(self):
+        self.put("lex", "woodland grove")
+        self.put("second", "woodland walks in the tall hills")
+        rerank = Mock(return_value=[0.0, 1.0])
+        self.store.reranker = SimpleNamespace(rerank=rerank)
+        control = self.recall(lexical_only=True)
+        self.assertEqual(len(control), 2)
+        rerank.assert_not_called()
+        hits = self.recall()
+        rerank.assert_called_once_with("woodland", [m.content for m in control])
+        self.assertEqual({m.id for m in hits}, {m.id for m in control})
+        self.assertTrue(all("rerank" in m.why and "hybrid" not in m.why for m in hits))
+
     def test_revision_filters_replacements_for_dense_only_hits(self):
         basis = self.store.remember("Backups use AWS", scope="team", key="backup.cloud").id
         dependent = self.store.remember("Recovery reads S3", scope="team", tags=["allowed"],
