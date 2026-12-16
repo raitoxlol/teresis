@@ -2058,8 +2058,9 @@ class MemoryStore:
                 score = min(score, (fix.score or 0.0) * 0.9)  # like a corrected hit: just below what replaced its basis
             m.score = round(score, 6)
             m._revised = {"basis": basis, "hops": hops, "by": by, "doubt": d}  # not stored
-            if explain:
-                m.why = {**(m.why or {}), "revised": m._revised}
+            if explain:  # only ids already among the readable hits; others may be outside the read grants
+                m.why = {**(m.why or {}), "revised": {**m._revised, "basis": basis if basis in by_id else None,
+                                                      "by": by if by in by_id or by == "retracted" else None}}
         scored.sort(key=lambda m: m.score or 0, reverse=True)
         return scored
 
