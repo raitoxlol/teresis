@@ -282,6 +282,13 @@ class MemoryBranches:
                 stale.extend(sorted(self.store._tombstoned(c, (i for i in delta if i not in base and i not in stale))))
             if stale:
                 return {"status": "blocked", "reason": "diverged", "ids": stale}
+            occupied = {r["key"]: i for i, r in target.items()
+                        if r["key"] and _active(delta.get(i, r), now)}
+            duplicate_keys = [{"incoming_id": i, "target_id": occupied[r["key"]]}
+                              for i, r in delta.items()
+                              if i not in target and r["key"] in occupied and _active(r, now)]
+            if duplicate_keys:
+                return {"status": "blocked", "reason": "duplicate_key", "conflicts": duplicate_keys}
             if parent == "main":
                 for i, row in delta.items():
                     prior = target.get(i)

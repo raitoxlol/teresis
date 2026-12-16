@@ -56,6 +56,18 @@ class MemoryBranchesTest(unittest.TestCase):
         self.assertEqual(self.branches.merge("task")["conflicts"], [{"incoming_id": new, "target_id": known}])
         self.assertIsNone(self.store.get(known).superseded_by)
 
+    def test_independent_merges_do_not_duplicate_an_identical_keyed_value(self):
+        self.branches.fork("first")
+        self.branches.fork("second")
+        key = "atlas.backend"
+        first = self.branches.remember("first", "Atlas connects to SQLite.", key=key).id
+        second = self.branches.remember("second", "Atlas connects to SQLite.", key=key).id
+        self.assertEqual(self.branches.merge("first")["status"], "merged")
+        self.assertEqual(self.branches.merge("second"), {"status": "blocked", "reason": "duplicate_key",
+                                                       "conflicts": [{"incoming_id": second, "target_id": first}]})
+        self.assertEqual([m.id for m in self.store.recall(scope=self.scope) if m.key == key], [first])
+        self.assertEqual([d["id"] for d in self.branches.diff("second")["changes"]], [second])
+
     def test_recall_gate_checks_actual_top_k_offline_and_leaves_target_unchanged(self):
         old = self.store.remember("Release artifacts use a detached signature.", scope=self.scope).id
         self.branches.fork("task")
