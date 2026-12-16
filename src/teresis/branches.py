@@ -93,6 +93,22 @@ def _delta(before, after):
             if _semantic(before.get(i)) != _semantic(after.get(i))}
 
 
+def _strip_edges(rows, withdrawn):
+    changed = False
+    for row in rows.values():
+        if row is None or _EDGES not in row:
+            continue
+        previous = row[_EDGES]
+        remaining = [edge for edge in previous if edge[0] not in withdrawn]
+        if len(remaining) != len(previous):
+            changed = True
+            if remaining:
+                row[_EDGES] = remaining
+            else:
+                del row[_EDGES]
+    return changed
+
+
 def _rows(c, scope):
     rows = {r["id"]: dict(r) for r in c.execute(
         "SELECT * FROM memories WHERE scope=? AND kind!='candidate' AND source IS NOT ? ORDER BY rowid",
@@ -411,6 +427,8 @@ class MemoryBranches:
         """, (self.scope, ids, ids)).fetchall()
         for branch in snapshots:
             base, head = json.loads(branch["base"]), json.loads(branch["head"])
+            digest = _digest(head)
+            remaining_digest = _digest({mid: row for mid, row in head.items() if mid not in withdrawn})
             for rows in (base, head):
                 for mid, before in undo.items():
                     row = rows.get(mid)
@@ -431,13 +449,18 @@ class MemoryBranches:
                         row.update(superseded_by=before["superseded_by"], superseded_at=before["superseded_at"])
                 for mid in withdrawn:
                     rows.pop(mid, None)
-                for row in rows.values():
-                    if _EDGES in row:
-                        edges = [edge for edge in row.pop(_EDGES) if edge[0] not in withdrawn]
-                        if edges:
-                            row[_EDGES] = edges
+                _strip_edges(rows, withdrawn)
             c.execute("UPDATE memory_branches SET base=?, head=? WHERE scope=? AND name=?",
                       (_dump(base), _dump(head), self.scope, branch["name"]))
+            if _digest(head) == remaining_digest:
+                c.execute("UPDATE memory_branch_merges SET after_digest=?"
+                          " WHERE scope=? AND target=? AND after_digest=?",
+                          (remaining_digest, self.scope, branch["name"], digest))
+        for merge in c.execute("SELECT id, undo FROM memory_branch_merges WHERE scope=? AND target!='main'",
+                               (self.scope,)).fetchall():
+            saved = json.loads(merge["undo"])
+            if _strip_edges(saved, withdrawn):
+                c.execute("UPDATE memory_branch_merges SET undo=? WHERE id=?", (_dump(saved), merge["id"]))
 
     def rollback(self, merge_id: str) -> dict:
         """Undo a merge only while the target's exact scope has not changed since it."""

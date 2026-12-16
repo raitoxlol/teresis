@@ -125,6 +125,33 @@ class MemoryBranchesTest(unittest.TestCase):
         self.assertIsNotNone(self.store.get(keep))
         self.assertIsNone(self.store.get(new))
 
+    def test_main_rollback_preserves_nested_undo_for_a_dependent_of_the_withdrawn_basis(self):
+        other_basis = self.store.remember("Kestrel listens on port 5500", scope=self.scope).id
+        self.branches.fork("published")
+        withdrawn = self.branches.remember("published", "Kestrel serves traffic on port 4400").id
+        publication = self.branches.merge("published")
+        self.assertEqual(publication["status"], "merged")
+        self.branches.fork("later")
+        text = "The Kestrel health check probes ports 4400 and 5500 every minute"
+        dependent = self.branches.remember("later", text).id
+        self.branches.fork("nested", parent="later")
+        replacement = self.branches.remember("nested", "The runbook now uses a managed service.",
+                                             replaces=dependent).id
+        nested = self.branches.merge("nested")
+        self.assertEqual(nested["status"], "merged")
+        saved = self.store._q("SELECT undo FROM memory_branch_merges WHERE id=?", [nested["merge_id"]])[0][0]
+        self.assertIn(withdrawn, saved)
+        self.assertIn(other_basis, saved)
+
+        self.assertEqual(self.branches.rollback(publication["merge_id"])["status"], "rolled_back")
+        self.assertEqual(self.branches.rollback(nested["merge_id"])["status"], "rolled_back")
+        self.assertEqual({m.id for m in self.branches.recall("later")}, {other_basis, dependent})
+        self.assertNotIn(replacement, [m.id for m in self.branches.recall("later")])
+        self.branches.delete("nested")
+        self.assertEqual(self.branches.merge("later")["status"], "merged")
+        self.assertEqual([r[0] for r in self.store._q("SELECT dst FROM memory_edges WHERE src=?", [dependent])],
+                         [other_basis])
+
     def test_as_of_recall_uses_publication_time_for_branch_replacement(self):
         known = self.store.remember("Release artifacts use detached signatures.", scope=self.scope).id
         self.branches.fork("parent")
