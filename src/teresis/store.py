@@ -17,7 +17,10 @@ import uuid
 from weakref import WeakValueDictionary
 from bisect import bisect_right
 from collections import Counter, OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager
+from contextvars import copy_context
+from copy import copy
 from dataclasses import replace
 from itertools import chain, islice
 from pathlib import Path
@@ -162,6 +165,13 @@ def _ensure_openable(conn: sqlite3.Connection, path: os.PathLike | str | None = 
 # Which rows are live "now" (the one bound value is the current time).
 _LIVE_SQL = ("{a}.superseded_by IS NULL AND {a}.deleted_at IS NULL "
              "AND ({a}.expires_at IS NULL OR {a}.expires_at > ?)")
+_SESSION_SQL = ("m.kind='episode' AND m.scope=? AND json_type(m.meta, '$.session_id') IN ('text','integer') "
+                "AND CAST(json_extract(m.meta, '$.session_id') AS TEXT)=?")
+
+
+def _session_id(meta: dict[str, Any] | None) -> str | None:
+    sid = (meta or {}).get("session_id")
+    return str(sid) if type(sid) in (int, str) and sid != "" else None
 
 
 _ASCII_WORDS = re.compile(r"[a-z0-9]+", re.ASCII)
@@ -269,9 +279,13 @@ class MemoryStore:
                 self.w = replace(self.w, **json.loads(override))
             except (ValueError, TypeError, json.JSONDecodeError) as exc:
                 log.warning("ignoring bad TERESIS_WEIGHTS: %s", exc)
+        if self.embedder and self.w.vector > 0:
+            _embed._numpy()
         self.native_dialogue = None  # bound only by an initialized Hermes profile
         self.clock = clock
         self._lock = threading.RLock()
+        self._vector_executor: ThreadPoolExecutor | None = None
+        self._vector_future: Future[list[list[float]]] | None = None
         self._tx_depth = 0
         self._pending_scrub = False
         self._wal_scrub_pending = False
@@ -455,6 +469,9 @@ class MemoryStore:
 
     def close(self) -> None:
         with self._lock:
+            if self._vector_executor is not None:
+                self._vector_executor.shutdown(wait=False, cancel_futures=True)
+                self._vector_executor = self._vector_future = None
             if self._wal_scrub_pending and not self.read_only:
                 self._checkpoint_truncate()
             self._term_cache.clear()
@@ -616,6 +633,50 @@ class MemoryStore:
             log.warning("embedding failed, storing without vector: %s", exc)
             return None
 
+    def _episode_embedding_text(self, content: str, scope: str, session_id: str, now: float, *,
+                                memory_id: str | None = None, key: str | None = None,
+                                replaces: str | None = None) -> str:
+        boundary = ("m.created_at <= ?" if memory_id is None else
+                    "(m.created_at, m.rowid) < (?, (SELECT rowid FROM memories WHERE id=?))")
+        params = [now] if memory_id is None else [now, memory_id]
+        rows = self._q(
+            f"SELECT m.content FROM memories m WHERE {_SESSION_SQL} AND {_LIVE_SQL.format(a='m')}"
+            f" AND {boundary} AND m.id IS NOT ? AND (? IS NULL OR m.key IS NOT ?)"
+            " AND m.source IS NOT ? ORDER BY m.created_at DESC, m.rowid DESC LIMIT 2",
+            [scope, session_id, now, *params, replaces, key, key, _capture.NATIVE],
+        )
+        return "\n".join([*(_secrets.redact_secrets(r[0])[0] for r in reversed(rows)), content])
+
+    def _invalidate_episode_successors(self, c: sqlite3.Connection, ids: Iterable[str]) -> None:
+        changed = False
+        for mid in ids:
+            row = c.execute(
+                "SELECT rowid, scope, created_at, superseded_at, deleted_at, expires_at, meta"
+                " FROM memories WHERE id=? AND kind='episode' AND source IS NOT ?",
+                [mid, _capture.NATIVE],
+            ).fetchone()
+            if row is None or (sid := _session_id(json.loads(row["meta"]))) is None:
+                continue
+            bounds = [row[field] for field in ("superseded_at", "deleted_at", "expires_at") if row[field] is not None]
+            cutoff = min(bounds, default=math.inf)
+            n = c.execute(
+                "DELETE FROM vectors WHERE memory_id IN ("
+                f"SELECT m.id FROM memories m WHERE {_SESSION_SQL} AND m.source IS NOT ?"
+                " AND (m.created_at, m.rowid) > (?, ?) AND m.created_at <= ?"
+                " AND EXISTS (SELECT 1 FROM vectors WHERE memory_id=m.id)"
+                " AND NOT EXISTS (SELECT 1 FROM memories p"
+                f" WHERE {_SESSION_SQL.replace('m.', 'p.')} AND p.source IS NOT ?"
+                " AND (p.created_at, p.rowid) > (?, ?) AND (p.created_at, p.rowid) < (m.created_at, m.rowid)"
+                " AND (p.superseded_at IS NULL OR p.superseded_at > m.created_at)"
+                " AND (p.deleted_at IS NULL OR p.deleted_at > m.created_at)"
+                " AND (p.expires_at IS NULL OR p.expires_at > m.created_at) LIMIT 1 OFFSET 1))",
+                [row["scope"], sid, _capture.NATIVE, row["created_at"], row["rowid"], cutoff,
+                 row["scope"], sid, _capture.NATIVE, row["created_at"], row["rowid"]],
+            ).rowcount
+            changed |= n > 0
+        if changed:
+            self._vector_index_cache.clear()
+
     # ------------------------------------------------------------------ write
     def branches(self, scope: str = "global"):
         """Open the named memory branches for one exact scope in this database."""
@@ -695,6 +756,10 @@ class MemoryStore:
             blocks.check_length(content, blocks.budget(meta or {}))
         h = T.content_hash(content)
         now = self.clock()
+        session_id = _session_id(meta) if kind == "episode" else None
+        contextual_embedding = bool(self.embedder and session_id is not None and not embedding_owner
+                                    and not quarantine_only and _prepared_embedding is None)
+        embedding_text = None
         # A candidate is never embedded until it is approved, however it is written or edited.
         if embedding_owner or quarantine_only or kind == _prov.CANDIDATE_KIND:
             vec = None
@@ -702,6 +767,12 @@ class MemoryStore:
             clean, vec = _prepared_embedding
             if clean != content:
                 raise ValueError("prepared embedding does not match the stored text")
+        elif contextual_embedding:
+            vec = None
+            if not self._in_write():
+                embedding_text = self._episode_embedding_text(content, scope, session_id, now, key=key or None,
+                                                              replaces=replaces)
+                vec = self._embed_one(embedding_text)
         else:
             vec = self._embed_one(content)
         active, active_params = self._active_sql("m")
@@ -792,6 +863,7 @@ class MemoryStore:
                     _expires_at, _expires_specified = row["expires_at"], True
                 replaced.append(row["id"])
             replaced = list(dict.fromkeys(replaced))
+            self._invalidate_episode_successors(c, replaced)
 
             c.execute(
                 "INSERT INTO memories (id, scope, kind, key, content, tags, meta, source, importance, pinned,"
@@ -807,6 +879,9 @@ class MemoryStore:
                     "UPDATE memories SET superseded_by=?, superseded_at=?, updated_at=max(?, updated_at + 0.001)"
                     " WHERE id=?", [new_id, now, now, rid]
                 )
+            if vec is not None and embedding_text is not None and embedding_text != self._episode_embedding_text(
+                    content, scope, session_id, now, memory_id=new_id):
+                vec = None
             if vec is not None:
                 c.execute(
                     "INSERT INTO vectors(memory_id, model, vec) VALUES (?,?,?)", [new_id, self.embedder.name, vec]
@@ -1164,6 +1239,8 @@ class MemoryStore:
                 "UPDATE memories SET superseded_by=?, superseded_at=?, updated_at=max(?, updated_at + 0.001)"
                 " WHERE id=? AND superseded_by IS NULL AND deleted_at IS NULL",
                 [new_id, (now := self.clock()), now, old_id]).rowcount
+            if n:
+                self._invalidate_episode_successors(c, [old_id])
         return bool(n)
 
     def evaluate_lesson(self, memory_id: str, *, observed: str, exception_present: bool | None = None,
@@ -1215,6 +1292,9 @@ class MemoryStore:
             if memory_id:
                 _check_revision(c, memory_id, expected_revision)
             if not hard:
+                turns = c.execute(f"SELECT id FROM memories WHERE {where} AND deleted_at IS NULL AND kind='episode'",
+                                  params).fetchall()
+                self._invalidate_episode_successors(c, (row[0] for row in turns))
                 return c.execute(
                     f"UPDATE memories SET deleted_at=?, updated_at=max(?, updated_at + 0.001)"
                     f" WHERE {where} AND deleted_at IS NULL",
@@ -1258,6 +1338,7 @@ class MemoryStore:
         doomed = sorted(seen)
         from .branches import purge_forgotten
 
+        self._invalidate_episode_successors(c, doomed)
         purge_forgotten(c, doomed)
         scopes = {i: scope for i in doomed} if scope and not cascade else None
         self._add_tombstones(c, doomed, at=at, scopes=scopes, versions=versions, claims=claims,
@@ -1879,6 +1960,10 @@ class MemoryStore:
         browse_limit = max(k, 200 if budget_tokens else 0)
         if rest is not None:
             browse_limit = max(browse_limit, k * 3, 60)
+        subs = T.sub_queries(query) if query and w.sub_query > 0 else []
+        use_vectors = bool(query and not lexical_only and w.vector > 0 and self.embedder)
+        deadline = time.monotonic() + w.vector_deadline_ms / 1000.0 if use_vectors else 0.0
+        future = self._submit_vector_query([query, *subs]) if use_vectors and w.vector_deadline_ms > 0 else None
         # A pointer is never itself evidence. Resolve through the bound profile only, with
         # the same time, scope, kind and tag predicates as the ordinary search.
         native = []
@@ -1899,36 +1984,13 @@ class MemoryStore:
 
         now = self._read_time() if as_of is None else as_of
         tw = _temporal.parse_time_window(query, now) if w.temporal > 0 else None
-        subs = T.sub_queries(query) if w.sub_query > 0 else []
-
-        qvecs: dict[str, list[float]] = {}
-        if not lexical_only and w.vector > 0 and self.embedder:
-            try:
-                all_q = [query, *subs]
-                # A recall query is user-typed text, so it gets the same scrub as stored content
-                # before it can leave the process: a pasted credential must not reach the embedding
-                # endpoint. Stored vectors are always of redacted content, so redacted queries embed
-                # consistently with them. Keys stay the original text; ranking is unaffected.
-                egress_q = [_secrets.redact_secrets(qt)[0] for qt in all_q]
-                embed = getattr(self.embedder, "embed_query", self.embedder.embed)
-                for qt, vec in zip(all_q, embed(egress_q)):
-                    qvecs[qt] = vec
-            except Exception as exc:
-                log.warning("vector channel unavailable: %s", exc)
-
-        adjustments = (self.retrieval_multipliers() if self.adaptive_retrieval and as_of is None and qvecs
-                       else None)
-        scored = self._rank_once(query, stored_where, stored_params, n, now, tw, qvecs.get(query), explain,
-                                 adjustments)
-        bridge_ready = (self.consolidated_retrieval and self._local_ranking
-                        and any(getattr(m, "_dense_hit", False) for m in scored))
+        scored = self._rank_once(query, stored_where, stored_params, n, now, tw, explain)
         if subs and scored:
             by_id = {m.id: m for m in scored}
             top_full = scored[0].score or 1.0
             sub_n = max(30, k * 2)
             for sq in subs:
-                smems = self._rank_once(sq, stored_where, stored_params, sub_n, now, tw, qvecs.get(sq), explain,
-                                        adjustments)
+                smems = self._rank_once(sq, stored_where, stored_params, sub_n, now, tw, explain)
                 if not smems:
                     continue
                 top_sub = smems[0].score or 1.0
@@ -1941,19 +2003,37 @@ class MemoryStore:
                         by_id[m.id] = m
             scored = sorted(by_id.values(), key=lambda m: m.score or 0, reverse=True)
 
-        if not lexical_only and self.reranker and w.rerank > 0 and len(scored) > 1:
+        rerank = not lexical_only and self.reranker and w.rerank > 0
+        if rerank and not use_vectors and len(scored) > 1:
             scored = self._rerank(query, scored, explain)
 
         if expand_entities and w.entity_hop > 0 and scored:
             scored = self._expand_entities(scored, stored_where, stored_params, k, now, explain)
 
-        if bridge_ready and expand_entities and as_of is None:
-            scored = _consolidation.expand(self, scored, stored_where, stored_params, explain)
-
         if native:
             scored = sorted([*scored, *native], key=lambda m: (m.score or 0, m.created_at, m.id), reverse=True)
         if w.neighbor > 0 and scored:
             scored = self._expand_neighbors(scored, base_where, base_params, k, explain)
+        if future is not None:
+            try:
+                vectors = future.result(timeout=max(0.0, deadline - time.monotonic()))
+                if vectors and any(vectors) and time.monotonic() < deadline:
+                    with self._snapshot():
+                        lexical = self._demote_corrected([copy(m) for m in scored])
+                        fused = self._hybrid_pool(lexical, vectors[0], stored_where, stored_params, k, deadline, explain,
+                                                  adaptive=self.adaptive_retrieval and as_of is None,
+                                                  sub_vectors=list(zip(subs, vectors[1:])))
+                        if (self.consolidated_retrieval and self._local_ranking and expand_entities and as_of is None
+                                and time.monotonic() < deadline and any(getattr(m, "_dense_hit", False) for m in fused)):
+                            fused = _consolidation.expand(self, fused, stored_where, stored_params, explain)
+                    if fused and time.monotonic() < deadline:
+                        scored = fused
+            except TimeoutError:
+                pass
+            except Exception as exc:
+                log.warning("vector channel unavailable: %s", exc)
+        if rerank and use_vectors and len(scored) > 1:
+            scored = self._rerank(query, scored, explain)
         if w.graph > 0 and scored:
             scored = self._propagate(scored, stored_where, stored_params, explain)
         if w.revision > 0 and scored:
@@ -2090,6 +2170,141 @@ class MemoryStore:
         scored.sort(key=lambda m: m.score or 0, reverse=True)
         return scored
 
+    def _submit_vector_query(self, queries: list[str]) -> Future[list[list[float]]] | None:
+        with self._lock:
+            if self._vector_future is not None and not self._vector_future.done():
+                return None
+            if self._vector_executor is None:
+                self._vector_executor = ThreadPoolExecutor(max_workers=1)
+            embedder = self.embedder
+            encode = getattr(embedder, "embed_query", embedder.embed)
+            # Queries can contain pasted credentials. Only scrubbed text can go to the provider.
+            redacted = [_secrets.redact_secrets(q)[0] for q in queries]
+            self._vector_future = self._vector_executor.submit(copy_context().run, encode, redacted)
+            return self._vector_future
+
+    def _hybrid_pool(self, lexical: list[Memory], qvec: Sequence[float], where: str, params: list[Any],
+                     k: int, deadline: float, explain: bool, *, adaptive: bool = False,
+                     sub_vectors: Sequence[tuple[str, Sequence[float]]] = ()) -> list[Memory]:
+        w = self.w
+        model = self.embedder.name
+        pool = max(1, w.hybrid_pool)
+        n = max(pool, k * 3)
+        hits = self._vector_hits(model, qvec, where, params, n, deadline=deadline) if qvec else []
+        dense = {mid: max(0.0, sim) for mid, sim in hits[:pool] if sim >= w.min_cosine}
+        dense_clauses = {}
+        for clause, vector in sub_vectors:
+            if not vector:
+                continue
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            clause_hits = self._vector_hits(model, vector, where, params, n, deadline=deadline)
+            for mid, sim in clause_hits[:pool]:
+                score = max(0.0, sim) * w.sub_query
+                if sim >= w.min_cosine and (mid not in dense or score > dense[mid]):
+                    dense[mid], dense_clauses[mid] = score, clause
+        if dense_clauses:
+            dense = dict(sorted(dense.items(), key=lambda hit: hit[1], reverse=True)[:pool])
+        if not dense:
+            return []
+        head = {m.id: copy(m) for m in lexical[:pool]}
+        max_lex = max((m.score or 0.0 for m in head.values()), default=0.0) or 1.0
+        max_dense = max(dense.values()) or 1.0
+        missing = list(dense.keys() - head.keys())
+        normalized_lex = {mid: (mem.score or 0.0) / max_lex for mid, mem in head.items()}
+        for i in range(0, len(missing), 500):
+            chunk = missing[i:i + 500]
+            rows = self._q(f"SELECT m.* FROM memories m WHERE m.id IN ({','.join('?' * len(chunk))}) AND {where}",
+                           [*chunk, *params])
+            head.update((r["id"], Memory.from_row(r)) for r in rows)
+        if not dense.keys() & head.keys():
+            return []
+        # Lexical hits keep their tie order; dense-only ties keep the vector index's order.
+        alpha = w.hybrid_dense_weight if normalized_lex else 1.0
+        groups = ()
+        adjustments = {}
+        weight = 1.0
+        if adaptive and normalized_lex and any(dense[mid] > 0 for mid in dense.keys() & head.keys()):
+            groups = _retrieval_feedback.groups_for({
+                "vector", *(ch for mid in normalized_lex for ch in getattr(head[mid], "_lexical_mix", {})),
+            })
+            if len(groups) > 1:
+                adjustments = self.retrieval_multipliers()
+                lexical_weights = {group: getattr(w, group) for group in groups if group != "vector"}
+                weight = ((1 - alpha) * sum(v * adjustments.get(g, 1.0) for g, v in lexical_weights.items())
+                          / sum(lexical_weights.values()) + alpha * adjustments.get("vector", 1.0))
+        fused = [head[mid] for mid in dict.fromkeys([*normalized_lex, *dense]) if mid in head]
+        for mem in fused:
+            lex = normalized_lex.get(mem.id, 0.0)
+            sem = dense.get(mem.id, 0.0) / max_dense
+            mix = getattr(mem, "_lexical_mix", {})
+            lex_multiplier = (sum(part * adjustments.get(group, 1.0) for group, part in mix.items())
+                              if adjustments and mix else 1.0)
+            mem.score = ((1 - alpha) * lex * lex_multiplier + alpha * sem * adjustments.get("vector", 1.0)) / weight
+            if self.consolidated_retrieval and sem > 0:
+                mem._dense_hit = True
+            if explain:
+                mem.why = {**(mem.why or {}), "hybrid": {"lexical": lex, "dense": sem}}
+                if mem.id in dense:
+                    mem.why["channels"] = {**mem.why.get("channels", {}), "vector": round(sem, 3)}
+                if len(groups) > 1:
+                    mem.why["adaptive_channels"] = groups
+                if mem.id in dense_clauses:
+                    mem.why["sub_query"] = dense_clauses[mem.id]
+        fused.sort(key=lambda m: m.score or 0.0, reverse=True)
+        if qvec and w.hybrid_neighbor_weight > 0:
+            self._expand_hybrid_neighbors(fused, model, qvec, where, params, k, deadline, explain)
+        # Keep the remaining lexical matches available for large k, packing and rest.
+        seen = {m.id for m in fused}
+        tail_scale = (fused[-1].score or 0.0) / max_lex
+        for mem in lexical[pool:]:
+            if mem.id not in seen:
+                tail = copy(mem)
+                tail.score = (tail.score or 0.0) * tail_scale
+                fused.append(tail)
+        return fused
+
+    def _expand_hybrid_neighbors(self, fused: list[Memory], model: str, qvec: Sequence[float], where: str,
+                                 params: list[Any], k: int, deadline: float, explain: bool) -> None:
+        anchors = [(m, sid, m.score or 0.0) for m in fused[:min(20, max(k, 10))]
+                   if m.kind == "episode" and (sid := _session_id(m.meta)) is not None]
+        if not anchors:
+            return
+        q = _embed.unpack(_embed.pack(qvec))
+        by_id = {m.id: m for m in fused}
+        for anchor, sid, anchor_score in anchors:
+            for op, direction in (("<", "DESC"), (">", "ASC")):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+                rows = self._q(
+                    "SELECT m.*, v.vec AS hybrid_vec FROM memories m LEFT JOIN vectors v "
+                    "ON v.memory_id=m.id AND v.model=? AND length(v.vec)=? AND typeof(v.vec)='blob' "
+                    f"WHERE {_SESSION_SQL} AND (m.created_at, m.rowid) {op} "
+                    f"(?, (SELECT rowid FROM memories WHERE id=?)) AND {where} "
+                    f"ORDER BY m.created_at {direction}, m.rowid {direction} LIMIT 2",
+                    [model, len(q) * 4, anchor.scope, sid, anchor.created_at, anchor.id, *params],
+                )
+                for dist, row in enumerate(rows, 1):
+                    if row["hybrid_vec"] is None:
+                        continue
+                    sim = sum(a * b for a, b in zip(q, _embed.unpack(row["hybrid_vec"])))
+                    if not math.isfinite(sim) or sim <= 0 or sim < self.w.min_cosine:
+                        continue
+                    boost = sim * anchor_score * (0.5 ** (dist - 1)) * self.w.hybrid_neighbor_weight
+                    if boost <= 0:
+                        continue
+                    mid = row["id"]
+                    if mid not in by_id:
+                        mem = by_id[mid] = Memory.from_row(row)
+                        fused.append(mem)
+                    mem = by_id[mid]
+                    mem.score = (mem.score or 0.0) + boost
+                    if explain:
+                        if mem.why is None:
+                            mem.why = {}
+                        mem.why.setdefault("hybrid", {}).setdefault("neighbors", {})[anchor.id] = boost
+        fused.sort(key=lambda m: m.score or 0.0, reverse=True)
+
     @staticmethod
     def _demote_corrected(scored: list[Memory]) -> list[Memory]:
         """A statement whose correction is also a hit ranks just below that correction."""
@@ -2112,9 +2327,7 @@ class MemoryStore:
         n: int,
         now: float,
         tw: _temporal.TimeWindow | None,
-        qvec: Sequence[float] | None,
         explain: bool,
-        adjustments: dict[str, float] | None = None,
     ) -> list[Memory]:
         w = self.w
         # Each channel yields {id: raw_score}; scores are normalized per channel (score / channel max)
@@ -2160,10 +2373,6 @@ class MemoryStore:
             if run_trigram and (tq := T.trigram_query(query, max_grams=24)):
                 channels["trigram"] = self._trigram_scores(tq, idx, base_where, base_params, n)
 
-            if w.vector > 0 and self.embedder and qvec is not None:
-                hits = self._vector_hits(self.embedder.name, qvec, base_where, base_params, n)
-                channels["vector"] = {mid: max(0.0, sim) for mid, sim in hits if sim >= w.min_cosine}
-
             avgdl = idx.avgdl if idx is not None else 20.0
             winners = list(dict.fromkeys(mid for scores in channels.values() for mid in scores))
             for i in range(0, len(winners), 500):
@@ -2181,17 +2390,10 @@ class MemoryStore:
             "phrase": w.fts * 0.14,
             "rm3": w.fts * 0.20,
             "trigram": tri_w,
-            "vector": w.vector,
         }
         live = {ch: s for ch, s in channels.items() if s}
         if not live:
             return []
-        groups = ()
-        if adjustments is not None and live.get("vector"):
-            groups = _retrieval_feedback.groups_for(live)
-            for ch in weights:
-                group = ch if ch in ("trigram", "vector") else "fts"
-                weights[ch] *= adjustments.get(group, 1.0)
         total_w = sum(weights[ch] for ch in live)
         parts: dict[str, dict[str, float]] = {}
         for ch, scores in live.items():
@@ -2219,13 +2421,13 @@ class MemoryStore:
                 * (1 + w.answer_type if asks_time and _STATES_TIME.search(mem.content) else 1.0)
             )
             mem.score = round(score, 6)
-            if self.consolidated_retrieval and p.get("vector", 0) > 0:
-                mem._dense_hit = True
+            if self.adaptive_retrieval and relevance > 0:
+                fts = sum(weights[ch] * v for ch, v in p.items() if ch != "trigram")
+                tri = weights["trigram"] * p.get("trigram", 0.0)
+                mem._lexical_mix = {g: v / (fts + tri) for g, v in (("fts", fts), ("trigram", tri)) if v > 0}
             if explain:
                 mem.why = {"channels": {c: round(v, 3) for c, v in p.items()},
                            "relevance": round(relevance, 4), "recency": round(recency, 4)}
-                if groups:
-                    mem.why["adaptive_channels"] = groups
                 if tw is not None:
                     mem.why["temporal"] = round(tboost, 4)
             scored.append(mem)
@@ -2485,7 +2687,7 @@ class MemoryStore:
             tokenize.close()
 
     def _vector_hits(self, model: str, query: Sequence[float], base_where: str, base_params: list[Any],
-                     k: int) -> list[tuple[str, float]]:
+                     k: int, *, deadline: float) -> list[tuple[str, float]]:
         """Rank matching vectors in this snapshot. Never share a cache across dimensions."""
         slot = None
         if not self._tx_depth:
@@ -2501,13 +2703,25 @@ class MemoryStore:
                     return index.top_k(query, k)
                 slot = None  # This snapshot already exceeded the cache limit.
 
-        rows = self._conn.execute(
+        if time.monotonic() >= deadline:
+            return []
+        cursor = self._conn.execute(
             "SELECT v.memory_id, v.vec FROM vectors v JOIN memories m ON m.id=v.memory_id "
             f"WHERE v.model=? AND length(v.vec)=? AND typeof(v.vec)='blob' AND {base_where}",
             [model, len(query) * 4, *base_params])
-        if slot is None:
-            return _embed.top_k(query, rows, k)
-        hits, index = _embed.rank_vectors(query, rows, k, cache_rows=_classical._INDEX_MAX_ROWS)
+
+        def rows():
+            for row in cursor:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+                yield row
+
+        try:
+            if slot is None:
+                return _embed.top_k(query, rows(), k)
+            hits, index = _embed.rank_vectors(query, rows(), k, cache_rows=_classical._INDEX_MAX_ROWS)
+        finally:
+            cursor.close()
         cache = self._vector_index_cache
         cache[slot] = index
         while len(cache) > 4 or sum(i.nbytes for i in cache.values() if i is not None) > _embed.VECTOR_CACHE_BYTES:
@@ -4155,6 +4369,7 @@ class MemoryStore:
                                 new_sup = None
                         new_del = d.get("deleted_at") if local["deleted_at"] is None else None
                         if new_sup or new_del is not None:
+                            self._invalidate_episode_successors(c, [d["id"]])
                             c.execute(
                                 "UPDATE memories SET superseded_by=COALESCE(superseded_by, ?),"
                                 " superseded_at=COALESCE(superseded_at, ?), deleted_at=COALESCE(deleted_at, ?)"

@@ -209,3 +209,7 @@ class Weights:
     revision: float = 0.6  # share of score removed from a hit whose basis was retired (0 = off)
     dup_jaccard: float = 0.9
     refine_containment: float = 0.9
+    hybrid_dense_weight: float = 0.4
+    hybrid_neighbor_weight: float = 0.15
+    hybrid_pool: int = 50
+    vector_deadline_ms: float = 50.0

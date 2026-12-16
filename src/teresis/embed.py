@@ -2,6 +2,8 @@
 
 Configure with environment variables:
 
+    TERESIS_EMBED=fastembed [TERESIS_EMBED_MODEL=BAAI/bge-small-en-v1.5] [TERESIS_EMBED_PATH=...]
+                           [TERESIS_EMBED_CACHE=...] [TERESIS_EMBED_QUERY_PREFIX=...]
     TERESIS_EMBED=ollama   TERESIS_EMBED_MODEL=nomic-embed-text   [TERESIS_EMBED_URL=http://localhost:11434]
     TERESIS_EMBED=openai   TERESIS_EMBED_MODEL=text-embedding-3-small  TERESIS_EMBED_URL=http://host/v1
                          [TERESIS_EMBED_KEY=...]   (any OpenAI-compatible server: llama.cpp, vLLM, LM Studio)
@@ -19,6 +21,7 @@ from array import array
 from functools import cache
 from ipaddress import ip_address
 from itertools import islice
+from threading import Lock
 from typing import Callable, Iterable, Protocol, Sequence
 
 
@@ -132,11 +135,52 @@ class OpenAIEmbedder:
         return [row["embedding"] for row in sorted(data["data"], key=lambda r: r["index"])]
 
 
+class FastEmbedEmbedder:
+    """Optional local ONNX encoder; model files must already be staged."""
+
+    def __init__(self, model: str = "BAAI/bge-small-en-v1.5", *, specific_model_path: str | None = None,
+                 cache_dir: str | None = None, query_prefix: str | None = None):
+        self.name = f"fastembed:{model}"
+        self._model = model
+        self._model_path, self._cache_dir = specific_model_path, cache_dir
+        self._query_prefix = query_prefix or ""
+        self._encoder = None
+        self._load_lock = Lock()
+
+    def _get_encoder(self):
+        with self._load_lock:
+            if self._encoder is None:
+                from fastembed import TextEmbedding
+
+                self._encoder = TextEmbedding(
+                    model_name=self._model, specific_model_path=self._model_path, cache_dir=self._cache_dir,
+                    local_files_only=True, providers=["CPUExecutionProvider"], threads=2,
+                )
+            return self._encoder
+
+    def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        return [[float(x) for x in vec] for vec in self._get_encoder().passage_embed(texts)]
+
+    def embed_query(self, texts: Sequence[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        queries = [self._query_prefix + text for text in texts]
+        return [[float(x) for x in vec] for vec in self._get_encoder().query_embed(queries)]
+
+
 def from_env() -> Embedder | None:
     kind = os.environ.get("TERESIS_EMBED", "").strip().lower()
     if not kind or kind == "none":
         return None
     model = os.environ.get("TERESIS_EMBED_MODEL")
+    if kind == "fastembed":
+        return FastEmbedEmbedder(
+            model or "BAAI/bge-small-en-v1.5", specific_model_path=os.environ.get("TERESIS_EMBED_PATH") or None,
+            cache_dir=os.environ.get("TERESIS_EMBED_CACHE") or None,
+            query_prefix=os.environ.get("TERESIS_EMBED_QUERY_PREFIX"),
+        )
     if not model:
         raise ValueError("TERESIS_EMBED_MODEL is required when TERESIS_EMBED is set")
     if kind == "ollama":
@@ -272,12 +316,16 @@ class Reranker(Protocol):
 class FastEmbedReranker:
     """Optional local ONNX cross-encoder reranker (requires `pip install fastembed`)."""
 
-    def __init__(self, model: str = "Xenova/ms-marco-MiniLM-L-6-v2"):
+    def __init__(self, model: str = "Xenova/ms-marco-MiniLM-L-6-v2", *, local_files_only: bool = False,
+                 specific_model_path: str | None = None, cache_dir: str | None = None,
+                 threads: int = 2, providers: Sequence[str] | None = None):
         from fastembed.rerank.cross_encoder import TextCrossEncoder  # type: ignore
 
         self.model = model
         self.name = f"fastembed:{model}"
-        self._enc = TextCrossEncoder(model_name=model)
+        self._enc = TextCrossEncoder(model_name=model, local_files_only=local_files_only,
+                                     specific_model_path=specific_model_path, cache_dir=cache_dir,
+                                     threads=threads, providers=list(providers) if providers is not None else None)
 
     def rerank(self, query: str, docs: Sequence[str]) -> list[float]:
         if not docs:

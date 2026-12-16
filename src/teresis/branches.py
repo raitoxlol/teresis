@@ -326,6 +326,8 @@ class MemoryBranches:
             else:
                 fields = [k for k in r if k not in _ACCESS and r[k] != current[i][k]]
                 if fields:
+                    if any(r[field] and field in fields for field in ("superseded_by", "deleted_at")):
+                        self.store._invalidate_episode_successors(c, [i])
                     c.execute(f"UPDATE memories SET {', '.join(k + '=?' for k in fields)} WHERE id=?",
                               [*(r[k] for k in fields), i])
 
