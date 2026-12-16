@@ -2190,7 +2190,10 @@ class MemoryStore:
         model = self.embedder.name
         pool = max(1, w.hybrid_pool)
         n = max(pool, k * 3)
-        hits = self._vector_hits(model, qvec, where, params, n, deadline=deadline) if qvec else []
+        measure_background = bool(lexical and not sub_vectors)
+        hits, background = self._vector_hits(
+            model, qvec, where, params, n, deadline=deadline, measure_background=measure_background,
+        ) if qvec else ([], 0.0)
         dense = {mid: max(0.0, sim) for mid, sim in hits[:pool] if sim >= w.min_cosine}
         dense_clauses = {}
         for clause, vector in sub_vectors:
@@ -2198,7 +2201,7 @@ class MemoryStore:
                 continue
             if time.monotonic() >= deadline:
                 raise TimeoutError
-            clause_hits = self._vector_hits(model, vector, where, params, n, deadline=deadline)
+            clause_hits, _ = self._vector_hits(model, vector, where, params, n, deadline=deadline)
             for mid, sim in clause_hits[:pool]:
                 score = max(0.0, sim) * w.sub_query
                 if sim >= w.min_cosine and (mid not in dense or score > dense[mid]):
@@ -2210,6 +2213,10 @@ class MemoryStore:
         head = {m.id: copy(m) for m in lexical[:pool]}
         max_lex = max((m.score or 0.0 for m in head.values()), default=0.0) or 1.0
         max_dense = max(dense.values()) or 1.0
+        # A shared cosine baseline is not evidence of relevance. Preserve dense-only
+        # ordering and keep raw scores when the visible population has no contrast.
+        floor = background if 0 < background < max_dense - 1e-6 else 0.0
+        dense_range = max_dense - floor
         missing = list(dense.keys() - head.keys())
         normalized_lex = {mid: (mem.score or 0.0) / max_lex for mid, mem in head.items()}
         for i in range(0, len(missing), 500):
@@ -2236,7 +2243,7 @@ class MemoryStore:
         fused = [head[mid] for mid in dict.fromkeys([*normalized_lex, *dense]) if mid in head]
         for mem in fused:
             lex = normalized_lex.get(mem.id, 0.0)
-            sem = dense.get(mem.id, 0.0) / max_dense
+            sem = max(0.0, dense.get(mem.id, 0.0) - floor) / dense_range
             mix = getattr(mem, "_lexical_mix", {})
             lex_multiplier = (sum(part * adjustments.get(group, 1.0) for group, part in mix.items())
                               if adjustments and mix else 1.0)
@@ -2687,7 +2694,8 @@ class MemoryStore:
             tokenize.close()
 
     def _vector_hits(self, model: str, query: Sequence[float], base_where: str, base_params: list[Any],
-                     k: int, *, deadline: float) -> list[tuple[str, float]]:
+                     k: int, *, deadline: float, measure_background: bool = False
+                     ) -> tuple[list[tuple[str, float]], float]:
         """Rank matching vectors in this snapshot. Never share a cache across dimensions."""
         slot = None
         if not self._tx_depth:
@@ -2700,11 +2708,12 @@ class MemoryStore:
                 self._vector_index_cache.move_to_end(slot)
                 index = self._vector_index_cache[slot]
                 if index is not None:
-                    return index.top_k(query, k)
+                    hits, total, count = index.rank(query, k, measure_background=measure_background)
+                    return hits, total / count if count > k else 0.0
                 slot = None  # This snapshot already exceeded the cache limit.
 
         if time.monotonic() >= deadline:
-            return []
+            return [], 0.0
         cursor = self._conn.execute(
             "SELECT v.memory_id, v.vec FROM vectors v JOIN memories m ON m.id=v.memory_id "
             f"WHERE v.model=? AND length(v.vec)=? AND typeof(v.vec)='blob' AND {base_where}",
@@ -2717,16 +2726,19 @@ class MemoryStore:
                 yield row
 
         try:
-            if slot is None:
-                return _embed.top_k(query, rows(), k)
-            hits, index = _embed.rank_vectors(query, rows(), k, cache_rows=_classical._INDEX_MAX_ROWS)
+            hits, index, background = _embed.rank_vectors_with_background(
+                query, rows(), k, cache_rows=0 if slot is None else _classical._INDEX_MAX_ROWS,
+                measure_background=measure_background,
+            )
         finally:
             cursor.close()
+        if slot is None:
+            return hits, background
         cache = self._vector_index_cache
         cache[slot] = index
         while len(cache) > 4 or sum(i.nbytes for i in cache.values() if i is not None) > _embed.VECTOR_CACHE_BYTES:
             cache.popitem(last=False)
-        return hits
+        return hits, background
 
     def _lexical_scores(self, fq, query, idx, n):
         """Share pure lexical work until a change in this visible index. Callers only read the maps."""

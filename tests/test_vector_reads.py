@@ -79,6 +79,18 @@ class VectorReads(unittest.TestCase):
             self.assertEqual(embed.top_k([1, 0], rows, 5), expected)
             self.assertEqual(embed.top_k([1, 0], iter([("bad", b"bad"), *rows]), 5), expected)
 
+    def test_background_includes_finite_cosines_from_all_batches_not_just_the_winners(self):
+        rows = [("invalid", embed.pack([float("nan"), 1])),
+                ("best", embed.pack([1, 0])),
+                ("opposite", embed.pack([-1, 0])),
+                ("other", embed.pack([0.5, 0.8660254038]))]
+        with patch.object(embed, "_BATCH_BYTES", 8):
+            for cache_rows in (0, 2, 20):
+                hits, _, background = embed.rank_vectors_with_background([1, 0], iter(rows), 1,
+                                                                         cache_rows=cache_rows)
+                self.assertEqual(hits, [("best", 1.0)])
+                self.assertAlmostEqual(background, 1 / 6)
+
     def test_a_single_row_tail_never_outranks_identical_vectors_in_the_first_batch(self):
         # Different BLAS kernels for a matrix and a one-row tail can round the same dot
         # product differently. The second read knows the index is too large to retain.
