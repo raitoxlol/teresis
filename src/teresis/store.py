@@ -25,6 +25,7 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from . import classical as _classical
 from . import embed as _embed
+from . import graph as _graph
 from . import entities as _entities
 from . import hermes_capture as _capture
 from . import lessons as _lessons
@@ -801,6 +802,7 @@ class MemoryStore:
             if not quarantine_only and not (kind == _prov.CANDIDATE_KIND and _prov.requires_review(meta, source)):
                 self._link_entities(c, new_id, content, now)
                 self._link_relations(c, new_id, scope, kind, content, meta or {}, source, now)
+                _graph.link(c, new_id, content, scope, kind, meta or {}, now, replaced, active, active_params)
                 if not key and not replaced:
                     self._link_correction(c, new_id, content, scope, active, active_params)
         status = "created" if not replaced else ("refined" if refined else "superseded")
@@ -1926,6 +1928,10 @@ class MemoryStore:
             scored = sorted([*scored, *native], key=lambda m: (m.score or 0, m.created_at, m.id), reverse=True)
         if w.neighbor > 0 and scored:
             scored = self._expand_neighbors(scored, base_where, base_params, k, explain)
+        if w.graph > 0 and scored:
+            scored = self._propagate(scored, stored_where, stored_params, explain)
+        if w.revision > 0 and scored:
+            scored = self._revise(scored, now, explain, stored_where, stored_params)
         scored = self._demote_corrected(scored)
         if w.mmr > 0:
             scored = self._mmr(scored, w.mmr)
@@ -1946,6 +1952,116 @@ class MemoryStore:
             ids = {m.id for m in out}
             rest.extend(m for m in scored if m.id not in ids)
         return out
+
+    def propagate(self, scores: dict[str, float], *, scope: str | Sequence[str] | None = None,
+                  inherit: bool = True, as_of: float | None = None) -> dict[str, float]:
+        """Evidence propagation and belief revision over externally fused scores (e.g. lexical+dense).
+
+        Returns ``scores`` re-scored by two-hop propagation (when ``weights.graph`` > 0) and revision;
+        readable ids only are added. On error or a missed deadline the input comes back unchanged."""
+        active, aparams = self._recall_window(as_of, None, None)
+        scope_sql, sparams = self._scope_filter(scope, inherit)
+        where, params = f"{active} AND {scope_sql} AND m.source IS NOT ?", [*aparams, *sparams, _capture.NATIVE]
+        out = dict(scores)
+        try:
+            if self.w.graph > 0:
+                out = self._graph_scores(out, where, params) or out
+            if self.w.revision > 0 and _graph.has_edges(self._q):
+                now = self._read_time() if as_of is None else as_of
+                for mid, (d, *_rest) in _graph.doubts(self._q, list(out), now).items():
+                    out[mid] = round(out[mid] * (1 - self.w.revision * d), 6)
+        except sqlite3.Error as exc:
+            log.debug("evidence graph skipped: %s", exc)
+            return dict(scores)
+        return out
+
+    def _graph_scores(self, scores: dict[str, float], where: str, params: list[Any]) -> dict[str, float] | None:
+        w = self.w
+        start = time.perf_counter()
+        out = _graph.propagate(self._q, scores, where, params, strength=w.graph, alpha=w.graph_alpha,
+                               n_seeds=w.graph_seeds, gap_s=w.neighbor_gap_s, hub=w.graph_hub,
+                               deadline=start + w.graph_ms / 1000)
+        if out is None:
+            return None
+        return {**scores, **out}
+
+    def _propagate(self, scored: list[Memory], where: str, params: list[Any], explain: bool) -> list[Memory]:
+        """Two-hop evidence propagation from the top hits; unchanged on error or past ``graph_ms``."""
+        by_id = {m.id: m for m in scored}
+        try:
+            new = self._graph_scores({m.id: m.score or 0.0 for m in scored}, where, params)
+        except sqlite3.Error as exc:
+            log.debug("evidence graph skipped: %s", exc)
+            return scored
+        if not new:
+            return scored
+        extra = sorted((mid for mid in new if mid not in by_id), key=lambda mid: -new[mid])[:max(self.w.candidates, 1)]
+        for chunk in (extra[i:i + 400] for i in range(0, len(extra), 400)):
+            for r in self._q(f"SELECT m.* FROM memories m WHERE m.id IN ({','.join('?' * len(chunk))})"
+                             f" AND {where}", [*chunk, *params]):
+                mem = Memory.from_row(r)
+                mem.score = 0.0
+                if explain:
+                    mem.why = {}
+                by_id[mem.id] = mem
+                scored.append(mem)
+        for mid, sc in new.items():
+            mem = by_id.get(mid)
+            if mem is not None and sc > (mem.score or 0.0):
+                if explain:
+                    mem.why = {**(mem.why or {}), "graph": round(sc - (mem.score or 0.0), 6)}
+                mem.score = round(sc, 6)
+        scored.sort(key=lambda m: m.score or 0, reverse=True)
+        return scored
+
+    def _current(self, mid: str, where: str, params: list[Any]) -> Memory | None:
+        """The readable end of ``mid``'s supersession chain."""
+        for _ in range(8):
+            row = self._q("SELECT superseded_by FROM memories WHERE id=?", [mid])
+            if not row or not row[0][0]:
+                break
+            mid = row[0][0]
+        rows = self._q(f"SELECT m.* FROM memories m WHERE m.id=? AND {where}", [mid, *params])
+        return Memory.from_row(rows[0]) if rows else None
+
+    def _revise(self, scored: list[Memory], now: float, explain: bool, where: str = "",
+                params: list[Any] | None = None) -> list[Memory]:
+        """Belief revision: a hit resting on a superseded, corrected or retracted basis loses rank."""
+        try:
+            if not _graph.has_edges(self._q):
+                return scored
+            found = _graph.doubts(self._q, [m.id for m in scored[:200]], now)
+        except sqlite3.Error as exc:
+            log.debug("belief revision skipped: %s", exc)
+            return scored
+        if not found:
+            return scored
+        by_id = {m.id: m for m in scored}
+        for m in list(scored):
+            hit = found.get(m.id)
+            if hit is None:
+                continue
+            d, basis, hops, by = hit
+            if where and hops == 1 and by not in by_id and by != "retracted":
+                current = self._current(by, where, params or [])
+                if current is not None and current.id not in by_id:
+                    current.score = round((m.score or 0.0) * 0.95, 6)  # what replaced the basis surfaces with it
+                    if explain:
+                        current.why = {"replaces_basis_of": m.id}
+                    scored.append(current)
+                    by_id[current.id] = current
+                if current is not None:
+                    by = current.id
+            score = (m.score or 0.0) * (1 - self.w.revision * d)
+            fix = by_id.get(by)
+            if fix is not None and fix.id != m.id and hops == 1:
+                score = min(score, (fix.score or 0.0) * 0.9)  # like a corrected hit: just below what replaced its basis
+            m.score = round(score, 6)
+            m._revised = {"basis": basis, "hops": hops, "by": by, "doubt": d}  # not stored
+            if explain:
+                m.why = {**(m.why or {}), "revised": m._revised}
+        scored.sort(key=lambda m: m.score or 0, reverse=True)
+        return scored
 
     @staticmethod
     def _demote_corrected(scored: list[Memory]) -> list[Memory]:

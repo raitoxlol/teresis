@@ -201,5 +201,11 @@ class Weights:
     entity_min_mentions: int = 2  # inferred entity must appear in this many memories to be traversed
     neighbor: float = 0.8  # scale for the turns just before/after a matching episode (0 = off)
     neighbor_gap_s: float = 3600.0  # a neighbour turn must be this close in time (and in the same session)
+    graph: float = 0.0  # two-hop evidence propagation strength (0 = off), see teresis.graph
+    graph_seeds: int = 20  # top hits that seed propagation
+    graph_alpha: float = 0.5  # restart probability of the truncated personalized PageRank
+    graph_hub: int = 24  # entities linking more memories than this are not traversed
+    graph_ms: float = 25.0  # propagation deadline; past it the ranking is returned unchanged
+    revision: float = 0.6  # share of score removed from a hit whose basis was retired (0 = off)
     dup_jaccard: float = 0.9
     refine_containment: float = 0.9
