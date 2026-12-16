@@ -26,6 +26,11 @@ export const HOME_FAQ = [
     a: 'No. Teresis saves and searches facts on a laptop CPU with SQLite. It makes no LLM calls to save a fact. Optional embeddings can help when a question uses different words from the saved text.',
     link: {label: 'Run memory without a model', href: 'memory-without-llm'},
   },
+  {
+    q: 'Can Teresis run hybrid search fully offline?',
+    a: 'Yes, from a source checkout of `main`. Set `TERESIS_EMBED=fastembed` with BGE-small ONNX files staged on disk. Dense hits that miss the 50 ms deadline are dropped and the SQLite lexical results stand. In the repository LoCoMo test, recall_any@5 rose from 70.18% to 76.89%.',
+    link: {label: 'See the offline benchmarks', href: 'benchmarks#architecture'},
+  },
 ];
 
 export const FAQ: {q: string; a: string; link?: {label: string; href: string}}[] = [

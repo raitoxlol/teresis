@@ -12,7 +12,7 @@ if (!template.includes(rootMarker)) {
 }
 
 const serverEntry = pathToFileURL(resolve(root, 'dist-server/entry-server.js')).href;
-const {renderHome, renderCompare, renderBenchmarks, renderQuestions, renderAnswer, ANSWERS, FAQ, HOME_FAQ, WHAT_IS, RELEASE} = await import(serverEntry);
+const {renderHome, renderCompare, renderBenchmarks, renderQuestions, renderAnswer, ANSWERS, FAQ, HOME_FAQ, WHAT_IS, RELEASE, ARCH_TABLES, BENCH_FAQ, PARTS, REPRO} = await import(serverEntry);
 const asFaq = (items) => items.map(({q, a}) => ({question: q, answer: a.replace(/`/g, '')}));
 
 function inject(templateHtml, appHtml) {
@@ -38,10 +38,19 @@ const homeTitle = template.match(/<title>([^<]+)<\/title>/)?.[1];
 const homeDescription = template.match(/<meta name="description" content="([^"]+)">/)?.[1];
 if (!homeTitle || !homeDescription) throw new Error('Missing home page title or description');
 const pageUrls = new Set([HOME_URL]);
+const BENCHMARKS_URL = `${SITE}/benchmarks`;
+const BENCHMARKS_MODIFIED = '2026-12-16';
+const stripTicks = (text) => text.replace(/`/g, '');
+const FEATURES = [
+  'Local SQLite FTS5 search with no model or API key',
+  'Zero LLM calls when saving a memory',
+  ...PARTS.map((part) => `${part.title}: ${stripTicks(part.facts.join('; '))}`),
+  'MCP server for Claude Code, Codex and Cursor; memory provider for Hermes Agent',
+];
 
 // One graph per page: the page itself, plus the application and its source code, which keep
 // stable ids so both pages describe the same entities.
-function jsonLd({url, name, description, faq}) {
+function jsonLd({url, name, description, faq, extra = []}) {
   const graph = [
     {
       '@type': 'WebPage',
@@ -70,12 +79,13 @@ function jsonLd({url, name, description, faq}) {
       downloadUrl: RELEASE.url,
       installUrl: `${HOME_URL}#install`,
       sameAs: [GITHUB, 'https://hermesagent.com/marketplace/teresis'],
+      featureList: FEATURES,
     },
     {
       '@type': 'SoftwareSourceCode',
       '@id': `${GITHUB}#source`,
       name: 'Teresis',
-      description: 'Source code for Teresis, a local, zero-dependency long-term memory provider for AI agents built on SQLite FTS5 with optional vectors and an MCP server.',
+      description: 'Source code for Teresis, a local, zero-dependency long-term memory provider for AI agents: one SQLite file with FTS5, optional offline ONNX vectors behind a 50 ms lexical fallback, a zero-LLM evidence graph, memory branches and an MCP server.',
       codeRepository: GITHUB,
       url: GITHUB,
       programmingLanguage: 'Python',
@@ -98,6 +108,18 @@ function jsonLd({url, name, description, faq}) {
       about: {'@id': `${SITE}#software`},
     });
   }
+  if (url !== HOME_URL) {
+    graph[0].breadcrumb = {'@id': `${url}#breadcrumb`};
+    graph.push({
+      '@type': 'BreadcrumbList',
+      '@id': `${url}#breadcrumb`,
+      itemListElement: [
+        {'@type': 'ListItem', position: 1, name: 'Teresis', item: HOME_URL},
+        {'@type': 'ListItem', position: 2, name, item: url},
+      ],
+    });
+  }
+  graph.push(...extra);
   if (faq) {
     graph.push({
       '@type': 'FAQPage',
@@ -128,7 +150,7 @@ const copyScript = `<script>document.addEventListener('click',async(e)=>{const b
 
 // A static page under /teresis/<slug>: its own title, description and canonical, the shared
 // JSON-LD graph, and no React bundle. Public enhancement scripts (navigation, forms) remain.
-function staticPage({slug, title, description, appHtml, faq, copy}) {
+function staticPage({slug, title, description, appHtml, faq, copy, extra}) {
   const url = `${SITE}/${slug}`;
   if (pageUrls.has(url)) throw new Error(`Duplicate page URL: ${url}`);
   pageUrls.add(url);
@@ -145,7 +167,7 @@ function staticPage({slug, title, description, appHtml, faq, copy}) {
     [`<link rel="canonical" href="${HOME_URL}">`, `<link rel="canonical" href="${url}">`],
     [`<meta property="og:url" content="${HOME_URL}">`, `<meta property="og:url" content="${url}">`],
   ], slug);
-  html = addHead(html, jsonLd({url, name: title, description, faq}));
+  html = addHead(html, jsonLd({url, name: title, description, faq, extra}));
   const before = html;
   html = html.replace(/\n?\s*<script type="module" crossorigin src="\/teresis\/app\/index-[^"]+\.js"><\/script>/, '');
   if (html === before) throw new Error(`${slug}: React bundle tag not found`);
@@ -165,11 +187,63 @@ const compareTitle = 'Teresis vs Mem0, Zep, Basic Memory and Hermes memory plugi
 const compareDescription = 'Compare free local agent memory with hosted tools. See which tools store notes, track changing facts or extract memories, with two retrieval tests.';
 const comparePath = staticPage({slug: 'compare', title: compareTitle, description: compareDescription, appHtml: renderCompare()});
 
+// Each architecture table is a Dataset whose distribution is the write-up it was copied from, and
+// the page is a TechArticle whose reproduction steps are a HowTo, so answer engines can cite both.
+const benchmarksTitle = 'Teresis benchmarks: offline hybrid recall, belief revision and LoCoMo';
+const benchmarksDescription = 'Reproducible LoCoMo recall, latency and RSS for one-file SQLite agent memory: offline hybrid search with a 50 ms lexical fallback, zero-LLM belief revision and branches.';
+const benchmarksExtra = [
+  {
+    '@type': 'TechArticle',
+    '@id': `${BENCHMARKS_URL}#article`,
+    headline: benchmarksTitle,
+    description: benchmarksDescription,
+    url: BENCHMARKS_URL,
+    inLanguage: 'en',
+    dateModified: BENCHMARKS_MODIFIED,
+    isPartOf: {'@id': `${BENCHMARKS_URL}#webpage`},
+    about: {'@id': `${HOME_URL}#software`},
+    proficiencyLevel: 'Expert',
+    dependencies: 'Linux, Python 3.12, fastembed 0.10.0, onnxruntime 1.32.0, numpy 2.5.5',
+    hasPart: ARCH_TABLES.map((table) => ({'@id': `${BENCHMARKS_URL}#${table.id}`})),
+    citation: [...new Set(ARCH_TABLES.map((table) => table.source.href))],
+  },
+  ...ARCH_TABLES.map((table) => ({
+    '@type': 'Dataset',
+    '@id': `${BENCHMARKS_URL}#${table.id}`,
+    name: `Teresis: ${table.title}`,
+    description: stripTicks(table.note),
+    url: `${BENCHMARKS_URL}#${table.id}`,
+    creator: {'@type': 'Organization', name: 'Teresis contributors', url: GITHUB},
+    license: 'https://www.apache.org/licenses/LICENSE-2.0',
+    isAccessibleForFree: true,
+    isBasedOn: table.source.href,
+    variableMeasured: table.columns.slice(1),
+    measurementTechnique: stripTicks(REPRO.find((step) => step.id === table.repro).code),
+    distribution: {'@type': 'DataDownload', encodingFormat: 'text/markdown', contentUrl: table.source.href},
+  })),
+  {
+    '@type': 'HowTo',
+    '@id': `${BENCHMARKS_URL}#reproduce`,
+    name: 'Reproduce the Teresis offline benchmarks',
+    url: `${BENCHMARKS_URL}#reproduce`,
+    tool: ['Python 3.12', 'SQLite FTS5', 'BGE-small ONNX (BAAI/bge-small-en-v1.5)'],
+    step: REPRO.map((step, index) => ({
+      '@type': 'HowToStep',
+      position: index + 1,
+      name: step.label,
+      url: `${BENCHMARKS_URL}#${step.id}`,
+      text: step.code,
+    })),
+  },
+];
 const benchmarksPath = staticPage({
   slug: 'benchmarks',
-  title: 'Teresis benchmarks: retrieval, answer accuracy and corrections',
-  description: 'LoCoMo and LongMemEval retrieval, LoCoMo answer accuracy, corrections and a 200-fact end-to-end run for Teresis and other agent memory systems, with the limits of each.',
+  title: benchmarksTitle,
+  description: benchmarksDescription,
   appHtml: renderBenchmarks(),
+  faq: asFaq(BENCH_FAQ),
+  copy: true,
+  extra: benchmarksExtra,
 });
 const questionsPath = staticPage({
   slug: 'questions',
@@ -183,6 +257,8 @@ const checks = [
   [templatePath, 'Tell Hermes once'],
   [comparePath, 'How does Teresis compare with other memory tools?'],
   [benchmarksPath, 'LoCoMo retrieval'],
+  [benchmarksPath, 'Offline hybrid retrieval on LoCoMo'],
+  ...REPRO.map((step) => [benchmarksPath, escapeAttr(step.code).replace(/'/g, '&#x27;')]),
   [questionsPath, 'Does Teresis send my data anywhere?'],
 ];
 for (const page of ANSWERS) {
@@ -222,4 +298,5 @@ for (const file of ['llms.txt', 'llms-full.txt']) {
   if (!text.includes(RELEASE.url) || !text.includes(RELEASE.date)) throw new Error(`Update the release link in ${file} to ${RELEASE.version}`);
 }
 
-console.log(`Prerendered ${checks.length} pages: ${checks.map(([file]) => file.replace(`${root}/`, '')).join(', ')}`);
+const builtPages = [...new Set(checks.map(([file]) => file.replace(`${root}/`, '')))];
+console.log(`Prerendered ${builtPages.length} pages: ${builtPages.join(', ')}`);
