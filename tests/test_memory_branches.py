@@ -97,6 +97,22 @@ class MemoryBranchesTest(unittest.TestCase):
         self.assertIsNotNone(self.store.get(new))
         self.assertIsNotNone(self.store.get(other))
 
+    def test_rollback_preserves_unrelated_work_in_later_forks(self):
+        old = self.store.remember("Release artifacts use detached signatures.", scope=self.scope).id
+        self.branches.fork("published")
+        new = self.branches.remember("published", "Wallpapers rotate every weekend.", replaces=old).id
+        merge_id = self.branches.merge("published")["merge_id"]
+        self.branches.fork("later")
+        self.branches.fork("nested", parent="later")
+        keep = self.branches.remember("nested", "The handbook describes escalation.").id
+        self.assertEqual(self.branches.rollback(merge_id)["status"], "rolled_back")
+        self.assertEqual({m.id for m in self.branches.recall("nested")}, {old, keep})
+        self.assertEqual([d["id"] for d in self.branches.diff("nested")["changes"]], [keep])
+        self.assertEqual(self.branches.merge("nested")["status"], "merged")
+        self.assertEqual(self.branches.merge("later")["status"], "merged")
+        self.assertIsNotNone(self.store.get(keep))
+        self.assertIsNone(self.store.get(new))
+
     def test_failed_merge_transaction_rolls_back_records_and_branch_metadata(self):
         self.branches.fork("task")
         new = self.branches.remember("task", "The release manifest lists package checksums.").id

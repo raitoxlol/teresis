@@ -314,6 +314,29 @@ class MemoryBranches:
                     c.execute(f"UPDATE memories SET {', '.join(k + '=?' for k in fields)} WHERE id=?",
                               [*(r[k] for k in fields), i])
 
+    def _withdraw(self, c, inserted, undo, published):
+        """Remove rolled-back rows from snapshots without deleting unrelated branch work."""
+        withdrawn = set(inserted)
+        ids = _dump(inserted)
+        snapshots = c.execute("""
+            SELECT name, base, head FROM memory_branches b WHERE scope=? AND (
+                EXISTS (SELECT 1 FROM json_each(b.base) WHERE key IN (SELECT value FROM json_each(?)))
+                OR EXISTS (SELECT 1 FROM json_each(b.head) WHERE key IN (SELECT value FROM json_each(?))))
+        """, (self.scope, ids, ids)).fetchall()
+        for branch in snapshots:
+            base, head = json.loads(branch["base"]), json.loads(branch["head"])
+            for rows in (base, head):
+                for mid in withdrawn:
+                    rows.pop(mid, None)
+                for mid, before in undo.items():
+                    row = rows.get(mid)
+                    if before is not None and row is not None and row["superseded_by"] in withdrawn:
+                        row.update({k: v for k, v in before.items()
+                                    if k not in _ACCESS and row[k] == published[mid][k]})
+                        row.update(superseded_by=before["superseded_by"], superseded_at=before["superseded_at"])
+            c.execute("UPDATE memory_branches SET base=?, head=? WHERE scope=? AND name=?",
+                      (_dump(base), _dump(head), self.scope, branch["name"]))
+
     def rollback(self, merge_id: str) -> dict:
         """Undo a merge only while the target's exact scope has not changed since it."""
         with self.store.transaction() as c:
@@ -330,6 +353,7 @@ class MemoryBranches:
                 self._apply_main(c, undo, rows)
                 inserted = [i for i, row in undo.items() if row is None]
                 if inserted:
+                    self._withdraw(c, inserted, undo, rows)
                     self.store._hard_delete(c, inserted, cascade=False)
             else:
                 self._save(c, target, {i: r for i, r in {**rows, **undo}.items() if r is not None})
