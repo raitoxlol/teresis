@@ -260,6 +260,42 @@ class HybridRetrieval(unittest.TestCase):
         pure = self.store.recall("unmatched", scope="team", touch=False)
         self.assertEqual([(m.id, m.score) for m in pure], [("dense", 1.0)])
 
+    def test_common_dense_similarity_does_not_masquerade_as_hybrid_evidence(self):
+        self.store.w.hybrid_pool = 3
+        self.put("lex", "woodland grove")
+        self.put("strong", "underwater cave", [1, 0])
+        self.put("ordinary", "mountain summit", [0.8, 0.6])
+        for i in range(15):
+            self.put(f"background-{i}", f"unrelated {i}", [0.75, 0.661437828])
+        self.put("foreign", "another scope", [-1, 0], scope="other")
+        for _ in range(2):
+            hits = {m.id: m for m in self.recall(k=5)}
+            self.assertAlmostEqual(hits["strong"].why["hybrid"]["dense"], 1.0)
+            self.assertLess(hits["ordinary"].why["hybrid"]["dense"], 0.2)
+        pure = self.store.recall("unmatched", scope="team", touch=False, explain=True)
+        self.assertAlmostEqual(pure[1].why["hybrid"]["dense"], 0.8)
+
+    def test_zero_contrast_correction_keeps_the_last_recall_slot(self):
+        self.store.w.hybrid_pool = 2
+        self.put("lex", "woodland grove")
+        self.put("stale", "underwater cave", [0.95, 0.3122499])
+        self.put("fix", "mountain summit", [0.6, 0.8])
+        self.store.update("stale", meta={"corrected_by": "fix"})
+        for i in range(8):
+            self.put(f"background-{i}", f"unrelated {i}", [0.59, 0.807403])
+        self.assertEqual([m.id for m in self.recall(k=2)], ["lex", "fix"])
+
+    def test_background_is_independent_of_requested_result_count(self):
+        self.store.w.hybrid_pool = 2
+        self.put("lex", "woodland grove")
+        self.put("strong", "underwater cave", [1, 0])
+        self.put("ordinary", "mountain summit", [0.8, 0.6])
+        for i in range(8):
+            self.put(f"background-{i}", f"unrelated {i}", [0.75, 0.661437828])
+        for k in (5, 2, 5):
+            hits = {m.id: m for m in self.recall(k=k, budget_tokens=100, defer_budget=True)}
+            self.assertAlmostEqual(hits["ordinary"].why["hybrid"]["dense"], 1 / 11, places=6)
+
     def test_hybrid_neighbors_are_bounded_by_visible_version_scope_session_and_position(self):
         self.store.w.hybrid_pool = 1
         self.put("far", "Far back", [0.8, 0.6], at=993, session="same", tags=["allowed"])
@@ -356,7 +392,7 @@ class HybridRetrieval(unittest.TestCase):
         self.encoder.embed_query.return_value = [[0, 0, 1], [], []]
         self.assertEqual(self.store.recall(query, scope="team", tags=["visible"], touch=False), [])
         self.encoder.embed_query.return_value = [[0, 0, 1], [1, 0, 0], [0, 1, 0]]
-        with patch.object(self.store, "_vector_hits", side_effect=[[], [("forest", 1.0)], TimeoutError]):
+        with patch.object(self.store, "_vector_hits", side_effect=[([], 0.0), ([("forest", 1.0)], 0.0), TimeoutError]):
             self.assertEqual(self.store.recall(query, scope="team", tags=["visible"], touch=False), [])
 
     def test_revision_filters_replacements_for_dense_only_hits(self):

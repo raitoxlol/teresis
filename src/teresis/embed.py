@@ -256,15 +256,22 @@ class VectorIndex:
         return len(self.mids) * self.dim * 4
 
     def top_k(self, query: Sequence[float], k: int) -> list[tuple[str, float]]:
+        return self.rank(query, k)[0]
+
+    def rank(self, query: Sequence[float], k: int, *, measure_background: bool = False
+             ) -> tuple[list[tuple[str, float]], float, int]:
         if not self.mids or k <= 0 or len(query) != self.dim:
-            return []
+            return [], 0.0, 0
         q = unpack(pack(query))
         if self._mat is not None:
             np = _numpy()
             # Batch one-row products so a short final batch uses the same reduction as
             # every earlier row. A single matrix product can round identical rows differently.
             sims = (self._mat[:, None, :] @ np.frombuffer(q, dtype=np.float32)).ravel()
-            sims[~np.isfinite(sims)] = -np.inf
+            finite = np.isfinite(sims)
+            count = int(np.count_nonzero(finite)) if measure_background else 0
+            total = float(sims.sum(where=finite, dtype=np.float64)) if count else 0.0
+            sims[~finite] = -np.inf
             if k < len(self.mids):
                 # Break ties in input order, including ties across batches.
                 threshold = np.partition(sims, -k)[-k]
@@ -274,30 +281,55 @@ class VectorIndex:
                 order = best[np.argsort(-sims[best], kind="stable")]
             else:
                 order = np.argsort(-sims, kind="stable")
-            return [(self.mids[i], float(sims[i])) for i in order if math.isfinite(sims[i])]
+            hits = [(self.mids[i], float(sims[i])) for i in order if math.isfinite(sims[i])]
+            return hits, total, count
         mul = operator.mul
-        scored = ((mid, sum(map(mul, q, v))) for mid, v in zip(self.mids, self._vecs))
-        return heapq.nlargest(k, (r for r in scored if math.isfinite(r[1])), key=operator.itemgetter(1))
+        total = 0.0
+        count = 0
+
+        def scored():
+            nonlocal total, count
+            for mid, vec in zip(self.mids, self._vecs):
+                sim = sum(map(mul, q, vec))
+                if math.isfinite(sim):
+                    if measure_background:
+                        total += sim
+                        count += 1
+                    yield mid, sim
+
+        return heapq.nlargest(k, scored(), key=operator.itemgetter(1)), total, count
 
 
 def rank_vectors(query: Sequence[float], rows: Iterable[tuple[str, bytes]], k: int, *,
                  cache_rows: int) -> tuple[list[tuple[str, float]], VectorIndex | None]:
+    hits, index, _ = rank_vectors_with_background(query, rows, k, cache_rows=cache_rows, measure_background=False)
+    return hits, index
+
+
+def rank_vectors_with_background(query: Sequence[float], rows: Iterable[tuple[str, bytes]], k: int, *,
+                                 cache_rows: int, measure_background: bool = True
+                                 ) -> tuple[list[tuple[str, float]], VectorIndex | None, float]:
     """Read one cursor. Retain a fitting index, otherwise keep just each batch's winners."""
     width = len(query) * 4
     if not width or k <= 0:
-        return [], None
+        return [], None, 0.0
     valid = ((mid, blob) for mid, blob in rows if isinstance(blob, bytes) and len(blob) == width)
     hits = []
+    total = 0.0
+    count = 0
     limit = min(cache_rows, VECTOR_CACHE_BYTES // width)
     while True:
         size = limit or max(1, min(4096, _BATCH_BYTES // width))
         index = VectorIndex(islice(valid, size + 1))
-        batch = index.top_k(query, k)
+        batch, subtotal, n = index.rank(query, k, measure_background=measure_background)
+        total += subtotal
+        count += n
+        background = total / count if count > k else 0.0
         if limit and len(index.mids) <= limit:
-            return batch, index
+            return batch, index, background
         hits = sorted(hits + batch, key=operator.itemgetter(1), reverse=True)[:k]
         if len(index.mids) <= size:
-            return hits, None
+            return hits, None, background
         del index
         limit = 0
 
