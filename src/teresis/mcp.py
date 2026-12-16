@@ -1275,6 +1275,8 @@ class Server:
             content = a["content"]
             if not isinstance(content, str):
                 raise ValueError("content must be a string")
+            if hit := _threats.first_threat(content):
+                raise ValueError(_threats.rejection_message(hit))
             result = branches.remember(a["name"], content, key=_opt_str(a.get("key")), tags=tags,
                                        kind=_opt_str(a.get("kind")) or "fact",
                                        importance=_importance(a.get("importance", 0.5)),
