@@ -1,0 +1,650 @@
+{
+  "benchmark": "fair-eval-offline-locomo-v1",
+  "source_revision": "cab07c5ec7f73cd49b8651d0e0198a3ff56ee8b8",
+  "source_sha256": {
+    "bench/fair_eval_offline.py": "3bcd441ef98beb9b0f5dfeccfa5b6c0fb59d16298c8bf5ab02a9a067aa8c2155",
+    "bench/fair_eval.py": "e3c88f51945a788b7b8fb54fc07008066a1103ad3bf8fc58bbef91e12bd8ce7b",
+    "bench/compare.py": "16461037d1fefdbc7ab1a60e5ac496420e30b4d8788eef0200a42ad660775c6c"
+  },
+  "fixture_sha256": "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4",
+  "machine": {
+    "platform": "Linux-6.8.0-1060-aws-x86_64-with-glibc2.35",
+    "cpu": "Intel(R) Xeon(R) Processor",
+    "logical_cpus_available": 4,
+    "memory": "16367832 kB",
+    "python": "3.12.16",
+    "sqlite": "3.37.2"
+  },
+  "packages": {
+    "PyPika": "0.51.1",
+    "PyYAML": "6.0.5",
+    "Pygments": "2.21.0",
+    "aiohappyeyeballs": "2.7.1",
+    "aiohttp": "3.14.5",
+    "aiohttp-retry": "2.9.1",
+    "aiosignal": "1.4.0",
+    "annotated-doc": "0.0.7",
+    "annotated-types": "0.8.0",
+    "anyio": "4.16.0",
+    "attrs": "26.1.0",
+    "backoff": "2.2.1",
+    "bcrypt": "5.1.0",
+    "build": "1.6.1",
+    "certifi": "2026.11.20",
+    "charset-normalizer": "3.5.3",
+    "chromadb": "1.5.2",
+    "click": "8.5.1",
+    "deprecation": "2.1.0",
+    "distro": "1.9.0",
+    "durationpy": "0.12",
+    "fastembed": "0.8.0",
+    "filelock": "4.6.1",
+    "flatbuffers": "26.12.11",
+    "frozenlist": "1.8.0",
+    "fsspec": "2026.9.0",
+    "googleapis-common-protos": "1.76.0",
+    "grpcio": "1.86.1",
+    "h11": "0.16.0",
+    "hf-xet": "1.8.2",
+    "httpcore": "1.0.9",
+    "httptools": "0.9.0",
+    "httpx": "0.29.0",
+    "huggingface_hub": "1.33.0",
+    "idna": "3.22",
+    "importlib_resources": "7.1.0",
+    "jsonschema": "4.26.0",
+    "jsonschema-specifications": "2025.9.1",
+    "kubernetes": "37.0.3",
+    "lance-namespace": "0.13.0",
+    "lance-namespace-urllib3-client": "0.13.0",
+    "lancedb": "0.29.2",
+    "loguru": "0.7.3",
+    "markdown-it-py": "4.3.0",
+    "mdurl": "0.1.2",
+    "mmh3": "5.3.2",
+    "multidict": "7.3.0",
+    "numpy": "2.4.1",
+    "oauthlib": "4.0.1",
+    "onnxruntime": "1.32.0",
+    "opentelemetry-api": "1.46.1",
+    "opentelemetry-exporter-otlp-common": "0.67b1",
+    "opentelemetry-exporter-otlp-proto-common": "1.46.1",
+    "opentelemetry-exporter-otlp-proto-grpc": "1.46.1",
+    "opentelemetry-proto": "1.46.1",
+    "opentelemetry-sdk": "1.46.1",
+    "opentelemetry-semantic-conventions": "0.67b1",
+    "orjson": "3.13.0",
+    "overrides": "7.7.0",
+    "packaging": "26.4",
+    "pillow": "12.3.0",
+    "posthog": "5.4.0",
+    "propcache": "0.5.4",
+    "protobuf": "7.37.0",
+    "py_rust_stemmers": "0.1.8",
+    "pyarrow": "26.0.1",
+    "pybase64": "1.5.3",
+    "pydantic": "2.14.4",
+    "pydantic_core": "2.50.5",
+    "pyproject_hooks": "1.3.3",
+    "python-dateutil": "4.0.0",
+    "python-dotenv": "1.2.4",
+    "referencing": "0.37.0",
+    "requests": "2.34.2",
+    "requests-oauthlib": "2.0.0",
+    "rich": "15.0.0",
+    "rpds-py": "2026.9.1",
+    "shellingham": "1.5.4",
+    "six": "1.17.0",
+    "snowballstemmer": "3.1.1",
+    "tenacity": "9.2.1",
+    "tokenizers": "0.23.3",
+    "tqdm": "4.70.2",
+    "typer": "0.29.3",
+    "typing-inspection": "0.4.5",
+    "typing_extensions": "4.16.0",
+    "tzdata": "2026.6",
+    "urllib3": "2.8.1",
+    "uvicorn": "0.57.0",
+    "uvloop": "0.24.0",
+    "watchfiles": "1.3.0",
+    "websocket-client": "1.9.2",
+    "websockets": "17.4",
+    "yarl": "1.25.1"
+  },
+  "hermes_revision": "09537b23e71ee844e4e7d507a9523fc19de4d484",
+  "holographic_revision": "c059ef7376e8bddcd37cec529fe55fca4328f76d",
+  "encoder_files_sha256": {
+    "config.json": "13582bcf2effc85b7bf3d3f5532e686bc1c9ce86bb009d10f0ec33cbe92299dd",
+    "model_optimized.onnx": "51f1bd0addd6e859e42c2c8021a5e5461385bb676a649f4b269aa445449f2431",
+    "special_tokens_map.json": "5d5b662e421ea9fac075174bb0688ee0d9431699900b90662acd44b2a350503a",
+    "tokenizer.json": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+    "tokenizer_config.json": "0b29c7bfc889e53b36d9dd3e686dd4300f6525110eaa98c76a5dafceb2029f53"
+  },
+  "network": {
+    "interfaces": [
+      "lo"
+    ],
+    "loopback_up": false
+  },
+  "worker_env": {
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1"
+  },
+  "k": 5,
+  "warmup_query_per_conversation": "What did the speakers talk about?",
+  "systems": [
+    {
+      "system": "teresis",
+      "status": "ok",
+      "positive_sanity": 3,
+      "input_turns": 5882,
+      "unavailable_gold_ids": 8,
+      "query_ids_sha256": "90dfa3fd5dca37630f92eaacc86db53a2c558e5ef3932c6297cd8bd7b1b58f55",
+      "recall": {
+        "overall": {
+          "queries": 1536,
+          "any_hits": 1077,
+          "all_hits": 891,
+          "evidence_hits": 1186,
+          "evidence_total": 2355,
+          "any_at_5": 0.701171875,
+          "all_at_5": 0.580078125,
+          "micro_evidence_at_5": 0.5036093418259023
+        },
+        "temporal": {
+          "queries": 321,
+          "any_hits": 232,
+          "all_hits": 211,
+          "evidence_hits": 240,
+          "evidence_total": 375,
+          "any_at_5": 0.7227414330218068,
+          "all_at_5": 0.6573208722741433,
+          "micro_evidence_at_5": 0.64
+        },
+        "open-domain": {
+          "queries": 92,
+          "any_hits": 34,
+          "all_hits": 19,
+          "evidence_hits": 37,
+          "evidence_total": 200,
+          "any_at_5": 0.3695652173913043,
+          "all_at_5": 0.20652173913043478,
+          "micro_evidence_at_5": 0.185
+        },
+        "multi-hop": {
+          "queries": 282,
+          "any_hits": 166,
+          "all_hits": 34,
+          "evidence_hits": 242,
+          "evidence_total": 884,
+          "any_at_5": 0.5886524822695035,
+          "all_at_5": 0.12056737588652482,
+          "micro_evidence_at_5": 0.2737556561085973
+        },
+        "single-hop": {
+          "queries": 841,
+          "any_hits": 645,
+          "all_hits": 627,
+          "evidence_hits": 667,
+          "evidence_total": 896,
+          "any_at_5": 0.7669441141498217,
+          "all_at_5": 0.7455410225921522,
+          "micro_evidence_at_5": 0.7444196428571429
+        }
+      },
+      "query_ms": {
+        "n": 1536,
+        "p50": 5.8361165,
+        "p95": 8.37811
+      },
+      "write_batch_ms": {
+        "n": 10,
+        "p50": 621.0238085,
+        "p95": 667.237939
+      },
+      "peak_rss_mib": 46.6875,
+      "write_path": {
+        "generative_llm_calls": 0,
+        "ip_network_available": false,
+        "local_encoder": null
+      },
+      "teresis_vectors_indexed": 0,
+      "timed_query_modes": {}
+    },
+    {
+      "system": "teresis-offline-hybrid",
+      "status": "ok",
+      "positive_sanity": 3,
+      "input_turns": 5882,
+      "unavailable_gold_ids": 8,
+      "query_ids_sha256": "90dfa3fd5dca37630f92eaacc86db53a2c558e5ef3932c6297cd8bd7b1b58f55",
+      "recall": {
+        "overall": {
+          "queries": 1536,
+          "any_hits": 1125,
+          "all_hits": 918,
+          "evidence_hits": 1228,
+          "evidence_total": 2355,
+          "any_at_5": 0.732421875,
+          "all_at_5": 0.59765625,
+          "micro_evidence_at_5": 0.5214437367303609
+        },
+        "temporal": {
+          "queries": 321,
+          "any_hits": 236,
+          "all_hits": 220,
+          "evidence_hits": 249,
+          "evidence_total": 375,
+          "any_at_5": 0.735202492211838,
+          "all_at_5": 0.6853582554517134,
+          "micro_evidence_at_5": 0.664
+        },
+        "open-domain": {
+          "queries": 92,
+          "any_hits": 37,
+          "all_hits": 19,
+          "evidence_hits": 41,
+          "evidence_total": 200,
+          "any_at_5": 0.40217391304347827,
+          "all_at_5": 0.20652173913043478,
+          "micro_evidence_at_5": 0.205
+        },
+        "multi-hop": {
+          "queries": 282,
+          "any_hits": 183,
+          "all_hits": 27,
+          "evidence_hits": 242,
+          "evidence_total": 884,
+          "any_at_5": 0.648936170212766,
+          "all_at_5": 0.09574468085106383,
+          "micro_evidence_at_5": 0.2737556561085973
+        },
+        "single-hop": {
+          "queries": 841,
+          "any_hits": 669,
+          "all_hits": 652,
+          "evidence_hits": 696,
+          "evidence_total": 896,
+          "any_at_5": 0.7954815695600476,
+          "all_at_5": 0.7752675386444708,
+          "micro_evidence_at_5": 0.7767857142857143
+        }
+      },
+      "query_ms": {
+        "n": 1536,
+        "p50": 16.96434,
+        "p95": 27.241791
+      },
+      "write_batch_ms": {
+        "n": 10,
+        "p50": 34122.6512135,
+        "p95": 46145.984135
+      },
+      "peak_rss_mib": 291.10546875,
+      "write_path": {
+        "generative_llm_calls": 0,
+        "ip_network_available": false,
+        "local_encoder": "fastembed:BAAI/bge-small-en-v1.5"
+      },
+      "teresis_vectors_indexed": 5849,
+      "timed_query_modes": {
+        "available": 1534,
+        "no-dense-pool": 2
+      }
+    },
+    {
+      "system": "fts5",
+      "status": "ok",
+      "positive_sanity": 3,
+      "input_turns": 5882,
+      "unavailable_gold_ids": 8,
+      "query_ids_sha256": "90dfa3fd5dca37630f92eaacc86db53a2c558e5ef3932c6297cd8bd7b1b58f55",
+      "recall": {
+        "overall": {
+          "queries": 1536,
+          "any_hits": 931,
+          "all_hits": 768,
+          "evidence_hits": 1015,
+          "evidence_total": 2355,
+          "any_at_5": 0.6061197916666666,
+          "all_at_5": 0.5,
+          "micro_evidence_at_5": 0.4309978768577495
+        },
+        "temporal": {
+          "queries": 321,
+          "any_hits": 220,
+          "all_hits": 200,
+          "evidence_hits": 228,
+          "evidence_total": 375,
+          "any_at_5": 0.6853582554517134,
+          "all_at_5": 0.6230529595015576,
+          "micro_evidence_at_5": 0.608
+        },
+        "open-domain": {
+          "queries": 92,
+          "any_hits": 33,
+          "all_hits": 17,
+          "evidence_hits": 34,
+          "evidence_total": 200,
+          "any_at_5": 0.358695652173913,
+          "all_at_5": 0.18478260869565216,
+          "micro_evidence_at_5": 0.17
+        },
+        "multi-hop": {
+          "queries": 282,
+          "any_hits": 129,
+          "all_hits": 27,
+          "evidence_hits": 191,
+          "evidence_total": 884,
+          "any_at_5": 0.4574468085106383,
+          "all_at_5": 0.09574468085106383,
+          "micro_evidence_at_5": 0.2160633484162896
+        },
+        "single-hop": {
+          "queries": 841,
+          "any_hits": 549,
+          "all_hits": 524,
+          "evidence_hits": 562,
+          "evidence_total": 896,
+          "any_at_5": 0.652794292508918,
+          "all_at_5": 0.6230677764565993,
+          "micro_evidence_at_5": 0.6272321428571429
+        }
+      },
+      "query_ms": {
+        "n": 1536,
+        "p50": 0.3543515,
+        "p95": 0.569031
+      },
+      "write_batch_ms": {
+        "n": 10,
+        "p50": 5.923293,
+        "p95": 11.139757
+      },
+      "peak_rss_mib": 39.60546875,
+      "write_path": {
+        "generative_llm_calls": 0,
+        "ip_network_available": false,
+        "local_encoder": null
+      },
+      "teresis_vectors_indexed": null,
+      "timed_query_modes": {}
+    },
+    {
+      "system": "holographic",
+      "status": "ok",
+      "positive_sanity": 3,
+      "input_turns": 5882,
+      "unavailable_gold_ids": 8,
+      "query_ids_sha256": "90dfa3fd5dca37630f92eaacc86db53a2c558e5ef3932c6297cd8bd7b1b58f55",
+      "recall": {
+        "overall": {
+          "queries": 1536,
+          "any_hits": 925,
+          "all_hits": 757,
+          "evidence_hits": 994,
+          "evidence_total": 2355,
+          "any_at_5": 0.6022135416666666,
+          "all_at_5": 0.4928385416666667,
+          "micro_evidence_at_5": 0.4220806794055202
+        },
+        "temporal": {
+          "queries": 321,
+          "any_hits": 215,
+          "all_hits": 197,
+          "evidence_hits": 223,
+          "evidence_total": 375,
+          "any_at_5": 0.6697819314641744,
+          "all_at_5": 0.6137071651090342,
+          "micro_evidence_at_5": 0.5946666666666667
+        },
+        "open-domain": {
+          "queries": 92,
+          "any_hits": 34,
+          "all_hits": 18,
+          "evidence_hits": 34,
+          "evidence_total": 200,
+          "any_at_5": 0.3695652173913043,
+          "all_at_5": 0.1956521739130435,
+          "micro_evidence_at_5": 0.17
+        },
+        "multi-hop": {
+          "queries": 282,
+          "any_hits": 124,
+          "all_hits": 17,
+          "evidence_hits": 174,
+          "evidence_total": 884,
+          "any_at_5": 0.4397163120567376,
+          "all_at_5": 0.06028368794326241,
+          "micro_evidence_at_5": 0.19683257918552036
+        },
+        "single-hop": {
+          "queries": 841,
+          "any_hits": 552,
+          "all_hits": 525,
+          "evidence_hits": 563,
+          "evidence_total": 896,
+          "any_at_5": 0.6563614744351962,
+          "all_at_5": 0.6242568370986921,
+          "micro_evidence_at_5": 0.6283482142857143
+        }
+      },
+      "query_ms": {
+        "n": 1536,
+        "p50": 6.9177725,
+        "p95": 18.050428
+      },
+      "write_batch_ms": {
+        "n": 10,
+        "p50": 6975.405558,
+        "p95": 9095.418352
+      },
+      "peak_rss_mib": 136.44140625,
+      "write_path": {
+        "generative_llm_calls": 0,
+        "ip_network_available": false,
+        "local_encoder": null
+      },
+      "teresis_vectors_indexed": null,
+      "timed_query_modes": {}
+    },
+    {
+      "system": "chroma",
+      "status": "ok",
+      "positive_sanity": 3,
+      "input_turns": 5882,
+      "unavailable_gold_ids": 8,
+      "query_ids_sha256": "90dfa3fd5dca37630f92eaacc86db53a2c558e5ef3932c6297cd8bd7b1b58f55",
+      "recall": {
+        "overall": {
+          "queries": 1536,
+          "any_hits": 875,
+          "all_hits": 690,
+          "evidence_hits": 967,
+          "evidence_total": 2355,
+          "any_at_5": 0.5696614583333334,
+          "all_at_5": 0.44921875,
+          "micro_evidence_at_5": 0.41061571125265395
+        },
+        "temporal": {
+          "queries": 321,
+          "any_hits": 200,
+          "all_hits": 185,
+          "evidence_hits": 208,
+          "evidence_total": 375,
+          "any_at_5": 0.6230529595015576,
+          "all_at_5": 0.5763239875389408,
+          "micro_evidence_at_5": 0.5546666666666666
+        },
+        "open-domain": {
+          "queries": 92,
+          "any_hits": 34,
+          "all_hits": 17,
+          "evidence_hits": 38,
+          "evidence_total": 200,
+          "any_at_5": 0.3695652173913043,
+          "all_at_5": 0.18478260869565216,
+          "micro_evidence_at_5": 0.19
+        },
+        "multi-hop": {
+          "queries": 282,
+          "any_hits": 159,
+          "all_hits": 32,
+          "evidence_hits": 226,
+          "evidence_total": 884,
+          "any_at_5": 0.5638297872340425,
+          "all_at_5": 0.11347517730496454,
+          "micro_evidence_at_5": 0.25565610859728505
+        },
+        "single-hop": {
+          "queries": 841,
+          "any_hits": 482,
+          "all_hits": 456,
+          "evidence_hits": 495,
+          "evidence_total": 896,
+          "any_at_5": 0.5731272294887039,
+          "all_at_5": 0.5422116527942925,
+          "micro_evidence_at_5": 0.5524553571428571
+        }
+      },
+      "query_ms": {
+        "n": 1536,
+        "p50": 9.873047,
+        "p95": 26.595457
+      },
+      "write_batch_ms": {
+        "n": 10,
+        "p50": 16513.0864445,
+        "p95": 21995.720403
+      },
+      "peak_rss_mib": 480.03515625,
+      "write_path": {
+        "generative_llm_calls": 0,
+        "ip_network_available": false,
+        "local_encoder": "fastembed:BAAI/bge-small-en-v1.5"
+      },
+      "teresis_vectors_indexed": null,
+      "timed_query_modes": {}
+    },
+    {
+      "system": "lancedb",
+      "status": "ok",
+      "positive_sanity": 3,
+      "input_turns": 5882,
+      "unavailable_gold_ids": 8,
+      "query_ids_sha256": "90dfa3fd5dca37630f92eaacc86db53a2c558e5ef3932c6297cd8bd7b1b58f55",
+      "recall": {
+        "overall": {
+          "queries": 1536,
+          "any_hits": 983,
+          "all_hits": 801,
+          "evidence_hits": 1070,
+          "evidence_total": 2355,
+          "any_at_5": 0.6399739583333334,
+          "all_at_5": 0.521484375,
+          "micro_evidence_at_5": 0.4543524416135881
+        },
+        "temporal": {
+          "queries": 321,
+          "any_hits": 219,
+          "all_hits": 202,
+          "evidence_hits": 226,
+          "evidence_total": 375,
+          "any_at_5": 0.6822429906542056,
+          "all_at_5": 0.6292834890965732,
+          "micro_evidence_at_5": 0.6026666666666667
+        },
+        "open-domain": {
+          "queries": 92,
+          "any_hits": 36,
+          "all_hits": 21,
+          "evidence_hits": 40,
+          "evidence_total": 200,
+          "any_at_5": 0.391304347826087,
+          "all_at_5": 0.22826086956521738,
+          "micro_evidence_at_5": 0.2
+        },
+        "multi-hop": {
+          "queries": 282,
+          "any_hits": 158,
+          "all_hits": 31,
+          "evidence_hits": 220,
+          "evidence_total": 884,
+          "any_at_5": 0.5602836879432624,
+          "all_at_5": 0.1099290780141844,
+          "micro_evidence_at_5": 0.248868778280543
+        },
+        "single-hop": {
+          "queries": 841,
+          "any_hits": 570,
+          "all_hits": 547,
+          "evidence_hits": 584,
+          "evidence_total": 896,
+          "any_at_5": 0.6777645659928656,
+          "all_at_5": 0.6504161712247325,
+          "micro_evidence_at_5": 0.6517857142857143
+        }
+      },
+      "query_ms": {
+        "n": 1536,
+        "p50": 12.8292945,
+        "p95": 22.978477
+      },
+      "write_batch_ms": {
+        "n": 10,
+        "p50": 15091.218594,
+        "p95": 19193.926696
+      },
+      "peak_rss_mib": 554.51953125,
+      "write_path": {
+        "generative_llm_calls": 0,
+        "ip_network_available": false,
+        "local_encoder": "fastembed:BAAI/bge-small-en-v1.5"
+      },
+      "teresis_vectors_indexed": null,
+      "timed_query_modes": {
+        "hybrid": 1536
+      }
+    },
+    {
+      "system": "teresis-emb",
+      "status": "not-run",
+      "reason": "Ollama mode; the offline FastEmbed hybrid is measured instead."
+    },
+    {
+      "system": "mem0-llm",
+      "status": "not-run",
+      "reason": "Harness mode requires Ollama generation on writes; not a zero-LLM mode."
+    },
+    {
+      "system": "mem0-hybrid",
+      "status": "not-run",
+      "reason": "Harness mode requires Ollama and its hybrid Qdrant setup."
+    },
+    {
+      "system": "basicmemory",
+      "status": "not-run",
+      "reason": "Harness mode requires Ollama for hybrid embeddings."
+    },
+    {
+      "system": "engram",
+      "status": "not-run",
+      "reason": "Harness mode requires Ollama for hybrid embeddings."
+    },
+    {
+      "system": "tam",
+      "status": "not-run",
+      "reason": "Fair behavior harness mode requires Ollama embeddings; its separate LoCoMo adapter has no staged model."
+    },
+    {
+      "system": "honcho",
+      "status": "not-run",
+      "reason": "Harness mode requires a running Honcho service."
+    },
+    {
+      "system": "supermemory",
+      "status": "not-run",
+      "reason": "Hosted API; not a local provider."
+    }
+  ]
+}
