@@ -356,6 +356,7 @@ class McpTests(unittest.TestCase):
                 "memory_why", "memory_feedback", "memory_conflicts", "memory_dream", "memory_stats",
                 "memory_lesson", "memory_resume", "memory_ask", "memory_check_citations",
                 "memory_sessions",
+                "memory_branch",
             ])
             self.assertIn("created", by_id[3]["result"]["content"][0]["text"])
             self.assertIn("PostgreSQL", by_id[4]["result"]["content"][0]["text"])

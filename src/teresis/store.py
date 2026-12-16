@@ -608,6 +608,12 @@ class MemoryStore:
             return None
 
     # ------------------------------------------------------------------ write
+    def branches(self, scope: str = "global"):
+        """Open the named memory branches for one exact scope in this database."""
+        from .branches import MemoryBranches
+
+        return MemoryBranches(self, scope)
+
     def remember(
         self,
         content: str,
@@ -1240,6 +1246,9 @@ class MemoryStore:
                 and (cutoff is None or float(r[2] or 0) <= cutoff)]
             seen.update(frontier)
         doomed = sorted(seen)
+        from .branches import purge_forgotten
+
+        purge_forgotten(c, doomed)
         scopes = {i: scope for i in doomed} if scope and not cascade else None
         self._add_tombstones(c, doomed, at=at, scopes=scopes, versions=versions, claims=claims,
                              revisions=revisions, scope_cutoffs=scope_cutoffs, rev_bounds=rev_bounds)

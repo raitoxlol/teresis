@@ -16,6 +16,7 @@ from . import rendering as _rendering
 from . import temporal as _temporal
 from . import text as _text
 from . import threats as _threats
+from .branches import RecallProbe
 from .evidence import PREFETCH_WEAK
 from .store import Memory, MemoryStore, RevisionConflict
 
@@ -47,6 +48,38 @@ _EXPECTED = {"type": "string", "description": "The `revision` you last read (fro
              "If the memory changed since, the call is refused and nothing changes."}
 _SCOPE = {"type": "string", "description": "Scope path, e.g. 'global', 'user', 'project/acme'."}
 _PROJECT_SCOPE = {"type": "string", "description": "One exact scope. Defaults to the first configured scope."}
+
+_BRANCH_READS = ("list", "diff", "recall")
+_BRANCH_ARGS = {
+    "list": {"offset"},
+    "fork": {"name", "parent"},
+    "remember": {"name", "content", "key", "kind", "tags", "importance", "pinned", "ttl_days", "replaces"},
+    "recall": {"name", "query", "k"},
+    "diff": {"name", "offset"},
+    "merge": {"name", "probes"},
+    "rollback": {"merge_id"},
+    "delete": {"name"},
+}
+BRANCH_TOOL = {
+    "name": "memory_branch",
+    "description": "Fork, list, diff, remember, recall, merge, rollback, or delete a task branch in one exact scope. "
+                   "Use branch remember/recall instead of the main memory tools for isolated work. "
+                   "Merge targets the fork parent and accepts optional held-out recall probes.",
+    "inputSchema": {"type": "object", "required": ["op"], "additionalProperties": False, "properties": {
+        "op": {"type": "string", "enum": list(_BRANCH_ARGS)}, "scope": _PROJECT_SCOPE,
+        "name": {"type": "string"}, "parent": {"type": "string"}, "merge_id": {"type": "string"},
+        "content": {"type": "string"}, "kind": {"type": "string"}, "key": {"type": "string"},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "importance": {"type": "number", "minimum": 0, "maximum": 1},
+        "pinned": {"type": "boolean"}, "ttl_days": {"type": "number"}, "replaces": {"type": "string"},
+        "query": {"type": "string"}, "k": {"type": "integer", "minimum": 1, "maximum": 100},
+        "offset": {"type": "integer", "minimum": 0},
+        "probes": {"type": "array", "maxItems": 50, "items": {
+            "type": "object", "required": ["query", "expected_id"], "additionalProperties": False,
+            "properties": {"query": {"type": "string"}, "expected_id": {"type": "string"},
+                           "k": {"type": "integer", "minimum": 1, "maximum": 100}}}},
+    }},
+}
 
 # Numeric tool arguments are clamped into these ranges the way the HTTP/UI layer clamps its list
 # limits: a negative count is meaningless and an oversized one is a reply the model cannot use.
@@ -439,7 +472,7 @@ _READONLY = {"memory_resume", "memory_ask", "memory_check_citations", "memory_re
 for _t in TOOLS:
     _t["annotations"] = {"readOnlyHint": _t["name"] in _READONLY, "destructiveHint": _t["name"] == "memory_forget"}
 
-_ARG_NAMES = {t["name"]: set(t["inputSchema"].get("properties") or ()) for t in TOOLS}
+_ARG_NAMES = {t["name"]: set(t["inputSchema"].get("properties") or ()) for t in [*TOOLS, BRANCH_TOOL]}
 
 
 MAX_MEMORY_CHARS = 4000        # one memory is one self-contained statement, not a document
@@ -871,7 +904,7 @@ class Server:
     def tool_schemas(self):
         """A goal tool is useful only after the owner starts a goal the client can see."""
         if not self.client:
-            return TOOLS
+            return [*TOOLS, BRANCH_TOOL]
         from . import goals
         with self.store._snapshot() as db:
             self._grants = None
@@ -881,7 +914,7 @@ class Server:
                         "SELECT DISTINCT scope FROM goals WHERE status!='closed'"))
             except PermissionError:
                 visible = False
-        return TOOLS + [t for t in WORKFLOW_TOOLS if t["name"] != "memory_goal" or visible]
+        return [*TOOLS, BRANCH_TOOL, *(t for t in WORKFLOW_TOOLS if t["name"] != "memory_goal" or visible)]
 
     def _scope_ok(self, scope: str) -> bool:
         """May a by-id call touch a memory in ``scope``? ``scope_guard`` decides when given. Otherwise
@@ -1197,6 +1230,8 @@ class Server:
         if not isinstance(a, dict):
             raise ValueError("expected a tool argument object")
         try:
+            if name == "memory_branch":
+                return self._branch_tool(a)
             if name in _WORKFLOW_ARGS:
                 return self._workflow(name, a)
             read_blocks = name == "memory_blocks" and (a.get("action") or "list") in ("get", "list")
@@ -1218,6 +1253,73 @@ class Server:
             if exc.superseded_by and self._succ_hidden(exc.superseded_by):
                 raise RevisionConflict(exc.memory_id, exc.current, exc.expected, None) from None
             raise
+
+    def _branch_tool(self, a):
+        op = a["op"]
+        if not isinstance(op, str) or op not in _BRANCH_ARGS or a.keys() - (_BRANCH_ARGS[op] | {"op", "scope"}):
+            raise ValueError("invalid branch operation or arguments")
+        scope = a.get("scope", self.write_scope)
+        branches = self.store.branches(scope)
+        self._require_scopes(scope)
+        if op not in _BRANCH_READS and (not self.workflow_writes or not self._write_ok(scope)):
+            raise PermissionError("branch writes are disabled or outside this client's grants")
+        offset = _clamp_int(a.get("offset", 0), 0, 2**31 - 1)
+        if op == "list":
+            result = {"branches": branches.list()}
+        elif op == "fork":
+            result = branches.fork(a["name"], parent=a.get("parent", "main"))
+        elif op == "remember":
+            tags = a.get("tags", [])
+            if not isinstance(tags, list) or any(not isinstance(tag, str) for tag in tags):
+                raise ValueError("tags must be a list of strings")
+            content = a["content"]
+            if not isinstance(content, str):
+                raise ValueError("content must be a string")
+            result = branches.remember(a["name"], content, key=_opt_str(a.get("key")), tags=tags,
+                                       kind=_opt_str(a.get("kind")) or "fact",
+                                       importance=_importance(a.get("importance", 0.5)),
+                                       pinned=a.get("pinned") is True, ttl_days=_ttl_days(a.get("ttl_days")),
+                                       replaces=_opt_str(a.get("replaces"))).to_dict()
+        elif op == "recall":
+            rows = branches.recall(a["name"], _opt_str(a.get("query")) or "", k=_clamp_int(a.get("k", 8), 1, MAX_K))
+            for row in rows:
+                if row.superseded_by and self._succ_hidden(row.superseded_by):
+                    row._hide_successor = True
+            result = _memory_results(rows, store=self.store, allowed=self._scope_ok if self._restricted() else None)
+        elif op == "diff":
+            result = branches.diff(a["name"])
+            for change in result["changes"]:
+                for side in ("before", "after"):
+                    row = change[side]
+                    change[side] = ({k: row[k] for k in ("kind", "key") if k in row}
+                                    | {"content": _clip(row["content"])} if row else None)
+        elif op == "merge":
+            probes = a.get("probes", [])
+            if not isinstance(probes, list) or len(probes) > 50 or any(not isinstance(p, dict) for p in probes):
+                raise ValueError("probes must be a list of up to 50 probe objects")
+            result = branches.merge(a["name"], probes=[RecallProbe(**p) for p in probes])
+        elif op == "rollback":
+            result = branches.rollback(a["merge_id"])
+        else:
+            branches.delete(a["name"])
+            result = {"status": "deleted", "name": a["name"]}
+        for field in ("branches", "changes", "conflicts", "regressions", "ids"):
+            if field not in result:
+                continue
+            rows = result[field]
+            result[field] = page = []
+            size = _item_chars(result) + 128
+            for row in rows[offset:]:
+                size += _item_chars(row) + 2
+                if size > MAX_TOOL_OUTPUT_CHARS:
+                    break
+                page.append(row)
+            if offset + len(page) < len(rows):
+                result["omitted"] = len(rows) - offset - len(page)
+                if op in ("list", "diff"):
+                    result["next_offset"] = offset + len(page)
+        text = json.dumps(result, ensure_ascii=False)
+        return _clip(text, MAX_TOOL_OUTPUT_CHARS), result
 
     def _ask(self, args):
         from . import answers

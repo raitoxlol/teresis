@@ -20,6 +20,7 @@ from . import dream
 from . import lessons as _lessons
 from . import project_cli
 from . import rendering as _rendering
+from .branches import RecallProbe
 from .diff import word_diff
 from .schema import check_database_overlap, check_output_path
 from .store import MemoryStore, default_db_path, scope_chain
@@ -125,7 +126,8 @@ def _open_store(args):
                 or (args.cmd == "decision" and args.operation != "record")
                 or (args.cmd == "checkpoint" and args.operation == "list")
                 or (args.cmd == "sessions" and args.sessions_cmd in ("search", "recall", "show", "list"))
-                or (args.cmd == "restore" and args.apply is None)):
+                or (args.cmd == "restore" and args.apply is None)
+                or (args.cmd == "branch" and args.branch_cmd in ("list", "diff", "recall"))):
             path = Path(args.db) if args.db else default_db_path()
             try:
                 info = path.stat()
@@ -136,7 +138,8 @@ def _open_store(args):
             return MemoryStore(path, read_only=True, embedder=None, reranker=None)
         if args.cmd == "dream":
             return MemoryStore(args.db, read_only=True, embedder=None, reranker=None)
-        if args.cmd in ("checkpoint", "decision", "handoff", "goal") or (args.cmd == "blocks" and args.action == "delete"):
+        if args.cmd in ("branch", "checkpoint", "decision", "handoff", "goal") or (
+                args.cmd == "blocks" and args.action == "delete"):
             return MemoryStore(args.db, embedder=None, reranker=None)
         return MemoryStore(args.db)
     except OSError as exc:
@@ -591,6 +594,32 @@ def _conflicts(store, args):
                 print("      " + shlex.join(["--reopen", a["id"], b["id"], "--token", pair["token"]]))
 
 
+def _branch_command(store, args) -> int:
+    branches = store.branches(args.scope)
+    op = args.branch_cmd
+    if op == "list":
+        result = {"branches": branches.list()}
+    elif op == "fork":
+        result = branches.fork(args.name, parent=args.parent)
+    elif op == "remember":
+        result = branches.remember(args.name, args.content, key=args.key, kind=args.kind, tags=args.tag,
+                                   importance=args.importance, pinned=args.pin, ttl_days=args.ttl,
+                                   replaces=args.replaces).to_dict()
+    elif op == "recall":
+        result = {"memories": [m.to_dict(compact=True) for m in branches.recall(args.name, args.query, k=args.k)]}
+    elif op == "diff":
+        result = branches.diff(args.name)
+    elif op == "merge":
+        result = branches.merge(args.name, probes=[RecallProbe(query, mid, args.k) for query, mid in args.probe])
+    elif op == "rollback":
+        result = branches.rollback(args.merge_id)
+    else:
+        branches.delete(args.name)
+        result = {"status": "deleted", "name": args.name}
+    print(json.dumps(result, indent=None if args.json else 2, ensure_ascii=False))
+    return int(result.get("status") == "blocked")
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--db", default=argparse.SUPPRESS,
@@ -604,6 +633,33 @@ def build_parser() -> argparse.ArgumentParser:
                    help="use owner-granted scopes for direct memory and vault commands")
     p.add_argument("--version", action="version", version=f"teresis {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    branch = sub.add_parser("branch", help="stage and merge isolated memory writes", parents=[common])
+    actions = branch.add_subparsers(dest="branch_cmd", required=True)
+    for op in ("list", "fork", "remember", "recall", "diff", "merge", "rollback", "delete"):
+        action = actions.add_parser(op, parents=[common])
+        action.add_argument("-s", "--scope", default="global", help="one exact scope (default global)")
+        if op == "rollback":
+            action.add_argument("merge_id")
+        elif op != "list":
+            action.add_argument("name")
+        if op == "fork":
+            action.add_argument("--parent", default="main")
+        elif op == "remember":
+            action.add_argument("content")
+            action.add_argument("--key")
+            action.add_argument("--kind", default="fact")
+            action.add_argument("--tag", action="append", default=[])
+            action.add_argument("--importance", type=float, default=0.5)
+            action.add_argument("--pin", action="store_true")
+            action.add_argument("--ttl", type=float, metavar="DAYS")
+            action.add_argument("--replaces")
+        elif op == "recall":
+            action.add_argument("query", nargs="?", default="")
+        elif op == "merge":
+            action.add_argument("--probe", action="append", nargs=2, metavar=("QUERY", "EXPECTED_ID"), default=[])
+        if op in ("merge", "recall"):
+            action.add_argument("-k", type=int, default=8)
 
     r = sub.add_parser("remember", help="store a memory", parents=[common])
     r.add_argument("content")
@@ -1123,6 +1179,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"teresis: {error_text(exc)}", file=sys.stderr)
         return 1
     try:
+        if args.cmd == "branch":
+            return _branch_command(store, args)
         if args.cmd == "blocks":
             return _block_command(store, args)
         if args.cmd in ("ask", "why"):
