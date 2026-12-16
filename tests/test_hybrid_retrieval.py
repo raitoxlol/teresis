@@ -275,6 +275,16 @@ class HybridRetrieval(unittest.TestCase):
         pure = self.store.recall("unmatched", scope="team", touch=False, explain=True)
         self.assertAlmostEqual(pure[1].why["hybrid"]["dense"], 0.8)
 
+    def test_zero_contrast_correction_keeps_the_last_recall_slot(self):
+        self.store.w.hybrid_pool = 2
+        self.put("lex", "woodland grove")
+        self.put("stale", "underwater cave", [0.95, 0.3122499])
+        self.put("fix", "mountain summit", [0.6, 0.8])
+        self.store.update("stale", meta={"corrected_by": "fix"})
+        for i in range(8):
+            self.put(f"background-{i}", f"unrelated {i}", [0.59, 0.807403])
+        self.assertEqual([m.id for m in self.recall(k=2)], ["lex", "fix"])
+
     def test_hybrid_neighbors_are_bounded_by_visible_version_scope_session_and_position(self):
         self.store.w.hybrid_pool = 1
         self.put("far", "Far back", [0.8, 0.6], at=993, session="same", tags=["allowed"])

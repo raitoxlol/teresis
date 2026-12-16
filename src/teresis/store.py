@@ -2320,7 +2320,8 @@ class MemoryStore:
         for m in scored:
             fix = next((by_id[mid] for mid in _corrections(m) if mid in by_id), None)
             if fix is not None and (m.score or 0) >= (fix.score or 0):
-                m.score = round((fix.score or 0) * 0.9, 6)
+                score = fix.score or 0.0
+                m.score = min(round(score * 0.9, 6), math.nextafter(score, -math.inf))
                 moved = True
         if moved:
             scored.sort(key=lambda m: m.score or 0, reverse=True)
