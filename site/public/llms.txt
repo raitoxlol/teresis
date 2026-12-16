@@ -1,6 +1,6 @@
 # Teresis
 
-> Teresis is a free, open-source memory provider for Hermes Agent and an MCP server for Claude Code, Codex and Cursor. It stores facts and their history in local SQLite. The default search needs no model or API key. Saving a fact makes zero LLM calls.
+> Teresis (AI agent memory) is a free, open-source memory provider for Hermes Agent and an MCP server for Claude Code, Codex and Cursor. It stores facts and their history in local SQLite. The default search needs no model or API key. Saving a fact makes zero LLM calls. The project is at raitox.tech/teresis and github.com/raitoxlol/teresis; it is not affiliated with teresis.com.
 
 ## Start here
 
@@ -16,8 +16,11 @@
 - [Can Claude Code and Codex share project facts?](https://www.raitox.tech/teresis/claude-code-codex-shared-memory) Set up local MCP clients and verify a fact across sessions.
 - [How do I correct a fact?](https://www.raitox.tech/teresis/stop-stale-facts) Use a stable key in the same scope to replace a value and retain its history.
 - [Can I save memory without an LLM?](https://www.raitox.tech/teresis/memory-without-llm) Run locally without a GPU or an embedding service.
-- [What does Teresis cost and what does it save?](https://www.raitox.tech/teresis/questions) The software costs $0. Your agent's model and any optional hosted services have their own costs.
+- [How much does Teresis cost?](https://www.raitox.tech/teresis/pricing) The software costs $0 under Apache 2.0, with no paid plan or hosted tier. Your agent's model and any optional hosted embeddings can carry separate charges.
+- [Questions about Teresis](https://www.raitox.tech/teresis/questions) See what it stores and what leaves your machine.
 - [How does Teresis compare?](https://www.raitox.tech/teresis/compare) Compare Mem0, Zep, Letta, Basic Memory and other alternatives.
+- [Teresis vs Mem0](https://www.raitox.tech/teresis/vs-mem0) Compare local Teresis with Mem0 OSS and hosted Mem0. The retrieval tests used Mem0 OSS, not the hosted platform.
+- [Open-source local alternatives to Mem0, Zep and Basic Memory](https://www.raitox.tech/teresis/alternatives) Choose by workflow and see the separate offline LoCoMo10 results.
 - [How well does it retrieve facts?](https://www.raitox.tech/teresis/benchmarks) See retrieval, answer accuracy and correction tests with their limitations.
 - [Does hybrid retrieval work offline?](https://www.raitox.tech/teresis/benchmarks#architecture) Yes, on `main`: a local BGE-small ONNX encoder with a 50 ms deadline, after which SQLite lexical results stand.
 - [How do I rerun the benchmarks?](https://www.raitox.tech/teresis/benchmarks#reproduce) Pinned data and model hashes plus the exact commands for each table.

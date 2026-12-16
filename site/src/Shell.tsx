@@ -51,9 +51,11 @@ export function CopyButton({text, label = 'Copy commands'}: {text: string; label
 }
 
 // system.js (loaded on every page) opens and closes the phone menu.
-export function SiteNav({home = false, current}: {home?: boolean; current?: 'benchmarks' | 'compare' | 'questions'}) {
+export type NavPage = 'benchmarks' | 'compare' | 'pricing' | 'questions';
+
+export function SiteNav({home = false, current}: {home?: boolean; current?: NavPage}) {
   const to = (hash: string) => (home ? `#${hash}` : `${HOME}#${hash}`);
-  const page = (name: 'benchmarks' | 'compare' | 'questions') => ({href: `${BASE}${name}`, 'aria-current': current === name ? ('page' as const) : undefined});
+  const page = (name: NavPage) => ({href: `${BASE}${name}`, 'aria-current': current === name ? ('page' as const) : undefined});
   return (
     <header className="nav nav--centre">
       <div className="wrap nav__bar">
@@ -65,6 +67,7 @@ export function SiteNav({home = false, current}: {home?: boolean; current?: 'ben
           <div className="nav__item"><a className="nav__link" href={to('how')}>Demo</a></div>
           <div className="nav__item"><a className="nav__link" {...page('benchmarks')}>Benchmarks</a></div>
           <div className="nav__item"><a className="nav__link" {...page('compare')}>Compare</a></div>
+          <div className="nav__item"><a className="nav__link" {...page('pricing')}>Pricing</a></div>
           <div className="nav__item"><a className="nav__link" {...page('questions')}>Questions</a></div>
           <div className="nav__item"><a className="nav__link" href={GITHUB} {...external(GITHUB)}>GitHub
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
@@ -106,10 +109,13 @@ export function FooterLinks({home = false}: {home?: boolean}) {
           <a href={to('install')}>Install</a>
           <a href={`${BASE}benchmarks`}>Benchmarks</a>
           <a href={`${BASE}compare`}>Compare</a>
+          <a href={`${BASE}pricing`}>Pricing</a>
           <a href={`${BASE}questions`}>Questions</a>
         </div>
         <div className="foot__col span-3">
           <h3>Guides</h3>
+          <a href={`${BASE}vs-mem0`}>Teresis vs Mem0</a>
+          <a href={`${BASE}alternatives`}>Local memory alternatives</a>
           {ANSWERS.map((page) => <a href={`${BASE}${page.slug}`} key={page.slug}>{page.title}</a>)}
         </div>
         <div className="foot__col span-2">

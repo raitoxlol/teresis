@@ -1,6 +1,6 @@
 # Teresis for Hermes Agent and MCP clients
 
-Teresis is a free, open-source memory provider for Hermes Agent. It also provides a local MCP server, CLI, Python API and HTTP API. It stores facts, preferences and decisions in SQLite. Saving a fact makes zero LLM calls. A new value under the same key and scope supersedes the old one, which stays in history.
+Teresis (AI agent memory) is a free, open-source memory provider for Hermes Agent. It also provides a local MCP server, CLI, Python API and HTTP API. It stores facts, preferences and decisions in SQLite. Saving a fact makes zero LLM calls. A new value under the same key and scope supersedes the old one, which stays in history. This developer tool is at raitox.tech/teresis and github.com/raitoxlol/teresis and is not affiliated with teresis.com.
 
 - Product https://www.raitox.tech/teresis
 - Source https://github.com/raitoxlol/teresis
@@ -10,7 +10,9 @@ Teresis is a free, open-source memory provider for Hermes Agent. It also provide
 
 ## What does Teresis cost?
 
-Teresis costs $0 under Apache 2.0. It has no paid plan, managed hosting or managed sync. The default configuration needs no API key, model download, GPU or separate database server. Recalled text uses context in the agent's model. Model providers and optional hosted embeddings can charge for their own services.
+Teresis costs $0 under Apache 2.0, including the Hermes Agent plugin, MCP server, CLI, Python library and Studio UI. It has no paid plan, managed hosting or managed sync. The default configuration needs no API key, model download, GPU or separate database server. Recalled text uses context in the agent's model. Model providers and optional hosted embeddings can charge for their own services.
+
+See [Teresis pricing](https://www.raitox.tech/teresis/pricing) for the cost breakdown.
 
 ## Install the CLI
 
@@ -76,6 +78,8 @@ In the project's LoCoMo retrieval test on 1,536 questions, no-model Teresis foun
 - Raw results https://github.com/raitoxlol/teresis/blob/main/bench/results/fair-eval.json
 - LongMemEval, answer accuracy and corrections https://www.raitox.tech/teresis/benchmarks
 - Trade-offs and alternatives https://www.raitox.tech/teresis/compare
+- Teresis vs Mem0 OSS and hosted Mem0 https://www.raitox.tech/teresis/vs-mem0
+- Open-source local alternatives to Mem0, Zep and Basic Memory, with separate offline results https://www.raitox.tech/teresis/alternatives
 
 ## Single-file SQLite architecture on main
 

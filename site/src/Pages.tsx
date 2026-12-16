@@ -9,9 +9,9 @@ import {
   QA_METRICS, QA_NOTE, QA_ROWS, REPORTED_NOTE, REPORTED_ROWS, RESULTS_URL,
   type BenchRow, type Metric,
 } from './data';
-import {BASE, external, FooterLinks, Inline, SiteNav} from './Shell';
+import {BASE, external, FooterLinks, Inline, SiteNav, type NavPage} from './Shell';
 
-export function SubPage({current, children}: {current?: 'benchmarks' | 'compare' | 'questions'; children: ReactNode}) {
+export function SubPage({current, children}: {current?: NavPage; children: ReactNode}) {
   return (
     <>
       <SiteNav current={current} />
