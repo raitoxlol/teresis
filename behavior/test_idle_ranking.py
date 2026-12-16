@@ -1,0 +1,126 @@
+import math
+
+from teresis import MemoryStore, Weights
+from teresis.embed import pack
+
+from .helpers import ScenarioCase
+
+
+class LocalEncoder:
+    name = "in-process-test"
+
+    def embed(self, texts):
+        return [[1.0, 0.0] for _ in texts]
+
+
+def stage(s, mid, degrees):
+    rad = math.radians(degrees)
+    with s.transaction() as c:
+        c.execute("INSERT INTO vectors VALUES (?, ?, ?)", (mid, LocalEncoder.name, pack([math.cos(rad), math.sin(rad)])))
+
+
+class IdleRankingScenario(ScenarioCase):
+    def test_consolidation_only_processes_branch_writes_after_merge(self):
+        scope = "project/x"
+        with MemoryStore(self.db, embedder=None, reranker=None, adaptive_retrieval=True) as s:
+            main = s.remember("Aardvark investigation", scope=scope).id
+            self.assertEqual(s.consolidate_batch()["processed"], 1)
+            branches = s.branches(scope)
+            branches.fork("task")
+            staged = branches.remember("task", "Cymbal rehearsal").id
+            branch_hit = next(m for m in branches.recall("task", "cymbal") if m.id == staged)
+            self.assertEqual(s.record_retrieval_feedback(used=[branch_hit]), 0)
+            self.assertEqual(s.retrieval_multipliers(), {})
+            self.assertEqual(s.consolidate_batch()["processed"], 0)
+            self.assertEqual([m.id for m in s.recall(scope=scope, touch=False)], [main])
+            merged = branches.merge("task")
+            self.assertEqual(merged["status"], "merged")
+            self.assertEqual(s.consolidate_batch()["processed"], 1)
+            self.assertEqual(branches.rollback(merged["merge_id"])["status"], "rolled_back")
+            self.assertEqual([m.id for m in s.recall(scope=scope, touch=False)], [main])
+
+    def test_evidence_revision_still_runs_with_consolidation_and_feedback_enabled(self):
+        scope = "project/x"
+        with MemoryStore(self.db, embedder=None, reranker=None, adaptive_retrieval=True,
+                         consolidated_retrieval=True) as s:
+            basis = s.remember("Our cloud provider is AWS", scope=scope, key="infra.cloud").id
+            dependent = s.remember("We store backups in S3 buckets with weekly lifecycle rules",
+                                   scope=scope, meta={"derived_from": [basis]}).id
+            replacement = s.remember("Our cloud provider is GCP", scope=scope, key="infra.cloud").id
+            stage(s, dependent, 0)
+            stage(s, replacement, 10)
+            s.consolidate_batch()
+            s.embedder = LocalEncoder()
+            results = s.recall("where do we store backups", scope=scope, touch=False, explain=True)
+            ids = [m.id for m in results]
+            self.assertLess(ids.index(replacement), ids.index(dependent))
+            old = results[ids.index(dependent)]
+            self.assertEqual(old.why["revised"]["by"], replacement)
+            self.assertEqual(s.record_retrieval_feedback(corrected=[old]), 1)
+
+    def test_filtered_recall_keeps_incoming_bridge_below_unreadable_peers(self):
+        with MemoryStore(self.db, embedder=None, reranker=None, consolidated_retrieval=True,
+                         weights=Weights(neighbor=0, entity_hop=0)) as s:
+            anchor = s.remember("Aardvark investigation", scope="project/x", tags=["visible"]).id
+            reachable = s.remember("Cymbal rehearsal", scope="project/x", tags=["visible"]).id
+            hidden = [s.remember(f"Extra turn {n}", scope="project/x", kind="episode").id for n in range(6)]
+            stage(s, anchor, 0)
+            with s.transaction() as c:
+                c.executemany("INSERT INTO consolidation_links VALUES (?, ?, 'bridge', ?)",
+                              [(peer, anchor, 0.9) for peer in hidden] + [(reachable, anchor, 0.7)])
+            s.embedder = LocalEncoder()
+            results = s.recall("aardvark", scope="project/x", tags=["visible"], touch=False, explain=True)
+            self.assertEqual([m.id for m in results], [anchor, reachable])
+            self.assertEqual(results[1].why["consolidation"]["hops"], 1)
+
+    def test_idle_bridges_are_two_hop_scoped_live_and_optional(self):
+        opts = dict(embedder=None, reranker=None, consolidated_retrieval=True,
+                    weights=Weights(min_cosine=0.85, neighbor=0, entity_hop=0))
+        with MemoryStore(self.db, **opts) as s:
+            a = s.remember("Aardvark investigation", scope="project/x", tags=["visible"]).id
+            b = s.remember("Banyan departure", scope="project/x").id
+            c = s.remember("Cymbal rehearsal", scope="project/x", tags=["visible"]).id
+            secret = s.remember("Dragonfly meeting", scope="project/y").id
+            for mid, angle in [(a, 0), (b, 40), (c, 80), (secret, 40)]:
+                stage(s, mid, angle)
+            while s.consolidate_batch(limit=1)["more"]:
+                pass
+        with MemoryStore(self.db, **{**opts, "embedder": LocalEncoder()}) as s:
+            query = dict(query="aardvark", scope="project/x", k=5, explain=True, touch=False)
+            result = s.recall(**query)
+            self.assertEqual([m.id for m in result], [a, b, c])
+            self.assertEqual(result[-1].why["consolidation"], {"anchor": a, "hops": 2, "via": b})
+            self.assertEqual([m.id for m in s.recall(**query, lexical_only=True)], [a])
+            self.assertEqual([m.id for m in s.recall(**query, tags=["visible"])], [a])
+            self.assertEqual([m.id for m in s.recall(**query, as_of=s.clock())], [a])
+            s.forget(b)
+            self.assertEqual([m.id for m in s.recall(**query)], [a])
+
+    def test_feedback_from_agent_recall_reranks_after_reopen_without_affecting_lexical(self):
+        opts = dict(embedder=None, reranker=None, adaptive_retrieval=True,
+                    weights=Weights(vector=1.0, min_cosine=0.1, neighbor=0, entity_hop=0))
+        with MemoryStore(self.db, **opts) as s:
+            lexical = s.remember("Cardamom", scope="project").id
+            dense = s.remember("The selected seasoning is coriander", scope="project").id
+            stage(s, lexical, 90)
+            stage(s, dense, 0)
+            s.embedder = LocalEncoder()
+            args = dict(query="cardamom", scope="project", touch=False, explain=True)
+            before = s.recall(**args)
+            self.assertEqual({m.id for m in before}, {lexical, dense})
+            by_id = {m.id: m for m in before}
+            for _ in range(15):
+                self.assertEqual(s.record_retrieval_feedback(used=[by_id[dense]], corrected=[by_id[lexical]]), 2)
+            weights = s.retrieval_multipliers()
+            self.assertGreater(weights["vector"], 1)
+            self.assertLess(weights["fts"], 1)
+            fallback = [(m.id, m.score) for m in s.recall(**args, lexical_only=True)]
+        with MemoryStore(self.db, **{**opts, "embedder": LocalEncoder()}) as s:
+            self.assertEqual(s.retrieval_multipliers(), weights)
+            tuned = s.recall(**args)
+            self.assertEqual(tuned[0].id, dense)
+            self.assertGreater(tuned[0].score, by_id[dense].score)
+            s.embedder = None
+            self.assertEqual([(m.id, m.score) for m in s.recall(**args)], fallback)
+        with MemoryStore(self.tmp / "other.db", **opts) as s:
+            self.assertEqual(s.retrieval_multipliers(), {})

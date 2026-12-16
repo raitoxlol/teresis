@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from . import classical as _classical
+from . import consolidation as _consolidation
 from . import embed as _embed
 from . import graph as _graph
 from . import entities as _entities
@@ -32,6 +33,7 @@ from . import lessons as _lessons
 from . import provenance as _prov
 from . import relations as _relations
 from . import rendering as _rendering
+from . import retrieval_feedback as _retrieval_feedback
 from . import secrets as _secrets
 from . import temporal as _temporal
 from . import text as T
@@ -249,6 +251,8 @@ class MemoryStore:
         clock=time.time,
         busy_timeout: float = 30.0,
         read_only: bool = False,
+        consolidated_retrieval: bool = False,
+        adaptive_retrieval: bool = False,
     ):
         self.path = Path(path) if path is not None else default_db_path()
         if not read_only and str(self.path) != ":memory:":
@@ -256,6 +260,8 @@ class MemoryStore:
         self.embedder = _embed.from_env() if embedder == "env" else embedder
         self.reranker = _embed.reranker_from_env() if reranker == "env" else reranker
         self.w = weights or Weights()
+        self.consolidated_retrieval = consolidated_retrieval
+        self.adaptive_retrieval = adaptive_retrieval
         self._index_terms: OrderedDict[str, tuple[str, ...]] = OrderedDict()
         self._checked_offers: OrderedDict[bytes, None] = OrderedDict()
         if (override := os.environ.get("TERESIS_WEIGHTS")) and weights is None:
@@ -294,6 +300,7 @@ class MemoryStore:
                 self._conn = self._static_reader(exc)
             try:
                 self._have_changes = self._has_change_window(self._conn)
+                self._local_ranking = _read_user_version(self._conn) >= 5
             except BaseException:
                 self._conn.close()
                 raise
@@ -421,6 +428,7 @@ class MemoryStore:
             c.close()
             raise
         self._have_changes = self._has_change_window(self._conn)
+        self._local_ranking = not self.read_only or _read_user_version(self._conn) >= 5
         self._stats_cache.clear()  # change counters restart with every connection
         self._scope_index_cache.clear()
         self._shared_docs.clear()
@@ -1908,13 +1916,19 @@ class MemoryStore:
             except Exception as exc:
                 log.warning("vector channel unavailable: %s", exc)
 
-        scored = self._rank_once(query, stored_where, stored_params, n, now, tw, qvecs.get(query), explain)
+        adjustments = (self.retrieval_multipliers() if self.adaptive_retrieval and as_of is None and qvecs
+                       else None)
+        scored = self._rank_once(query, stored_where, stored_params, n, now, tw, qvecs.get(query), explain,
+                                 adjustments)
+        bridge_ready = (self.consolidated_retrieval and self._local_ranking
+                        and any(getattr(m, "_dense_hit", False) for m in scored))
         if subs and scored:
             by_id = {m.id: m for m in scored}
             top_full = scored[0].score or 1.0
             sub_n = max(30, k * 2)
             for sq in subs:
-                smems = self._rank_once(sq, stored_where, stored_params, sub_n, now, tw, qvecs.get(sq), explain)
+                smems = self._rank_once(sq, stored_where, stored_params, sub_n, now, tw, qvecs.get(sq), explain,
+                                        adjustments)
                 if not smems:
                     continue
                 top_sub = smems[0].score or 1.0
@@ -1932,6 +1946,9 @@ class MemoryStore:
 
         if expand_entities and w.entity_hop > 0 and scored:
             scored = self._expand_entities(scored, stored_where, stored_params, k, now, explain)
+
+        if bridge_ready and expand_entities and as_of is None:
+            scored = _consolidation.expand(self, scored, stored_where, stored_params, explain)
 
         if native:
             scored = sorted([*scored, *native], key=lambda m: (m.score or 0, m.created_at, m.id), reverse=True)
@@ -2097,6 +2114,7 @@ class MemoryStore:
         tw: _temporal.TimeWindow | None,
         qvec: Sequence[float] | None,
         explain: bool,
+        adjustments: dict[str, float] | None = None,
     ) -> list[Memory]:
         w = self.w
         # Each channel yields {id: raw_score}; scores are normalized per channel (score / channel max)
@@ -2168,6 +2186,12 @@ class MemoryStore:
         live = {ch: s for ch, s in channels.items() if s}
         if not live:
             return []
+        groups = ()
+        if adjustments is not None and live.get("vector"):
+            groups = _retrieval_feedback.groups_for(live)
+            for ch in weights:
+                group = ch if ch in ("trigram", "vector") else "fts"
+                weights[ch] *= adjustments.get(group, 1.0)
         total_w = sum(weights[ch] for ch in live)
         parts: dict[str, dict[str, float]] = {}
         for ch, scores in live.items():
@@ -2195,9 +2219,13 @@ class MemoryStore:
                 * (1 + w.answer_type if asks_time and _STATES_TIME.search(mem.content) else 1.0)
             )
             mem.score = round(score, 6)
+            if self.consolidated_retrieval and p.get("vector", 0) > 0:
+                mem._dense_hit = True
             if explain:
                 mem.why = {"channels": {c: round(v, 3) for c, v in p.items()},
                            "relevance": round(relevance, 4), "recency": round(recency, 4)}
+                if groups:
+                    mem.why["adaptive_channels"] = groups
                 if tw is not None:
                     mem.why["temporal"] = round(tboost, 4)
             scored.append(mem)
@@ -3820,6 +3848,45 @@ class MemoryStore:
             "embedder": self.embedder.name if self.embedder else None,
             "scopes": dict(scopes),
         }
+
+    def retrieval_multipliers(self) -> dict[str, float]:
+        """Return current per-store hybrid multipliers; omitted channels use 1."""
+        with self._lock:
+            self._ensure_fresh()
+            if not self._local_ranking:
+                return {}
+            return _retrieval_feedback.multipliers(self._q("SELECT channel, adjustment FROM retrieval_weights"))
+
+    def record_retrieval_feedback(self, *, used: Sequence[Memory] = (),
+                                  corrected: Sequence[Memory] = ()) -> int:
+        """Credit trusted reports using original live recall results from `explain=True`."""
+        if not self.adaptive_retrieval:
+            raise ValueError("adaptive retrieval must be enabled to record ranking feedback")
+        return _retrieval_feedback.record(self, used, corrected)
+
+    def consolidate_batch(self, *, limit: int = 16, time_budget_s: float = 0.05) -> dict[str, int | bool]:
+        """Process one resumable idle slice without invoking an embedder or changing claims."""
+        return _consolidation.batch(self, limit=limit, time_budget_s=time_budget_s)
+
+    def run_idle_consolidation(self, stop: threading.Event, is_idle: Callable[[], bool], *,
+                               poll_s: float = 0.25) -> None:
+        """Run on a host-owned worker thread; check host idleness between SQLite slices."""
+        if not 0 < poll_s <= 60:
+            raise ValueError("poll_s must be positive and at most 60")
+        while not stop.is_set():
+            if is_idle():
+                try:
+                    self.consolidate_batch()
+                except sqlite3.OperationalError as exc:
+                    code = getattr(exc, "sqlite_errorcode", None)
+                    if ((code is not None and code & 0xff not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED))
+                            or (code is None and str(exc) not in ("database is locked", "database table is locked"))):
+                        raise
+            stop.wait(poll_s)
+
+    def consolidation_conflicts(self, scope: str | Sequence[str], *, limit: int = 64) -> list[tuple[str, str]]:
+        """Return active same-scope candidate conflicts for review, not resolved corrections."""
+        return _consolidation.conflicts(self, scope, limit)
 
     def maintain(self, *, purge_deleted_days: float = 30.0, vacuum: bool = False) -> dict[str, int]:
         """Hard-delete expired and long-soft-deleted memories; optimize the indexes."""

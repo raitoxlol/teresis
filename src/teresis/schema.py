@@ -6,7 +6,7 @@ import os
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 _PORTER_TOKENIZER = "tokenize='porter unicode61 remove_diacritics 2'"
 
 # Only integer row addresses survive in the change window, including after a hard delete.
@@ -166,7 +166,55 @@ CREATE TABLE IF NOT EXISTS relations (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS relations_unique ON relations(evidence_id, predicate, subject, object);
 CREATE INDEX IF NOT EXISTS relations_scope_pred ON relations(scope, predicate);
-""" + INDEX_SCHEMA
+""" + INDEX_SCHEMA + """
+CREATE TABLE IF NOT EXISTS consolidation_state (
+    singleton INTEGER PRIMARY KEY CHECK (singleton=1),
+    cursor INTEGER NOT NULL,
+    ceiling INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS consolidation_dirty (
+    memory_id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS consolidation_links (
+    source TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    target TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('bridge', 'conflict')),
+    strength REAL NOT NULL,
+    PRIMARY KEY (source, kind, target)
+);
+CREATE INDEX IF NOT EXISTS consolidation_target ON consolidation_links(target, kind, strength DESC, source);
+CREATE TABLE IF NOT EXISTS retrieval_weights (
+    channel TEXT PRIMARY KEY,
+    adjustment REAL NOT NULL
+);
+"""
+
+CONSOLIDATION_TRIGGERS = """
+CREATE TRIGGER IF NOT EXISTS consolidation_insert AFTER INSERT ON memories BEGIN
+    INSERT INTO consolidation_dirty VALUES(new.id) ON CONFLICT(memory_id) DO NOTHING;
+END;
+CREATE TRIGGER IF NOT EXISTS consolidation_update AFTER UPDATE OF content, scope, kind, source,
+    key, expires_at, deleted_at, superseded_by, created_at ON memories
+WHEN (
+    old.content IS NOT new.content OR old.scope IS NOT new.scope OR old.kind IS NOT new.kind
+    OR old.source IS NOT new.source OR old.key IS NOT new.key OR old.expires_at IS NOT new.expires_at
+    OR old.deleted_at IS NOT new.deleted_at OR old.superseded_by IS NOT new.superseded_by
+    OR old.created_at IS NOT new.created_at
+) BEGIN
+    DELETE FROM consolidation_links WHERE source=old.id OR target=old.id;
+    INSERT INTO consolidation_dirty VALUES(new.id) ON CONFLICT(memory_id) DO NOTHING;
+END;
+""" + "".join(
+    f"""
+CREATE TRIGGER IF NOT EXISTS consolidation_{table}_{action} AFTER {action} ON {table} BEGIN
+    DELETE FROM consolidation_links WHERE source={row}.memory_id OR target={row}.memory_id;
+    INSERT INTO consolidation_dirty SELECT id FROM memories WHERE id={row}.memory_id
+    ON CONFLICT(memory_id) DO NOTHING;
+END;
+"""
+    for table in ("vectors", "memory_entities")
+    for action, row in (("INSERT", "new"), ("UPDATE", "new"), ("DELETE", "old"))
+)
 
 
 def _add_link_explicit(conn: sqlite3.Connection) -> None:
