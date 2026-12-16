@@ -74,7 +74,8 @@ The [5-minute tester guide](docs/tester-guide.md) walks through a first session.
 ## Python
 
 Use Python 3.10 or later. Install in your virtual environment from the
-[release wheel](https://github.com/raitoxlol/teresis/releases/tag/v0.7.0). Teresis is not on PyPI.
+[release wheel](https://github.com/raitoxlol/teresis/releases/tag/v0.7.0) or, once the first PyPI
+release is available, with `python -m pip install teresis`.
 
 ```bash
 python -m pip install "https://github.com/raitoxlol/teresis/releases/download/v0.7.0/teresis-0.7.0-py3-none-any.whl"
@@ -236,6 +237,8 @@ can use locally staged embeddings, without changing the default SQLite recall pa
   keeps writes deterministic and fast.
 
 ## Development
+
+Maintainers: see the [PyPI release checklist](https://github.com/raitoxlol/teresis/blob/main/docs/pypi-release.md).
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v

@@ -4,20 +4,23 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "teresis"
-version = "0.7.0"
-description = "Local, zero-dependency long-term memory provider for AI agents (SQLite FTS5 + optional vectors, MCP server)."
-readme = "README.md"
+version = "0.7.1"
+description = "Teresis (AI agent memory): local, long-term memory with SQLite full-text search and an MCP server."
+readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.10"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "raitoxlol", email = "wright@raitox.tech" }]
-keywords = ["memory", "ai-agents", "hermes", "mcp", "sqlite", "fts5", "local-first"]
+keywords = ["ai agent memory", "long-term memory", "hermes agent", "mcp", "model context protocol", "sqlite", "fts5", "local-first"]
 classifiers = [
+    "Environment :: Console",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Software Development :: Libraries",
 ]
 dependencies = []
@@ -31,6 +34,7 @@ all = ["numpy>=1.24", "fastembed>=0.5"]
 Homepage = "https://www.raitox.tech/teresis"
 Repository = "https://github.com/raitoxlol/teresis"
 Issues = "https://github.com/raitoxlol/teresis/issues"
+Documentation = "https://github.com/raitoxlol/teresis/blob/main/docs/guide.md"
 
 [project.scripts]
 teresis = "teresis.cli:main"
