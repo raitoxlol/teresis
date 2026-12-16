@@ -23,8 +23,9 @@ H2 = [
     c("l-rooms", "lookalike", ["Room 4 has a projector", "Room 5 has a projector"], "does room 4 have a projector", second_query="does room 5 have a projector"),
     c("l-team", "lookalike", ["The mobile team is in Berlin", "The web team is in Berlin"], "where is the mobile team", second_query="where is the web team"),
 ]
-s = C.run(H2)
-print(json.dumps({k: v for k, v in s.items() if k != "results"}))
-for r in s["results"]:
-    if not r["passed"]:
-        print("FAIL", r["id"], "| top1:", r["top1"], "| top5:", r["top5"])
+if __name__ == "__main__":
+    s = C.run(H2)
+    print(json.dumps({k: v for k, v in s.items() if k != "results"}))
+    for r in s["results"]:
+        if not r["passed"]:
+            print("FAIL", r["id"], "| top1:", r["top1"], "| top5:", r["top5"])

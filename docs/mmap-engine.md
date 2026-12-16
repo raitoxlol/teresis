@@ -1,0 +1,63 @@
+# Experimental mmap engine
+
+Teresis still defaults to SQLite (`teresis.MemoryStore`, CLI, MCP and Hermes).
+The opt-in Linux/C++20 prototype is a separate Python API, not a drop-in
+replacement or a migration format. It stores text, vectors and graph edges in
+one `.teresis` file, with no background worker, model, or network access.
+
+From a source checkout, build the optional extension with a C++20 compiler:
+
+```sh
+python -m pip install 'setuptools>=77' pybind11
+TERESIS_BUILD_MMAP=1 python -m pip install --no-build-isolation .
+```
+
+```python
+from teresis.mmap_store import Evidence, MmapStore, Relation
+
+with MmapStore("memory.teresis") as store:
+    old = store.add("The cache is Redis", [[1., 0.]], key="cache")
+    runbook = store.add("Restart Redis before the server", [[1., 1.]],
+                        evidence=[Evidence(old, Relation.DERIVES)])
+    new = store.add("The cache is Valkey", [[0., 1.], [1., 0.]], key="cache")
+    assert store.get(old).superseded_by == new
+    assert store.get(runbook).stale_hops == 1
+    assert store.search([[0., 1.], [1., 0.]])[0].id == new
+    ancestry = store.walk(runbook, depth=2, incoming=True)
+```
+
+- Supply embeddings from the same encoder and dimension (or omit vectors for
+  graph-only records). Each vector is quantized to signed int8 with symmetric
+  per-vector scaling. Search scans mapped vectors and ranks by the sum of the
+  best document-vector cosine for each query vector (MaxSim). Equal scores
+  favor newer IDs. There is no ANN index or lexical reranker in this prototype.
+- Supply typed evidence from existing records toward the new record:
+  `SUPPORTS`, `CONTRADICTS` or `DERIVES`. Reusing a nonempty key or specifying
+  `replaces=id` adds a `SUPERSEDES` edge atomically. Staleness propagates only
+  through derivation edges; `stale_hops` is the shortest distance to a
+  superseded basis. Search excludes superseded and stale nodes by default;
+  `include_stale=True` makes stale (not superseded) nodes searchable.
+  `get` and `walk` retain historical nodes and edges.
+- A single exclusive opener appends each checksummed record, flushes it with
+  `fdatasync`, then appends and flushes its commit marker. The mmap is read-only.
+  On open, the engine replays the committed prefix, rebuilds graph and vector
+  metadata, and truncates an incomplete tail. A complete frame with a mismatched
+  payload checksum is rejected on open. An interrupted write without an acknowledgement
+  can have committed if its marker survived. Directory sync makes file creation
+  durable on filesystems that honor these sync operations.
+- The file is append-only, with no compaction, deletion, secret scrubbing or
+  multi-tenant isolation. The caller must handle those policies before writing.
+  Do not modify, rename or truncate the file while it is open. The prototype was
+  tested with process crashes, not physical power-loss or storage faults.
+
+See [offline benchmarks](../bench/mmap_engine.md) for quality, scale and recovery.
+
+Run the native and Python tests from the checkout:
+
+```sh
+mkdir -p build
+g++ -std=c++20 -O3 -Wall -Wextra -Werror -o build/test_engine native/engine.cpp native/test_engine.cpp
+unshare -Urn build/test_engine
+TERESIS_BUILD_MMAP=1 python setup.py build_ext --inplace
+unshare -Urn env PYTHONPATH=src python -m unittest discover -s tests -p 'test_mmap_store.py' -v
+```

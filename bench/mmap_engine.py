@@ -1,0 +1,321 @@
+"""Independent offline trials of current SQLite and the experimental mmap store."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import resource
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import teresis
+from teresis import MemoryStore
+from teresis.embed import FastEmbedEmbedder
+
+import corrections
+import corrections_downstream
+import corrections_holdout
+import corrections_holdout2
+from fair_eval_offline import count_recall, isolated_network, percentiles, workload
+from locomo_production_hybrid import PREFIX
+from ruler_retrieval import documents, tokens
+
+K = 5
+NOW = 1_700_000_000.0
+DIM = 384
+INTERRUPTED = "interrupted transaction"
+
+
+class NativeCorrections:
+    def __init__(self, db, *, encoder, include_stale, **_):
+        from teresis.mmap_store import MmapStore
+
+        self.store = MmapStore(db.with_suffix(".teresis"))
+        self.encoder = encoder
+        self.include_stale = include_stale
+
+    def remember(self, content, *, scope, key=None, meta=None, replaces=None):
+        from teresis.mmap_store import Evidence, Relation
+
+        sources = (meta or {}).get("derived_from", ())
+        evidence = [Evidence(source, Relation.DERIVES) for source in sources]
+        id = self.store.add(content, self.encoder.embed([content]), key=key or "",
+                            replaces=replaces or 0, evidence=evidence)
+        return SimpleNamespace(id=id)
+
+    def recall(self, query, *, scope, k, touch, explain=False):
+        query = self.encoder.embed_query([query])
+        live = self.store.search(query, k)
+        hits = live
+        if self.include_stale and len(live) < k:
+            seen = {h.id for h in live}
+            stale = self.store.search(query, k, include_stale=True)
+            hits = (live + [hit for hit in stale if hit.id not in seen])[:k]
+        result = []
+        for hit in hits:
+            node = self.store.get(hit.id)
+            why = {"revised": {"hops": node.stale_hops}} if explain and node.stale_hops else {}
+            result.append(SimpleNamespace(id=node.id, content=node.content, why=why))
+        return result
+
+    def close(self):
+        self.store.close()
+
+
+def corrections_trials(backend, encoder, *, sqlite_bge=False):
+    result = {}
+    trials = [
+        ("main", corrections, lambda: corrections.run()),
+        ("downstream", corrections_downstream, lambda: corrections_downstream.run()),
+        ("holdout1", corrections, lambda: corrections.run(corrections_holdout.HOLDOUT)),
+        ("holdout2", corrections, lambda: corrections.run(corrections_holdout2.H2)),
+    ]
+    for name, module, run in trials:
+        if backend == "mmap":
+            with patch.object(module, "MemoryStore",
+                              lambda db, **kw: NativeCorrections(db, encoder=encoder,
+                                                                 include_stale=name == "downstream", **kw)):
+                report = run()
+        elif sqlite_bge:
+            def sqlite_factory(db, **kwargs):
+                return MemoryStore(db, **(kwargs | {"embedder": encoder}))
+
+            with patch.object(module, "MemoryStore", sqlite_factory):
+                report = run()
+        else:
+            report = run()
+        result[name] = {k: v for k, v in report.items() if k != "results"}
+    return result
+
+
+def open_store(backend, root, encoder=None, *, clock=lambda: NOW):
+    if backend == "mmap":
+        from teresis.mmap_store import MmapStore
+
+        return MmapStore(root / "memory.teresis")
+    store = MemoryStore(root / "memory.db", embedder=encoder, reranker=None, clock=clock)
+    if backend == "sqlite-full":
+        store._conn.execute("PRAGMA synchronous=FULL")
+    return store
+
+
+def locomo_trials(backend, encoder, fixture):
+    results = {"all": {}, "heldout_5_9": {}}
+    times = []
+    for ci, (units, now, qa) in enumerate(workload(json.loads(fixture.read_bytes()))):
+        instant = 0.0
+        with tempfile.TemporaryDirectory() as root, open_store(backend, Path(root), encoder,
+                                                               clock=lambda: instant) as store:
+            ids = {}
+            for turn, content, instant in units:
+                if backend == "mmap":
+                    id = store.add(content, encoder.embed([content]))
+                else:
+                    id = store.remember(content, scope="bench", kind="episode",
+                                        meta={"session_id": turn.split(":", 1)[0]}).id
+                ids.setdefault(id, turn)
+            instant = now
+            for _, category, query, gold in qa:
+                start = time.perf_counter()
+                if backend == "mmap":
+                    found = store.search(encoder.embed_query([query]), K)
+                else:
+                    found = store.recall(query, scope="bench", k=K, touch=False)
+                times.append((time.perf_counter() - start) * 1000)
+                ranked = [ids[m.id] for m in found]
+                count_recall(results["all"], category, ranked, gold)
+                if 5 <= ci <= 9:
+                    count_recall(results["heldout_5_9"], category, ranked, gold)
+        print(f"LoCoMo c{ci}: {len(qa)} queries", flush=True)
+    return {"scores": results, "recall_ms": percentiles(times)}
+
+
+def ruler_trials(backend, encoder, fixture):
+    from pyarrow.parquet import ParquetFile
+
+    results = {}
+    sources = {"ruler_qa1_197K", "ruler_qa2_421K"}
+    for row in ParquetFile(fixture).read().to_pylist():
+        source = row["metadata"]["source"]
+        if source not in sources:
+            continue
+        docs = documents(row["context"])
+        if not docs or source in results:
+            raise ValueError(f"unexpected context: {source}")
+        with tempfile.TemporaryDirectory() as root, open_store(backend, Path(root)) as store:
+            if backend == "mmap":
+                for start in range(0, len(docs), 32):
+                    batch = docs[start:start + 32]
+                    for content, vector in zip(batch, encoder.embed(batch), strict=True):
+                        store.add(content, [vector])
+            else:
+                for i, content in enumerate(docs):
+                    store.remember(content, scope="bench", key=f"document/{i}")
+                store.embedder = encoder
+                store.embed_missing()
+            hits = count = covered = 0
+            times = []
+            normalized = [f" {tokens(doc)} " for doc in docs]
+            for question, answers in zip(row["questions"], row["answers"], strict=True):
+                aliases = {f" {s} " for answer in answers if (s := tokens(answer))}
+                count += 1
+                covered += any(alias in doc for doc in normalized for alias in aliases)
+                start = time.perf_counter()
+                if backend == "mmap":
+                    ranked = [store.get(hit.id) for hit in store.search(encoder.embed_query([question]), K)]
+                else:
+                    ranked = store.recall(question, scope="bench", k=K, touch=False, explain=True)
+                times.append((time.perf_counter() - start) * 1000)
+                hits += any(alias in f" {tokens(item.content)} " for item in ranked for alias in aliases)
+        results[source] = dict(hits=hits, count=count, corpus_covered=covered, recall_ms=percentiles(times))
+        print(f"{source}: {hits}/{count}", flush=True)
+    if results.keys() != sources:
+        raise ValueError("expected both MemoryAgentBench RULER-QA contexts")
+    return results
+
+
+def sample(i):
+    return f"Operation asset{i:07d} audit register inventory reference."
+
+
+class FixtureEncoder:
+    """Same deterministic random 384-d single vector for each text and query."""
+
+    name = "fixture-384"
+
+    def embed(self, texts):
+        import numpy as np
+
+        return [np.random.default_rng(int(text.split()[1][5:])).standard_normal(DIM).tolist() for text in texts]
+
+
+def crash_worker(backend, root):
+    with open_store(backend, root) as store:
+        if backend == "mmap":
+            path = root / "memory.teresis"
+            end = path.stat().st_size + 8 + 28 + len(INTERRUPTED)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (end, resource.RLIM_INFINITY))
+            signal.signal(signal.SIGXFSZ, lambda *_: os.kill(os.getpid(), signal.SIGSTOP))
+            store.add(INTERRUPTED)
+        else:
+            with store._write():
+                store.remember(INTERRUPTED, scope="bench")
+                os.kill(os.getpid(), signal.SIGSTOP)
+
+
+def crash_trial(backend, root, n, expected, encoder):
+    with subprocess.Popen([sys.executable, __file__, backend, "crash", "--root", str(root)]) as child:
+        try:
+            _, status = os.waitpid(child.pid, os.WUNTRACED)
+            if not os.WIFSTOPPED(status):
+                raise RuntimeError("crash worker did not reach its uncommitted write")
+        finally:
+            child.kill()
+            child.wait(timeout=5)
+        if child.returncode != -signal.SIGKILL:
+            raise RuntimeError("expected SIGKILL")
+    start = time.perf_counter()
+    with open_store(backend, root, encoder) as store:
+        if backend == "mmap":
+            count = len(store)
+            last = store.get(expected).content
+        else:
+            count, = store._conn.execute("SELECT count(*) FROM memories").fetchone()
+            last, = store._conn.execute("SELECT content FROM memories WHERE id=?", (expected,)).fetchone()
+        elapsed = (time.perf_counter() - start) * 1000
+        if count != n or last != sample(n - 1):
+            raise RuntimeError("committed prefix not recovered")
+        if backend == "mmap":
+            if store.add("post-crash write") != n + 1:
+                raise RuntimeError("uncommitted record consumed an id")
+        else:
+            store.remember("post-crash write", scope="bench")
+    return {"open_count_get_ms": elapsed, "confirmed_records": count, "post_crash_write": True}
+
+
+def scale_trial(backend, n, parent):
+    encoder = FixtureEncoder()
+    write, recall = [], []
+    with tempfile.TemporaryDirectory(dir=parent) as path:
+        root = Path(path)
+        with open_store(backend, root, encoder) as store:
+            for i in range(n):
+                text = sample(i)
+                key = f"asset/{i}"
+                start = time.perf_counter()
+                if backend == "mmap":
+                    expected = store.add(text, encoder.embed([text]), key=key)
+                else:
+                    expected = store.remember(text, scope="bench", kind="episode", key=key).id
+                write.append((time.perf_counter() - start) * 1000)
+
+            def query(text):
+                if backend == "mmap":
+                    return [store.get(hit.id) for hit in store.search(encoder.embed([text]), K)]
+                return store.recall(text, scope="bench", k=K, touch=False)
+
+            query(sample(0))
+            hits = 0
+            for i in range(100):
+                text = sample(i * (n // 100))
+                start = time.perf_counter()
+                matches = query(text)
+                recall.append((time.perf_counter() - start) * 1000)
+                hits += any(m.content == text for m in matches)
+        disk = sum(f.stat().st_size for f in root.iterdir())
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+        crash = crash_trial(backend, root, n, expected, encoder)
+    return {"n": n, "write_ms": percentiles(write), "recall_ms": percentiles(recall),
+            "recall_hits_at_5": hits, "peak_rss_mib_before_recovery": peak, "disk_bytes_after_close": disk,
+            "crash": crash}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("backend", choices=["sqlite", "sqlite-full", "mmap"])
+    parser.add_argument("trial", choices=["locomo", "ruler", "corrections", "scale", "crash"])
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--n", type=int, choices=[1000, 10000, 50000])
+    parser.add_argument("--sqlite-bge", action="store_true", help="also use BGE in SQLite Corrections")
+    args = parser.parse_args()
+    if args.sqlite_bge and (args.backend, args.trial) != ("sqlite", "corrections"):
+        parser.error("--sqlite-bge requires sqlite corrections")
+    if args.trial == "crash":
+        crash_worker(args.backend, args.root)
+        return
+
+    isolated_network()
+    if os.environ.get("HF_HUB_OFFLINE") != "1" or os.environ.get("OPENBLAS_NUM_THREADS") != "1":
+        parser.error("require HF_HUB_OFFLINE=1 and OPENBLAS_NUM_THREADS=1")
+    encoder = FastEmbedEmbedder(specific_model_path=str(args.root / "bge-small"), query_prefix=PREFIX)
+    if args.trial == "locomo":
+        result = locomo_trials(args.backend, encoder, args.root / "locomo10.json")
+    elif args.trial == "ruler":
+        result = ruler_trials(args.backend, encoder, args.root / "mab.parquet")
+    elif args.trial == "corrections":
+        result = corrections_trials(args.backend, encoder, sqlite_bge=args.sqlite_bge)
+    else:
+        if args.n is None:
+            parser.error("scale requires --n")
+        result = scale_trial(args.backend, args.n, args.root)
+    report = {"backend": args.backend, "trial": args.trial, "package": teresis.__file__,
+              "peak_rss_mib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
+              "result": result}
+    if args.sqlite_bge:
+        report["sqlite_bge"] = True
+    output = json.dumps(report, indent=2, sort_keys=True)
+    print(output, flush=True)
+    if args.out:
+        args.out.write_text(output + "\n")
+
+
+if __name__ == "__main__":
+    main()

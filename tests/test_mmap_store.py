@@ -1,0 +1,97 @@
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from importlib.util import find_spec
+from pathlib import Path
+
+if find_spec("teresis._mmap_native"):
+    from teresis.mmap_store import Evidence, MmapStore, Relation
+
+
+@unittest.skipUnless(find_spec("teresis._mmap_native"), "optional C++ extension is not built")
+class MmapStoreTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.path = Path(root.name) / "memory.teresis"
+
+    def test_maxsim_and_revision_replay(self):
+        with MmapStore(self.path) as store:
+            old = store.add("old", [[1, 0]], key="state")
+            derived = store.add("derived", [[0, 1]], evidence=[Evidence(old, Relation.DERIVES)])
+            independent = store.add("independent", [[1, 1]], evidence=[Evidence(old, Relation.CONTRADICTS)])
+            replacement = store.add("new", [[1, 0], [0, 1]], key="state")
+            late = store.add("late", [[0, 1]], evidence=[Evidence(derived, Relation.DERIVES)])
+            self.assertEqual(store.get(late).stale_hops, 2)
+            with self.assertRaises(RuntimeError):
+                MmapStore(self.path)
+
+        with MmapStore(self.path) as store:
+            hits = store.search([[1, 0], [0, 1]], k=5)
+            self.assertEqual([h.id for h in hits], [replacement, independent])
+            self.assertAlmostEqual(hits[0].score, 2.0)
+            self.assertEqual(len(store.search([[0, 1]], include_stale=True)), 4)
+            self.assertEqual(store.get(old).superseded_by, replacement)
+            self.assertEqual(store.get(independent).stale_hops, 0)
+            self.assertEqual(store.get(late).stale_hops, 2)
+            self.assertEqual(
+                [(e.source, e.target, e.relation) for e in store.walk(late, 2, incoming=True)],
+                [(derived, late, Relation.DERIVES), (old, derived, Relation.DERIVES)],
+            )
+            self.assertEqual(
+                [(e.target, e.relation) for e in store.walk(old) if e.relation == Relation.SUPERSEDES],
+                [(replacement, Relation.SUPERSEDES)],
+            )
+            for vector in ([0, 0], [1], [float("nan"), 0]):
+                with self.assertRaises(ValueError):
+                    store.add("invalid", [vector])
+            self.assertEqual(len(store), 5)
+
+    def test_reject_corrupt_committed_payload(self):
+        with MmapStore(self.path) as store:
+            store.add("replace this byte")
+        blob = self.path.read_bytes()
+        self.path.write_bytes(blob.replace(b"replace", b"Replace"))
+        with self.assertRaisesRegex(RuntimeError, "invalid committed"):
+            MmapStore(self.path)
+
+    def test_sigkill_after_body_before_commit(self):
+        with MmapStore(self.path) as store:
+            old = store.add("kept", [[1, 0]], key="state")
+        prefix_size = self.path.stat().st_size
+        script = """
+import os
+import resource
+import signal
+import sys
+from teresis.mmap_store import MmapStore
+
+path = sys.argv[1]
+with MmapStore(path) as store:
+    # Stop when the commit-marker write first crosses the file limit.
+    body_size = 8 + 28 + len("interrupted") + len("state") + 2
+    resource.setrlimit(resource.RLIMIT_FSIZE, (os.stat(path).st_size + body_size, -1))
+    signal.signal(signal.SIGXFSZ, lambda *_: os.kill(os.getpid(), signal.SIGSTOP))
+    store.add("interrupted", [[0, 1]], key="state")
+"""
+        with subprocess.Popen([sys.executable, "-c", script, str(self.path)]) as child:
+            try:
+                _, status = os.waitpid(child.pid, os.WUNTRACED)
+                self.assertTrue(os.WIFSTOPPED(status))
+                self.assertEqual(os.WSTOPSIG(status), signal.SIGSTOP)
+                self.assertGreater(self.path.stat().st_size, prefix_size)
+            finally:
+                child.kill()
+                child.wait(timeout=5)
+            self.assertEqual(child.returncode, -signal.SIGKILL)
+        with MmapStore(self.path) as store:
+            self.assertEqual(self.path.stat().st_size, prefix_size)
+            self.assertEqual(len(store), 1)
+            self.assertEqual(store.get(old).superseded_by, 0)
+            self.assertEqual(store.search([[1, 0]])[0].id, old)
+            replacement = store.add("new", [[0, 1]], key="state")
+            self.assertEqual(replacement, old + 1)
+            self.assertEqual(store.get(old).superseded_by, replacement)
