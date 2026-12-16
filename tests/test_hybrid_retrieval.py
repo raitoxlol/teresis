@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import sys
 import unittest
@@ -8,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from teresis import MemoryStore, Weights, embed
+from teresis.cli import main
 
 
 class OfflineEmbedders(unittest.TestCase):
@@ -64,6 +67,94 @@ class HybridRetrieval(unittest.TestCase):
 
     def recall(self, **kwargs):
         return self.store.recall("woodland", scope="team", inherit=False, touch=False, explain=True, **kwargs)
+
+    def test_branch_merge_indexes_semantic_only_hits_and_rollback_removes_them(self):
+        scope = "project/woodland"
+        branches = self.store.branches(scope)
+        branches.fork("task")
+        staged = branches.remember("task", "The grove contains birch trees").id
+        query = dict(scope=scope, inherit=False, touch=False, explain=True)
+        self.assertEqual(branches.recall("task", "woodland"), [])
+        self.assertEqual(self.store.recall("woodland", **query), [])
+        self.encoder.embed.assert_not_called()
+
+        merge = branches.merge("task")
+        self.assertEqual(merge["status"], "merged")
+        self.encoder.embed.assert_called_once_with(["The grove contains birch trees"])
+        self.assertEqual(self.store.recall("woodland", lexical_only=True, **query), [])
+        hits = self.store.recall("woodland", **query)
+        self.assertEqual([m.id for m in hits], [staged])
+        self.assertEqual(hits[0].why["hybrid"], {"lexical": 0.0, "dense": 1.0})
+        self.assertEqual(branches.rollback(merge["merge_id"])["status"], "rolled_back")
+        self.assertEqual(self.store.recall("woodland", **query), [])
+        self.assertEqual(self.store.stats()["vectors"], 0)
+
+    def test_branch_merge_keeps_lexical_publication_if_encoder_fails(self):
+        scope = "project/woodland"
+        branches = self.store.branches(scope)
+        branches.fork("empty")
+        self.assertEqual(branches.merge("empty")["changed"], 0)
+        self.encoder.embed.assert_not_called()
+
+        branches.fork("task")
+        staged = branches.remember("task", "The grove contains birch trees").id
+        self.encoder.embed.side_effect = RuntimeError("model unavailable")
+        with self.assertLogs("teresis", "WARNING") as logs:
+            self.assertEqual(branches.merge("task")["status"], "merged")
+        self.assertIn("embedding failed, storing without vector: model unavailable", logs.output[0])
+        self.assertEqual([m.id for m in self.store.recall("birch", scope=scope, touch=False)], [staged])
+        self.assertEqual(self.store.stats()["vectors"], 0)
+
+    def test_cli_branch_merge_loads_the_configured_encoder(self):
+        scope = "project/woodland"
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "branch.db"
+            with MemoryStore(path, embedder=None, reranker=None) as store:
+                branches = store.branches(scope)
+                branches.fork("task")
+                staged = branches.remember("task", "The grove contains birch trees").id
+            with patch("teresis.embed.from_env", return_value=self.encoder), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["branch", "merge", "task", "--scope", scope, "--db", str(path)]), 0)
+            with MemoryStore(path, embedder=self.encoder, reranker=None) as store:
+                self.assertEqual([m.id for m in store.recall("woodland", scope=scope, touch=False)], [staged])
+
+    def test_branch_merge_invalidates_vectors_for_successors_of_a_retired_turn(self):
+        scope = "project/woodland"
+        args = dict(scope=scope, kind="episode", meta={"session_id": "walk"})
+        original = self.store.remember("The trail starts near the bridge", **args).id
+        self.now += 1
+        successor = self.store.remember("The group stopped near a river", **args).id
+        self.now += 1
+        other = self.store.remember("They took notes", **{**args, "meta": {"session_id": "other"}}).id
+        branches = self.store.branches(scope)
+        branches.fork("task")
+        replacement = branches.remember("task", "The guide prefers the northern path", replaces=original).id
+        self.assertEqual(self.store.stats()["vectors"], 3)
+        self.assertEqual(branches.merge("task")["status"], "merged")
+        indexed = {r[0] for r in self.store._q("SELECT memory_id FROM vectors")}
+        self.assertEqual(indexed, {original, other, replacement})
+        self.assertNotIn(successor, indexed)
+
+    def test_branch_merge_does_not_hold_writer_during_encoding_or_index_a_forgotten_row(self):
+        scope = "project/woodland"
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "shared.db"
+            with MemoryStore(path, embedder=self.encoder, reranker=None) as store, \
+                    MemoryStore(path, embedder=None, reranker=None) as peer:
+                branches = store.branches(scope)
+                branches.fork("task")
+                staged = branches.remember("task", "The grove contains birch trees").id
+                forgotten = []
+
+                def encode(texts):
+                    forgotten.append(peer.forget(staged, hard=True))
+                    return [[1, 0]]
+
+                self.encoder.embed.side_effect = encode
+                self.assertEqual(branches.merge("task")["status"], "merged")
+                self.assertEqual(forgotten, [1])
+                self.assertIsNone(store.get(staged))
+                self.assertEqual(store.stats()["vectors"], 0)
 
     def test_contextual_embedding_uses_only_two_prior_visible_turns(self):
         self.put("older", "Older turn", at=993, session="same")

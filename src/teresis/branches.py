@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from . import claims
+from . import claims, graph
 from .clients import is_project_scope
 from .hermes_capture import NATIVE
 from .memory import Memory, RememberResult
@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS memory_branch_merges (
 );
 """
 _ACCESS = {"accessed_at", "access_count"}
+_EDGES = "_evidence_edges"
 
 
 def _installed(c):
@@ -58,9 +59,11 @@ def purge_forgotten(c: sqlite3.Connection, ids: list[str]) -> None:
     c.execute("""
         DELETE FROM memory_branch_merges AS m
         WHERE EXISTS (SELECT 1 FROM json_each(m.undo) WHERE key IN (SELECT value FROM json_each(?)))
+           OR EXISTS (SELECT 1 FROM json_each(m.undo) AS row, json_each(row.value, '$._evidence_edges') AS edge
+                      WHERE json_extract(edge.value, '$[0]') IN (SELECT value FROM json_each(?)))
            OR (m.target != 'main' AND NOT EXISTS (
                SELECT 1 FROM memory_branches b WHERE b.scope=m.scope AND b.name=m.target))
-    """, (keys,))
+    """, (keys, keys))
 
 
 def _name(value: str, *, main: bool = True) -> str:
@@ -74,7 +77,7 @@ def _dump(value) -> str:
 
 
 def _semantic(row):
-    return {k: v for k, v in row.items() if k not in _ACCESS} if row is not None else None
+    return {k: v for k, v in row.items() if k not in _ACCESS and k != _EDGES} if row is not None else None
 
 
 def _digest(rows):
@@ -88,15 +91,32 @@ def _delta(before, after):
 
 
 def _rows(c, scope):
-    return {r["id"]: dict(r) for r in c.execute(
+    rows = {r["id"]: dict(r) for r in c.execute(
         "SELECT * FROM memories WHERE scope=? AND kind!='candidate' AND source IS NOT ? ORDER BY rowid",
         (scope, NATIVE))}
+    if graph.has_edges(lambda sql, params: c.execute(sql, params).fetchall()):
+        for src, dst, kind, weight, created_at in c.execute(
+            "SELECT e.src, e.dst, e.kind, e.weight, e.created_at FROM memories m"
+            " JOIN memory_edges e ON e.src=m.id WHERE m.scope=? ORDER BY e.dst, e.kind",
+            (scope,),
+        ):
+            if src in rows and dst in rows:
+                rows[src].setdefault(_EDGES, []).append([dst, kind, weight, created_at])
+    return rows
 
 
 def _insert(c, row):
-    cols = tuple(row)
+    cols = tuple(k for k in row if k != _EDGES)
     c.execute(f"INSERT INTO memories({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
-              tuple(row.values()))
+              tuple(row[k] for k in cols))
+
+
+def _insert_edges(c, rows):
+    edges = [(mid, *edge) for mid, row in rows.items() if row is not None for edge in row.get(_EDGES, ())]
+    if edges:
+        c.execute(graph.EDGES_DDL)
+        c.execute(graph.EDGES_INDEX)
+        c.executemany("INSERT INTO memory_edges(src, dst, kind, weight, created_at) VALUES (?,?,?,?,?)", edges)
 
 
 def _active(row, now):
@@ -183,6 +203,7 @@ class MemoryBranches:
             with work.transaction() as c:
                 for r in rows.values():
                     _insert(c, r)
+                _insert_edges(c, rows)
             yield work
 
     def remember(self, name: str, content: str, *, key: str | None = None, kind: str = "fact",
@@ -278,6 +299,8 @@ class MemoryBranches:
             if conflicts:
                 return {"status": "blocked", "reason": "contradiction", "conflicts": conflicts}
             stale = [i for i in delta if _semantic(target.get(i)) != _semantic(base.get(i))]
+            stale.extend(sorted({dst for i, row in delta.items() if i not in target
+                                 for dst, *_ in row.get(_EDGES, ()) if dst not in target and dst not in delta}))
             if parent == "main":
                 stale.extend(sorted(self.store._tombstoned(c, (i for i in delta if i not in base and i not in stale))))
             if stale:
@@ -295,6 +318,8 @@ class MemoryBranches:
                     row = delta[i] = dict(row)
                     if prior is None:
                         row.update(created_at=now, updated_at=now)
+                        if _EDGES in row:
+                            row[_EDGES] = [[dst, kind, weight, now] for dst, kind, weight, _ in row[_EDGES]]
                     else:
                         row.update({k: prior[k] for k in _ACCESS})
                         row["updated_at"] = max(now, prior["updated_at"] + 0.001)
@@ -312,7 +337,44 @@ class MemoryBranches:
             c.execute("INSERT INTO memory_branch_merges VALUES (?,?,?,?,?)",
                       (merge_id, self.scope, parent, _dump(undo), _digest(proposed)))
             c.execute("UPDATE memory_branches SET merged=1 WHERE scope=? AND name=?", (self.scope, name))
-            return {"status": "merged", "merge_id": merge_id, "target": parent, "changed": len(delta)}
+        if parent == "main" and self.store.embedder is not None:
+            self._index_published(row for mid, row in delta.items() if mid not in target)
+        return {"status": "merged", "merge_id": merge_id, "target": parent, "changed": len(delta)}
+
+    def _index_published(self, rows):
+        from .store import _session_id
+
+        store = self.store
+        if (encoder := store.embedder) is None:
+            return
+        for row in rows:
+            mid = row["id"]
+            sid = _session_id(json.loads(row["meta"])) if row["kind"] == "episode" else None
+
+            def document():
+                active, params = store._active_sql()
+                found = store._q(
+                    f"SELECT m.content FROM memories m WHERE m.id=? AND m.scope=? AND m.kind=?"
+                    f" AND m.created_at=? AND m.meta=? AND {active}",
+                    [mid, self.scope, row["kind"], row["created_at"], row["meta"], *params],
+                )
+                if not found or found[0]["content"] != row["content"]:
+                    return None
+                if sid is not None:
+                    return store._episode_embedding_text(row["content"], self.scope, sid, row["created_at"],
+                                                         memory_id=mid)
+                return row["content"]
+
+            with store._snapshot():
+                text = document()
+            if text is None or store.embedder is not encoder:
+                continue
+            vec = store._embed_one(text)
+            if vec:
+                with store.transaction() as c:
+                    if document() == text and store.embedder is encoder:
+                        c.execute("INSERT OR IGNORE INTO vectors(memory_id, model, vec) VALUES (?, ?, ?)",
+                                  (mid, encoder.name, vec))
 
     def _apply_main(self, c, changes, current):
         for i, r in changes.items():
@@ -324,12 +386,13 @@ class MemoryBranches:
                 self.store._link_relations(c, i, self.scope, r["kind"], r["content"],
                                            json.loads(r["meta"]), r["source"], r["created_at"])
             else:
-                fields = [k for k in r if k not in _ACCESS and r[k] != current[i][k]]
+                fields = [k for k in r if k not in _ACCESS and k != _EDGES and r[k] != current[i][k]]
                 if fields:
                     if any(r[field] and field in fields for field in ("superseded_by", "deleted_at")):
                         self.store._invalidate_episode_successors(c, [i])
                     c.execute(f"UPDATE memories SET {', '.join(k + '=?' for k in fields)} WHERE id=?",
                               [*(r[k] for k in fields), i])
+        _insert_edges(c, {i: row for i, row in changes.items() if i not in current})
 
     def _withdraw(self, c, inserted, undo, published):
         """Remove rolled-back rows from snapshots without deleting unrelated branch work."""
@@ -354,7 +417,7 @@ class MemoryBranches:
                         seen.add(successor)
                         link = rows[successor]
                         successor, superseded_at = link["superseded_by"], link["superseded_at"]
-                    row.update({k: v for k, v in before.items() if k not in _ACCESS and row[k] == published[mid][k]})
+                    row.update({k: v for k, v in _semantic(before).items() if row[k] == published[mid][k]})
                     if successor in rows and successor not in withdrawn and successor not in seen:
                         row.update(superseded_by=successor, superseded_at=superseded_at,
                                    updated_at=max(row["updated_at"], superseded_at or 0))
@@ -362,6 +425,11 @@ class MemoryBranches:
                         row.update(superseded_by=before["superseded_by"], superseded_at=before["superseded_at"])
                 for mid in withdrawn:
                     rows.pop(mid, None)
+                for row in rows.values():
+                    if _EDGES in row:
+                        edges = [edge for edge in row.pop(_EDGES) if edge[0] not in withdrawn]
+                        if edges:
+                            row[_EDGES] = edges
             c.execute("UPDATE memory_branches SET base=?, head=? WHERE scope=? AND name=?",
                       (_dump(base), _dump(head), self.scope, branch["name"]))
 

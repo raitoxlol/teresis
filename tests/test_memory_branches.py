@@ -178,6 +178,57 @@ class MemoryBranchesTest(unittest.TestCase):
         self.assertEqual([b["name"] for b in self.branches.list()], ["main"])
         self.assertIsNone(self.store.get(old))
 
+    def test_published_dependency_is_revised_after_a_main_correction(self):
+        basis = self.store.remember("Kestrel listens on port 4400", scope=self.scope, key="kestrel.port").id
+        self.branches.fork("task")
+        dependent = self.branches.remember("task", "The Kestrel health check probes port 4400 every minute").id
+        query = "what port does the Kestrel health check probe"
+        self.assertNotIn(dependent, [m.id for m in self.branches.recall("main", query)])
+        self.assertFalse(self.store._q("SELECT 1 FROM sqlite_master WHERE name='memory_edges'"))
+        self.assertEqual(self.branches.merge("task")["status"], "merged")
+        self.assertEqual([tuple(row) for row in self.store._q("SELECT src, dst FROM memory_edges")],
+                         [(dependent, basis)])
+        fix = self.store.remember("Kestrel listens on port 6600", scope=self.scope, key="kestrel.port").id
+        hits = self.store.recall(query, scope=self.scope, explain=True, touch=False)
+        self.assertEqual([m.id for m in hits[:2]], [fix, dependent])
+        self.assertEqual(hits[1].why["revised"]["by"], fix)
+
+        self.branches.fork("retaining")
+        self.branches.fork("nested", parent="retaining")
+        self.branches.delete("nested")
+        self.assertEqual([b["name"] for b in self.branches.list()], ["main", "retaining", "task"])
+        self.branches.fork("nested", parent="retaining")
+        self.store.forget(fix, hard=True)
+        self.assertEqual([b["name"] for b in self.branches.list()], ["main"])
+        self.assertFalse(self.store._q("SELECT 1 FROM memory_edges"))
+
+    def test_nested_merge_and_rollback_preserve_write_time_dependency(self):
+        basis = self.store.remember("Kestrel listens on port 4400", scope=self.scope).id
+        self.branches.fork("task")
+        dependent = self.branches.remember("task", "The Kestrel health check probes port 4400 every minute").id
+        self.branches.fork("child", parent="task")
+        fix = self.branches.remember("child", "The runbook now uses a managed service.", replaces=basis).id
+        query = "what port does the Kestrel health check probe"
+        self.assertEqual([m.id for m in self.branches.recall("child", query)[:2]], [fix, dependent])
+        child = self.branches.merge("child")
+        self.assertEqual(child["target"], "task")
+        self.assertEqual([m.id for m in self.branches.recall("task", query)[:2]], [fix, dependent])
+        self.assertEqual(self.branches.rollback(child["merge_id"])["status"], "rolled_back")
+        self.assertEqual(self.branches.recall("task", query)[0].id, dependent)
+        self.assertNotIn(fix, [m.id for m in self.branches.recall("task", query)])
+
+        self.branches.delete("child")
+        fix = self.branches.remember("task", "The runbook now uses a managed service.", replaces=basis).id
+        merged = self.branches.merge("task")
+        self.assertEqual(merged["status"], "merged")
+        hits = self.store.recall(query, scope=self.scope, explain=True, touch=False)
+        self.assertEqual([m.id for m in hits[:2]], [fix, dependent])
+        self.assertEqual(hits[1].why["revised"]["by"], fix)
+        self.assertEqual(self.branches.rollback(merged["merge_id"])["status"], "rolled_back")
+        self.assertFalse(self.store._q("SELECT 1 FROM memory_edges"))
+        self.assertIsNone(self.store.get(basis).superseded_by)
+        self.assertIsNone(self.store.get(dependent))
+
     def test_existing_database_opens_without_branch_migration_until_used(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
