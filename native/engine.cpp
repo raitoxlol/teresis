@@ -178,6 +178,7 @@ struct Engine::Impl {
 
     File file;
     Mapping map;
+    const pid_t owner = getpid();
     std::size_t end = magic.size();
     std::size_t dimension = 0;
     bool healthy = true;
@@ -219,6 +220,7 @@ struct Engine::Impl {
     }
 
     void check() const {
+        if (getpid() != owner) throw std::runtime_error("cannot use an inherited .teresis handle after fork");
         if (!healthy) throw std::runtime_error(".teresis write failed; close and reopen");
     }
 

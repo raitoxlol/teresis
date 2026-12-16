@@ -58,6 +58,25 @@ class MmapStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "invalid committed"):
             MmapStore(self.path)
 
+    def test_reject_inherited_handle_after_fork(self):
+        with MmapStore(self.path) as store:
+            self.assertEqual(store.add("initial"), 1)
+            child = os.fork()
+            if child == 0:
+                status = 1
+                try:
+                    store.add("child!")
+                except RuntimeError as exc:
+                    status = int("after fork" not in str(exc))
+                finally:
+                    os._exit(status)
+            _, status = os.waitpid(child, 0)
+            self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+            self.assertEqual(store.add("parent"), 2)
+        with MmapStore(self.path) as store:
+            self.assertEqual(len(store), 2)
+            self.assertEqual(store.get(2).content, "parent")
+
     def test_sigkill_after_body_before_commit(self):
         with MmapStore(self.path) as store:
             old = store.add("kept", [[1, 0]], key="state")

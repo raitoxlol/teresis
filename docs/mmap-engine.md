@@ -40,6 +40,7 @@ with MmapStore("memory.teresis") as store:
   `get` and `walk` retain historical nodes and edges.
 - A single exclusive opener appends each checksummed record, flushes it with
   `fdatasync`, then appends and flushes its commit marker. The mmap is read-only.
+  An open handle belongs to its opening process and cannot be used after fork.
   On open, the engine replays the committed prefix, rebuilds graph and vector
   metadata, and truncates an incomplete tail. A complete frame with a mismatched
   payload checksum is rejected on open. An interrupted write without an acknowledgement
