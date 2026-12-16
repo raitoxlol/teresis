@@ -135,5 +135,6 @@ for n in 1000 10000 50000; do
 done
 ```
 
-The tested candidate source SHA-256 (`native/engine.cpp`) is
-`902566cbc39090c7f7dcd09ebadbfb3d8ceb653fc230c0c87c9e867133f2b4f5`.
+The benchmarked candidate is commit `e2c5800f6450b796ef9fb20756d67703f0cd115e`,
+before the fork and corrupt-frame fixes. The candidate source SHA-256
+(`native/engine.cpp`) is `902566cbc39090c7f7dcd09ebadbfb3d8ceb653fc230c0c87c9e867133f2b4f5`.

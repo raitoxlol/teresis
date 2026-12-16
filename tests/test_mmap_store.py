@@ -77,6 +77,23 @@ class MmapStoreTests(unittest.TestCase):
             self.assertEqual(len(store), 2)
             self.assertEqual(store.get(2).content, "parent")
 
+    def test_reject_damaged_middle_frame_without_truncating(self):
+        for field in ("length", "commit marker"):
+            with self.subTest(field=field):
+                path = self.path.with_name(f"{field}.teresis")
+                with MmapStore(path) as store:
+                    store.add("first")
+                    start = path.stat().st_size
+                    store.add("second")
+                    end = path.stat().st_size
+                    store.add("third")
+                blob = bytearray(path.read_bytes())
+                blob[start if field == "length" else end - 1] ^= 0xff
+                path.write_bytes(blob)
+                with self.assertRaisesRegex(RuntimeError, "invalid committed"):
+                    MmapStore(path)
+                self.assertEqual(path.read_bytes(), blob)
+
     def test_sigkill_after_body_before_commit(self):
         with MmapStore(self.path) as store:
             old = store.add("kept", [[1, 0]], key="state")

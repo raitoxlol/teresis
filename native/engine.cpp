@@ -29,6 +29,7 @@ constexpr std::size_t max_payload = 64 * 1024 * 1024;
 constexpr std::size_t max_dimension = 16384;
 constexpr std::size_t max_vectors = 256;
 constexpr std::size_t frame_header = 8;
+constexpr std::size_t payload_header = 5 * sizeof(std::uint32_t) + sizeof(Id);
 
 [[noreturn]] void io_error(const char* operation) {
     throw std::system_error(errno, std::generic_category(), operation);
@@ -107,6 +108,20 @@ std::uint32_t checksum(std::string_view bytes) {
     std::uint32_t crc = ~0u;
     for (unsigned char c : bytes) crc = table[(crc ^ c) & 255] ^ (crc >> 8);
     return ~crc;
+}
+
+bool contains_committed_frame(std::string_view remaining) {
+    constexpr auto min_payload = payload_header + 1;
+    while (remaining.size() >= frame_header + min_payload + commit.size()) {
+        Reader header{remaining};
+        const auto size = header.number<std::uint32_t>();
+        const auto crc = header.number<std::uint32_t>();
+        if (size >= min_payload && size <= max_payload &&
+            header.rest.size() >= size + commit.size() && header.rest.substr(size).starts_with(commit) &&
+            checksum(header.rest.substr(0, size)) == crc) return true;
+        remaining.remove_prefix(1);
+    }
+    return false;
 }
 
 using Quantized = std::vector<std::int8_t>;
@@ -212,7 +227,10 @@ struct Engine::Impl {
             replay(body, size);
             end = body + size + commit.size();
         }
-        if (length != end && ftruncate(file.fd, static_cast<off_t>(end)) < 0) io_error("recover .teresis");
+        if (length != end) {
+            if (contains_committed_frame({map.data + end + 1, length - end - 1})) corrupt();
+            if (ftruncate(file.fd, static_cast<off_t>(end)) < 0) io_error("recover .teresis");
+        }
         flush(file.fd);
         auto parent = std::filesystem::path(path).parent_path();
         File directory(open(parent.empty() ? "." : parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
@@ -321,7 +339,7 @@ Id Engine::add(const std::string& content, const Vectors& vectors, const std::st
     constexpr std::size_t link_size = sizeof(Id) + sizeof(std::uint32_t);
     if (content.empty() || content.size() > max_payload || key.size() > max_payload ||
         evidence.size() > max_payload / link_size ||
-        content.size() + key.size() + dim * vectors.size() + evidence.size() * link_size + 28 > max_payload)
+        content.size() + key.size() + dim * vectors.size() + evidence.size() * link_size + payload_header > max_payload)
         throw std::invalid_argument("empty content or .teresis record too large");
     for (const auto& edge : evidence) {
         s.get(edge.source);
