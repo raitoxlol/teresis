@@ -134,12 +134,14 @@ class MemoryBranchesTest(unittest.TestCase):
         self.store.clock = lambda: 3000
         self.assertEqual(self.branches.merge("child")["status"], "merged")
         self.store.clock = lambda: 4000
-        self.assertEqual(self.branches.merge("parent")["status"], "merged")
+        result = self.branches.merge("parent")
+        self.assertEqual(result["status"], "merged")
         for when, expected in ((2500, known), (3500, known), (4000, incoming)):
             with self.subTest(when=when):
                 self.assertEqual([m.id for m in self.store.recall(scope=self.scope, as_of=when)], [expected])
         self.assertEqual(self.store.get(known).superseded_at, 4000)
         self.assertEqual(self.store.get(incoming).created_at, 4000)
+        self.assertEqual(self.branches.rollback(result["merge_id"])["status"], "rolled_back")
 
     def test_failed_merge_transaction_rolls_back_records_and_branch_metadata(self):
         self.branches.fork("task")

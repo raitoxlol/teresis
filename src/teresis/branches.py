@@ -273,7 +273,7 @@ class MemoryBranches:
             base, head = json.loads(branch["base"]), json.loads(branch["head"])
             target = self._head(c, parent, writable=True)
             delta = _delta(base, head)
-            now = self.store.clock()
+            now = float(self.store.clock())
             conflicts = list(self._contradictions(target, delta, now))
             if conflicts:
                 return {"status": "blocked", "reason": "contradiction", "conflicts": conflicts}
