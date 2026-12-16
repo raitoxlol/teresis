@@ -109,6 +109,10 @@ def _strip_edges(rows, withdrawn):
     return changed
 
 
+def _restore_rows(rows, undo):
+    return {mid: row for mid, row in {**rows, **undo}.items() if row is not None}
+
+
 def _rows(c, scope):
     rows = {r["id"]: dict(r) for r in c.execute(
         "SELECT * FROM memories WHERE scope=? AND kind!='candidate' AND source IS NOT ? ORDER BY rowid",
@@ -427,7 +431,7 @@ class MemoryBranches:
         """, (self.scope, ids, ids)).fetchall()
         for branch in snapshots:
             base, head = json.loads(branch["base"]), json.loads(branch["head"])
-            digest = _digest(head)
+            original_head = {mid: dict(row) for mid, row in head.items()}
             remaining_digest = _digest({mid: row for mid, row in head.items() if mid not in withdrawn})
             for rows in (base, head):
                 for mid, before in undo.items():
@@ -453,14 +457,28 @@ class MemoryBranches:
             c.execute("UPDATE memory_branches SET base=?, head=? WHERE scope=? AND name=?",
                       (_dump(base), _dump(head), self.scope, branch["name"]))
             if _digest(head) == remaining_digest:
-                c.execute("UPDATE memory_branch_merges SET after_digest=?"
-                          " WHERE scope=? AND target=? AND after_digest=?",
-                          (remaining_digest, self.scope, branch["name"], digest))
+                self._rebase_nested_undo(c, branch["name"], original_head, withdrawn)
         for merge in c.execute("SELECT id, undo FROM memory_branch_merges WHERE scope=? AND target!='main'",
                                (self.scope,)).fetchall():
             saved = json.loads(merge["undo"])
             if _strip_edges(saved, withdrawn):
                 c.execute("UPDATE memory_branch_merges SET undo=? WHERE id=?", (_dump(saved), merge["id"]))
+
+    def _rebase_nested_undo(self, c, target, rows, withdrawn):
+        merges = c.execute("SELECT id, undo, after_digest FROM memory_branch_merges"
+                           " WHERE scope=? AND target=? ORDER BY rowid DESC", (self.scope, target)).fetchall()
+        digest = _digest(rows)
+        for merge in merges:
+            if merge["after_digest"] != digest:
+                continue
+            undo = json.loads(merge["undo"])
+            if withdrawn.intersection(undo) or any(row and row["superseded_by"] in withdrawn
+                                                   for row in undo.values()):
+                break
+            rebased = _digest({mid: row for mid, row in rows.items() if mid not in withdrawn})
+            c.execute("UPDATE memory_branch_merges SET after_digest=? WHERE id=?", (rebased, merge["id"]))
+            rows = _restore_rows(rows, undo)
+            digest = _digest(rows)
 
     def rollback(self, merge_id: str) -> dict:
         """Undo a merge only while the target's exact scope has not changed since it."""
@@ -481,7 +499,7 @@ class MemoryBranches:
                     self._withdraw(c, inserted, undo, rows)
                     self.store._hard_delete(c, inserted, cascade=False)
             else:
-                self._save(c, target, {i: r for i, r in {**rows, **undo}.items() if r is not None})
+                self._save(c, target, _restore_rows(rows, undo))
             c.execute("DELETE FROM memory_branch_merges WHERE id=?", (merge_id,))
             self.store._pending_scrub = True
             return {"status": "rolled_back", "merge_id": merge_id, "target": target, "changed": len(undo)}

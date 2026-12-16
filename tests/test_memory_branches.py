@@ -152,6 +152,28 @@ class MemoryBranchesTest(unittest.TestCase):
         self.assertEqual([r[0] for r in self.store._q("SELECT dst FROM memory_edges WHERE src=?", [dependent])],
                          [other_basis])
 
+    def test_main_rollback_preserves_consecutive_nested_rollbacks(self):
+        self.branches.fork("published")
+        basis = self.branches.remember("published", "Kestrel listens on port 4400").id
+        publication = self.branches.merge("published")
+        self.branches.fork("later")
+        self.branches.fork("first", parent="later")
+        dependent = self.branches.remember("first", "The Kestrel health check probes port 4400 every minute").id
+        first = self.branches.merge("first")
+        self.branches.fork("second", parent="later")
+        replacement = self.branches.remember("second", "The runbook now uses a managed service.",
+                                             replaces=dependent).id
+        second = self.branches.merge("second")
+
+        self.assertEqual(self.branches.rollback(publication["merge_id"])["status"], "rolled_back")
+        self.assertIsNone(self.store.get(basis))
+        self.assertEqual(self.branches.rollback(first["merge_id"]), {"status": "blocked", "reason": "diverged"})
+        self.assertEqual([m.id for m in self.branches.recall("later")], [replacement])
+        self.assertEqual(self.branches.rollback(second["merge_id"])["status"], "rolled_back")
+        self.assertEqual([m.id for m in self.branches.recall("later")], [dependent])
+        self.assertEqual(self.branches.rollback(first["merge_id"])["status"], "rolled_back")
+        self.assertEqual(self.branches.recall("later"), [])
+
     def test_as_of_recall_uses_publication_time_for_branch_replacement(self):
         known = self.store.remember("Release artifacts use detached signatures.", scope=self.scope).id
         self.branches.fork("parent")
