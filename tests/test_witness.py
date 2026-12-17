@@ -78,6 +78,12 @@ class WitnessTests(unittest.TestCase):
         plan = index.plan("renewals before finance", [index.rows[head]])
         self.assertEqual(plan.witnesses, (head, tail))
 
+    def test_key_only_anchor_can_resolve_a_reference(self):
+        head = self.store.remember("Contact Blue Otter.", key="compiler", scope="work")
+        tail = self.store.remember("Based in Lisbon.", scope="work", meta={"title": "Blue Otter"})
+        result = recall_evidence(self.store.project("work"), "compiler")
+        self.assertEqual(result["witnesses"], [head.id, tail.id])
+
     def test_reference_outside_shortlist_with_no_query_terms(self):
         head = self.put("The in-house compiler is maintained by Blue Otter.")
         tail = self.put("Blue Otter\nA cooperative based in Lisbon.")

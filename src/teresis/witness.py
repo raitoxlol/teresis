@@ -186,7 +186,7 @@ class _WitnessIndex:
         idf = {t: math.log1p(n / len(self.postings[t])) for t in sorted(terms) if t in self.postings}
         for rank, seed in enumerate(seeds):
             seen = self.terms[seed]
-            if not terms & seen:
+            if not terms & seen and not (seed in self.revisions and terms & _terms(self.rows[seed].key or "")):
                 continue
             # A direct reference is stronger than incidental word overlap.
             # For the latter demand a rare bridge AND new query evidence.
