@@ -275,6 +275,21 @@ class HybridRetrieval(unittest.TestCase):
         pure = self.store.recall("unmatched", scope="team", touch=False, explain=True)
         self.assertAlmostEqual(pure[1].why["hybrid"]["dense"], 0.8)
 
+    def test_lexical_hit_can_get_dense_evidence_outside_the_dense_shortlist(self):
+        self.store.w.hybrid_pool = 2
+        self.put("lexical", "woodland creek")
+        self.put("supported", "woodland grove", [0.6, 0.8])
+        self.put("first", "underwater cave", [1, 0])
+        self.put("second", "mountain summit", [0.8, 0.6])
+        for i in range(5):
+            self.put(f"background-{i}", f"unrelated {i}", [0, 1])
+
+        hits = self.recall(k=2)
+        self.assertEqual([m.id for m in hits], ["supported", "lexical"])
+        self.assertAlmostEqual(hits[0].why["hybrid"]["dense"], (0.6 - 2.4 / 8) / (1 - 2.4 / 8))
+        self.assertEqual(hits[1].why["hybrid"]["dense"], 0.0)
+        self.assertEqual(self.store.recall("unmatched", scope="team", k=5, touch=False)[-1].id, "second")
+
     def test_zero_contrast_correction_keeps_the_last_recall_slot(self):
         self.store.w.hybrid_pool = 2
         self.put("lex", "woodland grove")
