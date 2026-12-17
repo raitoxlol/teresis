@@ -22,6 +22,18 @@ does that work, and so does replay when committed records follow the checkpoint.
 This is process recovery with the OS page cache in place, not a benchmark
 after dropping the page cache or simulating power loss.
 
+| Top-five retrieval | Main SQLite + BGE-small | Previous native | Follow-up native |
+| --- | ---: | ---: | ---: |
+| LoCoMo10 overall | 1,138/1,536 | 1,120/1,536 | 1,169/1,536 |
+| LoCoMo10 held-out conversations 5–9 | 554/776 | 554/776 | 581/776 |
+| MemoryAgentBench RULER QA1 | 96/100 | 99/100 | 99/100 |
+| MemoryAgentBench RULER QA2 | 58/100 | 66/100 | 67/100 |
+
+Native LoCoMo also exceeded the previous report's SQLite scores of
+1,150 overall and 572 held out. The concurrent SQLite rerun is sensitive
+to its vector deadline. Native LoCoMo was measured before an equivalent
+hoist of per-query phrase weights out of the candidate loop.
+
 | Corrections | SQLite defaults | SQLite + BGE-small | Previous native | Follow-up native |
 | --- | ---: | ---: | ---: | ---: |
 | Main | 29/30 | 29/30 | 29/30 | 29/30 |
@@ -38,6 +50,7 @@ after dropping the page cache or simulating power loss.
 | 10,000 | SQLite FULL | 3.310 / 9.647 | 88.499 / 145.666 | 1.91 | — |
 | 10,000 | Native | 0.630 / 4.455 | 5.781 / 10.074 | 4.51 | 36.77 |
 | 50,000 | SQLite NORMAL | 1.415 / 10.301 | 3498.339 / 5226.645 | 2.61 | — |
+| 50,000 | SQLite FULL | 3.378 / 8.039 | 1920.869 / 2484.019 | 2.08 | — |
 | 50,000 | Native | 0.599 / 5.342 | 44.819 / 71.553 | 27.73 | 184.33 |
 
 All reported scale trials hit 100/100 queries and recovered the expected
