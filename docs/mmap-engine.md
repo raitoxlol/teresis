@@ -31,9 +31,10 @@ with MmapStore("memory.teresis") as store:
   per-vector scaling. Search scans mapped vectors and ranks by the sum of the
   best document-vector cosine for each query vector (MaxSim). Equal scores
   favor newer IDs. There is no ANN index.
-- `hybrid(text, vectors)` fuses native Porter/BM25 scores and int8 MaxSim;
-  omit the vectors to search the inverted index alone. The index is rebuilt
-  from the same file on open. For episodes, use `context(content, session)`
+- `hybrid(text, vectors)` fuses native Porter/BM25, phrase proximity and
+  corpus-local feedback with int8 MaxSim. Omit vectors for lexical recall.
+  Matching session questions can also surface their next turn.
+  For episodes, use `context(content, session)`
   before encoding and pass the same session to `add` to enable neighbor
   expansion. The caller still provides the encoder.
 - Supply typed evidence from existing records toward the new record:
@@ -41,7 +42,9 @@ with MmapStore("memory.teresis") as store:
   `replaces=id` adds a `SUPERSEDES` edge atomically. Staleness propagates only
   through derivation edges; `stale_hops` is the shortest distance to a
   superseded basis. Search excludes superseded and stale nodes by default;
-  `include_stale=True` makes stale (not superseded) nodes searchable.
+  `include_stale=True` makes stale (not superseded) nodes searchable with
+  a hop-dependent score penalty. A direct dependent can surface the current
+  replacement of its retired basis even if that replacement does not match.
   `get` and `walk` retain historical nodes and edges.
   Opt in with `add(..., infer=True)` for non-session facts: the engine checks
   lexical candidates for unambiguous slot/claim corrections and implicit
@@ -52,8 +55,17 @@ with MmapStore("memory.teresis") as store:
   New files use the `TERESIS2` signature and checksum the frame length and
   payload checksum separately. Existing `TERESIS1` files retain their format.
   An open handle belongs to its opening process and cannot be used after fork.
-  On open, the engine replays the committed prefix, rebuilds graph and vector
-  metadata, and truncates a recognized incomplete tail without copying it.
+  Call `store.checkpoint()` after a bulk load or before a planned restart
+  to append a recovery index. It is optional and does not change the
+  durability of individual writes. Checkpoints retain the source log and
+  add disk space; an older engine cannot open a checkpointed file for writes.
+  On open, the engine validates the checkpoint and the covered log with
+  CRC32C. Count, point reads and recall can use the mapped index directly.
+  Writes, graph walks, context lookups and replay of newer records load the
+  in-memory index; older checkpoints also load it on first recall.
+  Without a usable index it rebuilds from the log. A damaged index payload with intact
+  framing is skipped; ambiguous framing follows normal quarantine rules.
+  A recognized incomplete tail is truncated without copying it.
   A bad committed payload checksum
   or framing damage followed by a verified committed successor is rejected on
   open. If the damaged suffix cannot be classified, recovery saves a copy
