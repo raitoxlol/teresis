@@ -67,8 +67,8 @@ class WitnessTests(unittest.TestCase):
     def test_excluded_episodes_do_not_fill_the_candidate_pool(self):
         head = self.store.remember("The compiler uses a checked manifest for deployment.", scope="work")
         for i in range(80):
-            self.put(f"compiler {i}", key=f"log/{i}")
-        result = recall_evidence(self.store.project("work"), "compiler")
+            self.put(f"urgent compiler incident {i}", key=f"log/{i}")
+        result = recall_evidence(self.store.project("work"), "urgent compiler incident")
         self.assertEqual([row["id"] for row in result["items"]], [head.id])
 
     def test_singleton_timeline_does_not_block_references(self):

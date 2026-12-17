@@ -140,8 +140,11 @@ Weak bridges originally displaced too many dialogue turns, so they must
 now cover a term missing from the leading group. No parameter sweep.
 The tables show that frozen run. Subsequent code review fixed repeated
 focus mentions, explicitly attributed titled events, reciprocal link
-strength and spurious links between headings. These are regression fixes,
-not another held-out experiment.
+strength and spurious links between headings. Replaying the model-free
+splits after these fixes gave 852 HotpotQA and 746 MuSiQue complete sets;
+bAbI and LoCoMo totals did not change. Later review also prevented singleton
+timelines from suppressing references. These are regression fixes, not
+another held-out experiment.
 
 - HotpotQA distractor validation, first 1,000 in file order, 20 pools of
   50 questions. Each pool uses the union of contexts (~500 documents),
