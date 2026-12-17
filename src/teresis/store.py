@@ -2216,6 +2216,18 @@ class MemoryStore:
         # ordering and keep raw scores when the visible population has no contrast.
         floor = background if 0 < background < max_dense - 1e-6 else 0.0
         dense_range = max_dense - floor
+        if floor and (lexical_only := list(head.keys() - dense.keys())):
+            # The dense shortlist limits candidate generation, not evidence for
+            # candidates already in the lexical shortlist.
+            rows = self._q(
+                "SELECT v.memory_id, v.vec FROM vectors v JOIN memories m ON m.id=v.memory_id "
+                f"WHERE v.memory_id IN ({','.join('?' * len(lexical_only))}) "
+                f"AND v.model=? AND length(v.vec)=? AND typeof(v.vec)='blob' AND {where}",
+                [*lexical_only, model, len(qvec) * 4, *params],
+            )
+            for mid, sim in _embed.top_k(qvec, rows, len(lexical_only)):
+                if sim > floor and sim >= w.min_cosine:
+                    dense[mid] = sim
         missing = list(dense.keys() - head.keys())
         normalized_lex = {mid: (mem.score or 0.0) / max_lex for mid, mem in head.items()}
         for i in range(0, len(missing), 500):
