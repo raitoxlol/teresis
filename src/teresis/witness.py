@@ -5,9 +5,9 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from . import answers, entities, text
+from . import answers, entities, rendering, text
 from .facts import ScopeFacts
 from .memory import Memory
 from .project import Project
@@ -60,7 +60,8 @@ def recall_evidence(project: Project, query: str, *, k: int = 5) -> dict:
         anchors = [m for m in base + rest if m.id in index.rows
                    and terms & (index.terms[m.id] | _terms(m.key or ""))]
         plan = index.plan(query, anchors, k=k)
-        items = [{"scope": scope, "id": i, "revision": index.revisions[i], "content": index.rows[i].content}
+        items = [{"scope": scope, "id": i, "revision": index.revisions[i],
+                  "content": rendering.prompt_text(index.rows[i].content)}
                  for i in plan.ranked]
         return {"operator": plan.operator, "witnesses": list(plan.witnesses), "items": items}
 
@@ -78,7 +79,14 @@ class _WitnessIndex:
             for m in rows:
                 if m.scope == scope and (record := answers._record(view, m)):
                     self.revisions[m.id] = record.revision
-                    visible.append(record.memory)
+                    shown = record.memory
+                    # Restore only the heading boundary, never unprojected text.
+                    first, sep, _ = m.content.partition("\n")
+                    heading = rendering.prompt_text(first)
+                    if sep and heading and shown.content.startswith(heading + " "):
+                        split = len(heading)
+                        shown = replace(shown, content=shown.content[:split] + "\n" + shown.content[split + 1:])
+                    visible.append(shown)
             rows = visible
         self.rows = {m.id: m for m in rows}
         self.terms = {m.id: _terms(m.content) for m in rows}

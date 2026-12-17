@@ -57,6 +57,13 @@ class WitnessTests(unittest.TestCase):
         self.now += 86401
         self.assertEqual([i["id"] for i in recall_evidence(project, "compiler")["items"]], [head.id])
 
+    def test_handoff_preserves_visible_first_line_reference(self):
+        head = self.store.remember("The compiler is maintained by Blue Otter.", scope="work")
+        tail = self.store.remember("Blue Otter\nBased in Lisbon.", scope="work")
+        result = recall_evidence(self.store.project("work"), "compiler")
+        self.assertEqual(result["witnesses"], [head.id, tail.id])
+        self.assertEqual(result["items"][1]["content"], "Blue Otter Based in Lisbon.")
+
     def test_reference_outside_shortlist_with_no_query_terms(self):
         head = self.put("The in-house compiler is maintained by Blue Otter.")
         tail = self.put("Blue Otter\nA cooperative based in Lisbon.")
