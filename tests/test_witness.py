@@ -71,6 +71,13 @@ class WitnessTests(unittest.TestCase):
         result = recall_evidence(self.store.project("work"), "compiler")
         self.assertEqual([row["id"] for row in result["items"]], [head.id])
 
+    def test_singleton_timeline_does_not_block_references(self):
+        head = self.put("Ari moved renewals to finance with Blue Otter.", meta={"subject": "Ari"})
+        tail = self.put("Blue Otter\nBased in Lisbon.")
+        index = WitnessIndex(self.store, "work")
+        plan = index.plan("renewals before finance", [index.rows[head]])
+        self.assertEqual(plan.witnesses, (head, tail))
+
     def test_reference_outside_shortlist_with_no_query_terms(self):
         head = self.put("The in-house compiler is maintained by Blue Otter.")
         tail = self.put("Blue Otter\nA cooperative based in Lisbon.")

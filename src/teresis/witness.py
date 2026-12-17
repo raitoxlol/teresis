@@ -222,7 +222,7 @@ class _WitnessIndex:
         keep = k // 2 + 1
         seeds = ids[:keep]
         chain = self._time_join(query, seeds)
-        if chain:
+        if len(chain) > 1:
             ranked = tuple(dict.fromkeys((*chain, *ids)))[:k]
             return Plan(ranked, "timeline", chain)
 
