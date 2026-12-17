@@ -40,6 +40,24 @@ class WitnessTests(unittest.TestCase):
         base = self.store.recall("renewals", scope="work", touch=False)
         self.assertEqual(index.plan("renewals before finance", base).witnesses, (head, pivot, prior))
         self.assertEqual(index.plan("renewals after finance", base).witnesses, (head, pivot, next_state))
+        # The landmark alone is enough to enter the same chain from the other end.
+        base = [index.rows[pivot]]
+        self.assertEqual(index.plan("renewals before finance", base).ranked, (head, pivot, prior))
+        self.assertEqual(index.plan("missing before finance", base).ranked, (pivot,))
+
+    def test_ambiguous_title_does_not_invent_a_link(self):
+        head = self.put("We bought pottery from Atlas.")
+        self.put("Atlas (company)\nMakes ceramic bowls.")
+        self.put("Atlas (shop)\nTrades in antiques.")
+        index = WitnessIndex(self.store, "work")
+        self.assertEqual(index.plan("pottery", [index.rows[head]]).ranked, (head,))
+
+    def test_concurrent_events_have_no_inferred_order(self):
+        head = self.put("Ari started training.")
+        self.now -= 1
+        self.put("Ari transferred to sales.")
+        index = WitnessIndex(self.store, "work")
+        self.assertEqual(index.plan("training", [index.rows[head]]).operator, "identity")
 
     def test_reassigned_subject_and_as_of_boundary(self):
         old = self.put("Casey oversees training.", key="owner")
@@ -68,4 +86,5 @@ class WitnessTests(unittest.TestCase):
         self.assertEqual(plan.witnesses, (head, tail))
         self.assertEqual(plan.ranked, (head, *noise[:2], tail, noise[2]))
         self.assertEqual(index.plan("warehouse", base).operator, "identity")
+        self.assertEqual(index.plan("warehouse supplier", [*base[:2], index.rows[tail]]).operator, "identity")
         self.assertEqual(index.plan("supplier", []).ranked, ())

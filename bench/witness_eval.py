@@ -77,6 +77,21 @@ def hotpot(root, model):
             yield from evaluate(store, labels, questions)
 
 
+def musique(root, model):
+    with (DATA / "musique.jsonl").open() as data:
+        for line in data:
+            row = json.loads(line)
+            labels = {}
+            gold = {p["idx"] for p in row["paragraphs"] if p["is_supporting"]}
+            with tempfile.TemporaryDirectory(dir=root) as tmp, MemoryStore(
+                Path(tmp) / "memory.db", embedder=model, reranker=None, weights=Weights(), clock=lambda: NOW
+            ) as store:
+                for i, p in enumerate(sorted(row["paragraphs"], key=lambda p: (p["title"], p["paragraph_text"]))):
+                    m = store.remember(f'{p["title"]}\n{p["paragraph_text"]}', key=f"doc/{i}", scope="bench")
+                    labels[m.id] = p["idx"]
+                yield from evaluate(store, labels, [(f"{len(gold)} supports", row["question"], gold)])
+
+
 def babi(root, model, dev):
     split = "train" if dev else "test"
     with tarfile.open(DATA / "babi.tar.gz") as archive:
@@ -142,15 +157,15 @@ def summarize(rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("dataset", choices=("hotpot", "babi", "locomo"))
+    parser.add_argument("dataset", choices=("hotpot", "musique", "babi", "locomo"))
     parser.add_argument("--hybrid", action="store_true")
     parser.add_argument("--dev", action="store_true")
     args = parser.parse_args()
     devices = [line.split(":")[0].strip() for line in Path("/proc/net/dev").read_text().splitlines()[2:]]
     if devices != ["lo"] or os.getenv("HF_HUB_OFFLINE") != "1" or os.getenv("OPENBLAS_NUM_THREADS") != "1":
         parser.error("run in unshare -Urn env HF_HUB_OFFLINE=1 OPENBLAS_NUM_THREADS=1")
-    if args.dev and args.dataset == "hotpot":
-        parser.error("HotpotQA is reserved for evaluation")
+    if args.dev and args.dataset in {"hotpot", "musique"}:
+        parser.error("document datasets are reserved for evaluation")
     model = None
     if args.hybrid:
         model = FastEmbedEmbedder(specific_model_path=str(MODELS / "bge-small"), query_prefix=PREFIX)
@@ -158,6 +173,8 @@ def main():
         root = Path(tmp)
         if args.dataset == "hotpot":
             rows = list(hotpot(root, model))
+        elif args.dataset == "musique":
+            rows = list(musique(root, model))
         elif args.dataset == "babi":
             rows = list(babi(root, model, args.dev))
         else:
