@@ -53,9 +53,9 @@ class MmapStore:
 
     def add(
         self, content: str, vectors: Sequence[Sequence[float]] = (), *,
-        key: str = "", replaces: int = 0, evidence: Sequence[Evidence] = (),
+        key: str = "", replaces: int = 0, evidence: Sequence[Evidence] = (), session: str = "",
     ) -> int:
-        return self._open().add(content, vectors, key=key, replaces=replaces, evidence=evidence)
+        return self._open().add(content, vectors, key=key, replaces=replaces, evidence=evidence, session=session)
 
     def get(self, id: int) -> Node:
         return self._open().get(id)
@@ -64,6 +64,16 @@ class MmapStore:
         self, query: Sequence[Sequence[float]], k: int = 5, *, include_stale: bool = False,
     ) -> list[Hit]:
         return self._open().search(query, k, include_stale=include_stale)
+
+    def hybrid(
+        self, text: str, query: Sequence[Sequence[float]] = (), k: int = 5, *, include_stale: bool = False,
+    ) -> list[Hit]:
+        """Fuse native lexical scores with quantized MaxSim, or use lexical alone."""
+        return self._open().hybrid(text, query, k, include_stale=include_stale)
+
+    def context(self, content: str, session: str, *, key: str = "", replaces: int = 0) -> str:
+        """Prefix content with up to two active preceding turns before encoding."""
+        return self._open().context(content, session, key=key, replaces=replaces)
 
     def walk(self, start: int, depth: int = 1, *, incoming: bool = False) -> list[Edge]:
         return self._open().walk(start, depth, incoming=incoming)

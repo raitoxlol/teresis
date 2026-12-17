@@ -35,10 +35,14 @@ PYBIND11_MODULE(_mmap_native, module) {
         .def_property_readonly("quarantined_bytes", &Engine::quarantined_bytes)
         .def("add", &Engine::add, py::arg("content"), py::arg("vectors") = Vectors{},
              py::kw_only(), py::arg("key") = "", py::arg("replaces") = Id{0},
-             py::arg("evidence") = std::vector<Evidence>{})
+             py::arg("evidence") = std::vector<Evidence>{}, py::arg("session") = "")
         .def("get", &Engine::get, py::arg("id"))
         .def("search", &Engine::search, py::arg("query"), py::arg("k") = 5,
              py::kw_only(), py::arg("include_stale") = false)
+        .def("hybrid", &Engine::hybrid, py::arg("text"), py::arg("query") = Vectors{}, py::arg("k") = 5,
+             py::kw_only(), py::arg("include_stale") = false)
+        .def("context", &Engine::context, py::arg("content"), py::arg("session"), py::kw_only(),
+             py::arg("key") = "", py::arg("replaces") = Id{0})
         .def("walk", &Engine::walk, py::arg("start"), py::arg("depth") = 1,
              py::kw_only(), py::arg("incoming") = false);
 }

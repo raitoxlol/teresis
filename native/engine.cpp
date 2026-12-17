@@ -6,9 +6,12 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <cwctype>
 #include <filesystem>
 #include <limits>
+#include <locale.h>
 #include <queue>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
@@ -33,6 +36,7 @@ constexpr std::size_t max_vectors = 256;
 constexpr std::size_t legacy_header = 2 * sizeof(std::uint32_t);
 constexpr std::size_t checked_header = legacy_header + sizeof(std::uint32_t);
 constexpr std::size_t payload_header = 5 * sizeof(std::uint32_t) + sizeof(Id);
+constexpr std::uint32_t has_session = 1u << 31;
 
 [[noreturn]] void io_error(const char* operation) {
     throw std::system_error(errno, std::generic_category(), operation);
@@ -117,12 +121,19 @@ std::size_t payload_extent(std::string_view bytes) {
     if (bytes.size() < payload_header) return 0;
     Reader body{bytes};
     const auto text = body.number<std::uint32_t>();
-    const auto key = body.number<std::uint32_t>();
+    const auto key_field = body.number<std::uint32_t>();
     const auto count = body.number<std::uint32_t>();
     const auto dim = body.number<std::uint32_t>();
     const auto links = body.number<std::uint32_t>();
     if (!text || count > max_vectors || dim > max_dimension || (!count != !dim)) return 0;
-    const auto size = payload_header + std::uint64_t{text} + key + count * dim +
+    std::uint32_t session = 0;
+    if (key_field & has_session) {
+        if (bytes.size() < payload_header + sizeof(session)) return 0;
+        body.number<Id>();
+        session = body.number<std::uint32_t>();
+    }
+    const auto size = payload_header + std::uint64_t{text} + (key_field & ~has_session) + count * dim +
+                      (key_field & has_session ? sizeof(session) + std::uint64_t{session} : 0) +
                       std::uint64_t{links} * (sizeof(Id) + sizeof(std::uint32_t));
     return size <= max_payload ? size : 0;
 }
@@ -200,6 +211,210 @@ bool evidence_type(Relation relation) {
     return relation == Relation::supports || relation == Relation::contradicts || relation == Relation::derives;
 }
 
+using namespace std::string_view_literals;
+
+bool digit(char c) { return c >= '0' && c <= '9'; }
+
+int shape(std::string_view word, bool* has_vowel = nullptr, bool* cvc = nullptr) {
+    unsigned tail = 0;
+    bool consonant = false;
+    bool previous_vowel = false;
+    int m = 0;
+    for (char c : word) {
+        const bool vowel = "aeiou"sv.find(c) != std::string_view::npos || (c == 'y' && consonant);
+        if (has_vowel && vowel) *has_vowel = true;
+        if (previous_vowel && !vowel) ++m;
+        previous_vowel = vowel;
+        tail = ((tail << 1) | static_cast<unsigned>(vowel)) & 7;
+        consonant = !vowel;
+    }
+    if (cvc) *cvc = word.size() >= 3 && tail == 2 && "wxy"sv.find(word.back()) == std::string_view::npos;
+    return m;
+}
+
+std::string porter(std::string w) {
+    if (w.size() < 3 || w.size() > 64 || digit(w.back())) return w;
+    if ((w.size() > 4 && w.ends_with("sses")) || (w.size() > 3 && w.ends_with("ies")))
+        w.resize(w.size() - 2);
+    else if (w.ends_with('s') && !w.ends_with("ss")) w.pop_back();
+    auto stem = [&](std::size_t n) { return std::string_view(w).substr(0, w.size() - n); };
+    if (w.ends_with("eed") && w.size() > 3) {
+        if (shape(stem(3)) > 0) w.pop_back();
+    } else {
+        for (auto suffix : {"ed"sv, "ing"sv}) {
+            if (!w.ends_with(suffix)) continue;
+            bool vowel = false;
+            shape(stem(suffix.size()), &vowel);
+            if (!vowel) continue;
+            w.resize(w.size() - suffix.size());
+            if (w.ends_with("at") || w.ends_with("bl") || w.ends_with("iz")) w += 'e';
+            else if (w.size() > 1 && w.back() == w[w.size() - 2] &&
+                     "aeioulsz"sv.find(w.back()) == std::string_view::npos) w.pop_back();
+            else {
+                bool cvc = false;
+                if (shape(w, nullptr, &cvc) == 1 && cvc) w += 'e';
+            }
+            break;
+        }
+    }
+    if (w.ends_with('y')) {
+        bool vowel = false;
+        shape(stem(1), &vowel);
+        if (vowel) w.back() = 'i';
+    }
+    using Rule = std::pair<std::string_view, std::string_view>;
+    static constexpr Rule step2[] = {
+        {"ational","ate"}, {"tional","tion"}, {"enci","ence"}, {"anci","ance"}, {"izer","ize"},
+        {"logi","log"}, {"bli","ble"}, {"alli","al"}, {"entli","ent"}, {"eli","e"}, {"ousli","ous"},
+        {"ization","ize"}, {"ation","ate"}, {"ator","ate"}, {"alism","al"}, {"iveness","ive"},
+        {"fulness","ful"}, {"ousness","ous"}, {"aliti","al"}, {"iviti","ive"}, {"biliti","ble"},
+    };
+    static constexpr Rule step3[] = {
+        {"icate","ic"}, {"ative",""}, {"alize","al"}, {"iciti","ic"}, {"ical","ic"}, {"ful",""}, {"ness",""},
+    };
+    for (const auto rules : {std::span<const Rule>(step2), std::span<const Rule>(step3)}) {
+        Rule best;
+        for (const auto& rule : rules)
+            if (rule.first.size() > best.first.size() && w.size() > rule.first.size() && w.ends_with(rule.first))
+                best = rule;
+        if (!best.first.empty() && shape(stem(best.first.size())) > 0)
+            w.replace(w.size() - best.first.size(), best.first.size(), best.second);
+    }
+    std::string_view best;
+    for (auto suffix : {"al"sv,"ance"sv,"ence"sv,"er"sv,"ic"sv,"able"sv,"ible"sv,"ant"sv,"ement"sv,
+                        "ment"sv,"ent"sv,"ion"sv,"ou"sv,"ism"sv,"ate"sv,"iti"sv,"ous"sv,"ive"sv,"ize"sv})
+        if (suffix.size() > best.size() && w.size() > suffix.size() && w.ends_with(suffix)) best = suffix;
+    if (!best.empty()) {
+        const auto base = stem(best.size());
+        if (shape(base) > 1 && (best != "ion" || base.ends_with('s') || base.ends_with('t')))
+            w.resize(base.size());
+    }
+    if (w.ends_with('e')) {
+        bool cvc = false;
+        const int m = shape(stem(1), nullptr, &cvc);
+        if (m > 1 || (m == 1 && !cvc)) w.pop_back();
+    }
+    if (w.ends_with("ll") && shape(stem(1)) > 1) w.pop_back();
+    return w;
+}
+
+void utf8_append(std::string& out, std::uint32_t cp) {
+    if (cp < 128) { out += static_cast<char>(cp); return; }
+    const int n = cp < 0x800 ? 1 : cp < 0x10000 ? 2 : 3;
+    out += static_cast<char>((0xFFu << (7 - n)) | (cp >> (6 * n)));
+    for (int i = n - 1; i >= 0; --i) out += static_cast<char>(0x80 | ((cp >> (6 * i)) & 63));
+}
+
+std::vector<std::string> words(std::string_view text, bool query = false) {
+    static const auto locale = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
+    static constexpr std::string_view latin = "aaaaaa\0ceeeeiiii\0nooooo\0\0uuuuy\0y"sv;
+    std::vector<std::string> result;
+    std::string word;
+    auto emit = [&] {
+        while (!word.empty() && (word.back() == '\'' || word.back() == '-' || word.back() == '.')) word.pop_back();
+        if (!word.empty()) result.push_back(std::move(word));
+        word.clear();
+    };
+    while (!text.empty()) {
+        std::uint32_t cp = static_cast<unsigned char>(text.front());
+        text.remove_prefix(1);
+        bool alnum;
+        if (cp < 128) {
+            if (cp >= 'A' && cp <= 'Z') cp += 32;
+            alnum = (cp >= 'a' && cp <= 'z') || (cp >= '0' && cp <= '9');
+        } else {
+            int n = cp >= 0xc2 && cp <= 0xdf ? 1 : cp <= 0xef && cp >= 0xe0 ? 2 :
+                    cp <= 0xf4 && cp >= 0xf0 ? 3 : 0;
+            cp &= n ? (1u << (6 - n)) - 1 : 0;
+            for (; n; --n) {
+                if (text.empty() || (static_cast<unsigned char>(text.front()) & 0xc0) != 0x80) {
+                    cp = 0;
+                    break;
+                }
+                cp = (cp << 6) | (static_cast<unsigned char>(text.front()) & 63);
+                text.remove_prefix(1);
+            }
+            if (cp == 0x2019) cp = '\'';
+            if (query && cp >= 0xff01 && cp <= 0xff5e) cp -= 0xfee0;
+            if (locale) cp = towlower_l(cp, locale);
+            if (!query && cp >= 0xe0 && cp <= 0xff && latin[cp - 0xe0]) cp = latin[cp - 0xe0];
+            if (!query && cp >= 0x300 && cp <= 0x36f && !word.empty()) continue;
+            alnum = locale && iswalnum_l(cp, locale);
+        }
+        if (alnum || (query && (cp == '_' || (!word.empty() && (cp == '\'' || cp == '-' || cp == '.')))))
+            utf8_append(word, cp);
+        else emit();
+    }
+    emit();
+    return result;
+}
+
+std::vector<std::string> query_words(std::string_view text) {
+    static constexpr auto stop =
+        " a an and are as at be been but by can could did do does doing for from had has have having he her here hers"
+        " him his how i if in into is it its itself just me my of on or our ours she should so some such than that"
+        " the their them then there these they this those to too us was we were what when where which while who whom"
+        " why will with would you your yours about after again all also am any because before being below between both"
+        " down during each few further more most no nor not now off once only other out over own same under until up very "sv;
+    static constexpr auto contractions =
+        " aren't can't couldn't didn't doesn't don't hadn't hasn't haven't he'd he'll he's i'd i'll i'm i've isn't"
+        " it's let's mightn't mustn't shan't she'd she'll she's shouldn't that's there's they'd they'll they're"
+        " they've wasn't we'd we'll we're we've weren't what's where's who's won't wouldn't you'd you'll you're you've "sv;
+    auto raw = words(text, true);
+    std::vector<std::string> terms;
+    for (auto& word : raw) {
+        if (contractions.find(" " + word + " ") != std::string_view::npos) {
+            if (word.ends_with("'s")) word.resize(word.size() - 2);
+            continue;
+        }
+        if (word.ends_with("'s") && word.size() > 2) word.resize(word.size() - 2);
+        if (stop.find(" " + word + " ") == std::string_view::npos) terms.push_back(word);
+    }
+    return terms.empty() ? raw : terms;
+}
+
+struct PackedQuery {
+    std::vector<Quantized> packed;
+    std::vector<float> norms;
+    std::size_t dim;
+
+    PackedQuery(const Vectors& query, std::size_t dimension) : dim(validate_vectors(query, dimension)) {
+        for (const auto& vector : query) {
+            packed.push_back(quantize(vector));
+            norms.push_back(inverse_norm(packed.back().data(), dim));
+        }
+    }
+
+    float score(const std::int8_t* base, const std::vector<float>& doc) const {
+        float sum = 0;
+        for (std::size_t q = 0; q < packed.size(); ++q) {
+            float best = -1;
+            const auto* a = packed[q].data();
+            for (std::size_t v = 0; v < doc.size(); ++v) {
+                const auto* b = base + v * dim;
+                int dot = 0;
+                for (std::size_t j = 0; j < dim; ++j) dot += a[j] * b[j];
+                best = std::max(best, std::clamp(dot * norms[q] * doc[v], -1.0f, 1.0f));
+            }
+            sum += best;
+        }
+        return sum;
+    }
+};
+
+template <typename Better>
+void sort_top(std::vector<Hit>& hits, std::size_t k, Better better) {
+    if (hits.size() > k) {
+        std::nth_element(hits.begin(), hits.begin() + k, hits.end(), better);
+        hits.resize(k);
+    }
+    std::sort(hits.begin(), hits.end(), better);
+}
+
+const auto lexical_order = [](const Hit& a, const Hit& b) {
+    return a.score != b.score ? a.score > b.score : a.id < b.id;
+};
+
 }  // namespace
 
 struct Engine::Impl {
@@ -207,6 +422,9 @@ struct Engine::Impl {
         std::size_t text_offset = 0;
         std::size_t text_size = 0;
         std::string key;
+        std::uint32_t length = 0;
+        std::size_t session_pos = 0;
+        const std::vector<Id>* session = nullptr;
         std::size_t vector_offset = 0;
         std::vector<float> norms;
         Id superseded_by = 0;
@@ -241,6 +459,82 @@ struct Engine::Impl {
     bool healthy = true;
     std::vector<Record> records{1};
     std::unordered_map<std::string, Id> keys;
+    struct Posting {
+        Id id;
+        std::uint32_t content;
+        std::uint32_t key;
+    };
+    std::unordered_map<std::string, std::vector<Posting>> postings;
+    std::unordered_map<std::string, std::vector<Id>> sessions;
+
+    bool visible(Id id, bool stale) const {
+        return !records[id].superseded_by && (stale || !records[id].stale_hops);
+    }
+
+    std::string_view content(Id id) const {
+        const auto& r = records[id];
+        return {map.data + r.text_offset, r.text_size};
+    }
+
+    float dense(Id id, const PackedQuery& query) const {
+        const auto& r = records[id];
+        return query.score(reinterpret_cast<const std::int8_t*>(map.data + r.vector_offset), r.norms);
+    }
+
+    void index(Id id) {
+        auto terms = words(content(id));
+        records[id].length = terms.size();
+        std::unordered_map<std::string, std::pair<std::uint32_t, std::uint32_t>> counts;
+        for (auto& term : terms) ++counts[porter(std::move(term))].first;
+        for (auto& term : words(records[id].key)) ++counts[porter(std::move(term))].second;
+        for (const auto& [term, tf] : counts) postings[term].push_back({id, tf.first, tf.second});
+    }
+
+    std::vector<Hit> lexical(std::string_view text, std::size_t k, bool stale) const {
+        const auto tokens = query_words(text);
+        if (tokens.empty()) return {};
+        std::unordered_map<std::string, unsigned> terms;
+        for (const auto& token : tokens)
+            for (auto& word : words(token)) ++terms[porter(std::move(word))];
+        constexpr auto framing = " recent late mention talk said told say tell ask happen wai activ particip partak thing exampl "sv;
+        const auto frame = [&](const std::string& term) { return framing.find(" " + term + " ") != framing.npos; };
+        const auto has_content = std::any_of(terms.begin(), terms.end(), [&](const auto& t) { return !frame(t.first); });
+        double length = 0;
+        std::size_t total = 0;
+        for (Id id = 1; id < records.size(); ++id) if (visible(id, stale)) {
+            ++total;
+            length += records[id].length;
+        }
+        if (!total) return {};
+        const double avg = length ? length / total : 1;
+        const double b = std::clamp(0.35 + 0.35 * (avg - 50) / 100, 0.35, 0.70);
+        std::vector<float> scores(records.size());
+        for (const auto& [term, count] : terms) {
+            const auto it = postings.find(term);
+            if (it == postings.end()) continue;
+            const auto& list = it->second;
+            const double df = std::count_if(list.begin(), list.end(), [&](const auto& hit) {
+                return visible(hit.id, stale);
+            });
+            double idf = total < 100 ? std::log1p((total + 1) / (df + 0.5)) :
+                         std::max(0.01, std::log((total - df + 0.5) / (df + 0.5)));
+            if (has_content && frame(term)) idf *= 0.25;
+            if (terms.size() >= 8 && count > 1) {
+                const auto tf = std::min(count, 3u);
+                idf *= 8.0 * tf / (7 + tf);
+            }
+            for (const auto& hit : list) if (visible(hit.id, stale)) {
+                const auto norm = 1.2 * (1 - b + b * records[hit.id].length / avg);
+                scores[hit.id] += idf * (hit.content * 2.2 / (hit.content + norm) +
+                                         1.5 * hit.key * 2.2 / (hit.key + 1.2));
+            }
+        }
+        std::vector<Hit> ranked;
+        for (Id id = 1; id < scores.size(); ++id)
+            if (scores[id] > 0) ranked.push_back({id, scores[id]});
+        sort_top(ranked, k, lexical_order);
+        return ranked;
+    }
 
     explicit Impl(const std::string& path) : file(open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600)) {
         if (flock(file.fd, LOCK_EX | LOCK_NB) < 0) io_error("lock .teresis");
@@ -356,11 +650,13 @@ struct Engine::Impl {
     void replay(std::size_t body, std::size_t size) {
         Reader input{{map.data + body, size}};
         const auto text_size = input.number<std::uint32_t>();
-        const auto key_size = input.number<std::uint32_t>();
+        const auto key_field = input.number<std::uint32_t>();
         const auto count = input.number<std::uint32_t>();
         const auto dim = input.number<std::uint32_t>();
         const auto links = input.number<std::uint32_t>();
         const auto replaces = input.number<Id>();
+        if (frame_header == legacy_header && (key_field & has_session)) corrupt();
+        const auto session_size = key_field & has_session ? input.number<std::uint32_t>() : 0;
         const Id id = records.size();
         if (!text_size || count > max_vectors || dim > max_dimension || (!count != !dim) ||
             (dim && dimension && dim != dimension) || replaces >= id ||
@@ -368,10 +664,16 @@ struct Engine::Impl {
         Record record;
         record.text_offset = input.take(text_size).data() - map.data;
         record.text_size = text_size;
-        record.key = input.take(key_size);
+        record.key = input.take(key_field & ~has_session);
         if (!record.key.empty()) {
             const auto old = keys.find(record.key);
             if (old != keys.end() && !records[old->second].superseded_by && old->second != replaces) corrupt();
+        }
+        if (session_size) {
+            auto& session = sessions[std::string(input.take(session_size))];
+            record.session = &session;
+            record.session_pos = session.size();
+            session.push_back(id);
         }
         const auto packed = input.take(count * dim);
         record.vector_offset = packed.data() - map.data;
@@ -393,6 +695,7 @@ struct Engine::Impl {
         if (!records[id].key.empty()) keys[records[id].key] = id;
         if (replaces) revise(replaces, id);
         if (dim) dimension = dim;
+        index(id);
     }
 };
 
@@ -410,10 +713,12 @@ std::size_t Engine::quarantined_bytes() const {
 }
 
 Id Engine::add(const std::string& content, const Vectors& vectors, const std::string& key, Id replaces,
-               const std::vector<Evidence>& evidence) {
+               const std::vector<Evidence>& evidence, const std::string& session) {
     auto& s = *impl_;
     s.check();
     if (s.quarantined) throw std::runtime_error(".teresis store is read-only after quarantine");
+    if (!session.empty() && s.frame_header == legacy_header)
+        throw std::invalid_argument("sessions require a new .teresis store");
     const auto dim = validate_vectors(vectors, s.dimension);
     if (!key.empty()) {
         const auto old = s.keys.find(key);
@@ -424,9 +729,11 @@ Id Engine::add(const std::string& content, const Vectors& vectors, const std::st
     }
     if (replaces && s.get(replaces).superseded_by) throw std::invalid_argument("node already superseded");
     constexpr std::size_t link_size = sizeof(Id) + sizeof(std::uint32_t);
-    if (content.empty() || content.size() > max_payload || key.size() > max_payload ||
+    const auto session_bytes = session.empty() ? 0 : sizeof(std::uint32_t) + session.size();
+    if (content.empty() || content.size() > max_payload || key.size() > max_payload || session.size() > max_payload ||
         evidence.size() > max_payload / link_size ||
-        content.size() + key.size() + dim * vectors.size() + evidence.size() * link_size + payload_header > max_payload)
+        content.size() + key.size() + session_bytes + dim * vectors.size() +
+            evidence.size() * link_size + payload_header > max_payload)
         throw std::invalid_argument("empty content or .teresis record too large");
     for (const auto& edge : evidence) {
         s.get(edge.source);
@@ -435,13 +742,15 @@ Id Engine::add(const std::string& content, const Vectors& vectors, const std::st
 
     std::string body;
     put(body, static_cast<std::uint32_t>(content.size()));
-    put(body, static_cast<std::uint32_t>(key.size()));
+    put(body, static_cast<std::uint32_t>(key.size()) | (session.empty() ? 0u : has_session));
     put(body, static_cast<std::uint32_t>(vectors.size()));
     put(body, static_cast<std::uint32_t>(dim));
     put(body, static_cast<std::uint32_t>(evidence.size()));
     put(body, replaces);
+    if (!session.empty()) put(body, static_cast<std::uint32_t>(session.size()));
     body += content;
     body += key;
+    body += session;
     for (const auto& vector : vectors) {
         const auto packed = quantize(vector);
         body.append(reinterpret_cast<const char*>(packed.data()), packed.size());
@@ -482,14 +791,8 @@ Node Engine::get(Id id) const {
 std::vector<Hit> Engine::search(const Vectors& query, std::size_t k, bool include_stale) const {
     const auto& s = *impl_;
     s.check();
-    const auto dim = validate_vectors(query, s.dimension);
-    if (!k || !dim || !s.dimension) return {};
-    std::vector<Quantized> packed;
-    std::vector<float> norms;
-    for (const auto& vector : query) {
-        packed.push_back(quantize(vector));
-        norms.push_back(inverse_norm(packed.back().data(), dim));
-    }
+    const PackedQuery packed(query, s.dimension);
+    if (!k || !packed.dim || !s.dimension) return {};
 
     const auto better = [](const Hit& a, const Hit& b) {
         return a.score != b.score ? a.score > b.score : a.id > b.id;
@@ -497,21 +800,8 @@ std::vector<Hit> Engine::search(const Vectors& query, std::size_t k, bool includ
     std::priority_queue<Hit, std::vector<Hit>, decltype(better)> top(better);
     for (Id id = 1; id < s.records.size(); ++id) {
         const auto& record = s.records[id];
-        if (record.superseded_by || (!include_stale && record.stale_hops) || record.norms.empty()) continue;
-        const auto* base = reinterpret_cast<const std::int8_t*>(s.map.data + record.vector_offset);
-        float sum = 0;
-        for (std::size_t q = 0; q < packed.size(); ++q) {
-            float best = -1;
-            const auto* a = packed[q].data();
-            for (std::size_t v = 0; v < record.norms.size(); ++v) {
-                const auto* b = base + v * dim;
-                int dot = 0;
-                for (std::size_t j = 0; j < dim; ++j) dot += a[j] * b[j];
-                best = std::max(best, std::clamp(dot * norms[q] * record.norms[v], -1.0f, 1.0f));
-            }
-            sum += best;
-        }
-        const Hit candidate{id, sum};
+        if (!s.visible(id, include_stale) || record.norms.empty()) continue;
+        const Hit candidate{id, s.dense(id, packed)};
         if (top.size() == k && better(candidate, top.top())) top.pop();
         if (top.size() < k) top.push(candidate);
     }
@@ -521,6 +811,99 @@ std::vector<Hit> Engine::search(const Vectors& query, std::size_t k, bool includ
         top.pop();
     }
     return result;
+}
+
+std::vector<Hit> Engine::hybrid(const std::string& text, const Vectors& query, std::size_t k,
+                                bool include_stale) const {
+    const auto& s = *impl_;
+    s.check();
+    if (!k) return {};
+    constexpr std::size_t pool = 50;
+    auto lex = s.lexical(text, std::max(k, pool), include_stale);
+    const PackedQuery packed(query, s.dimension);
+    if (!packed.dim || !s.dimension) {
+        if (lex.size() > k) lex.resize(k);
+        return lex;
+    }
+    std::vector<float> similarities(s.records.size());
+    std::vector<Hit> dense;
+    double total = 0;
+    std::size_t count = 0;
+    for (Id id = 1; id < s.records.size(); ++id) {
+        if (!s.visible(id, include_stale) || s.records[id].norms.empty()) continue;
+        const auto sim = s.dense(id, packed) / packed.packed.size();
+        similarities[id] = sim;
+        total += sim;
+        ++count;
+        if (sim >= 0) dense.push_back({id, sim});
+    }
+    sort_top(dense, pool, lexical_order);
+    if (dense.empty()) {
+        if (lex.size() > k) lex.resize(k);
+        return lex;
+    }
+    const float mean = count > pool && !lex.empty() ? total / count : 0;
+    const float max_dense = dense.front().score > 0 ? dense.front().score : 1;
+    const float floor = mean > 0 && mean < max_dense - 1e-6f ? mean : 0;
+    const float alpha = lex.empty() ? 1 : 0.4f;
+    const float max_lex = lex.empty() ? 1 : lex.front().score;
+    std::vector<Hit> fused;
+    std::unordered_map<Id, std::size_t> positions;
+    auto add_score = [&](Id id, float score) {
+        const auto [pos, inserted] = positions.emplace(id, fused.size());
+        if (inserted) fused.push_back({id, score});
+        else fused[pos->second].score += score;
+    };
+    for (std::size_t i = 0; i < std::min(pool, lex.size()); ++i)
+        add_score(lex[i].id, (1 - alpha) * lex[i].score / max_lex);
+    for (const auto& hit : dense)
+        add_score(hit.id, alpha * std::max(0.0f, hit.score - floor) / (max_dense - floor));
+
+    const auto rank = [](const Hit& a, const Hit& b) { return a.score > b.score; };
+    std::stable_sort(fused.begin(), fused.end(), rank);
+    positions.clear();
+    for (std::size_t i = 0; i < fused.size(); ++i) positions.emplace(fused[i].id, i);
+    const auto anchors = std::min(fused.size(), std::clamp(k, std::size_t{10}, std::size_t{20}));
+    const std::vector<Hit> seeds(fused.begin(), fused.begin() + anchors);
+    for (const auto& anchor : seeds) {
+        const auto& record = s.records[anchor.id];
+        if (!record.session) continue;
+        const auto& session = *record.session;
+        for (int direction : {-1, 1}) {
+            auto pos = static_cast<std::ptrdiff_t>(record.session_pos) + direction;
+            unsigned distance = 0;
+            for (; pos >= 0 && static_cast<std::size_t>(pos) < session.size() && distance < 2; pos += direction) {
+                const auto id = session[pos];
+                if (!s.visible(id, include_stale)) continue;
+                const auto boost = similarities[id] * anchor.score * (distance++ == 0 ? 0.15f : 0.075f);
+                if (boost > 0) add_score(id, boost);
+            }
+        }
+    }
+    std::stable_sort(fused.begin(), fused.end(), rank);
+    const auto tail_scale = fused.back().score / max_lex;
+    for (std::size_t i = pool; i < lex.size() && fused.size() < k; ++i)
+        if (!positions.contains(lex[i].id)) fused.push_back({lex[i].id, lex[i].score * tail_scale});
+    if (fused.size() > k) fused.resize(k);
+    return fused;
+}
+
+std::string Engine::context(const std::string& content, const std::string& session, const std::string& key,
+                            Id replaces) const {
+    const auto& s = *impl_;
+    s.check();
+    const auto it = s.sessions.find(session);
+    if (it == s.sessions.end()) return content;
+    std::vector<Id> previous;
+    for (auto pos = it->second.rbegin(); pos != it->second.rend() && previous.size() < 2; ++pos)
+        if (*pos != replaces && s.visible(*pos, true) && (key.empty() || s.records[*pos].key != key))
+            previous.push_back(*pos);
+    std::string result;
+    for (auto pos = previous.rbegin(); pos != previous.rend(); ++pos) {
+        result += s.content(*pos);
+        result += '\n';
+    }
+    return result + content;
 }
 
 std::vector<Edge> Engine::walk(Id start, std::uint32_t depth, bool incoming) const {

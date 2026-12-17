@@ -51,12 +51,12 @@ class NativeCorrections:
         return SimpleNamespace(id=id)
 
     def recall(self, query, *, scope, k, touch, explain=False):
-        query = self.encoder.embed_query([query])
-        live = self.store.search(query, k)
+        vectors = self.encoder.embed_query([query])
+        live = self.store.hybrid(query, vectors, k)
         hits = live
         if self.include_stale and len(live) < k:
             seen = {h.id for h in live}
-            stale = self.store.search(query, k, include_stale=True)
+            stale = self.store.hybrid(query, vectors, k, include_stale=True)
             hits = (live + [hit for hit in stale if hit.id not in seen])[:k]
         result = []
         for hit in hits:
@@ -108,6 +108,7 @@ def open_store(backend, root, encoder=None, *, clock=lambda: NOW):
 
 def locomo_trials(backend, encoder, fixture):
     results = {"all": {}, "heldout_5_9": {}}
+    ablation = {method: {} for method in ("lexical", "maxsim", "hybrid")}
     times = []
     for ci, (units, now, qa) in enumerate(workload(json.loads(fixture.read_bytes()))):
         instant = 0.0
@@ -116,7 +117,9 @@ def locomo_trials(backend, encoder, fixture):
             ids = {}
             for turn, content, instant in units:
                 if backend == "mmap":
-                    id = store.add(content, encoder.embed([content]))
+                    session = turn.split(":", 1)[0]
+                    context = store.context(content, session)
+                    id = store.add(content, encoder.embed([context]), session=session)
                 else:
                     id = store.remember(content, scope="bench", kind="episode",
                                         meta={"session_id": turn.split(":", 1)[0]}).id
@@ -125,7 +128,8 @@ def locomo_trials(backend, encoder, fixture):
             for _, category, query, gold in qa:
                 start = time.perf_counter()
                 if backend == "mmap":
-                    found = store.search(encoder.embed_query([query]), K)
+                    vectors = encoder.embed_query([query])
+                    found = store.hybrid(query, vectors, K)
                 else:
                     found = store.recall(query, scope="bench", k=K, touch=False)
                 times.append((time.perf_counter() - start) * 1000)
@@ -133,8 +137,16 @@ def locomo_trials(backend, encoder, fixture):
                 count_recall(results["all"], category, ranked, gold)
                 if 5 <= ci <= 9:
                     count_recall(results["heldout_5_9"], category, ranked, gold)
+                elif backend == "mmap":
+                    count_recall(ablation["hybrid"], category, ranked, gold)
+                    for method, hits in (("lexical", store.hybrid(query, k=K)),
+                                         ("maxsim", store.search(vectors, K))):
+                        count_recall(ablation[method], category, [ids[m.id] for m in hits], gold)
         print(f"LoCoMo c{ci}: {len(qa)} queries", flush=True)
-    return {"scores": results, "recall_ms": percentiles(times)}
+    result = {"scores": results, "recall_ms": percentiles(times)}
+    if backend == "mmap":
+        result["ablation_0_4"] = ablation
+    return result
 
 
 def ruler_trials(backend, encoder, fixture):
@@ -169,7 +181,7 @@ def ruler_trials(backend, encoder, fixture):
                 covered += any(alias in doc for doc in normalized for alias in aliases)
                 start = time.perf_counter()
                 if backend == "mmap":
-                    ranked = [store.get(hit.id) for hit in store.search(encoder.embed_query([question]), K)]
+                    ranked = [store.get(hit.id) for hit in store.hybrid(question, encoder.embed_query([question]), K)]
                 else:
                     ranked = store.recall(question, scope="bench", k=K, touch=False, explain=True)
                 times.append((time.perf_counter() - start) * 1000)
@@ -258,7 +270,7 @@ def scale_trial(backend, n, parent):
 
             def query(text):
                 if backend == "mmap":
-                    return [store.get(hit.id) for hit in store.search(encoder.embed([text]), K)]
+                    return [store.get(hit.id) for hit in store.hybrid(text, encoder.embed([text]), K)]
                 return store.recall(text, scope="bench", k=K, touch=False)
 
             query(sample(0))

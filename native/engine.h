@@ -43,9 +43,13 @@ public:
     std::size_t size() const;
     std::size_t quarantined_bytes() const;
     Id add(const std::string& content, const Vectors& vectors, const std::string& key = {},
-           Id replaces = 0, const std::vector<Evidence>& evidence = {});
+           Id replaces = 0, const std::vector<Evidence>& evidence = {}, const std::string& session = {});
     Node get(Id id) const;
     std::vector<Hit> search(const Vectors& query, std::size_t k, bool include_stale = false) const;
+    std::vector<Hit> hybrid(const std::string& text, const Vectors& query, std::size_t k,
+                            bool include_stale = false) const;
+    std::string context(const std::string& content, const std::string& session, const std::string& key,
+                        Id replaces) const;
     std::vector<Edge> walk(Id start, std::uint32_t depth, bool incoming = false) const;
 
 private:

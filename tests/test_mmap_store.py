@@ -50,6 +50,44 @@ class MmapStoreTests(unittest.TestCase):
                     store.add("invalid", [vector])
             self.assertEqual(len(store), 5)
 
+    def test_native_lexical_and_hybrid_after_replay(self):
+        with MmapStore(self.path) as store:
+            exact = store.add("The cafés are connecting", [[0, 1]], key="wire")
+            dense = store.add("Unrelated result", [[1, 0], [0, 1]])
+            stale = store.add("Connection cache", [[1, 0]], evidence=[Evidence(exact, Relation.DERIVES)])
+            replacement = store.add("Café connection guide", [[-1, 0]], key="wire")
+        with MmapStore(self.path) as store:
+            self.assertEqual([h.id for h in store.hybrid("cafes connected")], [replacement])
+            hits = store.hybrid("cafes connected", [[1, 0], [0, 1]])
+            self.assertEqual([h.id for h in hits], [replacement, dense])
+            self.assertIn(stale, [h.id for h in store.hybrid("connection", include_stale=True)])
+
+    def test_session_context_and_neighbor_boost_after_replay(self):
+        with MmapStore(self.path) as store:
+            anchor = store.add("telescope", [[1, 0]], session="first")
+            other = store.add("isolated", [[1, 0]], session="other")
+            neighbor = store.add("eyepiece", [[1, 0]], session="first")
+            last = store.add("observatory", [[1, 0]], session="first")
+        with MmapStore(self.path) as store:
+            self.assertEqual(store.context("sky", "first"), "eyepiece\nobservatory\nsky")
+            self.assertEqual(store.context("sky", "first", replaces=last), "telescope\neyepiece\nsky")
+            ids = [h.id for h in store.hybrid("telescope", [[1, 0]])]
+            self.assertEqual(ids[0], anchor)
+            self.assertLess(ids.index(neighbor), ids.index(other))
+
+    def test_hybrid_subtracts_background_from_outside_dense_pool(self):
+        with MmapStore(self.path) as store:
+            lexical = store.add("antenna", [[0, 1]])
+            dense = store.add("dish", [[1, 0]])
+            for _ in range(49):
+                store.add("fixture", [[1, 1]])
+            store.add("negative cosine", [[-1, 0]])
+            hits = store.hybrid("antenna", [[1, 0]])
+            self.assertEqual([h.id for h in hits[:2]], [lexical, dense])
+            self.assertAlmostEqual(hits[0].score, 0.6)
+            floor = 49 / (52 * (2 ** 0.5))
+            self.assertAlmostEqual(hits[2].score, 0.4 * (2 ** -0.5 - floor) / (1 - floor), places=5)
+
     def test_reject_corrupt_committed_payload(self):
         with MmapStore(self.path) as store:
             store.add("replace this byte")

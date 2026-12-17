@@ -30,7 +30,12 @@ with MmapStore("memory.teresis") as store:
   graph-only records). Each vector is quantized to signed int8 with symmetric
   per-vector scaling. Search scans mapped vectors and ranks by the sum of the
   best document-vector cosine for each query vector (MaxSim). Equal scores
-  favor newer IDs. There is no ANN index or lexical reranker in this prototype.
+  favor newer IDs. There is no ANN index.
+- `hybrid(text, vectors)` fuses native Porter/BM25 scores and int8 MaxSim;
+  omit the vectors to search the inverted index alone. The index is rebuilt
+  from the same file on open. For episodes, use `context(content, session)`
+  before encoding and pass the same session to `add` to enable neighbor
+  expansion. The caller still provides the encoder.
 - Supply typed evidence from existing records toward the new record:
   `SUPPORTS`, `CONTRADICTS` or `DERIVES`. Reusing a nonempty key or specifying
   `replaces=id` adds a `SUPERSEDES` edge atomically. Staleness propagates only
