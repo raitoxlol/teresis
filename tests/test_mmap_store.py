@@ -88,6 +88,15 @@ class MmapStoreTests(unittest.TestCase):
             floor = 49 / (52 * (2 ** 0.5))
             self.assertAlmostEqual(hits[2].score, 0.4 * (2 ** -0.5 - floor) / (1 - floor), places=5)
 
+    def test_lexical_matches_fullwidth_document_and_key(self):
+        with MmapStore(self.path) as store:
+            target = store.add("Ｗｉｄｅ＿Ｃａｆｅ", key="Ｐｏｒｔ／８０")
+            store.add("unrelated")
+        with MmapStore(self.path) as store:
+            for query in ("Ｗｉｄｅ", "wide", "ｃａｆｅ", "port", "８０"):
+                with self.subTest(query=query):
+                    self.assertEqual([hit.id for hit in store.hybrid(query)], [target])
+
     def test_reject_corrupt_committed_payload(self):
         with MmapStore(self.path) as store:
             store.add("replace this byte")

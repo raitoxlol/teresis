@@ -337,7 +337,7 @@ std::vector<std::string> words(std::string_view text, bool query = false) {
                 text.remove_prefix(1);
             }
             if (cp == 0x2019) cp = '\'';
-            if (query && cp >= 0xff01 && cp <= 0xff5e) cp -= 0xfee0;
+            if (cp >= 0xff01 && cp <= 0xff5e) cp -= 0xfee0;
             if (locale) cp = towlower_l(cp, locale);
             if (!query && cp >= 0xe0 && cp <= 0xff && latin[cp - 0xe0]) cp = latin[cp - 0xe0];
             if (!query && cp >= 0x300 && cp <= 0x36f && !word.empty()) continue;
