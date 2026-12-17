@@ -64,7 +64,7 @@ class WitnessIndex:
             title = _title(m)
             if title and _terms(title):
                 titles[title].append(m.id)
-            elif subject := _subject(m):
+            if (not title or m.meta.get("subject")) and (subject := _subject(m)):
                 self.subjects[m.id] = subject
                 self.timelines[subject].append(m.id)
 

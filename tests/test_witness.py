@@ -51,6 +51,12 @@ class WitnessTests(unittest.TestCase):
         index = WitnessIndex(self.store, "work")
         self.assertEqual(index.plan("renewals before finance", [index.rows[head]]).witnesses, (head, previous))
 
+    def test_titled_event_can_have_an_explicit_subject(self):
+        previous = self.put("the routing changed", meta={"title": "Routing", "subject": "team"})
+        head = self.put("the renewal moved", meta={"title": "Renewal", "subject": "team"})
+        index = WitnessIndex(self.store, "work")
+        self.assertEqual(index.plan("renewal", [index.rows[head]]).witnesses, (head, previous))
+
     def test_ambiguous_title_does_not_invent_a_link(self):
         head = self.put("We bought pottery from Atlas.")
         self.put("Atlas (company)\nMakes ceramic bowls.")
