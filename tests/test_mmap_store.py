@@ -137,6 +137,21 @@ class MmapStoreTests(unittest.TestCase):
             self.assertEqual(store.get(staging).superseded_by, 0)
             self.assertEqual(store.get(dependent).stale_hops, 0)
 
+    def test_stale_vector_search_does_not_return_unembedded_replacement(self):
+        def check(store):
+            hits = store.search([[1, 0]], include_stale=True)
+            self.assertEqual([h.id for h in hits], [dependent])
+            self.assertAlmostEqual(hits[0].score, 0.4)
+
+        with MmapStore(self.path) as store:
+            old = store.add("old basis", [[1, 0]], key="basis")
+            dependent = store.add("dependent", [[1, 0]], evidence=[Evidence(old, Relation.DERIVES)])
+            store.add("unembedded replacement", key="basis")
+            check(store)
+            store.checkpoint()
+        with MmapStore(self.path) as store:
+            check(store)
+
     def test_lexical_question_surfaces_same_session_reply(self):
         with MmapStore(self.path) as store:
             question = store.add("Where is the telescope?", session="one")

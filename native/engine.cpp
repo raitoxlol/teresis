@@ -1327,7 +1327,7 @@ struct Engine::Impl {
         records[target].incoming.push_back(edge);
     }
 
-    void rank_revised(std::vector<Hit>& hits) const {
+    void rank_revised(std::vector<Hit>& hits, bool allow_unmatched) const {
         std::unordered_map<Id, std::size_t> positions;
         for (std::size_t i = 0; i < hits.size(); ++i) positions.emplace(hits[i].id, i);
         const auto n = hits.size();
@@ -1359,6 +1359,7 @@ struct Engine::Impl {
                 if (!by) return;
                 while (const auto next = successor(by)) by = next;
                 if (by == id) return;
+                if (!allow_unmatched && !positions.contains(by)) return;
                 const auto [pos, inserted] = positions.emplace(by, hits.size());
                 if (inserted) hits.push_back({by, raw * 0.95f});
                 const auto replacement = hits[pos->second].score;
@@ -1593,7 +1594,7 @@ std::vector<Hit> Engine::search(const Vectors& query, std::size_t k, bool includ
         for (Id id = 1; id <= s.record_count(); ++id)
             if (s.visible(id, true))
                 if (const auto score = s.dense(id, packed)) hits.push_back({id, *score});
-        s.rank_revised(hits);
+        s.rank_revised(hits, false);
         sort_top(hits, k, better);
         return hits;
     }
@@ -1624,7 +1625,7 @@ std::vector<Hit> Engine::hybrid(const std::string& text, const Vectors& query, s
     auto lex = s.lexical(text, std::max(k, pool), include_stale, true);
     const auto finish = [&](std::vector<Hit> hits) {
         if (include_stale) {
-            s.rank_revised(hits);
+            s.rank_revised(hits, true);
             std::stable_sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.score > b.score; });
         }
         if (hits.size() > k) hits.resize(k);
