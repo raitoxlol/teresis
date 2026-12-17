@@ -124,6 +124,21 @@ with EpisodicStore(sys.argv[1]) as store:
             explicit = store.add("archive on epsilon", replaces=current)
             self.assertEqual(store.get(current).superseded_by, explicit)
 
+    def test_revised_history_does_not_change_active_token_rarity(self):
+        def common_score(path, revisions, include_stale):
+            with EpisodicStore(path) as store:
+                for _ in range(revisions + 1):
+                    store.add("maple cedar", key="asset")
+                common = store.add("maple")
+                hits = store.search("maple cedar", k=10, graph=False, include_stale=include_stale)
+                return next(hit.score for hit in hits if hit.id == common)
+
+        expected = common_score(self.path, 0, False)
+        for include_stale in (False, True):
+            with self.subTest(include_stale=include_stale):
+                path = self.path.with_name(f"history-{include_stale}.teresis")
+                self.assertEqual(common_score(path, 3, include_stale), expected)
+
     def test_torn_append_does_not_revise_and_committed_corruption_is_rejected(self):
         with EpisodicStore(self.path) as store:
             original = store.add("design selected cobalt", key="design")

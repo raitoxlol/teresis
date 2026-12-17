@@ -2178,6 +2178,9 @@ std::vector<Hit> EpisodicEngine::search(const std::string& query, std::size_t k,
     const auto tokens = episode_tokens(query, false);
     if (tokens.empty()) return {};
     if (tokens.size() > max_vectors) throw std::invalid_argument("too many distinct query tokens");
+    std::size_t active_count = 0;
+    for (Id id = 1; id < s.episodes.size(); ++id)
+        active_count += s.active(id);
     std::vector<float> scores(s.episodes.size());
     std::vector<std::uint8_t> matches(scores.size());
     std::unordered_map<std::uint64_t, std::uint8_t> fuzzy_cache;
@@ -2213,7 +2216,7 @@ std::vector<Hit> EpisodicEngine::search(const std::string& query, std::size_t k,
             matches[id] = best;
             df += best == 127 && s.active(id);
         }
-        const float weight = 1 + std::log(static_cast<float>(s.episodes.size()) / (df + 1));
+        const float weight = 1 + std::log(static_cast<float>(active_count + 1) / (df + 1));
         total += weight * 127;
         for (Id id = 1; id < s.episodes.size(); ++id) {
             if (!include_stale && !s.active(id)) continue;
