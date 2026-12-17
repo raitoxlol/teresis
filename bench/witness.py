@@ -108,19 +108,19 @@ class WitnessIndex:
         if not actor or focus <= _terms(actor):
             return ()
         history = self.timelines[actor]
-        states = [i for i in history if not focus <= self.terms[i]]
-        if not states or len({time(i) for i in history}) != len(history):
+        if len({time(i) for i in history}) != len(history):
             return ()
         if len(parts) == 3:
-            matches = [i for i in states if landmark and landmark <= self.terms[i]]
+            matches = [i for i in history if landmark and landmark <= self.terms[i]]
             if not matches:
                 return ()
             pivot = matches[-1]
             if parts[1] == "before":
-                neighbor = next((i for i in reversed(states) if time(i) < time(pivot)), None)
+                neighbor = next((i for i in reversed(history) if time(i) < time(pivot)), None)
             else:
-                neighbor = next((i for i in states if time(i) > time(pivot)), None)
-            return (head, pivot, neighbor) if neighbor else (head, pivot)
+                neighbor = next((i for i in history if time(i) > time(pivot)), None)
+            return tuple(dict.fromkeys((head, pivot, neighbor) if neighbor else (head, pivot)))
+        states = [i for i in history if not focus <= self.terms[i]]
         before = [i for i in states if time(i) < time(head)]
         after = [i for i in states if time(i) > time(head)]
         if before or after:

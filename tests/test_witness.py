@@ -45,6 +45,12 @@ class WitnessTests(unittest.TestCase):
         self.assertEqual(index.plan("renewals before finance", base).ranked, (head, pivot, prior))
         self.assertEqual(index.plan("missing before finance", base).ranked, (pivot,))
 
+    def test_landmark_and_predecessor_can_repeat_the_focus(self):
+        previous = self.put("Ari ran renewals in sales.")
+        head = self.put("Ari moved renewals to finance.")
+        index = WitnessIndex(self.store, "work")
+        self.assertEqual(index.plan("renewals before finance", [index.rows[head]]).witnesses, (head, previous))
+
     def test_ambiguous_title_does_not_invent_a_link(self):
         head = self.put("We bought pottery from Atlas.")
         self.put("Atlas (company)\nMakes ceramic bowls.")
