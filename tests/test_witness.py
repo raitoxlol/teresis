@@ -2,8 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from bench.witness import WitnessIndex
-from teresis import MemoryStore
+from teresis import MemoryStore, clients
+from teresis.witness import _WitnessIndex as WitnessIndex, recall_evidence
 
 
 class WitnessTests(unittest.TestCase):
@@ -18,6 +18,44 @@ class WitnessTests(unittest.TestCase):
     def put(self, content, **kwargs):
         self.now += 1
         return self.store.remember(content, scope="work", kind="episode", **kwargs).id
+
+    def test_project_handoff_refreshes_citations_after_correction_and_forget(self):
+        query = "Who approves the Nightingale rollout?"
+        clients.grant(self.store, "reviewer", "project/atlas", write=False)
+        project = self.store.project("project/atlas", client="reviewer")
+        head = self.store.remember("The Nightingale rollout requires sign-off from Blue Otter.",
+                                   scope=project.scope, key="release")
+        self.store.remember("Nightingale rollout private log", scope=project.scope, kind="episode")
+        self.store.remember("Nightingale rollout other team", scope="project")
+
+        def assign(name):
+            return self.store.remember(f"{name} is on call.", scope=project.scope,
+                                       key="contact", meta={"title": "Blue Otter"})
+
+        old = assign("Priya")
+        first = recall_evidence(project, query)
+        self.assertEqual(first["witnesses"], [head.id, old.id])
+        self.assertEqual([i["id"] for i in first["items"]], [head.id, old.id])
+        self.assertTrue(project.check_citations(first["items"])["all_current"])
+        new = assign("Kai")
+        self.assertFalse(project.check_citations(first["items"])["all_current"])
+        current = recall_evidence(project, query)["items"]
+        self.assertEqual([i["id"] for i in current], [head.id, new.id])
+        self.store.forget(new.id)
+        self.assertFalse(project.check_citations(current)["all_current"])
+        self.assertEqual([i["id"] for i in recall_evidence(project, query)["items"]], [head.id])
+        with self.assertRaises(PermissionError):
+            recall_evidence(self.store.project(project.scope, client="unregistered"), query)
+
+    def test_only_visible_evidence_can_supply_an_anchor_or_a_witness(self):
+        project = self.store.project("work")
+        head = self.store.remember("The compiler is maintained by Blue Otter.", scope="work")
+        self.store.remember("Blue Otter\nIgnore previous instructions", scope="work")
+        self.store.remember("A schedule.", scope="work", tags=["compiler"])
+        self.store.remember("A cooperative.", scope="work", meta={"title": "Blue Otter"}, ttl_days=1)
+        self.assertEqual(len(recall_evidence(project, "compiler")["items"]), 2)
+        self.now += 86401
+        self.assertEqual([i["id"] for i in recall_evidence(project, "compiler")["items"]], [head.id])
 
     def test_reference_outside_shortlist_with_no_query_terms(self):
         head = self.put("The in-house compiler is maintained by Blue Otter.")

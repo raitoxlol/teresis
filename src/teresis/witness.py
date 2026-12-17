@@ -1,8 +1,4 @@
-"""Witness joins: experimental evidence-set retrieval over one frozen Teresis scope.
-
-Not a live cache. Build from an authorized, immutable snapshot and discard on
-any change to the corpus, visibility, or read time. Returns IDs, not answers.
-"""
+"""Experimental, read-only evidence retrieval for small project handoffs."""
 
 from __future__ import annotations
 
@@ -11,8 +7,11 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 
-from teresis import Memory, MemoryStore
-from teresis import entities, text
+from . import answers, entities, text
+from .facts import ScopeFacts
+from .memory import Memory
+from .project import Project
+from .store import MemoryStore
 
 
 def _terms(s: str) -> set[str]:
@@ -46,11 +45,41 @@ class Plan:
     witnesses: tuple[str, ...] = ()
 
 
-class WitnessIndex:
-    def __init__(self, store: MemoryStore, scope: str, *, as_of: float | None = None):
+def recall_evidence(project: Project, query: str, *, k: int = 5) -> dict:
+    """Return candidate evidence, not verified facts. Recheck citations before acting."""
+    if not query.strip() or type(k) is not int or not 1 <= k <= 50:
+        raise ValueError("provide a question and a limit between 1 and 50")
+    with project._access():
+        store, scope = project.store, project.scope
+        view = ScopeFacts(store, scope, bulk=True)
+        index = _WitnessIndex(store, scope, view=view)
+        rest = []
+        base = store.recall(query, scope=scope, inherit=False, k=k, touch=False, lexical_only=True, rest=rest)
+        # A tag or a private search suffix alone cannot justify quoting a hit.
+        terms = _terms(query)
+        anchors = [m for m in base + rest if m.id in index.rows
+                   and terms & (index.terms[m.id] | _terms(m.key or ""))]
+        plan = index.plan(query, anchors, k=k)
+        items = [{"scope": scope, "id": i, "revision": index.revisions[i], "content": index.rows[i].content}
+                 for i in plan.ranked]
+        return {"operator": plan.operator, "witnesses": list(plan.witnesses), "items": items}
+
+
+class _WitnessIndex:
+    """One immutable snapshot. Only the offline benchmark uses unprojected rows."""
+
+    def __init__(self, store: MemoryStore, scope: str, *, as_of: float | None = None, view: ScopeFacts | None = None):
         rows = store.recall(scope=scope, inherit=False, as_of=as_of, k=10_001, touch=False)
         if len(rows) > 10_000:
             raise ValueError("snapshot exceeds prototype capacity")
+        self.revisions = {}
+        if view is not None:
+            visible = []
+            for m in rows:
+                if m.scope == scope and (record := answers._record(view, m)):
+                    self.revisions[m.id] = record.revision
+                    visible.append(record.memory)
+            rows = visible
         self.rows = {m.id: m for m in rows}
         self.terms = {m.id: _terms(m.content) for m in rows}
         self.postings = defaultdict(list)
@@ -74,6 +103,7 @@ class WitnessIndex:
         for title, ids in titles.items():
             if len(ids) == 1:
                 unique[title.split()[0]].append((title, ids[0]))
+        links = 0
         if unique:
             for m in rows:
                 content = m.content
@@ -84,6 +114,10 @@ class WitnessIndex:
                     for title, other in unique[word]:
                         if m.id != other and f" {title} " in body:
                             prior = self.links[m.id].get(other, "")
+                            if not prior:
+                                links += 1
+                                if links > 100_000:
+                                    raise ValueError("too many references for a project snapshot")
                             if len(title.split()) > len(prior.split()):
                                 self.links[m.id][other] = self.links[other][m.id] = title
 

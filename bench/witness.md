@@ -13,9 +13,38 @@ first one. A direct reference can buy that second record a slot. Similarly,
 assignment to a person, finding their transfer to finance and walking back
 one event. A different employee's more recent transfer isn't that evidence.
 
+## Try a handoff
+
+Run `PYTHONPATH=src python examples/agent_handoff.py`. A rollout points
+to a team whose on-call contact changes between sessions. The next agent
+has a read grant for just that project. It checks the saved citations,
+refreshes the contact, then loses that evidence when the writer forgets it.
+
+```python
+from teresis.witness import recall_evidence
+
+project = store.project("project/atlas", client="reviewer")
+result = recall_evidence(project, "Who approves the Nightingale rollout?")
+refs = [{k: row[k] for k in ("scope", "id", "revision")} for row in result["items"]]
+# Before relying on the records in another session:
+current = bool(refs) and project.check_citations(refs)["all_current"]
+```
+
+Pass references, not cached content. A current citation is not proof of a
+relationship, absence of conflict, or permission to act. These are candidate
+records; if the chain is incomplete or contradictory, ask for confirmation.
+Re-run retrieval for new evidence even when old citations are still current.
+
+The opt-in helper uses one project read snapshot, rechecks grants, applies
+the cited-answer disclosure rules before indexing, and uses only lexical
+anchors with visible text or key overlap. No model callbacks or persistent
+cache. It rebuilds the index on each call and rejects scopes over 10,000
+rows or 100,000 reference pairs. Intended for small projects, not large
+archives. No change to ordinary recall, ask, or writes.
+
 ## Prototype
 
-[WitnessIndex](witness.py) sits **after** one ordinary recall. No new model,
+[The planner](../src/teresis/witness.py) sits **after** one ordinary recall. No new model,
 LLM call, database table or write hook. Unlike [score propagation](locomo_graph.md),
 it spends slots on a specific chain of witnesses. It returns the ordered IDs,
 the operator and the chain, not a generated answer.
@@ -38,21 +67,9 @@ the operator and the chain, not a generated answer.
    Allow two references from the winning seed, or one weak bridge. Fill
    remaining slots from the original ranking, never duplicating an ID.
 
-This is a **benchmark-only snapshot**, not a live cache. Use an immutable
-store and the same scope and read time for both calls:
-
-```python
-from bench.witness import WitnessIndex
-
-index = WitnessIndex(store, "work", as_of=when)
-base = store.recall(query, scope="work", inherit=False, as_of=when, k=5, touch=False)
-plan = index.plan(query, base)
-```
-
-Discard the index after any mutation, visibility change or passage of the
-read boundary. It rejects snapshots over 10,000 rows. It doesn't support
-custom visibility filters. A live implementation would need invalidation,
-transactional reads, bounded fan-out and authorization checks at hydration.
+The benchmark measures the planner in isolation, not the whole handoff API.
+Its immutable fixtures use raw records (including dialogue episodes that
+the project helper excludes), unfiltered recall anchors and optional vectors.
 The timeline is an evidence heuristic, not a truth model: creation time may
 not be event time, consecutive events may describe different attributes,
 and short names can be ambiguous.
@@ -109,6 +126,7 @@ across runs. Both arms share every fallback.
 
 | BGE enabled | Hybrid used | All@5 base → joins | Fill | Wins / losses | Any@5 base → joins |
 | --- | ---: | ---: | ---: | ---: | ---: |
+| HotpotQA | 785/1,000 | 724 → 907 | 724 | 196 / 13 | 987 → 991 |
 | bAbI two supports | 943/1,000 | 405 → 930 | 416 | 527 / 2 | 972 → 1,000 |
 | bAbI three supports | 866/1,000 | 35 → 889 | 37 | 855 / 1 | 797 → 1,000 |
 | LoCoMo 5–9 | 411/776 | 456 → 452 | 456 | 1 / 5 | 564 → 560 |
@@ -120,7 +138,10 @@ development on bAbI training stories and LoCoMo 0–4. Allowing either
 temporal endpoint avoids losing a chain when only the landmark ranks.
 Weak bridges originally displaced too many dialogue turns, so they must
 now cover a term missing from the leading group. No parameter sweep.
-No changes to the planner after evaluating the following splits.
+The tables show that frozen run. Subsequent code review fixed repeated
+focus mentions, explicitly attributed titled events, reciprocal link
+strength and spurious links between headings. These are regression fixes,
+not another held-out experiment.
 
 - HotpotQA distractor validation, first 1,000 in file order, 20 pools of
   50 questions. Each pool uses the union of contexts (~500 documents),
@@ -159,7 +180,7 @@ unshare -Urn env PYTHONHASHSEED=0 HF_HUB_OFFLINE=1 OPENBLAS_NUM_THREADS=1 sh
 for dataset in hotpot musique babi locomo; do
     python bench/witness_eval.py "$dataset"
 done
-for dataset in babi locomo; do
+for dataset in hotpot babi locomo; do
     python bench/witness_eval.py "$dataset" --hybrid
 done
 PYTHONPATH=src python -m unittest discover -s tests -p test_witness.py

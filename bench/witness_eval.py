@@ -15,10 +15,10 @@ from time import perf_counter
 
 from locomo import CAT_NAMES, ROOT, parse_evidence, units_for_conv
 from locomo_production_hybrid import MODELS, PREFIX
-from witness import WitnessIndex
 
 from teresis import MemoryStore, Weights
 from teresis.embed import FastEmbedEmbedder
+from teresis.witness import _WitnessIndex
 
 DATA = ROOT / ".data"
 NOW = 1_700_000_000.0
@@ -27,7 +27,7 @@ K = 5
 
 def evaluate(store, labels, questions):
     start = perf_counter()
-    index = WitnessIndex(store, "bench")
+    index = _WitnessIndex(store, "bench")
     build_ms = (perf_counter() - start) * 1000
     recent = sorted(index.rows, key=lambda i: index.rows[i].created_at, reverse=True)
     for group, question, gold in questions:
