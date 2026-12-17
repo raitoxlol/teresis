@@ -2,8 +2,10 @@
 
 Baseline: `main` at `d720bbd4e0f3f06d3a27067c659c603e6ac60bda` (SQLite and
 the existing `MmapStore`, both unmodified). Candidate: `EpisodicStore` at
-`08f66252646b7d0941829a6f88eae0009a40889a` (native source SHA-256
-`e8cefb070d7f5d3be2901779861f4e5bcba8b2c4761cef96224fbc9c8d53ccdf`).
+`115febfd69fc874133812a396456920255c19374` (native source SHA-256
+`e5711eeb1e6d5cee9259806851983b3db73de343c424872649545cd72c3f00fa`).
+Baseline measurements are unchanged. All v2 trials were rerun after fixing
+anchor extraction, stop-word identity storage and active-corpus rarity.
 The baseline harness calls the existing format `mmap`; the tables call it
 v1, even though its on-disk checksummed header is `TERESIS2`. V2 uses
 `TREPI02!` and does not read or migrate either existing header.
@@ -21,10 +23,12 @@ equal-encoder ablation.
 ## Retrieval and revision
 
 LoCoMo reports at least one exact gold turn in the top five. We ran the
-v2 development ablation on conversations 0–4 alone: **495/760** for token
-MaxSim, **507/760** with the graph. We retained the graph and made no
-parameter changes after this comparison. Conversations 5–9, Corrections
-and the pinned RULER QA1 and QA2 contexts were opened for validation only.
+initial v2 development ablation on conversations 0–4 alone: **495/760** for
+token MaxSim, **507/760** with the graph. We retained the graph and made no
+benchmark-based parameter changes after this comparison. Conversations
+5–9, Corrections and the pinned RULER QA1 and QA2 contexts were opened
+for validation only. The fixes did not change any headline hit counts
+or the dev ablation.
 RULER reports an answer alias in the top five documents, not generated QA.
 Corrections uses the original scores, keys, replacements and provenance;
 no relevance or expected-answer labels are passed to either engine.
@@ -34,8 +38,8 @@ no relevance or expected-answer labels are passed to either engine.
 | Overall | 1,171/1,536 | 1,169/1,536 | 1,002/1,536 |
 | Development conversations 0–4 | 587/760 | 588/760 | 507/760 |
 | Held-out conversations 5–9 | 584/776 | 581/776 | 495/776 |
-| Query p50 / p95 (ms) | 21.91 / 37.92 | 12.27 / 20.32 | 2.09 / 3.33 |
-| Peak RSS (MiB) | 285.17 | 280.43 | 40.54 |
+| Query p50 / p95 (ms) | 21.91 / 37.92 | 12.27 / 20.32 | 2.50 / 4.64 |
+| Peak RSS (MiB) | 285.17 | 280.43 | 40.63 |
 
 V2 trades retrieval quality for lower latency and resident memory on
 LoCoMo: it misses 89 more held-out questions than paired SQLite and 86
@@ -45,9 +49,9 @@ more than v1.
 | --- | ---: | ---: | ---: |
 | QA1 (197K) | 99/100 | 99/100 | 93/100 |
 | QA2 (421K) | 67/100 | 67/100 | 66/100 |
-| QA1 p50 / p95 (ms) | 26.15 / 50.62 | 17.26 / 21.54 | 9.58 / 16.60 |
-| QA2 p50 / p95 (ms) | 31.14 / 55.85 | 15.49 / 19.84 | 44.96 / 87.07 |
-| Peak RSS, both contexts (MiB) | 646.48 | 667.09 | 315.88 |
+| QA1 p50 / p95 (ms) | 26.15 / 50.62 | 17.26 / 21.54 | 12.07 / 24.29 |
+| QA2 p50 / p95 (ms) | 31.14 / 55.85 | 15.49 / 19.84 | 44.15 / 86.12 |
+| Peak RSS, both contexts (MiB) | 646.48 | 667.09 | 315.20 |
 
 The indexed corpus contained an alias for all 200 RULER questions. V2
 uses less memory but its full token scan is slower on the larger QA2
@@ -96,19 +100,20 @@ also has a wall-clock vector deadline, so its scores can vary between runs.
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | 1,000 | SQLite | 0.631 / 0.900 | 6.500 / 7.392 | 1.17 / 41.02 | 52.76 | 2.90 | — |
 | 1,000 | mmap v1 | 0.442 / 0.635 | 0.401 / 0.419 | 0.90 / 1.77 | 46.62 | 0.69 | 2.38 |
-| 1,000 | mmap v2 | 0.406 / 2.012 | 0.096 / 0.113 | 0.72 / 0.86 | 33.64 | 0.36 | — |
+| 1,000 | mmap v2 | 0.410 / 2.520 | 0.098 / 0.121 | 3.85 / 4.06 | 33.64 | 0.36 | — |
 | 10,000 | SQLite | 0.667 / 1.104 | 50.577 / 58.474 | 1.40 / 304.38 | 90.13 | 26.79 | — |
 | 10,000 | mmap v1 | 0.465 / 0.857 | 2.422 / 2.829 | 2.38 / 7.18 | 60.87 | 6.90 | 20.22 |
-| 10,000 | mmap v2 | 0.408 / 1.956 | 1.349 / 4.408 | 7.31 / 9.12 | 39.45 | 3.58 | — |
+| 10,000 | mmap v2 | 0.541 / 2.589 | 1.298 / 1.677 | 5.32 / 6.76 | 39.56 | 3.58 | — |
 | 50,000 | SQLite | 0.704 / 1.242 | 1,169.936 / 1,636.654 | 2.13 / 1,750.11 | 118.21 | 133.37 | — |
 | 50,000 | mmap v1 | 0.463 / 0.800 | 13.773 / 14.685 | 7.44 / 30.09 | 119.73 | 34.60 | 95.27 |
-| 50,000 | mmap v2 | 0.414 / 1.603 | 13.263 / 16.731 | 27.22 / 40.56 | 66.69 | 17.97 | — |
+| 50,000 | mmap v2 | 0.409 / 1.031 | 6.575 / 7.234 | 22.69 / 42.05 | 66.57 | 17.97 | — |
 
 All nine trials hit 100/100 top-five queries, recovered the expected
 committed count and last content, hit the first recall after reopening
 and accepted a new write. At 50k, v2 used the least memory but recovery
 through first recall was slower than checkpointed v1. Its 50k median recall
-was close to v1, with a slower p95.
+was lower than v1 in this run; the change from the original v2 measurement
+is not an isolated estimate of the review fixes.
 
 ## Reproduce
 

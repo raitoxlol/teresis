@@ -34,8 +34,10 @@ with EpisodicStore("episodes.teresis") as store:
 
 - V2 builds one signed-int8 subword vector per distinct normalized token.
   It takes each query token's best match within each episode, favors exact
-  token identity, and weights rare exact matches using counts gathered
-  during the scan. There is no inverted index, external encoder, network
+  token identity, and weights rare exact matches using active-episode counts
+  gathered during the scan. Stop words are stored as exact-match tokens,
+  so a query like `WHO` can match an episode about the organization.
+  There is no inverted index, external encoder, network
   call, or LLM on write or recall. The subword vectors can capture spelling
   and some inflection, not learned semantic similarity.
 - Each episode can connect to entity, temporal, session and evidence hubs.
