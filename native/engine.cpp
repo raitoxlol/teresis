@@ -1814,18 +1814,35 @@ std::string anchor_label(std::string_view text) {
 std::vector<Attachment> episode_anchors(const std::string& content, const std::string& session,
                                         const std::vector<std::string>& entities,
                                         const std::vector<std::string>& temporal) {
-    static const std::regex named(R"(\b[A-Z][A-Za-z0-9]{2,}\b)");
     static const std::regex dated(
-        R"(\b(?:[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}|[0-9]{1,2}:[0-9]{2}|(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+[0-9]{1,2}(?:,\s*[0-9]{4})?|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b)",
+        R"(\b(?:[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}|[0-9]{1,2}:[0-9]{2}|(?:January|February|March|April|May|June|July|August|September|October|November|December) [0-9]{1,2}(?:, ?[0-9]{4})?|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b)",
         std::regex::icase);
     std::set<Attachment> result;
     for (const auto& name : entities)
         if (auto label = anchor_label(name); !label.empty()) result.emplace(AnchorKind::entity, std::move(label));
     for (const auto& date : temporal)
         if (auto label = anchor_label(date); !label.empty()) result.emplace(AnchorKind::temporal, std::move(label));
-    for (std::sregex_iterator it(content.begin(), content.end(), named), end; it != end; ++it)
-        result.emplace(AnchorKind::entity, anchor_label(it->str()));
-    for (std::sregex_iterator it(content.begin(), content.end(), dated), end; it != end; ++it)
+    constexpr auto word_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"sv;
+    std::string_view tail = content;
+    while (true) {
+        const auto start = tail.find_first_of(word_chars);
+        if (start == tail.npos) break;
+        tail.remove_prefix(start);
+        const auto name = tail.substr(0, tail.find_first_not_of(word_chars));
+        if (name.size() >= 3 && name.front() >= 'A' && name.front() <= 'Z' && name.find('_') == name.npos)
+            result.emplace(AnchorKind::entity, anchor_label(name));
+        tail.remove_prefix(name.size());
+    }
+    constexpr auto whitespace = " \t\n\r\f\v"sv;
+    std::string date_text;
+    date_text.reserve(content.size());
+    bool was_space = false;
+    for (char c : content) {
+        const bool space = whitespace.find(c) != whitespace.npos;
+        if (!space || !was_space) date_text.push_back(space ? ' ' : c);
+        was_space = space;
+    }
+    for (std::sregex_iterator it(date_text.begin(), date_text.end(), dated), end; it != end; ++it)
         result.emplace(AnchorKind::temporal, anchor_label(it->str()));
     if (!session.empty()) result.emplace(AnchorKind::session, session);
     return {result.begin(), result.end()};

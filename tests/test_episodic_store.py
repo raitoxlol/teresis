@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import tempfile
 import unittest
 from importlib.util import find_spec
@@ -59,6 +61,27 @@ class EpisodicStoreTests(unittest.TestCase):
             self.assertGreater(hits[0].score, next(hit.score for hit in hits if hit.id == repeated))
             morph = store.add("blueberries")
             self.assertEqual(store.search("blueberry", graph=False)[0].id, morph)
+
+    def test_long_entity_and_date_inputs_do_not_exhaust_native_stack(self):
+        script = """
+import resource
+import sys
+from teresis.mmap_store import AnchorKind, EpisodicStore
+
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+name = "A" + "b" * 100_000
+date = "January" + " " * 100_000 + "12"
+with EpisodicStore(sys.argv[1]) as store:
+    episode = store.add(name + " " + date + " skip_NotAName")
+    assert set(store.anchors(episode)) == {
+        (AnchorKind.ENTITY, name.lower()), (AnchorKind.ENTITY, "january"),
+        (AnchorKind.TEMPORAL, "january 12"),
+    }
+"""
+        result = subprocess.run([sys.executable, "-c", script, str(self.path)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with EpisodicStore(self.path) as store:
+            self.assertEqual(len(store), 1)
 
     def test_activation_uses_typed_anchors_and_two_episode_hops(self):
         with EpisodicStore(self.path) as store:
