@@ -11,6 +11,8 @@
 #include <limits>
 #include <locale.h>
 #include <queue>
+#include <regex>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -349,7 +351,7 @@ std::vector<std::string> words(std::string_view text, bool query = false) {
     return result;
 }
 
-std::vector<std::string> query_words(std::string_view text) {
+std::vector<std::string> query_words(std::string_view text, bool fallback = true) {
     static constexpr auto stop =
         " a an and are as at be been but by can could did do does doing for from had has have having he her here hers"
         " him his how i if in into is it its itself just me my of on or our ours she should so some such than that"
@@ -370,7 +372,186 @@ std::vector<std::string> query_words(std::string_view text) {
         if (word.ends_with("'s") && word.size() > 2) word.resize(word.size() - 2);
         if (stop.find(" " + word + " ") == std::string_view::npos) terms.push_back(word);
     }
-    return terms.empty() ? raw : terms;
+    return terms.empty() && fallback ? raw : terms;
+}
+
+using Terms = std::set<std::string>;
+
+std::vector<std::string> term_sequence(std::string_view text) {
+    auto terms = query_words(text, false);
+    for (auto& term : terms) {
+        for (auto suffix : {"ingly"sv, "edly"sv, "ing"sv, "ed"sv, "es"sv, "ly"sv, "s"sv}) {
+            if (term.size() > suffix.size() + 2 && term.ends_with(suffix)) {
+                term.resize(term.size() - suffix.size());
+                break;
+            }
+        }
+    }
+    return terms;
+}
+
+Terms term_set(std::string_view text) {
+    const auto terms = term_sequence(text);
+    return {terms.begin(), terms.end()};
+}
+
+bool includes(const Terms& a, const Terms& b) { return std::includes(a.begin(), a.end(), b.begin(), b.end()); }
+
+std::size_t overlap(const Terms& a, const Terms& b) {
+    return std::count_if(b.begin(), b.end(), [&](const auto& t) { return a.contains(t); });
+}
+
+const std::regex cue(R"(^\s*(?:no|nope|actually|correction|update)\b[\s,:!-]*|\b(?:now|anymore|any more|instead|these days|moved to|changed to|switched to|migrated to)\b)", std::regex::icase);
+const std::regex polarity(R"(\b(?:no\s+longer|anymore|any\s+more|never|always|not|no|stop|avoid|without)\b|\b[\w']+n't\b)", std::regex::icase);
+const std::regex negative(R"(\b(?:never|not|no|stop|avoid|without|dont)\b|\b[\w']+n't\b)", std::regex::icase);
+const std::regex revision_marker(R"(\b(?:actually|correction|corrected|update[ds]?|now|no longer|instead|switched|changed|moved|migrated)\b)", std::regex::icase);
+const std::regex rejection(R"(\b(?:not|instead of|rather than|no longer)\s+[\w.+#-]+)", std::regex::icase);
+const std::regex copula(R"(\b(?:is|are|was)\b)", std::regex::icase);
+const std::regex qualifier(R"(\b(?:on|in|at|for|with|within|during|except|outside|inside|under|from|when|while|unless|until|before|after)\s+(?:the\s+|a\s+|an\s+|our\s+|my\s+|their\s+)?([\w.-]+))", std::regex::icase);
+
+struct Slot {
+    std::string_view name;
+    std::regex pattern;
+    bool capitalized = false;
+};
+
+const Slot slots[] = {
+    {"port", std::regex(R"(\bport\s+(\d+))", std::regex::icase)},
+    {"editor", std::regex(R"(\beditor\s+is\s+(?:now\s+)?([\w.+-]+))", std::regex::icase)},
+    {"city", std::regex(R"(\bliv(?:e|es|ing)\s+in\s+([\w-]+))", std::regex::icase), true},
+    {"city", std::regex(R"(\bmoved\s+to\s+([\w-]+))", std::regex::icase), true},
+    {"python", std::regex(R"(\bpython\s+(\d+\.\d+(?:\.\d+)?))", std::regex::icase)},
+    {"deploy_day", std::regex(R"(\bdeploy\s+on\s+(\w+days?)\b)", std::regex::icase)},
+    {"database", std::regex(R"(\buses\s+(postgres(?:ql)?|sqlite|mysql|mariadb|mongodb|redis|duckdb)\b)", std::regex::icase)},
+    {"interval", std::regex(R"(\bevery\s+(\d+)\s+(?:days?|weeks?|months?|hours?))", std::regex::icase)},
+    {"floor", std::regex(R"(\bfloor\s+(\d+))", std::regex::icase)},
+    {"time", std::regex(R"(\b(?:at|is at)\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)|noon|midnight)\b)", std::regex::icase)},
+    {"host", std::regex(R"(\bon\s+(github|gitlab|bitbucket|codeberg)\b)", std::regex::icase)},
+};
+
+struct Claim {
+    std::string_view slot;
+    std::string value;
+    Terms frame;
+    Terms subject;
+};
+
+std::vector<Claim> claims(const std::string& text, std::string_view filter = {}) {
+    std::vector<Claim> result;
+    for (const auto& slot : slots) {
+        if ((!filter.empty() && slot.name != filter) || (!result.empty() && slot.name != result.front().slot)) continue;
+        for (auto m = std::sregex_iterator(text.begin(), text.end(), slot.pattern); m != std::sregex_iterator(); ++m) {
+            auto value = (*m)[1].str();
+            if (slot.capitalized && (value.front() < 'A' || value.front() > 'Z')) continue;
+            if (slot.capitalized) {
+                const auto pos = m->position(1) + m->length(1);
+                static const std::regex city_tail(R"((?:\s+[A-Z][\w-]*)+)");
+                std::smatch rest;
+                if (std::regex_search(text.cbegin() + pos, text.cend(), rest, city_tail,
+                                      std::regex_constants::match_continuous)) value += rest.str();
+            }
+            auto plain = text;
+            const auto start = m->position();
+            plain.replace(start, m->position(1) + value.size() - start,
+                          m->position(1) + value.size() - start, ' ');
+            const auto blank = [&](const std::regex& rx) {
+                for (auto it = std::sregex_iterator(text.begin(), text.end(), rx); it != std::sregex_iterator(); ++it)
+                    std::fill_n(plain.begin() + it->position(), it->length(), ' ');
+            };
+            blank(polarity);
+            blank(cue);
+            auto frame = term_set(plain);
+            auto subject = frame;
+            const auto before = term_sequence(std::string_view(plain).substr(0, start));
+            if (!before.empty()) subject.erase(before.back());
+            for (auto& ch : value) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+            result.push_back({slot.name, std::move(value), std::move(frame), std::move(subject)});
+        }
+    }
+    return result;
+}
+
+std::pair<Terms, Terms> copula_terms(const std::string& text) {
+    std::smatch m;
+    if (!std::regex_search(text, m, copula)) return {};
+    return {term_set(std::regex_replace(m.prefix().str(), polarity, " ")),
+            term_set(std::regex_replace(m.suffix().str(), polarity, " "))};
+}
+
+bool version_swap(const std::string& a, const std::string& b) {
+    static const std::regex version(R"(\b[A-Z][\w.+-]*\s+(\d+(?:\.\d+)*)\s*[.!?]?\s*$)");
+    std::smatch x, y;
+    if (!std::regex_search(a, x, version) || !std::regex_search(b, y, version) || x[1] == y[1]) return false;
+    auto old = term_set(a), fresh = term_set(b);
+    if (!old.erase(x[1].str()) || !fresh.erase(y[1].str())) return false;
+    return old.size() >= 2 && old == fresh &&
+           std::none_of(old.begin(), old.end(), [](const auto& t) { return std::any_of(t.begin(), t.end(), digit); });
+}
+
+bool corrects(const std::string& old, const std::string& fresh, bool relaxation = true) {
+    const auto a = std::regex_replace(old, cue, " ");
+    const auto b = std::regex_replace(fresh, cue, " ");
+    const bool marked = std::regex_search(fresh, cue);
+    const bool same_polarity = std::regex_search(a, negative) == std::regex_search(b, negative);
+    if (!same_polarity) {
+        const auto x = term_set(std::regex_replace(a, polarity, " "));
+        const auto y = term_set(std::regex_replace(b, polarity, " "));
+        const auto common = overlap(x, y);
+        if (common && common >= 0.75 * (x.size() + y.size() - common)) {
+            bool narrows = false;
+            for (auto m = std::sregex_iterator(fresh.begin(), fresh.end(), qualifier); m != std::sregex_iterator(); ++m)
+                for (const auto& t : term_set((*m)[1].str())) narrows |= !x.contains(t) && y.contains(t);
+            if (marked || !narrows) return true;
+        }
+    }
+    if (marked) {
+        const auto [x, p] = copula_terms(a);
+        const auto [y, q] = copula_terms(b);
+        if (!x.empty() && x == y && ((p != q) == same_polarity)) return true;
+    }
+    if (same_polarity && version_swap(a, b)) return true;
+    const auto incoming = claims(fresh);
+    if (!same_polarity || incoming.empty()) return false;
+    const auto& next = incoming.front();
+    if (std::any_of(incoming.begin(), incoming.end(), [&](const auto& n) { return n.value != next.value; }) ||
+        (!marked && (next.slot == "database" || next.slot == "host"))) return false;
+    const auto prior = claims(old, marked ? next.slot : std::string_view{});
+    for (std::size_t i = 0; i < prior.size() && (marked || i == 0); ++i) {
+        const auto& prev = prior[i];
+        if (prev.slot != next.slot || prev.value == next.value ||
+            (!includes(prev.subject, next.subject) && !includes(next.subject, prev.subject))) continue;
+        const auto common = overlap(prev.frame, next.frame);
+        if (common == std::min(prev.frame.size(), next.frame.size()) ||
+            common >= 0.5 * (prev.frame.size() + next.frame.size() - common) ||
+            (marked && relaxation && (common || next.frame.empty()))) return true;
+    }
+    return false;
+}
+
+std::pair<Terms, Terms> basis(const std::string& text) {
+    if (text.size() > 160 || text.find_first_of("\n?") != text.npos) return {};
+    static const std::regex simple(R"(^\s*(.{3,80}?)\s+(?:is|are|was|were|uses|use|runs on|=)\s+(?:now\s+)?([^.;,!?]{1,40})[.!]*\s*$)", std::regex::icase);
+    std::smatch m;
+    const bool match = std::regex_match(text, m, simple);
+    const auto parsed = claims(text);
+    const auto values = !parsed.empty() ? term_set(parsed.front().value) : match ? term_set(m[2].str()) : Terms{};
+    if (std::none_of(values.begin(), values.end(), [](const auto& t) {
+        return t.size() >= 3 || std::any_of(t.begin(), t.end(), digit);
+    })) return {};
+    auto subject = term_set(match ? m[1].str() : text);
+    for (const auto& value : values) subject.erase(value);
+    return {std::move(subject), values};
+}
+
+bool depends_on(const std::string& old, const std::string& fresh, const Terms& terms,
+                const Terms& own_subject) {
+    const auto [subject, values] = basis(old);
+    if (subject.empty() || values.empty() || !includes(terms, values) || own_subject == subject) return false;
+    const bool numeric = std::all_of(values.begin(), values.end(), [](const auto& t) {
+        return std::any_of(t.begin(), t.end(), digit);
+    });
+    if (overlap(subject, terms) < (numeric ? std::min<std::size_t>(2, subject.size()) : 1)) return false;
+    return terms.size() - overlap(subject, terms) - values.size() >= 2 && !corrects(old, fresh);
 }
 
 struct PackedQuery {
@@ -713,7 +894,7 @@ std::size_t Engine::quarantined_bytes() const {
 }
 
 Id Engine::add(const std::string& content, const Vectors& vectors, const std::string& key, Id replaces,
-               const std::vector<Evidence>& evidence, const std::string& session) {
+               const std::vector<Evidence>& evidence, const std::string& session, bool infer) {
     auto& s = *impl_;
     s.check();
     if (s.quarantined) throw std::runtime_error(".teresis store is read-only after quarantine");
@@ -739,13 +920,42 @@ Id Engine::add(const std::string& content, const Vectors& vectors, const std::st
         s.get(edge.source);
         if (!evidence_type(edge.relation)) throw std::invalid_argument("invalid evidence relation");
     }
+    auto edges = evidence;
+    if (infer && session.empty() && content.size() <= 4096) {
+        const auto candidates = s.lexical(content, 12, true);
+        if (!replaces && key.empty()) {
+            std::vector<Id> matches;
+            for (std::size_t i = 0; i < std::min<std::size_t>(10, candidates.size()); ++i) {
+                const auto id = candidates[i].id;
+                const auto old = s.content(id);
+                if (!s.records[id].session && !s.records[id].key.starts_with("block.") &&
+                    old.size() <= 4096 && corrects(std::string(old), content)) matches.push_back(id);
+            }
+            if (matches.size() == 1) replaces = matches.front();
+        }
+        if (!std::regex_search(content, revision_marker) && !std::regex_search(content, rejection)) {
+            const auto terms = term_set(content);
+            const auto own = basis(content).first;
+            for (const auto& hit : candidates) {
+                if (hit.id == replaces || s.records[hit.id].session || s.content(hit.id).size() > 160 ||
+                    std::any_of(edges.begin(), edges.end(), [&](const auto& e) {
+                        return e.source == hit.id && e.relation == Relation::derives;
+                    })) continue;
+                if (depends_on(std::string(s.content(hit.id)), content, terms, own))
+                    edges.push_back({hit.id, Relation::derives});
+            }
+        }
+    }
+    if (content.size() + key.size() + session_bytes + dim * vectors.size() +
+            edges.size() * link_size + payload_header > max_payload)
+        throw std::invalid_argument("empty content or .teresis record too large");
 
     std::string body;
     put(body, static_cast<std::uint32_t>(content.size()));
     put(body, static_cast<std::uint32_t>(key.size()) | (session.empty() ? 0u : has_session));
     put(body, static_cast<std::uint32_t>(vectors.size()));
     put(body, static_cast<std::uint32_t>(dim));
-    put(body, static_cast<std::uint32_t>(evidence.size()));
+    put(body, static_cast<std::uint32_t>(edges.size()));
     put(body, replaces);
     if (!session.empty()) put(body, static_cast<std::uint32_t>(session.size()));
     body += content;
@@ -755,7 +965,7 @@ Id Engine::add(const std::string& content, const Vectors& vectors, const std::st
         const auto packed = quantize(vector);
         body.append(reinterpret_cast<const char*>(packed.data()), packed.size());
     }
-    for (const auto& edge : evidence) {
+    for (const auto& edge : edges) {
         put(body, edge.source);
         put(body, static_cast<std::uint32_t>(edge.relation));
     }

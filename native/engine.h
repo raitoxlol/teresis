@@ -43,7 +43,8 @@ public:
     std::size_t size() const;
     std::size_t quarantined_bytes() const;
     Id add(const std::string& content, const Vectors& vectors, const std::string& key = {},
-           Id replaces = 0, const std::vector<Evidence>& evidence = {}, const std::string& session = {});
+           Id replaces = 0, const std::vector<Evidence>& evidence = {}, const std::string& session = {},
+           bool infer = false);
     Node get(Id id) const;
     std::vector<Hit> search(const Vectors& query, std::size_t k, bool include_stale = false) const;
     std::vector<Hit> hybrid(const std::string& text, const Vectors& query, std::size_t k,

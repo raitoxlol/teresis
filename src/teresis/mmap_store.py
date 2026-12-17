@@ -53,9 +53,10 @@ class MmapStore:
 
     def add(
         self, content: str, vectors: Sequence[Sequence[float]] = (), *,
-        key: str = "", replaces: int = 0, evidence: Sequence[Evidence] = (), session: str = "",
+        key: str = "", replaces: int = 0, evidence: Sequence[Evidence] = (), session: str = "", infer: bool = False,
     ) -> int:
-        return self._open().add(content, vectors, key=key, replaces=replaces, evidence=evidence, session=session)
+        return self._open().add(content, vectors, key=key, replaces=replaces, evidence=evidence, session=session,
+                                infer=infer)
 
     def get(self, id: int) -> Node:
         return self._open().get(id)

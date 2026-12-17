@@ -96,6 +96,19 @@ class MmapStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "invalid committed"):
             MmapStore(self.path)
 
+    def test_infer_correction_and_downstream_revision_without_a_model(self):
+        with MmapStore(self.path) as store:
+            old = store.add("The invoice worker listens on port 4400", infer=True)
+            other = store.add("The image worker listens on port 4400", infer=True)
+            dependent = store.add("The invoice worker readiness probe checks port 4400 every hour", infer=True)
+            new = store.add("The invoice worker listens on port 6600", infer=True)
+        with MmapStore(self.path) as store:
+            self.assertEqual(store.get(old).superseded_by, new)
+            self.assertEqual(store.get(other).superseded_by, 0)
+            self.assertEqual(store.get(dependent).stale_hops, 1)
+            self.assertIn((old, Relation.DERIVES), [(e.source, e.relation)
+                                                    for e in store.walk(dependent, incoming=True)])
+
     def test_reject_inherited_handle_after_fork(self):
         with MmapStore(self.path) as store:
             self.assertEqual(store.add("initial"), 1)

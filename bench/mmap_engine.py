@@ -47,7 +47,7 @@ class NativeCorrections:
         sources = (meta or {}).get("derived_from", ())
         evidence = [Evidence(source, Relation.DERIVES) for source in sources]
         id = self.store.add(content, self.encoder.embed([content]), key=key or "",
-                            replaces=replaces or 0, evidence=evidence)
+                            replaces=replaces or 0, evidence=evidence, infer=True)
         return SimpleNamespace(id=id)
 
     def recall(self, query, *, scope, k, touch, explain=False):

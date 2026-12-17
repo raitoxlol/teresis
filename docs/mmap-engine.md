@@ -43,6 +43,10 @@ with MmapStore("memory.teresis") as store:
   superseded basis. Search excludes superseded and stale nodes by default;
   `include_stale=True` makes stale (not superseded) nodes searchable.
   `get` and `walk` retain historical nodes and edges.
+  Opt in with `add(..., infer=True)` for non-session facts: the engine checks
+  lexical candidates for unambiguous slot/claim corrections and implicit
+  dependencies. It commits inferred edges in the same record as explicit
+  edges, without running a model. This is a subset of SQLite's write rules.
 - A single exclusive opener appends each checksummed record, flushes it with
   `fdatasync`, then appends and flushes its commit marker. The mmap is read-only.
   New files use the `TERESIS2` signature and checksum the frame length and
