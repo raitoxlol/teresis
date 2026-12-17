@@ -44,7 +44,7 @@ const homeDescription = template.match(/<meta name="description" content="([^"]+
 if (!homeTitle || !homeDescription) throw new Error('Missing home page title or description');
 const pageUrls = new Set([HOME_URL]);
 const BENCHMARKS_URL = `${SITE}/benchmarks`;
-const BENCHMARKS_MODIFIED = '2026-12-16';
+const BENCHMARKS_MODIFIED = '2026-12-17';
 const stripTicks = (text) => text.replace(/`/g, '');
 const FEATURES = [
   'Local SQLite FTS5 search with no model or API key',
@@ -82,9 +82,9 @@ function jsonLd({url, name, description, faq, extra = []}) {
       image: `${SITE}/og-card.png`,
       softwareVersion: RELEASE.version.replace(/^v/, ''),
       dateModified: RELEASE.date,
-      downloadUrl: RELEASE.url,
+      downloadUrl: RELEASE.pypi,
       installUrl: `${HOME_URL}#install`,
-      sameAs: [GITHUB, 'https://hermesagent.com/marketplace/teresis'],
+      sameAs: [GITHUB, 'https://pypi.org/project/teresis/', 'https://hermesagent.com/marketplace/teresis'],
       featureList: FEATURES,
     },
     {
@@ -195,8 +195,8 @@ const comparePath = staticPage({slug: 'compare', title: compareTitle, descriptio
 
 // Each architecture table is a Dataset whose distribution is the write-up it was copied from, and
 // the page is a TechArticle whose reproduction steps are a HowTo, so answer engines can cite both.
-const benchmarksTitle = 'Teresis benchmarks: offline hybrid recall, belief revision and LoCoMo';
-const benchmarksDescription = 'Reproducible LoCoMo recall, latency and RSS for one-file SQLite agent memory: offline hybrid search with a 50 ms lexical fallback, zero-LLM belief revision and branches.';
+const benchmarksTitle = 'Teresis benchmarks: calibrated SQLite hybrid and experimental mmap';
+const benchmarksDescription = 'Teresis LoCoMo10 and RULER retrieval benchmarks, including 75.52% calibrated SQLite hybrid recall and the opt-in mmap engine’s latency, disk use and recovery trade-offs.';
 const benchmarksExtra = [
   {
     '@type': 'TechArticle',
@@ -217,14 +217,17 @@ const benchmarksExtra = [
     '@type': 'Dataset',
     '@id': `${BENCHMARKS_URL}#${table.id}`,
     name: `Teresis: ${table.title}`,
-    description: stripTicks(table.note),
+    description: stripTicks([
+      table.note,
+      ...table.rows.map(({label, cells}) => `${label}: ${cells.map((value, index) => `${table.columns[index + 1]}: ${value}`).join('; ')}.`),
+    ].join(' ')),
     url: `${BENCHMARKS_URL}#${table.id}`,
     creator: {'@type': 'Organization', name: 'Teresis contributors', url: GITHUB},
     license: 'https://www.apache.org/licenses/LICENSE-2.0',
     isAccessibleForFree: true,
     isBasedOn: table.source.href,
     variableMeasured: table.columns.slice(1),
-    measurementTechnique: stripTicks(REPRO.find((step) => step.id === table.repro).code),
+    measurementTechnique: table.repro ? stripTicks(REPRO.find((step) => step.id === table.repro).code) : table.source.href,
     distribution: {'@type': 'DataDownload', encodingFormat: 'text/markdown', contentUrl: table.source.href},
   })),
   {
@@ -262,7 +265,7 @@ const questionsPath = staticPage({
 const pricingPath = staticPage({
   slug: 'pricing',
   title: 'Teresis (AI agent memory) pricing: $0 and open source',
-  description: 'Teresis costs $0 under Apache 2.0. There is no subscription or hosted tier. See what is free and when third-party model or embedding charges can apply.',
+  description: 'Teresis costs $0 under Apache 2.0 and version 0.7.1 is on PyPI. There is no subscription or hosted tier. See when third-party model or embedding charges can apply.',
   appHtml: renderPricing(),
   faq: asFaq(PRICING_FAQ),
 });
@@ -285,14 +288,24 @@ const alternativesPath = staticPage({
 
 const checks = [
   [templatePath, 'Tell Hermes once'],
+  [templatePath, '"softwareVersion":"0.7.1","dateModified":"2026-12-17","downloadUrl":"https://pypi.org/project/teresis/0.7.1/"'],
   [comparePath, 'How does Teresis compare with other memory tools?'],
   [benchmarksPath, 'LoCoMo retrieval'],
   [benchmarksPath, 'Offline hybrid retrieval on LoCoMo'],
+  [benchmarksPath, '1,160/1,536 (75.52%)'],
+  [benchmarksPath, '24.5 / 53.0 ms'],
+  [benchmarksPath, '23.9 MiB'],
+  [benchmarksPath, '1,120/1,536 (72.9%)'],
+  [benchmarksPath, '<td>99/100</td>'],
+  [benchmarksPath, '<td>66/100</td>'],
   ...REPRO.map((step) => [benchmarksPath, escapeAttr(step.code).replace(/'/g, '&#x27;')]),
   [questionsPath, 'Does Teresis send my data anywhere?'],
   [pricingPath, 'Pricing FAQ'],
+  [pricingPath, '<code>pip install teresis</code>'],
   [vsMem0Path, 'What did the retrieval tests find?'],
+  [vsMem0Path, '75.52%'],
   [alternativesPath, 'Offline LoCoMo10 retrieval results'],
+  [alternativesPath, '75.52%'],
 ];
 for (const page of ANSWERS) {
   const answer = page.answer.join(' ').replace(/`/g, '');
@@ -310,6 +323,19 @@ for (const page of ANSWERS) {
 for (const [file, needle] of checks) {
   const html = readFileSync(file, 'utf8');
   if (!html.includes(needle)) throw new Error(`${file} is missing expected prerendered text: ${needle}`);
+}
+
+const benchmarkSchema = readFileSync(benchmarksPath, 'utf8').match(/<script type="application\/ld\+json">([^<]+)<\/script>/);
+const datasets = JSON.parse(benchmarkSchema[1])['@graph'].filter((node) => node['@type'] === 'Dataset');
+for (const [id, expected] of [
+  ['calibrated-hybrid', ['75.52%']],
+  ['mmap-scale', ['24.5', '23.9 MiB']],
+  ['mmap-retrieval', ['72.9%', '99/100', '66/100']],
+]) {
+  const dataset = datasets.find((node) => node['@id'] === `${BENCHMARKS_URL}#${id}`);
+  if (!dataset || !expected.every((value) => dataset.description.includes(value))) {
+    throw new Error(`Missing benchmark Dataset results for ${id}`);
+  }
 }
 
 // The player, caption track, poster and video metadata must ship together.

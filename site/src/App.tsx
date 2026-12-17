@@ -1,6 +1,6 @@
 import {useEffect, useState, type CSSProperties} from 'react';
 import {FAQ, HOME_FAQ, WHAT_IS} from './content';
-import {INSTALL, RELEASE, SETUP_MCP, UVX} from './data';
+import {GITHUB, INSTALL, PIP_INSTALL, RELEASE, SETUP_MCP, UVX} from './data';
 import {MemoryDemo} from './MemoryDemo';
 import {useMeadow} from './MeadowArt';
 import {BASE, CopyButton, FooterLinks, Inline, SiteNav} from './Shell';
@@ -37,7 +37,7 @@ function Release() {
     <section id="release" aria-labelledby="release-title">
       <div className="wrap grid">
         <div className="span-5 release-copy">
-          <a className="link release-label" href={RELEASE.url}>Release notes · {RELEASE.version}</a>
+          <a className="link release-label" href={`${GITHUB}/releases/tag/v0.7.0`}>Release notes · v0.7.0</a>
           <h2 id="release-title">Pick up where <em>you left off.</em></h2>
           <p>Save a checkpoint before you step away. When you return, see what changed, check the source and review another agent’s draft.</p>
           <p>A timeline lookup took 0.41 ms in 0.7, down from 38.10 ms in 0.6.5 on 20,000 test records. <a className="link" href={`${BASE}benchmarks#local`}>See the test</a></p>
@@ -172,7 +172,8 @@ function Install() {
             ) : (
               <p>Run Studio with uv in a temporary practice project. Your own database stays closed.</p>
             )}
-            <a className="link" href={RELEASE.url} target="_blank" rel="noopener noreferrer">Release notes for {RELEASE.version}</a>
+            <p><a className="link" href={RELEASE.pypi}>Teresis {RELEASE.version.slice(1)} on PyPI</a> · <a className="link" href={RELEASE.url}>Release notes</a></p>
+            <p>Using a Python virtual environment? Run <code>{PIP_INSTALL}</code>.</p>
           </div>
           <div className="plot span-7">
             <img className="plot__ground" src={`${BASE}art/backdrop-dusk.webp`} {...sources('backdrop-dusk', '(max-width: 1023px) 90vw, 736px')} alt="" width="1200" height="1200" loading="lazy" />

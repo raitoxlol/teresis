@@ -1,7 +1,8 @@
 # Experimental mmap engine
 
 Teresis still defaults to SQLite (`teresis.MemoryStore`, CLI, MCP and Hermes).
-The opt-in Linux/C++20 prototype is a separate Python API, not a drop-in
+The opt-in Linux/C++20 prototype is on `main` after the 0.7.1 release.
+It is a separate Python API, not a drop-in
 replacement or a migration format. It stores text, vectors and graph edges in
 one `.teresis` file, with no background worker, model, or network access.
 
@@ -68,7 +69,12 @@ with MmapStore("memory.teresis") as store:
   Do not modify, rename or truncate the file while it is open. The prototype was
   tested with process crashes, not physical power-loss or storage faults.
 
-See [offline benchmarks](../bench/mmap_engine.md) for quality, scale and recovery.
+In the [offline native hybrid benchmarks](../bench/mmap_engine.md), median recall was
+24.5 ms at 50,000 synthetic records and the file occupied 23.9 MiB after a clean close.
+Native hybrid retrieved an exact gold turn in the top five for 1,120/1,536 LoCoMo10
+questions (72.9%) and a top-five answer alias for 99/100 RULER QA1 and 66/100 RULER QA2 questions.
+It had lower LoCoMo10 recall than the paired SQLite baseline and reopened more slowly
+after a process crash, because open rebuilds metadata and postings.
 
 Run the native and Python tests from the checkout:
 

@@ -1,6 +1,6 @@
 import {PageIntro, SubPage} from './Pages';
 import {BASE, external, HOME, Inline, LICENSE} from './Shell';
-import {BENCHMARKS, GITHUB} from './data';
+import {BENCHMARKS, GITHUB, PIP_INSTALL, RELEASE} from './data';
 
 const COMPARE_SOURCE = `${GITHUB}/blob/main/site/src/Compare.tsx`;
 const OFFLINE_RESULTS = `${GITHUB}/blob/main/bench/results/fair-eval-offline.json`;
@@ -8,6 +8,7 @@ const FAIR_RESULTS = `${GITHUB}/blob/main/bench/results/fair-eval.json`;
 
 export const PRICING_FAQ = [
   {q: 'How much does Teresis cost?', a: 'Teresis (AI agent memory) costs $0. The Hermes Agent plugin, MCP server, CLI, Python library and Studio UI are open source under Apache 2.0. There is no subscription or hosted tier.'},
+  {q: 'Can I install Teresis from PyPI for free?', a: `Yes. Teresis ${RELEASE.version.slice(1)} is on PyPI. In a Python virtual environment, run \`${PIP_INSTALL}\`.`},
   {q: 'Do I have to pay for model tokens or embeddings?', a: 'No model or API key is needed for default local search. If your agent sends recalled text to a paid model, that text can count toward its token bill. If you enable a hosted embedding service, that provider can also charge for usage. Neither is a Teresis fee.'},
   {q: 'Is Teresis (AI agent memory) affiliated with teresis.com?', a: 'No. Teresis (AI agent memory) is the open-source developer tool for local AI agent memory at raitox.tech/teresis and github.com/raitoxlol/teresis. It is not affiliated with teresis.com.'},
 ];
@@ -63,7 +64,8 @@ export function PricingPage() {
               <article className="compare-evidence-panel">
                 <h3>$0 for the software</h3>
                 <p>The Hermes Agent plugin, MCP server for Claude Code, Codex and Cursor, CLI, Python library and local Studio UI are all covered by the <a href={LICENSE} {...external(LICENSE)}>Apache 2.0 license</a>. Default local search needs no model or API key.</p>
-                <a className="link" href={`${HOME}#install`}>Install Teresis</a>
+                <p>Install <a href={RELEASE.pypi} {...external(RELEASE.pypi)}>Teresis {RELEASE.version.slice(1)} from PyPI</a> with <code>{PIP_INSTALL}</code> in a Python virtual environment.</p>
+                <a className="link" href={`${HOME}#install`}>See setup options</a>
               </article>
               <article className="compare-evidence-panel">
                 <h3>Optional third-party charges</h3>
@@ -98,7 +100,7 @@ export function VsMem0Page() {
             <div className="compare-choices">
               <article className="compare-choice">
                 <h3>Teresis: local SQLite</h3>
-                <p>Save a fact under a key and scope. A new value replaces the active one without removing its history. Writes need no LLM, and default search needs no embedding model.</p>
+                <p>Save a fact under a key and scope. A new value replaces the active one without removing its history. Writes need no LLM, and default search needs no embedding model. Teresis {RELEASE.version.slice(1)} is available with <code>{PIP_INSTALL}</code>.</p>
                 <a className="link" href={`${BASE}pricing`}>Teresis pricing</a>
               </article>
               <article className="compare-choice">
@@ -129,6 +131,7 @@ export function VsMem0Page() {
               </article>
             </div>
             <p className="compare-source-note">See the <a href={`${BENCHMARKS}#fair-multi-provider-benchmark`} {...external(BENCHMARKS)}>fair benchmark methods</a>. Mem0 was not run in the <a href={`${BASE}alternatives#offline`}>separate offline suite</a>.</p>
+            <TeresisOnlyResults />
           </div>
         </section>
 
@@ -147,6 +150,12 @@ const localOptions = [
   {name: 'Graphiti', body: 'For temporal graphs you run yourself. You choose and operate the database and model. Zep is the hosted option.'},
   {name: 'Mem0 OSS', body: 'For self-run model-based extraction from conversations. This is separate from hosted Mem0.'},
 ];
+
+function TeresisOnlyResults() {
+  return (
+    <p className="compare-source-note">In separate Teresis-only runs, <a href={`${BASE}benchmarks#calibrated-hybrid`}>calibrated SQLite hybrid</a> reached 75.52% top-five recall on LoCoMo10. The <a href={`${BASE}benchmarks#mmap-scale`}>experimental mmap engine</a> is a source-only option on <code>main</code>, not part of 0.7.1. Neither run is a head-to-head provider comparison.</p>
+  );
+}
 
 const offlineRows = [
   ['Teresis offline hybrid', '73.24%', '16.96 ms', '291.1 MiB', '0'],
@@ -179,6 +188,7 @@ export function AlternativesPage() {
               ))}
             </div>
             <p className="compare-source-note">See the <a href={`${BASE}compare#local`}>local feature matrix</a>, its <a href={COMPARE_SOURCE} {...external(COMPARE_SOURCE)}>project sources</a> and the focused <a href={`${BASE}vs-mem0`}>Teresis vs Mem0 comparison</a>.</p>
+            <p className="compare-source-note"><a href={RELEASE.pypi} {...external(RELEASE.pypi)}>Teresis {RELEASE.version.slice(1)} is on PyPI</a>: <code>{PIP_INSTALL}</code> in a Python virtual environment.</p>
           </div>
         </section>
 
@@ -202,6 +212,7 @@ export function AlternativesPage() {
             </div>
             <p className="compare-source-note"><a href={OFFLINE_RESULTS} {...external(OFFLINE_RESULTS)}>Offline result file</a>: Mem0 generation and Basic Memory hybrid were not run because those harness modes required Ollama; Mem0 hybrid required Ollama and Qdrant. These are not zero scores.</p>
             <p className="compare-source-note">In the separate <a href={`${BENCHMARKS}#fair-multi-provider-benchmark`} {...external(BENCHMARKS)}>fair multi-provider LoCoMo10 test</a>, Teresis lexical scored 69.3% any@5, Mem0 OSS 2.2.1 hybrid (<code>infer=False</code>) 56.4%, Holographic 56.2% and Basic Memory 1.0 hybrid 52.1%. Compare numbers only within the same run. Neither run measures final answer quality.</p>
+            <TeresisOnlyResults />
           </div>
         </section>
 

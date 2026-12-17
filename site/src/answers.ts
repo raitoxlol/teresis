@@ -1,7 +1,7 @@
 // Buyer-question pages, one per question. The first two sentences of `answer` answer the question.
 // Cite repository benchmarks separately from setup checks run with the released CLI.
 
-import {BENCHMARKS, INSTALL, GUIDE, WHEEL, SETUP_MCP} from './data';
+import {BENCHMARKS, INSTALL, GUIDE, PIP_INSTALL, SETUP_MCP} from './data';
 
 export type AnswerLink = {label: string; href: string};
 
@@ -90,7 +90,7 @@ export const ANSWERS: AnswerPageData[] = [
     command: {
       label: 'Set up desktop clients on macOS or Linux',
       code: `${INSTALL}\n${SETUP_MCP}\nteresis doctor --proof`,
-      note: 'The first command uses uv to install the GitHub release. Setup configures detected clients. Add \`--dry-run\` to the setup command to preview changes. Doctor checks the file and launcher settings. Restart your clients to test live sharing.',
+      note: 'The first command uses uv to install Teresis from PyPI. Setup configures detected clients. Add \`--dry-run\` to the setup command to preview changes. Doctor checks the file and launcher settings. Restart your clients to test live sharing.',
     },
     how: [
       {
@@ -219,7 +219,7 @@ teresis history --db "$db" -s project/atlas --key atlas.deploy_day`,
 set -e
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install "${WHEEL}"
+python -m ${PIP_INSTALL}
 python - <<'PY'
 from teresis import MemoryStore
 

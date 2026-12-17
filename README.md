@@ -29,14 +29,16 @@ No API key, cloud account or model download is required. Saving a memory never c
 
 ## Quickstart
 
-Install [Teresis 0.7.0](https://github.com/raitoxlol/teresis/releases/tag/v0.7.0) with [uv](https://docs.astral.sh/uv/). For the standalone app, download `teresis.pyz` from the same release and run `python3 teresis.pyz ui --demo`.
+Install [Teresis 0.7.1 from PyPI](https://pypi.org/project/teresis/0.7.1/) in a Python virtual environment:
 
 ```bash
-uv tool install https://github.com/raitoxlol/teresis/releases/download/v0.7.0/teresis-0.7.0-py3-none-any.whl
+pip install teresis
 teresis --version
 ```
 
-Make sure the uv tools directory is on your PATH. Homebrew and the Hermes catalog ship independently.
+For an isolated CLI install, use `uv tool install teresis` and make sure the uv tools directory is on your PATH.
+See the [GitHub release](https://github.com/raitoxlol/teresis/releases/tag/v0.7.1) for release notes.
+Homebrew and the Hermes catalog ship independently.
 
 **Hermes Agent** can recall relevant facts before it replies. On a fresh CLI install, activation copies
 existing `MEMORY.md` and `USER.md` notes into Teresis and saves subsequent turns locally. The originals
@@ -66,19 +68,17 @@ activation the same absolute `--db` path. Only facts in scopes both clients read
 **Try the CLI with [uv](https://docs.astral.sh/uv/)** without a permanent install.
 
 ```bash
-uvx --from https://github.com/raitoxlol/teresis/releases/download/v0.7.0/teresis-0.7.0-py3-none-any.whl teresis --help
+uvx teresis --help
 ```
 
 The [5-minute tester guide](docs/tester-guide.md) walks through a first session.
 
 ## Python
 
-Use Python 3.10 or later. Install in your virtual environment from the
-[release wheel](https://github.com/raitoxlol/teresis/releases/tag/v0.7.0) or, once the first PyPI
-release is available, with `python -m pip install teresis`.
+Use Python 3.10 or later. Install from PyPI in the virtual environment your code uses:
 
 ```bash
-python -m pip install "https://github.com/raitoxlol/teresis/releases/download/v0.7.0/teresis-0.7.0-py3-none-any.whl"
+python -m pip install teresis
 ```
 
 ```python
@@ -177,6 +177,16 @@ auto-captured memories and **Conflicts** to compare possible contradictions.
 
 Every number below comes from a script in [`bench/`](bench) that you can rerun. The full tables,
 methods and caveats are in **[docs/benchmarks.md](docs/benchmarks.md)**.
+
+**Calibrated hybrid on `main`.** SQLite search with local BGE-small found an exact gold turn
+in the top five for **75.52%** of LoCoMo10 questions (1,160/1,536), up from 73.24% in
+the paired run. [Method and results](bench/locomo_hybrid_gap.md).
+
+**Opt-in mmap on `main`.** The experimental Linux/C++20 `.teresis` engine measured
+**24.5 ms median recall** and **23.9 MiB on disk** at 50,000 synthetic records. In separate
+retrieval runs, native hybrid scored **99/100 and 66/100** on RULER QA1 and QA2, and
+**72.9%** on LoCoMo10 (1,120/1,536). It is not in 0.7.1; SQLite remains the default.
+[Benchmark and trade-offs](bench/mmap_engine.md).
 
 **Retrieval, like for like.** On LoCoMo's 1,536 questions, Teresis with no model at all finds the
 evidence more often than every other system in `bench/results/fair-eval.json`: 0.693 top-5 recall

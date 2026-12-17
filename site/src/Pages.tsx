@@ -1,6 +1,6 @@
 // Static pages: all the questions, and the benchmark tables. Prerendered without the React bundle.
 import type {ReactNode} from 'react';
-import {ARCH_TABLES, BENCH_FAQ, PARTS, REPRO, SINGLE_FILE, type ArchTable} from './architecture';
+import {ARCH_TABLES, BENCH_FAQ, PARTS, REPRO, SINGLE_FILE, SOURCES, type ArchTable} from './architecture';
 import {FAQ} from './content';
 import {
   BENCHMARKS, GITHUB, CORRECTION_METRICS, CORRECTION_NOTE, CORRECTION_ROWS, E2E,
@@ -81,7 +81,7 @@ function ArchTableSection({table}: {table: ArchTable}) {
         </table>
       </div>
       <p className="bench__note"><Inline text={table.note} /></p>
-      <p className="bench__note"><a className="link" href={table.source.href} {...external(table.source.href)}>Source: {table.source.label}</a> · <a className="link" href={`#${table.repro}`}>Reproduce</a></p>
+      <p className="bench__note"><a className="link" href={table.source.href} {...external(table.source.href)}>Source: {table.source.label}</a>{table.repro && <> · <a className="link" href={`#${table.repro}`}>Reproduce</a></>}</p>
     </section>
   );
 }
@@ -117,10 +117,11 @@ export function BenchmarksPage() {
       <div className="page__head wrap">
         <PageIntro mood="night">
           <h1>Teresis <em>benchmarks.</em></h1>
-          <p>Recall, latency and memory use for local agent memory in one SQLite file: offline hybrid retrieval, belief revision, memory branches and idle consolidation. Every number links to its file in the repository, with the commands to rerun it.</p>
+          <p>Recall, latency and storage for local agent memory. See calibrated hybrid retrieval in the default SQLite store and what changes with the experimental mmap engine.</p>
           <p className="bench-toc">
             <a className="link" href="#architecture">Architecture</a>
-            <a className="link" href="#offline-hybrid">Results</a>
+            <a className="link" href="#calibrated-hybrid">Calibrated hybrid</a>
+            <a className="link" href="#mmap-scale">Experimental mmap</a>
             <a className="link" href="#reproduce">Reproduce</a>
             <a className="link" href="#benchmark-questions">Questions</a>
             <a className="link" href={RESULTS_URL} {...external(RESULTS_URL)}>Result files</a>
@@ -145,7 +146,7 @@ export function BenchmarksPage() {
                 </article>
               ))}
             </div>
-            <p className="bench__note">These parts are on <code>main</code> after the 0.7.0 release. Install from a source checkout to use them; the 0.7.0 wheel does not include them.</p>
+            <p className="bench__note">These SQLite features are in Teresis 0.7.1. The experimental mmap engine is a separate, source-only Python API on <code>main</code>.</p>
           </div>
         </section>
         {ARCH_TABLES.map((table) => <ArchTableSection key={table.id} table={table} />)}
@@ -153,7 +154,7 @@ export function BenchmarksPage() {
           <div className="wrap">
             <div className="compare-heading">
               <h2 id="reproduce-title">Reproduce these numbers</h2>
-              <p>Copy each block into a shell at the repository root. Outputs land in <code>.data/</code>, which git ignores. Your latency and RSS will differ with hardware; recall counts should match.</p>
+              <p>For the new runs, follow the checked-in <a href={`${SOURCES.calibrated}#reproduction`} {...external(SOURCES.calibrated)}>calibration</a> and <a href={`${SOURCES.mmap}#reproduce`} {...external(SOURCES.mmap)}>mmap</a> methods. Run the blocks below at the repository root for the other SQLite tables. Outputs land in <code>.data/</code>, which git ignores. Latency and RSS will differ with hardware, and deadline-based recall can vary.</p>
             </div>
             {REPRO.map((step) => (
               <div className="repro" id={step.id} key={step.id}>
