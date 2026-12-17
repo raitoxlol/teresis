@@ -64,6 +64,12 @@ class WitnessTests(unittest.TestCase):
         self.assertEqual(index.links[a][b], "blue cove")
         self.assertEqual(index.links[b][a], "blue cove")
 
+    def test_heading_substring_is_not_a_reference(self):
+        a = self.put("Mercury Records\nProduces music.")
+        b = self.put("Mercury\nA planet.")
+        index = WitnessIndex(self.store, "work")
+        self.assertNotIn(b, index.links[a])
+
     def test_ambiguous_title_does_not_invent_a_link(self):
         head = self.put("We bought pottery from Atlas.")
         self.put("Atlas (company)\nMakes ceramic bowls.")

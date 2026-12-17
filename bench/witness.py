@@ -76,7 +76,10 @@ class WitnessIndex:
                 unique[title.split()[0]].append((title, ids[0]))
         if unique:
             for m in rows:
-                body = f" {text.normalize(m.content)} "
+                content = m.content
+                if not m.meta.get("title") and _title(m):
+                    content = content.partition("\n")[2]
+                body = f" {text.normalize(content)} "
                 for word in set(body.split()) & unique.keys():
                     for title, other in unique[word]:
                         if m.id != other and f" {title} " in body:
