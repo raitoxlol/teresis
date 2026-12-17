@@ -1,0 +1,177 @@
+# Experimental mmap engine vs. main SQLite
+
+Baseline: unmodified `raitoxlol/teresis` `main` at
+`ae799e554909efeb53909706044137da43015e25`. Candidate: the
+[mmap engine](../docs/mmap-engine.md) at `a52fddd644b7dc99cdf1844be5d0cd684e92a4b6`,
+with original SQLite left in place. The previous mmap column refers to
+[the original dense-only run](https://github.com/raitoxlol/teresis/blob/e2c5800f6450b796ef9fb20756d67703f0cd115e/bench/mmap_engine.md).
+Runs used fresh processes on Linux 6.8.0, four Intel Xeon vCPUs, ext4,
+Python 3.12.16, SQLite 3.37.2, GCC 11.4, FastEmbed 0.10.0 / ONNX Runtime 1.32.0,
+NumPy 2.5.5 and PyArrow 26.0.1. All measured runs used `unshare -Urn`
+with no interface except administratively down loopback. No LLM writes,
+queries, judges or parameter search.
+
+## Retrieval and corrections
+
+LoCoMo uses existing turn units and evidence parsing, and scores at least
+one exact gold turn in the top five. Conversations **5–9** (zero-based) are
+reported independently as held-out. RULER uses both untouched QA contexts
+in the pinned MemoryAgentBench Accurate Retrieval parquet, collecting an
+answer alias in the top five (answer-span retrieval, not generated QA).
+Both systems use the same staged BGE-small encoder and query prefix.
+SQLite uses production lexical/vector fusion. The candidate uses native
+Porter/BM25 and int8 MaxSim, normalized over the union of the lexical and
+dense candidate pools, with corpus-mean dense calibration. Both include
+session context for LoCoMo. The candidate does not port every SQLite
+channel (e.g. trigram or RM3), and its Unicode tokenization approximates
+SQLite outside ASCII. These are end-to-end comparisons, not measurements
+of identical ranking logic. Multi-vector MaxSim is also covered by tests.
+
+| Top-five retrieval | Main SQLite + BGE-small | Previous mmap | Native hybrid |
+| --- | ---: | ---: | ---: |
+| LoCoMo10, all conversations | 1,150/1,536 | 878/1,536 | 1,120/1,536 |
+| LoCoMo10, held-out conversations 5–9 | 572/776 | 436/776 | 554/776 |
+| MemoryAgentBench RULER QA1 (197K) | 96/100 | 84/100 | 99/100 |
+| MemoryAgentBench RULER QA2 (421K) | 58/100 | 72/100 | 66/100 |
+
+LoCoMo query p50/p95 including encoding: 40.20/53.18 ms for SQLite and
+19.76/41.14 ms for native hybrid. SQLite's prior run reached 1,161 overall
+and 575 held-out; production recall has a wall-clock vector deadline.
+On conversations 0–4 only, native lexical scored 485/760, contextual
+MaxSim alone scored 424/760, and native hybrid scored 566/760, using the
+same stored records for all three. This supported retaining the ported
+hybrid rather than introducing a new retrieval method. No weights were
+tuned; the held-out conversations and RULER were validation only.
+
+RULER query p50/p95 including encoding: 58.30/96.31 ms for SQLite vs.
+28.55/45.87 ms for native hybrid (QA1), and 66.86/113.16 vs. 22.63/32.73 ms
+(QA2). All questions had an answer alias in the indexed corpora. Hybrid
+beat SQLite on both contexts but fell short of the previous mmap on QA2.
+
+| Corrections suite | Main SQLite defaults | Main SQLite + BGE-small | Previous mmap | Native hybrid + BGE-small |
+| --- | ---: | ---: | ---: | ---: |
+| Main | 29/30 | 29/30 | 16/30 | 29/30 |
+| Downstream | 15/15 | 15/15 | 8/15 | 14/15 |
+| Holdout 1 | 17/20 | 17/20 | 5/20 | 17/20 |
+| Holdout 2 | 13/17 | 13/17 | 6/17 | 13/17 |
+
+The existing Corrections scorers and inputs were reused. The native
+adapter passes explicit graph inputs and enables deterministic claim and
+dependency inference, without using labels or expected answers. On
+downstream reads it fills remaining top-five slots with stale nodes and
+reports their hop count. Both two-hop cases now pass; the standup-time
+correction still fails. This is not full parity with SQLite's revision
+and ranking policies.
+
+## Scale, footprint and process crash
+
+100 queries per size with `k=5`, after one warmup query; keyed records with
+identical texts and deterministic 384-dimensional fixture vectors on each
+backend. Write time includes encoder work and one commit per call. Recall
+time includes the encoder, ranking and fetching results. Peak RSS is the
+benchmark process high-water mark after writes and queries, before crash
+recovery. Disk size is after a clean close. SQLite NORMAL is current main's
+default; FULL is a separate durability control, not a change to main.
+
+| Records | Backend | Write p50 / p95 (ms) | Recall p50 / p95 (ms) | Peak RSS (MiB) | Disk (MiB) | Recover (ms) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | Main SQLite NORMAL | 0.998 / 1.948 | 6.829 / 12.811 | 52.50 | 2.90 | 1.50 |
+| 1,000 | Main SQLite FULL | 1.320 / 2.851 | 12.968 / 14.238 | 52.62 | 2.90 | 1.92 |
+| 1,000 | Previous mmap | 0.493 / 4.735 | 0.122 / 1.884 | 45.16 | 0.47 | 7.76 |
+| 1,000 | Native hybrid | 0.787 / 5.448 | 0.482 / 3.627 | 46.38 | 0.48 | 20.58 |
+| 10,000 | Main SQLite NORMAL | 0.876 / 2.223 | 50.661 / 53.079 | 89.03 | 26.78 | 1.54 |
+| 10,000 | Main SQLite FULL | 0.969 / 2.415 | 50.820 / 51.708 | 81.62 | 26.79 | 2.68 |
+| 10,000 | Previous mmap | 0.647 / 4.771 | 3.445 / 8.045 | 51.82 | 4.73 | 43.64 |
+| 10,000 | Native hybrid | 0.608 / 3.310 | 6.787 / 10.446 | 56.80 | 4.77 | 173.86 |
+| 50,000 | Main SQLite NORMAL | 0.847 / 2.412 | 1,280.668 / 1,575.050 | 119.16 | 133.39 | 2.34 |
+| 50,000 | Main SQLite FULL | 0.908 / 2.777 | 1,285.408 / 1,613.796 | 117.43 | 133.38 | 2.70 |
+| 50,000 | Previous mmap | 0.379 / 0.567 | 4.454 / 4.755 | 82.00 | 23.69 | 90.11 |
+| 50,000 | Native hybrid | 0.607 / 3.140 | 24.502 / 53.042 | 103.34 | 23.88 | 732.58 |
+
+All nine trials found the exact target in the top five for 100/100 queries
+and recovered the expected record count after the crash. Native hybrid
+did not retain sub-5 ms recall at 50k, and reopening now also rebuilds
+the postings. The synthetic
+texts share most lexical terms; the large SQLite recall cost here is for
+the production end-to-end retrieval path on that corpus, not a measurement
+of SQLite vector math by itself. Some new trials ran concurrently on the
+same VM; timings include contention and are not hardware-independent
+speedups or isolated measurements of the cost of adding an index.
+
+Recovery: a child opens the populated store, starts one uncommitted write
+and stops; the parent sends `SIGKILL`. The mmap child uses an OS file limit
+to complete the data flush but stop on the commit-marker write. The SQLite
+child stops before committing its enclosing transaction. Recovery timing
+covers reopening, counting rows and fetching the last acknowledged record.
+The probe checks for no additional record, intact count and last content,
+and a new successful write. mmap rebuilds metadata on open; SQLite can use
+its persisted indexes. SQLite is not forced to spill the interrupted row's
+WAL pages. This measures process-crash recovery, not machine power loss.
+
+## Reproduce
+
+From the candidate checkout, stage these files while online:
+
+```sh
+data="$PWD/.data/mmap-bench"
+mkdir -p "$data/bge-small"
+git worktree add --detach "$data/main" ae799e554909efeb53909706044137da43015e25
+curl -fLsS https://raw.githubusercontent.com/snap-research/locomo/3eb6f2c585f5e1699204e3c3bdf7adc5c28cb376/data/locomo10.json -o "$data/locomo10.json"
+curl -fLsS https://huggingface.co/datasets/ai-hyz/MemoryAgentBench/resolve/7ea066982b140a19337e17e60d45d4076e042faf/data/Accurate_Retrieval-00000-of-00001.parquet -o "$data/mab.parquet"
+for file in config.json model_optimized.onnx special_tokens_map.json tokenizer.json tokenizer_config.json; do
+  curl -fLsS "https://huggingface.co/Qdrant/bge-small-en-v1.5-onnx-Q/resolve/aa8f8b060edb00e03bfdd08813a2949946c8ba55/$file" -o "$data/bge-small/$file" || exit 1
+done
+sha256sum "$data/locomo10.json" "$data/mab.parquet" "$data/bge-small/"*
+python -m pip install 'setuptools>=77' pybind11==3.1.0 fastembed==0.10.0 onnxruntime==1.32.0 numpy==2.5.5 pyarrow==26.0.1
+TERESIS_BUILD_MMAP=1 python setup.py build_ext --inplace
+```
+
+Expected fixture hashes are `79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4`
+(LoCoMo) and `56c3cd80fb6731a3e53cd1a6be3148f54df60ff2d290ee50e28f8acebf9655c1`
+(RULER). Model hashes match [the existing offline run](results/fair-eval-offline.json).
+
+```sh
+run() {
+  backend="$1"; trial="$2"; label="$3"; shift 3
+  source="$data/main/src"
+  if [ "$backend" = mmap ]; then source="$PWD/src"; fi
+  unshare -Urn env PYTHONPATH="$source" HF_HUB_OFFLINE=1 OPENBLAS_NUM_THREADS=1 \
+    python bench/mmap_engine.py "$backend" "$trial" --root "$data" \
+    --out "$data/$label.json" "$@"
+}
+for trial in corrections locomo ruler; do
+  for backend in sqlite mmap; do
+    run "$backend" "$trial" "$backend-$trial" || exit 1
+  done
+done
+run sqlite corrections sqlite-bge-corrections --sqlite-bge
+for n in 1000 10000 50000; do
+  for backend in sqlite mmap sqlite-full; do
+    run "$backend" scale "$backend-scale-keyed-$n" --n "$n" || exit 1
+  done
+done
+```
+
+The candidate source SHA-256 (`native/engine.cpp`) is
+`19e78ebae397c421c90a165d685dba4bf108373cabe6f04f796ec90d1ba65bdf`.
+
+The subsequent fullwidth normalization fix (`01293f6b2b5aa7a6003ae1edc87b0febe20505e1`)
+folds fullwidth ASCII in indexed content and keys as well as in queries.
+Its `native/engine.cpp` SHA-256 is
+`d7325c4d045dc403ab222af44fa8ca75ad3a9e1df9c997fce44dfbb8594e3b90`.
+Neither LoCoMo nor Corrections uses those characters; the only occurrences
+in the two RULER contexts are two parentheses in QA2, which delimit tokens
+before and after folding. The scale fixture is ASCII.
+
+The offline native reruns reproduced every LoCoMo score and ablation
+breakdown and all four Corrections scores and failure lists in the
+tables above. Native LoCoMo query p50/p95 was 16.87/21.33 ms in the rerun,
+versus 19.76/41.14 ms in the original run; this timing difference is not
+an isolated measurement of the fix. The staged SQLite results were
+reused; RULER and scale were not rerun for this fix. To repeat the native
+reruns with the fix built in, use the same `run` function above:
+
+```sh
+run mmap corrections fullwidth-corrections
+run mmap locomo fullwidth-locomo
+```

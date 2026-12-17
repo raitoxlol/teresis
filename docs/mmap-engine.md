@@ -1,0 +1,81 @@
+# Experimental mmap engine
+
+Teresis still defaults to SQLite (`teresis.MemoryStore`, CLI, MCP and Hermes).
+The opt-in Linux/C++20 prototype is a separate Python API, not a drop-in
+replacement or a migration format. It stores text, vectors and graph edges in
+one `.teresis` file, with no background worker, model, or network access.
+
+From a source checkout, build the optional extension with a C++20 compiler:
+
+```sh
+python -m pip install 'setuptools>=77' pybind11
+TERESIS_BUILD_MMAP=1 python -m pip install --no-build-isolation .
+```
+
+```python
+from teresis.mmap_store import Evidence, MmapStore, Relation
+
+with MmapStore("memory.teresis") as store:
+    old = store.add("The cache is Redis", [[1., 0.]], key="cache")
+    runbook = store.add("Restart Redis before the server", [[1., 1.]],
+                        evidence=[Evidence(old, Relation.DERIVES)])
+    new = store.add("The cache is Valkey", [[0., 1.], [1., 0.]], key="cache")
+    assert store.get(old).superseded_by == new
+    assert store.get(runbook).stale_hops == 1
+    assert store.search([[0., 1.], [1., 0.]])[0].id == new
+    ancestry = store.walk(runbook, depth=2, incoming=True)
+```
+
+- Supply embeddings from the same encoder and dimension (or omit vectors for
+  graph-only records). Each vector is quantized to signed int8 with symmetric
+  per-vector scaling. Search scans mapped vectors and ranks by the sum of the
+  best document-vector cosine for each query vector (MaxSim). Equal scores
+  favor newer IDs. There is no ANN index.
+- `hybrid(text, vectors)` fuses native Porter/BM25 scores and int8 MaxSim;
+  omit the vectors to search the inverted index alone. The index is rebuilt
+  from the same file on open. For episodes, use `context(content, session)`
+  before encoding and pass the same session to `add` to enable neighbor
+  expansion. The caller still provides the encoder.
+- Supply typed evidence from existing records toward the new record:
+  `SUPPORTS`, `CONTRADICTS` or `DERIVES`. Reusing a nonempty key or specifying
+  `replaces=id` adds a `SUPERSEDES` edge atomically. Staleness propagates only
+  through derivation edges; `stale_hops` is the shortest distance to a
+  superseded basis. Search excludes superseded and stale nodes by default;
+  `include_stale=True` makes stale (not superseded) nodes searchable.
+  `get` and `walk` retain historical nodes and edges.
+  Opt in with `add(..., infer=True)` for non-session facts: the engine checks
+  lexical candidates for unambiguous slot/claim corrections and implicit
+  dependencies. It commits inferred edges in the same record as explicit
+  edges, without running a model. This is a subset of SQLite's write rules.
+- A single exclusive opener appends each checksummed record, flushes it with
+  `fdatasync`, then appends and flushes its commit marker. The mmap is read-only.
+  New files use the `TERESIS2` signature and checksum the frame length and
+  payload checksum separately. Existing `TERESIS1` files retain their format.
+  An open handle belongs to its opening process and cannot be used after fork.
+  On open, the engine replays the committed prefix, rebuilds graph and vector
+  metadata, and truncates a recognized incomplete tail without copying it.
+  A bad committed payload checksum
+  or framing damage followed by a verified committed successor is rejected on
+  open. If the damaged suffix cannot be classified, recovery saves a copy
+  in a private `.teresis.recovery` sidecar and exposes only the verified prefix
+  as read-only (`quarantined_bytes > 0`). The original file stays intact so
+  acknowledged IDs cannot be reused.
+  An interrupted write without an acknowledgement
+  can have committed if its marker survived. Directory sync makes file creation
+  durable on filesystems that honor these sync operations.
+- The file is append-only, with no compaction, deletion, secret scrubbing or
+  multi-tenant isolation. The caller must handle those policies before writing.
+  Do not modify, rename or truncate the file while it is open. The prototype was
+  tested with process crashes, not physical power-loss or storage faults.
+
+See [offline benchmarks](../bench/mmap_engine.md) for quality, scale and recovery.
+
+Run the native and Python tests from the checkout:
+
+```sh
+mkdir -p build
+g++ -std=c++20 -O3 -Wall -Wextra -Werror -o build/test_engine native/engine.cpp native/test_engine.cpp
+unshare -Urn build/test_engine
+TERESIS_BUILD_MMAP=1 python setup.py build_ext --inplace
+unshare -Urn env PYTHONPATH=src python -m unittest discover -s tests -p 'test_mmap_store.py' -v
+```

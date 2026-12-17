@@ -215,6 +215,9 @@ and the [fair multi-provider run](docs/benchmarks.md#fair-multi-provider-benchma
 | CLI | [`teresis remember / recall / context / history`](docs/guide.md#using-teresis) |
 | Several machines | [`teresis sync`](docs/guide.md#sync-between-machines-teresis-sync) |
 
+The [experimental C++ mmap engine](docs/mmap-engine.md) is an opt-in Python API;
+SQLite remains the default.
+
 The standalone CLI uses `$TERESIS_DB` or the user data directory, usually
 `~/.local/share/teresis/memory.db`. The [guide](docs/guide.md) covers every command,
 embeddings, the reranker, auto-capture review and cleanup.

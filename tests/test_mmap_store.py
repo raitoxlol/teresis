@@ -1,0 +1,282 @@
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from importlib.util import find_spec
+from pathlib import Path
+
+if find_spec("teresis._mmap_native"):
+    from teresis.mmap_store import Evidence, MmapStore, Relation
+
+
+@unittest.skipUnless(find_spec("teresis._mmap_native"), "optional C++ extension is not built")
+class MmapStoreTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.path = Path(root.name) / "memory.teresis"
+
+    def test_maxsim_and_revision_replay(self):
+        with MmapStore(self.path) as store:
+            old = store.add("old", [[1, 0]], key="state")
+            derived = store.add("derived", [[0, 1]], evidence=[Evidence(old, Relation.DERIVES)])
+            independent = store.add("independent", [[1, 1]], evidence=[Evidence(old, Relation.CONTRADICTS)])
+            replacement = store.add("new", [[1, 0], [0, 1]], key="state")
+            late = store.add("late", [[0, 1]], evidence=[Evidence(derived, Relation.DERIVES)])
+            self.assertEqual(store.get(late).stale_hops, 2)
+            with self.assertRaises(RuntimeError):
+                MmapStore(self.path)
+
+        with MmapStore(self.path) as store:
+            hits = store.search([[1, 0], [0, 1]], k=5)
+            self.assertEqual([h.id for h in hits], [replacement, independent])
+            self.assertAlmostEqual(hits[0].score, 2.0)
+            self.assertEqual(len(store.search([[0, 1]], include_stale=True)), 4)
+            self.assertEqual(store.get(old).superseded_by, replacement)
+            self.assertEqual(store.get(independent).stale_hops, 0)
+            self.assertEqual(store.get(late).stale_hops, 2)
+            self.assertEqual(
+                [(e.source, e.target, e.relation) for e in store.walk(late, 2, incoming=True)],
+                [(derived, late, Relation.DERIVES), (old, derived, Relation.DERIVES)],
+            )
+            self.assertEqual(
+                [(e.target, e.relation) for e in store.walk(old) if e.relation == Relation.SUPERSEDES],
+                [(replacement, Relation.SUPERSEDES)],
+            )
+            for vector in ([0, 0], [1], [float("nan"), 0]):
+                with self.assertRaises(ValueError):
+                    store.add("invalid", [vector])
+            self.assertEqual(len(store), 5)
+
+    def test_native_lexical_and_hybrid_after_replay(self):
+        with MmapStore(self.path) as store:
+            exact = store.add("The cafés are connecting", [[0, 1]], key="wire")
+            dense = store.add("Unrelated result", [[1, 0], [0, 1]])
+            stale = store.add("Connection cache", [[1, 0]], evidence=[Evidence(exact, Relation.DERIVES)])
+            replacement = store.add("Café connection guide", [[-1, 0]], key="wire")
+        with MmapStore(self.path) as store:
+            self.assertEqual([h.id for h in store.hybrid("cafes connected")], [replacement])
+            hits = store.hybrid("cafes connected", [[1, 0], [0, 1]])
+            self.assertEqual([h.id for h in hits], [replacement, dense])
+            self.assertIn(stale, [h.id for h in store.hybrid("connection", include_stale=True)])
+
+    def test_session_context_and_neighbor_boost_after_replay(self):
+        with MmapStore(self.path) as store:
+            anchor = store.add("telescope", [[1, 0]], session="first")
+            other = store.add("isolated", [[1, 0]], session="other")
+            neighbor = store.add("eyepiece", [[1, 0]], session="first")
+            last = store.add("observatory", [[1, 0]], session="first")
+        with MmapStore(self.path) as store:
+            self.assertEqual(store.context("sky", "first"), "eyepiece\nobservatory\nsky")
+            self.assertEqual(store.context("sky", "first", replaces=last), "telescope\neyepiece\nsky")
+            ids = [h.id for h in store.hybrid("telescope", [[1, 0]])]
+            self.assertEqual(ids[0], anchor)
+            self.assertLess(ids.index(neighbor), ids.index(other))
+
+    def test_hybrid_subtracts_background_from_outside_dense_pool(self):
+        with MmapStore(self.path) as store:
+            lexical = store.add("antenna", [[0, 1]])
+            dense = store.add("dish", [[1, 0]])
+            for _ in range(49):
+                store.add("fixture", [[1, 1]])
+            store.add("negative cosine", [[-1, 0]])
+            hits = store.hybrid("antenna", [[1, 0]])
+            self.assertEqual([h.id for h in hits[:2]], [lexical, dense])
+            self.assertAlmostEqual(hits[0].score, 0.6)
+            floor = 49 / (52 * (2 ** 0.5))
+            self.assertAlmostEqual(hits[2].score, 0.4 * (2 ** -0.5 - floor) / (1 - floor), places=5)
+
+    def test_lexical_matches_fullwidth_document_and_key(self):
+        with MmapStore(self.path) as store:
+            target = store.add("Ｗｉｄｅ＿Ｃａｆｅ", key="Ｐｏｒｔ／８０")
+            store.add("unrelated")
+        with MmapStore(self.path) as store:
+            for query in ("Ｗｉｄｅ", "wide", "ｃａｆｅ", "port", "８０"):
+                with self.subTest(query=query):
+                    self.assertEqual([hit.id for hit in store.hybrid(query)], [target])
+
+    def test_reject_corrupt_committed_payload(self):
+        with MmapStore(self.path) as store:
+            store.add("replace this byte")
+        blob = self.path.read_bytes()
+        self.path.write_bytes(blob.replace(b"replace", b"Replace"))
+        with self.assertRaisesRegex(RuntimeError, "invalid committed"):
+            MmapStore(self.path)
+
+    def test_infer_correction_and_downstream_revision_without_a_model(self):
+        with MmapStore(self.path) as store:
+            old = store.add("The invoice worker listens on port 4400", infer=True)
+            other = store.add("The image worker listens on port 4400", infer=True)
+            dependent = store.add("The invoice worker readiness probe checks port 4400 every hour", infer=True)
+            new = store.add("The invoice worker listens on port 6600", infer=True)
+        with MmapStore(self.path) as store:
+            self.assertEqual(store.get(old).superseded_by, new)
+            self.assertEqual(store.get(other).superseded_by, 0)
+            self.assertEqual(store.get(dependent).stale_hops, 1)
+            self.assertIn((old, Relation.DERIVES), [(e.source, e.relation)
+                                                    for e in store.walk(dependent, incoming=True)])
+
+    def test_reject_inherited_handle_after_fork(self):
+        with MmapStore(self.path) as store:
+            self.assertEqual(store.add("initial"), 1)
+            child = os.fork()
+            if child == 0:
+                status = 1
+                try:
+                    store.add("child!")
+                except RuntimeError as exc:
+                    status = int("after fork" not in str(exc))
+                finally:
+                    os._exit(status)
+            _, status = os.waitpid(child, 0)
+            self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+            self.assertEqual(store.add("parent"), 2)
+        with MmapStore(self.path) as store:
+            self.assertEqual(len(store), 2)
+            self.assertEqual(store.get(2).content, "parent")
+
+    def test_reject_damaged_middle_frame_without_truncating(self):
+        for field in ("length", "commit marker"):
+            with self.subTest(field=field):
+                path = self.path.with_name(f"{field}.teresis")
+                with MmapStore(path) as store:
+                    store.add("first")
+                    start = path.stat().st_size
+                    store.add("second")
+                    end = path.stat().st_size
+                    store.add("third")
+                blob = bytearray(path.read_bytes())
+                blob[start if field == "length" else end - 1] ^= 0xff
+                path.write_bytes(blob)
+                with self.assertRaisesRegex(RuntimeError, "invalid committed"):
+                    MmapStore(path)
+                self.assertEqual(path.read_bytes(), blob)
+
+    def test_recover_interrupted_append_containing_serialized_frame(self):
+        embedded = self.path.with_name("embedded.teresis")
+        with MmapStore(embedded) as store:
+            store.add("embedded record")
+        with MmapStore(self.path) as store:
+            store.add("kept")
+            prefix = self.path.read_bytes()
+            store.add(embedded.read_bytes()[8:])
+        self.path.write_bytes(self.path.read_bytes()[:-8])
+        with MmapStore(self.path) as store:
+            self.assertEqual(store.get(1).content, "kept")
+            self.assertEqual(self.path.read_bytes(), prefix)
+            self.assertEqual(store.add("after recovery"), 2)
+        self.assertFalse(self.path.with_suffix(".teresis.recovery").exists())
+
+    def test_corrupt_consistent_lengths_do_not_discard_committed_successors(self):
+        with MmapStore(self.path) as store:
+            store.add("kept")
+            start = self.path.stat().st_size
+            store.add("damaged")
+            store.add("intact successor")
+        blob = bytearray(self.path.read_bytes())
+        for offset in (start, start + 12):
+            size = int.from_bytes(blob[offset:offset + 4], "little") + len(blob)
+            blob[offset:offset + 4] = size.to_bytes(4, "little")
+        self.path.write_bytes(blob)
+        with MmapStore(self.path) as store:
+            self.assertEqual(store.get(1).content, "kept")
+            self.assertEqual(store.quarantined_bytes, len(blob) - start)
+            with self.assertRaisesRegex(RuntimeError, "read-only after quarantine"):
+                store.add("must not reuse a committed ID")
+        self.assertEqual(self.path.read_bytes(), blob)
+
+    def test_preserve_suffix_when_frame_extent_cannot_be_verified(self):
+        with MmapStore(self.path) as store:
+            store.add("kept")
+            start = self.path.stat().st_size
+            store.add("damaged")
+            store.add("intact successor")
+        blob = bytearray(self.path.read_bytes())
+        blob[start] ^= 0xff
+        blob[start + 4] ^= 0xff
+        self.path.write_bytes(blob)
+        recovery = self.path.with_suffix(".teresis.recovery")
+        for _ in range(2):
+            with MmapStore(self.path) as store:
+                self.assertEqual(store.get(1).content, "kept")
+                self.assertEqual(store.quarantined_bytes, len(blob) - start)
+                with self.assertRaisesRegex(RuntimeError, "read-only after quarantine"):
+                    store.add("must not reuse an acknowledged id")
+                self.assertEqual(self.path.read_bytes(), blob)
+            self.assertEqual(recovery.read_bytes(), blob[start:])
+
+    def test_recovery_with_no_capacity_to_copy_a_suffix(self):
+        script = """
+import resource
+import signal
+import sys
+from teresis.mmap_store import MmapStore
+
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+resource.setrlimit(resource.RLIMIT_FSIZE, (64, resource.RLIM_INFINITY))
+try:
+    with MmapStore(sys.argv[1]) as store:
+        assert store.get(1).content == "kept"
+        assert store.quarantined_bytes == 0
+except RuntimeError as exc:
+    assert sys.argv[2] == "ambiguous" and "File too large" in str(exc), exc
+else:
+    assert sys.argv[2] == "partial"
+"""
+        for mode in ("partial", "ambiguous"):
+            with self.subTest(mode=mode):
+                path = self.path.with_name(f"{mode}.teresis")
+                with MmapStore(path) as store:
+                    store.add("kept")
+                    prefix = path.read_bytes()
+                    store.add("x" * 512)
+                if mode == "partial":
+                    on_disk = path.read_bytes()[:len(prefix) + 128]
+                else:
+                    on_disk = bytearray(path.read_bytes())
+                    on_disk[len(prefix)] ^= 0xff
+                    on_disk[len(prefix) + 4] ^= 0xff
+                path.write_bytes(on_disk)
+                subprocess.run([sys.executable, "-c", script, str(path), mode], check=True, timeout=5)
+                self.assertEqual(path.read_bytes(), prefix if mode == "partial" else on_disk)
+                self.assertEqual(list(path.parent.glob(f"{path.name}.recovery*")), [])
+
+    def test_sigkill_after_body_before_commit(self):
+        with MmapStore(self.path) as store:
+            old = store.add("kept", [[1, 0]], key="state")
+        prefix_size = self.path.stat().st_size
+        script = """
+import os
+import resource
+import signal
+import sys
+from teresis.mmap_store import MmapStore
+
+path = sys.argv[1]
+with MmapStore(path) as store:
+    # Stop when the commit-marker write first crosses the file limit.
+    body_size = 12 + 28 + len("interrupted") + len("state") + 2
+    resource.setrlimit(resource.RLIMIT_FSIZE, (os.stat(path).st_size + body_size, -1))
+    signal.signal(signal.SIGXFSZ, lambda *_: os.kill(os.getpid(), signal.SIGSTOP))
+    store.add("interrupted", [[0, 1]], key="state")
+"""
+        with subprocess.Popen([sys.executable, "-c", script, str(self.path)]) as child:
+            try:
+                _, status = os.waitpid(child.pid, os.WUNTRACED)
+                self.assertTrue(os.WIFSTOPPED(status))
+                self.assertEqual(os.WSTOPSIG(status), signal.SIGSTOP)
+                self.assertGreater(self.path.stat().st_size, prefix_size)
+            finally:
+                child.kill()
+                child.wait(timeout=5)
+            self.assertEqual(child.returncode, -signal.SIGKILL)
+        with MmapStore(self.path) as store:
+            self.assertEqual(self.path.stat().st_size, prefix_size)
+            self.assertEqual(len(store), 1)
+            self.assertEqual(store.get(old).superseded_by, 0)
+            self.assertEqual(store.search([[1, 0]])[0].id, old)
+            replacement = store.add("new", [[0, 1]], key="state")
+            self.assertEqual(replacement, old + 1)
+            self.assertEqual(store.get(old).superseded_by, replacement)
