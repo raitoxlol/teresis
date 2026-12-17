@@ -221,6 +221,20 @@ class MmapStoreTests(unittest.TestCase):
             MmapStore(self.path)
         self.assertEqual(self.path.read_bytes(), blob)
 
+    def test_damaged_checkpoint_footer_cannot_hide_committed_successor(self):
+        with MmapStore(self.path) as store:
+            store.add("before checkpoint")
+            store.checkpoint()
+            end = self.path.stat().st_size
+            store.add("acknowledged after checkpoint")
+        blob = bytearray(self.path.read_bytes())
+        blob[end - 1] ^= 1
+        self.path.write_bytes(blob)
+        with self.assertRaisesRegex(RuntimeError, "invalid committed"):
+            MmapStore(self.path)
+        self.assertEqual(self.path.read_bytes(), blob)
+        self.assertFalse(self.path.with_suffix(".teresis.recovery").exists())
+
     def test_incomplete_checkpoint_discards_only_its_tail(self):
         with MmapStore(self.path) as store:
             store.add("telescope")

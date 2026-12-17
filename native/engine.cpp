@@ -179,6 +179,17 @@ bool valid_header(std::string_view bytes, std::size_t frame_header) {
     return checksum(bytes.substr(0, legacy_header)) == crc.number<std::uint32_t>();
 }
 
+bool committed_frame(std::string_view bytes, std::size_t frame_header) {
+    if (bytes.size() < frame_header + payload_header + 1 + commit.size() ||
+        !valid_header(bytes, frame_header)) return false;
+    Reader header{bytes.substr(0, legacy_header)};
+    const auto size = header.number<std::uint32_t>();
+    const auto crc = header.number<std::uint32_t>();
+    const auto body = bytes.substr(frame_header);
+    return size && size == payload_extent(body) && body.size() >= size + commit.size() &&
+           body.substr(size).starts_with(commit) && checksum(body.substr(0, size)) == crc;
+}
+
 bool incomplete_tail(std::string_view bytes, std::size_t frame_header) {
     const auto minimum_frame = frame_header + payload_header + 1 + commit.size();
     if (bytes.size() < minimum_frame) return true;
@@ -195,17 +206,7 @@ bool incomplete_tail(std::string_view bytes, std::size_t frame_header) {
     if (bytes.size() < extent) return trusted && declared == size;
 
     // Only a boundary recovered from the checksummed payload can point to a successor.
-    const auto next = bytes.substr(extent);
-    if (next.size() >= minimum_frame && valid_header(next, frame_header)) {
-        Reader candidate{next.substr(0, legacy_header)};
-        const auto next_size = candidate.number<std::uint32_t>();
-        const auto next_crc = candidate.number<std::uint32_t>();
-        const auto body = next.substr(frame_header);
-        if (next_size && next_size == payload_extent(body) &&
-            body.size() >= next_size + commit.size() &&
-            body.substr(next_size).starts_with(commit) &&
-            checksum(body.substr(0, next_size)) == next_crc) corrupt();
-    }
+    if (committed_frame(bytes.substr(extent), frame_header)) corrupt();
     return false;
 }
 
@@ -1245,7 +1246,10 @@ struct Engine::Impl {
                 }
                 const auto next = end + snapshot_header + header->size + snapshot_footer;
                 Reader footer{tail.substr(snapshot_header + header->size, snapshot_footer)};
-                if (footer.number<std::uint64_t>() != end || footer.rest != snapshot_commit) break;
+                if (footer.number<std::uint64_t>() != end || footer.rest != snapshot_commit) {
+                    if (committed_frame(tail.substr(next - end), frame_header)) corrupt();
+                    break;
+                }
                 end = next;  // Replaying the log does not depend on snapshot payload integrity.
                 continue;
             }
