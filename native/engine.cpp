@@ -1762,8 +1762,8 @@ struct TokenVector {
     std::array<std::int8_t, token_dim> shape{};
 };
 
-TokenVector token_vector(const std::string& word) {
-    TokenVector token{token_hash(word), word.size() >= 4 && std::none_of(word.begin(), word.end(), digit)};
+TokenVector token_vector(const std::string& word, bool allow_fuzzy = true) {
+    TokenVector token{token_hash(word), allow_fuzzy && word.size() >= 4 && std::none_of(word.begin(), word.end(), digit)};
     if (!token.fuzzy) {
         token.shape[token.exact % token_dim] = 127;
         return token;
@@ -1784,16 +1784,18 @@ TokenVector token_vector(const std::string& word) {
     return token;
 }
 
-std::vector<TokenVector> episode_tokens(std::string_view text) {
+std::vector<TokenVector> episode_tokens(std::string_view text, bool document) {
     constexpr auto stop = " a an and are as at be been but by can could did do does for from had has have he her his"
                           " how i if in is it its me my of on or our she so than that the their them then there these"
                           " they this those to was we were what when where which who why will with would you your "sv;
     const auto normalized = words(text, false);
     std::unordered_set<std::string_view> seen;
     std::vector<TokenVector> result;
-    for (const auto& word : normalized)
-        if (stop.find(" " + word + " ") == stop.npos && seen.insert(word).second)
-            result.push_back(token_vector(word));
+    for (const auto& word : normalized) {
+        const bool stop_word = stop.find(" " + word + " ") != stop.npos;
+        if ((document || !stop_word) && seen.insert(word).second)
+            result.push_back(token_vector(word, !stop_word));
+    }
     if (result.empty())
         for (const auto& word : normalized)
             if (seen.insert(word).second) result.push_back(token_vector(word));
@@ -2106,7 +2108,7 @@ Id EpisodicEngine::add(const std::string& content, const std::string& key, Id re
             throw std::invalid_argument("invalid evidence");
         links.emplace(link.source, link.relation);
     }
-    const auto tokens = episode_tokens(content);
+    const auto tokens = episode_tokens(content, true);
     const auto anchors = episode_anchors(content, session, entities, temporal);
     if (tokens.size() > max_payload / token_bytes || anchors.size() > max_payload / 5 ||
         links.size() > max_payload / 12) throw std::invalid_argument("episode index too large");
@@ -2173,7 +2175,7 @@ std::vector<Hit> EpisodicEngine::search(const std::string& query, std::size_t k,
     s.check();
     if (!k || s.episodes.size() <= 1) return {};
     if (query.size() > max_payload) throw std::invalid_argument("query too large");
-    const auto tokens = episode_tokens(query);
+    const auto tokens = episode_tokens(query, false);
     if (tokens.empty()) return {};
     if (tokens.size() > max_vectors) throw std::invalid_argument("too many distinct query tokens");
     std::vector<float> scores(s.episodes.size());

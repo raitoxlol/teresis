@@ -62,6 +62,15 @@ class EpisodicStoreTests(unittest.TestCase):
             morph = store.add("blueberries")
             self.assertEqual(store.search("blueberry", graph=False)[0].id, morph)
 
+    def test_exact_name_matches_even_if_it_is_a_stop_word(self):
+        with EpisodicStore(self.path) as store:
+            target = store.add("WHO issued new guidance")
+            store.add("An agency issued new guidance")
+        with EpisodicStore(self.path) as store:
+            for query in ("WHO", "who"):
+                with self.subTest(query=query):
+                    self.assertEqual([hit.id for hit in store.search(query, graph=False)], [target])
+
     def test_long_entity_and_date_inputs_do_not_exhaust_native_stack(self):
         script = """
 import resource
