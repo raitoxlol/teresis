@@ -52,12 +52,7 @@ class NativeCorrections:
 
     def recall(self, query, *, scope, k, touch, explain=False):
         vectors = self.encoder.embed_query([query])
-        live = self.store.hybrid(query, vectors, k)
-        hits = live
-        if self.include_stale and len(live) < k:
-            seen = {h.id for h in live}
-            stale = self.store.hybrid(query, vectors, k, include_stale=True)
-            hits = (live + [hit for hit in stale if hit.id not in seen])[:k]
+        hits = self.store.hybrid(query, vectors, k, include_stale=self.include_stale)
         result = []
         for hit in hits:
             node = self.store.get(hit.id)
@@ -106,11 +101,13 @@ def open_store(backend, root, encoder=None, *, clock=lambda: NOW):
     return store
 
 
-def locomo_trials(backend, encoder, fixture):
+def locomo_trials(backend, encoder, fixture, *, dev_only=False):
     results = {"all": {}, "heldout_5_9": {}}
     ablation = {method: {} for method in ("lexical", "maxsim", "hybrid")}
     times = []
     for ci, (units, now, qa) in enumerate(workload(json.loads(fixture.read_bytes()))):
+        if dev_only and ci >= 5:
+            break
         instant = 0.0
         with tempfile.TemporaryDirectory() as root, open_store(backend, Path(root), encoder,
                                                                clock=lambda: instant) as store:
@@ -255,6 +252,7 @@ def crash_trial(backend, root, n, expected, encoder):
 def scale_trial(backend, n, parent):
     encoder = FixtureEncoder()
     write, recall = [], []
+    checkpoint_ms = None
     with tempfile.TemporaryDirectory(dir=parent) as path:
         root = Path(path)
         with open_store(backend, root, encoder) as store:
@@ -281,10 +279,14 @@ def scale_trial(backend, n, parent):
                 matches = query(text)
                 recall.append((time.perf_counter() - start) * 1000)
                 hits += any(m.content == text for m in matches)
+            if backend == "mmap":
+                start = time.perf_counter()
+                store.checkpoint()
+                checkpoint_ms = (time.perf_counter() - start) * 1000
         disk = sum(f.stat().st_size for f in root.iterdir())
         peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
         crash = crash_trial(backend, root, n, expected, encoder)
-    return {"n": n, "write_ms": percentiles(write), "recall_ms": percentiles(recall),
+    return {"n": n, "write_ms": percentiles(write), "recall_ms": percentiles(recall), "checkpoint_ms": checkpoint_ms,
             "recall_hits_at_5": hits, "peak_rss_mib_before_recovery": peak, "disk_bytes_after_close": disk,
             "crash": crash}
 
@@ -297,9 +299,12 @@ def main():
     parser.add_argument("--out", type=Path)
     parser.add_argument("--n", type=int, choices=[1000, 10000, 50000])
     parser.add_argument("--sqlite-bge", action="store_true", help="also use BGE in SQLite Corrections")
+    parser.add_argument("--locomo-dev-only", action="store_true", help="evaluate only conversations 0–4")
     args = parser.parse_args()
     if args.sqlite_bge and (args.backend, args.trial) != ("sqlite", "corrections"):
         parser.error("--sqlite-bge requires sqlite corrections")
+    if args.locomo_dev_only and args.trial != "locomo":
+        parser.error("--locomo-dev-only requires locomo")
     if args.trial == "crash":
         crash_worker(args.backend, args.root)
         return
@@ -309,7 +314,7 @@ def main():
         parser.error("require HF_HUB_OFFLINE=1 and OPENBLAS_NUM_THREADS=1")
     encoder = FastEmbedEmbedder(specific_model_path=str(args.root / "bge-small"), query_prefix=PREFIX)
     if args.trial == "locomo":
-        result = locomo_trials(args.backend, encoder, args.root / "locomo10.json")
+        result = locomo_trials(args.backend, encoder, args.root / "locomo10.json", dev_only=args.locomo_dev_only)
     elif args.trial == "ruler":
         result = ruler_trials(args.backend, encoder, args.root / "mab.parquet")
     elif args.trial == "corrections":

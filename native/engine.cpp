@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
@@ -10,6 +11,10 @@
 #include <filesystem>
 #include <limits>
 #include <locale.h>
+#if defined(__x86_64__)
+#include <nmmintrin.h>
+#endif
+#include <optional>
 #include <queue>
 #include <regex>
 #include <set>
@@ -32,6 +37,10 @@ namespace {
 constexpr std::string_view legacy_magic = "TERESIS1";
 constexpr std::string_view magic = "TERESIS2";
 constexpr std::string_view commit = "TRSCMIT1";
+constexpr std::string_view snapshot_magic = "TRSIDX01";
+constexpr std::string_view snapshot_commit = "TRSEND01";
+constexpr std::size_t snapshot_header = 32;
+constexpr std::size_t snapshot_footer = sizeof(std::uint64_t) + snapshot_commit.size();
 constexpr std::size_t max_payload = 64 * 1024 * 1024;
 constexpr std::size_t max_dimension = 16384;
 constexpr std::size_t max_vectors = 256;
@@ -104,12 +113,13 @@ struct Reader {
     }
 };
 
+template <std::uint32_t Polynomial = 0xEDB88320u>
 std::uint32_t checksum(std::string_view bytes) {
     static constexpr auto table = [] {
         std::array<std::uint32_t, 256> result{};
         for (std::uint32_t i = 0; i < result.size(); ++i) {
             auto x = i;
-            for (int bit = 0; bit < 8; ++bit) x = (x >> 1) ^ (0xEDB88320u & (0u - (x & 1)));
+            for (int bit = 0; bit < 8; ++bit) x = (x >> 1) ^ (Polynomial & (0u - (x & 1)));
             result[i] = x;
         }
         return result;
@@ -117,6 +127,28 @@ std::uint32_t checksum(std::string_view bytes) {
     std::uint32_t crc = ~0u;
     for (unsigned char c : bytes) crc = table[(crc ^ c) & 255] ^ (crc >> 8);
     return ~crc;
+}
+
+#if defined(__x86_64__)
+[[gnu::target("sse4.2")]]
+std::uint32_t crc32c_hardware(std::string_view bytes) {
+    std::uint64_t crc = ~0u;
+    while (bytes.size() >= sizeof(crc)) {
+        std::uint64_t word;
+        std::memcpy(&word, bytes.data(), sizeof(word));
+        crc = _mm_crc32_u64(crc, word);
+        bytes.remove_prefix(sizeof(word));
+    }
+    for (unsigned char c : bytes) crc = _mm_crc32_u8(crc, c);
+    return ~static_cast<std::uint32_t>(crc);
+}
+#endif
+
+std::uint32_t snapshot_checksum(std::string_view bytes) {
+#if defined(__x86_64__)
+    if (__builtin_cpu_supports("sse4.2")) return crc32c_hardware(bytes);
+#endif
+    return checksum<0x82F63B78u>(bytes);
 }
 
 std::size_t payload_extent(std::string_view bytes) {
@@ -511,15 +543,26 @@ bool corrects(const std::string& old, const std::string& fresh, bool relaxation 
     }
     if (same_polarity && version_swap(a, b)) return true;
     const auto incoming = claims(fresh);
-    if (!same_polarity || incoming.empty()) return false;
+    if (incoming.empty()) return false;
     const auto& next = incoming.front();
-    if (std::any_of(incoming.begin(), incoming.end(), [&](const auto& n) { return n.value != next.value; }) ||
+    // An explicit "not <previous value>" does not negate the asserted new value.
+    if ((!same_polarity && !marked) ||
         (!marked && (next.slot == "database" || next.slot == "host"))) return false;
     const auto prior = claims(old, marked ? next.slot : std::string_view{});
     for (std::size_t i = 0; i < prior.size() && (marked || i == 0); ++i) {
         const auto& prev = prior[i];
         if (prev.slot != next.slot || prev.value == next.value ||
             (!includes(prev.subject, next.subject) && !includes(next.subject, prev.subject))) continue;
+        const auto rejected = [&](const auto& claim) {
+            for (auto m = std::sregex_iterator(fresh.begin(), fresh.end(), rejection);
+                 m != std::sregex_iterator(); ++m)
+                if (term_set(m->str()) == term_set(claim.value)) return true;
+            return false;
+        };
+        if ((!same_polarity && !rejected(prev)) ||
+            std::any_of(incoming.begin(), incoming.end(), [&](const auto& n) {
+                return n.value != next.value && !rejected(n);
+            }) || rejected(next)) continue;
         const auto common = overlap(prev.frame, next.frame);
         if (common == std::min(prev.frame.size(), next.frame.size()) ||
             common >= 0.5 * (prev.frame.size() + next.frame.size() - common) ||
@@ -607,6 +650,7 @@ struct Engine::Impl {
         std::size_t session_pos = 0;
         const std::vector<Id>* session = nullptr;
         std::size_t vector_offset = 0;
+        std::size_t key_offset = 0;
         std::vector<float> norms;
         Id superseded_by = 0;
         std::uint32_t stale_hops = 0;
@@ -637,6 +681,10 @@ struct Engine::Impl {
     std::size_t frame_header = checked_header;
     std::size_t dimension = 0;
     std::size_t quarantined = 0;
+    std::size_t checkpoint_records = 0;
+    std::size_t mapped_index = 0;
+    std::size_t mapped_index_size = 0;
+    std::size_t mapped_prefix = 0;
     bool healthy = true;
     std::vector<Record> records{1};
     std::unordered_map<std::string, Id> keys;
@@ -647,6 +695,223 @@ struct Engine::Impl {
     };
     std::unordered_map<std::string, std::vector<Posting>> postings;
     std::unordered_map<std::string, std::vector<Id>> sessions;
+
+    struct Snapshot {
+        std::size_t size;
+        std::uint32_t prefix_crc;
+        std::uint32_t index_crc;
+    };
+
+    static std::optional<Snapshot> snapshot_header_at(std::string_view bytes) {
+        if (bytes.size() < snapshot_header || !bytes.starts_with(snapshot_magic)) return {};
+        Reader in{bytes.substr(snapshot_magic.size(), snapshot_header - snapshot_magic.size())};
+        const auto size = in.number<std::uint64_t>();
+        const auto prefix_crc = in.number<std::uint32_t>();
+        const auto index_crc = in.number<std::uint32_t>();
+        const auto crc = in.number<std::uint32_t>();
+        if (crc != snapshot_checksum(bytes.substr(0, 24)) || in.number<std::uint32_t>() ||
+            size > std::numeric_limits<off_t>::max() - snapshot_header - snapshot_footer) return {};
+        return Snapshot{static_cast<std::size_t>(size), prefix_crc, index_crc};
+    }
+
+    bool restore_snapshot(std::size_t length) {
+        const std::string_view bytes(map.data, length);
+        auto marker = bytes.rfind(snapshot_commit);
+        while (marker != bytes.npos && marker >= magic.size() + snapshot_header + sizeof(std::uint64_t)) {
+            Reader footer{bytes.substr(marker - sizeof(std::uint64_t), sizeof(std::uint64_t))};
+            const auto offset = footer.number<std::uint64_t>();
+            if (offset >= magic.size() && offset <= marker - sizeof(std::uint64_t) - snapshot_header) {
+                const auto header = snapshot_header_at(bytes.substr(offset));
+                if (header && header->size == marker - sizeof(std::uint64_t) - offset - snapshot_header &&
+                    bytes.substr(offset - commit.size(), commit.size()) == commit) {
+                    const auto index = bytes.substr(offset + snapshot_header, header->size);
+                    if (snapshot_checksum(index) != header->index_crc ||
+                        snapshot_checksum(bytes.substr(0, offset)) != header->prefix_crc) return false;
+                    Reader metadata{index};
+                    if (metadata.rest.size() < 12 || metadata.number<std::uint32_t>() > max_dimension) return false;
+                    const auto count = metadata.number<std::uint64_t>();
+                    if (count > metadata.rest.size() / 60) return false;
+                    mapped_index = offset + snapshot_header;
+                    mapped_index_size = header->size;
+                    mapped_prefix = offset;
+                    end = marker + snapshot_commit.size();
+                    checkpoint_records = count;
+                    return true;
+                }
+            }
+            marker = bytes.rfind(snapshot_commit, marker - 1);
+        }
+        return false;
+    }
+
+    void materialize() {
+        if (!mapped_index) return;
+        healthy = false;
+        load_index({map.data + mapped_index, mapped_index_size}, mapped_prefix);
+        mapped_index = 0;
+        healthy = true;
+    }
+
+    Node snapshot_node(Id id) const {
+        if (!id || id > checkpoint_records) throw std::out_of_range("unknown node id");
+        const std::string_view index(map.data + mapped_index, mapped_index_size);
+        Reader directory{index.substr(12 + (id - 1) * sizeof(std::uint64_t), sizeof(std::uint64_t))};
+        const auto offset = directory.number<std::uint64_t>();
+        if (offset >= index.size()) corrupt();
+        Reader record{index.substr(offset)};
+        const auto text_offset = record.number<std::uint64_t>();
+        const auto size = record.number<std::uint32_t>();
+        const auto key_size = record.number<std::uint32_t>();
+        if (!size || text_offset > mapped_prefix || size + std::uint64_t{key_size} > mapped_prefix - text_offset)
+            corrupt();
+        record.take(2 * sizeof(std::uint32_t) + sizeof(std::uint64_t));
+        const auto by = record.number<Id>();
+        const auto hops = record.number<std::uint32_t>();
+        return {id, std::string(map.data + text_offset, size),
+                std::string(map.data + text_offset + size, key_size), by, hops};
+    }
+
+    void load_index(std::string_view bytes, std::size_t prefix) {
+        Reader in{bytes};
+        dimension = in.number<std::uint32_t>();
+        const auto count = in.number<std::uint64_t>();
+        if (dimension > max_dimension || count > in.rest.size() / 60) corrupt();
+        Reader directory{in.take(count * sizeof(std::uint64_t))};
+        records.reserve(count + 1);
+        keys.reserve(count);
+        for (Id id = 1; id <= count; ++id) {
+            if (directory.number<std::uint64_t>() != static_cast<std::uint64_t>(in.rest.data() - bytes.data()))
+                corrupt();
+            Record r;
+            r.text_offset = in.number<std::uint64_t>();
+            r.text_size = in.number<std::uint32_t>();
+            r.key_offset = r.text_offset + r.text_size;
+            const auto key_size = in.number<std::uint32_t>();
+            const auto session_size = in.number<std::uint32_t>();
+            const auto vectors = in.number<std::uint32_t>();
+            r.vector_offset = in.number<std::uint64_t>();
+            r.superseded_by = in.number<Id>();
+            r.stale_hops = in.number<std::uint32_t>();
+            r.length = in.number<std::uint32_t>();
+            const auto links = in.number<std::uint32_t>();
+            if (!r.text_size || r.text_offset > prefix || r.text_size > prefix - r.text_offset ||
+                key_size + std::uint64_t{session_size} > prefix - r.key_offset ||
+                r.vector_offset > prefix || vectors > max_vectors || vectors * dimension > prefix - r.vector_offset ||
+                (vectors && !dimension) || (r.superseded_by && (r.superseded_by <= id || r.superseded_by > count)) ||
+                links > in.rest.size() / (sizeof(Id) + sizeof(std::uint32_t))) corrupt();
+            r.key.assign(map.data + r.key_offset, key_size);
+            if (!r.key.empty()) keys[r.key] = id;
+            if (session_size) {
+                auto& session = sessions[std::string(map.data + r.key_offset + key_size, session_size)];
+                r.session = &session;
+                r.session_pos = session.size();
+                session.push_back(id);
+            }
+            r.norms.reserve(vectors);
+            for (std::size_t i = 0; i < vectors; ++i) {
+                const auto norm = std::bit_cast<float>(in.number<std::uint32_t>());
+                if (!std::isfinite(norm) || norm <= 0) corrupt();
+                r.norms.push_back(norm);
+            }
+            records.push_back(std::move(r));
+            for (std::size_t i = 0; i < links; ++i) {
+                const auto source = in.number<Id>();
+                const auto relation = static_cast<Relation>(in.number<std::uint32_t>());
+                if (!source || source >= id || (!evidence_type(relation) && relation != Relation::supersedes)) corrupt();
+                add_edge(source, id, relation);
+            }
+        }
+        const auto terms = in.number<std::uint64_t>();
+        if (terms > in.rest.size() / 8) corrupt();
+        postings.reserve(terms);
+        for (std::size_t i = 0; i < terms; ++i) {
+            const auto term = in.take(in.number<std::uint32_t>());
+            const auto n = in.number<std::uint32_t>();
+            if (!n || n > count || n > in.rest.size() / 12) corrupt();
+            auto& list = postings[std::string(term)];
+            if (!list.empty()) corrupt();
+            list.reserve(n);
+            Id previous = 0;
+            for (std::size_t j = 0; j < n; ++j) {
+                const Id id = in.number<std::uint32_t>();
+                const auto content = in.number<std::uint32_t>();
+                const auto key = in.number<std::uint32_t>();
+                if (id <= previous || id > count || (!content && !key)) corrupt();
+                list.push_back({id, content, key});
+                previous = id;
+            }
+        }
+        if (!in.rest.empty()) corrupt();
+    }
+
+    void checkpoint() {
+        check();
+        if (mapped_index) return;
+        const auto count = records.size() - 1;
+        if (quarantined || count == checkpoint_records || count > std::numeric_limits<std::uint32_t>::max()) return;
+        std::string index;
+        put(index, static_cast<std::uint32_t>(dimension));
+        put(index, static_cast<std::uint64_t>(count));
+        index.resize(index.size() + count * sizeof(std::uint64_t));
+        for (Id id = 1; id <= count; ++id) {
+            const auto& r = records[id];
+            auto offset = index.size();
+            for (std::size_t j = 0; j < sizeof(std::uint64_t); ++j) {
+                index[12 + (id - 1) * sizeof(std::uint64_t) + j] = static_cast<char>(offset & 255);
+                offset >>= 8;
+            }
+            put(index, static_cast<std::uint64_t>(r.text_offset));
+            put(index, static_cast<std::uint32_t>(r.text_size));
+            put(index, static_cast<std::uint32_t>(r.key.size()));
+            put(index, static_cast<std::uint32_t>(r.session ? r.vector_offset - r.key_offset - r.key.size() : 0));
+            put(index, static_cast<std::uint32_t>(r.norms.size()));
+            put(index, static_cast<std::uint64_t>(r.vector_offset));
+            put(index, r.superseded_by);
+            put(index, r.stale_hops);
+            put(index, r.length);
+            put(index, static_cast<std::uint32_t>(r.incoming.size()));
+            for (const auto norm : r.norms) put(index, std::bit_cast<std::uint32_t>(norm));
+            for (const auto& edge : r.incoming) {
+                put(index, edge.source);
+                put(index, static_cast<std::uint32_t>(edge.relation));
+            }
+        }
+        put(index, static_cast<std::uint64_t>(postings.size()));
+        for (const auto& [term, list] : postings) {
+            put(index, static_cast<std::uint32_t>(term.size()));
+            index += term;
+            put(index, static_cast<std::uint32_t>(list.size()));
+            for (const auto& hit : list) {
+                put(index, static_cast<std::uint32_t>(hit.id));
+                put(index, hit.content);
+                put(index, hit.key);
+            }
+        }
+        std::string header(snapshot_magic);
+        put(header, static_cast<std::uint64_t>(index.size()));
+        put(header, snapshot_checksum({map.data, end}));
+        put(header, snapshot_checksum(index));
+        put(header, snapshot_checksum(header));
+        put(header, std::uint32_t{0});
+        std::string footer;
+        put(footer, static_cast<std::uint64_t>(end));
+        footer += snapshot_commit;
+        const auto overhead = snapshot_header + snapshot_footer;
+        if (end > static_cast<std::size_t>(std::numeric_limits<off_t>::max()) - overhead ||
+            index.size() > static_cast<std::size_t>(std::numeric_limits<off_t>::max()) - end - overhead)
+            throw std::overflow_error(".teresis checkpoint offset overflow");
+        const auto next = end + overhead + index.size();
+        map.grow(file.fd, next);
+        healthy = false;
+        write_at(file.fd, header, end);
+        write_at(file.fd, index, end + snapshot_header);
+        flush(file.fd);
+        write_at(file.fd, footer, next - snapshot_footer);
+        flush(file.fd);
+        end = next;
+        checkpoint_records = count;
+        healthy = true;
+    }
 
     bool visible(Id id, bool stale) const {
         return !records[id].superseded_by && (stale || !records[id].stale_hops);
@@ -671,7 +936,7 @@ struct Engine::Impl {
         for (const auto& [term, tf] : counts) postings[term].push_back({id, tf.first, tf.second});
     }
 
-    std::vector<Hit> lexical(std::string_view text, std::size_t k, bool stale) const {
+    std::vector<Hit> lexical(std::string_view text, std::size_t k, bool stale, bool expand = false) const {
         const auto tokens = query_words(text);
         if (tokens.empty()) return {};
         std::unordered_map<std::string, unsigned> terms;
@@ -690,29 +955,127 @@ struct Engine::Impl {
         const double avg = length ? length / total : 1;
         const double b = std::clamp(0.35 + 0.35 * (avg - 50) / 100, 0.35, 0.70);
         std::vector<float> scores(records.size());
+        auto df = [&](const auto& list) -> double {
+            return std::count_if(list.begin(), list.end(), [&](const auto& hit) { return visible(hit.id, stale); });
+        };
+        const auto idf_for = [&](double count) {
+            return total < 100 ? std::log1p((total + 1) / (count + 0.5)) :
+                   std::max(0.01, std::log((total - count + 0.5) / (count + 0.5)));
+        };
+        const auto accumulate = [&](const auto& list, double idf, auto& dest) {
+            for (const auto& hit : list) if (visible(hit.id, stale)) {
+                const auto norm = 1.2 * (1 - b + b * records[hit.id].length / avg);
+                dest[hit.id] += idf * (hit.content * 2.2 / (hit.content + norm) +
+                                      1.5 * hit.key * 2.2 / (hit.key + 1.2));
+            }
+        };
         for (const auto& [term, count] : terms) {
             const auto it = postings.find(term);
             if (it == postings.end()) continue;
             const auto& list = it->second;
-            const double df = std::count_if(list.begin(), list.end(), [&](const auto& hit) {
-                return visible(hit.id, stale);
-            });
-            double idf = total < 100 ? std::log1p((total + 1) / (df + 0.5)) :
-                         std::max(0.01, std::log((total - df + 0.5) / (df + 0.5)));
+            double idf = idf_for(df(list));
             if (has_content && frame(term)) idf *= 0.25;
             if (terms.size() >= 8 && count > 1) {
                 const auto tf = std::min(count, 3u);
                 idf *= 8.0 * tf / (7 + tf);
             }
-            for (const auto& hit : list) if (visible(hit.id, stale)) {
-                const auto norm = 1.2 * (1 - b + b * records[hit.id].length / avg);
-                scores[hit.id] += idf * (hit.content * 2.2 / (hit.content + norm) +
-                                         1.5 * hit.key * 2.2 / (hit.key + 1.2));
-            }
+            accumulate(list, idf, scores);
         }
         std::vector<Hit> ranked;
         for (Id id = 1; id < scores.size(); ++id)
             if (scores[id] > 0) ranked.push_back({id, scores[id]});
+        sort_top(ranked, k, lexical_order);
+        if (!expand || ranked.empty()) return ranked;
+
+        std::set<std::pair<std::string, std::string>> seen_bigrams;
+        struct Bigram { std::string first, second; double weight; };
+        std::vector<Bigram> bigrams;
+        const auto smooth_idf = [&](const auto& term) {
+            const auto it = postings.find(term);
+            const auto count = it == postings.end() ? 0.0 : df(it->second);
+            return 1 + std::log((total + 1) / (count + 1));
+        };
+        std::string prev;
+        for (const auto& token : tokens) {
+            auto stems = words(token);
+            if (stems.empty()) continue;
+            auto term = porter(std::move(stems.front()));
+            if (!prev.empty() && prev != term && seen_bigrams.emplace(prev, term).second)
+                bigrams.push_back({prev, term, smooth_idf(prev) + smooth_idf(term)});
+            prev = std::move(term);
+            if (bigrams.size() == 24) break;
+        }
+        const auto head = std::min<std::size_t>(40, ranked.size());
+        std::vector<float> phrase(head);
+        std::unordered_map<std::string, double> mass;
+        const auto peak = ranked.front().score;
+        const auto feedback = std::min<std::size_t>(8, head);
+        for (std::size_t i = 0; i < head; ++i) {
+            if (bigrams.empty() && (i >= feedback || total < 20 || feedback < 2)) break;
+            const auto id = ranked[i].id;
+            auto sequence = words(content(id));
+            for (auto& term : sequence) term = porter(std::move(term));
+            if (i < feedback && total >= 20 && feedback >= 2) {
+                const auto weight = std::exp((ranked[i].score - peak) / std::max(1.0f, peak * 0.25f)) /
+                                    std::max<std::size_t>(1, sequence.size());
+                for (const auto& term : query_words(content(id), false)) {
+                    for (auto word : words(term)) {
+                        const auto stem = porter(std::move(word));
+                        if (stem.size() >= 3 && !terms.contains(stem) && !frame(stem) &&
+                            !std::all_of(stem.begin(), stem.end(), digit)) mass[stem] += weight;
+                    }
+                }
+            }
+            for (const auto& [a, b, weight] : bigrams) {
+                std::size_t gap = 12;
+                for (std::size_t pos = 0; pos < sequence.size() && gap; ++pos) {
+                    if (sequence[pos] != a) continue;
+                    for (std::size_t d = 1; d <= gap; ++d) {
+                        if ((pos + d < sequence.size() && sequence[pos + d] == b) ||
+                            (pos >= d && sequence[pos - d] == b)) {
+                            gap = d - 1;
+                            break;
+                        }
+                    }
+                }
+                if (gap < 12) phrase[i] += weight * std::exp(-0.5 * gap);
+            }
+        }
+        std::vector<std::pair<double, std::string>> expansion;
+        for (const auto& [term, weight] : mass) {
+            const auto it = postings.find(term);
+            if (it == postings.end()) continue;
+            const auto count = df(it->second);
+            if (count >= 2 && count <= total * 0.4) expansion.emplace_back(weight * idf_for(count), term);
+        }
+        std::sort(expansion.rbegin(), expansion.rend());
+        std::vector<float> prf(records.size());
+        for (std::size_t i = 0; i < std::min<std::size_t>(10, expansion.size()); ++i)
+            accumulate(postings.at(expansion[i].second), expansion[i].first, prf);
+        const auto prf_top = *std::max_element(prf.begin(), prf.end());
+        const auto phrase_top = *std::max_element(phrase.begin(), phrase.end());
+        std::fill(scores.begin(), scores.end(), 0);
+        for (const auto& hit : ranked) scores[hit.id] = hit.score / peak;
+        if (phrase_top > 0)
+            for (std::size_t i = 0; i < head; ++i) scores[ranked[i].id] += 0.14f * phrase[i] / phrase_top;
+        if (prf_top > 0)
+            for (Id id = 1; id < scores.size(); ++id) scores[id] += 0.20f * prf[id] / prf_top;
+        const std::vector<Hit> anchors(ranked.begin(), ranked.begin() + std::min<std::size_t>(10, ranked.size()));
+        for (const auto& hit : anchors) {
+            const auto& r = records[hit.id];
+            if (!r.session) continue;
+            const auto text = content(hit.id);
+            const auto last = text.find_last_not_of(" \t\r\n\"'");
+            if (last == text.npos || text[last] != '?') continue;
+            for (auto pos = r.session_pos + 1; pos < r.session->size(); ++pos) {
+                const auto id = (*r.session)[pos];
+                if (!visible(id, stale)) continue;
+                scores[id] = std::max(scores[id], 0.8f * scores[hit.id]);
+                break;
+            }
+        }
+        ranked.clear();
+        for (Id id = 1; id < scores.size(); ++id) if (scores[id] > 0) ranked.push_back({id, scores[id]});
         sort_top(ranked, k, lexical_order);
         return ranked;
     }
@@ -736,7 +1099,27 @@ struct Engine::Impl {
         const std::string_view signature(map.data, magic.size());
         if (signature == legacy_magic) frame_header = legacy_header;
         else if (signature != magic) corrupt();
+        restore_snapshot(length);
+        bool interrupted_snapshot = false;
         while (length - end >= frame_header) {
+            const std::string_view tail(map.data + end, length - end);
+            if (tail.starts_with(snapshot_magic)) {
+                const auto header = snapshot_header_at(tail);
+                if (!header) {
+                    interrupted_snapshot = tail.size() < snapshot_header;
+                    break;
+                }
+                if (header->size > tail.size() - snapshot_header ||
+                    tail.size() - snapshot_header - header->size < snapshot_footer) {
+                    interrupted_snapshot = true;
+                    break;
+                }
+                const auto next = end + snapshot_header + header->size + snapshot_footer;
+                Reader footer{tail.substr(snapshot_header + header->size, snapshot_footer)};
+                if (footer.number<std::uint64_t>() != end || footer.rest != snapshot_commit) break;
+                end = next;  // Replaying the log does not depend on snapshot payload integrity.
+                continue;
+            }
             const std::string_view bytes(map.data + end, frame_header);
             if (!valid_header(bytes, frame_header)) break;
             Reader header{bytes};
@@ -746,6 +1129,7 @@ struct Engine::Impl {
             const auto body = end + frame_header;
             if (std::string_view(map.data + body + size, commit.size()) != commit) break;
             if (checksum({map.data + body, size}) != crc) corrupt();
+            materialize();
             replay(body, size);
             end = body + size + commit.size();
         }
@@ -753,7 +1137,7 @@ struct Engine::Impl {
         File directory(open(parent.empty() ? "." : parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
         if (length != end) {
             const std::string_view suffix(map.data + end, length - end);
-            if (incomplete_tail(suffix, frame_header)) {
+            if (interrupted_snapshot || (!suffix.starts_with(snapshot_magic) && incomplete_tail(suffix, frame_header))) {
                 if (ftruncate(file.fd, static_cast<off_t>(end)) < 0) io_error("recover .teresis");
             } else {
                 quarantine(path, suffix);
@@ -810,6 +1194,31 @@ struct Engine::Impl {
         records[target].incoming.push_back(edge);
     }
 
+    void rank_revised(std::vector<Hit>& hits) const {
+        std::unordered_map<Id, std::size_t> positions;
+        for (std::size_t i = 0; i < hits.size(); ++i) positions.emplace(hits[i].id, i);
+        const auto n = hits.size();
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto id = hits[i].id;
+            const auto hops = records[id].stale_hops;
+            if (!hops) continue;
+            const auto raw = hits[i].score;
+            hits[i].score -= std::abs(raw) * 0.6f * std::ldexp(1.0f, -static_cast<int>(std::min(hops - 1, 24u)));
+            if (hops != 1 || raw <= 0) continue;
+            for (const auto& edge : records[id].incoming) {
+                if (edge.relation != Relation::derives) continue;
+                auto by = records[edge.source].superseded_by;
+                if (!by) continue;
+                while (records[by].superseded_by) by = records[by].superseded_by;
+                if (by == id) continue;
+                const auto [pos, inserted] = positions.emplace(by, hits.size());
+                if (inserted) hits.push_back({by, raw * 0.95f});
+                const auto replacement = hits[pos->second].score;
+                hits[i].score = std::min(hits[i].score, replacement - 0.1f * std::abs(replacement));
+            }
+        }
+    }
+
     void revise(Id id, Id by) {
         records[id].superseded_by = by;
         add_edge(id, by, Relation::supersedes);
@@ -845,6 +1254,7 @@ struct Engine::Impl {
         Record record;
         record.text_offset = input.take(text_size).data() - map.data;
         record.text_size = text_size;
+        record.key_offset = input.rest.data() - map.data;
         record.key = input.take(key_field & ~has_session);
         if (!record.key.empty()) {
             const auto old = keys.find(record.key);
@@ -883,8 +1293,11 @@ struct Engine::Impl {
 Engine::Engine(const std::string& path) : impl_(std::make_unique<Impl>(path)) {}
 Engine::~Engine() = default;
 
+void Engine::checkpoint() { impl_->checkpoint(); }
+
 std::size_t Engine::size() const {
     impl_->check();
+    if (impl_->mapped_index) return impl_->checkpoint_records;
     return impl_->records.size() - 1;
 }
 
@@ -898,6 +1311,7 @@ Id Engine::add(const std::string& content, const Vectors& vectors, const std::st
     auto& s = *impl_;
     s.check();
     if (s.quarantined) throw std::runtime_error(".teresis store is read-only after quarantine");
+    s.materialize();
     if (!session.empty() && s.frame_header == legacy_header)
         throw std::invalid_argument("sessions require a new .teresis store");
     const auto dim = validate_vectors(vectors, s.dimension);
@@ -993,20 +1407,31 @@ Id Engine::add(const std::string& content, const Vectors& vectors, const std::st
 
 Node Engine::get(Id id) const {
     const auto& s = *impl_;
+    s.check();
+    if (s.mapped_index) return s.snapshot_node(id);
     const auto& record = s.get(id);
     return {id, std::string(s.map.data + record.text_offset, record.text_size), record.key,
             record.superseded_by, record.stale_hops};
 }
 
 std::vector<Hit> Engine::search(const Vectors& query, std::size_t k, bool include_stale) const {
-    const auto& s = *impl_;
+    auto& s = *impl_;
     s.check();
+    s.materialize();
     const PackedQuery packed(query, s.dimension);
     if (!k || !packed.dim || !s.dimension) return {};
 
     const auto better = [](const Hit& a, const Hit& b) {
         return a.score != b.score ? a.score > b.score : a.id > b.id;
     };
+    if (include_stale) {
+        std::vector<Hit> hits;
+        for (Id id = 1; id < s.records.size(); ++id)
+            if (s.visible(id, true) && !s.records[id].norms.empty()) hits.push_back({id, s.dense(id, packed)});
+        s.rank_revised(hits);
+        sort_top(hits, k, better);
+        return hits;
+    }
     std::priority_queue<Hit, std::vector<Hit>, decltype(better)> top(better);
     for (Id id = 1; id < s.records.size(); ++id) {
         const auto& record = s.records[id];
@@ -1025,15 +1450,23 @@ std::vector<Hit> Engine::search(const Vectors& query, std::size_t k, bool includ
 
 std::vector<Hit> Engine::hybrid(const std::string& text, const Vectors& query, std::size_t k,
                                 bool include_stale) const {
-    const auto& s = *impl_;
+    auto& s = *impl_;
     s.check();
     if (!k) return {};
+    s.materialize();
     constexpr std::size_t pool = 50;
-    auto lex = s.lexical(text, std::max(k, pool), include_stale);
+    auto lex = s.lexical(text, std::max(k, pool), include_stale, true);
+    const auto finish = [&](std::vector<Hit> hits) {
+        if (include_stale) {
+            s.rank_revised(hits);
+            std::stable_sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.score > b.score; });
+        }
+        if (hits.size() > k) hits.resize(k);
+        return hits;
+    };
     const PackedQuery packed(query, s.dimension);
     if (!packed.dim || !s.dimension) {
-        if (lex.size() > k) lex.resize(k);
-        return lex;
+        return finish(std::move(lex));
     }
     std::vector<float> similarities(s.records.size());
     std::vector<Hit> dense;
@@ -1049,8 +1482,7 @@ std::vector<Hit> Engine::hybrid(const std::string& text, const Vectors& query, s
     }
     sort_top(dense, pool, lexical_order);
     if (dense.empty()) {
-        if (lex.size() > k) lex.resize(k);
-        return lex;
+        return finish(std::move(lex));
     }
     const float mean = count > pool && !lex.empty() ? total / count : 0;
     const float max_dense = dense.front().score > 0 ? dense.front().score : 1;
@@ -1094,14 +1526,14 @@ std::vector<Hit> Engine::hybrid(const std::string& text, const Vectors& query, s
     const auto tail_scale = fused.back().score / max_lex;
     for (std::size_t i = pool; i < lex.size() && fused.size() < k; ++i)
         if (!positions.contains(lex[i].id)) fused.push_back({lex[i].id, lex[i].score * tail_scale});
-    if (fused.size() > k) fused.resize(k);
-    return fused;
+    return finish(std::move(fused));
 }
 
 std::string Engine::context(const std::string& content, const std::string& session, const std::string& key,
                             Id replaces) const {
-    const auto& s = *impl_;
+    auto& s = *impl_;
     s.check();
+    s.materialize();
     const auto it = s.sessions.find(session);
     if (it == s.sessions.end()) return content;
     std::vector<Id> previous;
@@ -1117,7 +1549,9 @@ std::string Engine::context(const std::string& content, const std::string& sessi
 }
 
 std::vector<Edge> Engine::walk(Id start, std::uint32_t depth, bool incoming) const {
-    const auto& s = *impl_;
+    auto& s = *impl_;
+    s.check();
+    s.materialize();
     s.get(start);
     std::queue<std::pair<Id, std::uint32_t>> pending;
     std::unordered_set<Id> visited{start};

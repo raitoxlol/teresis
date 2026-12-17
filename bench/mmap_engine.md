@@ -1,5 +1,54 @@
 # Experimental mmap engine vs. main SQLite
 
+## Phrase, feedback, belief revision and checkpoint follow-up
+
+The follow-up compares SQLite on `57fb2691b10f743ca38f05751ef8dad537ab4a0e`
+with the native candidate using the same pinned fixtures and offline
+commands below (substitute this main revision when creating the worktree).
+On development conversations 0–4 only, the combined phrase proximity,
+corpus-local relevance feedback and same-session question/reply path
+scored **588/760**, vs. the previous native hybrid's **566/760**.
+Lexical-only recall rose from 485 to 545/760; MaxSim was unchanged at
+424/760. We kept the existing fusion and ported weights rather than
+searching for benchmark-specific weights. Neither conversations 5–9 nor
+RULER was used to select scoring changes.
+
+The scale probe checkpoints the populated native store before the crash.
+Write and recall percentiles exclude checkpoint cost, reported separately.
+Recovery measures open, count, and fetching the last acknowledged record
+after interrupting the next write. The checkpoint directory answers these
+operations without materializing the full index; the first query or mutation
+does that work, and so does replay when committed records follow the checkpoint.
+This is process recovery with the OS page cache in place, not a benchmark
+after dropping the page cache or simulating power loss.
+
+| Corrections | SQLite defaults | SQLite + BGE-small | Previous native | Follow-up native |
+| --- | ---: | ---: | ---: | ---: |
+| Main | 29/30 | 29/30 | 29/30 | 29/30 |
+| Downstream | 15/15 | 15/15 | 14/15 | 15/15 |
+| Holdout 1 | 17/20 | 17/20 | 17/20 | 17/20 |
+| Holdout 2 | 13/17 | 13/17 | 13/17 | 13/17 |
+
+| Records | Backend | Write p50 / p95 (ms) | Recall p50 / p95 (ms) | Recover (ms) | Checkpoint (ms) |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1,000 | SQLite NORMAL | 0.824 / 6.685 | 16.186 / 28.756 | 2.29 | — |
+| 1,000 | SQLite FULL | 1.339 / 6.708 | 12.616 / 22.920 | 1.26 | — |
+| 1,000 | Native | 0.492 / 3.285 | 0.398 / 5.451 | 2.95 | 7.56 |
+| 10,000 | SQLite NORMAL | 0.753 / 6.695 | 72.682 / 161.744 | 1.75 | — |
+| 10,000 | SQLite FULL | 3.310 / 9.647 | 88.499 / 145.666 | 1.91 | — |
+| 10,000 | Native | 0.630 / 4.455 | 5.781 / 10.074 | 4.51 | 36.77 |
+| 50,000 | SQLite NORMAL | 1.415 / 10.301 | 3498.339 / 5226.645 | 2.61 | — |
+| 50,000 | Native | 0.599 / 5.342 | 44.819 / 71.553 | 27.73 | 184.33 |
+
+All reported scale trials hit 100/100 queries and recovered the expected
+record count before a successful new write. Native 50k recovery improved
+from 732.58 ms to 27.73 ms, short of single-digit milliseconds. The 50k
+native file with a checkpoint was 33.07 MiB (23.88 MiB previously).
+Timing trials overlapped on a four-vCPU VM; the latency comparisons are not
+isolated measurements.
+
+## Previous native hybrid run
+
 Baseline: unmodified `raitoxlol/teresis` `main` at
 `ae799e554909efeb53909706044137da43015e25`. Candidate: the
 [mmap engine](../docs/mmap-engine.md) at `a52fddd644b7dc99cdf1844be5d0cd684e92a4b6`,

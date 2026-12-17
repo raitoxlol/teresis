@@ -118,6 +118,82 @@ class MmapStoreTests(unittest.TestCase):
             self.assertIn((old, Relation.DERIVES), [(e.source, e.relation)
                                                     for e in store.walk(dependent, incoming=True)])
 
+    def test_include_stale_promotes_current_basis_even_without_a_lexical_match(self):
+        with MmapStore(self.path) as store:
+            old = store.add("The nightly sync is at 8pm", key="sync")
+            dependent = store.add("Archive delivery alert", evidence=[Evidence(old, Relation.DERIVES)])
+            newer = store.add("The nightly sync is at 9pm", key="sync")
+            latest = store.add("The nightly sync is at 10pm", replaces=newer)
+            self.assertEqual(store.hybrid("delivery alert"), [])
+            self.assertEqual([h.id for h in store.hybrid("delivery alert", include_stale=True)],
+                             [latest, dependent])
+
+    def test_lexical_question_surfaces_same_session_reply(self):
+        with MmapStore(self.path) as store:
+            question = store.add("Where is the telescope?", session="one")
+            store.add("Behind the loading dock.", session="two")
+            reply = store.add("In the shed.", session="one")
+            self.assertEqual([h.id for h in store.hybrid("telescope")], [question, reply])
+
+    def test_checkpoint_restores_metadata_then_replays_tail(self):
+        with MmapStore(self.path) as store:
+            old = store.add("telescope", [[1, 0], [0, 1]], key="equipment", session="work")
+            dependent = store.add("eyepiece", evidence=[Evidence(old, Relation.DERIVES)], session="work")
+            store.checkpoint()
+            replacement = store.add("binoculars", [[1, 1]], key="equipment", session="work")
+        with MmapStore(self.path) as store:
+            self.assertEqual(store.context("pack", "work"), "eyepiece\nbinoculars\npack")
+            self.assertEqual(store.get(old).superseded_by, replacement)
+            self.assertEqual(store.get(dependent).stale_hops, 1)
+            self.assertEqual([h.id for h in store.hybrid("binoculars", [[1, 0]])], [replacement])
+            self.assertEqual([edge.source for edge in store.walk(dependent, incoming=True)], [old])
+            store.checkpoint()
+            size = self.path.stat().st_size
+            store.checkpoint()
+            self.assertEqual(self.path.stat().st_size, size)
+        with MmapStore(self.path) as store:
+            self.assertEqual(len(store), 3)
+            self.assertEqual(store.get(old).key, "equipment")
+            self.assertEqual(store.get(old).superseded_by, replacement)
+            self.assertEqual(store.get(dependent).stale_hops, 1)
+            self.assertEqual(store.search([[1, 0]])[0].id, replacement)
+
+    def test_checkpoint_corrupt_body_falls_back_to_log_and_preserves_tail(self):
+        with MmapStore(self.path) as store:
+            store.add("telescope", [[1, 0]], key="equipment")
+            start = self.path.stat().st_size
+            store.checkpoint()
+            store.add("tail", [[0, 1]])
+        blob = bytearray(self.path.read_bytes())
+        blob[start + 32] ^= 0xff
+        self.path.write_bytes(blob)
+        with MmapStore(self.path) as store:
+            self.assertEqual([h.id for h in store.hybrid("equipment", [[1, 0]])], [1, 2])
+            self.assertEqual(store.get(2).content, "tail")
+            self.assertEqual(store.quarantined_bytes, 0)
+        self.assertEqual(self.path.read_bytes(), blob)
+
+    def test_checkpoint_cannot_mask_corruption_in_committed_log(self):
+        with MmapStore(self.path) as store:
+            store.add("telescope", [[1, 0]])
+            store.checkpoint()
+        blob = self.path.read_bytes().replace(b"telescope", b"Telescope", 1)
+        self.path.write_bytes(blob)
+        with self.assertRaisesRegex(RuntimeError, "invalid committed"):
+            MmapStore(self.path)
+        self.assertEqual(self.path.read_bytes(), blob)
+
+    def test_incomplete_checkpoint_discards_only_its_tail(self):
+        with MmapStore(self.path) as store:
+            store.add("telescope")
+            prefix = self.path.read_bytes()
+            store.checkpoint()
+        self.path.write_bytes(self.path.read_bytes()[:-3])
+        with MmapStore(self.path) as store:
+            self.assertEqual(self.path.read_bytes(), prefix)
+            self.assertEqual([h.id for h in store.hybrid("telescope")], [1])
+            self.assertEqual(store.add("next"), 2)
+
     def test_reject_inherited_handle_after_fork(self):
         with MmapStore(self.path) as store:
             self.assertEqual(store.add("initial"), 1)

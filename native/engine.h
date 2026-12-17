@@ -40,6 +40,7 @@ class Engine {
 public:
     explicit Engine(const std::string& path);
     ~Engine();
+    void checkpoint();
     std::size_t size() const;
     std::size_t quarantined_bytes() const;
     Id add(const std::string& content, const Vectors& vectors, const std::string& key = {},

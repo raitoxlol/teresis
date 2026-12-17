@@ -46,6 +46,10 @@ class MmapStore:
     def __len__(self) -> int:
         return len(self._open())
 
+    def checkpoint(self) -> None:
+        """Persist the current recovery index in the store. Writes are already durable."""
+        self._open().checkpoint()
+
     @property
     def quarantined_bytes(self) -> int:
         """Number of quarantined suffix bytes; nonzero means the store is read-only."""
@@ -69,7 +73,7 @@ class MmapStore:
     def hybrid(
         self, text: str, query: Sequence[Sequence[float]] = (), k: int = 5, *, include_stale: bool = False,
     ) -> list[Hit]:
-        """Fuse native lexical scores with quantized MaxSim, or use lexical alone."""
+        """Fuse native lexical scores with MaxSim; included stale hits lose rank."""
         return self._open().hybrid(text, query, k, include_stale=include_stale)
 
     def context(self, content: str, session: str, *, key: str = "", replaces: int = 0) -> str:
