@@ -109,6 +109,24 @@ class MmapStoreTests(unittest.TestCase):
             self.assertEqual(store.add("after recovery"), 2)
         self.assertFalse(self.path.with_suffix(".teresis.recovery").exists())
 
+    def test_corrupt_consistent_lengths_do_not_discard_committed_successors(self):
+        with MmapStore(self.path) as store:
+            store.add("kept")
+            start = self.path.stat().st_size
+            store.add("damaged")
+            store.add("intact successor")
+        blob = bytearray(self.path.read_bytes())
+        for offset in (start, start + 12):
+            size = int.from_bytes(blob[offset:offset + 4], "little") + len(blob)
+            blob[offset:offset + 4] = size.to_bytes(4, "little")
+        self.path.write_bytes(blob)
+        with MmapStore(self.path) as store:
+            self.assertEqual(store.get(1).content, "kept")
+            self.assertEqual(store.quarantined_bytes, len(blob) - start)
+            with self.assertRaisesRegex(RuntimeError, "read-only after quarantine"):
+                store.add("must not reuse a committed ID")
+        self.assertEqual(self.path.read_bytes(), blob)
+
     def test_preserve_suffix_when_frame_extent_cannot_be_verified(self):
         with MmapStore(self.path) as store:
             store.add("kept")
@@ -179,7 +197,7 @@ from teresis.mmap_store import MmapStore
 path = sys.argv[1]
 with MmapStore(path) as store:
     # Stop when the commit-marker write first crosses the file limit.
-    body_size = 8 + 28 + len("interrupted") + len("state") + 2
+    body_size = 12 + 28 + len("interrupted") + len("state") + 2
     resource.setrlimit(resource.RLIMIT_FSIZE, (os.stat(path).st_size + body_size, -1))
     signal.signal(signal.SIGXFSZ, lambda *_: os.kill(os.getpid(), signal.SIGSTOP))
     store.add("interrupted", [[0, 1]], key="state")

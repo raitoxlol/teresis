@@ -24,12 +24,14 @@
 namespace teresis {
 namespace {
 
-constexpr std::string_view magic = "TERESIS1";
+constexpr std::string_view legacy_magic = "TERESIS1";
+constexpr std::string_view magic = "TERESIS2";
 constexpr std::string_view commit = "TRSCMIT1";
 constexpr std::size_t max_payload = 64 * 1024 * 1024;
 constexpr std::size_t max_dimension = 16384;
 constexpr std::size_t max_vectors = 256;
-constexpr std::size_t frame_header = 8;
+constexpr std::size_t legacy_header = 2 * sizeof(std::uint32_t);
+constexpr std::size_t checked_header = legacy_header + sizeof(std::uint32_t);
 constexpr std::size_t payload_header = 5 * sizeof(std::uint32_t) + sizeof(Id);
 
 [[noreturn]] void io_error(const char* operation) {
@@ -125,29 +127,39 @@ std::size_t payload_extent(std::string_view bytes) {
     return size <= max_payload ? size : 0;
 }
 
-bool incomplete_tail(std::string_view bytes) {
-    constexpr auto minimum_frame = frame_header + payload_header + 1 + commit.size();
+bool valid_header(std::string_view bytes, std::size_t frame_header) {
+    if (bytes.size() < frame_header) return false;
+    if (frame_header == legacy_header) return true;
+    Reader crc{bytes.substr(legacy_header, sizeof(std::uint32_t))};
+    return checksum(bytes.substr(0, legacy_header)) == crc.number<std::uint32_t>();
+}
+
+bool incomplete_tail(std::string_view bytes, std::size_t frame_header) {
+    const auto minimum_frame = frame_header + payload_header + 1 + commit.size();
     if (bytes.size() < minimum_frame) return true;
-    Reader header{bytes};
+    Reader header{bytes.substr(0, legacy_header)};
     const auto declared = header.number<std::uint32_t>();
     const auto crc = header.number<std::uint32_t>();
-    const auto size = payload_extent(header.rest);
+    const auto payload = bytes.substr(frame_header);
+    const auto size = payload_extent(payload);
     if (!size) return false;
-    if (header.rest.size() < size) return declared == size;
-    if (checksum(header.rest.substr(0, size)) != crc) return false;
+    const auto trusted = valid_header(bytes, frame_header);
+    if (payload.size() < size) return trusted && declared == size;
+    if (checksum(payload.substr(0, size)) != crc) return false;
     const auto extent = frame_header + size + commit.size();
-    if (bytes.size() < extent) return true;
+    if (bytes.size() < extent) return trusted && declared == size;
 
     // Only a boundary recovered from the checksummed payload can point to a successor.
     const auto next = bytes.substr(extent);
-    if (next.size() >= minimum_frame) {
-        Reader candidate{next};
+    if (next.size() >= minimum_frame && valid_header(next, frame_header)) {
+        Reader candidate{next.substr(0, legacy_header)};
         const auto next_size = candidate.number<std::uint32_t>();
         const auto next_crc = candidate.number<std::uint32_t>();
-        if (next_size && next_size == payload_extent(candidate.rest) &&
-            candidate.rest.size() >= next_size + commit.size() &&
-            candidate.rest.substr(next_size).starts_with(commit) &&
-            checksum(candidate.rest.substr(0, next_size)) == next_crc) corrupt();
+        const auto body = next.substr(frame_header);
+        if (next_size && next_size == payload_extent(body) &&
+            body.size() >= next_size + commit.size() &&
+            body.substr(next_size).starts_with(commit) &&
+            checksum(body.substr(0, next_size)) == next_crc) corrupt();
     }
     return false;
 }
@@ -223,6 +235,7 @@ struct Engine::Impl {
     Mapping map;
     const pid_t owner = getpid();
     std::size_t end = magic.size();
+    std::size_t frame_header = checked_header;
     std::size_t dimension = 0;
     std::size_t quarantined = 0;
     bool healthy = true;
@@ -238,15 +251,20 @@ struct Engine::Impl {
         if (length < magic.size()) {
             if (length) {
                 map.grow(file.fd, length);
-                if (std::string_view(map.data, length) != magic.substr(0, length)) corrupt();
+                const std::string_view prefix(map.data, length);
+                if (!magic.starts_with(prefix) && !legacy_magic.starts_with(prefix)) corrupt();
             }
             write_at(file.fd, magic, 0);
             length = magic.size();
         }
         map.grow(file.fd, length);
-        if (std::string_view(map.data, magic.size()) != magic) corrupt();
+        const std::string_view signature(map.data, magic.size());
+        if (signature == legacy_magic) frame_header = legacy_header;
+        else if (signature != magic) corrupt();
         while (length - end >= frame_header) {
-            Reader header{{map.data + end, frame_header}};
+            const std::string_view bytes(map.data + end, frame_header);
+            if (!valid_header(bytes, frame_header)) break;
+            Reader header{bytes};
             const auto size = header.number<std::uint32_t>();
             const auto crc = header.number<std::uint32_t>();
             if (size > max_payload || length - end - frame_header < size + commit.size()) break;
@@ -260,7 +278,7 @@ struct Engine::Impl {
         File directory(open(parent.empty() ? "." : parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
         if (length != end) {
             const std::string_view suffix(map.data + end, length - end);
-            if (incomplete_tail(suffix)) {
+            if (incomplete_tail(suffix, frame_header)) {
                 if (ftruncate(file.fd, static_cast<off_t>(end)) < 0) io_error("recover .teresis");
             } else {
                 quarantine(path, suffix);
@@ -436,6 +454,7 @@ Id Engine::add(const std::string& content, const Vectors& vectors, const std::st
     std::string frame;
     put(frame, static_cast<std::uint32_t>(body.size()));
     put(frame, checksum(body));
+    if (s.frame_header == checked_header) put(frame, checksum(frame));
     frame += body;
     if (s.end > static_cast<std::size_t>(std::numeric_limits<off_t>::max()) - frame.size() - commit.size())
         throw std::overflow_error(".teresis file offset overflow");
@@ -447,7 +466,7 @@ Id Engine::add(const std::string& content, const Vectors& vectors, const std::st
     flush(s.file.fd);
     write_at(s.file.fd, commit, s.end + frame.size());
     flush(s.file.fd);
-    s.replay(s.end + frame_header, body.size());
+    s.replay(s.end + s.frame_header, body.size());
     s.end = next;
     s.healthy = true;
     return id;

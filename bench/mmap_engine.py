@@ -200,7 +200,7 @@ def crash_worker(backend, root):
     with open_store(backend, root) as store:
         if backend == "mmap":
             path = root / "memory.teresis"
-            end = path.stat().st_size + 8 + 28 + len(INTERRUPTED)
+            end = path.stat().st_size + 12 + 28 + len(INTERRUPTED)
             resource.setrlimit(resource.RLIMIT_FSIZE, (end, resource.RLIM_INFINITY))
             signal.signal(signal.SIGXFSZ, lambda *_: os.kill(os.getpid(), signal.SIGSTOP))
             store.add(INTERRUPTED)

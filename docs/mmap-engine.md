@@ -40,6 +40,8 @@ with MmapStore("memory.teresis") as store:
   `get` and `walk` retain historical nodes and edges.
 - A single exclusive opener appends each checksummed record, flushes it with
   `fdatasync`, then appends and flushes its commit marker. The mmap is read-only.
+  New files use the `TERESIS2` signature and checksum the frame length and
+  payload checksum separately. Existing `TERESIS1` files retain their format.
   An open handle belongs to its opening process and cannot be used after fork.
   On open, the engine replays the committed prefix, rebuilds graph and vector
   metadata, and truncates a recognized incomplete tail without copying it.
