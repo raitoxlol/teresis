@@ -128,6 +128,15 @@ class MmapStoreTests(unittest.TestCase):
             self.assertEqual([h.id for h in store.hybrid("delivery alert", include_stale=True)],
                              [latest, dependent])
 
+    def test_inferred_port_update_keeps_affirmed_staging_value(self):
+        with MmapStore(self.path) as store:
+            staging = store.add("The API listens on port 4400 in staging")
+            dependent = store.add("Staging readiness probe", evidence=[Evidence(staging, Relation.DERIVES)])
+            store.add("Update: the API listens on port 5500 in production, not 4400; "
+                      "the API listens on port 4400 in staging.", infer=True)
+            self.assertEqual(store.get(staging).superseded_by, 0)
+            self.assertEqual(store.get(dependent).stale_hops, 0)
+
     def test_lexical_question_surfaces_same_session_reply(self):
         with MmapStore(self.path) as store:
             question = store.add("Where is the telescope?", session="one")

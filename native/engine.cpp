@@ -466,9 +466,11 @@ struct Claim {
     std::string value;
     Terms frame;
     Terms subject;
+    bool rejected;
 };
 
 std::vector<Claim> claims(const std::string& text, std::string_view filter = {}) {
+    static const std::regex rejection_prefix(R"(\b(?:not|instead of|rather than|no longer)\s+$)", std::regex::icase);
     std::vector<Claim> result;
     for (const auto& slot : slots) {
         if ((!filter.empty() && slot.name != filter) || (!result.empty() && slot.name != result.front().slot)) continue;
@@ -484,6 +486,9 @@ std::vector<Claim> claims(const std::string& text, std::string_view filter = {})
             }
             auto plain = text;
             const auto start = m->position();
+            const auto value_start = m->position(1);
+            const bool rejected = std::regex_search(text.cbegin(), text.cbegin() + start, rejection_prefix) ||
+                                  std::regex_search(text.cbegin(), text.cbegin() + value_start, rejection_prefix);
             plain.replace(start, m->position(1) + value.size() - start,
                           m->position(1) + value.size() - start, ' ');
             const auto blank = [&](const std::regex& rx) {
@@ -497,7 +502,7 @@ std::vector<Claim> claims(const std::string& text, std::string_view filter = {})
             const auto before = term_sequence(std::string_view(plain).substr(0, start));
             if (!before.empty()) subject.erase(before.back());
             for (auto& ch : value) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
-            result.push_back({slot.name, std::move(value), std::move(frame), std::move(subject)});
+            result.push_back({slot.name, std::move(value), std::move(frame), std::move(subject), rejected});
         }
     }
     return result;
@@ -561,8 +566,8 @@ bool corrects(const std::string& old, const std::string& fresh, bool relaxation 
         };
         if ((!same_polarity && !rejected(prev)) ||
             std::any_of(incoming.begin(), incoming.end(), [&](const auto& n) {
-                return n.value != next.value && !rejected(n);
-            }) || rejected(next)) continue;
+                return n.value != next.value && !n.rejected;
+            }) || next.rejected) continue;
         const auto common = overlap(prev.frame, next.frame);
         if (common == std::min(prev.frame.size(), next.frame.size()) ||
             common >= 0.5 * (prev.frame.size() + next.frame.size() - common) ||
