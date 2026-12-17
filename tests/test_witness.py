@@ -57,6 +57,13 @@ class WitnessTests(unittest.TestCase):
         index = WitnessIndex(self.store, "work")
         self.assertEqual(index.plan("renewal", [index.rows[head]]).witnesses, (head, previous))
 
+    def test_reciprocal_link_keeps_multiword_title(self):
+        a = self.put("Marlin\nPartners with Blue Cove.")
+        b = self.put("Blue Cove\nHosts Marlin.")
+        index = WitnessIndex(self.store, "work")
+        self.assertEqual(index.links[a][b], "blue cove")
+        self.assertEqual(index.links[b][a], "blue cove")
+
     def test_ambiguous_title_does_not_invent_a_link(self):
         head = self.put("We bought pottery from Atlas.")
         self.put("Atlas (company)\nMakes ceramic bowls.")

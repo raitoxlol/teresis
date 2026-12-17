@@ -80,7 +80,9 @@ class WitnessIndex:
                 for word in set(body.split()) & unique.keys():
                     for title, other in unique[word]:
                         if m.id != other and f" {title} " in body:
-                            self.links[m.id][other] = self.links[other][m.id] = title
+                            prior = self.links[m.id].get(other, "")
+                            if len(title.split()) > len(prior.split()):
+                                self.links[m.id][other] = self.links[other][m.id] = title
 
     def _time_join(self, query, seeds):
         # Bind the latest observation of the focus, not the newest mention
