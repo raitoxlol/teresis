@@ -154,3 +154,24 @@ done
 
 The candidate source SHA-256 (`native/engine.cpp`) is
 `19e78ebae397c421c90a165d685dba4bf108373cabe6f04f796ec90d1ba65bdf`.
+
+The subsequent fullwidth normalization fix (`01293f6b2b5aa7a6003ae1edc87b0febe20505e1`)
+folds fullwidth ASCII in indexed content and keys as well as in queries.
+Its `native/engine.cpp` SHA-256 is
+`d7325c4d045dc403ab222af44fa8ca75ad3a9e1df9c997fce44dfbb8594e3b90`.
+Neither LoCoMo nor Corrections uses those characters; the only occurrences
+in the two RULER contexts are two parentheses in QA2, which delimit tokens
+before and after folding. The scale fixture is ASCII.
+
+The offline native reruns reproduced every LoCoMo score and ablation
+breakdown and all four Corrections scores and failure lists in the
+tables above. Native LoCoMo query p50/p95 was 16.87/21.33 ms in the rerun,
+versus 19.76/41.14 ms in the original run; this timing difference is not
+an isolated measurement of the fix. The staged SQLite results were
+reused; RULER and scale were not rerun for this fix. To repeat the native
+reruns with the fix built in, use the same `run` function above:
+
+```sh
+run mmap corrections fullwidth-corrections
+run mmap locomo fullwidth-locomo
+```
