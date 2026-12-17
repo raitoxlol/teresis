@@ -16,11 +16,17 @@ RULER was used to select scoring changes.
 The scale probe checkpoints the populated native store before the crash.
 Write and recall percentiles exclude checkpoint cost, reported separately.
 Recovery measures open, count, and fetching the last acknowledged record
-after interrupting the next write. The checkpoint directory answers these
-operations without materializing the full index; the first query or mutation
-does that work, and so does replay when committed records follow the checkpoint.
-This is process recovery with the OS page cache in place, not a benchmark
-after dropping the page cache or simulating power loss.
+after interrupting the next write. The first-recall probe extends that timer
+through query embedding, ranking and fetching the top five results, verifying
+the exact target is among them. This is process recovery with the OS page
+cache in place, not a benchmark after dropping the cache or simulating power loss.
+
+New checkpoints store a sorted directory for the lexical postings and
+previous/next session links. Hybrid recall and dense search read those
+indexes, record metadata and vector norms in-place, without rebuilding the
+in-memory indexes. Writes and replay of committed records after the checkpoint
+still materialize the index. Older checkpoints keep their original first-recall
+materialization path. Both index and covered log are still checksummed before use.
 
 | Top-five retrieval | Main SQLite + BGE-small | Previous native | Follow-up native |
 | --- | ---: | ---: | ---: |
@@ -31,8 +37,10 @@ after dropping the page cache or simulating power loss.
 
 Native LoCoMo also exceeded the previous report's SQLite scores of
 1,150 overall and 572 held out. The concurrent SQLite rerun is sensitive
-to its vector deadline. Native LoCoMo was measured before an equivalent
-hoist of per-query phrase weights out of the candidate loop.
+to its vector deadline. Offline reruns on `5dab175` and on the mapped-recall
+revision reproduced the LoCoMo scores (including the dev ablations) and all
+four Corrections scores and failure lists. The RULER results are from
+`5dab175`; RULER was not repeated on the mapped-recall revision.
 
 | Corrections | SQLite defaults | SQLite + BGE-small | Previous native | Follow-up native |
 | --- | ---: | ---: | ---: | ---: |
@@ -54,11 +62,38 @@ hoist of per-query phrase weights out of the candidate loop.
 | 50,000 | Native | 0.599 / 5.342 | 44.819 / 71.553 | 27.73 | 184.33 |
 
 All reported scale trials hit 100/100 queries and recovered the expected
-record count before a successful new write. Native 50k recovery improved
+record count before a successful new write. In the initial checkpoint run above,
+native 50k recovery improved
 from 732.58 ms to 27.73 ms, short of single-digit milliseconds. The 50k
 native file with a checkpoint was 33.07 MiB (23.88 MiB previously).
 Timing trials overlapped on a four-vCPU VM; the latency comparisons are not
 isolated measurements.
+
+### 50k restart through first recall
+
+| Backend | Open + count + get (ms) | Open + count + get + first recall (ms) | Recall p50 / p95 (ms) | Write p50 / p95 (ms) | Checkpoint (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Main SQLite (NORMAL) | 2.12 | 3812.24 | 2443.57 / 3819.22 | 1.30 / 7.67 | — |
+| Previous native (main, no checkpoint) | 704.09 | 723.18 | 17.24 / 31.20 | 0.58 / 3.66 | — |
+| Native checkpoint at `5dab175` (materialize on first recall) | 17.98 | 115.59 | 29.17 / 56.81 | 0.60 / 3.56 | 87.53 |
+| Native checkpoint with mapped recall | 24.83 | 86.45 | 30.42 / 51.55 | 0.53 / 4.21 | 264.28 |
+
+Each row is one fresh run of the same harness and fixture under `unshare -Urn`;
+all four hit 100/100 steady-state queries and the first post-recovery query,
+recovered 50,000 records, and accepted a new write. Workloads overlapped on
+the same four-vCPU VM, so single-run differences in open and checkpoint times
+are not isolated estimates. Open still isn't single-digit at 50k: CRC32C
+verifies the covered log and index before the engine returns. The read
+directories add 1.53 MiB to the 50k checkpointed file (34.60 MiB total).
+The first write after mapped recall still loads the mutable index and is
+not included in the first-recall time.
+
+For the main-native baseline, build the extension in the `57fb269`
+worktree with `TERESIS_BUILD_MMAP=1 python setup.py build_ext --inplace`.
+Run the updated benchmark with `PYTHONPATH="$data/main/src"` for both main
+backends (`sqlite` and `mmap`), and with the candidate's `src` for the
+checkpointed runs. Use `scale --n 50000` and the offline environment below;
+the harness skips checkpointing when the baseline lacks the method.
 
 ## Previous native hybrid run
 

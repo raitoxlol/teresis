@@ -173,6 +173,35 @@ class MmapStoreTests(unittest.TestCase):
             self.assertEqual(store.quarantined_bytes, 0)
         self.assertEqual(self.path.read_bytes(), blob)
 
+    def test_checkpoint_recall_matches_live_index(self):
+        query = [[1, 0], [0, 1]]
+
+        def recall(store):
+            return [
+                store.hybrid("delivery schedule", include_stale=True),
+                store.hybrid("telescope"),
+                store.hybrid("telescope", query),
+                store.search(query, include_stale=True),
+                store.search(query),
+            ]
+
+        with MmapStore(self.path) as store:
+            old = store.add("nightly sync", [[1, 0]], key="sync")
+            store.add("delivery schedule", [[0, 1]], evidence=[Evidence(old, Relation.DERIVES)])
+            replacement = store.add("morning sync", [[1, 1]], key="sync")
+            question = store.add("Where is the telescope?", [[1, 0]], session="work")
+            store.add("Unrelated turn", session="personal")
+            reply = store.add("In the shed.", [[0, 1]], session="work")
+            expected = recall(store)
+            self.assertEqual(expected[0][0].id, replacement)
+            self.assertEqual([hit.id for hit in expected[1]], [question, reply])
+            store.checkpoint()
+        with MmapStore(self.path) as store:
+            actual = recall(store)
+            self.assertEqual([[(hit.id, hit.score) for hit in hits] for hits in actual],
+                             [[(hit.id, hit.score) for hit in hits] for hits in expected])
+            self.assertEqual(store.add("after mapped recall"), reply + 1)
+
     def test_checkpoint_cannot_mask_corruption_in_committed_log(self):
         with MmapStore(self.path) as store:
             store.add("telescope", [[1, 0]])

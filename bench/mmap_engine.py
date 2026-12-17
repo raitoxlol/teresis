@@ -241,12 +241,21 @@ def crash_trial(backend, root, n, expected, encoder):
         elapsed = (time.perf_counter() - start) * 1000
         if count != n or last != sample(n - 1):
             raise RuntimeError("committed prefix not recovered")
+        query = sample(n // 2)
+        if backend == "mmap":
+            matches = [store.get(hit.id) for hit in store.hybrid(query, encoder.embed([query]), K)]
+        else:
+            matches = store.recall(query, scope="bench", k=K, touch=False)
+        first_recall = (time.perf_counter() - start) * 1000
+        if not any(m.content == query for m in matches):
+            raise RuntimeError("first recall missed the exact target")
         if backend == "mmap":
             if store.add("post-crash write") != n + 1:
                 raise RuntimeError("uncommitted record consumed an id")
         else:
             store.remember("post-crash write", scope="bench")
-    return {"open_count_get_ms": elapsed, "confirmed_records": count, "post_crash_write": True}
+    return {"open_count_get_ms": elapsed, "open_count_get_first_recall_ms": first_recall,
+            "confirmed_records": count, "post_crash_write": True}
 
 
 def scale_trial(backend, n, parent):
@@ -279,7 +288,7 @@ def scale_trial(backend, n, parent):
                 matches = query(text)
                 recall.append((time.perf_counter() - start) * 1000)
                 hits += any(m.content == text for m in matches)
-            if backend == "mmap":
+            if backend == "mmap" and hasattr(store, "checkpoint"):
                 start = time.perf_counter()
                 store.checkpoint()
                 checkpoint_ms = (time.perf_counter() - start) * 1000

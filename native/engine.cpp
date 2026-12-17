@@ -609,16 +609,17 @@ struct PackedQuery {
         }
     }
 
-    float score(const std::int8_t* base, const std::vector<float>& doc) const {
+    template <typename Norm>
+    float score(const std::int8_t* base, std::size_t count, Norm doc) const {
         float sum = 0;
         for (std::size_t q = 0; q < packed.size(); ++q) {
             float best = -1;
             const auto* a = packed[q].data();
-            for (std::size_t v = 0; v < doc.size(); ++v) {
+            for (std::size_t v = 0; v < count; ++v) {
                 const auto* b = base + v * dim;
                 int dot = 0;
                 for (std::size_t j = 0; j < dim; ++j) dot += a[j] * b[j];
-                best = std::max(best, std::clamp(dot * norms[q] * doc[v], -1.0f, 1.0f));
+                best = std::max(best, std::clamp(dot * norms[q] * doc(v), -1.0f, 1.0f));
             }
             sum += best;
         }
@@ -685,6 +686,8 @@ struct Engine::Impl {
     std::size_t mapped_index = 0;
     std::size_t mapped_index_size = 0;
     std::size_t mapped_prefix = 0;
+    std::string_view mapped_terms;
+    std::string_view mapped_neighbors;
     bool healthy = true;
     std::vector<Record> records{1};
     std::unordered_map<std::string, Id> keys;
@@ -731,9 +734,18 @@ struct Engine::Impl {
                     if (metadata.rest.size() < 12 || metadata.number<std::uint32_t>() > max_dimension) return false;
                     const auto count = metadata.number<std::uint64_t>();
                     if (count > metadata.rest.size() / 60) return false;
+                    if (index.size() >= 16 && index.ends_with("TRSREAD1")) {
+                        Reader trailer{index.substr(index.size() - 16, 8)};
+                        const auto terms = trailer.number<std::uint64_t>();
+                        const auto footer = index.size() - 16;
+                        if (count > footer / 16 || terms > (footer - count * 16) / 8) return false;
+                        mapped_neighbors = index.substr(footer - count * 16, count * 16);
+                        mapped_terms = index.substr(footer - count * 16 - terms * 8, terms * 8);
+                    }
                     mapped_index = offset + snapshot_header;
                     mapped_index_size = header->size;
                     mapped_prefix = offset;
+                    dimension = Reader{index}.number<std::uint32_t>();
                     end = marker + snapshot_commit.size();
                     checkpoint_records = count;
                     return true;
@@ -749,16 +761,22 @@ struct Engine::Impl {
         healthy = false;
         load_index({map.data + mapped_index, mapped_index_size}, mapped_prefix);
         mapped_index = 0;
+        mapped_terms = {};
+        mapped_neighbors = {};
         healthy = true;
     }
 
-    Node snapshot_node(Id id) const {
+    Reader snapshot_record(Id id) const {
         if (!id || id > checkpoint_records) throw std::out_of_range("unknown node id");
         const std::string_view index(map.data + mapped_index, mapped_index_size);
         Reader directory{index.substr(12 + (id - 1) * sizeof(std::uint64_t), sizeof(std::uint64_t))};
         const auto offset = directory.number<std::uint64_t>();
         if (offset >= index.size()) corrupt();
-        Reader record{index.substr(offset)};
+        return Reader{index.substr(offset)};
+    }
+
+    Node snapshot_node(Id id) const {
+        auto record = snapshot_record(id);
         const auto text_offset = record.number<std::uint64_t>();
         const auto size = record.number<std::uint32_t>();
         const auto key_size = record.number<std::uint32_t>();
@@ -841,7 +859,8 @@ struct Engine::Impl {
                 previous = id;
             }
         }
-        if (!in.rest.empty()) corrupt();
+        if (!in.rest.empty() &&
+            (!in.rest.ends_with("TRSREAD1") || in.rest.size() != terms * 8 + count * 16 + 16)) corrupt();
     }
 
     void checkpoint() {
@@ -876,8 +895,16 @@ struct Engine::Impl {
                 put(index, static_cast<std::uint32_t>(edge.relation));
             }
         }
-        put(index, static_cast<std::uint64_t>(postings.size()));
-        for (const auto& [term, list] : postings) {
+        std::vector<const decltype(postings)::value_type*> sorted_terms;
+        sorted_terms.reserve(postings.size());
+        for (const auto& item : postings) sorted_terms.push_back(&item);
+        std::sort(sorted_terms.begin(), sorted_terms.end(), [](auto a, auto b) { return a->first < b->first; });
+        put(index, static_cast<std::uint64_t>(sorted_terms.size()));
+        std::vector<std::uint64_t> term_offsets;
+        term_offsets.reserve(sorted_terms.size());
+        for (const auto* item : sorted_terms) {
+            const auto& [term, list] = *item;
+            term_offsets.push_back(index.size());
             put(index, static_cast<std::uint32_t>(term.size()));
             index += term;
             put(index, static_cast<std::uint32_t>(list.size()));
@@ -887,6 +914,14 @@ struct Engine::Impl {
                 put(index, hit.key);
             }
         }
+        for (const auto offset : term_offsets) put(index, offset);
+        for (Id id = 1; id <= count; ++id) {
+            const auto& r = records[id];
+            put(index, r.session && r.session_pos ? (*r.session)[r.session_pos - 1] : Id{0});
+            put(index, r.session && r.session_pos + 1 < r.session->size() ? (*r.session)[r.session_pos + 1] : Id{0});
+        }
+        put(index, static_cast<std::uint64_t>(sorted_terms.size()));
+        index += "TRSREAD1";
         std::string header(snapshot_magic);
         put(header, static_cast<std::uint64_t>(index.size()));
         put(header, snapshot_checksum({map.data, end}));
@@ -914,17 +949,107 @@ struct Engine::Impl {
     }
 
     bool visible(Id id, bool stale) const {
+        if (mapped_index) {
+            auto r = snapshot_record(id);
+            r.take(32);
+            return !r.number<Id>() && (stale || !r.number<std::uint32_t>());
+        }
         return !records[id].superseded_by && (stale || !records[id].stale_hops);
     }
 
     std::string_view content(Id id) const {
+        if (mapped_index) {
+            auto r = snapshot_record(id);
+            const auto offset = r.number<std::uint64_t>();
+            const auto size = r.number<std::uint32_t>();
+            if (offset > mapped_prefix || size > mapped_prefix - offset) corrupt();
+            return {map.data + offset, size};
+        }
         const auto& r = records[id];
         return {map.data + r.text_offset, r.text_size};
     }
 
-    float dense(Id id, const PackedQuery& query) const {
+    std::optional<float> dense(Id id, const PackedQuery& query) const {
+        if (mapped_index) {
+            auto r = snapshot_record(id);
+            r.take(20);
+            const auto count = r.number<std::uint32_t>();
+            if (!count) return {};
+            const auto offset = r.number<std::uint64_t>();
+            if (count > max_vectors || offset > mapped_prefix || count * dimension > mapped_prefix - offset) corrupt();
+            r.take(20);
+            const auto norms = r.take(count * 4);
+            return query.score(reinterpret_cast<const std::int8_t*>(map.data + offset), count, [&](std::size_t i) {
+                return std::bit_cast<float>(Reader{norms.substr(i * 4, 4)}.number<std::uint32_t>());
+            });
+        }
         const auto& r = records[id];
-        return query.score(reinterpret_cast<const std::int8_t*>(map.data + r.vector_offset), r.norms);
+        if (r.norms.empty()) return {};
+        return query.score(reinterpret_cast<const std::int8_t*>(map.data + r.vector_offset), r.norms.size(),
+                           [&](std::size_t i) { return r.norms[i]; });
+    }
+
+    std::size_t record_count() const { return mapped_index ? checkpoint_records : records.size() - 1; }
+
+    std::uint32_t document_length(Id id) const {
+        if (!mapped_index) return records[id].length;
+        auto r = snapshot_record(id);
+        r.take(44);
+        return r.number<std::uint32_t>();
+    }
+
+    Id neighbor(Id id, int direction) const {
+        if (mapped_index) {
+            const auto next = Reader{mapped_neighbors.substr((id - 1) * 16 + (direction > 0 ? 8 : 0), 8)}
+                                  .number<Id>();
+            if (next > checkpoint_records || (next && (direction > 0 ? next <= id : next >= id))) corrupt();
+            return next;
+        }
+        const auto& r = records[id];
+        if (!r.session) return 0;
+        const auto pos = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(r.session_pos) + direction);
+        return pos < r.session->size() ? (*r.session)[pos] : 0;
+    }
+
+    struct PostingList {
+        const std::vector<Posting>* owned = nullptr;
+        std::string_view mapped;
+        bool empty() const { return !owned && mapped.empty(); }
+        template <typename Visit>
+        void each(Visit visit) const {
+            if (owned) {
+                for (const auto& hit : *owned) visit(hit);
+            } else {
+                Reader in{mapped};
+                while (!in.rest.empty())
+                    visit(Posting{in.number<std::uint32_t>(), in.number<std::uint32_t>(), in.number<std::uint32_t>()});
+            }
+        }
+    };
+
+    PostingList posting_list(const std::string& term) const {
+        if (!mapped_index) {
+            const auto it = postings.find(term);
+            return {it == postings.end() ? nullptr : &it->second, {}};
+        }
+        auto lo = std::size_t{0};
+        auto hi = mapped_terms.size() / 8;
+        const std::string_view index(map.data + mapped_index, mapped_index_size);
+        while (lo < hi) {
+            const auto mid = lo + (hi - lo) / 2;
+            const auto offset = Reader{mapped_terms.substr(mid * 8, 8)}.number<std::uint64_t>();
+            if (offset >= index.size()) corrupt();
+            Reader in{index.substr(offset)};
+            const auto word = in.take(in.number<std::uint32_t>());
+            if (word < term) lo = mid + 1;
+            else if (word > term) hi = mid;
+            else {
+                const auto count = in.number<std::uint32_t>();
+                if (count > checkpoint_records) corrupt();
+                return {nullptr, in.take(static_cast<std::size_t>(count) * 12)};
+            }
+        }
+        return {};
     }
 
     void index(Id id) {
@@ -947,32 +1072,35 @@ struct Engine::Impl {
         const auto has_content = std::any_of(terms.begin(), terms.end(), [&](const auto& t) { return !frame(t.first); });
         double length = 0;
         std::size_t total = 0;
-        for (Id id = 1; id < records.size(); ++id) if (visible(id, stale)) {
+        const auto size = record_count() + 1;
+        for (Id id = 1; id < size; ++id) if (visible(id, stale)) {
             ++total;
-            length += records[id].length;
+            length += document_length(id);
         }
         if (!total) return {};
         const double avg = length ? length / total : 1;
         const double b = std::clamp(0.35 + 0.35 * (avg - 50) / 100, 0.35, 0.70);
-        std::vector<float> scores(records.size());
+        std::vector<float> scores(size);
         auto df = [&](const auto& list) -> double {
-            return std::count_if(list.begin(), list.end(), [&](const auto& hit) { return visible(hit.id, stale); });
+            double count = 0;
+            list.each([&](const Posting& hit) { count += visible(hit.id, stale); });
+            return count;
         };
         const auto idf_for = [&](double count) {
             return total < 100 ? std::log1p((total + 1) / (count + 0.5)) :
                    std::max(0.01, std::log((total - count + 0.5) / (count + 0.5)));
         };
         const auto accumulate = [&](const auto& list, double idf, auto& dest) {
-            for (const auto& hit : list) if (visible(hit.id, stale)) {
-                const auto norm = 1.2 * (1 - b + b * records[hit.id].length / avg);
+            list.each([&](const Posting& hit) {
+                if (!visible(hit.id, stale)) return;
+                const auto norm = 1.2 * (1 - b + b * document_length(hit.id) / avg);
                 dest[hit.id] += idf * (hit.content * 2.2 / (hit.content + norm) +
                                       1.5 * hit.key * 2.2 / (hit.key + 1.2));
-            }
+            });
         };
         for (const auto& [term, count] : terms) {
-            const auto it = postings.find(term);
-            if (it == postings.end()) continue;
-            const auto& list = it->second;
+            const auto list = posting_list(term);
+            if (list.empty()) continue;
             double idf = idf_for(df(list));
             if (has_content && frame(term)) idf *= 0.25;
             if (terms.size() >= 8 && count > 1) {
@@ -991,8 +1119,7 @@ struct Engine::Impl {
         struct Bigram { std::string first, second; double weight; };
         std::vector<Bigram> bigrams;
         const auto smooth_idf = [&](const auto& term) {
-            const auto it = postings.find(term);
-            const auto count = it == postings.end() ? 0.0 : df(it->second);
+            const auto count = df(posting_list(term));
             return 1 + std::log((total + 1) / (count + 1));
         };
         std::string prev;
@@ -1043,15 +1170,13 @@ struct Engine::Impl {
         }
         std::vector<std::pair<double, std::string>> expansion;
         for (const auto& [term, weight] : mass) {
-            const auto it = postings.find(term);
-            if (it == postings.end()) continue;
-            const auto count = df(it->second);
+            const auto count = df(posting_list(term));
             if (count >= 2 && count <= total * 0.4) expansion.emplace_back(weight * idf_for(count), term);
         }
         std::sort(expansion.rbegin(), expansion.rend());
-        std::vector<float> prf(records.size());
+        std::vector<float> prf(size);
         for (std::size_t i = 0; i < std::min<std::size_t>(10, expansion.size()); ++i)
-            accumulate(postings.at(expansion[i].second), expansion[i].first, prf);
+            accumulate(posting_list(expansion[i].second), expansion[i].first, prf);
         const auto prf_top = *std::max_element(prf.begin(), prf.end());
         const auto phrase_top = *std::max_element(phrase.begin(), phrase.end());
         std::fill(scores.begin(), scores.end(), 0);
@@ -1062,13 +1187,12 @@ struct Engine::Impl {
             for (Id id = 1; id < scores.size(); ++id) scores[id] += 0.20f * prf[id] / prf_top;
         const std::vector<Hit> anchors(ranked.begin(), ranked.begin() + std::min<std::size_t>(10, ranked.size()));
         for (const auto& hit : anchors) {
-            const auto& r = records[hit.id];
-            if (!r.session) continue;
+            const auto next = neighbor(hit.id, 1);
+            if (!next) continue;
             const auto text = content(hit.id);
             const auto last = text.find_last_not_of(" \t\r\n\"'");
             if (last == text.npos || text[last] != '?') continue;
-            for (auto pos = r.session_pos + 1; pos < r.session->size(); ++pos) {
-                const auto id = (*r.session)[pos];
+            for (auto id = next; id; id = neighbor(id, 1)) {
                 if (!visible(id, stale)) continue;
                 scores[id] = std::max(scores[id], 0.8f * scores[hit.id]);
                 break;
@@ -1200,21 +1324,52 @@ struct Engine::Impl {
         const auto n = hits.size();
         for (std::size_t i = 0; i < n; ++i) {
             const auto id = hits[i].id;
-            const auto hops = records[id].stale_hops;
+            std::uint32_t hops;
+            if (mapped_index) {
+                auto r = snapshot_record(id);
+                r.take(40);
+                hops = r.number<std::uint32_t>();
+            } else {
+                hops = records[id].stale_hops;
+            }
             if (!hops) continue;
             const auto raw = hits[i].score;
             hits[i].score -= std::abs(raw) * 0.6f * std::ldexp(1.0f, -static_cast<int>(std::min(hops - 1, 24u)));
             if (hops != 1 || raw <= 0) continue;
-            for (const auto& edge : records[id].incoming) {
-                if (edge.relation != Relation::derives) continue;
-                auto by = records[edge.source].superseded_by;
-                if (!by) continue;
-                while (records[by].superseded_by) by = records[by].superseded_by;
-                if (by == id) continue;
+            const auto successor = [&](Id node) {
+                if (!mapped_index) return records[node].superseded_by;
+                auto r = snapshot_record(node);
+                r.take(32);
+                const auto next = r.number<Id>();
+                if (next && (next <= node || next > checkpoint_records)) corrupt();
+                return next;
+            };
+            const auto promote = [&](Id source, Relation relation) {
+                if (relation != Relation::derives) return;
+                auto by = successor(source);
+                if (!by) return;
+                while (const auto next = successor(by)) by = next;
+                if (by == id) return;
                 const auto [pos, inserted] = positions.emplace(by, hits.size());
                 if (inserted) hits.push_back({by, raw * 0.95f});
                 const auto replacement = hits[pos->second].score;
                 hits[i].score = std::min(hits[i].score, replacement - 0.1f * std::abs(replacement));
+            };
+            if (mapped_index) {
+                auto r = snapshot_record(id);
+                r.take(20);
+                const auto count = r.number<std::uint32_t>();
+                r.take(24);
+                const auto links = r.number<std::uint32_t>();
+                r.take(static_cast<std::size_t>(count) * 4);
+                for (std::uint32_t j = 0; j < links; ++j) {
+                    const auto source = r.number<Id>();
+                    const auto relation = static_cast<Relation>(r.number<std::uint32_t>());
+                    if (!source || source >= id) corrupt();
+                    promote(source, relation);
+                }
+            } else {
+                for (const auto& edge : records[id].incoming) promote(edge.source, edge.relation);
             }
         }
     }
@@ -1417,7 +1572,7 @@ Node Engine::get(Id id) const {
 std::vector<Hit> Engine::search(const Vectors& query, std::size_t k, bool include_stale) const {
     auto& s = *impl_;
     s.check();
-    s.materialize();
+    if (s.mapped_index && s.mapped_neighbors.empty()) s.materialize();
     const PackedQuery packed(query, s.dimension);
     if (!k || !packed.dim || !s.dimension) return {};
 
@@ -1426,17 +1581,19 @@ std::vector<Hit> Engine::search(const Vectors& query, std::size_t k, bool includ
     };
     if (include_stale) {
         std::vector<Hit> hits;
-        for (Id id = 1; id < s.records.size(); ++id)
-            if (s.visible(id, true) && !s.records[id].norms.empty()) hits.push_back({id, s.dense(id, packed)});
+        for (Id id = 1; id <= s.record_count(); ++id)
+            if (s.visible(id, true))
+                if (const auto score = s.dense(id, packed)) hits.push_back({id, *score});
         s.rank_revised(hits);
         sort_top(hits, k, better);
         return hits;
     }
     std::priority_queue<Hit, std::vector<Hit>, decltype(better)> top(better);
-    for (Id id = 1; id < s.records.size(); ++id) {
-        const auto& record = s.records[id];
-        if (!s.visible(id, include_stale) || record.norms.empty()) continue;
-        const Hit candidate{id, s.dense(id, packed)};
+    for (Id id = 1; id <= s.record_count(); ++id) {
+        if (!s.visible(id, include_stale)) continue;
+        const auto score = s.dense(id, packed);
+        if (!score) continue;
+        const Hit candidate{id, *score};
         if (top.size() == k && better(candidate, top.top())) top.pop();
         if (top.size() < k) top.push(candidate);
     }
@@ -1453,7 +1610,7 @@ std::vector<Hit> Engine::hybrid(const std::string& text, const Vectors& query, s
     auto& s = *impl_;
     s.check();
     if (!k) return {};
-    s.materialize();
+    if (s.mapped_index && s.mapped_neighbors.empty()) s.materialize();
     constexpr std::size_t pool = 50;
     auto lex = s.lexical(text, std::max(k, pool), include_stale, true);
     const auto finish = [&](std::vector<Hit> hits) {
@@ -1468,13 +1625,15 @@ std::vector<Hit> Engine::hybrid(const std::string& text, const Vectors& query, s
     if (!packed.dim || !s.dimension) {
         return finish(std::move(lex));
     }
-    std::vector<float> similarities(s.records.size());
+    std::vector<float> similarities(s.record_count() + 1);
     std::vector<Hit> dense;
     double total = 0;
     std::size_t count = 0;
-    for (Id id = 1; id < s.records.size(); ++id) {
-        if (!s.visible(id, include_stale) || s.records[id].norms.empty()) continue;
-        const auto sim = s.dense(id, packed) / packed.packed.size();
+    for (Id id = 1; id <= s.record_count(); ++id) {
+        if (!s.visible(id, include_stale)) continue;
+        const auto score = s.dense(id, packed);
+        if (!score) continue;
+        const auto sim = *score / packed.packed.size();
         similarities[id] = sim;
         total += sim;
         ++count;
@@ -1508,14 +1667,9 @@ std::vector<Hit> Engine::hybrid(const std::string& text, const Vectors& query, s
     const auto anchors = std::min(fused.size(), std::clamp(k, std::size_t{10}, std::size_t{20}));
     const std::vector<Hit> seeds(fused.begin(), fused.begin() + anchors);
     for (const auto& anchor : seeds) {
-        const auto& record = s.records[anchor.id];
-        if (!record.session) continue;
-        const auto& session = *record.session;
         for (int direction : {-1, 1}) {
-            auto pos = static_cast<std::ptrdiff_t>(record.session_pos) + direction;
             unsigned distance = 0;
-            for (; pos >= 0 && static_cast<std::size_t>(pos) < session.size() && distance < 2; pos += direction) {
-                const auto id = session[pos];
+            for (auto id = s.neighbor(anchor.id, direction); id && distance < 2; id = s.neighbor(id, direction)) {
                 if (!s.visible(id, include_stale)) continue;
                 const auto boost = similarities[id] * anchor.score * (distance++ == 0 ? 0.15f : 0.075f);
                 if (boost > 0) add_score(id, boost);

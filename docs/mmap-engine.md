@@ -60,8 +60,9 @@ with MmapStore("memory.teresis") as store:
   durability of individual writes. Checkpoints retain the source log and
   add disk space; an older engine cannot open a checkpointed file for writes.
   On open, the engine validates the checkpoint and the covered log with
-  CRC32C. Count and point reads can use the mapped record directory directly;
-  queries, writes and replay of newer records load the in-memory index.
+  CRC32C. Count, point reads and recall can use the mapped index directly.
+  Writes, graph walks, context lookups and replay of newer records load the
+  in-memory index; older checkpoints also load it on first recall.
   Without a usable index it rebuilds from the log. A damaged index payload with intact
   framing is skipped; ambiguous framing follows normal quarantine rules.
   A recognized incomplete tail is truncated without copying it.
