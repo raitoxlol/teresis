@@ -152,6 +152,24 @@ class MmapStoreTests(unittest.TestCase):
         with MmapStore(self.path) as store:
             check(store)
 
+    def test_unmatched_stale_replacement_gets_its_own_hop_penalty(self):
+        def check(store):
+            self.assertEqual(store.get(replacement).stale_hops, 1)
+            hits = store.hybrid("delivery", include_stale=True)
+            self.assertEqual([h.id for h in hits], [replacement, dependent])
+            self.assertAlmostEqual(hits[0].score, 0.95 * 0.4)
+
+        with MmapStore(self.path) as store:
+            policy = store.add("policy", key="policy")
+            basis = store.add("basis", key="basis")
+            dependent = store.add("delivery", evidence=[Evidence(basis, Relation.DERIVES)])
+            replacement = store.add("replacement", key="basis", evidence=[Evidence(policy, Relation.DERIVES)])
+            store.add("new policy", key="policy")
+            check(store)
+            store.checkpoint()
+        with MmapStore(self.path) as store:
+            check(store)
+
     def test_lexical_question_surfaces_same_session_reply(self):
         with MmapStore(self.path) as store:
             question = store.add("Where is the telescope?", session="one")

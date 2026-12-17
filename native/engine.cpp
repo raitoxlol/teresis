@@ -1328,22 +1328,25 @@ struct Engine::Impl {
     }
 
     void rank_revised(std::vector<Hit>& hits, bool allow_unmatched) const {
+        const auto stale_hops = [&](Id id) {
+            if (!mapped_index) return records[id].stale_hops;
+            auto r = snapshot_record(id);
+            r.take(40);
+            return r.number<std::uint32_t>();
+        };
+        const auto penalize = [](float score, std::uint32_t hops) {
+            return hops ? score - std::abs(score) * 0.6f *
+                                  std::ldexp(1.0f, -static_cast<int>(std::min(hops - 1, 24u))) : score;
+        };
         std::unordered_map<Id, std::size_t> positions;
         for (std::size_t i = 0; i < hits.size(); ++i) positions.emplace(hits[i].id, i);
         const auto n = hits.size();
         for (std::size_t i = 0; i < n; ++i) {
             const auto id = hits[i].id;
-            std::uint32_t hops;
-            if (mapped_index) {
-                auto r = snapshot_record(id);
-                r.take(40);
-                hops = r.number<std::uint32_t>();
-            } else {
-                hops = records[id].stale_hops;
-            }
+            const auto hops = stale_hops(id);
             if (!hops) continue;
             const auto raw = hits[i].score;
-            hits[i].score -= std::abs(raw) * 0.6f * std::ldexp(1.0f, -static_cast<int>(std::min(hops - 1, 24u)));
+            hits[i].score = penalize(raw, hops);
             if (hops != 1 || raw <= 0) continue;
             const auto successor = [&](Id node) {
                 if (!mapped_index) return records[node].superseded_by;
@@ -1361,7 +1364,7 @@ struct Engine::Impl {
                 if (by == id) return;
                 if (!allow_unmatched && !positions.contains(by)) return;
                 const auto [pos, inserted] = positions.emplace(by, hits.size());
-                if (inserted) hits.push_back({by, raw * 0.95f});
+                if (inserted) hits.push_back({by, penalize(raw * 0.95f, stale_hops(by))});
                 const auto replacement = hits[pos->second].score;
                 hits[i].score = std::min(hits[i].score, replacement - 0.1f * std::abs(replacement));
             };
