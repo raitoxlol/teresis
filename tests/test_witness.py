@@ -64,6 +64,13 @@ class WitnessTests(unittest.TestCase):
         self.assertEqual(result["witnesses"], [head.id, tail.id])
         self.assertEqual(result["items"][1]["content"], "Blue Otter Based in Lisbon.")
 
+    def test_excluded_episodes_do_not_fill_the_candidate_pool(self):
+        head = self.store.remember("The compiler uses a checked manifest for deployment.", scope="work")
+        for i in range(80):
+            self.put(f"compiler {i}", key=f"log/{i}")
+        result = recall_evidence(self.store.project("work"), "compiler")
+        self.assertEqual([row["id"] for row in result["items"]], [head.id])
+
     def test_reference_outside_shortlist_with_no_query_terms(self):
         head = self.put("The in-house compiler is maintained by Blue Otter.")
         tail = self.put("Blue Otter\nA cooperative based in Lisbon.")

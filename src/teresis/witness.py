@@ -13,6 +13,8 @@ from .memory import Memory
 from .project import Project
 from .store import MemoryStore
 
+_EXCLUDED = ("episode", "candidate", "capture")
+
 
 def _terms(s: str) -> set[str]:
     return {text.porter_stem(t) for t in text.tokens(s)}
@@ -54,7 +56,8 @@ def recall_evidence(project: Project, query: str, *, k: int = 5) -> dict:
         view = ScopeFacts(store, scope, bulk=True)
         index = _WitnessIndex(store, scope, view=view)
         rest = []
-        base = store.recall(query, scope=scope, inherit=False, k=k, touch=False, lexical_only=True, rest=rest)
+        base = store.recall(query, scope=scope, inherit=False, k=k, touch=False,
+                            lexical_only=True, exclude_kinds=_EXCLUDED, rest=rest)
         # A tag or a private search suffix alone cannot justify quoting a hit.
         terms = _terms(query)
         anchors = [m for m in base + rest if m.id in index.rows
@@ -70,7 +73,8 @@ class _WitnessIndex:
     """One immutable snapshot. Only the offline benchmark uses unprojected rows."""
 
     def __init__(self, store: MemoryStore, scope: str, *, as_of: float | None = None, view: ScopeFacts | None = None):
-        rows = store.recall(scope=scope, inherit=False, as_of=as_of, k=10_001, touch=False)
+        rows = store.recall(scope=scope, inherit=False, as_of=as_of, k=10_001, touch=False,
+                            exclude_kinds=_EXCLUDED if view is not None else None)
         if len(rows) > 10_000:
             raise ValueError("snapshot exceeds prototype capacity")
         self.revisions = {}
