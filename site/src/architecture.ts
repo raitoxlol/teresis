@@ -1,4 +1,4 @@
-// The single-file SQLite architecture on main, after the v0.7.0 release. Every number is copied
+// SQLite and experimental mmap benchmarks. Every number is copied
 // from a write-up in bench/ at the revision it names, or from a script anyone can rerun. Do not add
 // a number here without the file it comes from, and keep each harness in its own table.
 
@@ -7,6 +7,8 @@ import {GITHUB} from './data';
 const BLOB = `${GITHUB}/blob/main`;
 
 export const SOURCES = {
+  calibrated: `${BLOB}/bench/locomo_hybrid_gap.md`,
+  mmap: `${BLOB}/bench/mmap_engine.md`,
   hybrid: `${BLOB}/bench/locomo_hybrid.md`,
   graph: `${BLOB}/bench/locomo_graph.md`,
   consolidation: `${BLOB}/bench/locomo_consolidation.md`,
@@ -55,10 +57,45 @@ export type ArchTable = {
   note: string;
   source: {label: string; href: string};
   /** id of the REPRO block that reruns this table */
-  repro: string;
+  repro?: string;
 };
 
 export const ARCH_TABLES: ArchTable[] = [
+  {
+    id: 'calibrated-hybrid',
+    title: 'Calibrated SQLite hybrid on LoCoMo10',
+    columns: ['Configuration', 'All 10 conversations', 'Held-out 5–9', 'Median query'],
+    rows: [
+      {label: 'BGE-small, before calibration', cells: ['1,125/1,536 (73.24%)', '565/776 (72.81%)', '21.20 ms']},
+      {label: 'BGE-small, with calibration', teresis: true, cells: ['1,160/1,536 (75.52%)', '577/776 (74.36%)', '21.10 ms']},
+    ],
+    note: 'Paired offline run of production SQLite hybrid on the same snapshots, with live query encoding and the normal deadline. A hit is at least one exact gold turn in the top five. The only change was subtracting the mean visible cosine score before normalizing the dense contribution. This calibration is on main and shipped in 0.7.1.',
+    source: {label: 'bench/locomo_hybrid_gap.md', href: SOURCES.calibrated},
+  },
+  {
+    id: 'mmap-scale',
+    title: 'Experimental mmap engine at 50,000 records',
+    columns: ['Backend', 'Median / p95 recall', 'Disk after clean close', 'Process-crash recovery'],
+    rows: [
+      {label: 'SQLite NORMAL', cells: ['1,280.668 / 1,575.050 ms', '133.39 MiB', '2.34 ms']},
+      {label: 'Native hybrid mmap', teresis: true, cells: ['24.5 / 53.0 ms', '23.9 MiB', '732.58 ms']},
+    ],
+    note: 'The opt-in Linux/C++20 engine stores text, vectors and evidence edges in one `.teresis` file. This run used 50,000 synthetic records with shared lexical terms and deterministic fixture vectors. Latency is end to end on this workload, not a general speedup. mmap rebuilds metadata and postings on open; recovery measured a process crash, not power loss. Build from main: the 0.7.1 package does not include this engine and SQLite remains the default.',
+    source: {label: 'bench/mmap_engine.md', href: SOURCES.mmap},
+  },
+  {
+    id: 'mmap-retrieval',
+    title: 'Experimental mmap retrieval on LoCoMo10 and RULER',
+    columns: ['Top-five retrieval', 'SQLite + BGE-small', 'Native hybrid + BGE-small'],
+    rows: [
+      {label: 'LoCoMo10', cells: ['1,150/1,536', '1,120/1,536 (72.9%)']},
+      {label: 'LoCoMo10, held-out 5–9', cells: ['572/776', '554/776']},
+      {label: 'MemoryAgentBench RULER QA1', cells: ['96/100', '99/100']},
+      {label: 'MemoryAgentBench RULER QA2', cells: ['58/100', '66/100']},
+    ],
+    note: 'In this separate offline run, native hybrid retrieved fewer exact gold LoCoMo turns than its paired SQLite baseline and more answer spans on both RULER contexts. RULER counts an answer alias in the top five, not a generated answer. These are end-to-end configurations with different ranking logic; this is not the paired SQLite calibration run.',
+    source: {label: 'bench/mmap_engine.md', href: SOURCES.mmap},
+  },
   {
     id: 'offline-hybrid',
     title: 'Offline hybrid retrieval on LoCoMo',
@@ -67,7 +104,7 @@ export const ARCH_TABLES: ArchTable[] = [
       {label: 'Lexical, no model', cells: ['1,078/1,536 (70.18%)', '532/776 (68.56%)', '9.80 / 13.42 ms', '51.06 MiB']},
       {label: 'Hybrid, BGE-small ONNX', teresis: true, cells: ['1,181/1,536 (76.89%)', '587/776 (75.64%)', '10.70 / 15.57 ms', '302.02 MiB']},
     ],
-    note: 'recall_any@5 over exact gold dialogue turns, 1,536 questions. Fusion settings were chosen on conversations 0–4 only; 5–9 were held out. The 50 ms deadline sent 3 of 1,536 queries to lexical fallback. Four-vCPU Xeon, CPU only, run inside a network namespace with no route out. This is the benchmark prototype at revision 3aa40d42. The production store on main uses the same blend and deadline; its run has no result file in the repository yet, so it is not shown here.',
+    note: 'recall_any@5 over exact gold dialogue turns, 1,536 questions. Fusion settings were chosen on conversations 0–4 only; 5–9 were held out. The 50 ms deadline sent 3 of 1,536 queries to lexical fallback. Four-vCPU Xeon, CPU only, run inside a network namespace with no route out. This is the benchmark prototype at revision 3aa40d42, not production SQLite hybrid.',
     source: {label: 'bench/locomo_hybrid.md', href: SOURCES.hybrid},
     repro: 'repro-hybrid',
   },
@@ -195,7 +232,7 @@ python -m teresis branch diff codex/task-43 --scope project/atlas
 python -m teresis branch merge codex/task-43 --scope project/atlas
 python -m teresis recall "release checksum" -s project/atlas
 SH`,
-    note: 'The first recall prints only the signed-bundles fact because the checksum is still on the branch. After the merge, recall lists both. Branches are on main and not in the 0.7.0 wheel.',
+    note: 'The first recall prints only the signed-bundles fact because the checksum is still on the branch. After the merge, recall lists both. Branches are included in 0.7.1.',
     source: SOURCES.branches,
   },
 ];
@@ -213,7 +250,11 @@ export const BENCH_FAQ: QA[] = [
   },
   {
     q: 'How much does hybrid retrieval improve LoCoMo recall?',
-    a: 'In the benchmark prototype, recall_any@5 rose from 1,078 to 1,181 of 1,536 questions (70.18% to 76.89%), and from 532 to 587 of 776 on held-out conversations 5–9. Median query time went from 9.80 ms to 10.70 ms and peak RSS from 51.06 MiB to 302.02 MiB.',
+    a: 'In the paired production run with local BGE-small, calibrating the SQLite hybrid scores lifted LoCoMo10 recall_any@5 from 73.24% to 75.52% (1,160 of 1,536 questions). The separate 76.89% result is from the benchmark prototype, not the production store.',
+  },
+  {
+    q: 'Does Teresis 0.7.1 include the mmap engine?',
+    a: 'No. The experimental Linux/C++20 engine is an opt-in Python API built from a source checkout of main. SQLite remains the default for the CLI, MCP, Hermes and MemoryStore.',
   },
   {
     q: 'Does the evidence graph or belief revision call an LLM?',

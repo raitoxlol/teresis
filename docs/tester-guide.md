@@ -1,4 +1,4 @@
-# Teresis 0.7.0 Tester Guide
+# Teresis 0.7.1 Tester Guide
 
 Teresis is a local, zero-dependency SQLite memory store for AI agents (Hermes Agent, Claude Code, Codex, Cursor, HTTP API, CLI, and two-way Obsidian vault sync). No cloud service or LLM calls on write are required.
 
@@ -9,7 +9,7 @@ Requires Python 3.10 or later. Use an empty directory for these checks.
 ```sh
 python3 -m venv .venv-teresis
 source .venv-teresis/bin/activate
-python -m pip install https://github.com/raitoxlol/teresis/releases/download/v0.7.0/teresis-0.7.0-py3-none-any.whl
+pip install teresis
 teresis --version
 ```
 

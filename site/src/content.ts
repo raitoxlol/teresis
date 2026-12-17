@@ -28,8 +28,8 @@ export const HOME_FAQ = [
   },
   {
     q: 'Can Teresis run hybrid search fully offline?',
-    a: 'Yes, from a source checkout of `main`. Set `TERESIS_EMBED=fastembed` with BGE-small ONNX files staged on disk. Dense hits that miss the 50 ms deadline are dropped and the SQLite lexical results stand. In the repository LoCoMo test, recall_any@5 rose from 70.18% to 76.89%.',
-    link: {label: 'See the offline benchmarks', href: 'benchmarks#architecture'},
+    a: 'Yes. Set `TERESIS_EMBED=fastembed` with BGE-small ONNX files staged on disk. Dense hits that miss the 50 ms deadline are dropped and the SQLite lexical results stand. In the paired production benchmark, calibration lifted LoCoMo10 top-five recall from 73.24% to 75.52%.',
+    link: {label: 'See the calibrated hybrid benchmark', href: 'benchmarks#calibrated-hybrid'},
   },
 ];
 
@@ -51,7 +51,7 @@ export const FAQ: {q: string; a: string; link?: {label: string; href: string}}[]
   },
   {
     q: 'How do I install Teresis, and is it on PyPI?',
-    a: 'Install the GitHub wheel with uv for the CLI or with pip in a virtual environment for Python. Homebrew and the Hermes catalog can ship different versions. Teresis is not on PyPI.',
+    a: 'Teresis 0.7.1 is on PyPI. Run `pip install teresis` in a Python virtual environment or `uv tool install teresis` for the CLI. Homebrew and the Hermes catalog can ship different versions.',
     link: {label: 'Install the Python library and try a correction', href: `${GUIDE}#python`},
   },
   {

@@ -1,7 +1,8 @@
 # Using Teresis
 
 The full reference for the CLI, the memory inspector, Hermes, MCP, HTTP, Python, embeddings and maintenance.
-Start with the [README](../README.md) for installation. See the [0.7.0 release](https://github.com/raitoxlol/teresis/releases/tag/v0.7.0) and [changelog](../CHANGELOG.md).
+Start with the [README](../README.md) for installation. See [Teresis 0.7.1 on PyPI](https://pypi.org/project/teresis/0.7.1/),
+the [GitHub release](https://github.com/raitoxlol/teresis/releases/tag/v0.7.1) and [changelog](../CHANGELOG.md).
 
 Contents: [CLI basics](#using-teresis) · [Resume and Ask](#return-to-a-project) · [Memory Studio](#inspect-it-teresis-ui) · [Setup and doctor](#wire-every-agent-at-once-teresis-setup--teresis-doctor) ·
 [Entities](#entities-and-multi-hop-recall) · [Relations](#typed-relations) · [Sync](#sync-between-machines-teresis-sync) ·
@@ -659,7 +660,7 @@ args = ["serve", "--scope", "global"]
 ```
 
 Without a persistent install, use `"command": "uvx"` with
-`"args": ["--from", "https://github.com/raitoxlol/teresis/releases/download/v0.7.0/teresis-0.7.0-py3-none-any.whl", "teresis", "serve", "--scope", "global"]`.
+`"args": ["teresis", "serve", "--scope", "global"]`.
 
 Development, from a checkout:
 
@@ -911,13 +912,13 @@ operating system choose a free port. Teresis prints the address when it starts.
 ## Python
 
 Install Teresis into the Python environment that runs your code. CLI tools installed by uv or Homebrew
-have their own environments. Teresis is not on PyPI. With Python 3.10 or later, run these
+have their own environments. With Python 3.10 or later, run these
 commands in a new directory on macOS or Linux.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install "https://github.com/raitoxlol/teresis/releases/download/v0.7.0/teresis-0.7.0-py3-none-any.whl"
+python -m pip install teresis
 ```
 
 Save a fact, then correct it using the same key and scope. The example uses a local test file.
@@ -1000,7 +1001,7 @@ Local reports including `get`, `timeline`, `history`, `resume`, `ask`, `changes`
 ## Optional local reranker
 
 ```bash
-pip install "git+https://github.com/raitoxlol/teresis.git#egg=teresis[rerank]"
+pip install "teresis[rerank]"
 export TERESIS_RERANK=fastembed TERESIS_RERANK_MODEL=Xenova/ms-marco-MiniLM-L-6-v2
 ```
 

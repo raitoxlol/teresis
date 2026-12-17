@@ -4,6 +4,7 @@ Every number here comes from a script in [`bench/`](../bench) with its result fi
 [`bench/results/`](../bench/results). The [README](../README.md) shows the short version.
 
 - [Benchmarks at a glance](#benchmarks-at-a-glance)
+- [Calibrated hybrid and experimental mmap](#calibrated-hybrid-and-experimental-mmap)
 - [Fair multi-provider benchmark](#fair-multi-provider-benchmark)
 - [LongMemEval](#head-to-head-longmemeval) · [LoCoMo retrieval](#head-to-head-locomo) · [LoCoMo answers](#locomo-answer-accuracy-mem0-paper-method)
 - [Corrections](#corrections) · [Integrity](#integrity-does-memory-stay-honest) · [200-fact E2E](#head-to-head-200-fact-e2e-including-llm-backed-mem0-infertrue)
@@ -29,6 +30,25 @@ with no model scored 71.36 in one run of the mem0 paper's method, against 66.88 
 paper, 2025; Mem0 now self-reports 92.5). The 66.88 is quoted from the paper, not re-run here. The
 92.5 is Mem0's own figure for its 2026 platform, from its own harness with an answer model it does
 not state.
+
+## Calibrated hybrid and experimental mmap
+
+In the [paired offline LoCoMo10 run](../bench/locomo_hybrid_gap.md), calibrated production
+SQLite hybrid with local BGE-small found at least one exact gold turn in the top five for
+**1,160/1,536 questions (75.52%)**, up from **1,125/1,536 (73.24%)** with the same snapshots and
+encoder but without cosine background subtraction. Held-out conversations 5–9 went from
+565/776 to 577/776 and overall median query time was 21.10 ms with calibration.
+The calibration is on `main` and is included in the [0.7.1 tag](https://github.com/raitoxlol/teresis/tree/v0.7.1).
+
+The opt-in Linux/C++20 [mmap engine](mmap-engine.md) is on `main` after 0.7.1.
+In the [native hybrid benchmark](../bench/mmap_engine.md), it measured **24.5 ms median recall**
+and **23.9 MiB on disk** after clean close at 50,000 synthetic records. For comparison, the
+SQLite NORMAL baseline in that run measured 1,280.668 ms and 133.39 MiB; it reopened after a process
+crash in 2.34 ms versus 732.58 ms for native hybrid, which rebuilds metadata and postings.
+Separate native retrieval runs found an exact gold turn in the top five for **1,120/1,536
+LoCoMo10 questions (72.9%)** and a top-five answer alias for **99/100 RULER QA1** and **66/100
+RULER QA2** questions. These are retrieval scores, not generated answers, and use a different
+run from the calibration comparison. SQLite remains the default.
 
 ## Fair multi-provider benchmark
 

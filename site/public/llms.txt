@@ -6,7 +6,7 @@
 
 - [Teresis overview and installation](https://www.raitox.tech/teresis) shows the Hermes Agent setup on macOS and Linux.
 - [Full text reference](https://www.raitox.tech/teresis/llms-full.txt) covers setup, scope rules, MCP tools, costs and tests.
-- [Teresis CLI v0.7.0](https://github.com/raitoxlol/teresis/releases/tag/v0.7.0) was released on 2026-12-13. Check [latest release](https://github.com/raitoxlol/teresis/releases/latest) for updates.
+- [Teresis 0.7.1 on PyPI](https://pypi.org/project/teresis/0.7.1/) (2026-12-17): run `pip install teresis` in a Python virtual environment. See the [GitHub release](https://github.com/raitoxlol/teresis/releases/tag/v0.7.1).
 - [Hermes marketplace](https://hermesagent.com/marketplace/teresis) lists the community plugin at its own reviewed version.
 - [Teresis on GitHub](https://github.com/raitoxlol/teresis) has the source, license and quickstart.
 
@@ -23,13 +23,13 @@
 - [Open-source local alternatives to Mem0, Zep and Basic Memory](https://www.raitox.tech/teresis/alternatives) Choose by workflow and see the separate offline LoCoMo10 results.
 - [How well does it retrieve facts?](https://www.raitox.tech/teresis/benchmarks) See retrieval, answer accuracy and correction tests with their limitations.
 - [Does hybrid retrieval work offline?](https://www.raitox.tech/teresis/benchmarks#architecture) Yes, on `main`: a local BGE-small ONNX encoder with a 50 ms deadline, after which SQLite lexical results stand.
-- [How do I rerun the benchmarks?](https://www.raitox.tech/teresis/benchmarks#reproduce) Pinned data and model hashes plus the exact commands for each table.
+- [How do I rerun the benchmarks?](https://www.raitox.tech/teresis/benchmarks#reproduce) Pinned data and model hashes, commands and linked methods.
 
 ## Primary documentation
 
 - [Hermes Agent](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#hermes-agent) covers profiles, note import and conversation capture.
 - [Setup and doctor](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#wire-every-agent-at-once-teresis-setup--teresis-doctor) covers launchers and database paths.
-- [Python](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#python) shows how to install from GitHub and use MemoryStore. Teresis is not on PyPI.
+- [Python](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#python) shows how to install from PyPI and use MemoryStore.
 - [Benchmark methods](https://github.com/raitoxlol/teresis/blob/main/docs/benchmarks.md) and [result files](https://github.com/raitoxlol/teresis/tree/main/bench/results) document the measurements.
 
 ## Project memory in Teresis 0.7
@@ -40,11 +40,16 @@
 - `teresis ask` quotes current records with citations and flags possible conflicts. `teresis resume` and `teresis changes` can produce Markdown handovers. Use `teresis citations` to check saved versions.
 - Named clients can track checkpoint changes, review another agent's work and check which decisions depend on a source.
 
-## Single-file SQLite architecture on main (after 0.7.0)
+## Single-file SQLite architecture
 
-These features are in a source checkout of `main`, not in the 0.7.0 wheel. Numbers are recall_any@5 on LoCoMo10 (1,536 questions; conversations 5–9 held out from tuning) from the write-up each line links.
+SQLite remains the default in 0.7.1 and on `main`. LoCoMo10 recall_any@5 counts questions with at least one exact gold turn in the top five; compare only within the linked run.
 
 - Offline hybrid retrieval: SQLite lexical search plus an optional local BGE-small ONNX encoder (`TERESIS_EMBED=fastembed`, CPU, no network). Dense hits later than `vector_deadline_ms` (50 ms) are dropped and the lexical order stands. Benchmark prototype: 1,078 → 1,181 of 1,536 (70.18% → 76.89%); held-out 532 → 587 of 776; median query 9.80 → 10.70 ms; 3 of 1,536 queries fell back. [locomo_hybrid.md](https://github.com/raitoxlol/teresis/blob/main/bench/locomo_hybrid.md)
+- Calibrated production hybrid on `main` and in 0.7.1: 1,125/1,536 (73.24%) → 1,160/1,536 (75.52%) with local BGE-small and cosine background subtraction. This is a separate paired run, not the prototype or a provider comparison. [locomo_hybrid_gap.md](https://github.com/raitoxlol/teresis/blob/main/bench/locomo_hybrid_gap.md)
 - Evidence graph and belief revision: writes add `derived`/`depends` edges by rule, with zero LLM calls. Memories built on a superseded, forgotten or corrected fact are ranked below the current fact. Downstream revision suite: 7/15 → 15/15; correction suites unchanged. Graph propagation is off by default because it lowered hybrid recall from 1,181 to 1,174. [locomo_graph.md](https://github.com/raitoxlol/teresis/blob/main/bench/locomo_graph.md)
 - Memory branches: `teresis branch fork|remember|recall|diff|merge|rollback|delete`, or the `memory_branch` MCP tool, in the same SQLite file. Claude Code, Codex and Hermes can each work on a branch such as `codex/task-43`; writes stay out of main recall until merge, which can be gated by recall probes. [memory-branches.md](https://github.com/raitoxlol/teresis/blob/main/docs/memory-branches.md)
 - Idle consolidation: opt-in `run_idle_consolidation()` links related memories in 16-row slices under a 50 ms soft deadline with no encoder, LLM or network call. On 10 LoCoMo databases it wrote 35,190 bridge edges in 22.65 s of active work at 26.89 MiB peak RSS; recall moved from 1,114 to 1,115 of 1,536, so it stays off by default. [locomo_consolidation.md](https://github.com/raitoxlol/teresis/blob/main/bench/locomo_consolidation.md)
+
+## Experimental mmap on main
+
+- The Linux/C++20 `.teresis` engine is an opt-in source build, not part of 0.7.1. Native hybrid measured 24.5 ms median recall and 23.9 MiB on disk at 50,000 synthetic records. Separate top-five retrieval runs scored 72.9% on LoCoMo10 (1,120/1,536), 99/100 on RULER QA1 and 66/100 on QA2 (answer-span retrieval, not generated answers). It reopened more slowly after a process crash than the paired SQLite baseline. [Benchmark report](https://github.com/raitoxlol/teresis/blob/main/bench/mmap_engine.md) · [Build and limitations](https://github.com/raitoxlol/teresis/blob/main/docs/mmap-engine.md)
