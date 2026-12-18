@@ -47,6 +47,8 @@ def run(args):
                 result = {"records": len(store), "quarantined_bytes": store.quarantined_bytes}
                 lines = [f"{result['records']} records; {result['quarantined_bytes']} quarantined bytes"]
             else:
+                if store.quarantined_bytes:
+                    raise RuntimeError(".teresis store is read-only after quarantine")
                 store.checkpoint()
                 result, lines = {"status": "checkpointed"}, ["checkpointed"]
     except (ImportError, OSError, ValueError, RuntimeError) as exc:

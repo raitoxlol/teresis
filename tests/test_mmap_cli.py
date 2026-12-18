@@ -60,6 +60,27 @@ class MmapCliTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes()[:8], b"TERESIS2")
 
     @unittest.skipUnless(find_spec("teresis._mmap_native"), "optional C++ extension is not built")
+    def test_checkpoint_refuses_a_quarantined_store(self):
+        from teresis.mmap_store import MmapStore
+
+        with MmapStore(self.path) as store:
+            store.add("kept")
+            start = self.path.stat().st_size
+            store.add("damaged")
+            store.add("intact successor")
+        blob = bytearray(self.path.read_bytes())
+        blob[start] ^= 0xff
+        blob[start + 4] ^= 0xff
+        self.path.write_bytes(blob)
+
+        result = self.cli("mmap", "checkpoint", "--json", mmap_db=self.path)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("read-only after quarantine", result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.path.read_bytes(), blob)
+        self.assertEqual(self.path.with_suffix(".teresis.recovery").read_bytes(), blob[start:])
+
+    @unittest.skipUnless(find_spec("teresis._mmap_native"), "optional C++ extension is not built")
     def test_mmap_does_not_use_sqlite_config_or_create_a_file_on_recall(self):
         result = self.cli("mmap", "remember", "example")
         self.assertEqual(result.returncode, 1)
