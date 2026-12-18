@@ -79,6 +79,8 @@ to run a tool. `pending()` starts from all stale, unsuperseded results.
 These operations load the graph from a checkpoint if necessary. They fail
 rather than truncate above `limit` distinct steps (default 10,000). This
 bounds the returned node count, not the cost of text search or edge count.
+`refresh` accepts the same limit and checks it before invoking any tool.
+Internal input validation and cache lookups check the whole dependency graph.
 
 **Reading the plan.** Goals and each step's ordered inputs are pairs of
 (recorded ID, latest ID). Only DERIVES supplies required inputs. The engine

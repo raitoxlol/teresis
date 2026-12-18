@@ -55,7 +55,8 @@ PYBIND11_MODULE(_mmap_native, module) {
         .def("get", &Engine::get, py::arg("id"))
         .def("lookup", &Engine::lookup, py::arg("key"))
         .def("compute", &Engine::compute, py::arg("key"), py::arg("inputs"), py::arg("tool"))
-        .def("refresh", &Engine::refresh, py::arg("goals"), py::arg("tools"), py::arg("budget"))
+        .def("refresh", &Engine::refresh, py::arg("goals"), py::arg("tools"), py::arg("budget"),
+             py::arg("limit") = 10000)
         .def("resume", &Engine::resume, py::arg("goals"), py::arg("limit") = 10000)
         .def("focus", &Engine::focus, py::arg("text"), py::arg("k") = 1, py::arg("limit") = 10000)
         .def("pending", &Engine::pending, py::arg("limit") = 10000)

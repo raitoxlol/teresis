@@ -82,10 +82,12 @@ class MmapStoreTests(unittest.TestCase):
             new = store.add("Rome", key="city")
             calls.clear()
             tools = dict.fromkeys(["route", "left", "right", "stable", "ticket"], join)
+            with self.assertRaisesRegex(ValueError, "limit"):
+                store.refresh([goal], tools, budget=1, limit=6)
             store.refresh([goal], tools, budget=0)
             store.refresh([goal], {"ticket": join}, budget=20)
             self.assertFalse(calls)
-            store.refresh([goal], tools, budget=1)
+            store.refresh([goal], tools, budget=1, limit=7)
             self.assertEqual(calls, [[new]])
             store.checkpoint()
 

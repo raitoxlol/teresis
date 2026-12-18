@@ -1708,7 +1708,7 @@ void Engine::check_inputs(const std::vector<Id>& inputs, const std::string& key,
         throw std::invalid_argument("duplicate input");
     if (repair) {
         if (!key.empty()) throw std::invalid_argument("repair inherits the original key");
-        const auto plan = resume({repair});
+        const auto plan = resume({repair}, size());
         if (plan.goals.front().second != repair || plan.steps.back().state != StepState::ready)
             throw std::invalid_argument("step is not ready for repair");
         std::vector<Id> expected;
@@ -1716,7 +1716,7 @@ void Engine::check_inputs(const std::vector<Id>& inputs, const std::string& key,
         if (expected != inputs) throw std::invalid_argument("repair inputs changed; resume again");
     } else {
         if (!key.empty() && s.keys.contains(key)) throw std::invalid_argument("derive requires a new key");
-        const auto plan = resume(inputs);
+        const auto plan = resume(inputs, size());
         for (const auto& [original, current] : plan.goals)
             if (original != current) throw std::invalid_argument("input superseded; resume again");
         for (const auto& step : plan.steps)
@@ -1768,7 +1768,7 @@ Id Engine::compute(const std::string& key, const std::vector<Id>& inputs, const 
     if (key.empty()) throw std::invalid_argument("compute requires a key");
     const auto existing = lookup(key);
     if (existing && !impl_->records[existing].stale_hops) {
-        const auto plan = resume({existing});
+        const auto plan = resume({existing}, size());
         const auto& step = plan.steps.back();
         if (step.state != StepState::current) throw std::invalid_argument("cached result blocked");
         std::vector<Id> expected;
@@ -1781,8 +1781,8 @@ Id Engine::compute(const std::string& key, const std::vector<Id>& inputs, const 
 }
 
 Plan Engine::refresh(const std::vector<Id>& goals, const std::unordered_map<std::string, Tool>& tools,
-                     std::size_t budget) {
-    const auto plan = resume(goals);
+                     std::size_t budget, std::size_t limit) {
+    const auto plan = resume(goals, limit);
     // The exclusive opener and the callback write guard keep this schedule
     // valid. Only our own completed steps may change its input IDs.
     std::unordered_map<Id, Id> available;
@@ -1806,7 +1806,7 @@ Plan Engine::refresh(const std::vector<Id>& goals, const std::unordered_map<std:
         available.emplace(step.id, execute(handler->second, key, inputs, step.id));
         --budget;
     }
-    return resume(goals);
+    return resume(goals, limit);
 }
 
 Node Engine::get(Id id) const {

@@ -106,9 +106,10 @@ class MmapStore:
 
     def refresh(
         self, goals: Sequence[int], tools: Mapping[str, Callable[[list[Node]], str]], *, budget: int,
+        limit: int = 10000,
     ) -> Plan:
         """Repair reachable stale results using only supplied local tools, up to budget calls."""
-        return self._open().refresh(goals, tools, budget)
+        return self._open().refresh(goals, tools, budget, limit)
 
     def focus(self, text: str, k: int = 1, *, limit: int = 10000) -> Plan:
         """Resume the best distinct goal lineages, matching even their old wording."""

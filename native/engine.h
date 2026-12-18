@@ -80,7 +80,7 @@ public:
     Id lookup(const std::string& key) const;
     Id compute(const std::string& key, const std::vector<Id>& inputs, const Tool& tool);
     Plan refresh(const std::vector<Id>& goals, const std::unordered_map<std::string, Tool>& tools,
-                 std::size_t budget);
+                 std::size_t budget, std::size_t limit = 10000);
 
 private:
     void check_inputs(const std::vector<Id>& inputs, const std::string& key, Id repair) const;
