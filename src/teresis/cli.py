@@ -18,6 +18,7 @@ from . import __version__
 from . import clients as _clients
 from . import dream
 from . import lessons as _lessons
+from . import mmap_cli
 from . import project_cli
 from . import rendering as _rendering
 from .branches import RecallProbe
@@ -635,6 +636,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="use owner-granted scopes for direct memory and vault commands")
     p.add_argument("--version", action="version", version=f"teresis {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
+    mmap_cli.add_parser(sub)
 
     branch = sub.add_parser("branch", help="stage and merge isolated memory writes", parents=[common])
     actions = branch.add_subparsers(dest="branch_cmd", required=True)
@@ -1041,6 +1043,8 @@ def main(argv: list[str] | None = None) -> int:
             p.error("--limit cannot be used with --reopen")
         if args.limit is None:
             args.limit = 20
+    if args.cmd == "mmap":
+        return mmap_cli.run(args)
     if args.cmd == "bench":
         from .bench import main as bench_main
 

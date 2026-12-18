@@ -1,21 +1,45 @@
-# Experimental mmap engine
+# C++ mmap engines
 
-Teresis still defaults to SQLite (`teresis.MemoryStore`, CLI, MCP and Hermes).
-The opt-in Linux/C++20 prototype is on `main` after the 0.7.1 release.
-It is a separate Python API, not a drop-in
-replacement or a migration format. It stores text, vectors and graph edges in
-one `.teresis` file, with no background worker, model, or network access.
+Teresis 0.8.0 offers the opt-in C++20 mmap v1 engine for Linux. It stores
+text, vectors and graph edges in one `.teresis` file, without a background
+worker, model or network access. SQLite remains the default for
+`teresis.MemoryStore`, normal CLI commands, Studio, MCP and Hermes. A
+`.teresis` file is not a SQLite database or a migration format.
 
-From a source checkout, build the optional extension with a C++20 compiler:
+## Install and select v1
+
+For the 0.8.0 release, pip selects a native wheel when one matches the
+environment. The native wheels target `manylinux_2_28` for CPython 3.10–3.14
+(not free-threaded) on Linux x86-64 and AArch64. Other environments have a
+pure-Python wheel.
+Installing a native wheel does not switch any existing stores to mmap.
+
+Source installs are pure Python by default. To build the optional extension
+from a checkout, use CPython on Linux with a C++20 compiler:
 
 ```sh
-python -m pip install 'setuptools>=77' pybind11
-TERESIS_BUILD_MMAP=1 python -m pip install --no-build-isolation .
+TERESIS_BUILD_MMAP=1 python -m pip install .
 ```
 
-## Episodic v2
+To opt in on the CLI, use the `mmap` command with its own file:
 
-`EpisodicStore` opts into a separate file format. Start with a new file;
+```sh
+teresis mmap remember "Atlas uses port 6600" --key atlas.port --db ./atlas.teresis
+TERESIS_MMAP_DB=./atlas.teresis teresis mmap recall "Atlas port" --json
+teresis mmap checkpoint --db ./atlas.teresis
+```
+
+`--db` overrides `TERESIS_MMAP_DB`. The mmap command does not read
+`TERESIS_DB`. Use `teresis mmap stats` to see the record count and any
+quarantined bytes. CLI recall is lexical; use the [Python API](#mmap-v1-python-api)
+to supply vectors or graph evidence. If the extension is unavailable,
+`teresis mmap` fails with installation guidance rather than opening SQLite.
+Open the file from only one process at a time, including for recall.
+
+## Experimental episodic v2
+
+`EpisodicStore` is experimental and available only through Python. It opts
+into a separate file format. Start with a new file;
 `MmapStore` still reads and writes the existing format and neither API opens
 the other's files. `MemoryStore`, CLI, MCP and Hermes still use SQLite.
 
@@ -60,7 +84,7 @@ with EpisodicStore("episodes.teresis") as store:
 
 See the [offline v2 comparison](../bench/mmap_episodic.md).
 
-## Existing mmap engine
+## Mmap v1 Python API
 
 ```python
 from teresis.mmap_store import Evidence, MmapStore, Relation
@@ -127,7 +151,7 @@ with MmapStore("memory.teresis") as store:
   durable on filesystems that honor these sync operations.
 - The file is append-only, with no compaction, deletion, secret scrubbing or
   multi-tenant isolation. The caller must handle those policies before writing.
-  Do not modify, rename or truncate the file while it is open. The prototype was
+  Do not modify, rename or truncate the file while it is open. The engine was
   tested with process crashes, not physical power-loss or storage faults.
 
 In the [offline native hybrid benchmarks](../bench/mmap_engine.md), median recall was
@@ -143,6 +167,6 @@ Run the native and Python tests from the checkout:
 mkdir -p build
 g++ -std=c++20 -O3 -Wall -Wextra -Werror -o build/test_engine native/engine.cpp native/test_engine.cpp
 unshare -Urn build/test_engine
-TERESIS_BUILD_MMAP=1 python setup.py build_ext --inplace
-unshare -Urn env PYTHONPATH=src python -m unittest discover -s tests -p 'test_mmap_store.py' -v
+TERESIS_BUILD_MMAP=1 python -m pip install -e .
+unshare -Urn python -m unittest discover -s tests -p 'test_mmap*.py' -v
 ```

@@ -1,13 +1,10 @@
-import os
-import sys
-
 from setuptools import setup
+
+from _build_backend import build_mmap
 
 
 extensions = []
-if os.environ.get("TERESIS_BUILD_MMAP") == "1":
-    if sys.platform != "linux":
-        raise RuntimeError("the experimental mmap engine requires Linux")
+if build_mmap():
     from pybind11.setup_helpers import Pybind11Extension
 
     extensions.append(Pybind11Extension(

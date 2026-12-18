@@ -29,7 +29,7 @@ No API key, cloud account or model download is required. Saving a memory never c
 
 ## Quickstart
 
-Install [Teresis 0.7.1 from PyPI](https://pypi.org/project/teresis/0.7.1/) in a Python virtual environment:
+Install [Teresis from PyPI](https://pypi.org/project/teresis/) in a Python virtual environment:
 
 ```bash
 pip install teresis
@@ -37,7 +37,7 @@ teresis --version
 ```
 
 For an isolated CLI install, use `uv tool install teresis` and make sure the uv tools directory is on your PATH.
-See the [GitHub release](https://github.com/raitoxlol/teresis/releases/tag/v0.7.1) for release notes.
+See [GitHub releases](https://github.com/raitoxlol/teresis/releases) for release notes.
 Homebrew and the Hermes catalog ship independently.
 
 **Hermes Agent** can recall relevant facts before it replies. On a fresh CLI install, activation copies
@@ -182,10 +182,10 @@ methods and caveats are in **[docs/benchmarks.md](docs/benchmarks.md)**.
 in the top five for **75.52%** of LoCoMo10 questions (1,160/1,536), up from 73.24% in
 the paired run. [Method and results](bench/locomo_hybrid_gap.md).
 
-**Opt-in mmap on `main`.** The experimental Linux/C++20 `.teresis` engine measured
+**Opt-in C++ mmap v1.** The Linux/C++20 `.teresis` engine measured
 **24.5 ms median recall** and **23.9 MiB on disk** at 50,000 synthetic records. In separate
 retrieval runs, native hybrid scored **99/100 and 66/100** on RULER QA1 and QA2, and
-**72.9%** on LoCoMo10 (1,120/1,536). It is not in 0.7.1; SQLite remains the default.
+**72.9%** on LoCoMo10 (1,120/1,536). SQLite remains the default.
 [Benchmark and trade-offs](bench/mmap_engine.md).
 
 **Retrieval, like for like.** On LoCoMo's 1,536 questions, Teresis with no model at all finds the
@@ -225,8 +225,10 @@ and the [fair multi-provider run](docs/benchmarks.md#fair-multi-provider-benchma
 | CLI | [`teresis remember / recall / context / history`](docs/guide.md#using-teresis) |
 | Several machines | [`teresis sync`](docs/guide.md#sync-between-machines-teresis-sync) |
 
-The [experimental C++ mmap engine](docs/mmap-engine.md) is an opt-in Python API;
-SQLite remains the default.
+Teresis 0.8.0 packages the [C++20 mmap v1 engine](docs/mmap-engine.md) in compatible
+Linux wheels. On an install with the extension, use `teresis mmap remember "Atlas uses port 6600" --db atlas.teresis`
+or Python's `MmapStore` to opt in. SQLite remains the default even with the extension installed;
+the separate episodic v2 engine is experimental and Python-only.
 
 The standalone CLI uses `$TERESIS_DB` or the user data directory, usually
 `~/.local/share/teresis/memory.db`. The [guide](docs/guide.md) covers every command,

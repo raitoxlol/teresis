@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from os import PathLike, fsdecode
 from pathlib import Path
 from typing import Sequence
@@ -11,10 +12,13 @@ try:
 except ModuleNotFoundError as exc:
     if exc.name != "teresis._mmap_native":
         raise
-    raise ImportError(
-        "The mmap backend is optional. Install with TERESIS_BUILD_MMAP=1 "
-        "and --no-build-isolation after installing setuptools and pybind11."
-    ) from exc
+    message = "The optional C++ mmap extension is not installed."
+    if sys.platform == "linux" and sys.implementation.name == "cpython":
+        message += (" Install a compatible Linux wheel, or build from a source checkout with "
+                    "'TERESIS_BUILD_MMAP=1 python -m pip install .' and a C++20 compiler.")
+    else:
+        message += " The native engine requires CPython on Linux; SQLite is available without it."
+    raise ImportError(message) from exc
 
 __all__ = ["MmapStore", "EpisodicStore", "AnchorKind", "Edge", "Evidence", "Hit", "Node", "Relation"]
 

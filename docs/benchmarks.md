@@ -40,7 +40,8 @@ encoder but without cosine background subtraction. Held-out conversations 5–9 
 565/776 to 577/776 and overall median query time was 21.10 ms with calibration.
 The calibration is on `main` and is included in the [0.7.1 tag](https://github.com/raitoxlol/teresis/tree/v0.7.1).
 
-The opt-in Linux/C++20 [mmap engine](mmap-engine.md) is on `main` after 0.7.1.
+Teresis 0.8.0 packages the opt-in Linux/C++20 [mmap v1 engine](mmap-engine.md);
+SQLite remains the default.
 In the [native hybrid benchmark](../bench/mmap_engine.md), it measured **24.5 ms median recall**
 and **23.9 MiB on disk** after clean close at 50,000 synthetic records. For comparison, the
 SQLite NORMAL baseline in that run measured 1,280.668 ms and 133.39 MiB; it reopened after a process
