@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 from teresis import MemoryStore, clients
+from teresis.mcp import MAX_TOOL_OUTPUT_CHARS
 
 SCOPE = "project/atlas"
 QUERY = "Who approves the Nightingale rollout?"
@@ -115,6 +116,23 @@ class WitnessMCPTests(unittest.TestCase):
         self.assertFalse(self.data(checked)["all_current"])
         self.assertEqual(self.data(checked)["items"][1], {"position": 2, "status": "unavailable"})
         self.assertEqual([item["id"] for item in self.data(refreshed)["items"]], [head.id])
+
+    def test_oversized_joined_record_keeps_its_citation(self):
+        head = self.store.remember("The Nightingale rollout requires sign-off from Blue Otter.", scope=SCOPE)
+        content = "Priya is on call. " + "A cooperative based in Lisbon. " * 750
+        self.assertGreater(len(content), MAX_TOOL_OUTPUT_CHARS)
+        target = self.store.remember(content, scope=SCOPE, meta={"title": "Blue Otter"})
+
+        reply, = self.stdio("sender", (RECALL, {"query": QUERY}))
+        evidence = self.data(reply)
+        self.assertEqual(evidence["operator"], "reference")
+        self.assertEqual(evidence["witnesses"], [head.id, target.id])
+        self.assertLessEqual(len(reply["content"][0]["text"]), MAX_TOOL_OUTPUT_CHARS)
+        self.assertIn("[truncated,", evidence["items"][1]["content"])
+        refs = self.references(evidence)
+        self.assertEqual([ref["id"] for ref in refs], evidence["witnesses"])
+        checked, = self.stdio("receiver", (VERIFY, {"scope": SCOPE, "references": refs}))
+        self.assertTrue(self.data(checked)["all_current"])
 
     def test_recall_rejects_invalid_inputs_over_rpc(self):
         args = [{}, {"query": 42}, {"query": " "}, {"query": QUERY, "k": True}, {"query": QUERY, "k": 51},

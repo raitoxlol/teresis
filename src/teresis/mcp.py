@@ -105,6 +105,7 @@ TOOLS: list[dict[str, Any]] = [
         "name": "memory_recall_evidence",
         "description": "Opt-in, model-free recall of related candidate records in one exact scope "
                        "(no inheritance). Returns the join operator, witness IDs and cited items. "
+                       "Text may be truncated or omitted to preserve citations in large replies. "
                        "Candidates are not verified facts. Pass only scope, id and revision to another "
                        "agent, and use memory_check_citations before acting on the evidence.",
         "inputSchema": {"type": "object", "required": ["query"], "additionalProperties": False, "properties": {
@@ -1146,9 +1147,22 @@ class Server:
             if not isinstance(query, str):
                 raise ValueError("query must be a string")
             data = recall_evidence(project, query, k=args.get("k", 5))
-            text = _rendering.INJECT_LEAD + "\n" + json.dumps(data, ensure_ascii=False)
+            lead = _rendering.INJECT_LEAD + "\n"
+            text = lead + json.dumps(data, ensure_ascii=False)
             if len(text) > MAX_TOOL_OUTPUT_CHARS:
-                raise ValueError("evidence exceeds the reply budget. Use a smaller k.")
+                records = data["items"]
+                items = [{key: row[key] for key in ("scope", "id", "revision")} for row in records]
+                data["items"] = items
+                remaining = MAX_TOOL_OUTPUT_CHARS - len(lead) - len(json.dumps(data, ensure_ascii=False))
+                if remaining < 0:
+                    raise ValueError("evidence citations exceed the reply budget. Use a smaller k.")
+                for i, (item, row) in enumerate(zip(items, records)):
+                    excerpt = {**item, "content": _clip(row["content"])}
+                    cost = _item_chars(excerpt, ensure_ascii=False) - _item_chars(item, ensure_ascii=False)
+                    if cost <= remaining:
+                        items[i] = excerpt
+                        remaining -= cost
+                text = lead + json.dumps(data, ensure_ascii=False)
             return text, data
         if name == "memory_check_citations":
             if args.keys() - _ARG_NAMES[name]:
