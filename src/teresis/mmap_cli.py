@@ -85,7 +85,9 @@ def run(args):
                 if args.mmap_cmd == "derive":
                     record_id = store.derive(args.content, args.input, key=args.key, repair=args.repair)
                 else:
-                    evidence = [Evidence(id, Relation.CONTRADICTS) for id in args.contradicts]
+                    if args.contradicts and args.key and store.lookup(args.key) in args.contradicts:
+                        raise ValueError("cannot replace and dispute the same record; use a different key")
+                    evidence = [Evidence(source, Relation.CONTRADICTS) for source in args.contradicts]
                     record_id = store.add(args.content, key=args.key, evidence=evidence)
                 result, lines = {"id": record_id}, [f"saved {record_id}"]
             elif args.mmap_cmd == "resume":

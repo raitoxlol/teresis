@@ -78,7 +78,11 @@ class MmapCliTests(unittest.TestCase):
         self.assertIn("inputs changed", result.stderr)
         self.assertEqual(run("derive", "replacement", "--repair", "2", "--input", "3"), {"id": 4})
         self.assertEqual(run("resume", "--pending")["steps"], [])
-        run("remember", "north", "--contradicts", "3")
+        result = self.cli("mmap", "remember", "north", "--key", "region", "--contradicts", "3",
+                          mmap_db=self.path)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot replace and dispute", result.stderr)
+        self.assertEqual(run("remember", "north", "--key", "alternative", "--contradicts", "3"), {"id": 5})
         plan = run("resume", "--goal", "2")
         self.assertEqual(plan["goals"], [[2, 4]])
         self.assertEqual(plan["steps"][0]["conflicts"], [5])
