@@ -34,6 +34,8 @@ _WEAK_STEMS = frozenset(_text._stem(w) for w in PREFETCH_WEAK) | frozenset(_text
 INSTRUCTIONS = """teresis is persistent long-term memory shared across sessions and agents.
 - Return to a project with memory_resume. Use memory_context for a prompt about a task.
 - Use memory_ask for dated, cited evidence. If it reports a conflict, check the sources before deciding.
+- Opt into memory_recall_evidence for related candidate evidence in one exact scope. Hand off only
+  scope, ID and revision, and use memory_check_citations before relying on the handoff.
 - Use memory_check_citations to see if saved IDs and revisions are still current in one scope.
 - To pick up work from a different agent, use memory_sessions with op=recall and the exact project directory.
 - Use memory_recall for a wider search, including older versions with as_of.
@@ -98,6 +100,19 @@ TOOLS: list[dict[str, Any]] = [
             "scope": _PROJECT_SCOPE, "since": {"type": "string", "description": "Private checkpoint name."},
             "limit": {"type": "integer", "minimum": 1, "maximum": 8, "description": "Items per section."}},
             "additionalProperties": False},
+    },
+    {
+        "name": "memory_recall_evidence",
+        "description": "Opt-in, model-free recall of related candidate records in one exact scope "
+                       "(no inheritance). Returns the join operator, witness IDs and cited items. "
+                       "Text may be truncated or omitted to preserve citations in large replies. "
+                       "Candidates are not verified facts. Pass only scope, id and revision to another "
+                       "agent, and use memory_check_citations before acting on the evidence.",
+        "inputSchema": {"type": "object", "required": ["query"], "additionalProperties": False, "properties": {
+            "scope": _PROJECT_SCOPE,
+            "query": {"type": "string", "minLength": 1},
+            "k": {"type": "integer", "minimum": 1, "maximum": 50, "default": 5},
+        }},
     },
     {
         "name": "memory_check_citations",
@@ -465,8 +480,8 @@ def workflow_write(name, args):
                                        or args["operation"] not in _WORKFLOW_READS)
 
 
-_READONLY = {"memory_resume", "memory_ask", "memory_check_citations", "memory_recall", "memory_get",
-             "memory_timeline", "memory_graph", "memory_context",
+_READONLY = {"memory_resume", "memory_ask", "memory_recall_evidence", "memory_check_citations",
+             "memory_recall", "memory_get", "memory_timeline", "memory_graph", "memory_context",
              "memory_history", "memory_stats", "memory_conflicts", "memory_dream", "memory_why",
              "memory_sessions"}
 for _t in TOOLS:
@@ -1123,6 +1138,32 @@ class Server:
             if len(json.dumps(data, ensure_ascii=False)) > MAX_TOOL_OUTPUT_CHARS:
                 raise ValueError("project report exceeds the reply budget. Use a smaller limit.")
             return text, data
+        if name == "memory_recall_evidence":
+            from .witness import recall_evidence
+
+            if args.keys() - _ARG_NAMES[name]:
+                raise ValueError("evidence recall accepts only scope, query and k")
+            query = args["query"]
+            if not isinstance(query, str):
+                raise ValueError("query must be a string")
+            data = recall_evidence(project, query, k=args.get("k", 5))
+            lead = _rendering.INJECT_LEAD + "\n"
+            text = lead + json.dumps(data, ensure_ascii=False)
+            if len(text) > MAX_TOOL_OUTPUT_CHARS:
+                records = data["items"]
+                items = [{key: row[key] for key in ("scope", "id", "revision")} for row in records]
+                data["items"] = items
+                remaining = MAX_TOOL_OUTPUT_CHARS - len(lead) - len(json.dumps(data, ensure_ascii=False))
+                if remaining < 0:
+                    raise ValueError("evidence citations exceed the reply budget. Use a smaller k.")
+                for i, (item, row) in enumerate(zip(items, records)):
+                    excerpt = {**item, "content": _clip(row["content"])}
+                    cost = _item_chars(excerpt, ensure_ascii=False) - _item_chars(item, ensure_ascii=False)
+                    if cost <= remaining:
+                        items[i] = excerpt
+                        remaining -= cost
+                text = lead + json.dumps(data, ensure_ascii=False)
+            return text, data
         if name == "memory_check_citations":
             if args.keys() - _ARG_NAMES[name]:
                 raise ValueError("citations accepts only scope and references")
@@ -1352,7 +1393,7 @@ class Server:
             raise ValueError(f"memory too long ({len(str(a['content']))} chars, max {MAX_MEMORY_CHARS}): "
                              "save a short summary, or split it into separate facts")
         s = self.store
-        if name in ("memory_resume", "memory_check_citations"):
+        if name in ("memory_resume", "memory_recall_evidence", "memory_check_citations"):
             return self._project_tool(name, a.get("scope", self.write_scope), a)
         if name == "memory_ask":
             return self._ask(a)

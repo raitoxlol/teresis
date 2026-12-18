@@ -355,6 +355,7 @@ class McpTests(unittest.TestCase):
                 "memory_graph", "memory_context", "memory_update", "memory_forget", "memory_history",
                 "memory_why", "memory_feedback", "memory_conflicts", "memory_dream", "memory_stats",
                 "memory_lesson", "memory_resume", "memory_ask", "memory_check_citations",
+                "memory_recall_evidence",
                 "memory_sessions",
                 "memory_branch",
             ])

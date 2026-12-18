@@ -679,6 +679,20 @@ available to this launch. The 0.7 server includes `memory_lesson`,
 Start with `memory_resume` for project highlights or `memory_ask`
 for cited evidence. Pass the `items` from an answer or the `references` from a context as
 `references` to `memory_check_citations`. It checks one exact scope, even for inherited answers.
+
+For multi-hop recall, opt into `memory_recall_evidence` with
+`{"scope":"project/atlas","query":"Who approves the Nightingale rollout?","k":5}`.
+It returns candidate evidence, not an answer: `operator` describes the join, `witnesses`
+lists the IDs supporting it, and `items` contains the disclosed text and its citations.
+It searches one exact scope, never its parents or the other configured scopes. If omitted,
+`scope` defaults to the first configured scope and `k` defaults to 5 (range: 1–50).
+
+Hand off only the `scope`, `id` and `revision` of each item, not the cached text. The receiving
+agent calls `memory_check_citations` with the original scope and those entries as `references`.
+If any reference was edited, replaced or is unavailable, recall again before acting. A current
+revision does not prove a claim; review the sources separately. No model call or memory write
+is needed for either tool.
+
 A named client can pass `since` to `memory_resume` and use these tools.
 
 | Tool | Operations |
