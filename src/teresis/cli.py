@@ -18,6 +18,7 @@ from . import __version__
 from . import clients as _clients
 from . import dream
 from . import lessons as _lessons
+from . import mmap_cli
 from . import project_cli
 from . import rendering as _rendering
 from .branches import RecallProbe
@@ -635,6 +636,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="use owner-granted scopes for direct memory and vault commands")
     p.add_argument("--version", action="version", version=f"teresis {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
+    mmap_cli.add_parser(sub)
 
     branch = sub.add_parser("branch", help="stage and merge isolated memory writes", parents=[common])
     actions = branch.add_subparsers(dest="branch_cmd", required=True)
@@ -1020,6 +1022,13 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _quiet_broken_pipe() -> int:
+    # stdout was closed early (e.g. `teresis export | head -1`): exit quietly.
+    with open(os.devnull, "wb") as devnull:
+        os.dup2(devnull.fileno(), sys.stdout.fileno())
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = build_parser()
     args = p.parse_args(argv)
@@ -1041,6 +1050,13 @@ def main(argv: list[str] | None = None) -> int:
             p.error("--limit cannot be used with --reopen")
         if args.limit is None:
             args.limit = 20
+    if args.cmd == "mmap":
+        try:
+            status = mmap_cli.run(args)
+            sys.stdout.flush()
+            return status
+        except BrokenPipeError:
+            return _quiet_broken_pipe()
     if args.cmd == "bench":
         from .bench import main as bench_main
 
@@ -1523,10 +1539,7 @@ def main(argv: list[str] | None = None) -> int:
             serve(store, host=args.host, port=args.port, default_scope=args.scope or ["global"],
                   allow_private=args.all_profiles)
     except BrokenPipeError:
-        # stdout was closed early (e.g. `teresis export | head -1`): exit quietly.
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
-        return 0
+        return _quiet_broken_pipe()
     except (KeyError, ValueError, RuntimeError, OSError, sqlite3.Error) as exc:
         print(f"teresis: {error_text(exc)}", file=sys.stderr)
         return 1

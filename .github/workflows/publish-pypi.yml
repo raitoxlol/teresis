@@ -3,6 +3,17 @@ name: Publish to PyPI
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/publish-pypi.yml"
+      - "_build_backend.py"
+      - "MANIFEST.in"
+      - "setup.py"
+      - "pyproject.toml"
+      - "native/**"
+      - "src/**"
+      - "tests/test_mmap*.py"
+      - "tests/test_episodic_store.py"
 
 permissions:
   contents: read
@@ -16,6 +27,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Verify tag matches package version
+        if: github.ref_type == 'tag'
         run: |
           python - <<'PY'
           import os
@@ -38,8 +50,42 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  build-native:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and smoke-test Linux native wheels
+        env:
+          CIBW_ARCHS_LINUX: ${{ matrix.arch }}
+          CIBW_BUILD: "cp3{10,11,12,13,14}-manylinux_*"
+          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
+          CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
+          CIBW_ENVIRONMENT_LINUX: TERESIS_BUILD_MMAP=1
+          CIBW_TEST_SOURCES: tests/test_mmap_store.py tests/test_mmap_cli.py tests/test_episodic_store.py
+          CIBW_TEST_COMMAND: python -c "import teresis._mmap_native" && python -W error::ResourceWarning -m unittest discover -s tests -v
+        run: |
+          python -m pip install cibuildwheel==3.3.1 twine
+          python -m cibuildwheel --output-dir wheelhouse
+          python -m twine check --strict wheelhouse/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pypi-native-${{ matrix.arch }}
+          path: wheelhouse/
+          if-no-files-found: error
+
   publish:
-    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [build, build-native]
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -49,6 +95,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: pypi-distributions
+          pattern: pypi-*
+          merge-multiple: true
           path: dist/
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

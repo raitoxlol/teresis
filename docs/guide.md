@@ -1,8 +1,8 @@
 # Using Teresis
 
 The full reference for the CLI, the memory inspector, Hermes, MCP, HTTP, Python, embeddings and maintenance.
-Start with the [README](../README.md) for installation. See [Teresis 0.7.1 on PyPI](https://pypi.org/project/teresis/0.7.1/),
-the [GitHub release](https://github.com/raitoxlol/teresis/releases/tag/v0.7.1) and [changelog](../CHANGELOG.md).
+Start with the [README](../README.md) for installation. See [Teresis on PyPI](https://pypi.org/project/teresis/),
+the [GitHub releases](https://github.com/raitoxlol/teresis/releases) and [changelog](../CHANGELOG.md).
 
 Contents: [CLI basics](#using-teresis) · [Resume and Ask](#return-to-a-project) · [Memory Studio](#inspect-it-teresis-ui) · [Setup and doctor](#wire-every-agent-at-once-teresis-setup--teresis-doctor) ·
 [Entities](#entities-and-multi-hop-recall) · [Relations](#typed-relations) · [Sync](#sync-between-machines-teresis-sync) ·
@@ -925,6 +925,10 @@ operating system choose a free port. Teresis prints the address when it starts.
 
 ## Python
 
+SQLite is the default for `MemoryStore` and the normal CLI. To try the
+optional Linux C++20 engine with a separate `.teresis` file, see
+[`teresis mmap` and `MmapStore`](mmap-engine.md#install-and-select-v1).
+
 Install Teresis into the Python environment that runs your code. CLI tools installed by uv or Homebrew
 have their own environments. With Python 3.10 or later, run these
 commands in a new directory on macOS or Linux.
@@ -1137,4 +1141,3 @@ teresis backup --out ~/backups/memory-$(date +%F).db
 teresis scrub --db "${TERESIS_DB:-$HOME/.local/share/teresis/memory.db}"
 teresis scrub --db "${TERESIS_DB:-$HOME/.local/share/teresis/memory.db}" --apply
 ```
-
