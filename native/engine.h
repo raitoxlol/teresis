@@ -1,8 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -37,6 +39,22 @@ struct Hit {
     float score;
 };
 
+enum class StepState { current, ready, waiting, blocked, unresolved };
+
+struct PlanStep {
+    Id id;
+    StepState state;
+    std::vector<std::pair<Id, Id>> inputs;  // recorded basis -> latest revision
+    std::vector<Id> conflicts;
+};
+
+struct Plan {
+    std::vector<std::pair<Id, Id>> goals;
+    std::vector<PlanStep> steps;
+};
+
+using Tool = std::function<std::string(std::vector<Node>)>;
+
 class Engine {
 public:
     explicit Engine(const std::string& path);
@@ -54,8 +72,19 @@ public:
     std::string context(const std::string& content, const std::string& session, const std::string& key,
                         Id replaces) const;
     std::vector<Edge> walk(Id start, std::uint32_t depth, bool incoming = false) const;
+    Plan resume(const std::vector<Id>& goals, std::size_t limit = 10000) const;
+    Plan focus(const std::string& text, std::size_t k = 1, std::size_t limit = 10000) const;
+    Plan pending(std::size_t limit = 10000) const;
+    Id derive(const std::string& content, const std::vector<Id>& inputs, const std::string& key = {},
+              Id repair = 0, const Vectors& vectors = {}, const std::string& session = {});
+    Id lookup(const std::string& key) const;
+    Id compute(const std::string& key, const std::vector<Id>& inputs, const Tool& tool);
+    Plan refresh(const std::vector<Id>& goals, const std::unordered_map<std::string, Tool>& tools,
+                 std::size_t budget, std::size_t limit = 10000);
 
 private:
+    void check_inputs(const std::vector<Id>& inputs, const std::string& key, Id repair) const;
+    Id execute(const Tool& tool, const std::string& key, const std::vector<Id>& inputs, Id repair);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

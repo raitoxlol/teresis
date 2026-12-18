@@ -229,6 +229,8 @@ Teresis 0.8.0 packages the [C++20 mmap v1 engine](docs/mmap-engine.md) in compat
 Linux wheels. On an install with the extension, use `teresis mmap remember "Atlas uses port 6600" --db atlas.teresis`
 or Python's `MmapStore` to opt in. SQLite remains the default even with the extension installed;
 the separate episodic v2 engine is experimental and Python-only.
+With v1, an agent can [resume a goal after a correction](docs/mmap-engine.md#resume-a-goal-after-its-inputs-change)
+and rerun only affected local tools, even after a restart.
 
 The standalone CLI uses `$TERESIS_DB` or the user data directory, usually
 `~/.local/share/teresis/memory.db`. The [guide](docs/guide.md) covers every command,

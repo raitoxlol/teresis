@@ -36,6 +36,115 @@ to supply vectors or graph evidence. If the extension is unavailable,
 `teresis mmap` fails with installation guidance rather than opening SQLite.
 Open the file from only one process at a time, including for recall.
 
+## Resume a goal after its inputs change
+
+The v1 engine can keep a graph of tool results across agent sessions. If
+one input changes, a new session can pick up the original goal ID, inspect
+what changed and recompute just the affected branch. No job daemon, model,
+serialized code or new file format. SQLite and the experimental episodic
+store do not use this API.
+
+```python
+from teresis.mmap_store import MmapStore, StepState
+
+def route(rows):
+    return "via " + rows[0].content
+
+def brief(rows):
+    return f"{rows[0].content}, {rows[1].content}"
+
+# Start with a new file. Keys name tasks, including their implementation version.
+with MmapStore("travel.teresis") as store:
+    city = store.add("Oslo", key="city")
+    seat = store.add("aisle", key="seat")
+    leg = store.compute("route/v1", [city], route)
+    goal = store.compute("brief/v1", [leg, seat], brief)
+    store.add("Bergen", key="city")
+
+with MmapStore("travel.teresis") as store:
+    plan = store.resume([goal])
+    assert [s.id for s in plan.steps if s.state == StepState.READY] == [leg]
+    tools = {"route/v1": route, "brief/v1": brief}
+    plan = store.refresh([goal], tools, budget=2)
+    assert all(s.state == StepState.CURRENT for s in plan.steps)
+    assert store.get(plan.goals[0][1]).content == "via Bergen, aisle"
+```
+
+**Finding work.** `lookup(key)` returns the unsuperseded ID for that exact
+key (possibly stale), or 0 if absent. `resume([id, ...])` follows each
+replacement chain. `focus(text, k=1)` uses native lexical matching over
+all revisions to find distinct goal lineages, so even an old name can
+locate a changed goal. Treat a text match as a candidate, not authorization
+to run a tool. `pending()` starts from all stale, unsuperseded results.
+These operations load the graph from a checkpoint if necessary. They fail
+rather than truncate above `limit` distinct steps (default 10,000). This
+bounds the returned node count, not the cost of text search or edge count.
+`refresh` accepts the same limit and checks it before invoking any tool.
+Internal input validation and cache lookups check the whole dependency graph.
+
+**Reading the plan.** Goals and each step's ordered inputs are pairs of
+(recorded ID, latest ID). Only DERIVES supplies required inputs. The engine
+follows the new revision's own dependencies, not the retired one's. It
+emits shared steps once, prerequisites first. After repair, resume from
+the original goal ID to see the new results.
+
+| State | Meaning |
+| --- | --- |
+| CURRENT | No recorded input change or active dispute in this chain. |
+| READY | The old result is stale; all replacement inputs are usable. |
+| WAITING | A prerequisite needs recomputation first. |
+| BLOCKED | This step or its ancestry has a CONTRADICTS edge to a live, non-stale record. Inspect `conflicts` at the source. |
+| UNRESOLVED | Rebinding introduced a cycle, or this step depends on one. Resolve manually. |
+
+**Saving work.** `derive(text, inputs, key=...)` records an agent-produced
+result from distinct, current IDs. A new key must be unused. For a READY
+step, pass `repair=step.id` instead and supply its exact latest input IDs
+in order. The engine rechecks the graph at commit under the exclusive
+opener. If another session changed those IDs, resume and reconsider the
+result. Plain `add` stays available for source facts and deliberate manual
+revisions. The checks cover recorded dependencies, not missing evidence,
+new unrelated facts, or whether a conclusion is true. IDs belong to one
+file; don't reuse them across databases.
+
+**Running tools.** `compute` calls a supplied local function with ordered
+input nodes and records the returned nonempty string. A current result
+with the same key and ordered input IDs is reused without calling the
+function. Use a new key for changed code or a different dependency list.
+`refresh` runs only the supplied functions for reachable stale task keys,
+up to the specified call budget. Missing functions, conflicts and cycles
+leave work outstanding; check the returned plan. Each result commits
+separately. A callback error stops the run; completed results survive.
+An interrupted callback can run again. Automated replay writes text and
+derivation edges, not vectors, session membership or other evidence;
+use explicit writes when those are required.
+
+Only pass trusted, **pure, offline and idempotent** callbacks and a trusted
+file. Nothing in the file is executed. Callbacks run in your process, not
+a sandbox; never use them for irreversible actions or treat memory as
+instructions. They cannot write back through the same handle. The native
+engine never calls a model or opens a network connection.
+
+### CLI handoff without callbacks
+
+```sh
+export TERESIS_MMAP_DB=./new-trip.teresis  # new file
+teresis mmap remember Oslo --key city
+teresis mmap derive "via Oslo" --input 1 --key route
+teresis mmap remember Bergen --key city
+teresis mmap resume --goal 2 --json
+teresis mmap derive "via Bergen" --input 3 --repair 2
+teresis mmap resume --query Oslo --json
+teresis mmap resume --pending --json
+```
+
+Repeat `--input` in order for multiple inputs. `remember --contradicts ID`
+flags a dispute without replacing the other record. CLI plans only include
+content for CURRENT steps. Ordinary `recall` is unchanged and does not
+apply the plan's conflict checks.
+
+See the [coding-agent example](../examples/native_resume.py) and
+[offline replay measurements](../bench/mmap_replay.md).
+
 ## Experimental episodic v2
 
 `EpisodicStore` is experimental and available only through Python. It opts

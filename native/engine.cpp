@@ -695,6 +695,7 @@ struct Engine::Impl {
     std::string_view mapped_terms;
     std::string_view mapped_neighbors;
     bool healthy = true;
+    bool running_tool = false;
     std::vector<Record> records{1};
     std::unordered_map<std::string, Id> keys;
     struct Posting {
@@ -871,6 +872,7 @@ struct Engine::Impl {
 
     void checkpoint() {
         check();
+        if (running_tool) throw std::runtime_error("cannot write from a tool callback");
         if (mapped_index) return;
         const auto count = records.size() - 1;
         if (quarantined || count == checkpoint_records || count > std::numeric_limits<std::uint32_t>::max()) return;
@@ -1067,7 +1069,8 @@ struct Engine::Impl {
         for (const auto& [term, tf] : counts) postings[term].push_back({id, tf.first, tf.second});
     }
 
-    std::vector<Hit> lexical(std::string_view text, std::size_t k, bool stale, bool expand = false) const {
+    std::vector<Hit> lexical(std::string_view text, std::size_t k, bool stale, bool expand = false,
+                             bool history = false) const {
         const auto tokens = query_words(text);
         if (tokens.empty()) return {};
         std::unordered_map<std::string, unsigned> terms;
@@ -1079,7 +1082,8 @@ struct Engine::Impl {
         double length = 0;
         std::size_t total = 0;
         const auto size = record_count() + 1;
-        for (Id id = 1; id < size; ++id) if (visible(id, stale)) {
+        const auto eligible = [&](Id id) { return history || visible(id, stale); };
+        for (Id id = 1; id < size; ++id) if (eligible(id)) {
             ++total;
             length += document_length(id);
         }
@@ -1089,7 +1093,7 @@ struct Engine::Impl {
         std::vector<float> scores(size);
         auto df = [&](const auto& list) -> double {
             double count = 0;
-            list.each([&](const Posting& hit) { count += visible(hit.id, stale); });
+            list.each([&](const Posting& hit) { count += eligible(hit.id); });
             return count;
         };
         const auto idf_for = [&](double count) {
@@ -1098,7 +1102,7 @@ struct Engine::Impl {
         };
         const auto accumulate = [&](const auto& list, double idf, auto& dest) {
             list.each([&](const Posting& hit) {
-                if (!visible(hit.id, stale)) return;
+                if (!eligible(hit.id)) return;
                 const auto norm = 1.2 * (1 - b + b * document_length(hit.id) / avg);
                 dest[hit.id] += idf * (hit.content * 2.2 / (hit.content + norm) +
                                       1.5 * hit.key * 2.2 / (hit.key + 1.2));
@@ -1321,6 +1325,20 @@ struct Engine::Impl {
         return records[id];
     }
 
+    Id latest(Id id, std::unordered_map<Id, Id>& cache) const {
+        get(id);
+        Id head = id;
+        while (records[head].superseded_by) {
+            if (const auto it = cache.find(head); it != cache.end()) {
+                head = it->second;
+                break;
+            }
+            head = records[head].superseded_by;
+        }
+        while (id != head && cache.emplace(id, head).second) id = records[id].superseded_by;
+        return head;
+    }
+
     void add_edge(Id source, Id target, Relation relation) {
         const Edge edge{source, target, relation};
         records[source].outgoing.push_back(edge);
@@ -1478,6 +1496,7 @@ Id Engine::add(const std::string& content, const Vectors& vectors, const std::st
                const std::vector<Evidence>& evidence, const std::string& session, bool infer) {
     auto& s = *impl_;
     s.check();
+    if (s.running_tool) throw std::runtime_error("cannot write from a tool callback");
     if (s.quarantined) throw std::runtime_error(".teresis store is read-only after quarantine");
     s.materialize();
     if (!session.empty() && s.frame_header == legacy_header)
@@ -1571,6 +1590,223 @@ Id Engine::add(const std::string& content, const Vectors& vectors, const std::st
     s.end = next;
     s.healthy = true;
     return id;
+}
+
+Plan Engine::resume(const std::vector<Id>& goals, std::size_t limit) const {
+    auto& s = *impl_;
+    s.check();
+    s.materialize();
+    Plan plan;
+    struct Work {
+        PlanStep step;
+        std::vector<Id> consumers;
+        std::size_t remaining = 0;
+    };
+    std::unordered_map<Id, Work> work;
+    std::unordered_map<Id, Id> heads;
+    std::vector<Id> discovered;
+    const auto discover = [&](Id id) {
+        if (work.try_emplace(id).second) {
+            if (work.size() > limit) throw std::invalid_argument("plan exceeds node limit");
+            discovered.push_back(id);
+        }
+    };
+    for (const auto goal : goals) {
+        const auto id = s.latest(goal, heads);
+        plan.goals.emplace_back(goal, id);
+        discover(id);
+    }
+    // Rebind each input independently. A superseded step's old prerequisites
+    // are not necessarily prerequisites of its replacement.
+    for (std::size_t i = 0; i < discovered.size(); ++i) {
+        const auto id = discovered[i];
+        auto& item = work.at(id);
+        const auto& record = s.records[id];
+        auto& step = item.step;
+        step.id = id;
+        step.state = record.stale_hops ? StepState::ready : StepState::current;
+        for (const auto& edge : record.incoming) {
+            if (edge.relation == Relation::derives) {
+                const auto input = s.latest(edge.source, heads);
+                step.inputs.emplace_back(edge.source, input);
+                discover(input);
+                work.at(input).consumers.push_back(id);
+                ++item.remaining;
+            } else if (edge.relation == Relation::contradicts && s.visible(edge.source, false)) {
+                step.conflicts.push_back(edge.source);
+            }
+        }
+        for (const auto& edge : record.outgoing)
+            if (edge.relation == Relation::contradicts && s.visible(edge.target, false))
+                step.conflicts.push_back(edge.target);
+        if (!step.conflicts.empty()) step.state = StepState::blocked;
+    }
+
+    std::queue<Id> queue;
+    for (const auto id : discovered) if (!work.at(id).remaining) queue.push(id);
+    while (!queue.empty()) {
+        auto& item = work.at(queue.front());
+        queue.pop();
+        for (const auto consumer : item.consumers) {
+            auto& child = work.at(consumer);
+            if (item.step.state == StepState::blocked) child.step.state = StepState::blocked;
+            else if (item.step.state != StepState::current && child.step.state != StepState::blocked)
+                child.step.state = StepState::waiting;
+            if (!--child.remaining) queue.push(consumer);
+        }
+        plan.steps.push_back(std::move(item.step));
+    }
+    // Append order is acyclic, but redirecting a basis to a newer revision
+    // can close a cycle. Neither that cycle nor its dependents can be run.
+    for (const auto id : discovered) {
+        auto& item = work.at(id);
+        if (item.remaining) {
+            item.step.state = StepState::unresolved;
+            plan.steps.push_back(std::move(item.step));
+        }
+    }
+    return plan;
+}
+
+Plan Engine::pending(std::size_t limit) const {
+    auto& s = *impl_;
+    s.check();
+    s.materialize();
+    std::vector<Id> goals;
+    for (Id id = 1; id < s.records.size(); ++id) {
+        if (!s.records[id].superseded_by && s.records[id].stale_hops) {
+            if (goals.size() == limit) throw std::invalid_argument("plan exceeds node limit");
+            goals.push_back(id);
+        }
+    }
+    return resume(goals, limit);
+}
+
+Plan Engine::focus(const std::string& text, std::size_t k, std::size_t limit) const {
+    auto& s = *impl_;
+    s.check();
+    s.materialize();
+    std::vector<Id> goals;
+    std::unordered_set<Id> seen;
+    std::unordered_map<Id, Id> heads;
+    if (k) {
+        for (const auto& hit : s.lexical(text, size(), true, false, true)) {
+            if (!seen.insert(s.latest(hit.id, heads)).second) continue;
+            goals.push_back(hit.id);
+            if (goals.size() == k) break;
+        }
+    }
+    return resume(goals, limit);
+}
+
+void Engine::check_inputs(const std::vector<Id>& inputs, const std::string& key, Id repair) const {
+    auto& s = *impl_;
+    s.check();
+    s.materialize();
+    if (inputs.empty()) throw std::invalid_argument("derive requires inputs");
+    if (std::unordered_set<Id>(inputs.begin(), inputs.end()).size() != inputs.size())
+        throw std::invalid_argument("duplicate input");
+    if (repair) {
+        if (!key.empty()) throw std::invalid_argument("repair inherits the original key");
+        const auto plan = resume({repair}, size());
+        if (plan.goals.front().second != repair || plan.steps.back().state != StepState::ready)
+            throw std::invalid_argument("step is not ready for repair");
+        std::vector<Id> expected;
+        for (const auto& input : plan.steps.back().inputs) expected.push_back(input.second);
+        if (expected != inputs) throw std::invalid_argument("repair inputs changed; resume again");
+    } else {
+        if (!key.empty() && s.keys.contains(key)) throw std::invalid_argument("derive requires a new key");
+        const auto plan = resume(inputs, size());
+        for (const auto& [original, current] : plan.goals)
+            if (original != current) throw std::invalid_argument("input superseded; resume again");
+        for (const auto& step : plan.steps)
+            if (step.state != StepState::current) throw std::invalid_argument("input stale or blocked; resume again");
+    }
+}
+
+static std::vector<Evidence> dependencies(const std::vector<Id>& inputs) {
+    std::vector<Evidence> evidence;
+    for (const auto id : inputs) evidence.push_back({id, Relation::derives});
+    return evidence;
+}
+
+Id Engine::derive(const std::string& content, const std::vector<Id>& inputs, const std::string& key,
+                  Id repair, const Vectors& vectors, const std::string& session) {
+    check_inputs(inputs, key, repair);
+    return add(content, vectors, repair ? impl_->records[repair].key : key, repair, dependencies(inputs), session);
+}
+
+Id Engine::lookup(const std::string& key) const {
+    auto& s = *impl_;
+    s.check();
+    s.materialize();
+    const auto it = s.keys.find(key);
+    if (it == s.keys.end() || s.records[it->second].superseded_by) return 0;
+    return it->second;
+}
+
+Id Engine::execute(const Tool& tool, const std::string& key, const std::vector<Id>& inputs, Id repair) {
+    auto& s = *impl_;
+    if (s.quarantined) throw std::runtime_error(".teresis store is read-only after quarantine");
+    if (!tool) throw std::invalid_argument("missing tool callback");
+    if (s.running_tool) throw std::runtime_error("cannot write from a tool callback");
+    std::vector<Node> arguments;
+    for (const auto id : inputs) arguments.push_back(get(id));
+    std::string content;
+    s.running_tool = true;
+    try {
+        content = tool(std::move(arguments));
+    } catch (...) {
+        s.running_tool = false;
+        throw;
+    }
+    s.running_tool = false;
+    return add(content, {}, key, repair, dependencies(inputs));
+}
+
+Id Engine::compute(const std::string& key, const std::vector<Id>& inputs, const Tool& tool) {
+    if (key.empty()) throw std::invalid_argument("compute requires a key");
+    const auto existing = lookup(key);
+    if (existing && !impl_->records[existing].stale_hops) {
+        const auto plan = resume({existing}, size());
+        const auto& step = plan.steps.back();
+        if (step.state != StepState::current) throw std::invalid_argument("cached result blocked");
+        std::vector<Id> expected;
+        for (const auto& input : step.inputs) expected.push_back(input.first);
+        if (inputs.empty() || inputs != expected) throw std::invalid_argument("cached inputs differ");
+        return existing;
+    }
+    check_inputs(inputs, existing ? "" : key, existing);
+    return execute(tool, key, inputs, existing);
+}
+
+Plan Engine::refresh(const std::vector<Id>& goals, const std::unordered_map<std::string, Tool>& tools,
+                     std::size_t budget, std::size_t limit) {
+    const auto plan = resume(goals, limit);
+    // The exclusive opener and the callback write guard keep this schedule
+    // valid. Only our own completed steps may change its input IDs.
+    std::unordered_map<Id, Id> available;
+    for (const auto& step : plan.steps) {
+        if (!budget) break;
+        if (step.state == StepState::current) {
+            available.emplace(step.id, step.id);
+            continue;
+        }
+        if (step.state != StepState::ready && step.state != StepState::waiting) continue;
+        const auto key = impl_->records[step.id].key;
+        const auto handler = tools.find(key);
+        if (key.empty() || handler == tools.end()) continue;
+        std::vector<Id> inputs;
+        for (const auto& input : step.inputs) {
+            const auto it = available.find(input.second);
+            if (it == available.end()) break;
+            inputs.push_back(it->second);
+        }
+        if (inputs.size() != step.inputs.size()) continue;
+        available.emplace(step.id, execute(handler->second, key, inputs, step.id));
+        --budget;
+    }
+    return resume(goals, limit);
 }
 
 Node Engine::get(Id id) const {
