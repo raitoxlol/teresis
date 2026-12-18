@@ -60,6 +60,32 @@ class MmapCliTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes()[:8], b"TERESIS2")
 
     @unittest.skipUnless(find_spec("teresis._mmap_native"), "optional C++ extension is not built")
+    def test_agent_can_resume_and_repair_across_processes(self):
+        def run(*args):
+            result = self.cli("mmap", *args, "--json", mmap_db=self.path)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        run("remember", "west", "--key", "region")
+        run("derive", "retired runbook", "--key", "procedure", "--input", "1")
+        run("remember", "east", "--key", "region")
+        plan = run("resume", "--query", "runbook")
+        self.assertEqual(plan["steps"][0]["content"], "east")
+        self.assertEqual(plan["steps"][1], dict(id=2, key="procedure", state="ready",
+                                               inputs=[[1, 3]], conflicts=[]))
+        result = self.cli("mmap", "derive", "bad", "--repair", "2", "--input", "1", mmap_db=self.path)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("inputs changed", result.stderr)
+        self.assertEqual(run("derive", "replacement", "--repair", "2", "--input", "3"), {"id": 4})
+        self.assertEqual(run("resume", "--pending")["steps"], [])
+        run("remember", "north", "--contradicts", "3")
+        plan = run("resume", "--goal", "2")
+        self.assertEqual(plan["goals"], [[2, 4]])
+        self.assertEqual(plan["steps"][0]["conflicts"], [5])
+        self.assertEqual(plan["steps"][1]["state"], "blocked")
+        self.assertFalse(self.db.exists())
+
+    @unittest.skipUnless(find_spec("teresis._mmap_native"), "optional C++ extension is not built")
     def test_checkpoint_refuses_a_quarantined_store(self):
         from teresis.mmap_store import MmapStore
 

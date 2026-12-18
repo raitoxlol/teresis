@@ -1,5 +1,6 @@
 #include "engine.h"
 
+#include <pybind11/functional.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
@@ -29,6 +30,20 @@ PYBIND11_MODULE(_mmap_native, module) {
     py::class_<Hit>(module, "Hit")
         .def_readonly("id", &Hit::id)
         .def_readonly("score", &Hit::score);
+    py::enum_<StepState>(module, "StepState")
+        .value("CURRENT", StepState::current)
+        .value("READY", StepState::ready)
+        .value("WAITING", StepState::waiting)
+        .value("BLOCKED", StepState::blocked)
+        .value("UNRESOLVED", StepState::unresolved);
+    py::class_<PlanStep>(module, "PlanStep")
+        .def_readonly("id", &PlanStep::id)
+        .def_readonly("state", &PlanStep::state)
+        .def_readonly("inputs", &PlanStep::inputs)
+        .def_readonly("conflicts", &PlanStep::conflicts);
+    py::class_<Plan>(module, "Plan")
+        .def_readonly("goals", &Plan::goals)
+        .def_readonly("steps", &Plan::steps);
     py::class_<Engine>(module, "Engine")
         .def(py::init<const std::string&>())
         .def("__len__", &Engine::size)
@@ -38,6 +53,15 @@ PYBIND11_MODULE(_mmap_native, module) {
              py::kw_only(), py::arg("key") = "", py::arg("replaces") = Id{0},
              py::arg("evidence") = std::vector<Evidence>{}, py::arg("session") = "", py::arg("infer") = false)
         .def("get", &Engine::get, py::arg("id"))
+        .def("lookup", &Engine::lookup, py::arg("key"))
+        .def("compute", &Engine::compute, py::arg("key"), py::arg("inputs"), py::arg("tool"))
+        .def("refresh", &Engine::refresh, py::arg("goals"), py::arg("tools"), py::arg("budget"))
+        .def("resume", &Engine::resume, py::arg("goals"), py::arg("limit") = 10000)
+        .def("focus", &Engine::focus, py::arg("text"), py::arg("k") = 1, py::arg("limit") = 10000)
+        .def("pending", &Engine::pending, py::arg("limit") = 10000)
+        .def("derive", &Engine::derive, py::arg("content"), py::arg("inputs"), py::kw_only(),
+             py::arg("key") = "", py::arg("repair") = Id{0}, py::arg("vectors") = Vectors{},
+             py::arg("session") = "")
         .def("search", &Engine::search, py::arg("query"), py::arg("k") = 5,
              py::kw_only(), py::arg("include_stale") = false)
         .def("hybrid", &Engine::hybrid, py::arg("text"), py::arg("query") = Vectors{}, py::arg("k") = 5,

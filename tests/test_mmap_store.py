@@ -8,7 +8,7 @@ from importlib.util import find_spec
 from pathlib import Path
 
 if find_spec("teresis._mmap_native"):
-    from teresis.mmap_store import Evidence, MmapStore, Relation
+    from teresis.mmap_store import Evidence, MmapStore, Relation, StepState
 
 
 @unittest.skipUnless(find_spec("teresis._mmap_native"), "optional C++ extension is not built")
@@ -17,6 +17,139 @@ class MmapStoreTests(unittest.TestCase):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
         self.path = Path(root.name) / "memory.teresis"
+
+    def test_goal_repairs_follow_revisions_not_retired_prerequisites(self):
+        with MmapStore(self.path) as store:
+            basis = store.add("Pinecone", key="provider")
+            independent = store.add("west")
+            draft = store.derive("redwood", [basis, independent], key="draft")
+            deploy = store.derive("deploy", [draft])
+            store.add("spruce", key="provider")
+            latest = store.add("oak", key="provider")
+            store.checkpoint()
+
+        with MmapStore(self.path) as store:
+            plan = store.focus("redwood")
+            self.assertEqual(plan.goals, [(draft, draft)])
+            self.assertEqual(plan.steps[-1].inputs, [(basis, latest), (independent, independent)])
+            self.assertEqual([s.state for s in store.resume([deploy]).steps], [
+                StepState.CURRENT, StepState.CURRENT, StepState.READY, StepState.WAITING,
+            ])
+            self.assertEqual(store.pending().goals, [(draft, draft), (deploy, deploy)])
+            with self.assertRaisesRegex(ValueError, "limit"):
+                store.resume([deploy], limit=3)
+            with self.assertRaisesRegex(ValueError, "not ready"):
+                store.derive("too soon", [draft], repair=deploy)
+            for wrong in ([basis, independent], [latest], [independent, latest], [latest, latest]):
+                with self.assertRaises(ValueError):
+                    store.derive("wrong", wrong, repair=draft)
+            with self.assertRaisesRegex(ValueError, "superseded"):
+                store.derive("lost race", [basis])
+            with self.assertRaisesRegex(ValueError, "new key"):
+                store.derive("overwrite", [latest], key="draft")
+            self.assertEqual(len(store), 6)
+            fixed = store.derive("rewritten", [latest, independent], repair=draft)
+            self.assertEqual(store.lookup("draft"), fixed)
+            self.assertEqual(store.focus("redwood").goals, [(draft, fixed)])
+            self.assertEqual(store.hybrid("redwood"), [])
+            self.assertEqual(store.focus("nonexistent").goals, [])
+            self.assertEqual(store.resume([deploy]).steps[-1].state, StepState.READY)
+            replacement = store.add("fresh decision", replaces=fixed)
+            self.assertEqual(store.lookup("draft"), 0)
+            plan = store.resume([draft, deploy])
+            self.assertEqual([s.id for s in plan.steps], [replacement, deploy])
+            self.assertEqual(plan.steps[-1].inputs, [(draft, replacement)])
+
+    def test_reactive_diamond_resumes_on_budget_and_reuses_unaffected_branch(self):
+        calls = []
+
+        def join(rows):
+            calls.append([r.id for r in rows])
+            return "/".join(r.content for r in rows)
+
+        with MmapStore(self.path) as store:
+            a = store.add("Paris", key="city")
+            b = store.add("paperless")
+            shared = store.compute("route", [a], join)
+            left = store.compute("left", [shared, b], join)
+            right = store.compute("right", [shared], join)
+            stable = store.compute("stable", [b], join)
+            goal = store.compute("ticket", [right, left, stable], join)
+            self.assertEqual(store.compute("ticket", [right, left, stable], join), goal)
+            with self.assertRaisesRegex(ValueError, "differ"):
+                store.compute("ticket", [left, right, stable], join)
+            self.assertEqual(len(calls), 5)
+            new = store.add("Rome", key="city")
+            calls.clear()
+            tools = dict.fromkeys(["route", "left", "right", "stable", "ticket"], join)
+            store.refresh([goal], tools, budget=0)
+            store.refresh([goal], {"ticket": join}, budget=20)
+            self.assertFalse(calls)
+            store.refresh([goal], tools, budget=1)
+            self.assertEqual(calls, [[new]])
+            store.checkpoint()
+
+        with MmapStore(self.path) as store:
+            plan = store.refresh([goal], tools, budget=20)
+            self.assertTrue(all(s.state == StepState.CURRENT for s in plan.steps))
+            result = store.get(plan.goals[0][1])
+            self.assertEqual(result.content, "Rome/Rome/paperless/paperless")
+            self.assertEqual(store.lookup("stable"), stable)
+            self.assertEqual(store.lookup("ticket"), result.id)
+            self.assertEqual(store.pending().steps, [])
+            store.refresh([goal], tools, budget=20)
+            self.assertEqual(len(calls), 4)
+            self.assertEqual(store.compute("route", [new], join), store.lookup("route"))
+            changed = store.add("Lima", key="city")
+            self.assertEqual(store.get(store.compute("route", [changed], join)).content, "Lima")
+
+    def test_conflicting_basis_blocks_both_directions_and_transitive_use(self):
+        with MmapStore(self.path) as store:
+            a = store.add("one")
+            b = store.derive("two", [a], key="b")
+            c = store.derive("three", [b], key="c")
+            dispute = store.add("dispute", evidence=[Evidence(a, Relation.CONTRADICTS)])
+            self.assertEqual(store.resume([dispute]).steps[0].conflicts, [a])
+            plan = store.resume([c])
+            self.assertEqual(plan.steps[0].conflicts, [dispute])
+            self.assertTrue(all(s.state == StepState.BLOCKED for s in plan.steps))
+            with self.assertRaisesRegex(ValueError, "blocked"):
+                store.derive("not checked", [c])
+            with self.assertRaisesRegex(ValueError, "blocked"):
+                store.compute("c", [b], self.fail)
+            store.add("withdrawn", replaces=dispute)
+            self.assertEqual(store.resume([c]).steps[-1].state, StepState.CURRENT)
+            store.add("new", replaces=a)
+            store.add("disputed result", evidence=[Evidence(b, Relation.CONTRADICTS)])
+            plan = store.refresh([c], {"b": self.fail, "c": self.fail}, budget=2)
+            self.assertEqual(plan.steps[-1].state, StepState.BLOCKED)
+
+    def test_rebinding_cycle_and_dependents_are_never_scheduled(self):
+        with MmapStore(self.path) as store:
+            old = store.add("version 1")
+            use = store.derive("use", [old], key="use")
+            goal = store.derive("goal", [use], key="goal")
+            store.add("version 2", replaces=old, evidence=[Evidence(use, Relation.DERIVES)])
+            plan = store.refresh([goal], {"use": self.fail, "goal": self.fail}, budget=2)
+            self.assertEqual(len(plan.steps), 3)
+            self.assertTrue(all(s.state == StepState.UNRESOLVED for s in plan.steps))
+            with self.assertRaisesRegex(ValueError, "not ready"):
+                store.derive("wrong", [use], repair=goal)
+
+    def test_failed_tool_leaves_durable_prefix_and_rejects_reentrant_writes(self):
+        with MmapStore(self.path) as store:
+            x = store.add("input")
+            a = store.derive("A", [x], key="a")
+            b = store.derive("B", [a], key="b")
+            store.add("new", replaces=x)
+            with self.assertRaisesRegex(RuntimeError, "callback"):
+                store.refresh([b], {"a": lambda _: "AA", "b": lambda _: store.add("bad")}, budget=2)
+            self.assertEqual(len(store), 5)
+        with MmapStore(self.path) as store:
+            self.assertEqual(store.get(store.lookup("a")).content, "AA")
+            self.assertEqual(store.pending().goals, [(b, b)])
+            plan = store.refresh([b], {"a": self.fail, "b": lambda _: "BB"}, budget=2)
+            self.assertEqual(plan.goals, [(b, 6)])
 
     def test_maxsim_and_revision_replay(self):
         with MmapStore(self.path) as store:

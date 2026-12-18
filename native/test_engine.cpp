@@ -37,6 +37,16 @@ int main() {
             check(store.size() == 5 && store.get(3).stale_hops == 2);
             check(store.walk(1, 1).size() == 3);
             check(store.search({{1, 0}}, 10, true).size() == 4);
+            const auto plan = store.resume({3});
+            check(plan.steps.size() == 3 && plan.steps[0].id == 5);
+            check(plan.steps[1].state == StepState::ready && plan.steps[2].state == StepState::waiting);
+            const auto tool = [](std::vector<Node> inputs) { return inputs.at(0).content + "!"; };
+            const auto goal = store.compute("task", {5}, tool);
+            check(store.compute("task", {5}, tool) == goal);
+            store.add("changed", {}, "fact");
+            const auto repaired = store.refresh({goal}, {{"task", tool}}, 1);
+            check(repaired.steps.back().state == StepState::current);
+            check(store.get(repaired.goals.front().second).content == "changed!");
         }
         std::filesystem::remove_all(directory);
     } catch (...) {

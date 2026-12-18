@@ -5,10 +5,12 @@ from __future__ import annotations
 import sys
 from os import PathLike, fsdecode
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Mapping, Sequence
 
 try:
-    from ._mmap_native import AnchorKind, Edge, Engine, EpisodicEngine, Evidence, Hit, Node, Relation
+    from ._mmap_native import (
+        AnchorKind, Edge, Engine, EpisodicEngine, Evidence, Hit, Node, Plan, PlanStep, Relation, StepState,
+    )
 except ModuleNotFoundError as exc:
     if exc.name != "teresis._mmap_native":
         raise
@@ -20,7 +22,10 @@ except ModuleNotFoundError as exc:
         message += " The native engine requires CPython on Linux; SQLite is available without it."
     raise ImportError(message) from exc
 
-__all__ = ["MmapStore", "EpisodicStore", "AnchorKind", "Edge", "Evidence", "Hit", "Node", "Relation"]
+__all__ = [
+    "MmapStore", "EpisodicStore", "AnchorKind", "Edge", "Evidence", "Hit", "Node",
+    "Plan", "PlanStep", "Relation", "StepState",
+]
 
 
 class MmapStore:
@@ -86,6 +91,39 @@ class MmapStore:
 
     def walk(self, start: int, depth: int = 1, *, incoming: bool = False) -> list[Edge]:
         return self._open().walk(start, depth, incoming=incoming)
+
+    def resume(self, goals: Sequence[int], *, limit: int = 10000) -> Plan:
+        """Follow saved IDs to current revisions and plan repairs in dependency order."""
+        return self._open().resume(goals, limit)
+
+    def lookup(self, key: str) -> int:
+        """Find a head ID by exact key, even if stale; return 0 if absent."""
+        return self._open().lookup(key)
+
+    def compute(self, key: str, inputs: Sequence[int], tool: Callable[[list[Node]], str]) -> int:
+        """Memoize a trusted pure function of ordered inputs under a versioned task key."""
+        return self._open().compute(key, inputs, tool)
+
+    def refresh(
+        self, goals: Sequence[int], tools: Mapping[str, Callable[[list[Node]], str]], *, budget: int,
+    ) -> Plan:
+        """Repair reachable stale results using only supplied local tools, up to budget calls."""
+        return self._open().refresh(goals, tools, budget)
+
+    def focus(self, text: str, k: int = 1, *, limit: int = 10000) -> Plan:
+        """Resume the best distinct goal lineages, matching even their old wording."""
+        return self._open().focus(text, k, limit)
+
+    def pending(self, *, limit: int = 10000) -> Plan:
+        """Plan all outstanding stale work; fail rather than return a partial graph."""
+        return self._open().pending(limit)
+
+    def derive(
+        self, content: str, inputs: Sequence[int], *, key: str = "", repair: int = 0,
+        vectors: Sequence[Sequence[float]] = (), session: str = "",
+    ) -> int:
+        """Commit a new result or repair a READY step only if the cited inputs still hold."""
+        return self._open().derive(content, inputs, key=key, repair=repair, vectors=vectors, session=session)
 
 
 class EpisodicStore:
