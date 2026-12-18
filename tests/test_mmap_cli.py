@@ -16,13 +16,13 @@ class MmapCliTests(unittest.TestCase):
         self.db = self.root / "memory.db"
         self.path = self.root / "memory.teresis"
 
-    def cli(self, *args, mmap_db=None):
+    def cli(self, *args, mmap_db=None, stdout=subprocess.PIPE):
         env = dict(os.environ, TERESIS_DB=str(self.db))
         env.pop("TERESIS_MMAP_DB", None)
         if mmap_db is not None:
             env["TERESIS_MMAP_DB"] = str(mmap_db)
         return subprocess.run([sys.executable, "-m", "teresis", *args], env=env,
-                              capture_output=True, text=True, timeout=30)
+                              stdout=stdout, stderr=subprocess.PIPE, text=True, timeout=30)
 
     def test_sqlite_is_default_even_with_mmap_configured(self):
         result = self.cli("stats", "--json", mmap_db=self.path)
@@ -79,6 +79,19 @@ class MmapCliTests(unittest.TestCase):
         self.assertEqual(result.stdout, "")
         self.assertEqual(self.path.read_bytes(), blob)
         self.assertEqual(self.path.with_suffix(".teresis.recovery").read_bytes(), blob[start:])
+
+    @unittest.skipUnless(find_spec("teresis._mmap_native"), "optional C++ extension is not built")
+    def test_recall_exits_quietly_when_stdout_pipe_closes(self):
+        from teresis.mmap_store import MmapStore
+
+        with MmapStore(self.path) as store:
+            store.add("Atlas report")
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        with os.fdopen(write_end, "wb") as sink:
+            result = self.cli("mmap", "recall", "Atlas", mmap_db=self.path, stdout=sink)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
 
     @unittest.skipUnless(find_spec("teresis._mmap_native"), "optional C++ extension is not built")
     def test_mmap_does_not_use_sqlite_config_or_create_a_file_on_recall(self):
