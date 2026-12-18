@@ -46,4 +46,20 @@ PYBIND11_MODULE(_mmap_native, module) {
              py::arg("key") = "", py::arg("replaces") = Id{0})
         .def("walk", &Engine::walk, py::arg("start"), py::arg("depth") = 1,
              py::kw_only(), py::arg("incoming") = false);
+    py::enum_<AnchorKind>(module, "AnchorKind")
+        .value("ENTITY", AnchorKind::entity)
+        .value("TEMPORAL", AnchorKind::temporal)
+        .value("SESSION", AnchorKind::session)
+        .value("EVIDENCE", AnchorKind::evidence);
+    py::class_<EpisodicEngine>(module, "EpisodicEngine")
+        .def(py::init<const std::string&>())
+        .def("__len__", &EpisodicEngine::size)
+        .def("add", &EpisodicEngine::add, py::arg("content"), py::kw_only(),
+             py::arg("key") = "", py::arg("replaces") = Id{0}, py::arg("evidence") = std::vector<Evidence>{},
+             py::arg("session") = "", py::arg("entities") = std::vector<std::string>{},
+             py::arg("temporal") = std::vector<std::string>{})
+        .def("get", &EpisodicEngine::get, py::arg("id"))
+        .def("anchors", &EpisodicEngine::anchors, py::arg("id"))
+        .def("search", &EpisodicEngine::search, py::arg("query"), py::arg("k") = 5,
+             py::kw_only(), py::arg("include_stale") = false, py::arg("graph") = true);
 }

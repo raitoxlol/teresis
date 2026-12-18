@@ -34,10 +34,9 @@ INTERRUPTED = "interrupted transaction"
 
 
 class NativeCorrections:
-    def __init__(self, db, *, encoder, include_stale, **_):
-        from teresis.mmap_store import MmapStore
-
-        self.store = MmapStore(db.with_suffix(".teresis"))
+    def __init__(self, db, *, backend, encoder, include_stale, **_):
+        self.store = open_store(backend, db.parent)
+        self.backend = backend
         self.encoder = encoder
         self.include_stale = include_stale
 
@@ -46,13 +45,15 @@ class NativeCorrections:
 
         sources = (meta or {}).get("derived_from", ())
         evidence = [Evidence(source, Relation.DERIVES) for source in sources]
-        id = self.store.add(content, self.encoder.embed([content]), key=key or "",
-                            replaces=replaces or 0, evidence=evidence, infer=True)
+        kwargs = dict(key=key or "", replaces=replaces or 0, evidence=evidence)
+        if self.backend == "mmap-v2":
+            id = self.store.add(content, **kwargs)
+        else:
+            id = self.store.add(content, self.encoder.embed([content]), infer=True, **kwargs)
         return SimpleNamespace(id=id)
 
     def recall(self, query, *, scope, k, touch, explain=False):
-        vectors = self.encoder.embed_query([query])
-        hits = self.store.hybrid(query, vectors, k, include_stale=self.include_stale)
+        hits = native_recall(self.backend, self.store, query, self.encoder, k=k, include_stale=self.include_stale)
         result = []
         for hit in hits:
             node = self.store.get(hit.id)
@@ -73,9 +74,9 @@ def corrections_trials(backend, encoder, *, sqlite_bge=False):
         ("holdout2", corrections, lambda: corrections.run(corrections_holdout2.H2)),
     ]
     for name, module, run in trials:
-        if backend == "mmap":
+        if backend in ("mmap", "mmap-v2"):
             with patch.object(module, "MemoryStore",
-                              lambda db, **kw: NativeCorrections(db, encoder=encoder,
+                              lambda db, **kw: NativeCorrections(db, backend=backend, encoder=encoder,
                                                                  include_stale=name == "downstream", **kw)):
                 report = run()
         elif sqlite_bge:
@@ -91,6 +92,10 @@ def corrections_trials(backend, encoder, *, sqlite_bge=False):
 
 
 def open_store(backend, root, encoder=None, *, clock=lambda: NOW):
+    if backend == "mmap-v2":
+        from teresis.mmap_store import EpisodicStore
+
+        return EpisodicStore(root / "memory.teresis")
     if backend == "mmap":
         from teresis.mmap_store import MmapStore
 
@@ -101,9 +106,17 @@ def open_store(backend, root, encoder=None, *, clock=lambda: NOW):
     return store
 
 
+def native_recall(backend, store, text, encoder, *, k=K, include_stale=False):
+    if backend == "mmap-v2":
+        return store.search(text, k, include_stale=include_stale)
+    vectors = encoder.embed_query([text]) if hasattr(encoder, "embed_query") else encoder.embed([text])
+    return store.hybrid(text, vectors, k, include_stale=include_stale)
+
+
 def locomo_trials(backend, encoder, fixture, *, dev_only=False):
-    results = {"all": {}, "heldout_5_9": {}}
-    ablation = {method: {} for method in ("lexical", "maxsim", "hybrid")}
+    results = {"all": {}, "dev_0_4": {}, "heldout_5_9": {}}
+    methods = ("maxsim", "graph_maxsim") if backend == "mmap-v2" else ("lexical", "maxsim", "hybrid")
+    ablation = {method: {} for method in methods}
     times = []
     for ci, (units, now, qa) in enumerate(workload(json.loads(fixture.read_bytes()))):
         if dev_only and ci >= 5:
@@ -113,7 +126,9 @@ def locomo_trials(backend, encoder, fixture, *, dev_only=False):
                                                                clock=lambda: instant) as store:
             ids = {}
             for turn, content, instant in units:
-                if backend == "mmap":
+                if backend == "mmap-v2":
+                    id = store.add(content, session=turn.split(":", 1)[0])
+                elif backend == "mmap":
                     session = turn.split(":", 1)[0]
                     context = store.context(content, session)
                     id = store.add(content, encoder.embed([context]), session=session)
@@ -124,7 +139,9 @@ def locomo_trials(backend, encoder, fixture, *, dev_only=False):
             instant = now
             for _, category, query, gold in qa:
                 start = time.perf_counter()
-                if backend == "mmap":
+                if backend == "mmap-v2":
+                    found = store.search(query, K)
+                elif backend == "mmap":
                     vectors = encoder.embed_query([query])
                     found = store.hybrid(query, vectors, K)
                 else:
@@ -132,16 +149,20 @@ def locomo_trials(backend, encoder, fixture, *, dev_only=False):
                 times.append((time.perf_counter() - start) * 1000)
                 ranked = [ids[m.id] for m in found]
                 count_recall(results["all"], category, ranked, gold)
-                if 5 <= ci <= 9:
-                    count_recall(results["heldout_5_9"], category, ranked, gold)
-                elif backend == "mmap":
+                split = "dev_0_4" if ci < 5 else "heldout_5_9"
+                count_recall(results[split], category, ranked, gold)
+                if ci < 5 and backend == "mmap-v2":
+                    count_recall(ablation["graph_maxsim"], category, ranked, gold)
+                    hits = store.search(query, K, graph=False)
+                    count_recall(ablation["maxsim"], category, [ids[m.id] for m in hits], gold)
+                elif ci < 5 and backend == "mmap":
                     count_recall(ablation["hybrid"], category, ranked, gold)
                     for method, hits in (("lexical", store.hybrid(query, k=K)),
                                          ("maxsim", store.search(vectors, K))):
                         count_recall(ablation[method], category, [ids[m.id] for m in hits], gold)
         print(f"LoCoMo c{ci}: {len(qa)} queries", flush=True)
     result = {"scores": results, "recall_ms": percentiles(times)}
-    if backend == "mmap":
+    if backend in ("mmap", "mmap-v2"):
         result["ablation_0_4"] = ablation
     return result
 
@@ -159,7 +180,10 @@ def ruler_trials(backend, encoder, fixture):
         if not docs or source in results:
             raise ValueError(f"unexpected context: {source}")
         with tempfile.TemporaryDirectory() as root, open_store(backend, Path(root)) as store:
-            if backend == "mmap":
+            if backend == "mmap-v2":
+                for content in docs:
+                    store.add(content)
+            elif backend == "mmap":
                 for start in range(0, len(docs), 32):
                     batch = docs[start:start + 32]
                     for content, vector in zip(batch, encoder.embed(batch), strict=True):
@@ -177,8 +201,8 @@ def ruler_trials(backend, encoder, fixture):
                 count += 1
                 covered += any(alias in doc for doc in normalized for alias in aliases)
                 start = time.perf_counter()
-                if backend == "mmap":
-                    ranked = [store.get(hit.id) for hit in store.hybrid(question, encoder.embed_query([question]), K)]
+                if backend in ("mmap", "mmap-v2"):
+                    ranked = [store.get(hit.id) for hit in native_recall(backend, store, question, encoder)]
                 else:
                     ranked = store.recall(question, scope="bench", k=K, touch=False, explain=True)
                 times.append((time.perf_counter() - start) * 1000)
@@ -207,9 +231,20 @@ class FixtureEncoder:
 
 def crash_worker(backend, root):
     with open_store(backend, root) as store:
-        if backend == "mmap":
+        if backend in ("mmap", "mmap-v2"):
             path = root / "memory.teresis"
-            end = path.stat().st_size + 12 + 28 + len(INTERRUPTED)
+            if backend == "mmap-v2":
+                with tempfile.TemporaryDirectory(dir=root) as probe_root, open_store(
+                    backend, Path(probe_root)
+                ) as probe:
+                    probe_path = Path(probe_root) / path.name
+                    start = probe_path.stat().st_size
+                    probe.add(INTERRUPTED)
+                    # A fully flushed frame followed by no commit marker.
+                    increment = probe_path.stat().st_size - start - len(b"EPICMIT2")
+            else:
+                increment = 12 + 28 + len(INTERRUPTED)
+            end = path.stat().st_size + increment
             resource.setrlimit(resource.RLIMIT_FSIZE, (end, resource.RLIM_INFINITY))
             signal.signal(signal.SIGXFSZ, lambda *_: os.kill(os.getpid(), signal.SIGSTOP))
             store.add(INTERRUPTED)
@@ -232,7 +267,7 @@ def crash_trial(backend, root, n, expected, encoder):
             raise RuntimeError("expected SIGKILL")
     start = time.perf_counter()
     with open_store(backend, root, encoder) as store:
-        if backend == "mmap":
+        if backend in ("mmap", "mmap-v2"):
             count = len(store)
             last = store.get(expected).content
         else:
@@ -242,14 +277,14 @@ def crash_trial(backend, root, n, expected, encoder):
         if count != n or last != sample(n - 1):
             raise RuntimeError("committed prefix not recovered")
         query = sample(n // 2)
-        if backend == "mmap":
-            matches = [store.get(hit.id) for hit in store.hybrid(query, encoder.embed([query]), K)]
+        if backend in ("mmap", "mmap-v2"):
+            matches = [store.get(hit.id) for hit in native_recall(backend, store, query, encoder)]
         else:
             matches = store.recall(query, scope="bench", k=K, touch=False)
         first_recall = (time.perf_counter() - start) * 1000
         if not any(m.content == query for m in matches):
             raise RuntimeError("first recall missed the exact target")
-        if backend == "mmap":
+        if backend in ("mmap", "mmap-v2"):
             if store.add("post-crash write") != n + 1:
                 raise RuntimeError("uncommitted record consumed an id")
         else:
@@ -269,15 +304,17 @@ def scale_trial(backend, n, parent):
                 text = sample(i)
                 key = f"asset/{i}"
                 start = time.perf_counter()
-                if backend == "mmap":
+                if backend == "mmap-v2":
+                    expected = store.add(text, key=key)
+                elif backend == "mmap":
                     expected = store.add(text, encoder.embed([text]), key=key)
                 else:
                     expected = store.remember(text, scope="bench", kind="episode", key=key).id
                 write.append((time.perf_counter() - start) * 1000)
 
             def query(text):
-                if backend == "mmap":
-                    return [store.get(hit.id) for hit in store.hybrid(text, encoder.embed([text]), K)]
+                if backend in ("mmap", "mmap-v2"):
+                    return [store.get(hit.id) for hit in native_recall(backend, store, text, encoder)]
                 return store.recall(text, scope="bench", k=K, touch=False)
 
             query(sample(0))
@@ -302,7 +339,7 @@ def scale_trial(backend, n, parent):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("backend", choices=["sqlite", "sqlite-full", "mmap"])
+    parser.add_argument("backend", choices=["sqlite", "sqlite-full", "mmap", "mmap-v2"])
     parser.add_argument("trial", choices=["locomo", "ruler", "corrections", "scale", "crash"])
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--out", type=Path)

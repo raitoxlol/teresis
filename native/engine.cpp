@@ -67,6 +67,22 @@ struct File {
     File& operator=(const File&) = delete;
 };
 
+struct Mapping {
+    const char* data = nullptr;
+    std::size_t capacity = 0;
+    ~Mapping() { if (data) munmap(const_cast<char*>(data), capacity); }
+
+    void grow(int fd, std::size_t required) {
+        if (required <= capacity) return;
+        const auto next = std::max(required, capacity ? capacity * 2 : std::size_t{65536});
+        void* ptr = mmap(nullptr, next, PROT_READ, MAP_SHARED, fd, 0);
+        if (ptr == MAP_FAILED) io_error("mmap");
+        if (data) munmap(const_cast<char*>(data), capacity);
+        data = static_cast<const char*>(ptr);
+        capacity = next;
+    }
+};
+
 void flush(int fd, bool directory = false) {
     while ((directory ? fsync(fd) : fdatasync(fd)) < 0) {
         if (errno != EINTR) io_error(directory ? "fsync directory" : "fdatasync");
@@ -663,22 +679,6 @@ struct Engine::Impl {
         std::uint32_t stale_hops = 0;
         std::vector<Edge> outgoing;
         std::vector<Edge> incoming;
-    };
-
-    struct Mapping {
-        const char* data = nullptr;
-        std::size_t capacity = 0;
-        ~Mapping() { if (data) munmap(const_cast<char*>(data), capacity); }
-
-        void grow(int fd, std::size_t required) {
-            if (required <= capacity) return;
-            const auto next = std::max(required, capacity ? capacity * 2 : std::size_t{65536});
-            void* ptr = mmap(nullptr, next, PROT_READ, MAP_SHARED, fd, 0);
-            if (ptr == MAP_FAILED) io_error("mmap");
-            if (data) munmap(const_cast<char*>(data), capacity);
-            data = static_cast<const char*>(ptr);
-            capacity = next;
-        }
     };
 
     File file;
@@ -1735,6 +1735,508 @@ std::vector<Edge> Engine::walk(Id start, std::uint32_t depth, bool incoming) con
             if (visited.insert(next).second) pending.emplace(next, hops + 1);
         }
     }
+    return result;
+}
+
+namespace {
+
+constexpr std::string_view episodic_magic = "TREPI02!";
+constexpr std::string_view episodic_commit = "EPICMIT2";
+constexpr std::size_t token_dim = 32;
+constexpr std::size_t token_bytes = sizeof(std::uint64_t) + 1 + token_dim;
+constexpr std::size_t episode_header = 3 * sizeof(std::uint32_t);
+
+[[noreturn]] void bad_episode() {
+    throw std::runtime_error("invalid .teresis v2 format or corrupt committed episode");
+}
+
+std::uint64_t token_hash(std::string_view word) {
+    std::uint64_t hash = 14695981039346656037ull;
+    for (unsigned char c : word) hash = (hash ^ c) * 1099511628211ull;
+    return hash;
+}
+
+struct TokenVector {
+    std::uint64_t exact;
+    bool fuzzy;
+    std::array<std::int8_t, token_dim> shape{};
+};
+
+TokenVector token_vector(const std::string& word, bool allow_fuzzy = true) {
+    TokenVector token{token_hash(word), allow_fuzzy && word.size() >= 4 && std::none_of(word.begin(), word.end(), digit)};
+    if (!token.fuzzy) {
+        token.shape[token.exact % token_dim] = 127;
+        return token;
+    }
+    std::array<int, token_dim> buckets{};
+    const std::string padded = "^" + word + "$";
+    for (std::size_t i = 0; i + 3 <= padded.size(); ++i) {
+        const auto hash = token_hash(std::string_view(padded).substr(i, 3));
+        buckets[hash % token_dim] += hash & token_dim ? 1 : -1;
+    }
+    float norm = 0;
+    for (int n : buckets) norm += static_cast<float>(n) * n;
+    if (norm) {
+        const float scale = 127 / std::sqrt(norm);
+        for (std::size_t i = 0; i < token_dim; ++i)
+            token.shape[i] = static_cast<std::int8_t>(std::lround(scale * buckets[i]));
+    }
+    return token;
+}
+
+std::vector<TokenVector> episode_tokens(std::string_view text, bool document) {
+    constexpr auto stop = " a an and are as at be been but by can could did do does for from had has have he her his"
+                          " how i if in is it its me my of on or our she so than that the their them then there these"
+                          " they this those to was we were what when where which who why will with would you your "sv;
+    const auto normalized = words(text, false);
+    std::unordered_set<std::string_view> seen;
+    std::vector<TokenVector> result;
+    for (const auto& word : normalized) {
+        const bool stop_word = stop.find(" " + word + " ") != stop.npos;
+        if ((document || !stop_word) && seen.insert(word).second)
+            result.push_back(token_vector(word, !stop_word));
+    }
+    if (result.empty())
+        for (const auto& word : normalized)
+            if (seen.insert(word).second) result.push_back(token_vector(word));
+    return result;
+}
+
+using Attachment = std::pair<AnchorKind, std::string>;
+
+std::string anchor_label(std::string_view text) {
+    std::string result;
+    for (const auto& word : words(text, false)) {
+        if (!result.empty()) result += ' ';
+        result += word;
+    }
+    return result;
+}
+
+std::vector<Attachment> episode_anchors(const std::string& content, const std::string& session,
+                                        const std::vector<std::string>& entities,
+                                        const std::vector<std::string>& temporal) {
+    static const std::regex dated(
+        R"(\b(?:[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}|[0-9]{1,2}:[0-9]{2}|(?:January|February|March|April|May|June|July|August|September|October|November|December) [0-9]{1,2}(?:, ?[0-9]{4})?|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b)",
+        std::regex::icase);
+    std::set<Attachment> result;
+    for (const auto& name : entities)
+        if (auto label = anchor_label(name); !label.empty()) result.emplace(AnchorKind::entity, std::move(label));
+    for (const auto& date : temporal)
+        if (auto label = anchor_label(date); !label.empty()) result.emplace(AnchorKind::temporal, std::move(label));
+    constexpr auto word_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"sv;
+    std::string_view tail = content;
+    while (true) {
+        const auto start = tail.find_first_of(word_chars);
+        if (start == tail.npos) break;
+        tail.remove_prefix(start);
+        const auto name = tail.substr(0, tail.find_first_not_of(word_chars));
+        if (name.size() >= 3 && name.front() >= 'A' && name.front() <= 'Z' && name.find('_') == name.npos)
+            result.emplace(AnchorKind::entity, anchor_label(name));
+        tail.remove_prefix(name.size());
+    }
+    constexpr auto whitespace = " \t\n\r\f\v"sv;
+    std::string date_text;
+    date_text.reserve(content.size());
+    bool was_space = false;
+    for (char c : content) {
+        const bool space = whitespace.find(c) != whitespace.npos;
+        if (!space || !was_space) date_text.push_back(space ? ' ' : c);
+        was_space = space;
+    }
+    for (std::sregex_iterator it(date_text.begin(), date_text.end(), dated), end; it != end; ++it)
+        result.emplace(AnchorKind::temporal, anchor_label(it->str()));
+    if (!session.empty()) result.emplace(AnchorKind::session, session);
+    return {result.begin(), result.end()};
+}
+
+std::string evidence_label(Relation relation, Id source) {
+    return std::to_string(static_cast<std::uint32_t>(relation)) + ":" + std::to_string(source);
+}
+
+void string_field(std::string& out, std::string_view value) {
+    if (value.size() > max_payload) throw std::invalid_argument("episode field too large");
+    put(out, static_cast<std::uint32_t>(value.size()));
+    out.append(value);
+}
+
+std::string_view read_field(Reader& in) {
+    return in.take(in.number<std::uint32_t>());
+}
+
+}  // namespace
+
+struct EpisodicEngine::Impl {
+    struct Anchor {
+        Attachment node;
+        std::vector<Id> members;
+        Relation relation{};
+    };
+
+    struct EdgeRef {
+        std::size_t anchor;
+        std::size_t position;
+    };
+
+    struct Episode {
+        std::string key;
+        std::size_t text_offset = 0;
+        std::size_t text_size = 0;
+        std::size_t tokens_offset = 0;
+        std::size_t tokens_count = 0;
+        Id superseded_by = 0;
+        std::uint32_t stale_hops = 0;
+        std::vector<EdgeRef> anchors;
+        std::vector<Id> children;
+    };
+
+    File file;
+    Mapping map;
+    const pid_t owner = getpid();
+    std::size_t end = episodic_magic.size();
+    bool healthy = true;
+    std::vector<Episode> episodes{1};
+    std::vector<Anchor> hubs;
+    std::array<std::unordered_map<std::string, std::size_t>, 4> hub_ids;
+    std::unordered_map<std::string, Id> keys;
+
+    explicit Impl(const std::string& path)
+        : file(open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600)) {
+        if (flock(file.fd, LOCK_EX | LOCK_NB) < 0) io_error("lock .teresis v2");
+        struct stat info{};
+        if (fstat(file.fd, &info) < 0) io_error("fstat");
+        if (!S_ISREG(info.st_mode)) throw std::invalid_argument(".teresis requires a regular file");
+        auto length = static_cast<std::size_t>(info.st_size);
+        map.grow(file.fd, std::max(length, end));
+        if (length < end) {
+            if (!episodic_magic.starts_with(std::string_view(map.data, length))) bad_episode();
+            write_at(file.fd, episodic_magic, 0);
+            flush(file.fd);
+            const auto parent = std::filesystem::path(path).parent_path();
+            File directory(open(parent.empty() ? "." : parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+            flush(directory.fd, true);
+            length = end;
+        }
+        if (std::string_view(map.data, end) != episodic_magic) bad_episode();
+        while (length - end >= episode_header) {
+            const std::string_view tail(map.data + end, length - end);
+            Reader header{tail};
+            const auto size = header.number<std::uint32_t>();
+            const auto crc = header.number<std::uint32_t>();
+            if (size > max_payload || header.number<std::uint32_t>() != snapshot_checksum(tail.substr(0, 8)))
+                bad_episode();
+            if (size > header.rest.size()) break;
+            const auto body = header.take(size);
+            if (header.rest.size() < episodic_commit.size()) {
+                if (!episodic_commit.starts_with(header.rest)) bad_episode();
+                break;
+            }
+            if (!header.rest.starts_with(episodic_commit) || snapshot_checksum(body) != crc) bad_episode();
+            replay(body);
+            end += episode_header + size + episodic_commit.size();
+        }
+        if (length != end) {
+            if (ftruncate(file.fd, static_cast<off_t>(end)) < 0) io_error("recover .teresis v2");
+            flush(file.fd);
+        }
+    }
+
+    void check() const {
+        if (getpid() != owner) throw std::runtime_error("cannot use an inherited .teresis handle after fork");
+        if (!healthy) throw std::runtime_error(".teresis write failed; close and reopen");
+    }
+
+    const Episode& get(Id id) const {
+        if (!id || id >= episodes.size()) throw std::out_of_range("unknown episode id");
+        return episodes[id];
+    }
+
+    bool active(Id id) const { return !episodes[id].superseded_by && !episodes[id].stale_hops; }
+
+    void attach(Id episode, std::size_t anchor) {
+        auto& members = hubs[anchor].members;
+        episodes[episode].anchors.push_back({anchor, members.size()});
+        members.push_back(episode);
+    }
+
+    std::size_t intern(AnchorKind kind, std::string label, Relation relation = {}) {
+        auto& index = hub_ids[static_cast<std::size_t>(kind) - 1];
+        const auto [it, added] = index.try_emplace(label, hubs.size());
+        if (added) hubs.push_back({{kind, std::move(label)}, {}, relation});
+        return it->second;
+    }
+
+    void evidence(Id source, Id dest, Relation relation) {
+        const auto anchor = intern(AnchorKind::evidence, evidence_label(relation, source), relation);
+        if (hubs[anchor].members.empty()) attach(source, anchor);
+        attach(dest, anchor);
+        if (relation != Relation::derives) return;
+        auto& parent = episodes[source];
+        auto& child = episodes[dest];
+        parent.children.push_back(dest);
+        const auto hops = parent.superseded_by ? 1 : parent.stale_hops ? parent.stale_hops + 1 : 0;
+        if (hops && (!child.stale_hops || hops < child.stale_hops)) child.stale_hops = hops;
+    }
+
+    void revise(Id source, Id by) {
+        episodes[source].superseded_by = by;
+        evidence(source, by, Relation::supersedes);
+        std::queue<std::pair<Id, std::uint32_t>> pending;
+        pending.emplace(source, 0);
+        while (!pending.empty()) {
+            auto [id, hops] = pending.front();
+            pending.pop();
+            for (const auto next : episodes[id].children) {
+                auto& child = episodes[next];
+                if (child.superseded_by || (child.stale_hops && child.stale_hops <= hops + 1)) continue;
+                child.stale_hops = hops + 1;
+                pending.emplace(next, hops + 1);
+            }
+        }
+    }
+
+    void replay(std::string_view bytes) {
+        Reader in{bytes};
+        const auto id = static_cast<Id>(episodes.size());
+        const auto replaces = in.number<Id>();
+        const auto text = read_field(in);
+        const auto key = read_field(in);
+        if (text.empty() || replaces >= id || (replaces && episodes[replaces].superseded_by))
+            bad_episode();
+        Episode record;
+        record.key = key;
+        if (const auto it = keys.find(record.key); it != keys.end() &&
+            !episodes[it->second].superseded_by && it->second != replaces) bad_episode();
+        record.text_offset = text.data() - map.data;
+        record.text_size = text.size();
+        record.tokens_count = in.number<std::uint32_t>();
+        record.tokens_offset = in.take(record.tokens_count * token_bytes).data() - map.data;
+        episodes.push_back(std::move(record));
+        const auto anchors = in.number<std::uint32_t>();
+        for (std::uint32_t i = 0; i < anchors; ++i) {
+            const auto kind = static_cast<AnchorKind>(in.number<std::uint8_t>());
+            const auto label = read_field(in);
+            if (kind < AnchorKind::entity || kind > AnchorKind::session || label.empty()) bad_episode();
+            attach(id, intern(kind, std::string(label)));
+        }
+        const auto links = in.number<std::uint32_t>();
+        for (std::uint32_t i = 0; i < links; ++i) {
+            const auto source = in.number<Id>();
+            const auto relation = static_cast<Relation>(in.number<std::uint32_t>());
+            if (!source || source >= id || !evidence_type(relation)) bad_episode();
+            evidence(source, id, relation);
+        }
+        if (!in.rest.empty()) bad_episode();
+        if (!key.empty()) keys[episodes[id].key] = id;
+        if (replaces) revise(replaces, id);
+    }
+
+    void spread(const std::vector<float>& seeds, std::vector<float>& scores) const {
+        std::vector<Hit> origins;
+        for (Id id = 1; id < episodes.size(); ++id)
+            if (seeds[id] > 0 && active(id)) origins.push_back({id, seeds[id]});
+        sort_top(origins, 24, lexical_order);
+        std::vector<float> propagated(scores.size());
+        for (const auto& origin : origins) {
+            std::unordered_map<Id, float> frontier{{origin.id, origin.score}};
+            for (int step = 0; step < 2 && !frontier.empty(); ++step) {
+                std::unordered_map<Id, float> next;
+                for (const auto& [source, activation] : frontier) {
+                    for (const auto edge : episodes[source].anchors) {
+                        const auto& hub = hubs[edge.anchor];
+                        if (hub.relation == Relation::contradicts || hub.relation == Relation::supersedes)
+                            continue;
+                        auto begin = std::size_t{0}, end = hub.members.size();
+                        if (hub.node.first == AnchorKind::session) {
+                            begin = edge.position > 2 ? edge.position - 2 : 0;
+                            end = std::min(end, edge.position + 3);
+                        }
+                        const auto degree = end - begin;
+                        if (degree < 2 || degree > 64) continue;
+                        const float attenuation = hub.node.first == AnchorKind::evidence ? 0.60f :
+                                                  hub.node.first == AnchorKind::entity ? 0.35f : 0.25f;
+                        const float message = activation * attenuation / std::sqrt(static_cast<float>(degree - 1));
+                        for (auto i = begin; i < end; ++i) {
+                            const auto dest = hub.members[i];
+                            if (dest == source || dest == origin.id || !active(dest)) continue;
+                            next[dest] = std::max(next[dest], message);
+                            propagated[dest] = std::max(propagated[dest], message);
+                        }
+                    }
+                }
+                if (step == 0 && next.size() > 24) {
+                    std::vector<Hit> ranked;
+                    for (const auto& [id, score] : next) ranked.push_back({id, score});
+                    sort_top(ranked, 24, lexical_order);
+                    next.clear();
+                    for (const auto& hit : ranked) next.emplace(hit.id, hit.score);
+                }
+                frontier = std::move(next);
+            }
+        }
+        for (Id id = 1; id < episodes.size(); ++id) scores[id] += propagated[id];
+    }
+};
+
+EpisodicEngine::EpisodicEngine(const std::string& path) : impl_(std::make_unique<Impl>(path)) {}
+EpisodicEngine::~EpisodicEngine() = default;
+
+std::size_t EpisodicEngine::size() const {
+    impl_->check();
+    return impl_->episodes.size() - 1;
+}
+
+Id EpisodicEngine::add(const std::string& content, const std::string& key, Id replaces,
+                       const std::vector<Evidence>& evidence, const std::string& session,
+                       const std::vector<std::string>& entities, const std::vector<std::string>& temporal) {
+    auto& s = *impl_;
+    s.check();
+    if (content.empty() || content.size() > max_payload) throw std::invalid_argument("invalid episode size");
+    const Id id = s.episodes.size();
+    if (!key.empty()) {
+        const auto it = s.keys.find(key);
+        if (it != s.keys.end() && !s.episodes[it->second].superseded_by) {
+            if (replaces && replaces != it->second) throw std::invalid_argument("replacement conflicts with key");
+            replaces = it->second;
+        }
+    }
+    if (replaces >= id || (replaces && s.episodes[replaces].superseded_by))
+        throw std::invalid_argument("replacement must be a current episode");
+    std::set<std::pair<Id, Relation>> links;
+    for (const auto& link : evidence) {
+        if (!link.source || link.source >= id || !evidence_type(link.relation))
+            throw std::invalid_argument("invalid evidence");
+        links.emplace(link.source, link.relation);
+    }
+    const auto tokens = episode_tokens(content, true);
+    const auto anchors = episode_anchors(content, session, entities, temporal);
+    if (tokens.size() > max_payload / token_bytes || anchors.size() > max_payload / 5 ||
+        links.size() > max_payload / 12) throw std::invalid_argument("episode index too large");
+    std::string body;
+    put(body, replaces);
+    string_field(body, content);
+    string_field(body, key);
+    put(body, static_cast<std::uint32_t>(tokens.size()));
+    for (const auto& token : tokens) {
+        put(body, token.exact);
+        body.push_back(token.fuzzy);
+        body.append(reinterpret_cast<const char*>(token.shape.data()), token.shape.size());
+    }
+    put(body, static_cast<std::uint32_t>(anchors.size()));
+    for (const auto& [kind, label] : anchors) {
+        body.push_back(static_cast<char>(kind));
+        string_field(body, label);
+    }
+    put(body, static_cast<std::uint32_t>(links.size()));
+    for (const auto& [source, relation] : links) {
+        put(body, source);
+        put(body, static_cast<std::uint32_t>(relation));
+    }
+    if (body.size() > max_payload) throw std::invalid_argument("episode too large");
+
+    std::string frame;
+    put(frame, static_cast<std::uint32_t>(body.size()));
+    put(frame, snapshot_checksum(body));
+    put(frame, snapshot_checksum(frame));
+    frame += body;
+    if (s.end > static_cast<std::size_t>(std::numeric_limits<off_t>::max()) - frame.size() - episodic_commit.size())
+        throw std::overflow_error(".teresis file offset overflow");
+    const auto next = s.end + frame.size() + episodic_commit.size();
+    s.map.grow(s.file.fd, next);
+    s.healthy = false;
+    write_at(s.file.fd, frame, s.end);
+    flush(s.file.fd);
+    write_at(s.file.fd, episodic_commit, s.end + frame.size());
+    flush(s.file.fd);
+    s.replay({s.map.data + s.end + episode_header, body.size()});
+    s.end = next;
+    s.healthy = true;
+    return id;
+}
+
+Node EpisodicEngine::get(Id id) const {
+    const auto& s = *impl_;
+    s.check();
+    const auto& episode = s.get(id);
+    return {id, std::string(s.map.data + episode.text_offset, episode.text_size), episode.key,
+            episode.superseded_by, episode.stale_hops};
+}
+
+std::vector<Attachment> EpisodicEngine::anchors(Id id) const {
+    const auto& s = *impl_;
+    s.check();
+    std::vector<Attachment> result;
+    for (const auto edge : s.get(id).anchors) result.push_back(s.hubs[edge.anchor].node);
+    return result;
+}
+
+std::vector<Hit> EpisodicEngine::search(const std::string& query, std::size_t k, bool include_stale, bool graph) const {
+    const auto& s = *impl_;
+    s.check();
+    if (!k || s.episodes.size() <= 1) return {};
+    if (query.size() > max_payload) throw std::invalid_argument("query too large");
+    const auto tokens = episode_tokens(query, false);
+    if (tokens.empty()) return {};
+    if (tokens.size() > max_vectors) throw std::invalid_argument("too many distinct query tokens");
+    std::size_t active_count = 0;
+    for (Id id = 1; id < s.episodes.size(); ++id)
+        active_count += s.active(id);
+    std::vector<float> scores(s.episodes.size());
+    std::vector<std::uint8_t> matches(scores.size());
+    std::unordered_map<std::uint64_t, std::uint8_t> fuzzy_cache;
+    float total = 0;
+    for (const auto& token : tokens) {
+        std::size_t df = 0;
+        fuzzy_cache.clear();
+        for (Id id = 1; id < s.episodes.size(); ++id) {
+            if (!include_stale && !s.active(id)) continue;
+            const auto& episode = s.episodes[id];
+            const char* packed = s.map.data + episode.tokens_offset;
+            std::uint8_t best = 0;
+            for (std::size_t i = 0; i < episode.tokens_count; ++i, packed += token_bytes) {
+                const auto exact = Reader{{packed, sizeof(std::uint64_t)}}.number<std::uint64_t>();
+                if (exact == token.exact) {
+                    best = 127;
+                    break;
+                }
+                if (!token.fuzzy || !packed[sizeof(exact)]) continue;
+                const auto found = fuzzy_cache.find(exact);
+                if (found != fuzzy_cache.end()) {
+                    best = std::max(best, found->second);
+                    continue;
+                }
+                const auto* shape = reinterpret_cast<const std::int8_t*>(packed + sizeof(exact) + 1);
+                int dot = 0;
+                for (std::size_t d = 0; d < token_dim; ++d) dot += token.shape[d] * shape[d];
+                const float cosine = std::min(1.0f, dot / (127.0f * 127));
+                const auto similarity = static_cast<std::uint8_t>(std::max(0.0f, (cosine - 0.5f) * 127));
+                if (fuzzy_cache.size() < 8192) fuzzy_cache.emplace(exact, similarity);
+                best = std::max(best, similarity);
+            }
+            matches[id] = best;
+            df += best == 127 && s.active(id);
+        }
+        const float weight = 1 + std::log(static_cast<float>(active_count + 1) / (df + 1));
+        total += weight * 127;
+        for (Id id = 1; id < s.episodes.size(); ++id) {
+            if (!include_stale && !s.active(id)) continue;
+            scores[id] += matches[id] * weight;
+        }
+    }
+    for (auto& score : scores) score /= total;
+    if (graph) {
+        const auto seeds = scores;
+        s.spread(seeds, scores);
+    }
+    std::vector<Hit> result;
+    for (Id id = 1; id < s.episodes.size(); ++id) {
+        if (scores[id] <= 0 || (!include_stale && !s.active(id))) continue;
+        const auto& episode = s.episodes[id];
+        const float score = episode.superseded_by ? scores[id] * 0.1f :
+                            episode.stale_hops ? scores[id] * 0.25f / episode.stale_hops : scores[id];
+        result.push_back({id, score});
+    }
+    sort_top(result, k, lexical_order);
     return result;
 }
 

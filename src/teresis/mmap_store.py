@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Sequence
 
 try:
-    from ._mmap_native import Edge, Engine, Evidence, Hit, Node, Relation
+    from ._mmap_native import AnchorKind, Edge, Engine, EpisodicEngine, Evidence, Hit, Node, Relation
 except ModuleNotFoundError as exc:
     if exc.name != "teresis._mmap_native":
         raise
@@ -16,7 +16,7 @@ except ModuleNotFoundError as exc:
         "and --no-build-isolation after installing setuptools and pybind11."
     ) from exc
 
-__all__ = ["MmapStore", "Edge", "Evidence", "Hit", "Node", "Relation"]
+__all__ = ["MmapStore", "EpisodicStore", "AnchorKind", "Edge", "Evidence", "Hit", "Node", "Relation"]
 
 
 class MmapStore:
@@ -82,3 +82,51 @@ class MmapStore:
 
     def walk(self, start: int, depth: int = 1, *, incoming: bool = False) -> list[Edge]:
         return self._open().walk(start, depth, incoming=incoming)
+
+
+class EpisodicStore:
+    """Opt-in v2 .teresis store with native token MaxSim and episodic activation."""
+
+    def __init__(self, path: str | PathLike[str]):
+        path = Path(fsdecode(path))
+        if path.suffix != ".teresis" or "\0" in str(path):
+            raise ValueError("mmap store path must end in .teresis")
+        self._engine: EpisodicEngine | None = EpisodicEngine(str(path))
+
+    def __enter__(self) -> EpisodicStore:
+        self._open()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._engine = None
+
+    def _open(self) -> EpisodicEngine:
+        if self._engine is None:
+            raise RuntimeError("episodic store is closed")
+        return self._engine
+
+    def __len__(self) -> int:
+        return len(self._open())
+
+    def add(
+        self, content: str, *, key: str = "", replaces: int = 0, evidence: Sequence[Evidence] = (),
+        session: str = "", entities: Sequence[str] = (), temporal: Sequence[str] = (),
+    ) -> int:
+        """Commit an episode; an existing key or explicit replacement revises belief."""
+        return self._open().add(content, key=key, replaces=replaces, evidence=evidence, session=session,
+                                entities=entities, temporal=temporal)
+
+    def get(self, id: int) -> Node:
+        return self._open().get(id)
+
+    def anchors(self, id: int) -> list[tuple[AnchorKind, str]]:
+        return self._open().anchors(id)
+
+    def search(
+        self, text: str, k: int = 5, *, include_stale: bool = False, graph: bool = True,
+    ) -> list[Hit]:
+        """Recall relevant episodes; disable graph propagation for token-only recall."""
+        return self._open().search(text, k, include_stale=include_stale, graph=graph)

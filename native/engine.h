@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace teresis {
@@ -53,6 +54,25 @@ public:
     std::string context(const std::string& content, const std::string& session, const std::string& key,
                         Id replaces) const;
     std::vector<Edge> walk(Id start, std::uint32_t depth, bool incoming = false) const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+enum class AnchorKind : std::uint8_t { entity = 1, temporal, session, evidence };
+
+class EpisodicEngine {
+public:
+    explicit EpisodicEngine(const std::string& path);
+    ~EpisodicEngine();
+    std::size_t size() const;
+    Id add(const std::string& content, const std::string& key, Id replaces, const std::vector<Evidence>& evidence,
+           const std::string& session, const std::vector<std::string>& entities,
+           const std::vector<std::string>& temporal);
+    Node get(Id id) const;
+    std::vector<std::pair<AnchorKind, std::string>> anchors(Id id) const;
+    std::vector<Hit> search(const std::string& query, std::size_t k, bool include_stale, bool graph) const;
 
 private:
     struct Impl;

@@ -13,6 +13,55 @@ python -m pip install 'setuptools>=77' pybind11
 TERESIS_BUILD_MMAP=1 python -m pip install --no-build-isolation .
 ```
 
+## Episodic v2
+
+`EpisodicStore` opts into a separate file format. Start with a new file;
+`MmapStore` still reads and writes the existing format and neither API opens
+the other's files. `MemoryStore`, CLI, MCP and Hermes still use SQLite.
+
+```python
+from teresis.mmap_store import EpisodicStore, Evidence, Relation
+
+with EpisodicStore("episodes.teresis") as store:
+    old = store.add("Mira moved the audit to Monday.", key="audit/date",
+                    session="planning", entities=["Mira"])
+    plan = store.add("Notify the finance team.", session="planning",
+                     evidence=[Evidence(old, Relation.DERIVES)])
+    new = store.add("Mira moved the audit to Thursday.", key="audit/date")
+    assert store.get(plan).stale_hops == 1
+    assert store.search("Mira audit Thursday")[0].id == new
+```
+
+- V2 builds one signed-int8 subword vector per distinct normalized token.
+  It takes each query token's best match within each episode, favors exact
+  token identity, and weights rare exact matches using active-episode counts
+  gathered during the scan. Stop words are stored as exact-match tokens,
+  so a query like `WHO` can match an episode about the organization.
+  There is no inverted index, external encoder, network
+  call, or LLM on write or recall. The subword vectors can capture spelling
+  and some inflection, not learned semantic similarity.
+- Each episode can connect to entity, temporal, session and evidence hubs.
+  Pass explicit `entities` and `temporal` labels to supplement deterministic
+  recognition of capitalized names, calendar dates and times. Recall
+  spreads activation from the strongest token matches through the graph,
+  including nearby episodes in the same session. Use `anchors(id)` to
+  inspect hub membership or `search(text, graph=False)` for token-only
+  recall. Contradictions do not carry positive activation.
+- Reuse a key or pass `replaces=id` to revise a belief. `DERIVES` marks
+  dependent episodes stale transitively; `SUPPORTS` does not. Recall omits
+  both stale and superseded episodes unless `include_stale=True`, which
+  returns matching history at a lower score. V2 does not infer that two
+  arbitrary statements contradict each other.
+- The `TREPI02!` file contains the vectors, typed graph attachments and
+  revision inputs alongside the contents. Open replays committed records to
+  rebuild graph adjacency and reads token vectors directly from the mmap.
+  An interrupted tail is truncated; bad committed data is rejected.
+  V2 has no checkpoint, compaction, multi-writer or automatic migration.
+
+See the [offline v2 comparison](../bench/mmap_episodic.md).
+
+## Existing mmap engine
+
 ```python
 from teresis.mmap_store import Evidence, MmapStore, Relation
 
