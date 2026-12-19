@@ -21,8 +21,8 @@ class NativeServerTests(unittest.TestCase):
             self.addCleanup(store.close)
         self.ada, self.bo = map(NativeServer, self.stores)
 
-    def call(self, agent, tool, **args):
-        reply = agent.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+    def call(self, server, tool, /, **args):
+        reply = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                               "params": {"name": tool, "arguments": args}})
         result = reply["result"]
         return result["content"][0]["text"], result.get("structuredContent"), result["isError"]
