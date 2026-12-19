@@ -182,7 +182,7 @@ methods and caveats are in **[docs/benchmarks.md](docs/benchmarks.md)**.
 in the top five for **75.52%** of LoCoMo10 questions (1,160/1,536), up from 73.24% in
 the paired run. [Method and results](bench/locomo_hybrid_gap.md).
 
-**Opt-in C++ mmap v1.** The Linux/C++20 `.teresis` engine measured
+**Opt-in C++ mmap v1.** In the original Linux benchmark, the `.teresis` engine measured
 **24.5 ms median recall** and **23.9 MiB on disk** at 50,000 synthetic records. In separate
 retrieval runs, native hybrid scored **99/100 and 66/100** on RULER QA1 and QA2, and
 **72.9%** on LoCoMo10 (1,120/1,536). SQLite remains the default.
@@ -225,8 +225,8 @@ and the [fair multi-provider run](docs/benchmarks.md#fair-multi-provider-benchma
 | CLI | [`teresis remember / recall / context / history`](docs/guide.md#using-teresis) |
 | Several machines | [`teresis sync`](docs/guide.md#sync-between-machines-teresis-sync) |
 
-Teresis 0.8.0 packages the [C++20 mmap v1 engine](docs/mmap-engine.md) in compatible
-Linux wheels. On an install with the extension, use `teresis mmap remember "Atlas uses port 6600" --db atlas.teresis`
+Teresis packages the [C++20 mmap v1 engine](docs/mmap-engine.md) in compatible
+Linux and Apple Silicon wheels. On an install with the extension, use `teresis mmap remember "Atlas uses port 6600" --db atlas.teresis`
 or Python's `MmapStore` to opt in. SQLite remains the default even with the extension installed;
 the separate episodic v2 engine is experimental and Python-only.
 With v1, an agent can [resume a goal after a correction](docs/mmap-engine.md#resume-a-goal-after-its-inputs-change)

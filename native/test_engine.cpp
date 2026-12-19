@@ -1,6 +1,9 @@
 #include "engine.h"
+#include "kernels.h"
 
+#include <array>
 #include <cmath>
+#include <limits>
 #include <filesystem>
 #include <stdexcept>
 
@@ -12,9 +15,68 @@ static void check(bool condition) {
     if (!condition) throw std::runtime_error("native test assertion failed");
 }
 
-int main() {
-    char directory[] = "/tmp/teresis-native-XXXXXX";
-    if (!mkdtemp(directory)) return 1;
+static void check_kernels() {
+    using namespace teresis::kernels;
+    const auto crc = select_crc32c();
+    check(crc({}) == 0 && crc32c_table({}) == 0);
+    check(crc("123456789") == 0xe3069283u && crc32c_table("123456789") == 0xe3069283u);
+    std::array<std::int8_t, 16400> a{}, b{};
+    std::uint32_t seed = 42;
+    const auto byte = [&] {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<std::int8_t>(static_cast<int>(seed >> 24) - 128);
+    };
+    for (auto& x : a) x = byte();
+    for (auto& x : b) x = byte();
+    const auto dot = select_dot();
+    const auto widening_dot = select_dot(false);  // Also exercise baseline NEON on dotprod CPUs.
+    for (std::size_t offset = 0; offset < 16; ++offset) {
+        const auto* lhs = a.data() + offset;
+        const auto* rhs = b.data() + 15 - offset;
+        const auto test_length = [&](std::size_t n) {
+            const auto reference = dot_scalar(lhs, rhs, n);
+            check(dot(lhs, rhs, n) == reference);
+            check(widening_dot(lhs, rhs, n) == reference);
+            const std::string_view bytes(reinterpret_cast<const char*>(lhs), n);
+            check(crc(bytes) == crc32c_table(bytes));
+        };
+        for (std::size_t n = 0; n <= 129; ++n) test_length(n);
+        for (const auto n : {383, 384, 385, 4095, 4096, 16384}) test_length(n);
+    }
+    a.fill(-128);
+    b.fill(-128);
+    check(dot(a.data(), b.data(), 16384) == 268435456);
+    check(widening_dot(a.data(), b.data(), 16384) == 268435456);
+    b.fill(127);
+    check(dot(a.data(), b.data(), 33) == -536448);
+    check(widening_dot(a.data(), b.data(), 33) == -536448);
+
+    const auto positives = select_positive_hits();
+    const auto nan = std::numeric_limits<float>::quiet_NaN();
+    const std::array scores{100.0f, 1.0f, -1.0f, 0.0f, -0.0f, nan, 8.0f, 9.0f,
+                            0.0f, 7.0f, 5.0f, 0.1f, -2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 5.0f};
+    for (std::size_t n = 0; n <= scores.size(); ++n) {
+        std::vector<Hit> actual{{99, 99}};
+        std::vector<Hit> expected{{99, 99}};
+        positives(std::span(scores).first(n), actual);
+        positive_hits_scalar(std::span(scores).first(n), expected);
+        check(actual.size() == expected.size());
+        for (std::size_t i = 0; i < actual.size(); ++i)
+            check(actual[i].id == expected[i].id && actual[i].score == expected[i].score);
+    }
+}
+
+int main(int argc, char** argv) {
+    check_kernels();
+    // CI's native targets advertise these features; do not silently test only the fallback.
+    if (argc == 2 && std::string_view(argv[1]) == "--require-accelerated") {
+        using namespace teresis::kernels;
+        check(select_dot() != dot_scalar);
+        check(select_crc32c() != crc32c_table);
+        check(select_positive_hits() != positive_hits_scalar);
+    }
+    auto directory = (std::filesystem::temp_directory_path() / "teresis-native-XXXXXX").string();
+    if (!mkdtemp(directory.data())) return 1;
     const auto path = std::filesystem::path(directory) / "test.teresis";
     try {
         {

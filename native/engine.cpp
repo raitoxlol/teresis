@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "kernels.h"
 
 #include <algorithm>
 #include <array>
@@ -12,7 +13,16 @@
 #include <limits>
 #include <locale.h>
 #if defined(__x86_64__)
-#include <nmmintrin.h>
+#include <immintrin.h>
+#elif defined(__aarch64__)
+#include <arm_acle.h>
+#include <arm_neon.h>
+#if defined(__linux__)
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
 #endif
 #include <optional>
 #include <queue>
@@ -84,8 +94,17 @@ struct Mapping {
 };
 
 void flush(int fd, bool directory = false) {
-    while ((directory ? fsync(fd) : fdatasync(fd)) < 0) {
-        if (errno != EINTR) io_error(directory ? "fsync directory" : "fdatasync");
+    for (;;) {
+#if defined(__APPLE__)
+        // Darwin's fsync alone does not request a device cache flush.
+        const int result = directory ? fsync(fd) : fcntl(fd, F_FULLFSYNC);
+        const auto operation = directory ? "fsync directory" : "F_FULLFSYNC";
+#else
+        const int result = directory ? fsync(fd) : fdatasync(fd);
+        const auto operation = directory ? "fsync directory" : "fdatasync";
+#endif
+        if (result == 0) return;
+        if (errno != EINTR) io_error(operation);
     }
 }
 
@@ -145,6 +164,11 @@ std::uint32_t checksum(std::string_view bytes) {
     return ~crc;
 }
 
+}  // namespace
+
+namespace kernels {
+namespace {
+
 #if defined(__x86_64__)
 [[gnu::target("sse4.2")]]
 std::uint32_t crc32c_hardware(std::string_view bytes) {
@@ -158,13 +182,187 @@ std::uint32_t crc32c_hardware(std::string_view bytes) {
     for (unsigned char c : bytes) crc = _mm_crc32_u8(crc, c);
     return ~static_cast<std::uint32_t>(crc);
 }
+
+[[gnu::target("avx2")]]
+int dot_avx2(const std::int8_t* a, const std::int8_t* b, std::size_t n) {
+    auto sums = _mm256_setzero_si256();
+    while (n >= 16) {
+        // Widen both operands before madd: no unsigned bias or int16 saturation.
+        const auto x = _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(a)));
+        const auto y = _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(b)));
+        sums = _mm256_add_epi32(sums, _mm256_madd_epi16(x, y));
+        a += 16;
+        b += 16;
+        n -= 16;
+    }
+    auto sum = _mm_add_epi32(_mm256_castsi256_si128(sums), _mm256_extracti128_si256(sums, 1));
+    sum = _mm_hadd_epi32(sum, sum);
+    sum = _mm_hadd_epi32(sum, sum);
+    return _mm_cvtsi128_si32(sum) + dot_scalar(a, b, n);
+}
+
+[[gnu::target("avx2")]]
+void positive_hits_avx2(std::span<const float> scores, std::vector<Hit>& hits) {
+    std::size_t i = 1;  // id 0 is reserved.
+    const auto zero = _mm256_setzero_ps();
+    for (; i + 8 <= scores.size(); i += 8) {
+        const auto block = _mm256_loadu_ps(scores.data() + i);
+        auto mask = static_cast<unsigned>(_mm256_movemask_ps(_mm256_cmp_ps(block, zero, _CMP_GT_OQ)));
+        for (; mask; mask &= mask - 1) {
+            const auto id = i + std::countr_zero(mask);
+            hits.push_back({id, scores[id]});
+        }
+    }
+    for (; i < scores.size(); ++i)
+        if (scores[i] > 0) hits.push_back({i, scores[i]});
+}
+#elif defined(__aarch64__)
+// Compile optional instructions only in these functions, never with a global -march.
+#if defined(__clang__)
+[[gnu::target("crc")]]
+#else
+[[gnu::target("+crc")]]
+#endif
+std::uint32_t crc32c_hardware(std::string_view bytes) {
+    std::uint32_t crc = ~0u;
+    while (bytes.size() >= 8) {
+        std::uint64_t word;
+        std::memcpy(&word, bytes.data(), sizeof(word));
+        if constexpr (std::endian::native == std::endian::big) word = __builtin_bswap64(word);
+        crc = __crc32cd(crc, word);
+        bytes.remove_prefix(sizeof(word));
+    }
+    if (bytes.size() >= 4) {
+        std::uint32_t word;
+        std::memcpy(&word, bytes.data(), sizeof(word));
+        if constexpr (std::endian::native == std::endian::big) word = __builtin_bswap32(word);
+        crc = __crc32cw(crc, word);
+        bytes.remove_prefix(sizeof(word));
+    }
+    for (unsigned char c : bytes) crc = __crc32cb(crc, c);
+    return ~crc;
+}
+
+int dot_neon(const std::int8_t* a, const std::int8_t* b, std::size_t n) {
+    auto sums = vdupq_n_s32(0);
+    while (n >= 16) {
+        const auto x = vld1q_s8(a);
+        const auto y = vld1q_s8(b);
+        sums = vpadalq_s16(sums, vmull_s8(vget_low_s8(x), vget_low_s8(y)));
+        sums = vpadalq_s16(sums, vmull_high_s8(x, y));
+        a += 16;
+        b += 16;
+        n -= 16;
+    }
+    return vaddvq_s32(sums) + dot_scalar(a, b, n);
+}
+
+#if defined(__clang__)
+[[gnu::target("dotprod")]]
+#else
+// GCC declares vdotq_s32 with this target in arm_neon.h.
+[[gnu::target("arch=armv8.2-a+dotprod")]]
+#endif
+int dot_arm_dotprod(const std::int8_t* a, const std::int8_t* b, std::size_t n) {
+    auto sums = vdupq_n_s32(0);
+    while (n >= 16) {
+        sums = vdotq_s32(sums, vld1q_s8(a), vld1q_s8(b));
+        a += 16;
+        b += 16;
+        n -= 16;
+    }
+    return vaddvq_s32(sums) + dot_scalar(a, b, n);
+}
+
+void positive_hits_neon(std::span<const float> scores, std::vector<Hit>& hits) {
+    std::size_t i = 1;
+    const auto zero = vdupq_n_f32(0);
+    const std::uint32_t bits[] = {1, 2, 4, 8};
+    for (; i + 4 <= scores.size(); i += 4) {
+        const auto block = vld1q_f32(scores.data() + i);
+        auto mask = vaddvq_u32(vandq_u32(vcgtq_f32(block, zero), vld1q_u32(bits)));
+        for (; mask; mask &= mask - 1) {
+            const auto id = i + std::countr_zero(mask);
+            hits.push_back({id, scores[id]});
+        }
+    }
+    for (; i < scores.size(); ++i)
+        if (scores[i] > 0) hits.push_back({i, scores[i]});
+}
+
+#if defined(__APPLE__)
+bool arm_feature(const char* key) {
+    int supported = 0;
+    std::size_t size = sizeof(supported);
+    return sysctlbyname(key, &supported, &size, nullptr, 0) == 0 && supported != 0;
+}
+#endif
 #endif
 
-std::uint32_t snapshot_checksum(std::string_view bytes) {
-#if defined(__x86_64__)
-    if (__builtin_cpu_supports("sse4.2")) return crc32c_hardware(bytes);
+}  // namespace
+
+int dot_scalar(const std::int8_t* a, const std::int8_t* b, std::size_t n) {
+    int sum = 0;
+    for (std::size_t i = 0; i < n; ++i) sum += a[i] * b[i];
+    return sum;
+}
+
+Dot select_dot(bool allow_dotprod) {
+#if defined(__aarch64__)
+    if (allow_dotprod) {
+#if defined(__linux__) && defined(HWCAP_ASIMDDP)
+        if (getauxval(AT_HWCAP) & HWCAP_ASIMDDP) return dot_arm_dotprod;
+#elif defined(__APPLE__)
+        if (arm_feature("hw.optional.arm.FEAT_DotProd")) return dot_arm_dotprod;
 #endif
-    return checksum<0x82F63B78u>(bytes);
+    }
+    return dot_neon;  // Advanced SIMD is baseline on our AArch64 targets.
+#else
+    (void)allow_dotprod;
+#if defined(__x86_64__)
+    if (__builtin_cpu_supports("avx2")) return dot_avx2;
+#endif
+    return dot_scalar;
+#endif
+}
+
+PositiveHits select_positive_hits() {
+#if defined(__aarch64__)
+    return positive_hits_neon;
+#elif defined(__x86_64__)
+    if (__builtin_cpu_supports("avx2")) return positive_hits_avx2;
+#endif
+    return positive_hits_scalar;
+}
+
+void positive_hits_scalar(std::span<const float> scores, std::vector<Hit>& hits) {
+    for (std::size_t id = 1; id < scores.size(); ++id)
+        if (scores[id] > 0) hits.push_back({id, scores[id]});
+}
+
+std::uint32_t crc32c_table(std::string_view bytes) { return checksum<0x82F63B78u>(bytes); }
+
+Crc32c select_crc32c() {
+#if defined(__x86_64__)
+    if (__builtin_cpu_supports("sse4.2")) return crc32c_hardware;
+#elif defined(__aarch64__) && defined(__linux__)
+    if (getauxval(AT_HWCAP) & HWCAP_CRC32) return crc32c_hardware;
+#elif defined(__aarch64__) && defined(__APPLE__)
+    if (arm_feature("hw.optional.armv8_crc32")) return crc32c_hardware;
+#endif
+    return crc32c_table;
+}
+}  // namespace kernels
+
+namespace {
+std::uint32_t snapshot_checksum(std::string_view bytes) {
+    static const auto crc = kernels::select_crc32c();
+    return crc(bytes);
+}
+
+kernels::Dot dot_product() {
+    static const auto dot = kernels::select_dot();
+    return dot;
 }
 
 std::size_t payload_extent(std::string_view bytes) {
@@ -242,8 +440,7 @@ Quantized quantize(const std::vector<float>& vector) {
 }
 
 float inverse_norm(const std::int8_t* data, std::size_t dim) {
-    int norm = 0;
-    for (std::size_t i = 0; i < dim; ++i) norm += data[i] * data[i];
+    const int norm = dot_product()(data, data, dim);
     if (!norm) corrupt();
     return 1.0f / std::sqrt(static_cast<float>(norm));
 }
@@ -357,7 +554,10 @@ void utf8_append(std::string& out, std::uint32_t cp) {
 }
 
 std::vector<std::string> words(std::string_view text, bool query = false) {
-    static const auto locale = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
+    static const auto locale = [] {
+        const auto utf8 = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
+        return utf8 ? utf8 : newlocale(LC_CTYPE_MASK, "en_US.UTF-8", nullptr);
+    }();
     static constexpr std::string_view latin = "aaaaaa\0ceeeeiiii\0nooooo\0\0uuuuy\0y"sv;
     std::vector<std::string> result;
     std::string word;
@@ -623,6 +823,7 @@ struct PackedQuery {
     std::vector<Quantized> packed;
     std::vector<float> norms;
     std::size_t dim;
+    kernels::Dot dot = dot_product();
 
     PackedQuery(const Vectors& query, std::size_t dimension) : dim(validate_vectors(query, dimension)) {
         for (const auto& vector : query) {
@@ -639,9 +840,8 @@ struct PackedQuery {
             const auto* a = packed[q].data();
             for (std::size_t v = 0; v < count; ++v) {
                 const auto* b = base + v * dim;
-                int dot = 0;
-                for (std::size_t j = 0; j < dim; ++j) dot += a[j] * b[j];
-                best = std::max(best, std::clamp(dot * norms[q] * doc(v), -1.0f, 1.0f));
+                const auto similarity = dot(a, b, dim) * norms[q] * doc(v);
+                best = std::max(best, std::clamp(similarity, -1.0f, 1.0f));
             }
             sum += best;
         }
@@ -1119,9 +1319,9 @@ struct Engine::Impl {
             }
             accumulate(list, idf, scores);
         }
+        static const auto positive_hits = kernels::select_positive_hits();
         std::vector<Hit> ranked;
-        for (Id id = 1; id < scores.size(); ++id)
-            if (scores[id] > 0) ranked.push_back({id, scores[id]});
+        positive_hits(scores, ranked);
         sort_top(ranked, k, lexical_order);
         if (!expand || ranked.empty()) return ranked;
 
@@ -1209,7 +1409,7 @@ struct Engine::Impl {
             }
         }
         ranked.clear();
-        for (Id id = 1; id < scores.size(); ++id) if (scores[id] > 0) ranked.push_back({id, scores[id]});
+        positive_hits(scores, ranked);
         sort_top(ranked, k, lexical_order);
         return ranked;
     }
@@ -2420,6 +2620,7 @@ std::vector<Hit> EpisodicEngine::search(const std::string& query, std::size_t k,
     std::vector<float> scores(s.episodes.size());
     std::vector<std::uint8_t> matches(scores.size());
     std::unordered_map<std::uint64_t, std::uint8_t> fuzzy_cache;
+    const auto dot_product_for_shape = dot_product();
     float total = 0;
     for (const auto& token : tokens) {
         std::size_t df = 0;
@@ -2442,8 +2643,7 @@ std::vector<Hit> EpisodicEngine::search(const std::string& query, std::size_t k,
                     continue;
                 }
                 const auto* shape = reinterpret_cast<const std::int8_t*>(packed + sizeof(exact) + 1);
-                int dot = 0;
-                for (std::size_t d = 0; d < token_dim; ++d) dot += token.shape[d] * shape[d];
+                const auto dot = dot_product_for_shape(token.shape.data(), shape, token_dim);
                 const float cosine = std::min(1.0f, dot / (127.0f * 127));
                 const auto similarity = static_cast<std::uint8_t>(std::max(0.0f, (cosine - 0.5f) * 127));
                 if (fuzzy_cache.size() < 8192) fuzzy_cache.emplace(exact, similarity);

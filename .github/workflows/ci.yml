@@ -25,6 +25,53 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/src
         run: python -W error::ResourceWarning -m unittest discover -s behavior -t . -v
 
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run C++ engine and kernel parity tests
+        run: |
+          c++ -std=c++20 -O3 -Wall -Wextra -Werror -c native/engine.cpp -o "$RUNNER_TEMP/engine.o"
+          c++ -std=c++20 -O3 -Wall -Wextra -Werror native/test_engine.cpp "$RUNNER_TEMP/engine.o" -o "$RUNNER_TEMP/test_engine"
+          "$RUNNER_TEMP/test_engine" --require-accelerated
+      - name: Measure ARM kernel throughput (informational)
+        if: runner.arch == 'ARM64'
+        run: |
+          c++ -std=c++20 -O3 -Wall -Wextra -Werror -I native bench/native_kernels.cpp "$RUNNER_TEMP/engine.o" -o "$RUNNER_TEMP/native_kernels"
+          "$RUNNER_TEMP/native_kernels"
+      - name: Build and install the native wheel from the sdist
+        env:
+          TERESIS_BUILD_MMAP: "1"
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          python -m pip install build
+          if [ "$RUNNER_OS" = macOS ]; then
+            test "$(uname -m)" = arm64
+            # setup-python uses a universal2 interpreter; build the requested slice only.
+            export ARCHFLAGS="-arch arm64"
+            export _PYTHON_HOST_PLATFORM="macosx-${MACOSX_DEPLOYMENT_TARGET}-arm64"
+          fi
+          python -m build
+          if [ "$RUNNER_OS" = macOS ]; then
+            ls dist/*-macosx_11_0_arm64.whl
+          fi
+          python -m pip install dist/*.whl
+      - name: Test the installed native engine
+        run: |
+          extension=$(python -c 'import teresis; import teresis._mmap_native as native; print(native.__file__)')
+          if [ "$RUNNER_OS" = macOS ]; then
+            test "$(lipo -archs "$extension")" = arm64
+          fi
+          python -W error::ResourceWarning -m unittest discover -s tests -p 'test_mmap*.py' -v
+          python -W error::ResourceWarning -m unittest discover -s tests -p 'test_episodic_store.py' -v
+
   package:
     runs-on: ubuntu-latest
     steps:

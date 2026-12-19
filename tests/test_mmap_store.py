@@ -511,7 +511,7 @@ import sys
 from teresis.mmap_store import MmapStore
 
 signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-resource.setrlimit(resource.RLIMIT_FSIZE, (64, resource.RLIM_INFINITY))
+resource.setrlimit(resource.RLIMIT_FSIZE, (64, resource.getrlimit(resource.RLIMIT_FSIZE)[1]))
 try:
     with MmapStore(sys.argv[1]) as store:
         assert store.get(1).content == "kept"
@@ -554,7 +554,8 @@ path = sys.argv[1]
 with MmapStore(path) as store:
     # Stop when the commit-marker write first crosses the file limit.
     body_size = 12 + 28 + len("interrupted") + len("state") + 2
-    resource.setrlimit(resource.RLIMIT_FSIZE, (os.stat(path).st_size + body_size, -1))
+    _, hard_limit = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (os.stat(path).st_size + body_size, hard_limit))
     signal.signal(signal.SIGXFSZ, lambda *_: os.kill(os.getpid(), signal.SIGSTOP))
     store.add("interrupted", [[0, 1]], key="state")
 """
