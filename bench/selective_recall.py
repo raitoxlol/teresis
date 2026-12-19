@@ -8,7 +8,8 @@ import tempfile
 from collections import defaultdict
 from pathlib import Path
 
-from teresis.embed import FastEmbedEmbedder
+from teresis.embed import FastEmbedEmbedder, FastEmbedReranker
+from cross_gate import CrossGate
 from teresis.mmap_store import MmapStore
 from similarity_gate import EvidenceReader
 
@@ -57,10 +58,29 @@ def metrics(rows):
     return summary
 
 
+def score_history(store, questions, negatives, vectors, rerank, seed):
+    def encode(batch):
+        return [vectors[q] for q in batch]
+
+    reader = EvidenceReader(store, encode_queries=encode, negatives=negatives, alpha=0.1)
+    cross = CrossGate(store, encode, rerank, negatives, k=10, alpha=0.1)
+    for kind, query, gold in questions:
+        vector = [vectors[query]]
+        result = reader.recall(query, k=10)
+        methods = {'lexical': store.hybrid(query, k=10), 'dense': store.search(vector, k=10),
+                   'hybrid': store.hybrid(query, vector, k=10), 'selective': result.hits}
+        ranks = {name: [hit.id for hit in hits] for name, hits in methods.items()}
+        paired = cross.recall(query)
+        ranks.update(cross=paired.ranked, cross_selective=paired.selected)
+        yield dict(seed=seed, query=query, kind=kind, gold=gold, ranks=ranks,
+                   reason=result.reason, null_tail=result.null_tail, cross_null_tail=paired.null_tail)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('plan', type=Path)
     parser.add_argument('--model', required=True, type=Path)
+    parser.add_argument('--reranker-cache', required=True, type=Path)
     parser.add_argument('--out', required=True, type=Path)
     args = parser.parse_args()
     raw = args.plan.read_bytes()
@@ -78,6 +98,7 @@ def main():
     passages = dict(zip(contents, encoder.embed(contents), strict=True))
     texts = sorted(set(extra['calibration']) | {q for h in histories.values() for _, q, _ in queries(h, extra)})
     vectors = dict(zip(texts, encoder.embed_query(texts), strict=True))
+    ranker = FastEmbedReranker(cache_dir=str(args.reranker_cache), local_files_only=True)
     rows = []
     for seed, history in histories.items():
         with tempfile.TemporaryDirectory() as root, MmapStore(Path(root) / 'test.teresis') as store:
@@ -87,19 +108,24 @@ def main():
                     if i != e['id']:
                         raise RuntimeError('record IDs changed')
             store.checkpoint()
-            reader = EvidenceReader(store, encode_queries=lambda batch: [vectors[q] for q in batch],
-                                    negatives=extra['calibration'], alpha=0.1)
-            for kind, query, gold in queries(history, extra):
-                vector = [vectors[query]]
-                result = reader.recall(query, k=10)
-                methods = {'lexical': store.hybrid(query, k=10), 'dense': store.search(vector, k=10),
-                           'hybrid': store.hybrid(query, vector, k=10), 'selective': result.hits}
-                ranks = {name: [hit.id for hit in hits] for name, hits in methods.items()}
-                rows.append(dict(seed=seed, query=query, kind=kind, gold=gold, ranks=ranks,
-                                 reason=result.reason, null_tail=result.null_tail))
+            rows.extend(score_history(store, queries(history, extra), extra['calibration'], vectors,
+                                      ranker.rerank, seed))
+    incident_bytes = Path(__file__).with_name('incident_questions.json').read_bytes()
+    incident = json.loads(incident_bytes)
+    tests = [('incident_positive', q, [i]) for i, q in enumerate(incident['positives'], 1)]
+    tests.extend(('incident_negative', q, []) for q in incident['negatives'])
+    texts = incident['calibration'] + [q for _, q, _ in tests]
+    vectors = dict(zip(texts, encoder.embed_query(texts), strict=True))
+    with tempfile.TemporaryDirectory() as root, MmapStore(Path(root) / 'incident.teresis') as store:
+        docs = incident['documents']
+        for doc, vector in zip(docs, encoder.embed(docs), strict=True):
+            store.add(doc, [vector])
+        store.checkpoint()
+        rows.extend(score_history(store, tests, incident['calibration'], vectors, ranker.rerank, 'incident'))
     summary = metrics(rows)
     with args.out.open('x') as f:
         json.dump(dict(plan=PLAN, questions=hashlib.sha256(probe_bytes).hexdigest(), model=encoder.name,
+                       incidents=hashlib.sha256(incident_bytes).hexdigest(), reranker=ranker.name,
                        summary=summary, rows=rows), f, allow_nan=False)
     print(json.dumps(summary, indent=2))
 
