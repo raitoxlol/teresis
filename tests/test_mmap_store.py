@@ -161,8 +161,9 @@ class MmapStoreTests(unittest.TestCase):
             replacement = store.add("new", [[1, 0], [0, 1]], key="state")
             late = store.add("late", [[0, 1]], evidence=[Evidence(derived, Relation.DERIVES)])
             self.assertEqual(store.get(late).stale_hops, 2)
-            with self.assertRaises(RuntimeError):
-                MmapStore(self.path)
+            with MmapStore(self.path, read_only=True) as reader:
+                self.assertEqual(reader.get(late).stale_hops, 2)
+                self.assertEqual(reader.lookup("state"), replacement)
 
         with MmapStore(self.path) as store:
             hits = store.search([[1, 0], [0, 1]], k=5)
@@ -334,6 +335,82 @@ class MmapStoreTests(unittest.TestCase):
             self.assertEqual(store.get(old).superseded_by, replacement)
             self.assertEqual(store.get(dependent).stale_hops, 1)
             self.assertEqual(store.search([[1, 0]])[0].id, replacement)
+
+    def test_get_many_preserves_order_and_revisions_across_checkpoint(self):
+        def fields(node):
+            return node.id, node.content, node.key, node.superseded_by, node.stale_hops
+
+        with MmapStore(self.path) as store:
+            old = store.add("first", key="version")
+            store.checkpoint()
+            new = store.add("second", key="version")
+            ids = [new, old, old, new]
+            expected = [fields(store.get(i)) for i in ids]
+            self.assertEqual(store.get_many([]), [])
+            with self.assertRaises(IndexError):
+                store.get_many([old, 0, new])
+            self.assertEqual(list(map(fields, store.get_many(ids))), expected)
+            store.checkpoint()
+        with MmapStore(self.path, read_only=True) as reader:
+            self.assertEqual(list(map(fields, reader.get_many(ids))), expected)
+
+    def test_stem_rules_keep_longest_suffix_and_step_order(self):
+        # Each pair matched before suffix indexing. In particular, -ational
+        # overlaps -tional and -ement overlaps both -ment and -ent.
+        pairs = [
+            ("relational", "relate"), ("conditional", "condition"),
+            ("triplicate", "triplic"), ("formalize", "formal"),
+            ("electrical", "electric"), ("hopeful", "hope"),
+            ("goodness", "good"), ("replacement", "replace"),
+            ("adoption", "adopt"), ("rationalization", "rational"),
+        ]
+        with MmapStore(self.path) as store:
+            for word, _ in pairs:
+                store.add(word)
+            for mapped in (False, True):
+                if mapped:
+                    store.checkpoint()
+                for expected, (_, query) in enumerate(pairs, 1):
+                    with self.subTest(query=query, mapped=mapped):
+                        self.assertEqual([hit.id for hit in store.hybrid(query)], [expected])
+
+    def test_checkpoint_preserves_unaligned_prefix_and_delta_bytes(self):
+        with MmapStore(self.path) as store:
+            text = "conditional rationalization café 都市 " * 2049
+            store.add(text, key="current")
+            prefix = self.path.read_bytes()
+            for i in range(3):
+                store.checkpoint()
+                self.assertEqual(self.path.read_bytes()[:len(prefix)], prefix)
+                start = self.path.stat().st_size
+                store.add(f"replacement {i}", key="current")
+                prefix += self.path.read_bytes()[start:]
+            store.checkpoint()
+            self.assertEqual(self.path.read_bytes()[:len(prefix)], prefix)
+        with MmapStore(self.path, read_only=True) as reader:
+            self.assertEqual(reader.get(1).content, text)
+            self.assertEqual(reader.lookup("current"), 4)
+            self.assertEqual(reader.get(4).content, "replacement 2")
+
+    def test_large_checkpoint_verifies_both_checksum_regions(self):
+        text = " ".join(f"token{i}" for i in range(35000))
+        with MmapStore(self.path) as store:
+            store.add(text)
+            start = self.path.stat().st_size
+            store.checkpoint()
+            self.assertGreater(self.path.stat().st_size - start, 1024 * 1024)
+            store.add("tail")
+        data = bytearray(self.path.read_bytes())
+        data[start + 32] ^= 1
+        self.path.write_bytes(data)
+        with MmapStore(self.path) as store:
+            self.assertEqual(store.get(2).content, "tail")
+            self.assertEqual(store.get(1).content, text)
+        data[start + 32] ^= 1
+        data[data.index(b"token1234 ")] ^= 1
+        self.path.write_bytes(data)
+        with self.assertRaises(RuntimeError):
+            MmapStore(self.path)
 
     def test_checkpoint_corrupt_body_falls_back_to_log_and_preserves_tail(self):
         with MmapStore(self.path) as store:
@@ -577,3 +654,28 @@ with MmapStore(path) as store:
             replacement = store.add("new", [[0, 1]], key="state")
             self.assertEqual(replacement, old + 1)
             self.assertEqual(store.get(old).superseded_by, replacement)
+
+    def test_zero_copy_buffer_protocol_vectors(self):
+        from array import array
+        with MmapStore(self.path) as store:
+            buf_f32 = memoryview(array("f", [1.0, 0.0, 0.0, 1.0])).cast("B").cast("f", shape=(2, 2))
+            buf_f64 = memoryview(array("d", [0.0, 1.0])).cast("B").cast("d", shape=(1, 2))
+            a = store.add("alpha vector doc", buf_f32, key="a", session="s1")
+            b = store.add("beta vector doc", buf_f64, key="b", session="s1")
+            c = store.add("gamma list array", [array("f", [0.8, 0.6])], key="c", session="s1")
+            q_f32 = memoryview(array("f", [1.0, 0.0])).cast("B").cast("f", shape=(1, 2))
+            hits_buf = [(h.id, round(h.score, 4)) for h in store.search(q_f32, k=3)]
+            hits_lst = [(h.id, round(h.score, 4)) for h in store.search([[1.0, 0.0]], k=3)]
+            self.assertEqual(hits_buf, hits_lst)
+            self.assertEqual(hits_buf[0][0], a)
+            hyb_buf = [(h.id, round(h.score, 4)) for h in store.hybrid("alpha vector", q_f32, k=3)]
+            hyb_lst = [(h.id, round(h.score, 4)) for h in store.hybrid("alpha vector", [[1.0, 0.0]], k=3)]
+            self.assertEqual(hyb_buf, hyb_lst)
+            self.assertEqual(store.lookup("b"), b)
+            self.assertEqual(store.lookup("c"), c)
+            with self.assertRaises(TypeError):
+                store.add("bad vectors", "not-vectors")
+            with self.assertRaises(ValueError):
+                store.add("ragged", [[1.0, 0.0], [1.0]])
+            with self.assertRaises(ValueError):
+                store.add("empty vec", [[]])

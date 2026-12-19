@@ -113,7 +113,7 @@ def native_recall(backend, store, text, encoder, *, k=K, include_stale=False):
     return store.hybrid(text, vectors, k, include_stale=include_stale)
 
 
-def locomo_trials(backend, encoder, fixture, *, dev_only=False):
+def locomo_trials(backend, encoder, fixture, *, dev_only=False, checkpoint_every=0):
     results = {"all": {}, "dev_0_4": {}, "heldout_5_9": {}}
     methods = ("maxsim", "graph_maxsim") if backend == "mmap-v2" else ("lexical", "maxsim", "hybrid")
     ablation = {method: {} for method in methods}
@@ -125,7 +125,7 @@ def locomo_trials(backend, encoder, fixture, *, dev_only=False):
         with tempfile.TemporaryDirectory() as root, open_store(backend, Path(root), encoder,
                                                                clock=lambda: instant) as store:
             ids = {}
-            for turn, content, instant in units:
+            for n, (turn, content, instant) in enumerate(units, 1):
                 if backend == "mmap-v2":
                     id = store.add(content, session=turn.split(":", 1)[0])
                 elif backend == "mmap":
@@ -136,6 +136,8 @@ def locomo_trials(backend, encoder, fixture, *, dev_only=False):
                     id = store.remember(content, scope="bench", kind="episode",
                                         meta={"session_id": turn.split(":", 1)[0]}).id
                 ids.setdefault(id, turn)
+                if checkpoint_every and n % checkpoint_every == 0:
+                    store.checkpoint()
             instant = now
             for _, category, query, gold in qa:
                 start = time.perf_counter()
@@ -167,7 +169,7 @@ def locomo_trials(backend, encoder, fixture, *, dev_only=False):
     return result
 
 
-def ruler_trials(backend, encoder, fixture):
+def ruler_trials(backend, encoder, fixture, *, checkpoint_every=0):
     from pyarrow.parquet import ParquetFile
 
     results = {}
@@ -186,8 +188,10 @@ def ruler_trials(backend, encoder, fixture):
             elif backend == "mmap":
                 for start in range(0, len(docs), 32):
                     batch = docs[start:start + 32]
-                    for content, vector in zip(batch, encoder.embed(batch), strict=True):
+                    for n, (content, vector) in enumerate(zip(batch, encoder.embed(batch), strict=True), start + 1):
                         store.add(content, [vector])
+                        if checkpoint_every and n % checkpoint_every == 0:
+                            store.checkpoint()
             else:
                 for i, content in enumerate(docs):
                     store.remember(content, scope="bench", key=f"document/{i}")
@@ -346,11 +350,16 @@ def main():
     parser.add_argument("--n", type=int, choices=[1000, 10000, 50000])
     parser.add_argument("--sqlite-bge", action="store_true", help="also use BGE in SQLite Corrections")
     parser.add_argument("--locomo-dev-only", action="store_true", help="evaluate only conversations 0–4")
+    parser.add_argument("--checkpoint-every", type=int, default=0, metavar="N",
+                        help="checkpoint every N inputs during native v1 LoCoMo/RULER ingest")
     args = parser.parse_args()
     if args.sqlite_bge and (args.backend, args.trial) != ("sqlite", "corrections"):
         parser.error("--sqlite-bge requires sqlite corrections")
     if args.locomo_dev_only and args.trial != "locomo":
         parser.error("--locomo-dev-only requires locomo")
+    if args.checkpoint_every < 0 or (args.checkpoint_every and
+                                     (args.backend != "mmap" or args.trial not in {"locomo", "ruler"})):
+        parser.error("--checkpoint-every requires a positive interval and native v1 LoCoMo or RULER")
     if args.trial == "crash":
         crash_worker(args.backend, args.root)
         return
@@ -360,9 +369,10 @@ def main():
         parser.error("require HF_HUB_OFFLINE=1 and OPENBLAS_NUM_THREADS=1")
     encoder = FastEmbedEmbedder(specific_model_path=str(args.root / "bge-small"), query_prefix=PREFIX)
     if args.trial == "locomo":
-        result = locomo_trials(args.backend, encoder, args.root / "locomo10.json", dev_only=args.locomo_dev_only)
+        result = locomo_trials(args.backend, encoder, args.root / "locomo10.json", dev_only=args.locomo_dev_only,
+                               checkpoint_every=args.checkpoint_every)
     elif args.trial == "ruler":
-        result = ruler_trials(args.backend, encoder, args.root / "mab.parquet")
+        result = ruler_trials(args.backend, encoder, args.root / "mab.parquet", checkpoint_every=args.checkpoint_every)
     elif args.trial == "corrections":
         result = corrections_trials(args.backend, encoder, sqlite_bge=args.sqlite_bge)
     else:
@@ -374,6 +384,8 @@ def main():
               "result": result}
     if args.sqlite_bge:
         report["sqlite_bge"] = True
+    if args.checkpoint_every:
+        report["checkpoint_every"] = args.checkpoint_every
     output = json.dumps(report, indent=2, sort_keys=True)
     print(output, flush=True)
     if args.out:

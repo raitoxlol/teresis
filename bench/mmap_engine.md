@@ -1,5 +1,62 @@
 # Experimental mmap engine vs. main SQLite
 
+## Concurrent v1 checkpoint follow-up
+
+`mmap_multireader.py` compares `c09f490` with the delta-backed engine. One
+warm-cache run used Linux x86-64, 8 logical CPUs (4 cores / 8 threads), and
+local Btrfs. The 50,000-record fixture was built on tmpfs, then copied and
+synced to Btrfs before timing. Both versions used the same logical fixture and
+benchmark. The candidate file was 37.08 MB versus 36.28 MB for `c09f490`,
+because the new index stores key/session directories, outgoing offsets and
+document statistics.
+
+| Measurement | `c09f490` | Delta-backed v1 |
+| --- | ---: | ---: |
+| Open, median of 12, Btrfs | 5.391 ms | 5.603 ms |
+| Open, median of 12, tmpfs | 6.259 ms | 6.205 ms |
+| First add → lookup → get → resume, median of 3, Btrfs | 52.466 ms | 6.901 ms |
+| Steady add → lookup → get → resume, median of 150, Btrfs | 6.144 ms | 6.259 ms |
+| First add → lookup → get → resume, median of 3, tmpfs | 38.870 ms | 1.338 ms |
+| Steady add → lookup → get → resume, median of 150, tmpfs | 0.014 ms | 0.026 ms |
+| Concurrent readers admitted | 1 of 4 | 4 of 4 |
+| Aggregate `len` + `get` operations/s, Btrfs | 261,909 | 401,443 |
+| Median per-reader point-read latency, Btrfs | 3.62 µs | 7.27 µs |
+| Aggregate `len` + `get` operations/s, tmpfs | 341,161 | 412,995 |
+| Median per-reader point-read latency, tmpfs | 2.44 µs | 7.01 µs |
+
+A second Btrfs run repeated the open and latency results within 0.1 ms:
+5.447 → 5.641 ms open, 51.050 → 6.501 ms first change, and
+5.945 → 6.006 ms steady change. The `c09f490` clean open performs `fdatasync`
+on the data file and `fsync` on its directory; an interposed sync probe exited
+on `fdatasync` (code 58) for the base and completed for the candidate without
+either call. On this host those clean syncs cost little, and the larger index
+makes open slightly slower rather than faster; the single-digit open time is
+already met by both versions here. Each read checks for a new committed length
+or generation, which raises per-call latency and lets four processes share
+the file where the base admitted one. The four-reader aggregate throughput
+was higher than the single base reader in these runs.
+
+Run the following once with each version installed or on `PYTHONPATH`. Use a
+RAM-backed `SEED_DIR` to avoid timing fixture creation on the target disk.
+
+```sh
+python bench/mmap_multireader.py --parent "$DATA_DIR" --seed-parent "$SEED_DIR"
+```
+
+With `--checkpoint-every 64`, the pinned LoCoMo and RULER commands below
+produced identical retrieval results to `c09f490` without checkpoints:
+
+| Retrieval | `c09f490` | Delta-backed v1, checkpoint every 64 |
+| --- | ---: | ---: |
+| LoCoMo10 overall top-5 | 1,169/1,536 | 1,169/1,536 |
+| LoCoMo10 held-out conversations 5–9 | 581/776 | 581/776 |
+| RULER QA1 (197K) | 99/100 | 99/100 |
+| RULER QA2 (421K) | 67/100 | 67/100 |
+
+Every LoCoMo score and ablation field and every RULER hit/corpus count
+matched. Query latency from those overlapping runs was not isolated and is
+not reported.
+
 ## Phrase, feedback, belief revision and checkpoint follow-up
 
 The follow-up compares SQLite on `57fb2691b10f743ca38f05751ef8dad537ab4a0e`

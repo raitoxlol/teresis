@@ -31,13 +31,13 @@ __all__ = [
 
 
 class MmapStore:
-    """A single-file vector and evidence store using caller-provided embeddings."""
+    """A vector and evidence store with concurrent opens and caller-provided embeddings."""
 
-    def __init__(self, path: str | PathLike[str]):
+    def __init__(self, path: str | PathLike[str], *, read_only: bool = False):
         path = Path(fsdecode(path))
         if path.suffix != ".teresis" or "\0" in str(path):
             raise ValueError("mmap store path must end in .teresis")
-        self._engine: Engine | None = Engine(str(path))
+        self._engine: Engine | None = Engine(str(path), read_only=read_only)
 
     def __enter__(self) -> MmapStore:
         self._open()
@@ -50,9 +50,10 @@ class MmapStore:
         self._engine = None
 
     def _open(self) -> Engine:
-        if self._engine is None:
+        engine = self._engine
+        if engine is None:
             raise RuntimeError("mmap store is closed")
-        return self._engine
+        return engine
 
     def __len__(self) -> int:
         return len(self._open())
@@ -97,6 +98,10 @@ class MmapStore:
     def resume(self, goals: Sequence[int], *, limit: int = 10000) -> Plan:
         """Follow saved IDs to current revisions and plan repairs in dependency order."""
         return self._open().resume(goals, limit)
+
+    def get_many(self, ids: list[int]) -> list[Node]:
+        """Read one consistent batch in input order, including duplicates."""
+        return self._open().get_many(ids)
 
     def lookup(self, key: str) -> int:
         """Find a head ID by exact key, even if stale; return 0 if absent."""
