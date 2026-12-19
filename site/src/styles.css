@@ -44,7 +44,7 @@ html[data-buttons="pill"] .btn--secondary{border-color:color-mix(in oklab,var(--
 /* ---------------------------------------------------------------- hero */
 .hero{overflow:clip}
 .hero .hero__c{gap:0;max-width:none;width:100%}
-.hero h1{position:relative;margin-top:0;max-width:none;font-size:clamp(76px,min(13vw,16.8svh),186px);line-height:.89;letter-spacing:-.045em}
+.hero h1{position:relative;margin-top:0;max-width:none;font-size:min(12vw,15svh,186px);line-height:.89;letter-spacing:-.045em}
 .hero h1 em{display:block;letter-spacing:-.05em;font-size:1.16em}
 .butterfly{position:absolute;top:-.085em;right:-.39em;width:.52em;height:.4em;transform:rotate(29deg);pointer-events:none}
 .butterfly::before,.butterfly::after{content:"";position:absolute;inset:0;background:url('/art/butterfly.svg') center/contain no-repeat}
@@ -68,7 +68,7 @@ html[data-buttons="pill"] .hero .btn--secondary:hover{background:white}
 .meadow-plant:focus-visible,.meadow-pause:focus-visible,.terminal .btn:focus-visible{outline-color:white}
 @media(prefers-reduced-motion:reduce){.meadow-pause{display:none}}
 @media(min-width:640px) and (orientation:portrait){
-  .hero h1{margin-top:6svh;font-size:16vw}
+  .hero h1{margin-top:6svh}
 }
 @media(min-width:640px) and (max-height:720px){
   .hero{--hgap:26px}
@@ -78,17 +78,20 @@ html[data-buttons="pill"] .hero .btn--secondary:hover{background:white}
 }
 
 /* Release film */
-main>#release{height:auto;min-height:0;padding-bottom:0}
-#release .grid{align-items:center}
+main>#release{height:auto;min-height:100svh}
+#release .grid{align-items:start}
+#release .wrap{gap:48px}
 .release-copy{display:grid;gap:var(--s-4);padding-right:clamp(0px,2vw,32px)}
 .release-copy h2{font-size:clamp(48px,5vw,74px);text-wrap:balance}
 .release-copy p{max-width:44ch;font-size:clamp(17px,1.45vw,20px);line-height:1.5}
-.release-label{justify-self:start;font:16px var(--font-mono)}
+.release-label{justify-self:start;font:500 16px var(--font-text)}
 .release-film{margin:0;min-width:0}
-.release-film video{display:block;width:100%;height:auto;aspect-ratio:16/9;border-radius:var(--r-md);box-shadow:0 18px 40px -18px rgba(12,43,31,.45);background:var(--p-surface)}
-.release-film figcaption{margin-top:20px;font-size:15px;display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.release-film video{display:block;width:100%;height:auto;aspect-ratio:16/9;border-radius:12px;background:var(--p-surface)}
+.release-tools{margin-top:12px;font-size:15px;display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
 .release-film details[open]{flex-basis:100%}
-.release-film summary{cursor:pointer}
+.release-film summary,.release-tools>a{display:inline-flex;align-items:center;min-height:44px;cursor:pointer}
+.release-film summary::after{content:"+";margin-left:8px}
+.release-film details[open] summary::after{content:"-"}
 .release-film p{margin-top:12px;max-width:68ch}
 @media(max-width:1023px){
   .release-copy{padding:0}
@@ -96,10 +99,11 @@ main>#release{height:auto;min-height:0;padding-bottom:0}
   #release .grid{row-gap:28px}
 }
 @media(max-width:480px){.hero .btn-row .btn{font-size:15px;padding-inline:14px}}
-/* The definition fits its text. The demo below it gets a full screen. */
-main>#what-is{height:auto;min-height:0;padding-bottom:0}
+#what-is{scroll-margin-top:var(--padt)}
+#what-is h3{font:500 20px/1.4 var(--font-text);letter-spacing:0}
+#what-is .measure{font-size:clamp(17px,1.36vw,20px)}
 .what-is__install{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-2) var(--s-3);margin-top:var(--s-4);font-size:var(--t-body);color:var(--muted)}
-.what-is__install code{max-width:100%;padding:4px clamp(4px,1vw,8px);border-radius:var(--r-sm);font-size:.9em;overflow-wrap:anywhere;color:var(--ink);background:var(--p-surface);user-select:all}
+.what-is__install code{max-width:100%;padding-block:4px;font-size:.9em;overflow-wrap:anywhere;color:var(--ink);user-select:all}
 
 /* ---------------------------------------------------------------- shared memory demo */
 .share__head{align-items:start;margin-bottom:var(--s-6)}
@@ -182,7 +186,8 @@ main>#what-is{height:auto;min-height:0;padding-bottom:0}
 .faq code{font-size:.86em}
 
 /* ---------------------------------------------------------------- close and footer */
-footer.closing{--foot:320px;background:var(--leaf)}
+footer.closing{--foot:370px;background:var(--leaf)}
+footer.closing .foot{background:var(--leaf)}
 /* the layer covers the whole footer; its padding keeps the drawing above the links */
 footer.closing>.meadow{box-sizing:border-box;padding-bottom:var(--foot);background-origin:content-box;background-clip:content-box;-webkit-mask-image:linear-gradient(#000 calc(100% - var(--foot) - 72px),transparent calc(100% - var(--foot)));mask-image:linear-gradient(#000 calc(100% - var(--foot) - 72px),transparent calc(100% - var(--foot)))}
 footer.closing .meadow-pause{top:calc(100% - var(--foot) - 32px);bottom:auto}
@@ -226,9 +231,10 @@ footer.closing>.wrap{display:flex;flex-direction:column;justify-content:space-be
   .facts b,.scopes b{padding:3px 8px;font-size:12px}
   .scopes code{font-size:13px}
 }
-@media (min-width:1024px) and (max-height:820px){
-  .faq > .faq__item{padding:var(--s-4) 0}
-  .faq > .faq__item:first-child{padding-top:0}
+@media (min-width:1024px){
+  .questions .faq > .faq__item{padding:11px 0}
+  .questions .faq > .faq__item:first-child{padding-top:0}
+  main>.questions{height:auto;min-height:100svh}
 }
 @media (max-width:639px){
   .keep{margin-bottom:var(--s-5)}
@@ -269,7 +275,7 @@ footer.closing>.wrap{display:flex;flex-direction:column;justify-content:space-be
 }
 @media(min-width:1024px) and (max-height:820px){
   .hero{--hgap:30px}
-  .hero h1{font-size:min(14vw,15svh)}
+  .hero h1{font-size:min(12vw,15svh)}
   .hero .btn-row{--btn-h:48px;margin-top:18px}
   .stage{min-height:358px;padding:16px}
   .memory__pane{padding:20px;gap:16px}
@@ -284,10 +290,10 @@ footer.closing>.wrap{display:flex;flex-direction:column;justify-content:space-be
 }
 @media(max-width:639px){
   .hero{--hgap:clamp(36px,6svh,76px)}
-  .questions__head img{height:clamp(210px,40svh,380px)}
-  .questions .faq__item{padding-block:28px}
+  .questions__head img{height:clamp(144px,20svh,210px)}
+  .questions .faq__item{padding-block:16px}
   .hero::after{height:30vw;background-size:150% 100%;background-position:10% 100%}
-  .hero h1{font-size:min(19vw,10svh);line-height:.92;margin-top:2svh}
+  .hero h1{font-size:min(15vw,10svh);line-height:.92;margin-top:2svh}
   .butterfly{right:0;top:-.31em;width:.61em;height:.5em}
   .hero .hero__lead{max-width:26em;font-size:17px;line-height:1.5;margin-top:24px}
   .hero .btn-row{gap:10px;--btn-h:50px;max-width:360px;justify-self:center}
@@ -339,6 +345,27 @@ footer.closing>.wrap{display:flex;flex-direction:column;justify-content:space-be
   .share__form input{flex:none}
   .methods{flex-direction:column;border-radius:var(--r-lg)}
   .also{grid-template-columns:1fr}
+}
+
+/* ---------------------------------------------------------------- winter meadow */
+.hero[data-winter]::after{display:none}
+.meadow[data-winter]{background-image:url('/art/winter-snow-wide.webp'),linear-gradient(#fff 6%,#c2d9df 57%,#f1e9d6)}
+@media(max-width:639px),(max-width:1100px) and (orientation:portrait){
+  .meadow[data-winter]{background-image:url('/art/winter-snow-tall.webp'),linear-gradient(#fff 6%,#c2d9df 57%,#f1e9d6)}
+}
+.hero[data-winter] .meadow-plant{color:var(--ochre)}
+.season{position:absolute;right:54px;bottom:-24px;display:flex;align-items:center;gap:8px;padding:0 15px;height:44px;border-radius:999px;background:white;color:var(--p-ink);border:1px solid var(--p-muted);font:500 15px var(--font-text);cursor:pointer}
+.season::before{content:"";width:10px;height:10px;border-radius:50%;border:1px solid currentColor}
+.season[aria-pressed=true]::before{background:var(--action)}
+@media(prefers-reduced-motion:reduce){.season{right:0}}
+@media(max-width:639px){
+  .season{bottom:0}
+  .hero .meadow-plant{min-width:0;padding-inline:12px;gap:6px}
+}
+@media(max-width:370px){
+  .hero .meadow-plant{padding-inline:9px;font-size:14px}
+  .hero .meadow-plant svg{display:none}
+  .season{padding-inline:10px}
 }
 
 /* ---------------------------------------------------------------- other pages */

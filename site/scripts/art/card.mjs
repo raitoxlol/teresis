@@ -20,7 +20,7 @@ if (!process.argv[2]) {
 await page.goto(base, {waitUntil: 'networkidle'});
 await page.addStyleTag({content: `
   :root{--nav:0px;--padt:44px;--padb:0px}
-  header.nav,.hero__lead,.hero .btn-row,.meadow-pause,.meadow-plant{display:none}
+  header.nav,.hero__lead,.hero .btn-row,.meadow-pause,.meadow-plant,.season{display:none}
   .hero h1{margin-top:40px;font-size:124px}
   .og-lockup{height:38px;width:auto;margin-inline:auto}
 `});

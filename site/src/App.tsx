@@ -1,30 +1,33 @@
 import {useEffect, useState, type CSSProperties} from 'react';
 import {FAQ, HOME_FAQ, WHAT_IS} from './content';
-import {GITHUB, INSTALL, PIP_INSTALL, RELEASE, SETUP_MCP, UVX} from './data';
+import {INSTALL, PIP_INSTALL, RELEASE, SETUP_MCP, UVX} from './data';
 import {MemoryDemo} from './MemoryDemo';
 import {useMeadow} from './MeadowArt';
 import {BASE, CopyButton, FooterLinks, Inline, SiteNav} from './Shell';
 
 const screens = (h: number, hm = h) => ({'--h': h, '--hm': hm}) as CSSProperties;
 
-function Hero() {
-  const meadow = useMeadow('hero');
+const seasonal = import.meta.env.VITE_SEASON !== 'default';
+
+function Hero({winter, switchSeason}: {winter: boolean; switchSeason: () => void}) {
+  const meadow = useMeadow('hero', winter);
   return (
-    <section className="hero hero--centred" id="hero" aria-labelledby="hero-title" data-enter style={screens(1)}>
+    <section className="hero hero--centred" id="hero" aria-labelledby="hero-title" data-winter={winter || undefined} data-enter style={screens(1)}>
       {meadow.layer}
       <div className="wrap">
         <div className="hero-text">
           <div className="hero__c">
-            <h1 id="hero-title" data-enter-whole>Your agents <em>remember.</em>{meadow.butterfly}</h1>
-            <p className="hero__lead">Teresis gives Hermes Agent long-term memory in a local SQLite file. Resume a project and check what changed.</p>
+            <h1 id="hero-title" data-enter-whole>Hermes Agent <em>remembers.</em>{!winter && meadow.butterfly}</h1>
+            <p className="hero__lead">Teresis learns your preferences, remembers corrections and elaborates on decisions with cited notes. It stores them locally in SQLite.</p>
             <div className="btn-row">
               <a className="btn btn--primary" href="#install">Install Teresis</a>
-              <a className="btn btn--secondary" href="#release">What’s new in 0.7</a>
+              <a className="btn btn--secondary" href="#release">See {RELEASE.version}</a>
             </div>
           </div>
         </div>
         <div role="group" aria-label="Meadow controls">
           {meadow.plant}
+          {seasonal && <button type="button" className="season" aria-pressed={winter} onClick={switchSeason}>Winter</button>}
           {meadow.pause}
         </div>
       </div>
@@ -34,27 +37,30 @@ function Hero() {
 
 function Release() {
   return (
-    <section id="release" aria-labelledby="release-title">
-      <div className="wrap grid">
-        <div className="span-5 release-copy">
-          <a className="link release-label" href={`${GITHUB}/releases/tag/v0.7.0`}>Release notes · v0.7.0</a>
-          <h2 id="release-title">Pick up where <em>you left off.</em></h2>
-          <p>Save a checkpoint before you step away. When you return, see what changed, check the source and review another agent’s draft.</p>
-          <p>A timeline lookup took 0.41 ms in 0.7, down from 38.10 ms in 0.6.5 on 20,000 test records. <a className="link" href={`${BASE}benchmarks#local`}>See the test</a></p>
+    <section id="release" className="section" aria-labelledby="release-title">
+      <div className="wrap">
+        <div className="grid">
+          <div className="span-5 release-copy">
+            <a className="link release-label" href={RELEASE.url}>Release notes · {RELEASE.version}</a>
+            <h2 id="release-title">Checkpoints for <em>project memory.</em></h2>
+            <p>Save a checkpoint before you step away. When you return, see what changed, check the source and review another agent’s draft.</p>
+            <p>Teresis {RELEASE.version.slice(1)} lets you try changes on a separate memory branch. Review the differences before you merge. <a className="link" href={RELEASE.pypi}>View on PyPI</a></p>
+          </div>
+          <div className="span-7 release-film">
+            <video controls playsInline preload="none" width="1920" height="1080" aria-label="Teresis 0.7 in 33 seconds" poster={`${BASE}release/north-pier.webp`} src={`${BASE}release/teresis-0.7.0.mp4`}>
+              <track kind="captions" srcLang="en" label="English" src={`${BASE}release/teresis-0.7.0.vtt`} />
+            </video>
+            <div className="release-tools">
+              <details>
+                <summary>Video transcript · 33 seconds</summary>
+                <p>Friday or Saturday? In Studio, compare the Atlas project with its saved checkpoint. One meeting changed. Ask “Where do we meet?” and open the cited record. Friday at 9 am was replaced by Saturday at 10 am at North Pier.</p>
+                <p>On 20,000 synthetic records, the same seven timeline results took 38.10 ms in 0.6.5 and 0.41 ms in 0.7.0. These are medians of seven runs. Try the practice project with <code>teresis ui --demo</code>.</p>
+              </details>
+              <a className="link" href={`${BASE}release/teresis-0.7.0.mp4`} download>Download MP4</a>
+            </div>
+          </div>
         </div>
-        <figure className="span-7 release-film">
-          <video controls playsInline preload="none" width="1920" height="1080" aria-label="Teresis 0.7 in 33 seconds" poster={`${BASE}release/north-pier.webp`} src={`${BASE}release/teresis-0.7.0.mp4`}>
-            <track kind="captions" srcLang="en" label="English" src={`${BASE}release/teresis-0.7.0.vtt`} />
-          </video>
-          <figcaption>
-            <details>
-              <summary>Video transcript · 33 seconds</summary>
-              <p>Friday or Saturday? In Studio, compare the Atlas project with its saved checkpoint. One meeting changed. Ask “Where do we meet?” and open the cited record. Friday at 9 am was replaced by Saturday at 10 am at North Pier.</p>
-              <p>On 20,000 synthetic records, the same seven timeline results took 38.10 ms in 0.6.5 and 0.41 ms in 0.7.0, measured as the median of seven runs. Try the practice project with <code>teresis ui --demo</code>.</p>
-            </details>
-            <a className="link" href={`${BASE}release/teresis-0.7.0.mp4`} download>Download MP4</a>
-          </figcaption>
-        </figure>
+        <WhatIs />
       </div>
     </section>
   );
@@ -62,15 +68,13 @@ function Release() {
 
 function WhatIs() {
   return (
-    <section id="what-is" aria-labelledby="what-is-title">
-      <div className="wrap grid">
-        <h2 className="span-5" id="what-is-title">{WHAT_IS.q}</h2>
-        <div className="span-7 measure t-lead">
-          <p>{WHAT_IS.a}</p>
-          <p className="what-is__install">Try a practice project with Teresis 0.7 <code>teresis ui --demo</code></p>
-        </div>
+    <div id="what-is" className="grid">
+      <h3 className="span-5" id="what-is-title">{WHAT_IS.q}</h3>
+      <div className="span-7 measure t-lead">
+        <p>{WHAT_IS.a}</p>
+        <p className="what-is__install"><code>teresis ui --demo</code> Try a practice project.</p>
       </div>
-    </section>
+    </div>
   );
 }
 
@@ -210,8 +214,9 @@ function Questions() {
   );
 }
 
-function Closing() {
-  const meadow = useMeadow('close');
+function Closing({winter}: {winter: boolean}) {
+  const meadow = useMeadow('close', winter);
+  const keepsake = winter ? 'star' : 'flower';
   return (
     <footer className="closing" id="contact" aria-labelledby="close-title">
       {meadow.layer}
@@ -219,8 +224,8 @@ function Closing() {
         <div className="closing__say">
           <h2 id="close-title">
             {meadow.count === 0 ? <>Give Hermes a <em>longer memory.</em></>
-              : meadow.count === 1 ? <>Your flower is <em>still here.</em></>
-              : <>Your flowers are <em>still here.</em></>}
+              : meadow.count === 1 ? <>Your {keepsake} is <em>still here.</em></>
+              : <>Your {keepsake}s are <em>still here.</em></>}
           </h2>
           <a className="btn btn--primary" href="#install">Install Teresis</a>
           {meadow.pause}
@@ -232,6 +237,7 @@ function Closing() {
 }
 
 export function App() {
+  const [winter, setWinter] = useState(seasonal);
   useEffect(() => {
     window.dispatchEvent(new Event('teresis:hydrated'));
   }, []);
@@ -240,15 +246,14 @@ export function App() {
     <>
       <SiteNav home />
       <main id="top">
-        <Hero />
+        <Hero winter={winter} switchSeason={() => setWinter(!winter)} />
         <Release />
-        <WhatIs />
         <MemoryDemo />
         <Keeps />
         <Install />
         <Questions />
       </main>
-      <Closing />
+      <Closing winter={winter} />
     </>
   );
 }
