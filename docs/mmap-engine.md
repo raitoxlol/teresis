@@ -34,7 +34,8 @@ teresis mmap checkpoint --db ./atlas.teresis
 quarantined bytes. CLI recall is lexical; use the [Python API](#mmap-v1-python-api)
 to supply vectors or graph evidence. If the extension is unavailable,
 `teresis mmap` fails with installation guidance rather than opening SQLite.
-Open the file from only one process at a time, including for recall.
+Several processes can read the same file concurrently; mutations are
+serialized through a writer lease. See [limits and concurrency](#mmap-v1-python-api).
 
 ## Resume a goal after its inputs change
 
@@ -281,8 +282,9 @@ In the [offline native hybrid benchmarks](../bench/mmap_engine.md), median recal
 24.5 ms at 50,000 synthetic records and the file occupied 23.9 MiB after a clean close.
 Native hybrid retrieved an exact gold turn in the top five for 1,120/1,536 LoCoMo10
 questions (72.9%) and a top-five answer alias for 99/100 RULER QA1 and 66/100 RULER QA2 questions.
-It had lower LoCoMo10 recall than the paired SQLite baseline and reopened more slowly
-after a process crash, because open rebuilds metadata and postings.
+It had lower LoCoMo10 recall than the paired SQLite baseline. Checkpointed files
+now validate their index without rebuilding it on open; crash recovery copies the
+verified prefix to a new inode so concurrent readers keep a stable mapping.
 
 Dense and fuzzy-token dot products use AVX2, NEON (dot-product instructions
 when available), or the scalar kernel. They produce identical integer results;
