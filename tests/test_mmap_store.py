@@ -578,3 +578,28 @@ with MmapStore(path) as store:
             replacement = store.add("new", [[0, 1]], key="state")
             self.assertEqual(replacement, old + 1)
             self.assertEqual(store.get(old).superseded_by, replacement)
+
+    def test_zero_copy_buffer_protocol_vectors(self):
+        from array import array
+        with MmapStore(self.path) as store:
+            buf_f32 = memoryview(array("f", [1.0, 0.0, 0.0, 1.0])).cast("B").cast("f", shape=(2, 2))
+            buf_f64 = memoryview(array("d", [0.0, 1.0])).cast("B").cast("d", shape=(1, 2))
+            a = store.add("alpha vector doc", buf_f32, key="a", session="s1")
+            b = store.add("beta vector doc", buf_f64, key="b", session="s1")
+            c = store.add("gamma list array", [array("f", [0.8, 0.6])], key="c", session="s1")
+            q_f32 = memoryview(array("f", [1.0, 0.0])).cast("B").cast("f", shape=(1, 2))
+            hits_buf = [(h.id, round(h.score, 4)) for h in store.search(q_f32, k=3)]
+            hits_lst = [(h.id, round(h.score, 4)) for h in store.search([[1.0, 0.0]], k=3)]
+            self.assertEqual(hits_buf, hits_lst)
+            self.assertEqual(hits_buf[0][0], a)
+            hyb_buf = [(h.id, round(h.score, 4)) for h in store.hybrid("alpha vector", q_f32, k=3)]
+            hyb_lst = [(h.id, round(h.score, 4)) for h in store.hybrid("alpha vector", [[1.0, 0.0]], k=3)]
+            self.assertEqual(hyb_buf, hyb_lst)
+            self.assertEqual(store.lookup("b"), b)
+            self.assertEqual(store.lookup("c"), c)
+            with self.assertRaises(TypeError):
+                store.add("bad vectors", "not-vectors")
+            with self.assertRaises(ValueError):
+                store.add("ragged", [[1.0, 0.0], [1.0]])
+            with self.assertRaises(ValueError):
+                store.add("empty vec", [[]])

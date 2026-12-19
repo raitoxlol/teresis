@@ -210,10 +210,13 @@ with MmapStore("memory.teresis") as store:
 ```
 
 - Supply embeddings from the same encoder and dimension (or omit vectors for
-  graph-only records). Each vector is quantized to signed int8 with symmetric
-  per-vector scaling. Search scans mapped vectors and ranks by the sum of the
-  best document-vector cosine for each query vector (MaxSim). Equal scores
-  favor newer IDs. There is no ANN index.
+  graph-only records). Contiguous 2D `float32` buffer-protocol inputs (such as
+  NumPy arrays or `memoryview`) are read without copying across the Python
+  boundary; `float64` buffers and nested Python sequences remain supported. Each
+  vector is quantized to signed int8 with symmetric per-vector scaling. Search
+  scans mapped vectors and ranks by the sum of the best document-vector cosine
+  for each query vector (MaxSim). Equal scores favor newer IDs. There is no ANN
+  index.
 - `hybrid(text, vectors)` fuses native Porter/BM25, phrase proximity and
   corpus-local feedback with int8 MaxSim. Omit vectors for lexical recall.
   Matching session questions can also surface their next turn.
@@ -246,8 +249,9 @@ with MmapStore("memory.teresis") as store:
   writing the marker and flush the marker before returning success. A complete
   marker can become visible before the writer returns; a write that never
   returned can survive a process crash. Readers remap when the checkpoint inode
-  changes. The Python binding releases the GIL; calls on one handle are
-  serialized, and other handles can run concurrently. Tool callbacks may read
+  changes. The Python binding releases the GIL; read calls on the same handle
+  run concurrently under a cache-line-striped reader-writer lock, while writes
+  serialize under the writer lease. Tool callbacks may read
   their own handle on the calling thread. They must not wait for another thread
   to use that handle.
 - **Checkpoints.** Call `store.checkpoint()` after a bulk load. The index stores
@@ -290,7 +294,10 @@ Dense and fuzzy-token dot products use AVX2, NEON (dot-product instructions
 when available), or the scalar kernel. They produce identical integer results;
 normalization and ranking are unchanged. CRC32C uses SSE4.2 or ARM CRC when
 available, with the same output as the portable table. See the
-[scale benchmark](../bench/native_scale.md) for timings up to one million records.
+[scale benchmark](../bench/native_scale.md) for timings up to one million
+records and the [large-scale agentic benchmark](../bench/agentic_suite.md) for
+50k–250k Btrfs comparisons against SQLite FTS5, pure-Python Teresis, and
+earlier native revisions.
 
 Run the native and Python tests from the checkout:
 

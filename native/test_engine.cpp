@@ -2,13 +2,16 @@
 #include "kernels.h"
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
+#include <random>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 
 #include <sys/resource.h>
 #include <sys/wait.h>
@@ -35,6 +38,8 @@ static void check_kernels() {
     for (auto& x : b) x = byte();
     const auto dot = select_dot();
     const auto widening_dot = select_dot(false);  // Also exercise baseline NEON on dotprod CPUs.
+    const auto dot4 = select_dot4();
+    const auto widening_dot4 = select_dot4(false);
     for (std::size_t offset = 0; offset < 16; ++offset) {
         const auto* lhs = a.data() + offset;
         const auto* rhs = b.data() + 15 - offset;
@@ -42,12 +47,61 @@ static void check_kernels() {
             const auto reference = dot_scalar(lhs, rhs, n);
             check(dot(lhs, rhs, n) == reference);
             check(widening_dot(lhs, rhs, n) == reference);
+            int got[4]{}, got_wide[4]{}, want[4]{};
+            const auto* r1 = b.data() + offset;
+            const auto* r2 = a.data() + 15 - offset;
+            const auto* r3 = b.data() + ((offset * 3) & 15);
+            dot4_scalar(lhs, rhs, r1, r2, r3, n, want);
+            dot4(lhs, rhs, r1, r2, r3, n, got);
+            widening_dot4(lhs, rhs, r1, r2, r3, n, got_wide);
+            for (int lane = 0; lane < 4; ++lane)
+                check(got[lane] == want[lane] && got_wide[lane] == want[lane]);
             const std::string_view bytes(reinterpret_cast<const char*>(lhs), n);
             check(crc(bytes) == crc32c_table(bytes));
         };
         for (std::size_t n = 0; n <= 129; ++n) test_length(n);
-        for (const auto n : {383, 384, 385, 4095, 4096, 16384}) test_length(n);
+        for (const auto n : {383, 384, 385, 3071, 3072, 3073, 4095, 4096, 6144, 16384}) test_length(n);
     }
+    std::string large(70000, '\0');
+    for (auto& ch : large) ch = static_cast<char>(byte());
+    check(crc(large) == crc32c_table(large));
+    const auto dot_q127 = select_dot_q127();
+    const auto dot4_q127 = select_dot4_q127();
+    const auto dot_batch = select_dot_batch_q127();
+    const auto widening_batch = select_dot_batch_q127(false);
+    std::array<std::int8_t, 16400> aq{};
+    for (std::size_t i = 0; i < aq.size(); ++i) aq[i] = a[i] == -128 ? static_cast<std::int8_t>(-127) : a[i];
+    for (std::size_t offset = 0; offset < 16; ++offset) {
+        const auto* lhs = aq.data() + offset;
+        const auto* rhs = b.data() + 15 - offset;
+        const auto* r1 = b.data() + offset;
+        const auto* r2 = a.data() + 15 - offset;
+        const auto* r3 = b.data() + ((offset * 3) & 15);
+        for (const auto n : {std::size_t{0}, std::size_t{1}, std::size_t{15}, std::size_t{16},
+                             std::size_t{31}, std::size_t{32}, std::size_t{33}, std::size_t{63},
+                             std::size_t{64}, std::size_t{65}, std::size_t{383}, std::size_t{384},
+                             std::size_t{385}, std::size_t{16384}}) {
+            check(dot_q127(lhs, rhs, n) == dot_scalar(lhs, rhs, n));
+            int got[4]{}, want[4]{};
+            dot4_scalar(lhs, rhs, r1, r2, r3, n, want);
+            dot4_q127(lhs, rhs, r1, r2, r3, n, got);
+            for (int lane = 0; lane < 4; ++lane) check(got[lane] == want[lane]);
+            const std::int8_t* ptrs[8] = {rhs, r1, r2, r3, rhs, r1, r2, r3};
+            const float norms[8] = {0.01f, 0.02f, 0.03f, 0.04f, 0.05f, 0.001f, 0.002f, 0.003f};
+            float got_b[8]{}, got_bw[8]{}, want_b[8]{};
+            dot_batch_scalar(lhs, ptrs, norms, 8, n, 0.015f, want_b);
+            dot_batch(lhs, ptrs, norms, 8, n, 0.015f, got_b);
+            widening_batch(lhs, ptrs, norms, 8, n, 0.015f, got_bw);
+            for (int lane = 0; lane < 8; ++lane)
+                check(got_b[lane] == want_b[lane] && got_bw[lane] == want_b[lane]);
+        }
+    }
+    aq.fill(-127);
+    b.fill(-128);
+    check(dot_q127(aq.data(), b.data(), 16384) == 16384 * (-127) * (-128));
+    aq.fill(127);
+    check(dot_q127(aq.data(), b.data(), 16384) == 16384 * 127 * (-128));
+
     a.fill(-128);
     b.fill(-128);
     check(dot(a.data(), b.data(), 16384) == 268435456);
@@ -65,6 +119,22 @@ static void check_kernels() {
         std::vector<Hit> expected{{99, 99}};
         positives(std::span(scores).first(n), actual);
         positive_hits_scalar(std::span(scores).first(n), expected);
+        check(actual.size() == expected.size());
+        for (std::size_t i = 0; i < actual.size(); ++i)
+            check(actual[i].id == expected[i].id && actual[i].score == expected[i].score);
+    }
+    // Exercise 32-wide AVX2 / 16-wide NEON unrolled positive_hits paths across all lengths & edge values.
+    std::array<float, 100> wide_scores{};
+    for (std::size_t i = 0; i < wide_scores.size(); ++i) {
+        if (i % 13 == 0) wide_scores[i] = nan;
+        else if (i % 7 == 0) wide_scores[i] = static_cast<float>(i) * 0.25f;
+        else if (i % 5 == 0) wide_scores[i] = -1.0f;
+        else wide_scores[i] = 0.0f;
+    }
+    for (std::size_t n = 0; n <= wide_scores.size(); ++n) {
+        std::vector<Hit> actual, expected;
+        positives(std::span(wide_scores).first(n), actual);
+        positive_hits_scalar(std::span(wide_scores).first(n), expected);
         check(actual.size() == expected.size());
         for (std::size_t i = 0; i < actual.size(); ++i)
             check(actual[i].id == expected[i].id && actual[i].score == expected[i].score);
@@ -127,12 +197,140 @@ static void crash_test(const std::filesystem::path& path, bool during_checkpoint
     check(reader.get(3).content == "after recovery");
 }
 
+static void check_hits_equal(const std::vector<Hit>& a, const std::vector<Hit>& b) {
+    check(a.size() == b.size());
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        check(a[i].id == b[i].id);
+        check(std::abs(a[i].score - b[i].score) < 1e-4f);
+    }
+}
+
+static void randomized_equivalence_test(const std::filesystem::path& dir) {
+    const auto owned_path = (dir / "eq_owned.teresis").string();
+    const auto mapped_path = (dir / "eq_mapped.teresis").string();
+    Engine owned(owned_path);
+    Engine mapped(mapped_path);
+    std::mt19937_64 rng(2026);
+    const std::array<const char*, 24> vocab = {
+        "memory", "kernel", "simd", "checkpoint", "snapshot", "delta", "mmap", "reader",
+        "writer", "revision", "stale", "derivation", "session", "agent", "context", "query",
+        "posting", "bm25", "maxsim", "vector", "cache", "alpha", "beta", "raretoken"
+    };
+    const auto make_text = [&](std::size_t words) {
+        std::string out;
+        for (std::size_t i = 0; i < words; ++i) {
+            if (i) out += ' ';
+            out += vocab[(rng() % 5 == 0) ? (rng() % vocab.size()) : (rng() % 12)];
+        }
+        return out;
+    };
+    const auto make_vecs = [&](std::size_t count, std::size_t dim) {
+        std::normal_distribution<float> dist(0.0f, 1.0f);
+        Vectors out(count, std::vector<float>(dim));
+        for (auto& v : out) {
+            float norm = 0.0f;
+            for (auto& x : v) { x = dist(rng); norm += x * x; }
+            norm = std::sqrt(std::max(norm, 1e-6f));
+            for (auto& x : v) x /= norm;
+        }
+        return out;
+    };
+    constexpr std::size_t dim = 48;
+    std::vector<Id> ids;
+    for (int i = 0; i < 320; ++i) {
+        std::size_t words = (i == 40 || i == 190) ? 560 : (10 + (rng() % 30));
+        auto text = make_text(words);
+        if (i == 60 || i == 210) text += " alpha alpha alpha alpha alpha";
+        const std::string key = (i % 16 == 0) ? ("fact." + std::to_string((i / 16) % 12)) : "";
+        const std::string sess = (i % 4 == 0) ? ("sess." + std::to_string(i % 4)) : "";
+        std::vector<Evidence> ev;
+        if (i > 5 && i % 10 == 0) ev.push_back({ids[rng() % ids.size()], Relation::derives});
+        const std::size_t nv = (i % 13 == 0) ? 2 : ((i % 19 == 0) ? 0 : 1);
+        const auto vecs = nv ? make_vecs(nv, dim) : Vectors{};
+        const auto a = owned.add(text, vecs, key, 0, ev, sess);
+        const auto b = mapped.add(text, vecs, key, 0, ev, sess);
+        check(a == b);
+        ids.push_back(a);
+        if (i == 220) mapped.checkpoint();
+    }
+    Engine observer(mapped_path, true);
+    const auto verify = [&] {
+        std::mt19937_64 qrng(777);
+        for (int q = 0; q < 20; ++q) {
+            std::string qtext = std::string(vocab[qrng() % vocab.size()]) + " " + vocab[qrng() % vocab.size()];
+            const auto qv1 = make_vecs(1, dim);
+            const auto qv2 = make_vecs(2, dim);
+            for (bool stale : {false, true}) {
+                check_hits_equal(owned.hybrid(qtext, {}, 10, stale), mapped.hybrid(qtext, {}, 10, stale));
+                check_hits_equal(owned.hybrid(qtext, {}, 10, stale), observer.hybrid(qtext, {}, 10, stale));
+                check_hits_equal(owned.search(qv1, 10, stale), mapped.search(qv1, 10, stale));
+                check_hits_equal(owned.search(qv2, 10, stale), mapped.search(qv2, 10, stale));
+                check_hits_equal(owned.hybrid(qtext, qv1, 10, stale), mapped.hybrid(qtext, qv1, 10, stale));
+                check_hits_equal(owned.hybrid(qtext, qv2, 10, stale), observer.hybrid(qtext, qv2, 10, stale));
+            }
+        }
+        for (int k = 0; k < 12; ++k) {
+            const auto key = "fact." + std::to_string(k);
+            check(owned.lookup(key) == mapped.lookup(key));
+            check(owned.lookup(key) == observer.lookup(key));
+        }
+    };
+    verify();
+    mapped.checkpoint();
+    verify();
+}
+
+static void concurrent_shared_handle_test(const std::filesystem::path& path) {
+    Engine store(path.string());
+    constexpr std::size_t dim = 32;
+    std::mt19937_64 rng(99);
+    const auto make_v = [&](std::mt19937_64& g) {
+        std::normal_distribution<float> d(0.0f, 1.0f);
+        std::vector<float> v(dim);
+        for (auto& x : v) x = d(g);
+        return Vectors{std::move(v)};
+    };
+    for (int i = 0; i < 128; ++i) {
+        store.add("seed memory " + std::to_string(i) + " alpha beta", make_v(rng),
+                  (i % 8 == 0) ? ("k." + std::to_string(i % 8)) : "", 0, {}, "s." + std::to_string(i % 4));
+    }
+    store.checkpoint();
+    std::atomic<bool> stop{false};
+    std::thread writer([&] {
+        std::mt19937_64 g(123);
+        for (int i = 0; i < 64; ++i) {
+            store.add("delta memory " + std::to_string(i) + " alpha", make_v(g),
+                      "k." + std::to_string(i % 8), 0, {}, "s." + std::to_string(i % 4));
+            if (i == 31) store.checkpoint();
+        }
+        stop.store(true, std::memory_order_release);
+    });
+    std::vector<std::thread> readers;
+    for (int t = 0; t < 4; ++t) {
+        readers.emplace_back([&, t] {
+            std::mt19937_64 g(500 + t);
+            while (!stop.load(std::memory_order_acquire)) {
+                const auto n = store.size();
+                check(n >= 128);
+                check(!store.get(1 + (g() % n)).content.empty());
+                (void)store.lookup("k." + std::to_string(g() % 8));
+                (void)store.hybrid("alpha delta memory", make_v(g), 5, false);
+            }
+        });
+    }
+    writer.join();
+    for (auto& th : readers) th.join();
+    check(store.size() == 192);
+}
+
 int main(int argc, char** argv) {
     check_kernels();
     // CI's native targets advertise these features; do not silently test only the fallback.
     if (argc == 2 && std::string_view(argv[1]) == "--require-accelerated") {
         using namespace teresis::kernels;
         check(select_dot() != dot_scalar);
+        check(select_dot4() != dot4_scalar);
+        check(select_dot_batch_q127() != dot_batch_scalar);
         check(select_crc32c() != crc32c_table);
         check(select_positive_hits() != positive_hits_scalar);
     }
@@ -173,6 +371,8 @@ int main(int argc, char** argv) {
         }
         crash_test(std::filesystem::path(directory) / "append.teresis", false);
         crash_test(std::filesystem::path(directory) / "checkpoint.teresis", true);
+        randomized_equivalence_test(std::filesystem::path(directory));
+        concurrent_shared_handle_test(std::filesystem::path(directory) / "concurrent.teresis");
         std::filesystem::remove_all(directory);
     } catch (...) {
         std::filesystem::remove_all(directory);
