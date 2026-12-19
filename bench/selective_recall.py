@@ -11,6 +11,7 @@ from pathlib import Path
 from teresis.embed import FastEmbedEmbedder, FastEmbedReranker
 from cross_gate import CrossGate
 from teresis.mmap_store import MmapStore
+from teresis.fact_reader import FactReader, LocalAnswerability
 from similarity_gate import EvidenceReader
 
 PLAN = 'c71e18996c1c0af5d786e757bdf9cd9c44a322bf6a1905d93152dc57d781ebf1'
@@ -58,22 +59,33 @@ def metrics(rows):
     return summary
 
 
-def score_history(store, questions, negatives, vectors, rerank, seed):
+def score_history(store, questions, negatives, vectors, rerank, seed, verifier):
     def encode(batch):
         return [vectors[q] for q in batch]
 
-    reader = EvidenceReader(store, encode_queries=encode, negatives=negatives, alpha=0.1)
-    cross = CrossGate(store, encode, rerank, negatives, k=10, alpha=0.1)
+    class CachedEncoder:
+        embed_query = staticmethod(encode)
+
+    facts = FactReader(store, encoder=CachedEncoder(), verifier=verifier)
+    if negatives:
+        reader = EvidenceReader(store, encode_queries=encode, negatives=negatives, alpha=0.1)
+        cross = CrossGate(store, encode, rerank, negatives, k=10, alpha=0.1)
     for kind, query, gold in questions:
         vector = [vectors[query]]
-        result = reader.recall(query, k=10)
         methods = {'lexical': store.hybrid(query, k=10), 'dense': store.search(vector, k=10),
-                   'hybrid': store.hybrid(query, vector, k=10), 'selective': result.hits}
+                   'hybrid': store.hybrid(query, vector, k=10)}
         ranks = {name: [hit.id for hit in hits] for name, hits in methods.items()}
-        paired = cross.recall(query)
-        ranks.update(cross=paired.ranked, cross_selective=paired.selected)
-        yield dict(seed=seed, query=query, kind=kind, gold=gold, ranks=ranks,
-                   reason=result.reason, null_tail=result.null_tail, cross_null_tail=paired.null_tail)
+        controls = {}
+        if negatives:
+            result = reader.recall(query, k=10)
+            paired = cross.recall(query)
+            ranks.update(selective=[h.id for h in result.hits], cross=paired.ranked, cross_selective=paired.selected)
+            controls = dict(reason=result.reason, null_tail=result.null_tail, cross_null_tail=paired.null_tail)
+        fact = facts.recall(query)
+        ranks['fact'] = [fact.id] if fact.id else []
+        if fact.id and ranks['fact'] != ranks['hybrid'][:1]:
+            raise RuntimeError('unexpected winner change')
+        yield dict(seed=seed, query=query, kind=kind, gold=gold, ranks=ranks, fact_reason=fact.reason, **controls)
 
 
 def main():
@@ -81,6 +93,7 @@ def main():
     parser.add_argument('plan', type=Path)
     parser.add_argument('--model', required=True, type=Path)
     parser.add_argument('--reranker-cache', required=True, type=Path)
+    parser.add_argument('--qa', required=True, type=Path)
     parser.add_argument('--out', required=True, type=Path)
     args = parser.parse_args()
     raw = args.plan.read_bytes()
@@ -99,6 +112,7 @@ def main():
     texts = sorted(set(extra['calibration']) | {q for h in histories.values() for _, q, _ in queries(h, extra)})
     vectors = dict(zip(texts, encoder.embed_query(texts), strict=True))
     ranker = FastEmbedReranker(cache_dir=str(args.reranker_cache), local_files_only=True)
+    verifier = LocalAnswerability(args.qa)
     rows = []
     for seed, history in histories.items():
         with tempfile.TemporaryDirectory() as root, MmapStore(Path(root) / 'test.teresis') as store:
@@ -109,7 +123,7 @@ def main():
                         raise RuntimeError('record IDs changed')
             store.checkpoint()
             rows.extend(score_history(store, queries(history, extra), extra['calibration'], vectors,
-                                      ranker.rerank, seed))
+                                      ranker.rerank, seed, verifier))
     incident_bytes = Path(__file__).with_name('incident_questions.json').read_bytes()
     incident = json.loads(incident_bytes)
     tests = [('incident_positive', q, [i]) for i, q in enumerate(incident['positives'], 1)]
@@ -121,11 +135,25 @@ def main():
         for doc, vector in zip(docs, encoder.embed(docs), strict=True):
             store.add(doc, [vector])
         store.checkpoint()
-        rows.extend(score_history(store, tests, incident['calibration'], vectors, ranker.rerank, 'incident'))
+        rows.extend(score_history(store, tests, incident['calibration'], vectors, ranker.rerank, 'incident', verifier))
+    transfer_bytes = Path(__file__).with_name('fact_transfer.json').read_bytes()
+    transfer = json.loads(transfer_bytes)
+    tests = [('transfer_positive', q, [i]) for i, (_, q, _) in enumerate(transfer, 1)]
+    tests.extend(('transfer_negative', q, []) for _, _, q in transfer)
+    texts = [q for _, q, _ in tests]
+    vectors = dict(zip(texts, encoder.embed_query(texts), strict=True))
+    with tempfile.TemporaryDirectory() as root, MmapStore(Path(root) / 'transfer.teresis') as store:
+        docs = [d for d, _, _ in transfer]
+        for doc, vector in zip(docs, encoder.embed(docs), strict=True):
+            store.add(doc, [vector])
+        store.checkpoint()
+        rows.extend(score_history(store, tests, [], vectors, ranker.rerank, 'transfer', verifier))
     summary = metrics(rows)
     with args.out.open('x') as f:
         json.dump(dict(plan=PLAN, questions=hashlib.sha256(probe_bytes).hexdigest(), model=encoder.name,
                        incidents=hashlib.sha256(incident_bytes).hexdigest(), reranker=ranker.name,
+                       transfer=hashlib.sha256(transfer_bytes).hexdigest(),
+                       qa=hashlib.sha256((args.qa / 'model.onnx').read_bytes()).hexdigest(),
                        summary=summary, rows=rows), f, allow_nan=False)
     print(json.dumps(summary, indent=2))
 
