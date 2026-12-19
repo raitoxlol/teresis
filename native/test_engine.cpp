@@ -323,6 +323,75 @@ static void concurrent_shared_handle_test(const std::filesystem::path& path) {
     check(store.size() == 192);
 }
 
+static void briefing_test(const std::filesystem::path& path) {
+    Engine store(path.string());
+    const auto region = store.add("Region is Oslo", {{1, 0}}, "region");
+    const auto plan = store.derive("Use the Oslo bundle", {region}, "plan");
+    Briefing agent(store);
+    const std::array<float, 2> query{1, 0};
+    auto update = agent.ask("Oslo bundle", {query.data(), 1, 2}, 5, true);
+    check(update.fresh.size() == 2 && update.corrections.empty() && update.horizon == 2);
+    check(agent.ask("Oslo bundle", {}, 5, false).known.size() == 2);
+    check(agent.look("owner").fresh.empty());
+    Briefing resumed(store, agent.state());
+
+    const auto moved = store.add("Region is Bergen", {{0, 1}}, "region");
+    store.checkpoint();
+    update = agent.add("Ship it", {}, {}, 0, {}, {});
+    check(!update.written && store.size() == moved && update.corrections.size() == 2);
+    check(update.corrections[0].change == Change::replaced && update.corrections[0].now.id == moved);
+    check(update.corrections[1].change == Change::undercut && update.corrections[1].told.id == plan &&
+          update.corrections[1].cause.id == region && update.corrections[1].now.content == "Region is Bergen");
+    check(resumed.sync().corrections.size() == 2 && agent.sync().corrections.empty());
+
+    update = agent.derive("Use the Bergen bundle", {moved}, {}, plan, {}, {});
+    check(update.written && store.get(plan).superseded_by == update.written);
+    const std::array evidence{Evidence{moved, Relation::contradicts}};
+    const auto rival = resumed.add("Region is Tromso", {}, {}, 0, evidence, {});
+    check(!rival.written && rival.corrections.size() == 1);  // the repaired plan
+    check(resumed.add("Region is Tromso", {}, {}, 0, evidence, {}).written);
+    update = agent.sync();
+    check(update.corrections.size() == 1 && update.corrections[0].change == Change::disputed);
+
+    const Engine past(path.string(), false, 2);
+    check(past.size() == 2 && !past.get(region).superseded_by && past.lookup("region") == region);
+    check(past.hybrid("Region", {}, 1)[0].id == region);
+    bool refused = false;
+    try { Engine(path.string(), false, 99); } catch (const std::invalid_argument&) { refused = true; }
+    check(refused);
+
+    // One shared briefing and private briefings, while another handle writes.
+    std::atomic<bool> stop{false};
+    std::thread writer([&] {
+        Engine other(path.string());
+        for (int i = 0; i < 60; ++i) {
+            for (;;) try {
+                other.add("Region is stop " + std::to_string(i), {}, "region");
+                break;
+            } catch (const std::runtime_error&) { std::this_thread::yield(); }
+            if (i == 30) for (;;) try { other.checkpoint(); break; } catch (const std::runtime_error&) {}
+        }
+        stop.store(true);
+    });
+    std::atomic<std::size_t> shared_replacements{0};
+    std::vector<std::thread> agents;
+    for (int t = 0; t < 3; ++t) agents.emplace_back([&] {
+        Briefing own(store);
+        own.look("region");
+        while (!stop.load()) {
+            for (const auto& c : agent.sync().corrections) shared_replacements += c.change == Change::replaced;
+            for (const auto& c : own.ask("region stop", {}, 3, false).corrections) check(c.now.id > c.told.id);
+        }
+        own.sync();
+        const auto state = own.state();
+        const auto head = store.lookup("region");
+        check(state.told.contains(head));
+    });
+    writer.join();
+    for (auto& thread : agents) thread.join();
+    check(shared_replacements > 0);
+}
+
 int main(int argc, char** argv) {
     check_kernels();
     // CI's native targets advertise these features; do not silently test only the fallback.
@@ -372,6 +441,7 @@ int main(int argc, char** argv) {
         crash_test(std::filesystem::path(directory) / "append.teresis", false);
         crash_test(std::filesystem::path(directory) / "checkpoint.teresis", true);
         randomized_equivalence_test(std::filesystem::path(directory));
+        briefing_test(std::filesystem::path(directory) / "briefing.teresis");
         concurrent_shared_handle_test(std::filesystem::path(directory) / "concurrent.teresis");
         std::filesystem::remove_all(directory);
     } catch (...) {
