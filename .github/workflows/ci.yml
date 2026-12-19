@@ -52,15 +52,23 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: |
           python -m pip install build
-          python -m build
           if [ "$RUNNER_OS" = macOS ]; then
             test "$(uname -m)" = arm64
-            ls dist/*-macosx_*_arm64.whl
+            # setup-python uses a universal2 interpreter; build the requested slice only.
+            export ARCHFLAGS="-arch arm64"
+            export _PYTHON_HOST_PLATFORM="macosx-${MACOSX_DEPLOYMENT_TARGET}-arm64"
+          fi
+          python -m build
+          if [ "$RUNNER_OS" = macOS ]; then
+            ls dist/*-macosx_11_0_arm64.whl
           fi
           python -m pip install dist/*.whl
       - name: Test the installed native engine
         run: |
-          python -c 'import teresis; import teresis._mmap_native'
+          extension=$(python -c 'import teresis; import teresis._mmap_native as native; print(native.__file__)')
+          if [ "$RUNNER_OS" = macOS ]; then
+            test "$(lipo -archs "$extension")" = arm64
+          fi
           python -W error::ResourceWarning -m unittest discover -s tests -p 'test_mmap*.py' -v
           python -W error::ResourceWarning -m unittest discover -s tests -p 'test_episodic_store.py' -v
 
