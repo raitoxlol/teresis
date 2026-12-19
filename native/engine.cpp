@@ -38,6 +38,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <future>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -953,6 +954,15 @@ std::uint32_t snapshot_checksum(std::string_view bytes) {
     return crc(bytes);
 }
 
+// The index and log have independent checksums. Overlap large scans without
+// sharing worker state across opens or forks. Allow deferred execution when
+// thread resources are exhausted; small indexes never need a worker.
+static auto index_checksum(std::string_view index) {
+    const auto policy = index.size() >= 1024 * 1024
+        ? std::launch::async | std::launch::deferred : std::launch::deferred;
+    return std::async(policy, snapshot_checksum, index);
+}
+
 kernels::Dot dot_product() {
     static const auto dot = kernels::select_dot();
     return dot;
@@ -1759,9 +1769,11 @@ struct Engine::Impl {
                 if (header && header->size == marker - sizeof(std::uint64_t) - offset - snapshot_header &&
                     bytes.substr(offset - commit.size(), commit.size()) == commit) {
                     const auto index = bytes.substr(offset + snapshot_header, header->size);
-                    if (verify_crc &&
-                        (snapshot_checksum(index) != header->index_crc ||
-                         snapshot_checksum(bytes.substr(0, offset)) != header->prefix_crc)) return false;
+                    if (verify_crc) {
+                        auto index_crc = index_checksum(index);
+                        const auto prefix_crc = snapshot_checksum(bytes.substr(0, offset));
+                        if (index_crc.get() != header->index_crc || prefix_crc != header->prefix_crc) return false;
+                    }
                     Reader metadata{index};
                     if (metadata.rest.size() < 12 || metadata.number<std::uint32_t>() > max_dimension) return false;
                     const auto count = metadata.number<std::uint64_t>();
@@ -1961,7 +1973,13 @@ struct Engine::Impl {
         };
         const auto prefix_end = end - removed;
         std::string index;
-        index.reserve(mapped_index_size + count * 120 + postings.size() * 32 + 4096);
+        // Size the delta, not the whole store again. Count packed postings
+        // before appending to avoid doubling a large, nearly finished index.
+        // Wide frequencies and extra edges can still grow the string.
+        std::size_t estimate = mapped_index_size + (count - checkpoint_records) * 120 + 4096;
+        for (const auto& [term, list] : postings)
+            estimate += 25 + term.size() + list.size() * 8;
+        index.reserve(estimate);
         put(index, static_cast<std::uint32_t>(dimension));
         put(index, static_cast<std::uint64_t>(count));
         index.resize(index.size() + count * sizeof(std::uint64_t));
@@ -2259,6 +2277,7 @@ struct Engine::Impl {
             index.size() > static_cast<std::size_t>(std::numeric_limits<off_t>::max()) - prefix_end - overhead)
             throw std::overflow_error(".teresis checkpoint offset overflow");
         replace_generation([&](int fd) {
+            auto index_crc = index_checksum(index);
             std::size_t cursor = 0, dest = 0;
             for (const auto& gap : gaps) {
                 write_at(fd, {map.data + cursor, gap.start - cursor}, dest);
@@ -2266,12 +2285,18 @@ struct Engine::Impl {
                 cursor = gap.end;
             }
             write_at(fd, {map.data + cursor, end - cursor}, dest);
+#if defined(__linux__)
+            // The source is read-only MAP_SHARED and fully copied. Release its
+            // page mappings before scanning the replacement, without evicting
+            // pages from other readers or losing the ability to retry on error.
+            (void)madvise(const_cast<char*>(map.data), end, MADV_DONTNEED);
+#endif
             Mapping prefix;
             prefix.grow(fd, prefix_end);
             std::string header(snapshot_magic);
             put(header, static_cast<std::uint64_t>(index.size()));
             put(header, snapshot_checksum({prefix.data, prefix_end}));
-            put(header, snapshot_checksum(index));
+            put(header, index_crc.get());
             put(header, snapshot_checksum(header));
             put(header, std::uint32_t{0});
             std::string footer;
@@ -4065,8 +4090,20 @@ Plan Engine::refresh(const std::vector<Id>& goals, const std::unordered_map<std:
 }
 
 Node Engine::get(Id id) const {
+    Impl::Access access(*impl_);
+    return get_locked(id);
+}
+
+std::vector<Node> Engine::get_many(std::span<const Id> ids) const {
+    Impl::Access access(*impl_);
+    std::vector<Node> result;
+    result.reserve(ids.size());
+    for (const auto id : ids) result.push_back(get_locked(id));
+    return result;
+}
+
+Node Engine::get_locked(Id id) const {
     auto& s = *impl_;
-    Impl::Access access(s);
     s.require(id);
     if (s.base(id)) {
         auto r = s.snapshot_record(id);

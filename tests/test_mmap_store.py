@@ -336,6 +336,44 @@ class MmapStoreTests(unittest.TestCase):
             self.assertEqual(store.get(dependent).stale_hops, 1)
             self.assertEqual(store.search([[1, 0]])[0].id, replacement)
 
+    def test_get_many_preserves_order_and_revisions_across_checkpoint(self):
+        def fields(node):
+            return node.id, node.content, node.key, node.superseded_by, node.stale_hops
+
+        with MmapStore(self.path) as store:
+            old = store.add("first", key="version")
+            store.checkpoint()
+            new = store.add("second", key="version")
+            ids = [new, old, old, new]
+            expected = [fields(store.get(i)) for i in ids]
+            self.assertEqual(store.get_many([]), [])
+            with self.assertRaises(IndexError):
+                store.get_many([old, 0, new])
+            self.assertEqual(list(map(fields, store.get_many(ids))), expected)
+            store.checkpoint()
+        with MmapStore(self.path, read_only=True) as reader:
+            self.assertEqual(list(map(fields, reader.get_many(ids))), expected)
+
+    def test_large_checkpoint_verifies_both_checksum_regions(self):
+        text = " ".join(f"token{i}" for i in range(35000))
+        with MmapStore(self.path) as store:
+            store.add(text)
+            start = self.path.stat().st_size
+            store.checkpoint()
+            self.assertGreater(self.path.stat().st_size - start, 1024 * 1024)
+            store.add("tail")
+        data = bytearray(self.path.read_bytes())
+        data[start + 32] ^= 1
+        self.path.write_bytes(data)
+        with MmapStore(self.path) as store:
+            self.assertEqual(store.get(2).content, "tail")
+            self.assertEqual(store.get(1).content, text)
+        data[start + 32] ^= 1
+        data[data.index(b"token1234 ")] ^= 1
+        self.path.write_bytes(data)
+        with self.assertRaises(RuntimeError):
+            MmapStore(self.path)
+
     def test_checkpoint_corrupt_body_falls_back_to_log_and_preserves_tail(self):
         with MmapStore(self.path) as store:
             store.add("telescope", [[1, 0]], key="equipment")

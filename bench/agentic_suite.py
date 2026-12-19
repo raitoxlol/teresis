@@ -754,6 +754,7 @@ def run_native_backend(
     inter_total_s = time.perf_counter() - t_inter0
 
     # 7. Multi-agent concurrent scaling (shared handle, 1/2/4/8 threads)
+    mt_batch = {}
     mt_lexical = {}
     mt_point = {}
     for n_threads in (1, 2, 4, 8):
@@ -786,6 +787,24 @@ def run_native_backend(
                 f.result()
         dt = time.perf_counter() - t0
         mt_point[str(n_threads)] = round((n_threads * pt_ops) / dt, 1)
+
+        # Same IDs as point reads, grouped like a top-10 result hydration.
+        if hasattr(eng, "get_many"):
+            batch_start = threading.Barrier(n_threads)
+
+            def batch_worker(tid: int):
+                batch_start.wait()
+                sz = len(eng)
+                for start in range(0, pt_ops, 10):
+                    ids = [1 + ((tid * 1009 + i * 17) % sz)
+                           for i in range(start, min(start + 10, pt_ops))]
+                    eng.get_many(ids)
+
+            t0 = time.perf_counter()
+            with ThreadPoolExecutor(max_workers=n_threads) as ex:
+                list(ex.map(batch_worker, range(n_threads)))
+            dt = time.perf_counter() - t0
+            mt_batch[str(n_threads)] = round((n_threads * pt_ops) / dt, 1)
 
     # 8. Multi-process: 4 concurrent reader processes + 1 active writer doing writes & checkpoint
     ctx = mp.get_context("spawn")
@@ -859,6 +878,7 @@ def run_native_backend(
         },
         "mt_shared_handle_lexical_qps": mt_lexical,
         "mt_shared_handle_point_ops_s": mt_point,
+        "mt_shared_handle_batch10_nodes_s": mt_batch,
         "mp_4readers_1writer": {
             "readers_admitted": f"{admitted}/4",
             "reader_ops": mp_ops,
@@ -1544,6 +1564,8 @@ def main():
 
     report: dict[str, Any] = {
         "hardware": generic_hardware_info(args.work_dir),
+        "bulk_seed_filesystem": generic_hardware_info(args.seed_dir or args.work_dir)["filesystem"],
+        "bulk_seed_copied": args.seed_dir is not None,
         "seed": args.seed,
         "dim": DIM,
         "runs": [],

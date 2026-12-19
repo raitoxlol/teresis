@@ -244,6 +244,9 @@ PYBIND11_MODULE(_mmap_native, module) {
              py::kw_only(), py::arg("key") = "", py::arg("replaces") = Id{0},
              py::arg("evidence") = py::tuple(), py::arg("session") = "", py::arg("infer") = false)
         .def("get", &Engine::get, py::arg("id"), Release{})
+        .def("get_many", [](const Engine& engine, const std::vector<Id>& ids) {
+            return engine.get_many(ids);
+        }, py::arg("ids"), Release{})
         .def("lookup",
              [](const Engine& engine, py::object key_obj) {
                  const auto key = as_string_view(key_obj, "key");

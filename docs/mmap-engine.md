@@ -71,6 +71,12 @@ with MmapStore("travel.teresis") as store:
     assert store.get(plan.goals[0][1]).content == "via Bergen, aisle"
 ```
 
+**Reading a result set.** `store.get_many([hit.id for hit in hits])` returns
+nodes in input order, including duplicates. The batch holds one read lock and
+releases the Python GIL once. An unknown ID raises `IndexError` instead of
+returning a partial list. Use bounded batches: writers wait for the batch to
+finish. A preceding search is a separate operation, not part of the snapshot.
+
 **Finding work.** `lookup(key)` returns the unsuperseded ID for that exact
 key (possibly stale), or 0 if absent. `resume([id, ...])` follows each
 replacement chain. `focus(text, k=1)` uses native lexical matching over
@@ -264,6 +270,10 @@ with MmapStore("memory.teresis") as store:
   sync. Budget temporary disk space for another copy; old readers can keep the
   prior inode alive until their next call or close. Clean opens validate the
   checkpoint and its log with CRC32C without syncing either file or directory.
+  Large indexes can use one extra thread to overlap the two checksums. Both
+  must pass before the mapped index is used. On Linux the writer also releases
+  its old page mappings after copying the log, before scanning the new copy.
+  This lowers process RSS, not necessarily the system's file cache usage.
 - **Recovery and compatibility.** `TERESIS1` and `TERESIS2` logs still open.
   Older indexes are rebuilt from the log; checkpoint once to get the new fast
   open path. Older builds cannot use the new mapped index format. Damaged index

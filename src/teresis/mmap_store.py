@@ -99,6 +99,10 @@ class MmapStore:
         """Follow saved IDs to current revisions and plan repairs in dependency order."""
         return self._open().resume(goals, limit)
 
+    def get_many(self, ids: list[int]) -> list[Node]:
+        """Read one consistent batch in input order, including duplicates."""
+        return self._open().get_many(ids)
+
     def lookup(self, key: str) -> int:
         """Find a head ID by exact key, even if stale; return 0 if absent."""
         return self._open().lookup(key)

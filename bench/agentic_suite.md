@@ -47,6 +47,49 @@ PYTHONPATH=src python bench/agentic_suite.py \
 
 Pass `--alt-module name=/path/to/dir` pointing at a compiled `_mmap_native*.so` from an earlier commit (e.g., `origin/main` or the unified PR #136 base) to run direct before/after comparisons on the exact same fixture.
 
+## Follow-up: checkpoint memory, open time and batched reads
+
+The original tables below describe `6b85811`. For this follow-up, build that
+revision's extension separately and pass its directory as `BEFORE`. Both runs
+use Python lists, identical fixtures and the same flush protocol. The seed and
+initial checkpoint are on **tmpfs**, not durable disk timings. The suite copies
+and syncs the store to Btrfs before opens, queries and interleaved writes.
+
+```sh
+OPENBLAS_NUM_THREADS=1 PYTHONPATH=src python bench/agentic_suite.py \
+  --scale 50000 250000 --seed 20260419 --backends native-before native-opt-list \
+  --alt-module native-before="$BEFORE" --fixture-dir /tmp/teresis-bench-fixtures \
+  --seed-dir /dev/shm/teresis-seed --work-dir ./bench-work --cold --out compare.json
+```
+
+| Metric (before → after) | 50k | 250k |
+| --- | ---: | ---: |
+| Writer + queries peak RSS, MiB | 340 → 277 | 1,519 → 1,080 |
+| Warm open p50, ms | 10.95 → 8.73 | 53.98 → 42.49 |
+| Cold open, ms (advisory eviction) | 69 → 64 | 274 → 169 |
+| Seed ingest, seconds | 6.74 → 6.18 | 28.20 → 34.62 |
+| Seed checkpoint, ms | 163 → 132 | 910 → 669 |
+| Hybrid p50, ms | 11.18 → 8.96 | 27.66 → 28.20 |
+| Durable mutation p50, ms | 6.76 → 6.70 | 6.50 → 6.45 |
+| Mixed ops/s | 164.6 → 165.7 | 73.2 → 73.9 |
+| Eight threads, individual gets/s | 99,290 → 78,375 | 101,491 → 110,089 |
+
+One run per configuration, baseline first, with other validation jobs active.
+Do not infer a durable-write improvement or a reliable cold-start speedup.
+Ingest and hybrid latency got worse at 250k. All runs retrieved 100/100 needles
+for lexical and hybrid queries. On the new build, eight threads fetching the
+same IDs in groups of ten reached 298,297 and 445,371 **nodes**/s respectively.
+This requires `get_many`; individual calls do not get that throughput.
+
+Linux drops the writer's old mapping pages before checking the replacement.
+This is not a reduction in system page cache or a limit on live ingest memory.
+In the separate 1M tmpfs `native_scale` run peak RSS was 1,252 MiB (previously
+2,055 MiB); loaded-run checkpoint time was 3,036 ms versus 1,758 ms originally.
+Repeating both 1M binaries sequentially after validation finished gave
+2,055 → 1,252 MiB RSS, 135 → 112 ms checkpointed open and 1,467 → 1,472 ms
+checkpoint time. Replay slowed from 2,093 to 2,373 ms and median hybrid from
+141 to 150 ms. These single runs do not establish a checkpoint speedup.
+
 ## Results: 50,000 records (Btrfs, seed 20260419)
 
 | Metric | `native-opt` (this PR, buffer) | `native-opt-list` (this PR, list) | `native-unified` (`18a8392`, PR #136) | `native-main` (`953d27c`) | `sqlite-fts5` (WAL+FULL+BLAS) | `teresis-python` (60q cap) |

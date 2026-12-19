@@ -78,6 +78,7 @@ public:
                 Id replaces = 0, std::span<const Evidence> evidence = {}, std::string_view session = {},
                 bool infer = false);
     Node get(Id id) const;
+    std::vector<Node> get_many(std::span<const Id> ids) const;
     std::vector<Hit> search(const Vectors& query, std::size_t k, bool include_stale = false) const;
     std::vector<Hit> search_view(VectorView query, std::size_t k, bool include_stale = false) const;
     std::vector<Hit> hybrid(const std::string& text, const Vectors& query, std::size_t k,
@@ -103,6 +104,7 @@ public:
                  std::size_t budget, std::size_t limit = 10000);
 
 private:
+    Node get_locked(Id id) const;
     void check_inputs(const std::vector<Id>& inputs, const std::string& key, Id repair) const;
     Id execute(const Tool& tool, const std::string& key, const std::vector<Id>& inputs, Id repair);
     struct Impl;
