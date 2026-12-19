@@ -72,7 +72,8 @@ claude mcp add team-memory -- teresis mmap serve --db ~/team.teresis
 ```
 
 `teresis mmap serve` is an MCP server on stdio. Start one per agent against the
-same file. Every reply carries that agent's corrections, whichever tool it
+same file. Subagents usually share their parent's connection, so each should
+pass its own `agent` name to get a separate account. Every reply carries that agent's corrections, whichever tool it
 called. Tools: `memory_ask`, `memory_look`, `memory_remember`, `memory_sync` and
 `memory_rewind`. Secrets are redacted and prompt-injection shapes refused before
 a save. Search is by words unless `TERESIS_EMBED` is set; use the same embedder for

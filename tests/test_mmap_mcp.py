@@ -64,6 +64,15 @@ class NativeServerTests(unittest.TestCase):
         self.call(self.ada, "memory_sync", compacted=True)
         self.assertEqual(self.call(self.ada, "memory_look", key="region")[1]["fresh"], [1])
 
+    def test_agents_sharing_a_connection_are_told_separately(self):
+        self.call(self.ada, "memory_remember", content="Region is Oslo", key="region")
+        self.assertEqual(self.call(self.bo, "memory_look", key="region", agent="scout")[1]["fresh"], [1])
+        self.assertEqual(self.call(self.bo, "memory_look", key="region")[1]["fresh"], [1])
+        self.call(self.ada, "memory_remember", content="Region is Bergen", key="region")
+        for agent in ("scout", ""):
+            self.assertEqual(self.call(self.bo, "memory_sync", agent=agent)[1]["corrected"][0]["now"], 2)
+        self.assertTrue(self.call(self.bo, "memory_sync", agent="x" * 101)[2])
+
     def test_dispute_reaches_the_agent_that_was_told(self):
         self.call(self.ada, "memory_remember", content="The vault code rotates weekly")
         self.call(self.bo, "memory_ask", question="vault rotates")
