@@ -1,0 +1,24 @@
+{
+  "calibration": [
+    "Who signs off on the Juniper invoices?", "Elm operating budget for the next quarter", "Which database does Cedar use?", "Maple release approval deadline", "Birch ticket reimbursement policy", "Aspen hotel reservation", "When is Pine running its tests?", "Who is responsible for the Larch launch?",
+    "Juniper research ethics committee", "Elm office address", "Maple list of excluded observations", "Cedar deployment region", "How long was the Birch experiment?", "What is the nearest airport to Aspen?", "Who maintains the Pine build scripts?", "What is the regression coefficient for Larch?",
+    "What time will the Maple meeting begin?", "Has Birch approved the minutes?", "How many participants joined the Juniper study?", "Which month is best for travel to Pine?", "What is the Cedar production URL?", "Does Elm have a code freeze?", "Who sponsored the Larch analysis?", "What is the latest Aspen version number?",
+    "Where does the Cedar team keep credentials?", "Who reviewed the Elm pull request?", "Which journal accepted the Pine paper?", "Where is the Juniper source repository?", "How long is the Larch journey?", "What language is the Birch service written in?", "Which vendor hosts Maple?", "Does Aspen provide lunch?"
+  ],
+  "related_negatives": [
+    "What is the departure time for the {project} trip?",
+    "Who booked the {project} meeting venue?",
+    "Which version of the compiler runs on the {project} build runner?",
+    "When did {project} create the release branch?",
+    "What was the sample size of the {project} study cohort?",
+    "What p-value did the {project} analysis produce?"
+  ],
+  "additional_positives": [
+    "Which git line gets the next {project} release?",
+    "What OS powers the {project} CI jobs?",
+    "What kind of people did {project} recruit for its trial?",
+    "How did {project} analyze the data?",
+    "Where is the {project} team getting together?",
+    "How does the {project} group prefer to travel?"
+  ]
+}
