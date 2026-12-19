@@ -1112,6 +1112,37 @@ int shape(std::string_view word, bool* has_vowel = nullptr, bool* cvc = nullptr)
     return m;
 }
 
+using StemRule = std::pair<std::string_view, std::string_view>;
+
+// Index rules by their final byte at compile time. A bucket is only a
+// candidate set: still compare the full suffix and prefer the longest match.
+template <std::size_t N>
+struct SuffixRules {
+    std::array<StemRule, N> rules{};
+    std::array<std::uint32_t, 256> masks{};
+
+    consteval SuffixRules(const StemRule (&input)[N]) {
+        static_assert(N <= 32);
+        for (std::size_t i = 0; i < N; ++i) {
+            rules[i] = input[i];
+            masks[static_cast<unsigned char>(input[i].first.back())] |= std::uint32_t{1} << i;
+        }
+    }
+
+    StemRule match(std::string_view word) const {
+        StemRule best;
+        if (word.empty()) return best;
+        auto candidates = masks[static_cast<unsigned char>(word.back())];
+        while (candidates) {
+            const auto& rule = rules[std::countr_zero(candidates)];
+            if (rule.first.size() > best.first.size() && word.size() > rule.first.size() &&
+                word.ends_with(rule.first)) best = rule;
+            candidates &= candidates - 1;
+        }
+        return best;
+    }
+};
+
 std::string porter(std::string w) {
     if (w.size() < 3 || w.size() > 64 || digit(w.back())) return w;
     if ((w.size() > 4 && w.ends_with("sses")) || (w.size() > 3 && w.ends_with("ies")))
@@ -1142,28 +1173,30 @@ std::string porter(std::string w) {
         shape(stem(1), &vowel);
         if (vowel) w.back() = 'i';
     }
-    using Rule = std::pair<std::string_view, std::string_view>;
-    static constexpr Rule step2[] = {
+    static constexpr StemRule step2[] = {
         {"ational","ate"}, {"tional","tion"}, {"enci","ence"}, {"anci","ance"}, {"izer","ize"},
         {"logi","log"}, {"bli","ble"}, {"alli","al"}, {"entli","ent"}, {"eli","e"}, {"ousli","ous"},
         {"ization","ize"}, {"ation","ate"}, {"ator","ate"}, {"alism","al"}, {"iveness","ive"},
         {"fulness","ful"}, {"ousness","ous"}, {"aliti","al"}, {"iviti","ive"}, {"biliti","ble"},
     };
-    static constexpr Rule step3[] = {
+    static constexpr StemRule step3[] = {
         {"icate","ic"}, {"ative",""}, {"alize","al"}, {"iciti","ic"}, {"ical","ic"}, {"ful",""}, {"ness",""},
     };
-    for (const auto rules : {std::span<const Rule>(step2), std::span<const Rule>(step3)}) {
-        Rule best;
-        for (const auto& rule : rules)
-            if (rule.first.size() > best.first.size() && w.size() > rule.first.size() && w.ends_with(rule.first))
-                best = rule;
-        if (!best.first.empty() && shape(stem(best.first.size())) > 0)
-            w.replace(w.size() - best.first.size(), best.first.size(), best.second);
-    }
-    std::string_view best;
-    for (auto suffix : {"al"sv,"ance"sv,"ence"sv,"er"sv,"ic"sv,"able"sv,"ible"sv,"ant"sv,"ement"sv,
-                        "ment"sv,"ent"sv,"ion"sv,"ou"sv,"ism"sv,"ate"sv,"iti"sv,"ous"sv,"ive"sv,"ize"sv})
-        if (suffix.size() > best.size() && w.size() > suffix.size() && w.ends_with(suffix)) best = suffix;
+    static constexpr StemRule step4[] = {
+        {"al",""}, {"ance",""}, {"ence",""}, {"er",""}, {"ic",""}, {"able",""}, {"ible",""},
+        {"ant",""}, {"ement",""}, {"ment",""}, {"ent",""}, {"ion",""}, {"ou",""}, {"ism",""},
+        {"ate",""}, {"iti",""}, {"ous",""}, {"ive",""}, {"ize",""},
+    };
+    static constexpr SuffixRules second(step2);
+    static constexpr SuffixRules third(step3);
+    static constexpr SuffixRules fourth(step4);
+    const auto apply = [&](StemRule rule) {
+        if (!rule.first.empty() && shape(stem(rule.first.size())) > 0)
+            w.replace(w.size() - rule.first.size(), rule.first.size(), rule.second);
+    };
+    apply(second.match(w));
+    apply(third.match(w));
+    const auto best = fourth.match(w).first;
     if (!best.empty()) {
         const auto base = stem(best.size());
         if (shape(base) > 1 && (best != "ion" || base.ends_with('s') || base.ends_with('t')))

@@ -354,6 +354,44 @@ class MmapStoreTests(unittest.TestCase):
         with MmapStore(self.path, read_only=True) as reader:
             self.assertEqual(list(map(fields, reader.get_many(ids))), expected)
 
+    def test_stem_rules_keep_longest_suffix_and_step_order(self):
+        # Each pair matched before suffix indexing. In particular, -ational
+        # overlaps -tional and -ement overlaps both -ment and -ent.
+        pairs = [
+            ("relational", "relate"), ("conditional", "condition"),
+            ("triplicate", "triplic"), ("formalize", "formal"),
+            ("electrical", "electric"), ("hopeful", "hope"),
+            ("goodness", "good"), ("replacement", "replace"),
+            ("adoption", "adopt"), ("rationalization", "rational"),
+        ]
+        with MmapStore(self.path) as store:
+            for word, _ in pairs:
+                store.add(word)
+            for mapped in (False, True):
+                if mapped:
+                    store.checkpoint()
+                for expected, (_, query) in enumerate(pairs, 1):
+                    with self.subTest(query=query, mapped=mapped):
+                        self.assertEqual([hit.id for hit in store.hybrid(query)], [expected])
+
+    def test_checkpoint_preserves_unaligned_prefix_and_delta_bytes(self):
+        with MmapStore(self.path) as store:
+            text = "conditional rationalization café 都市 " * 2049
+            store.add(text, key="current")
+            prefix = self.path.read_bytes()
+            for i in range(3):
+                store.checkpoint()
+                self.assertEqual(self.path.read_bytes()[:len(prefix)], prefix)
+                start = self.path.stat().st_size
+                store.add(f"replacement {i}", key="current")
+                prefix += self.path.read_bytes()[start:]
+            store.checkpoint()
+            self.assertEqual(self.path.read_bytes()[:len(prefix)], prefix)
+        with MmapStore(self.path, read_only=True) as reader:
+            self.assertEqual(reader.get(1).content, text)
+            self.assertEqual(reader.lookup("current"), 4)
+            self.assertEqual(reader.get(4).content, "replacement 2")
+
     def test_large_checkpoint_verifies_both_checksum_regions(self):
         text = " ".join(f"token{i}" for i in range(35000))
         with MmapStore(self.path) as store:

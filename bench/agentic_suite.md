@@ -47,6 +47,52 @@ PYTHONPATH=src python bench/agentic_suite.py \
 
 Pass `--alt-module name=/path/to/dir` pointing at a compiled `_mmap_native*.so` from an earlier commit (e.g., `origin/main` or the unified PR #136 base) to run direct before/after comparisons on the exact same fixture.
 
+## Follow-up: indexing and recall against `5c5959a`
+
+A `gprof` sample of a 50k session (ingest, replay, checkpoint, mixed recall
+and shared readers) attributed 13.8% of sampled CPU time to 2.39 million
+Porter calls. The new matcher indexes suffix rules by last byte at compile
+time. It still checks the entire suffix, selects the longest match, and runs
+the same steps in order. No corpus words, query results or stems are cached.
+
+Single paired observations on the x86-64 system below. Both builds use lists.
+Each row includes 1,500 mixed operations on Btrfs. At **1,500 and 10,000 records** the
+initial load and checkpoint also ran on Btrfs with the normal two flushes per
+write. At **50k and 250k**, initial load and checkpoint ran on tmpfs before
+copy and sync to Btrfs. Do not compare ingest rates across those boundaries.
+
+| Records / seed | Ingest s | Hybrid p50 ms | Hybrid p95 ms | Mixed ops/s | Mutation p50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1,500 / 73191 | 10.21 → 9.91 | 2.53 → 1.90 | 3.98 → 3.22 | 460 → 386 | 6.57 → 10.10 |
+| 1,500 / 28411 | 10.45 → 9.88 | 2.72 → 2.13 | 3.87 → 3.83 | 386 → 482 | 6.61 → 6.13 |
+| 10k / 918273 | 157.70 → 100.17 | 7.86 → 4.66 | 13.29 → 7.35 | 173 → 235 | 13.19 → 13.20 |
+| 50k / 73191 | 4.16 → 3.66 | 7.53 → 6.33 | 10.38 → 8.60 | 224 → 262 | 6.72 → 6.53 |
+| 50k / 28411 | 4.98 → 3.67 | 9.23 → 6.28 | 15.83 → 9.18 | 201 → 191 | 6.21 → 6.31 |
+| 250k / 20260419 | 21.35 → 21.86 | 31.28 → 23.07 | 48.22 → 42.95 | 83 → 95 | 6.29 → 6.32 |
+
+All twelve runs found 100/100 lexical and hybrid needles. The additional
+10k disk trial overlapped offline quality validation. Its large ingest spread
+is not evidence of a faster sync protocol; the protocol did not change.
+At 250k the unchanged
+dense path also varied (17.33 → 13.08 ms median), so the full hybrid change
+cannot be attributed to suffix dispatch. No reliable write, checkpoint or
+RSS gain. A rejected Linux block-cloning experiment increased the two small
+durable checkpoint times from 12.6 ms to 25–32 ms. Neither that experiment
+nor reuse of live document counts at checkpoint is in the final change.
+
+To repeat, set `BEFORE` and `AFTER` to separate directories containing the
+compiled modules. Use a Btrfs working directory. Reverse the backend order
+for seeds 28411 and 918273. Run each row with its record count and seed;
+omit `--seed-dir` for the 1,500- and 10,000-record rows.
+
+```sh
+OPENBLAS_NUM_THREADS=1 PYTHONPATH=src python bench/agentic_suite.py \
+  --scale 50000 --seed 73191 --backends before after \
+  --alt-module before="$BEFORE" --alt-module after="$AFTER" \
+  --fixture-dir /tmp/teresis-bench-fixtures --work-dir ./bench-work \
+  --seed-dir /dev/shm/teresis-seed --cold --out paired.json
+```
+
 ## Follow-up: checkpoint memory, open time and batched reads
 
 The original tables below describe `6b85811`. For this follow-up, build that
