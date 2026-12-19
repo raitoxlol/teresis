@@ -890,6 +890,9 @@ def invalid_request(msg: Any) -> dict[str, Any] | object | None:
 
 
 class Server:
+    instructions = INSTRUCTIONS
+    arg_names = _ARG_NAMES
+
     def __init__(self, store: MemoryStore, default_scope: str | list[str] = "global", scope_guard=None,
                  allow_private: bool = False, client: str | None = None):
         """``default_scope`` may be a list: writes go to the first scope, reads search all of them.
@@ -1883,7 +1886,7 @@ class Server:
                     "protocolVersion": want if want in SUPPORTED else SUPPORTED[0],
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": "teresis", "version": __version__},
-                    "instructions": INSTRUCTIONS,
+                    "instructions": self.instructions,
                 }
             elif method == "ping":
                 result = {}
@@ -1909,7 +1912,7 @@ class Server:
                     msg = _text.error_text(exc)
                     if (isinstance(exc, KeyError) and not isinstance(exc, UnknownTool)
                             and isinstance(exc.args[0] if exc.args else None, str)
-                            and exc.args[0] in _ARG_NAMES.get(tool_name, ())
+                            and exc.args[0] in self.arg_names.get(tool_name, ())
                             and exc.args[0] not in args):
                         msg = f"missing required argument: {exc.args[0]}"
                     result = {"content": [{"type": "text", "text": f"error: {msg}"}], "isError": True}

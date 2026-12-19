@@ -6,7 +6,10 @@ import platform
 import sys
 from os import PathLike, fsdecode
 from pathlib import Path
-from typing import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Callable, Mapping, Sequence
+
+if TYPE_CHECKING:
+    from .briefing import Briefing
 
 try:
     from ._mmap_native import (
@@ -37,6 +40,7 @@ class MmapStore:
         path = Path(fsdecode(path))
         if path.suffix != ".teresis" or "\0" in str(path):
             raise ValueError("mmap store path must end in .teresis")
+        self._path = path.absolute()
         self._engine: Engine | None = Engine(str(path), read_only=read_only)
 
     def __enter__(self) -> MmapStore:
@@ -57,6 +61,24 @@ class MmapStore:
 
     def __len__(self) -> int:
         return len(self._open())
+
+    def briefing(self, saved: str | None = None) -> Briefing:
+        """Track what one agent has been told, or continue from `Briefing.save()`."""
+        from .briefing import Briefing
+        return Briefing(self, saved)
+
+    def rewind(self, commit: int) -> MmapStore:
+        """Open a frozen copy of this store as it was right after record `commit` was saved.
+
+        Searches rank as they did then. Rebuilds an index in memory, so keep the handle if you reuse it.
+        """
+        self._open()
+        if commit < 1:
+            raise ValueError("commit must be a positive record ID")
+        past = MmapStore.__new__(MmapStore)
+        past._path = self._path
+        past._engine = Engine(str(self._path), read_only=True, horizon=commit)
+        return past
 
     def checkpoint(self) -> None:
         """Persist the current recovery index in the store. Writes are already durable."""
