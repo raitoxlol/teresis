@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from teresis.fact_reader import FactReader, FactResult, LocalAnswerability
+from teresis.fact_reader import FactReader, FactResult, LocalAnswerability, PairTooLong
 
 
 @unittest.skipUnless(importlib.util.find_spec('teresis._mmap_native'), 'native extension required')
@@ -74,6 +74,73 @@ class FactReaderTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.reader.recall('anything')
         self.verifier.supports.assert_not_called()
+
+    def test_review_preserves_ranking_and_distinguishes_disagreement(self):
+        for i in range(15):
+            self.store.add(f'Unit {i}: 50 kg or 50 KG', [[1, 0]])
+        self.store.checkpoint()
+        ranked = tuple(h.id for h in self.store.hybrid('Unit', [[1, 0]], k=10))
+        self.assertEqual(len(ranked), 10)
+        for spans, decision, reason in [
+            (['50 kg', None, None], 'supported', 'winner'),
+            (['50 kg', '50 kg', None], 'supported', 'winner'),
+            (['50 kg', '50 KG', None], 'uncertain', 'disagreement'),
+            ([None, '50 kg', '50 kg'], 'uncertain', 'alternative_only'),
+            ([None, None, None], 'unsupported', 'no_span'),
+            (['50 kg', PairTooLong(), None], 'uncertain', 'overlength'),
+        ]:
+            with self.subTest(reason=reason):
+                self.verifier.span.reset_mock()
+                self.verifier.span.side_effect = spans
+                review = self.reader.review('Unit')
+                self.assertEqual(self.verifier.span.call_count, 3)
+                self.assertEqual(review.ranked_ids, ranked)
+                self.assertEqual((review.decision, review.reason), (decision, reason))
+                self.assertEqual(review.citation_id, ranked[0] if decision == 'supported' else None)
+
+    def test_review_invalidates_all_leads_on_concurrent_change(self):
+        from teresis.mmap_store import MmapStore
+        self.store.add('Gate A', [[1, 0]], key='gate')
+        self.store.add('Gate B', [[1, 0]])
+        self.store.checkpoint()
+        with MmapStore(self.path, read_only=True) as observer:
+            reader = FactReader(observer, encoder=self.encoder, verifier=self.verifier)
+
+            def revise(question, passage):
+                self.store.add('Gate C', [[1, 0]], key='gate')
+                self.store.checkpoint()
+                return 'Gate'
+
+            self.verifier.span.side_effect = revise
+            result = reader.review('Which gate?')
+            self.assertEqual(result.decision, 'collection_changed')
+            self.assertEqual(result.ranked_ids, ())
+            self.assertIsNone(result.citation_id)
+            self.assertEqual(self.verifier.span.call_count, 1)
+
+    def test_review_rejects_invalid_verdict_and_does_not_fall_back(self):
+        self.assertEqual(self.reader.review('  ').decision, 'unsupported')
+        self.encoder.embed_query.assert_not_called()
+        self.assertEqual(self.reader.review('Anything?').ranked_ids, ())
+        self.store.add('Gate B', [[1, 0]])
+        for invalid in ('A', ' ', True):
+            self.verifier.span.return_value = invalid
+            with self.assertRaises(ValueError):
+                self.reader.review('Which gate?')
+        self.verifier.span.side_effect = RuntimeError('offline')
+        with self.assertRaisesRegex(RuntimeError, 'offline'):
+            self.reader.review('Which gate?')
+
+    def test_review_keeps_stale_and_superseded_ids_out_of_leads(self):
+        old = self.store.add('Gate A', [[1, 0]], key='gate')
+        stale = self.store.derive('Go to A', [old], vectors=[[1, 0]])
+        self.store.checkpoint()
+        current = self.store.add('Gate B', [[1, 0]], key='gate')
+        self.verifier.span.return_value = 'B'
+        review = self.reader.review('Gate A')
+        self.assertEqual(review.citation_id, current)
+        self.assertFalse({old, stale}.intersection(review.ranked_ids))
+        self.verifier.span.assert_called_once_with('Gate A', 'Gate B')
 
     def test_verification_error_never_returns_unchecked_hit(self):
         self.store.add('Gate A', [[1, 0]])

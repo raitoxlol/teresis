@@ -45,6 +45,26 @@ propagate, never fall back to an unchecked hit. Long question/passage pairs
 proving a negative, resolving contradictions, or deciding whether to run tools.
 It can both miss supported answers and accept unsupported ones.
 
+### Keep search leads separate from citations
+
+`reader.review(question)` returns the original hybrid top ten in `ranked_ids`
+for authorized inspection. **Do not inject those IDs as verified evidence.**
+Use `citation_id` for a proposed single-fact citation. Unlike `recall`, review
+checks up to three passages, so it can take up to three verifier calls.
+
+| Decision | Citation | Meaning |
+| --- | --- | --- |
+| `supported` | Winner | The first passage yielded a span and no other checked span differed. |
+| `uncertain` | None | Spans differed, only a lower passage matched, or a pair exceeded the model limit. |
+| `unsupported` | None | No checked passage yielded a span. This is not proof the fact is absent. |
+| `collection_changed` | None | Discard the read; even the ranked IDs are withheld. |
+
+Review compares literal spans, folding whitespace only. Different names for the
+same answer may disagree. A second document can also be about another entity,
+or the model can overlook a contradiction. A single supported passage is not
+independent corroboration. This API never promotes a lower-ranked hit. See
+[the evaluation policy and trade-offs](../bench/review_protocol.md).
+
 ## Install and select v1
 
 Pip selects a native wheel when one matches the environment. Native wheels
