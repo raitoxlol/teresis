@@ -14,6 +14,8 @@
 #if defined(__x86_64__)
 #include <nmmintrin.h>
 #endif
+#include <map>
+#include <mutex>
 #include <optional>
 #include <queue>
 #include <regex>
@@ -58,11 +60,12 @@ constexpr std::uint32_t has_session = 1u << 31;
 }
 
 struct File {
-    int fd;
+    int fd = -1;
+    File() = default;
     explicit File(int descriptor) : fd(descriptor) {
         if (fd < 0) io_error("open");
     }
-    ~File() { close(fd); }
+    ~File() { if (fd >= 0) close(fd); }
     File(const File&) = delete;
     File& operator=(const File&) = delete;
 };
@@ -70,7 +73,12 @@ struct File {
 struct Mapping {
     const char* data = nullptr;
     std::size_t capacity = 0;
-    ~Mapping() { if (data) munmap(const_cast<char*>(data), capacity); }
+    ~Mapping() { reset(); }
+    void reset() {
+        if (data) munmap(const_cast<char*>(data), capacity);
+        data = nullptr;
+        capacity = 0;
+    }
 
     void grow(int fd, std::size_t required) {
         if (required <= capacity) return;
@@ -84,9 +92,22 @@ struct Mapping {
 };
 
 void flush(int fd, bool directory = false) {
+#if defined(__APPLE__)
+    while (fsync(fd) < 0) {
+#else
     while ((directory ? fsync(fd) : fdatasync(fd)) < 0) {
+#endif
         if (errno != EINTR) io_error(directory ? "fsync directory" : "fdatasync");
     }
+}
+
+bool lock_file(int fd, int operation) {
+    while (flock(fd, operation) < 0) {
+        if (errno == EINTR) continue;
+        if (errno == EWOULDBLOCK || errno == EAGAIN) return false;
+        io_error("lock .teresis");
+    }
+    return true;
 }
 
 void write_at(int fd, std::string_view bytes, std::size_t offset) {
@@ -106,6 +127,14 @@ template <typename T>
 void put(std::string& out, T value) {
     for (std::size_t i = 0; i < sizeof(T); ++i) {
         out.push_back(static_cast<char>(value & 255));
+        value >>= 8;
+    }
+}
+
+template <typename T>
+void patch(std::string& out, std::size_t offset, T value) {
+    for (std::size_t i = 0; i < sizeof(T); ++i) {
+        out[offset + i] = static_cast<char>(value & 255);
         value >>= 8;
     }
 }
@@ -670,8 +699,9 @@ struct Engine::Impl {
         std::size_t text_size = 0;
         std::string key;
         std::uint32_t length = 0;
-        std::size_t session_pos = 0;
-        const std::vector<Id>* session = nullptr;
+        std::size_t session_size = 0;
+        Id previous = 0;
+        Id next = 0;
         std::size_t vector_offset = 0;
         std::size_t key_offset = 0;
         std::vector<float> norms;
@@ -683,7 +713,13 @@ struct Engine::Impl {
 
     File file;
     Mapping map;
+    const std::string path;
+    const bool read_only;
     const pid_t owner = getpid();
+    mode_t permissions = 0600;
+    std::size_t observed = 0;
+    std::recursive_mutex mutex;
+    unsigned access_depth = 0;
     std::size_t end = magic.size();
     std::size_t frame_header = checked_header;
     std::size_t dimension = 0;
@@ -692,11 +728,21 @@ struct Engine::Impl {
     std::size_t mapped_index = 0;
     std::size_t mapped_index_size = 0;
     std::size_t mapped_prefix = 0;
-    std::string_view mapped_terms;
-    std::string_view mapped_neighbors;
+    // Directory offsets are relative to the index, not pointers into a mapping
+    // that can move when the tail grows.
+    std::size_t terms_dir = 0, neighbors_dir = 0, outgoing_dir = 0, keys_dir = 0, sessions_dir = 0;
+    std::size_t term_count = 0, key_count = 0, session_count = 0;
+    std::size_t checkpoint_end = magic.size();
+    struct Stats { std::uint64_t count = 0, length = 0; };
+    std::array<Stats, 3> stats{};  // history, active (including stale), current
     bool healthy = true;
     bool running_tool = false;
-    std::vector<Record> records{1};
+    bool quarantine_saved = false;
+    std::vector<Record> records{1};  // tail IDs are relative to checkpoint_records
+    struct Revision { Id by; std::uint32_t hops; };
+    std::unordered_map<Id, Revision> revisions;
+    std::unordered_map<Id, std::vector<Edge>> new_outgoing;
+    std::unordered_map<Id, Id> new_neighbors;
     std::unordered_map<std::string, Id> keys;
     struct Posting {
         Id id;
@@ -704,7 +750,7 @@ struct Engine::Impl {
         std::uint32_t key;
     };
     std::unordered_map<std::string, std::vector<Posting>> postings;
-    std::unordered_map<std::string, std::vector<Id>> sessions;
+    std::unordered_map<std::string, Id> sessions;
 
     struct Snapshot {
         std::size_t size;
@@ -741,19 +787,34 @@ struct Engine::Impl {
                     if (metadata.rest.size() < 12 || metadata.number<std::uint32_t>() > max_dimension) return false;
                     const auto count = metadata.number<std::uint64_t>();
                     if (count > metadata.rest.size() / 60) return false;
-                    if (index.size() >= 16 && index.ends_with("TRSREAD1")) {
-                        Reader trailer{index.substr(index.size() - 16, 8)};
-                        const auto terms = trailer.number<std::uint64_t>();
-                        const auto footer = index.size() - 16;
-                        if (count > footer / 16 || terms > (footer - count * 16) / 8) return false;
-                        mapped_neighbors = index.substr(footer - count * 16, count * 16);
-                        mapped_terms = index.substr(footer - count * 16 - terms * 8, terms * 8);
+                    // Older checkpoints are still readable by replaying the checked log.
+                    constexpr std::size_t footer_size = 80;
+                    if (index.size() < footer_size || !index.ends_with("TRSREAD2")) return false;
+                    auto directory = index.size() - footer_size;
+                    Reader trailer{index.substr(directory)};
+                    const auto take_dir = [&](std::uint64_t items, unsigned width, std::size_t& start) {
+                        if (items > directory / width) corrupt();
+                        start = directory -= items * width;
+                    };
+                    term_count = trailer.number<std::uint64_t>();
+                    key_count = trailer.number<std::uint64_t>();
+                    session_count = trailer.number<std::uint64_t>();
+                    take_dir(session_count, 8, sessions_dir);
+                    take_dir(key_count, 8, keys_dir);
+                    take_dir(count, 8, outgoing_dir);
+                    take_dir(count, 16, neighbors_dir);
+                    take_dir(term_count, 8, terms_dir);
+                    for (auto& stat : stats) {
+                        stat.count = trailer.number<std::uint64_t>();
+                        stat.length = trailer.number<std::uint64_t>();
+                        if (stat.count > count) corrupt();
                     }
+                    if (stats[0].count != count) corrupt();
                     mapped_index = offset + snapshot_header;
                     mapped_index_size = header->size;
                     mapped_prefix = offset;
                     dimension = Reader{index}.number<std::uint32_t>();
-                    end = marker + snapshot_commit.size();
+                    checkpoint_end = end = marker + snapshot_commit.size();
                     checkpoint_records = count;
                     return true;
                 }
@@ -763,136 +824,175 @@ struct Engine::Impl {
         return false;
     }
 
-    void materialize() {
-        if (!mapped_index) return;
-        healthy = false;
-        load_index({map.data + mapped_index, mapped_index_size}, mapped_prefix);
-        mapped_index = 0;
-        mapped_terms = {};
-        mapped_neighbors = {};
-        healthy = true;
+    bool base(Id id) const { return id <= checkpoint_records; }
+    Record& tail(Id id) { return records[id - checkpoint_records]; }
+    const Record& tail(Id id) const { return records[id - checkpoint_records]; }
+    std::size_t record_count() const { return checkpoint_records + records.size() - 1; }
+    void require(Id id) const {
+        if (!id || id > record_count()) throw std::out_of_range("unknown node id");
     }
 
+    std::string_view snapshot() const { return {map.data + mapped_index, mapped_index_size}; }
+    std::uint64_t entry(std::size_t offset) const {
+        return Reader{snapshot().substr(offset)}.number<std::uint64_t>();
+    }
     Reader snapshot_record(Id id) const {
-        if (!id || id > checkpoint_records) throw std::out_of_range("unknown node id");
-        const std::string_view index(map.data + mapped_index, mapped_index_size);
-        Reader directory{index.substr(12 + (id - 1) * sizeof(std::uint64_t), sizeof(std::uint64_t))};
-        const auto offset = directory.number<std::uint64_t>();
-        if (offset >= index.size()) corrupt();
-        return Reader{index.substr(offset)};
+        const auto offset = entry(12 + (id - 1) * 8);
+        if (offset >= terms_dir) corrupt();
+        return Reader{snapshot().substr(offset)};
     }
 
-    Node snapshot_node(Id id) const {
-        auto record = snapshot_record(id);
-        const auto text_offset = record.number<std::uint64_t>();
-        const auto size = record.number<std::uint32_t>();
-        const auto key_size = record.number<std::uint32_t>();
-        if (!size || text_offset > mapped_prefix || size + std::uint64_t{key_size} > mapped_prefix - text_offset)
-            corrupt();
-        record.take(2 * sizeof(std::uint32_t) + sizeof(std::uint64_t));
-        const auto by = record.number<Id>();
-        const auto hops = record.number<std::uint32_t>();
-        return {id, std::string(map.data + text_offset, size),
-                std::string(map.data + text_offset + size, key_size), by, hops};
+    Revision revision(Id id) const {
+        if (!base(id)) return {tail(id).superseded_by, tail(id).stale_hops};
+        if (!revisions.empty()) {
+            const auto it = revisions.find(id);
+            if (it != revisions.end()) return it->second;
+        }
+        auto r = snapshot_record(id);
+        r.take(32);
+        const auto by = r.number<Id>();
+        if (by && (by <= id || by > checkpoint_records)) corrupt();
+        return {by, r.number<std::uint32_t>()};
     }
 
-    void load_index(std::string_view bytes, std::size_t prefix) {
-        Reader in{bytes};
-        dimension = in.number<std::uint32_t>();
-        const auto count = in.number<std::uint64_t>();
-        if (dimension > max_dimension || count > in.rest.size() / 60) corrupt();
-        Reader directory{in.take(count * sizeof(std::uint64_t))};
-        records.reserve(count + 1);
-        keys.reserve(count);
-        for (Id id = 1; id <= count; ++id) {
-            if (directory.number<std::uint64_t>() != static_cast<std::uint64_t>(in.rest.data() - bytes.data()))
-                corrupt();
-            Record r;
-            r.text_offset = in.number<std::uint64_t>();
-            r.text_size = in.number<std::uint32_t>();
-            r.key_offset = r.text_offset + r.text_size;
-            const auto key_size = in.number<std::uint32_t>();
-            const auto session_size = in.number<std::uint32_t>();
-            const auto vectors = in.number<std::uint32_t>();
-            r.vector_offset = in.number<std::uint64_t>();
-            r.superseded_by = in.number<Id>();
-            r.stale_hops = in.number<std::uint32_t>();
-            r.length = in.number<std::uint32_t>();
-            const auto links = in.number<std::uint32_t>();
-            if (!r.text_size || r.text_offset > prefix || r.text_size > prefix - r.text_offset ||
-                key_size + std::uint64_t{session_size} > prefix - r.key_offset ||
-                r.vector_offset > prefix || vectors > max_vectors || vectors * dimension > prefix - r.vector_offset ||
-                (vectors && !dimension) || (r.superseded_by && (r.superseded_by <= id || r.superseded_by > count)) ||
-                links > in.rest.size() / (sizeof(Id) + sizeof(std::uint32_t))) corrupt();
-            r.key.assign(map.data + r.key_offset, key_size);
-            if (!r.key.empty()) keys[r.key] = id;
-            if (session_size) {
-                auto& session = sessions[std::string(map.data + r.key_offset + key_size, session_size)];
-                r.session = &session;
-                r.session_pos = session.size();
-                session.push_back(id);
-            }
-            r.norms.reserve(vectors);
-            for (std::size_t i = 0; i < vectors; ++i) {
-                const auto norm = std::bit_cast<float>(in.number<std::uint32_t>());
-                if (!std::isfinite(norm) || norm <= 0) corrupt();
-                r.norms.push_back(norm);
-            }
-            records.push_back(std::move(r));
-            for (std::size_t i = 0; i < links; ++i) {
-                const auto source = in.number<Id>();
-                const auto relation = static_cast<Relation>(in.number<std::uint32_t>());
+    std::string_view label(Id id, bool session) const {
+        if (!base(id)) {
+            const auto& r = tail(id);
+            if (!session) return r.key;
+            return {map.data + r.key_offset + r.key.size(), r.session_size};
+        }
+        auto r = snapshot_record(id);
+        const auto offset = r.number<std::uint64_t>();
+        const auto text = r.number<std::uint32_t>();
+        const auto key = r.number<std::uint32_t>();
+        const auto size = r.number<std::uint32_t>();
+        if (offset > mapped_prefix || std::uint64_t{text} + key + size > mapped_prefix - offset) corrupt();
+        return {map.data + offset + text + (session ? key : 0), session ? size : key};
+    }
+
+    Id head(const std::string& name, bool session = false) const {
+        const auto& delta = session ? sessions : keys;
+        if (const auto it = delta.find(name); it != delta.end()) return it->second;
+        auto lo = std::size_t{0};
+        auto hi = session ? session_count : key_count;
+        const auto dir = session ? sessions_dir : keys_dir;
+        while (lo < hi) {
+            const auto mid = lo + (hi - lo) / 2;
+            const auto id = entry(dir + mid * 8);
+            if (!id || !base(id)) corrupt();
+            const auto word = label(id, session);
+            if (word < name) lo = mid + 1;
+            else if (word > name) hi = mid;
+            else return id;
+        }
+        return 0;
+    }
+
+    template <typename Visit>
+    void each_edge(Id id, bool incoming, Visit visit) const {
+        if (!base(id)) {
+            for (const auto& e : incoming ? tail(id).incoming : tail(id).outgoing) visit(e);
+            return;
+        }
+        if (incoming) {
+            auto r = snapshot_record(id);
+            r.take(20);
+            const auto vectors = r.number<std::uint32_t>();
+            r.take(24);
+            const auto count = r.number<std::uint32_t>();
+            r.take(static_cast<std::size_t>(vectors) * 4);
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const auto source = r.number<Id>();
+                const auto relation = static_cast<Relation>(r.number<std::uint32_t>());
                 if (!source || source >= id || (!evidence_type(relation) && relation != Relation::supersedes)) corrupt();
-                add_edge(source, id, relation);
+                visit(Edge{source, id, relation});
             }
-        }
-        const auto terms = in.number<std::uint64_t>();
-        if (terms > in.rest.size() / 8) corrupt();
-        postings.reserve(terms);
-        for (std::size_t i = 0; i < terms; ++i) {
-            const auto term = in.take(in.number<std::uint32_t>());
-            const auto n = in.number<std::uint32_t>();
-            if (!n || n > count || n > in.rest.size() / 12) corrupt();
-            auto& list = postings[std::string(term)];
-            if (!list.empty()) corrupt();
-            list.reserve(n);
-            Id previous = 0;
-            for (std::size_t j = 0; j < n; ++j) {
-                const Id id = in.number<std::uint32_t>();
-                const auto content = in.number<std::uint32_t>();
-                const auto key = in.number<std::uint32_t>();
-                if (id <= previous || id > count || (!content && !key)) corrupt();
-                list.push_back({id, content, key});
-                previous = id;
+        } else {
+            const auto offset = entry(outgoing_dir + (id - 1) * 8);
+            if (offset) {
+                if (offset >= terms_dir) corrupt();
+                Reader r{snapshot().substr(offset)};
+                const auto count = r.number<std::uint32_t>();
+                for (std::uint32_t i = 0; i < count; ++i) {
+                    const auto target = r.number<Id>();
+                    const auto relation = static_cast<Relation>(r.number<std::uint32_t>());
+                    if (target <= id || !base(target) || (!evidence_type(relation) && relation != Relation::supersedes))
+                        corrupt();
+                    visit(Edge{id, target, relation});
+                }
             }
+            if (const auto it = new_outgoing.find(id); it != new_outgoing.end())
+                for (const auto& e : it->second) visit(e);
         }
-        if (!in.rest.empty() &&
-            (!in.rest.ends_with("TRSREAD1") || in.rest.size() != terms * 8 + count * 16 + 16)) corrupt();
     }
 
     void checkpoint() {
         check();
         if (running_tool) throw std::runtime_error("cannot write from a tool callback");
-        if (mapped_index) return;
-        const auto count = records.size() - 1;
+        const auto count = record_count();
         if (quarantined || count == checkpoint_records || count > std::numeric_limits<std::uint32_t>::max()) return;
+        // Drop old recovery indexes, not log records. Relocate the offsets
+        // stored in the new index using the skipped byte ranges.
+        struct Gap { std::size_t start, end, removed; };
+        std::vector<Gap> gaps;
+        std::size_t removed = 0;
+        for (std::size_t cursor = magic.size(); cursor < end;) {
+            const std::string_view remaining(map.data + cursor, end - cursor);
+            if (remaining.starts_with(snapshot_magic)) {
+                const auto header = snapshot_header_at(remaining);
+                if (!header || remaining.size() < snapshot_header + snapshot_footer ||
+                    header->size > remaining.size() - snapshot_header - snapshot_footer) corrupt();
+                const auto next = cursor + snapshot_header + header->size + snapshot_footer;
+                removed += next - cursor;
+                gaps.push_back({cursor, next, removed});
+                cursor = next;
+            } else {
+                const auto payload = Reader{remaining}.number<std::uint32_t>();
+                const auto length = frame_header + payload + commit.size();
+                if (length > remaining.size()) corrupt();
+                cursor += length;
+            }
+        }
+        const auto relocate = [&](std::uint64_t offset) {
+            const auto it = std::upper_bound(gaps.begin(), gaps.end(), offset,
+                [](std::uint64_t value, const Gap& gap) { return value < gap.end; });
+            if (it != gaps.end() && offset >= it->start) corrupt();
+            return offset - (it == gaps.begin() ? 0 : std::prev(it)->removed);
+        };
+        const auto prefix_end = end - removed;
         std::string index;
         put(index, static_cast<std::uint32_t>(dimension));
         put(index, static_cast<std::uint64_t>(count));
         index.resize(index.size() + count * sizeof(std::uint64_t));
         for (Id id = 1; id <= count; ++id) {
-            const auto& r = records[id];
-            auto offset = index.size();
-            for (std::size_t j = 0; j < sizeof(std::uint64_t); ++j) {
-                index[12 + (id - 1) * sizeof(std::uint64_t) + j] = static_cast<char>(offset & 255);
-                offset >>= 8;
+            const auto offset = index.size();
+            patch(index, 12 + (id - 1) * 8, static_cast<std::uint64_t>(offset));
+            if (base(id)) {
+                auto in = snapshot_record(id);
+                auto fields = in;
+                fields.take(20);
+                const auto vectors = fields.number<std::uint32_t>();
+                fields.take(24);
+                const auto links = fields.number<std::uint32_t>();
+                index += in.take(52 + std::size_t{vectors} * 4 + std::size_t{links} * 12);
+                auto positions = snapshot_record(id);
+                patch(index, offset, relocate(positions.number<std::uint64_t>()));
+                positions.take(16);
+                // A vector-less record can end at the commit marker, but
+                // both offsets still lie within a preserved record frame.
+                patch(index, offset + 24, relocate(positions.number<std::uint64_t>()));
+                const auto [by, hops] = revision(id);
+                patch(index, offset + 32, by);
+                patch(index, offset + 40, hops);
+                continue;
             }
-            put(index, static_cast<std::uint64_t>(r.text_offset));
+            const auto& r = tail(id);
+            put(index, relocate(r.text_offset));
             put(index, static_cast<std::uint32_t>(r.text_size));
             put(index, static_cast<std::uint32_t>(r.key.size()));
-            put(index, static_cast<std::uint32_t>(r.session ? r.vector_offset - r.key_offset - r.key.size() : 0));
+            put(index, static_cast<std::uint32_t>(r.session_size));
             put(index, static_cast<std::uint32_t>(r.norms.size()));
-            put(index, static_cast<std::uint64_t>(r.vector_offset));
+            put(index, relocate(r.vector_offset));
             put(index, r.superseded_by);
             put(index, r.stale_hops);
             put(index, r.length);
@@ -903,82 +1003,132 @@ struct Engine::Impl {
                 put(index, static_cast<std::uint32_t>(edge.relation));
             }
         }
-        std::vector<const decltype(postings)::value_type*> sorted_terms;
-        sorted_terms.reserve(postings.size());
-        for (const auto& item : postings) sorted_terms.push_back(&item);
-        std::sort(sorted_terms.begin(), sorted_terms.end(), [](auto a, auto b) { return a->first < b->first; });
+        std::map<std::string_view, PostingList> sorted_terms;
+        for (std::size_t i = 0; i < term_count; ++i) {
+            const auto [term, list] = mapped_postings(i);
+            sorted_terms.emplace(term, PostingList{nullptr, list});
+        }
+        for (const auto& [term, list] : postings) sorted_terms[term].owned = &list;
         put(index, static_cast<std::uint64_t>(sorted_terms.size()));
         std::vector<std::uint64_t> term_offsets;
         term_offsets.reserve(sorted_terms.size());
-        for (const auto* item : sorted_terms) {
-            const auto& [term, list] = *item;
+        for (const auto& [term, list] : sorted_terms) {
             term_offsets.push_back(index.size());
             put(index, static_cast<std::uint32_t>(term.size()));
             index += term;
-            put(index, static_cast<std::uint32_t>(list.size()));
-            for (const auto& hit : list) {
+            put(index, static_cast<std::uint32_t>(list.mapped.size() / 12 + (list.owned ? list.owned->size() : 0)));
+            index += list.mapped;
+            if (list.owned) for (const auto& hit : *list.owned) {
                 put(index, static_cast<std::uint32_t>(hit.id));
                 put(index, hit.content);
                 put(index, hit.key);
             }
         }
+        std::vector<std::uint64_t> outgoing(count);
+        for (Id id = 1; id <= count; ++id) {
+            const auto offset = index.size();
+            std::uint32_t links = 0;
+            each_edge(id, false, [&](const Edge& e) {
+                if (!links++) put(index, std::uint32_t{0});
+                put(index, e.target);
+                put(index, static_cast<std::uint32_t>(e.relation));
+            });
+            if (links) {
+                outgoing[id - 1] = offset;
+                patch(index, offset, links);
+            }
+        }
         for (const auto offset : term_offsets) put(index, offset);
         for (Id id = 1; id <= count; ++id) {
-            const auto& r = records[id];
-            put(index, r.session && r.session_pos ? (*r.session)[r.session_pos - 1] : Id{0});
-            put(index, r.session && r.session_pos + 1 < r.session->size() ? (*r.session)[r.session_pos + 1] : Id{0});
+            put(index, neighbor(id, -1));
+            put(index, neighbor(id, 1));
         }
+        for (const auto offset : outgoing) put(index, offset);
+        const auto write_heads = [&](bool session) {
+            std::map<std::string_view, Id> heads;
+            const auto n = session ? session_count : key_count;
+            const auto dir = session ? sessions_dir : keys_dir;
+            for (std::size_t i = 0; i < n; ++i) {
+                const auto id = entry(dir + i * 8);
+                if (!id || !base(id)) corrupt();
+                heads.emplace(label(id, session), id);
+            }
+            for (const auto& [name, id] : session ? sessions : keys) heads[name] = id;
+            for (const auto& [name, id] : heads) put(index, id);
+            return static_cast<std::uint64_t>(heads.size());
+        };
+        const auto key_total = write_heads(false);
+        const auto session_total = write_heads(true);
         put(index, static_cast<std::uint64_t>(sorted_terms.size()));
-        index += "TRSREAD1";
-        std::string header(snapshot_magic);
-        put(header, static_cast<std::uint64_t>(index.size()));
-        put(header, snapshot_checksum({map.data, end}));
-        put(header, snapshot_checksum(index));
-        put(header, snapshot_checksum(header));
-        put(header, std::uint32_t{0});
-        std::string footer;
-        put(footer, static_cast<std::uint64_t>(end));
-        footer += snapshot_commit;
+        put(index, key_total);
+        put(index, session_total);
+        for (const auto& stat : stats) {
+            put(index, stat.count);
+            put(index, stat.length);
+        }
+        index += "TRSREAD2";
         const auto overhead = snapshot_header + snapshot_footer;
-        if (end > static_cast<std::size_t>(std::numeric_limits<off_t>::max()) - overhead ||
-            index.size() > static_cast<std::size_t>(std::numeric_limits<off_t>::max()) - end - overhead)
+        if (prefix_end > static_cast<std::size_t>(std::numeric_limits<off_t>::max()) - overhead ||
+            index.size() > static_cast<std::size_t>(std::numeric_limits<off_t>::max()) - prefix_end - overhead)
             throw std::overflow_error(".teresis checkpoint offset overflow");
-        const auto next = end + overhead + index.size();
-        map.grow(file.fd, next);
-        healthy = false;
-        write_at(file.fd, header, end);
-        write_at(file.fd, index, end + snapshot_header);
-        flush(file.fd);
-        write_at(file.fd, footer, next - snapshot_footer);
-        flush(file.fd);
-        end = next;
-        checkpoint_records = count;
-        healthy = true;
+        replace_generation([&](int fd) {
+            std::size_t cursor = 0, dest = 0;
+            for (const auto& gap : gaps) {
+                write_at(fd, {map.data + cursor, gap.start - cursor}, dest);
+                dest += gap.start - cursor;
+                cursor = gap.end;
+            }
+            write_at(fd, {map.data + cursor, end - cursor}, dest);
+            Mapping prefix;
+            prefix.grow(fd, prefix_end);
+            std::string header(snapshot_magic);
+            put(header, static_cast<std::uint64_t>(index.size()));
+            put(header, snapshot_checksum({prefix.data, prefix_end}));
+            put(header, snapshot_checksum(index));
+            put(header, snapshot_checksum(header));
+            put(header, std::uint32_t{0});
+            std::string footer;
+            put(footer, static_cast<std::uint64_t>(prefix_end));
+            footer += snapshot_commit;
+            write_at(fd, header, prefix_end);
+            write_at(fd, index, prefix_end + snapshot_header);
+            write_at(fd, footer, prefix_end + snapshot_header + index.size());
+        });
+    }
+
+    void clear_index() {
+        records = std::vector<Record>(1);
+        decltype(keys){}.swap(keys);
+        decltype(sessions){}.swap(sessions);
+        decltype(postings){}.swap(postings);
+        decltype(revisions){}.swap(revisions);
+        decltype(new_outgoing){}.swap(new_outgoing);
+        decltype(new_neighbors){}.swap(new_neighbors);
+        mapped_index = mapped_index_size = mapped_prefix = 0;
+        checkpoint_records = dimension = term_count = key_count = session_count = 0;
+        end = checkpoint_end = magic.size();
+        stats = {};
     }
 
     bool visible(Id id, bool stale) const {
-        if (mapped_index) {
-            auto r = snapshot_record(id);
-            r.take(32);
-            return !r.number<Id>() && (stale || !r.number<std::uint32_t>());
-        }
-        return !records[id].superseded_by && (stale || !records[id].stale_hops);
+        const auto [by, hops] = revision(id);
+        return !by && (stale || !hops);
     }
 
     std::string_view content(Id id) const {
-        if (mapped_index) {
+        if (base(id)) {
             auto r = snapshot_record(id);
             const auto offset = r.number<std::uint64_t>();
             const auto size = r.number<std::uint32_t>();
             if (offset > mapped_prefix || size > mapped_prefix - offset) corrupt();
             return {map.data + offset, size};
         }
-        const auto& r = records[id];
+        const auto& r = tail(id);
         return {map.data + r.text_offset, r.text_size};
     }
 
     std::optional<float> dense(Id id, const PackedQuery& query) const {
-        if (mapped_index) {
+        if (base(id)) {
             auto r = snapshot_record(id);
             r.take(20);
             const auto count = r.number<std::uint32_t>();
@@ -991,32 +1141,27 @@ struct Engine::Impl {
                 return std::bit_cast<float>(Reader{norms.substr(i * 4, 4)}.number<std::uint32_t>());
             });
         }
-        const auto& r = records[id];
+        const auto& r = tail(id);
         if (r.norms.empty()) return {};
         return query.score(reinterpret_cast<const std::int8_t*>(map.data + r.vector_offset), r.norms.size(),
                            [&](std::size_t i) { return r.norms[i]; });
     }
 
-    std::size_t record_count() const { return mapped_index ? checkpoint_records : records.size() - 1; }
-
     std::uint32_t document_length(Id id) const {
-        if (!mapped_index) return records[id].length;
+        if (!base(id)) return tail(id).length;
         auto r = snapshot_record(id);
         r.take(44);
         return r.number<std::uint32_t>();
     }
 
     Id neighbor(Id id, int direction) const {
-        if (mapped_index) {
-            const auto next = Reader{mapped_neighbors.substr((id - 1) * 16 + (direction > 0 ? 8 : 0), 8)}
-                                  .number<Id>();
-            if (next > checkpoint_records || (next && (direction > 0 ? next <= id : next >= id))) corrupt();
-            return next;
+        if (!base(id)) return direction > 0 ? tail(id).next : tail(id).previous;
+        if (direction > 0 && !new_neighbors.empty()) {
+            if (const auto it = new_neighbors.find(id); it != new_neighbors.end()) return it->second;
         }
-        const auto& r = records[id];
-        if (!r.session) return 0;
-        const auto pos = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(r.session_pos) + direction);
-        return pos < r.session->size() ? (*r.session)[pos] : 0;
+        const auto next = entry(neighbors_dir + (id - 1) * 16 + (direction > 0 ? 8 : 0));
+        if (next > checkpoint_records || (next && (direction > 0 ? next <= id : next >= id))) corrupt();
+        return next;
     }
 
     struct PostingList {
@@ -1025,47 +1170,44 @@ struct Engine::Impl {
         bool empty() const { return !owned && mapped.empty(); }
         template <typename Visit>
         void each(Visit visit) const {
-            if (owned) {
-                for (const auto& hit : *owned) visit(hit);
-            } else {
-                Reader in{mapped};
-                while (!in.rest.empty())
-                    visit(Posting{in.number<std::uint32_t>(), in.number<std::uint32_t>(), in.number<std::uint32_t>()});
-            }
+            Reader in{mapped};
+            while (!in.rest.empty())
+                visit(Posting{in.number<std::uint32_t>(), in.number<std::uint32_t>(), in.number<std::uint32_t>()});
+            if (owned) for (const auto& hit : *owned) visit(hit);
         }
     };
 
+    std::pair<std::string_view, std::string_view> mapped_postings(std::size_t pos) const {
+        const auto offset = entry(terms_dir + pos * 8);
+        if (offset >= terms_dir) corrupt();
+        Reader in{snapshot().substr(offset, terms_dir - offset)};
+        const auto word = in.take(in.number<std::uint32_t>());
+        const auto count = in.number<std::uint32_t>();
+        if (count > checkpoint_records) corrupt();
+        return {word, in.take(static_cast<std::size_t>(count) * 12)};
+    }
+
     PostingList posting_list(const std::string& term) const {
-        if (!mapped_index) {
-            const auto it = postings.find(term);
-            return {it == postings.end() ? nullptr : &it->second, {}};
-        }
+        const auto it = postings.find(term);
+        const auto* delta = it == postings.end() ? nullptr : &it->second;
         auto lo = std::size_t{0};
-        auto hi = mapped_terms.size() / 8;
-        const std::string_view index(map.data + mapped_index, mapped_index_size);
+        auto hi = term_count;
         while (lo < hi) {
             const auto mid = lo + (hi - lo) / 2;
-            const auto offset = Reader{mapped_terms.substr(mid * 8, 8)}.number<std::uint64_t>();
-            if (offset >= index.size()) corrupt();
-            Reader in{index.substr(offset)};
-            const auto word = in.take(in.number<std::uint32_t>());
+            const auto [word, list] = mapped_postings(mid);
             if (word < term) lo = mid + 1;
             else if (word > term) hi = mid;
-            else {
-                const auto count = in.number<std::uint32_t>();
-                if (count > checkpoint_records) corrupt();
-                return {nullptr, in.take(static_cast<std::size_t>(count) * 12)};
-            }
+            else return {delta, list};
         }
-        return {};
+        return {delta, {}};
     }
 
     void index(Id id) {
         auto terms = words(content(id));
-        records[id].length = terms.size();
+        tail(id).length = terms.size();
         std::unordered_map<std::string, std::pair<std::uint32_t, std::uint32_t>> counts;
         for (auto& term : terms) ++counts[porter(std::move(term))].first;
-        for (auto& term : words(records[id].key)) ++counts[porter(std::move(term))].second;
+        for (auto& term : words(tail(id).key)) ++counts[porter(std::move(term))].second;
         for (const auto& [term, tf] : counts) postings[term].push_back({id, tf.first, tf.second});
     }
 
@@ -1079,16 +1221,14 @@ struct Engine::Impl {
         constexpr auto framing = " recent late mention talk said told say tell ask happen wai activ particip partak thing exampl "sv;
         const auto frame = [&](const std::string& term) { return framing.find(" " + term + " ") != framing.npos; };
         const auto has_content = std::any_of(terms.begin(), terms.end(), [&](const auto& t) { return !frame(t.first); });
-        double length = 0;
-        std::size_t total = 0;
+        const auto [total, length] = stats[history ? 0 : stale ? 1 : 2];
         const auto size = record_count() + 1;
-        const auto eligible = [&](Id id) { return history || visible(id, stale); };
-        for (Id id = 1; id < size; ++id) if (eligible(id)) {
-            ++total;
-            length += document_length(id);
-        }
+        const auto eligible = [&](Id id) {
+            if (!id || id >= size) corrupt();
+            return history || visible(id, stale);
+        };
         if (!total) return {};
-        const double avg = length ? length / total : 1;
+        const double avg = length ? static_cast<double>(length) / total : 1;
         const double b = std::clamp(0.35 + 0.35 * (avg - 50) / 100, 0.35, 0.70);
         std::vector<float> scores(size);
         auto df = [&](const auto& list) -> double {
@@ -1214,27 +1354,129 @@ struct Engine::Impl {
         return ranked;
     }
 
-    explicit Impl(const std::string& path) : file(open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600)) {
-        if (flock(file.fd, LOCK_EX | LOCK_NB) < 0) io_error("lock .teresis");
-        struct stat info{};
-        if (fstat(file.fd, &info) < 0) io_error("fstat");
-        if (!S_ISREG(info.st_mode)) throw std::invalid_argument(".teresis requires a regular file");
-        auto length = static_cast<std::size_t>(info.st_size);
-        if (length < magic.size()) {
-            if (length) {
-                map.grow(file.fd, length);
-                const std::string_view prefix(map.data, length);
+    explicit Impl(const std::string& file_path, bool readonly)
+        : path(std::filesystem::absolute(file_path)), read_only(readonly) {
+        if (file_path.empty() || file_path.find('\0') != std::string::npos)
+            throw std::invalid_argument("invalid .teresis path");
+        // Clean opens need only the shared generation lock. Create or recover
+        // only after acquiring the stable writer lease and rechecking.
+        read_view();
+        if (!read_only && (file.fd < 0 || observed != end)) {
+            File writer(open_writer());
+            if (lock_file(writer.fd, LOCK_EX | LOCK_NB)) write_view();
+            else if (observed < magic.size()) throw std::runtime_error(".teresis writer busy");
+        }
+        if (observed < magic.size()) throw std::runtime_error("missing .teresis header");
+    }
+
+    int open_writer() const {
+        return open((path + ".lock").c_str(), O_RDWR | O_CREAT | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW, 0600);
+    }
+
+    struct Access {
+        Impl& s;
+        std::unique_lock<std::recursive_mutex> local;
+        std::optional<File> writer;
+        explicit Access(Impl& state, bool write = false) : s(state) {
+            // An inherited mutex may have been owned by a vanished thread.
+            if (getpid() != s.owner) throw std::runtime_error("cannot use an inherited .teresis handle after fork");
+            local = std::unique_lock(s.mutex);
+            s.check();
+            if (write) {
+                if (s.read_only) throw std::runtime_error(".teresis handle is read-only");
+                if (s.running_tool) throw std::runtime_error("cannot write from a tool callback");
+                if (!s.access_depth) {
+                    writer.emplace(s.open_writer());
+                    if (!lock_file(writer->fd, LOCK_EX | LOCK_NB)) throw std::runtime_error(".teresis writer busy");
+                    s.write_view();
+                }
+            } else if (!s.access_depth) {
+                s.read_view();
+            }
+            ++s.access_depth;
+        }
+        ~Access() { --s.access_depth; }
+    };
+
+    static void check_generation(const struct stat& info) {
+        if (!S_ISREG(info.st_mode) || info.st_nlink > 1)
+            throw std::invalid_argument(".teresis requires a regular file without hard links");
+    }
+
+    void install(File& fresh, const struct stat& info) {
+        std::swap(file.fd, fresh.fd);
+        map.reset();
+        permissions = info.st_mode & 0777;
+        observed = quarantined = 0;
+        quarantine_saved = false;
+        frame_header = checked_header;
+        clear_index();
+        if (info.st_size < static_cast<off_t>(magic.size())) {
+            if (info.st_size) {
+                map.grow(file.fd, info.st_size);
+                const std::string_view prefix(map.data, info.st_size);
                 if (!magic.starts_with(prefix) && !legacy_magic.starts_with(prefix)) corrupt();
             }
-            write_at(file.fd, magic, 0);
-            length = magic.size();
+            observed = info.st_size;
+            return;
         }
-        map.grow(file.fd, length);
+        map.grow(file.fd, info.st_size);
         const std::string_view signature(map.data, magic.size());
         if (signature == legacy_magic) frame_header = legacy_header;
         else if (signature != magic) corrupt();
-        restore_snapshot(length);
-        bool interrupted_snapshot = false;
+        restore_snapshot(info.st_size);
+    }
+
+    bool interrupted_snapshot = false;
+
+    void read_view() {
+        struct stat info{};
+        if (file.fd >= 0) {
+            if (fstat(file.fd, &info) < 0) io_error("fstat .teresis");
+            check_generation(info);
+            if (info.st_nlink) {
+                const auto length = static_cast<std::size_t>(info.st_size);
+                if (observed == length) return;
+                healthy = false;
+                if (length < std::max(observed, end))
+                    throw std::runtime_error(".teresis was truncated outside the engine");
+                observe(length);
+                healthy = true;
+                return;
+            }
+        }
+        // Checkpoint/recovery rename unlinks the old inode. With hard links
+        // excluded, fstat detects it without resolving the path on each read.
+        const auto fd = open(path.c_str(), (read_only ? O_RDONLY : O_RDWR) | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+        if (fd < 0 && errno == ENOENT && file.fd < 0 && !read_only) return;
+        File fresh(fd);
+        // The shared lock excludes older, exclusive-only engines. It never
+        // contends with a cooperating v1 writer.
+        if (!lock_file(fresh.fd, LOCK_SH | LOCK_NB)) throw std::runtime_error(".teresis generation locked");
+        if (fstat(fresh.fd, &info) < 0) io_error("fstat .teresis");
+        check_generation(info);
+        healthy = false;
+        install(fresh, info);
+        observe(info.st_size);
+        healthy = true;
+    }
+
+    void observe(std::size_t length) {
+        interrupted_snapshot = false;
+        if (length >= magic.size()) {
+            // Sampled size is only an upper bound. Validate complete markers
+            // and checksums; leave an in-progress suffix unexposed. A
+            // reader can classify (but never change) the bounded suffix.
+            map.grow(file.fd, length);
+            scan(length);
+            const std::string_view suffix(map.data + end, length - end);
+            quarantined = !suffix.empty() && !interrupted_snapshot &&
+                (suffix.starts_with(snapshot_magic) || !incomplete_tail(suffix, frame_header)) ? suffix.size() : 0;
+        }
+        observed = length;
+    }
+
+    void scan(std::size_t length) {
         while (length - end >= frame_header) {
             const std::string_view tail(map.data + end, length - end);
             if (tail.starts_with(snapshot_magic)) {
@@ -1266,23 +1508,57 @@ struct Engine::Impl {
             const auto body = end + frame_header;
             if (std::string_view(map.data + body + size, commit.size()) != commit) break;
             if (checksum({map.data + body, size}) != crc) corrupt();
-            materialize();
             replay(body, size);
             end = body + size + commit.size();
         }
-        auto parent = std::filesystem::path(path).parent_path();
-        File directory(open(parent.empty() ? "." : parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
-        if (length != end) {
-            const std::string_view suffix(map.data + end, length - end);
-            if (interrupted_snapshot || (!suffix.starts_with(snapshot_magic) && incomplete_tail(suffix, frame_header))) {
-                if (ftruncate(file.fd, static_cast<off_t>(end)) < 0) io_error("recover .teresis");
-            } else {
-                quarantine(path, suffix);
-                quarantined = suffix.size();
+    }
+
+    template <typename Write>
+    void replace_generation(Write write) {
+        // This staging name is reserved and only used under the writer lease.
+        // A killed writer can leave it behind; readers never open it.
+        const auto staging = path + ".pending";
+        File fresh(open(staging.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
+        try {
+            if (!lock_file(fresh.fd, LOCK_SH | LOCK_NB)) throw std::runtime_error(".teresis staging file locked");
+            if (file.fd >= 0 && fchmod(fresh.fd, permissions) < 0) io_error("chmod .teresis generation");
+            write(fresh.fd);
+            flush(fresh.fd);
+            const auto parent = std::filesystem::path(path).parent_path();
+            File directory(open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+            if (rename(staging.c_str(), path.c_str()) < 0) io_error("publish .teresis generation");
+            healthy = false;
+            flush(directory.fd, true);
+            struct stat info{};
+            if (fstat(fresh.fd, &info) < 0) io_error("fstat .teresis generation");
+            install(fresh, info);
+            observe(info.st_size);
+            healthy = true;
+        } catch (...) {
+            unlink(staging.c_str());
+            throw;
+        }
+    }
+
+    void write_view() {
+        // Reclaim unpublished staging bytes even if the next write is an
+        // append. The lease rules out an active checkpoint at this name.
+        if (unlink((path + ".pending").c_str()) < 0 && errno != ENOENT) io_error("remove stale .teresis generation");
+        read_view();
+        if (observed < magic.size()) {
+            replace_generation([&](int fd) { write_at(fd, magic, 0); });
+        } else if (observed != end) {
+            // Only the writer can repair or persist a copy of the suffix.
+            if (!quarantined) {
+                replace_generation([&](int fd) { write_at(fd, {map.data, end}, 0); });
+            } else if (!quarantine_saved) {
+                quarantine(path, {map.data + end, quarantined});
+                const auto parent = std::filesystem::path(path).parent_path();
+                File directory(open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+                flush(directory.fd, true);
+                quarantine_saved = true;
             }
         }
-        flush(file.fd);
-        flush(directory.fd, true);
     }
 
     void check() const {
@@ -1307,8 +1583,15 @@ struct Engine::Impl {
         }
         if (errno != ENOENT) io_error("open .teresis recovery file");
         auto temporary = saved_path + "-XXXXXX";
+#if defined(__APPLE__)
+        File recovery(mkstemp(temporary.data()));
+#else
         File recovery(mkostemp(temporary.data(), O_CLOEXEC));
+#endif
         try {
+#if defined(__APPLE__)
+            if (fcntl(recovery.fd, F_SETFD, FD_CLOEXEC) < 0) io_error("set .teresis recovery close-on-exec");
+#endif
             write_at(recovery.fd, suffix, 0);
             flush(recovery.fd);
             if (link(temporary.c_str(), saved_path.c_str()) < 0) io_error("publish .teresis recovery file");
@@ -1319,39 +1602,28 @@ struct Engine::Impl {
         if (unlink(temporary.c_str()) < 0) io_error("remove temporary .teresis recovery file");
     }
 
-    const Record& get(Id id) const {
-        check();
-        if (!id || id >= records.size()) throw std::out_of_range("unknown node id");
-        return records[id];
-    }
-
     Id latest(Id id, std::unordered_map<Id, Id>& cache) const {
-        get(id);
+        require(id);
         Id head = id;
-        while (records[head].superseded_by) {
+        while (const auto by = revision(head).by) {
             if (const auto it = cache.find(head); it != cache.end()) {
                 head = it->second;
                 break;
             }
-            head = records[head].superseded_by;
+            head = by;
         }
-        while (id != head && cache.emplace(id, head).second) id = records[id].superseded_by;
+        while (id != head && cache.emplace(id, head).second) id = revision(id).by;
         return head;
     }
 
     void add_edge(Id source, Id target, Relation relation) {
         const Edge edge{source, target, relation};
-        records[source].outgoing.push_back(edge);
-        records[target].incoming.push_back(edge);
+        (base(source) ? new_outgoing[source] : tail(source).outgoing).push_back(edge);
+        tail(target).incoming.push_back(edge);
     }
 
     void rank_revised(std::vector<Hit>& hits, bool allow_unmatched) const {
-        const auto stale_hops = [&](Id id) {
-            if (!mapped_index) return records[id].stale_hops;
-            auto r = snapshot_record(id);
-            r.take(40);
-            return r.number<std::uint32_t>();
-        };
+        const auto stale_hops = [&](Id id) { return revision(id).hops; };
         const auto penalize = [](float score, std::uint32_t hops) {
             return hops ? score - std::abs(score) * 0.6f *
                                   std::ldexp(1.0f, -static_cast<int>(std::min(hops - 1, 24u))) : score;
@@ -1366,14 +1638,7 @@ struct Engine::Impl {
             const auto raw = hits[i].score;
             hits[i].score = penalize(raw, hops);
             if (hops != 1 || raw <= 0) continue;
-            const auto successor = [&](Id node) {
-                if (!mapped_index) return records[node].superseded_by;
-                auto r = snapshot_record(node);
-                r.take(32);
-                const auto next = r.number<Id>();
-                if (next && (next <= node || next > checkpoint_records)) corrupt();
-                return next;
-            };
+            const auto successor = [&](Id node) { return revision(node).by; };
             const auto promote = [&](Id source, Relation relation) {
                 if (relation != Relation::derives) return;
                 auto by = successor(source);
@@ -1386,40 +1651,46 @@ struct Engine::Impl {
                 const auto replacement = hits[pos->second].score;
                 hits[i].score = std::min(hits[i].score, replacement - 0.1f * std::abs(replacement));
             };
-            if (mapped_index) {
-                auto r = snapshot_record(id);
-                r.take(20);
-                const auto count = r.number<std::uint32_t>();
-                r.take(24);
-                const auto links = r.number<std::uint32_t>();
-                r.take(static_cast<std::size_t>(count) * 4);
-                for (std::uint32_t j = 0; j < links; ++j) {
-                    const auto source = r.number<Id>();
-                    const auto relation = static_cast<Relation>(r.number<std::uint32_t>());
-                    if (!source || source >= id) corrupt();
-                    promote(source, relation);
-                }
-            } else {
-                for (const auto& edge : records[id].incoming) promote(edge.source, edge.relation);
+            each_edge(id, true, [&](const Edge& edge) { promote(edge.source, edge.relation); });
+        }
+    }
+
+    void set_revision(Id id, Revision before, Revision after) {
+        const auto length = document_length(id);
+        for (std::size_t i = 1; i < stats.size(); ++i) {
+            const bool was = !before.by && (i == 1 || !before.hops);
+            const bool now = !after.by && (i == 1 || !after.hops);
+            if (was && !now) {
+                --stats[i].count;
+                stats[i].length -= length;
+            } else if (!was && now) {
+                ++stats[i].count;
+                stats[i].length += length;
             }
+        }
+        if (base(id)) revisions[id] = after;
+        else {
+            tail(id).superseded_by = after.by;
+            tail(id).stale_hops = after.hops;
         }
     }
 
     void revise(Id id, Id by) {
-        records[id].superseded_by = by;
+        const auto old = revision(id);
+        set_revision(id, old, {by, old.hops});
         add_edge(id, by, Relation::supersedes);
         std::queue<std::pair<Id, std::uint32_t>> pending;
         pending.emplace(id, 0);
         while (!pending.empty()) {
             const auto [source, hops] = pending.front();
             pending.pop();
-            for (const auto& edge : records[source].outgoing) {
-                if (edge.relation != Relation::derives) continue;
-                auto& dest = records[edge.target];
-                if (dest.superseded_by || (dest.stale_hops && dest.stale_hops <= hops + 1)) continue;
-                dest.stale_hops = hops + 1;
+            each_edge(source, false, [&](const Edge& edge) {
+                if (edge.relation != Relation::derives) return;
+                const auto dest = revision(edge.target);
+                if (dest.by || (dest.hops && dest.hops <= hops + 1)) return;
+                set_revision(edge.target, dest, {0, hops + 1});
                 pending.emplace(edge.target, hops + 1);
-            }
+            });
         }
     }
 
@@ -1433,24 +1704,28 @@ struct Engine::Impl {
         const auto replaces = input.number<Id>();
         if (frame_header == legacy_header && (key_field & has_session)) corrupt();
         const auto session_size = key_field & has_session ? input.number<std::uint32_t>() : 0;
-        const Id id = records.size();
+        const Id id = record_count() + 1;
         if (!text_size || count > max_vectors || dim > max_dimension || (!count != !dim) ||
             (dim && dimension && dim != dimension) || replaces >= id ||
-            (replaces && records[replaces].superseded_by)) corrupt();
+            (replaces && revision(replaces).by)) corrupt();
         Record record;
         record.text_offset = input.take(text_size).data() - map.data;
         record.text_size = text_size;
         record.key_offset = input.rest.data() - map.data;
         record.key = input.take(key_field & ~has_session);
         if (!record.key.empty()) {
-            const auto old = keys.find(record.key);
-            if (old != keys.end() && !records[old->second].superseded_by && old->second != replaces) corrupt();
+            const auto old = head(record.key);
+            if (old && !revision(old).by && old != replaces) corrupt();
         }
         if (session_size) {
-            auto& session = sessions[std::string(input.take(session_size))];
-            record.session = &session;
-            record.session_pos = session.size();
-            session.push_back(id);
+            const std::string session(input.take(session_size));
+            record.session_size = session_size;
+            record.previous = head(session, true);
+            if (record.previous) {
+                if (base(record.previous)) new_neighbors[record.previous] = id;
+                else tail(record.previous).next = id;
+            }
+            sessions[session] = id;
         }
         const auto packed = input.take(count * dim);
         record.vector_offset = packed.data() - map.data;
@@ -1464,52 +1739,60 @@ struct Engine::Impl {
             if (!source || source >= id || !evidence_type(relation)) corrupt();
             add_edge(source, id, relation);
             if (relation != Relation::derives) continue;
-            const auto& parent = records[source];
-            auto& hops = records[id].stale_hops;
-            const auto candidate = parent.superseded_by ? 1 : parent.stale_hops ? parent.stale_hops + 1 : 0;
+            const auto parent = revision(source);
+            auto& hops = tail(id).stale_hops;
+            const auto candidate = parent.by ? 1 : parent.hops ? parent.hops + 1 : 0;
             if (candidate && (!hops || candidate < hops)) hops = candidate;
         }
-        if (!records[id].key.empty()) keys[records[id].key] = id;
-        if (replaces) revise(replaces, id);
+        if (!tail(id).key.empty()) keys[tail(id).key] = id;
         if (dim) dimension = dim;
         index(id);
+        const auto length = tail(id).length;
+        for (std::size_t i = 0; i < (tail(id).stale_hops ? 2u : 3u); ++i) {
+            ++stats[i].count;
+            stats[i].length += length;
+        }
+        if (replaces) revise(replaces, id);
     }
 };
 
-Engine::Engine(const std::string& path) : impl_(std::make_unique<Impl>(path)) {}
+Engine::Engine(const std::string& path, bool read_only) : impl_(std::make_unique<Impl>(path, read_only)) {}
 Engine::~Engine() = default;
 
-void Engine::checkpoint() { impl_->checkpoint(); }
+void Engine::checkpoint() {
+    Impl::Access access(*impl_, true);
+    impl_->checkpoint();
+}
 
 std::size_t Engine::size() const {
-    impl_->check();
-    if (impl_->mapped_index) return impl_->checkpoint_records;
-    return impl_->records.size() - 1;
+    Impl::Access access(*impl_);
+    return impl_->record_count();
 }
 
 std::size_t Engine::quarantined_bytes() const {
-    impl_->check();
+    Impl::Access access(*impl_);
     return impl_->quarantined;
 }
 
 Id Engine::add(const std::string& content, const Vectors& vectors, const std::string& key, Id replaces,
                const std::vector<Evidence>& evidence, const std::string& session, bool infer) {
     auto& s = *impl_;
-    s.check();
-    if (s.running_tool) throw std::runtime_error("cannot write from a tool callback");
+    Impl::Access access(s, true);
     if (s.quarantined) throw std::runtime_error(".teresis store is read-only after quarantine");
-    s.materialize();
     if (!session.empty() && s.frame_header == legacy_header)
         throw std::invalid_argument("sessions require a new .teresis store");
     const auto dim = validate_vectors(vectors, s.dimension);
     if (!key.empty()) {
-        const auto old = s.keys.find(key);
-        if (old != s.keys.end() && !s.records[old->second].superseded_by) {
-            if (replaces && replaces != old->second) throw std::invalid_argument("conflicting replacement ids");
-            replaces = old->second;
+        const auto old = s.head(key);
+        if (old && !s.revision(old).by) {
+            if (replaces && replaces != old) throw std::invalid_argument("conflicting replacement ids");
+            replaces = old;
         }
     }
-    if (replaces && s.get(replaces).superseded_by) throw std::invalid_argument("node already superseded");
+    if (replaces) {
+        s.require(replaces);
+        if (s.revision(replaces).by) throw std::invalid_argument("node already superseded");
+    }
     constexpr std::size_t link_size = sizeof(Id) + sizeof(std::uint32_t);
     const auto session_bytes = session.empty() ? 0 : sizeof(std::uint32_t) + session.size();
     if (content.empty() || content.size() > max_payload || key.size() > max_payload || session.size() > max_payload ||
@@ -1518,7 +1801,7 @@ Id Engine::add(const std::string& content, const Vectors& vectors, const std::st
             evidence.size() * link_size + payload_header > max_payload)
         throw std::invalid_argument("empty content or .teresis record too large");
     for (const auto& edge : evidence) {
-        s.get(edge.source);
+        s.require(edge.source);
         if (!evidence_type(edge.relation)) throw std::invalid_argument("invalid evidence relation");
     }
     auto edges = evidence;
@@ -1529,7 +1812,7 @@ Id Engine::add(const std::string& content, const Vectors& vectors, const std::st
             for (std::size_t i = 0; i < std::min<std::size_t>(10, candidates.size()); ++i) {
                 const auto id = candidates[i].id;
                 const auto old = s.content(id);
-                if (!s.records[id].session && !s.records[id].key.starts_with("block.") &&
+                if (s.label(id, true).empty() && !s.label(id, false).starts_with("block.") &&
                     old.size() <= 4096 && corrects(std::string(old), content)) matches.push_back(id);
             }
             if (matches.size() == 1) replaces = matches.front();
@@ -1538,7 +1821,7 @@ Id Engine::add(const std::string& content, const Vectors& vectors, const std::st
             const auto terms = term_set(content);
             const auto own = basis(content).first;
             for (const auto& hit : candidates) {
-                if (hit.id == replaces || s.records[hit.id].session || s.content(hit.id).size() > 160 ||
+                if (hit.id == replaces || !s.label(hit.id, true).empty() || s.content(hit.id).size() > 160 ||
                     std::any_of(edges.begin(), edges.end(), [&](const auto& e) {
                         return e.source == hit.id && e.relation == Relation::derives;
                     })) continue;
@@ -1576,26 +1859,27 @@ Id Engine::add(const std::string& content, const Vectors& vectors, const std::st
     put(frame, checksum(body));
     if (s.frame_header == checked_header) put(frame, checksum(frame));
     frame += body;
+    if (s.mapped_index && (s.records.size() > 4096 || s.revisions.size() >= 4096 ||
+                           s.end - s.checkpoint_end >= 32 * 1024 * 1024)) s.checkpoint();
     if (s.end > static_cast<std::size_t>(std::numeric_limits<off_t>::max()) - frame.size() - commit.size())
         throw std::overflow_error(".teresis file offset overflow");
     const auto next = s.end + frame.size() + commit.size();
     s.map.grow(s.file.fd, next);
-    const Id id = s.records.size();
+    const Id id = s.record_count() + 1;
     s.healthy = false;
     write_at(s.file.fd, frame, s.end);
     flush(s.file.fd);
     write_at(s.file.fd, commit, s.end + frame.size());
     flush(s.file.fd);
     s.replay(s.end + s.frame_header, body.size());
-    s.end = next;
+    s.observed = s.end = next;
     s.healthy = true;
     return id;
 }
 
 Plan Engine::resume(const std::vector<Id>& goals, std::size_t limit) const {
     auto& s = *impl_;
-    s.check();
-    s.materialize();
+    Impl::Access access(s);
     Plan plan;
     struct Work {
         PlanStep step;
@@ -1621,11 +1905,10 @@ Plan Engine::resume(const std::vector<Id>& goals, std::size_t limit) const {
     for (std::size_t i = 0; i < discovered.size(); ++i) {
         const auto id = discovered[i];
         auto& item = work.at(id);
-        const auto& record = s.records[id];
         auto& step = item.step;
         step.id = id;
-        step.state = record.stale_hops ? StepState::ready : StepState::current;
-        for (const auto& edge : record.incoming) {
+        step.state = s.revision(id).hops ? StepState::ready : StepState::current;
+        s.each_edge(id, true, [&](const Edge& edge) {
             if (edge.relation == Relation::derives) {
                 const auto input = s.latest(edge.source, heads);
                 step.inputs.emplace_back(edge.source, input);
@@ -1635,10 +1918,11 @@ Plan Engine::resume(const std::vector<Id>& goals, std::size_t limit) const {
             } else if (edge.relation == Relation::contradicts && s.visible(edge.source, false)) {
                 step.conflicts.push_back(edge.source);
             }
-        }
-        for (const auto& edge : record.outgoing)
+        });
+        s.each_edge(id, false, [&](const Edge& edge) {
             if (edge.relation == Relation::contradicts && s.visible(edge.target, false))
                 step.conflicts.push_back(edge.target);
+        });
         if (!step.conflicts.empty()) step.state = StepState::blocked;
     }
 
@@ -1670,11 +1954,11 @@ Plan Engine::resume(const std::vector<Id>& goals, std::size_t limit) const {
 
 Plan Engine::pending(std::size_t limit) const {
     auto& s = *impl_;
-    s.check();
-    s.materialize();
+    Impl::Access access(s);
     std::vector<Id> goals;
-    for (Id id = 1; id < s.records.size(); ++id) {
-        if (!s.records[id].superseded_by && s.records[id].stale_hops) {
+    for (Id id = 1; id <= s.record_count(); ++id) {
+        const auto [by, hops] = s.revision(id);
+        if (!by && hops) {
             if (goals.size() == limit) throw std::invalid_argument("plan exceeds node limit");
             goals.push_back(id);
         }
@@ -1684,8 +1968,7 @@ Plan Engine::pending(std::size_t limit) const {
 
 Plan Engine::focus(const std::string& text, std::size_t k, std::size_t limit) const {
     auto& s = *impl_;
-    s.check();
-    s.materialize();
+    Impl::Access access(s);
     std::vector<Id> goals;
     std::unordered_set<Id> seen;
     std::unordered_map<Id, Id> heads;
@@ -1700,9 +1983,7 @@ Plan Engine::focus(const std::string& text, std::size_t k, std::size_t limit) co
 }
 
 void Engine::check_inputs(const std::vector<Id>& inputs, const std::string& key, Id repair) const {
-    auto& s = *impl_;
-    s.check();
-    s.materialize();
+    const auto& s = *impl_;
     if (inputs.empty()) throw std::invalid_argument("derive requires inputs");
     if (std::unordered_set<Id>(inputs.begin(), inputs.end()).size() != inputs.size())
         throw std::invalid_argument("duplicate input");
@@ -1715,7 +1996,7 @@ void Engine::check_inputs(const std::vector<Id>& inputs, const std::string& key,
         for (const auto& input : plan.steps.back().inputs) expected.push_back(input.second);
         if (expected != inputs) throw std::invalid_argument("repair inputs changed; resume again");
     } else {
-        if (!key.empty() && s.keys.contains(key)) throw std::invalid_argument("derive requires a new key");
+        if (!key.empty() && s.head(key)) throw std::invalid_argument("derive requires a new key");
         const auto plan = resume(inputs, size());
         for (const auto& [original, current] : plan.goals)
             if (original != current) throw std::invalid_argument("input superseded; resume again");
@@ -1732,17 +2013,17 @@ static std::vector<Evidence> dependencies(const std::vector<Id>& inputs) {
 
 Id Engine::derive(const std::string& content, const std::vector<Id>& inputs, const std::string& key,
                   Id repair, const Vectors& vectors, const std::string& session) {
+    Impl::Access access(*impl_, true);
     check_inputs(inputs, key, repair);
-    return add(content, vectors, repair ? impl_->records[repair].key : key, repair, dependencies(inputs), session);
+    return add(content, vectors, repair ? std::string(impl_->label(repair, false)) : key,
+               repair, dependencies(inputs), session);
 }
 
 Id Engine::lookup(const std::string& key) const {
     auto& s = *impl_;
-    s.check();
-    s.materialize();
-    const auto it = s.keys.find(key);
-    if (it == s.keys.end() || s.records[it->second].superseded_by) return 0;
-    return it->second;
+    Impl::Access access(s);
+    const auto id = s.head(key);
+    return id && !s.revision(id).by ? id : 0;
 }
 
 Id Engine::execute(const Tool& tool, const std::string& key, const std::vector<Id>& inputs, Id repair) {
@@ -1765,9 +2046,10 @@ Id Engine::execute(const Tool& tool, const std::string& key, const std::vector<I
 }
 
 Id Engine::compute(const std::string& key, const std::vector<Id>& inputs, const Tool& tool) {
+    Impl::Access access(*impl_, true);
     if (key.empty()) throw std::invalid_argument("compute requires a key");
     const auto existing = lookup(key);
-    if (existing && !impl_->records[existing].stale_hops) {
+    if (existing && !impl_->revision(existing).hops) {
         const auto plan = resume({existing}, size());
         const auto& step = plan.steps.back();
         if (step.state != StepState::current) throw std::invalid_argument("cached result blocked");
@@ -1782,8 +2064,9 @@ Id Engine::compute(const std::string& key, const std::vector<Id>& inputs, const 
 
 Plan Engine::refresh(const std::vector<Id>& goals, const std::unordered_map<std::string, Tool>& tools,
                      std::size_t budget, std::size_t limit) {
+    Impl::Access access(*impl_, true);
     const auto plan = resume(goals, limit);
-    // The exclusive opener and the callback write guard keep this schedule
+    // The writer lease and the callback write guard keep this schedule
     // valid. Only our own completed steps may change its input IDs.
     std::unordered_map<Id, Id> available;
     for (const auto& step : plan.steps) {
@@ -1793,7 +2076,7 @@ Plan Engine::refresh(const std::vector<Id>& goals, const std::unordered_map<std:
             continue;
         }
         if (step.state != StepState::ready && step.state != StepState::waiting) continue;
-        const auto key = impl_->records[step.id].key;
+        const std::string key(impl_->label(step.id, false));
         const auto handler = tools.find(key);
         if (key.empty() || handler == tools.end()) continue;
         std::vector<Id> inputs;
@@ -1810,18 +2093,16 @@ Plan Engine::refresh(const std::vector<Id>& goals, const std::unordered_map<std:
 }
 
 Node Engine::get(Id id) const {
-    const auto& s = *impl_;
-    s.check();
-    if (s.mapped_index) return s.snapshot_node(id);
-    const auto& record = s.get(id);
-    return {id, std::string(s.map.data + record.text_offset, record.text_size), record.key,
-            record.superseded_by, record.stale_hops};
+    auto& s = *impl_;
+    Impl::Access access(s);
+    s.require(id);
+    const auto [by, hops] = s.revision(id);
+    return {id, std::string(s.content(id)), std::string(s.label(id, false)), by, hops};
 }
 
 std::vector<Hit> Engine::search(const Vectors& query, std::size_t k, bool include_stale) const {
     auto& s = *impl_;
-    s.check();
-    if (s.mapped_index && s.mapped_neighbors.empty()) s.materialize();
+    Impl::Access access(s);
     const PackedQuery packed(query, s.dimension);
     if (!k || !packed.dim || !s.dimension) return {};
 
@@ -1857,9 +2138,8 @@ std::vector<Hit> Engine::search(const Vectors& query, std::size_t k, bool includ
 std::vector<Hit> Engine::hybrid(const std::string& text, const Vectors& query, std::size_t k,
                                 bool include_stale) const {
     auto& s = *impl_;
-    s.check();
+    Impl::Access access(s);
     if (!k) return {};
-    if (s.mapped_index && s.mapped_neighbors.empty()) s.materialize();
     constexpr std::size_t pool = 50;
     auto lex = s.lexical(text, std::max(k, pool), include_stale, true);
     const auto finish = [&](std::vector<Hit> hits) {
@@ -1935,14 +2215,12 @@ std::vector<Hit> Engine::hybrid(const std::string& text, const Vectors& query, s
 std::string Engine::context(const std::string& content, const std::string& session, const std::string& key,
                             Id replaces) const {
     auto& s = *impl_;
-    s.check();
-    s.materialize();
-    const auto it = s.sessions.find(session);
-    if (it == s.sessions.end()) return content;
+    Impl::Access access(s);
+    if (session.empty()) return content;
     std::vector<Id> previous;
-    for (auto pos = it->second.rbegin(); pos != it->second.rend() && previous.size() < 2; ++pos)
-        if (*pos != replaces && s.visible(*pos, true) && (key.empty() || s.records[*pos].key != key))
-            previous.push_back(*pos);
+    for (Id id = s.head(session, true); id && previous.size() < 2; id = s.neighbor(id, -1))
+        if (id != replaces && s.visible(id, true) && (key.empty() || s.label(id, false) != key))
+            previous.push_back(id);
     std::string result;
     for (auto pos = previous.rbegin(); pos != previous.rend(); ++pos) {
         result += s.content(*pos);
@@ -1953,9 +2231,8 @@ std::string Engine::context(const std::string& content, const std::string& sessi
 
 std::vector<Edge> Engine::walk(Id start, std::uint32_t depth, bool incoming) const {
     auto& s = *impl_;
-    s.check();
-    s.materialize();
-    s.get(start);
+    Impl::Access access(s);
+    s.require(start);
     std::queue<std::pair<Id, std::uint32_t>> pending;
     std::unordered_set<Id> visited{start};
     pending.emplace(start, 0);
@@ -1964,12 +2241,11 @@ std::vector<Edge> Engine::walk(Id start, std::uint32_t depth, bool incoming) con
         const auto [id, hops] = pending.front();
         pending.pop();
         if (hops == depth) continue;
-        const auto& edges = incoming ? s.records[id].incoming : s.records[id].outgoing;
-        for (const auto& edge : edges) {
+        s.each_edge(id, incoming, [&](const Edge& edge) {
             result.push_back(edge);
             const auto next = incoming ? edge.source : edge.target;
             if (visited.insert(next).second) pending.emplace(next, hops + 1);
-        }
+        });
     }
     return result;
 }

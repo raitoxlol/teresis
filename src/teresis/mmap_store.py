@@ -29,13 +29,13 @@ __all__ = [
 
 
 class MmapStore:
-    """A single-file vector and evidence store using caller-provided embeddings."""
+    """A vector and evidence store with concurrent opens and caller-provided embeddings."""
 
-    def __init__(self, path: str | PathLike[str]):
+    def __init__(self, path: str | PathLike[str], *, read_only: bool = False):
         path = Path(fsdecode(path))
         if path.suffix != ".teresis" or "\0" in str(path):
             raise ValueError("mmap store path must end in .teresis")
-        self._engine: Engine | None = Engine(str(path))
+        self._engine: Engine | None = Engine(str(path), read_only=read_only)
 
     def __enter__(self) -> MmapStore:
         self._open()
@@ -48,9 +48,10 @@ class MmapStore:
         self._engine = None
 
     def _open(self) -> Engine:
-        if self._engine is None:
+        engine = self._engine
+        if engine is None:
             raise RuntimeError("mmap store is closed")
-        return self._engine
+        return engine
 
     def __len__(self) -> int:
         return len(self._open())
