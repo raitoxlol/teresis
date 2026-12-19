@@ -10,6 +10,7 @@ export {ANSWERS};
 export {ALTERNATIVES_FAQ, PRICING_FAQ, VS_MEM0_FAQ} from './AeoPages';
 export {FAQ, HOME_FAQ, WHAT_IS} from './content';
 export {RELEASE} from './data';
+export {seasonal, seasonKey} from './Shell';
 export {ARCH_TABLES, BENCH_FAQ, PARTS, REPRO} from './architecture';
 
 export function renderHome() {

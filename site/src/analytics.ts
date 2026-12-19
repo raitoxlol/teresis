@@ -6,7 +6,8 @@ import {injectSpeedInsights} from '@vercel/speed-insights';
 const basePath = `${import.meta.env.BASE_URL}_vercel`;
 
 // A local static build has no Vercel endpoints. Keep development visits out of analytics.
-if (!['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+const localPreview = location.hostname === 'localhost' || /^[\d.]+$|^\[/.test(location.hostname);
+if (!localPreview) {
   inject({basePath});
   injectSpeedInsights({basePath});
 }

@@ -24,21 +24,31 @@ await page.evaluate(async ([d, f]) => {
   document.fonts.add(await face.load());
 }, [lotusD, font]);
 for (const file of ['paint.js', 'backdrops.js']) await page.addScriptTag({content: readFileSync(resolve(here, file), 'utf8')});
-const flowers = await page.evaluate(() => {
-  const canvas = document.getElementById('c');
-  window.teresisBackdrop.foreground(canvas);
-  return canvas.toDataURL('image/webp', .78);
-});
-writeFileSync(resolve(out, 'foreground.webp'), Buffer.from(flowers.split(',')[1], 'base64'));
+const winter = process.argv.includes('--winter');
+if (winter) {
+  await page.addScriptTag({content: readFileSync(resolve(here, 'winter.js'), 'utf8')});
+  BACKDROPS.portrait = [720, 900, 17];
+  BACKDROPS.faq = [753, 595, 28];
+} else {
+  const flowers = await page.evaluate(() => {
+    const canvas = document.getElementById('c');
+    window.teresisBackdrop.foreground(canvas);
+    return canvas.toDataURL('image/webp', .78);
+  });
+  writeFileSync(resolve(out, 'foreground.webp'), Buffer.from(flowers.split(',')[1], 'base64'));
+}
 for (const [name, [w, h, seed]] of Object.entries(BACKDROPS)) {
   if (process.argv.includes('--foreground')) break;
-  const url = await page.evaluate((args) => {
+  const url = await page.evaluate(([winter, ...args]) => {
     const canvas = document.getElementById('c');
-    window.teresisBackdrop.backdrop(canvas, ...args);
+    const paint = winter ? window.teresisBackdrop.winterBackdrop : window.teresisBackdrop.backdrop;
+    paint(canvas, ...args);
     return canvas.toDataURL('image/webp', .66);
-  }, [name, w, h, seed]);
+  }, [winter, name, w, h, seed]);
   const bytes = Buffer.from(url.split(',')[1], 'base64');
-  writeFileSync(resolve(out, `backdrop-${name}.webp`), bytes);
-  console.log(`backdrop-${name}.webp`, `${w}x${h}`, `${Math.round(bytes.length / 1024)} KB`);
+  const file = name === 'faq' ? 'still-faq' : name === 'portrait' ? 'backdrop-meadow-portrait' : `backdrop-${name}`;
+  const path = `${winter ? 'winter-' : ''}${file}.webp`;
+  writeFileSync(resolve(out, path), bytes);
+  console.log(path, `${w}x${h}`, `${Math.round(bytes.length / 1024)} KB`);
 }
 await browser.close();

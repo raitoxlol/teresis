@@ -135,6 +135,47 @@ function grain(g, W, H, strength) {
   g.putImageData(image, 0, 0);
 }
 
+// Change the tree line with the light. Keep the middle open behind the interface.
+const winterScenes = {
+  day: {sky: ['#6599b5', '#e6f4f5'], grove: [[.23,.4,.43],[.95,.52,.17],[.06,.65,0]]},
+  dusk: {sky: ['#557889', '#ffcf92'], shade: .21, grove: [[.15,.46,.35],[.75,.4,.24],[.94,.61,.03]]},
+  night: {sky: ['#0a2329', '#27615f'], shade: .76, grove: [[.03,.52,.2],[.89,.41,.25],[.84,.6,0],[.12,.68,0]]},
+  meadow: {sky: ['#abcbd6', '#f4f8f3'], grove: [[.23,.37,.48],[.77,.38,.39],[.08,.61,.07],[.98,.7,0],[.9,.47,.14]]},
+  portrait: {sky: ['#abcbd6', '#f4f8f3'], grove: [[.19,.43,.46],[.02,.68,.06],[.98,.53,.13]]},
+  faq: {sky: ['#84acba', '#f9e5bb'], shade: .11, grove: [[.41,.31,.45],[.78,.57,.19],[.84,.74,0],[.04,.36,.14]]},
+};
+
+function winterBackdrop(canvas, name, W, H, seed) {
+  const scene = winterScenes[name];
+  canvas.width = W; canvas.height = H;
+  const g = canvas.getContext('2d', {willReadFrequently: true});
+  const sky = g.createLinearGradient(0, 0, 0, H * .57);
+  sky.addColorStop(0, scene.sky[0]);
+  sky.addColorStop(1, scene.sky[1]);
+  g.fillStyle = sky;
+  g.fillRect(0, 0, W, H);
+  setSeed(seed);
+  layer(g, W, H, 24, c => clouds(c, W, H, MOODS[name] ?? MOODS.meadow, name), .46);
+  if (name === 'dusk' || name === 'faq') {
+    g.fillStyle = '#fff2c9';
+    g.beginPath();
+    g.arc(W * (name === 'faq' ? .29 : .76), H * .36, H * .052, 0, 2 * Math.PI);
+    g.fill();
+  }
+  const [trees] = make(W, H);
+  window.paintWinter(trees, W, H, {...scene, seed});
+  g.filter = `blur(${name === 'faq' ? 1 : 4}px)`;
+  g.drawImage(trees, -10, 0, W + 20, H + 10);
+  g.filter = 'none';
+  g.textAlign = 'center';
+  for (let i = 0; i < W * H / 4600; i++) {
+    g.fillStyle = css(hex('#fffaf0'), range(.24, .82));
+    g.font = `${range(10, 25)}px "Fragment Mono"`;
+    g.fillText(rnd() < .25 ? '*' : '.', rnd() * W, rnd() * H);
+  }
+  grain(g, W, H, 16);
+}
+
 function backdrop(canvas, name, W, H, seed) {
   const mood = MOODS[name];
   setSeed(seed);
@@ -242,5 +283,5 @@ function foreground(canvas) {
   grain(g, W, H, 17);
 }
 
-window.teresisBackdrop = {backdrop, foreground, MOODS};
+window.teresisBackdrop = {backdrop, winterBackdrop, foreground, MOODS};
 })();

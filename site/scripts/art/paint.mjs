@@ -32,15 +32,18 @@ const page = await browser.newPage();
 await page.setContent('<canvas id="c"></canvas>');
 await page.evaluate((d) => { window.LOTUS_D = d; }, lotusD);
 await page.addScriptTag({content: readFileSync(resolve(here, 'paint.js'), 'utf8')});
+const winter = process.argv.includes('--winter');
+if (winter) await page.addScriptTag({content: readFileSync(resolve(here, 'winter.js'), 'utf8')});
 for (const [name, scene] of Object.entries(SCENES)) {
   const files = await page.evaluate((s) => {
     const canvas = document.getElementById('c');
-    const {flowers, shapes} = window.teresisPaint.paint(canvas, s.W, s.H, s);
+    const paint = s.winter ? window.paintWinter : window.teresisPaint.paint;
+    const {flowers, shapes} = paint(canvas, s.W, s.H, s);
     return {
-      [`meadow-${s.name}.webp`]: canvas.toDataURL('image/webp', .84),
+      [`${s.winter ? 'winter' : 'meadow'}-${s.name}.webp`]: canvas.toDataURL('image/webp', .84),
       [`map-${s.name}.webp`]: window.teresisPaint.maps(canvas, flowers, shapes, s.W, s.H).toDataURL('image/webp', 1),
     };
-  }, {...scene, name});
+  }, {...scene, name: winter ? `snow-${name}` : name, winter});
   for (const [file, url] of Object.entries(files)) {
     const bytes = Buffer.from(url.split(',')[1], 'base64');
     writeFileSync(resolve(out, file), bytes);

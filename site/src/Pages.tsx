@@ -9,7 +9,7 @@ import {
   QA_METRICS, QA_NOTE, QA_ROWS, REPORTED_NOTE, REPORTED_ROWS, RESULTS_URL,
   type BenchRow, type Metric,
 } from './data';
-import {BASE, external, FooterLinks, Inline, SiteNav, type NavPage} from './Shell';
+import {artBase, BASE, external, FooterLinks, Inline, seasonal, SiteNav, type NavPage} from './Shell';
 
 export function SubPage({current, children}: {current?: NavPage; children: ReactNode}) {
   return (
@@ -26,7 +26,7 @@ export function PageIntro({mood, children}: {mood: 'day' | 'dusk' | 'night' | 'm
   return (
     <div className="page-intro">
       <div>{children}</div>
-      <img src={`${BASE}art/backdrop-${mood}.webp`} alt="" width={mood === 'meadow' ? 2000 : 1200} height={mood === 'meadow' ? 900 : 1200} />
+      <img src={`${artBase(seasonal)}backdrop-${mood}.webp`} data-default-src={seasonal ? `${artBase(false)}backdrop-${mood}.webp` : undefined} alt="" width={mood === 'meadow' ? 2000 : 1200} height={mood === 'meadow' ? 900 : 1200} />
     </div>
   );
 }

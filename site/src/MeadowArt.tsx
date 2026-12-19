@@ -9,7 +9,7 @@ const art = (file: string) => `${BASE}art/${file}.webp`;
 // An upright screen needs the taller painting. The closing box is short on a tablet, so only phones.
 const TALL = {hero: '(max-width: 639px), (max-width: 1100px) and (orientation: portrait)', close: '(max-width: 639px)'};
 
-export function useMeadow(sky: 'hero' | 'close') {
+export function useMeadow(sky: 'hero' | 'close', winter: boolean) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const meadow = useRef<Meadow | null>(null);
   const butterfly = useRef<HTMLSpanElement>(null);
@@ -17,9 +17,12 @@ export function useMeadow(sky: 'hero' | 'close') {
   const [ready, setReady] = useState(false);
   const [planted, setPlanted] = useState(false);
   const [paused, setPaused] = useState(false);
+  const pausedRef = useRef(false);
 
   useEffect(() => {
     const node = canvas.current!;
+    setReady(false);
+    setPlanted(false);
     let gone = false;
     let timer: number;
     function onPlant(x: number, y: number) {
@@ -47,13 +50,13 @@ export function useMeadow(sky: 'hero' | 'close') {
     }
     const phone = window.matchMedia('(max-width: 639px)').matches;
     const tall = window.matchMedia(TALL[sky]).matches;
-    const name = tall ? 'tall' : 'wide';
+    const name = `${winter ? 'snow-' : ''}${tall ? 'tall' : 'wide'}`;
     // mount only when the section is near, so the page below costs nothing on arrival
     const watcher = new IntersectionObserver(([entry]) => {
       if (!entry.isIntersecting) return;
       watcher.disconnect();
       mountMeadow(node, {
-        art: art(`meadow-${name}`), map: art(`map-${name}`),
+        winter, art: art(`${winter ? 'winter' : 'meadow'}-${name}`), map: art(`map-${name}`),
         ratio: tall ? 1100 / 900 : 2400 / 900,
         reach: phone ? .49 : tall || sky === 'close' ? .66 : .54,
         sky, onPlant, onCount: setCount,
@@ -62,6 +65,7 @@ export function useMeadow(sky: 'hero' | 'close') {
           if (!mounted) return;
           if (gone) return mounted.destroy();
           meadow.current = mounted;
+          mounted.setPaused(pausedRef.current);
           setReady(true);
         })
         .catch((error) => console.warn('Teresis meadow stayed still', error));
@@ -72,26 +76,32 @@ export function useMeadow(sky: 'hero' | 'close') {
       window.clearTimeout(timer);
       watcher.disconnect();
       meadow.current?.destroy();
+      meadow.current = null;
     };
-  }, [sky]);
+  }, [sky, winter]);
 
   function toggle() {
     butterfly.current?.getAnimations?.().forEach((flight) => flight.cancel());
     meadow.current?.setPaused(!paused);
+    pausedRef.current = !paused;
     setPaused(!paused);
   }
 
   return {
     count,
     butterfly: <span className="butterfly" ref={butterfly} data-active={!paused || undefined} data-flying={planted && !paused || undefined} aria-hidden="true" />,
-    layer: <canvas className={`meadow meadow--${sky}`} ref={canvas} aria-hidden="true" />,
+    layer: <canvas key={String(winter)} className={`meadow meadow--${sky}`} data-winter={winter || undefined} ref={canvas} aria-hidden="true" />,
     plant: ready && (
       <button className="meadow-plant" type="button" onClick={() => meadow.current?.plant()}>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-          <path d="M12 8C10 0 2 5 8 10c-9-2-7 8 1 4-6 7 4 10 4 2 5 7 11-1 3-4 9-3 1-11-2-4 1-8-7-7-2 0Z" />
-          <circle cx="12" cy="12" r="2.5" />
+          {winter ? <path d="M12 1Q13 11 22 12Q13 13 12 23Q11 13 2 12Q11 11 12 1Z" fill="currentColor" /> : <>
+            <path d="M12 8C10 0 2 5 8 10c-9-2-7 8 1 4-6 7 4 10 4 2 5 7 11-1 3-4 9-3 1-11-2-4 1-8-7-7-2 0Z" />
+            <circle cx="12" cy="12" r="2.5" />
+          </>}
         </svg>
-        <span aria-live="polite">{planted ? 'Flower planted' : count ? 'Plant another' : 'Plant a flower'}</span>
+        <span aria-live="polite">{winter
+          ? planted ? 'Star lit' : count ? 'Light another' : 'Light a star'
+          : planted ? 'Flower planted' : count ? 'Plant another' : 'Plant a flower'}</span>
       </button>
     ),
     pause: ready && (

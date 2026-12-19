@@ -4,7 +4,7 @@ import {pathToFileURL} from 'node:url';
 
 const root = resolve(import.meta.dirname, '..');
 const templatePath = resolve(root, 'dist/index.html');
-const template = readFileSync(templatePath, 'utf8');
+let template = readFileSync(templatePath, 'utf8');
 const rootMarker = '<div id="root"></div>';
 
 if (!template.includes(rootMarker)) {
@@ -13,11 +13,17 @@ if (!template.includes(rootMarker)) {
 
 const serverEntry = pathToFileURL(resolve(root, 'dist-server/entry-server.js')).href;
 const {
-  renderHome, renderCompare, renderBenchmarks, renderQuestions, renderAnswer,
+  seasonal, seasonKey, renderHome, renderCompare, renderBenchmarks, renderQuestions, renderAnswer,
   renderPricing, renderVsMem0, renderAlternatives,
   ANSWERS, FAQ, HOME_FAQ, WHAT_IS, RELEASE, ARCH_TABLES, BENCH_FAQ, PARTS, REPRO,
   PRICING_FAQ, VS_MEM0_FAQ, ALTERNATIVES_FAQ,
 } = await import(serverEntry);
+const card = seasonal ? 'og-winter.png' : 'og-card.png';
+const poster = seasonal ? 'winter-north-pier.webp' : 'north-pier.webp';
+if (seasonal) {
+  template = template.replaceAll('/og-card.png', `/${card}`)
+    .replaceAll(/("(?:og|twitter):image:alt" content=")[^"]+/g, '$1Teresis. Hermes Agent remembers. Snow falls over a meadow of fir trees.');
+}
 const asFaq = (items) => items.map(({q, a}) => ({question: q, answer: a.replace(/`/g, '')}));
 
 function inject(templateHtml, appHtml) {
@@ -79,7 +85,7 @@ function jsonLd({url, name, description, faq, extra = []}) {
       license: 'https://www.apache.org/licenses/LICENSE-2.0',
       isAccessibleForFree: true,
       offers: {'@type': 'Offer', price: 0, priceCurrency: 'USD'},
-      image: `${SITE}/og-card.png`,
+      image: `${SITE}/${card}`,
       softwareVersion: RELEASE.version.replace(/^v/, ''),
       dateModified: RELEASE.date,
       downloadUrl: RELEASE.pypi,
@@ -106,7 +112,7 @@ function jsonLd({url, name, description, faq, extra = []}) {
       '@id': `${SITE}#release`,
       name: 'Teresis 0.7 · Friday or Saturday?',
       description: 'Compare an Atlas checkpoint, ask where to meet and open the cited record to see which time changed.',
-      thumbnailUrl: `${SITE}/release/north-pier.webp`,
+      thumbnailUrl: `${SITE}/release/${poster}`,
       contentUrl: `${SITE}/release/teresis-0.7.0.mp4`,
       uploadDate: '2026-12-13',
       duration: 'PT33S',
@@ -182,6 +188,13 @@ function staticPage({slug, title, description, appHtml, faq, copy, extra}) {
     `<script type="module" src="/teresis/app/${analyticsChunk}"></script>`,
   ];
   if (copy) tags.push(copyScript);
+  if (seasonal) tags.push(`<script>
+    try {
+      if (sessionStorage.getItem('${seasonKey}') === 'default') {
+        document.querySelectorAll('[data-default-src]').forEach(img => img.src = img.dataset.defaultSrc);
+      }
+    } catch {}
+  </script>`);
   html = html.replace('</body>', `${tags.join('\n')}\n</body>`);
   const path = resolve(root, `dist/${slug}/index.html`);
   mkdirSync(dirname(path), {recursive: true});
@@ -339,10 +352,23 @@ for (const [id, expected] of [
 }
 
 // The player, caption track, poster and video metadata must ship together.
-for (const name of ['teresis-0.7.0.mp4', 'teresis-0.7.0.vtt', 'north-pier.webp']) {
+for (const name of ['teresis-0.7.0.mp4', 'teresis-0.7.0.vtt', poster]) {
   const asset = `release/${name}`;
   if (!homeHtml.includes(`"/teresis/${asset}"`) || !readdirSync(resolve(root, 'dist/release')).includes(name)) {
     throw new Error(`Missing release video asset: ${asset}`);
+  }
+}
+
+// Validate every responsive variant, including the original art used by the switch.
+const artwork = new Set(readdirSync(resolve(root, 'dist/art')));
+for (const prefix of seasonal ? ['', 'winter-'] : ['']) {
+  for (const name of ['backdrop-day', 'backdrop-dusk', 'backdrop-night', 'still-faq', 'backdrop-meadow', 'backdrop-meadow-portrait']) {
+    for (const size of name.startsWith('backdrop-meadow') ? [''] : ['', '-640']) {
+      const file = `${prefix}${name}${size}.webp`;
+      if (!artwork.has(file) || (Boolean(prefix) === seasonal && !homeHtml.includes(`/teresis/art/${file}`))) {
+        throw new Error(`Missing scene: ${file}`);
+      }
+    }
   }
 }
 
