@@ -279,11 +279,11 @@ with MmapStore("memory.teresis") as store:
 
 In the [offline native hybrid benchmarks](../bench/mmap_engine.md), median recall was
 24.5 ms at 50,000 synthetic records and the file occupied 23.9 MiB after a clean close.
-Native hybrid retrieved an exact gold turn in the top five for 1,120/1,536 LoCoMo10
-questions (72.9%) and a top-five answer alias for 99/100 RULER QA1 and 66/100 RULER QA2 questions.
-It had lower LoCoMo10 recall than the paired SQLite baseline. Checkpointed files
-now validate their index without rebuilding it on open; crash recovery copies the
-verified prefix to a new inode so concurrent readers keep a stable mapping.
+Native hybrid retrieved an exact gold turn in the top five for 1,169/1,536 LoCoMo10
+questions (76.1%) and a top-five answer alias for 99/100 RULER QA1 and 67/100 RULER QA2 questions.
+Checkpointed files now validate their index without rebuilding it on open; crash
+recovery copies the verified prefix to a new inode so concurrent readers keep a
+stable mapping.
 
 Run the native and Python tests from the checkout:
 
