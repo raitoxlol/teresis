@@ -56,7 +56,8 @@ static void check_kernels() {
     const std::array scores{100.0f, 1.0f, -1.0f, 0.0f, -0.0f, nan, 8.0f, 9.0f,
                             0.0f, 7.0f, 5.0f, 0.1f, -2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 5.0f};
     for (std::size_t n = 0; n <= scores.size(); ++n) {
-        std::vector<Hit> actual{{99, 99}}, expected = actual;
+        std::vector<Hit> actual{{99, 99}};
+        std::vector<Hit> expected{{99, 99}};
         positives(std::span(scores).first(n), actual);
         positive_hits_scalar(std::span(scores).first(n), expected);
         check(actual.size() == expected.size());
