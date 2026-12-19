@@ -15,7 +15,12 @@ export type MeadowOptions = {
   onCount: (count: number) => void;
 };
 
-export type Meadow = {plant: () => void; setPaused: (paused: boolean) => void; destroy: () => void};
+export type Meadow = {
+  plant: () => void;
+  lastFlower: () => {x: number; y: number} | null;
+  setPaused: (paused: boolean) => void;
+  destroy: () => void;
+};
 
 const GLYPHS = ['\'', ',', ':', ';', '|', '/', '\\', '!', '(', ')', '*', '@', '&', '%', 'o', '8'];
 const FLOWERS_KEY = 'teresis.flowers.v1';
@@ -403,6 +408,10 @@ export async function mountMeadow(canvas: HTMLCanvasElement, options: MeadowOpti
     if (u < 0 || u > 1 || v < .55 || v > 1) return;
     plant(u, v);
   };
+  // The same coordinates as uBloom, in CSS pixels for the current crop.
+  function project(u: number, v: number) {
+    return {x: rect[0] + u * rect[2], y: rect[1] + v * rect[3]};
+  }
   function plant(u: number, v: number) {
     garden = [...(garden ?? []), [u, v]].slice(-MAX_BLOOMS);
     try {
@@ -410,7 +419,8 @@ export async function mountMeadow(canvas: HTMLCanvasElement, options: MeadowOpti
     } catch {
       // private windows keep the flower for this visit only
     }
-    options.onPlant(rect[0] + u * rect[2], rect[1] + v * rect[3]);
+    const {x, y} = project(u, v);
+    options.onPlant(x, y);
     listeners.forEach((refresh) => refresh());
   }
   const refresh = () => {
@@ -438,6 +448,12 @@ export async function mountMeadow(canvas: HTMLCanvasElement, options: MeadowOpti
   start();
 
   return {
+    lastFlower() {
+      const last = garden?.at(-1);
+      if (!last || last[1] < .55) return null;
+      const point = project(last[0], last[1]);
+      return point.x >= 0 && point.x <= view.w && point.y <= view.h ? point : null;
+    },
     plant() {
       // Keep button-grown flowers above the controls and inside both crops.
       plant(.23 + Math.random() * .54, .6 + Math.random() * .18);
