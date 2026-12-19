@@ -195,8 +195,11 @@ void main(){
   col=mix(col,mix(vec3(.84,.9,.91),vec3(1.),cl.a),cl.b*(uWinter?.28:.6));
 
   if(uWinter){
-    float flakes=max(snow(px,68.,18.),snow(px,104.,31.));
-    col=mix(col,vec3(1.),flakes*smoothstep(.05,.38,uvView.y)*.9);
+    // Keep the type still and let the snow gather at the edges and below the buttons.
+    float edge=smoothstep(.18,.46,abs(uvView.x-.5));
+    float field=max(edge,smoothstep(.52,.71,uvView.y));
+    float flakes=max(snow(px,82.,13.),snow(px,128.,22.));
+    col=mix(col,vec3(1.),flakes*field*smoothstep(.12,.44,uvView.y)*.84);
   }
   col=mix(col,uWinter?vec3(.89,.56,.08):vec3(1.,.96,.83),petal);
   col=mix(col,uWinter?vec3(1.,.98,.81):vec3(.94,.64,.14),heart);

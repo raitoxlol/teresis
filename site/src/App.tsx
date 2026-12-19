@@ -18,17 +18,19 @@ function Hero({winter, switchSeason}: {winter: boolean; switchSeason: () => void
         <div className="hero-text">
           <div className="hero__c">
             <h1 id="hero-title" data-enter-whole>Hermes Agent <em>remembers.</em>{!winter && meadow.butterfly}</h1>
-            <p className="hero__lead">Teresis learns your preferences, remembers corrections and elaborates on decisions with cited notes. It stores them locally in SQLite.</p>
+            <p className="hero__lead">Teresis learns your preferences, remembers corrections and elaborates on past decisions. It cites notes saved locally in SQLite.</p>
             <div className="btn-row">
               <a className="btn btn--primary" href="#install">Install Teresis</a>
-              <a className="btn btn--secondary" href="#release">See {RELEASE.version}</a>
+              <a className="btn btn--secondary" href="#release">New in {RELEASE.version.slice(1)}</a>
             </div>
           </div>
         </div>
         <div role="group" aria-label="Meadow controls">
           {meadow.plant}
-          {seasonal && <button type="button" className="season" aria-pressed={winter} onClick={switchSeason}>Winter</button>}
-          {meadow.pause}
+          <div className="meadow-settings">
+            {seasonal && <button type="button" className="season" role="switch" aria-checked={winter} onClick={switchSeason}>Winter</button>}
+            {meadow.pause}
+          </div>
         </div>
       </div>
     </section>

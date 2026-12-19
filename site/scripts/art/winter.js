@@ -41,7 +41,7 @@ window.paintWinter = (canvas, W, H, {seed}) => {
           blade(g, px, py, -len, side * len * .42, 5, green, ink);
           blade(g, px, py + len * .34, len * range(.34, .56), side * 3, 5, mix(green, snow, .28), mix(green, snow, frost));
         }
-        if (lit && depth > .18 && rnd() < .65) {
+        if (lit && depth > .18 && rnd() < .38) {
           const light = {x: x + side * span * range(.12, .94), y: y + drop, s: range(6, 10), haze: 0};
           flowers.push(light);
           g.fillStyle = '#ffc65c';
@@ -51,7 +51,7 @@ window.paintWinter = (canvas, W, H, {seed}) => {
         }
       }
     }
-    if (lit) {
+    if (lit && x > W / 2) {
       g.save();
       g.translate(x, top - 14);
       g.fillStyle = '#d9af5b';
@@ -76,7 +76,7 @@ window.paintWinter = (canvas, W, H, {seed}) => {
   ridge(x => H * (.72 + .06 * Math.sin(x / W * 7 + 3)), '#c5dcd9');
   for (const [position, height, haze] of [[.27,.32,.33],[.78,.38,.25],[.04,.57,.22],[.93,.69,.19],
     [.18,.53,.1],[.84,.75,0],[.12,.78,0],[.98,.49,.03],[.016,.46,0]]) {
-    fir(position * W, H * .83, H * height * (tall ? .78 : 1), haze, haze === 0);
+    fir(position * W, H * .83, H * height * (tall ? .78 : 1), haze, position === .84 || position === .12);
   }
   const shapes = document.createElement('canvas');
   shapes.width = W;
