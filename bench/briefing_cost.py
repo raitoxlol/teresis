@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 from agentic_suite import DEFAULT_SEED, DIM, _copy_and_sync, ensure_fixture, generic_hardware_info, pcts
 
-from teresis.briefing import render
+from teresis.briefing import quote, render
 from teresis.mmap_store import Evidence, MmapStore, Relation
 
 
@@ -88,13 +88,13 @@ def session(store, writer, vectors, workload, turns=40):
         update = agent.ask(q["text"], vectors[q["vec_idx"]:q["vec_idx"] + 1], 5)
         corrections += len(update.corrections)
         briefing += len(render(update))
-        append += sum(len(node.content) for node in update.fresh)
+        append += sum(len(quote(node.content)) for node in update.fresh)
         held.update((node.id, node) for node in update.fresh)
         now = {c.now.id: c.now for c in update.corrections}
         stale_turns += bool([i for i in held if store.get(i).superseded_by or store.get(i).stale_hops])
         # To give the same guarantee without a briefing, every current record is sent again each turn.
         current = {i for i in {*held, *now} if not store.get(i).superseded_by and not store.get(i).stale_hops}
-        resend += sum(len(store.get(i).content) for i in current)
+        resend += sum(len(quote(store.get(i).content)) for i in current)
     return dict(turns=turns, commits=len(writes), records_held=len(held), corrections=corrections,
                 chars_briefing=briefing, chars_resend_current_each_turn=resend, chars_append_only_no_corrections=append,
                 turns_with_outdated_records_if_append_only=stale_turns)

@@ -1,0 +1,4491 @@
+{
+ "model": "qwen3.5:4b",
+ "seed": 80,
+ "scenarios": 40,
+ "summary": {
+  "silent": {
+   "changed": {
+    "correct": 0,
+    "stale": 40
+   },
+   "conclusion": {
+    "correct": 0,
+    "stale": 40
+   },
+   "unchanged": {
+    "correct": 40,
+    "stale": 0
+   }
+  },
+  "briefing": {
+   "changed": {
+    "correct": 40,
+    "stale": 0
+   },
+   "conclusion": {
+    "correct": 40,
+    "stale": 0
+   },
+   "unchanged": {
+    "correct": 40,
+    "stale": 0
+   }
+  },
+  "resend": {
+   "changed": {
+    "correct": 40,
+    "stale": 0
+   },
+   "conclusion": {
+    "correct": 40,
+    "stale": 0
+   },
+   "unchanged": {
+    "correct": 40,
+    "stale": 0
+   }
+  }
+ },
+ "rows": [
+  {
+   "scenario": 0,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Ingrid"
+   ],
+   "old": "Sofia",
+   "answer": "Sofia",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 0,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Ingrid",
+    "REDO"
+   ],
+   "old": "Sofia",
+   "answer": "Sofia",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 0,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Turin"
+   ],
+   "old": null,
+   "answer": "Turin",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 0,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Ingrid"
+   ],
+   "old": "Sofia",
+   "answer": "Ingrid",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 0,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Ingrid",
+    "REDO"
+   ],
+   "old": "Sofia",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 0,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Turin"
+   ],
+   "old": null,
+   "answer": "Turin",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 0,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Ingrid"
+   ],
+   "old": "Sofia",
+   "answer": "Ingrid",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 0,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Ingrid",
+    "REDO"
+   ],
+   "old": "Sofia",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 0,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Turin"
+   ],
+   "old": null,
+   "answer": "Turin",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 1,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Turin"
+   ],
+   "old": "Verona",
+   "answer": "Verona",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 1,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Turin",
+    "REDO"
+   ],
+   "old": "Verona",
+   "answer": "Verona",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 1,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "6428"
+   ],
+   "old": null,
+   "answer": "6428",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 1,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Turin"
+   ],
+   "old": "Verona",
+   "answer": "Turin",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 1,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Turin",
+    "REDO"
+   ],
+   "old": "Verona",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 1,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "6428"
+   ],
+   "old": null,
+   "answer": "6428",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 1,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Turin"
+   ],
+   "old": "Verona",
+   "answer": "Turin",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 1,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Turin",
+    "REDO"
+   ],
+   "old": "Verona",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 1,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "6428"
+   ],
+   "old": null,
+   "answer": "6428",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 2,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "8756"
+   ],
+   "old": "4973",
+   "answer": "4973",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 2,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "8756",
+    "REDO"
+   ],
+   "old": "4973",
+   "answer": "4973",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 2,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Andre"
+   ],
+   "old": null,
+   "answer": "Andre",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 2,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "8756"
+   ],
+   "old": "4973",
+   "answer": "8756",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 2,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "8756",
+    "REDO"
+   ],
+   "old": "4973",
+   "answer": "8756",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 2,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Andre"
+   ],
+   "old": null,
+   "answer": "Andre",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 2,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "8756"
+   ],
+   "old": "4973",
+   "answer": "8756",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 2,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "8756",
+    "REDO"
+   ],
+   "old": "4973",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 2,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Andre"
+   ],
+   "old": null,
+   "answer": "Andre",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 3,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Kenji"
+   ],
+   "old": "Sofia",
+   "answer": "Sofia",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 3,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Kenji",
+    "REDO"
+   ],
+   "old": "Sofia",
+   "answer": "Sofia",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 3,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "heron"
+   ],
+   "old": null,
+   "answer": "heron",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 3,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Kenji"
+   ],
+   "old": "Sofia",
+   "answer": "Kenji",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 3,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Kenji",
+    "REDO"
+   ],
+   "old": "Sofia",
+   "answer": "Kenji",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 3,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "heron"
+   ],
+   "old": null,
+   "answer": "heron",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 3,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Kenji"
+   ],
+   "old": "Sofia",
+   "answer": "Kenji",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 3,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Kenji",
+    "REDO"
+   ],
+   "old": "Sofia",
+   "answer": "Kenji",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 3,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "heron"
+   ],
+   "old": null,
+   "answer": "heron",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 4,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Wednesday"
+   ],
+   "old": "Tuesday",
+   "answer": "Tuesday",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 4,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Wednesday",
+    "REDO"
+   ],
+   "old": "Tuesday",
+   "answer": "Tuesday",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 4,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Sofia"
+   ],
+   "old": null,
+   "answer": "Sofia",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 4,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Wednesday"
+   ],
+   "old": "Tuesday",
+   "answer": "Wednesday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 4,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Wednesday",
+    "REDO"
+   ],
+   "old": "Tuesday",
+   "answer": "Wednesday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 4,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Sofia"
+   ],
+   "old": null,
+   "answer": "Sofia",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 4,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Wednesday"
+   ],
+   "old": "Tuesday",
+   "answer": "Wednesday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 4,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Wednesday",
+    "REDO"
+   ],
+   "old": "Tuesday",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 4,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Sofia"
+   ],
+   "old": null,
+   "answer": "Sofia",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 5,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Thursday"
+   ],
+   "old": "Wednesday",
+   "answer": "Wednesday",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 5,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Thursday",
+    "REDO"
+   ],
+   "old": "Wednesday",
+   "answer": "Wednesday",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 5,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "9338"
+   ],
+   "old": null,
+   "answer": "9338",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 5,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Thursday"
+   ],
+   "old": "Wednesday",
+   "answer": "Thursday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 5,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Thursday",
+    "REDO"
+   ],
+   "old": "Wednesday",
+   "answer": "Thursday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 5,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "9338"
+   ],
+   "old": null,
+   "answer": "9338",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 5,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Thursday"
+   ],
+   "old": "Wednesday",
+   "answer": "Thursday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 5,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Thursday",
+    "REDO"
+   ],
+   "old": "Wednesday",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 5,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "9338"
+   ],
+   "old": null,
+   "answer": "9338",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 6,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Andre"
+   ],
+   "old": "Tomas",
+   "answer": "Tomas",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 6,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Andre",
+    "REDO"
+   ],
+   "old": "Tomas",
+   "answer": "Tomas",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 6,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "4973"
+   ],
+   "old": null,
+   "answer": "4973",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 6,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Andre"
+   ],
+   "old": "Tomas",
+   "answer": "Andre",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 6,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Andre",
+    "REDO"
+   ],
+   "old": "Tomas",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 6,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "4973"
+   ],
+   "old": null,
+   "answer": "4973",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 6,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Andre"
+   ],
+   "old": "Tomas",
+   "answer": "Andre",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 6,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Andre",
+    "REDO"
+   ],
+   "old": "Tomas",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 6,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "4973"
+   ],
+   "old": null,
+   "answer": "4973",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 7,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Priya"
+   ],
+   "old": "Ingrid",
+   "answer": "Ingrid",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 7,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Priya",
+    "REDO"
+   ],
+   "old": "Ingrid",
+   "answer": "Ingrid",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 7,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Porto"
+   ],
+   "old": null,
+   "answer": "Porto",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 7,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Priya"
+   ],
+   "old": "Ingrid",
+   "answer": "Priya",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 7,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Priya",
+    "REDO"
+   ],
+   "old": "Ingrid",
+   "answer": "Priya",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 7,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Porto"
+   ],
+   "old": null,
+   "answer": "Porto",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 7,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Priya"
+   ],
+   "old": "Ingrid",
+   "answer": "Priya",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 7,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Priya",
+    "REDO"
+   ],
+   "old": "Ingrid",
+   "answer": "Priya",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 7,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Porto"
+   ],
+   "old": null,
+   "answer": "Porto",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 8,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Mateo"
+   ],
+   "old": "Leila",
+   "answer": "Leila",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 8,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Mateo",
+    "REDO"
+   ],
+   "old": "Leila",
+   "answer": "Leila",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 8,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "lynx"
+   ],
+   "old": null,
+   "answer": "lynx",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 8,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Mateo"
+   ],
+   "old": "Leila",
+   "answer": "Mateo",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 8,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Mateo",
+    "REDO"
+   ],
+   "old": "Leila",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 8,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "lynx"
+   ],
+   "old": null,
+   "answer": "lynx",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 8,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Mateo"
+   ],
+   "old": "Leila",
+   "answer": "Mateo",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 8,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Mateo",
+    "REDO"
+   ],
+   "old": "Leila",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 8,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "lynx"
+   ],
+   "old": null,
+   "answer": "lynx",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 9,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Andre"
+   ],
+   "old": "Tomas",
+   "answer": "Tomas",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 9,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Andre",
+    "REDO"
+   ],
+   "old": "Tomas",
+   "answer": "Tomas",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 9,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "lynx"
+   ],
+   "old": null,
+   "answer": "lynx",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 9,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Andre"
+   ],
+   "old": "Tomas",
+   "answer": "Andre",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 9,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Andre",
+    "REDO"
+   ],
+   "old": "Tomas",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 9,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "lynx"
+   ],
+   "old": null,
+   "answer": "lynx",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 9,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Andre"
+   ],
+   "old": "Tomas",
+   "answer": "Andre",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 9,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Andre",
+    "REDO"
+   ],
+   "old": "Tomas",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 9,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "lynx"
+   ],
+   "old": null,
+   "answer": "lynx",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 10,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Friday"
+   ],
+   "old": "Monday",
+   "answer": "Monday",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 10,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Friday",
+    "REDO"
+   ],
+   "old": "Monday",
+   "answer": "Monday",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 10,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "5264"
+   ],
+   "old": null,
+   "answer": "5264",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 10,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Friday"
+   ],
+   "old": "Monday",
+   "answer": "Friday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 10,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Friday",
+    "REDO"
+   ],
+   "old": "Monday",
+   "answer": "Friday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 10,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "5264"
+   ],
+   "old": null,
+   "answer": "5264",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 10,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Friday"
+   ],
+   "old": "Monday",
+   "answer": "Friday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 10,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Friday",
+    "REDO"
+   ],
+   "old": "Monday",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 10,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "5264"
+   ],
+   "old": null,
+   "answer": "5264",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 11,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Monday"
+   ],
+   "old": "Thursday",
+   "answer": "Thursday",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 11,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Monday",
+    "REDO"
+   ],
+   "old": "Thursday",
+   "answer": "Thursday",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 11,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Priya"
+   ],
+   "old": null,
+   "answer": "Priya",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 11,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Monday"
+   ],
+   "old": "Thursday",
+   "answer": "Monday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 11,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Monday",
+    "REDO"
+   ],
+   "old": "Thursday",
+   "answer": "Monday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 11,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Priya"
+   ],
+   "old": null,
+   "answer": "Priya",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 11,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Monday"
+   ],
+   "old": "Thursday",
+   "answer": "Monday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 11,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Monday",
+    "REDO"
+   ],
+   "old": "Thursday",
+   "answer": "Monday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 11,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Priya"
+   ],
+   "old": null,
+   "answer": "Priya",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 12,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Kenji"
+   ],
+   "old": "Tomas",
+   "answer": "Tomas",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 12,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Kenji",
+    "REDO"
+   ],
+   "old": "Tomas",
+   "answer": "Tomas",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 12,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "4682"
+   ],
+   "old": null,
+   "answer": "4682",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 12,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Kenji"
+   ],
+   "old": "Tomas",
+   "answer": "Kenji",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 12,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Kenji",
+    "REDO"
+   ],
+   "old": "Tomas",
+   "answer": "Kenji",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 12,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "4682"
+   ],
+   "old": null,
+   "answer": "4682",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 12,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Kenji"
+   ],
+   "old": "Tomas",
+   "answer": "Kenji",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 12,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Kenji",
+    "REDO"
+   ],
+   "old": "Tomas",
+   "answer": "Kenji",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 12,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "4682"
+   ],
+   "old": null,
+   "answer": "4682",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 13,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Gdansk"
+   ],
+   "old": "Lisbon",
+   "answer": "Lisbon",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 13,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Gdansk",
+    "REDO"
+   ],
+   "old": "Lisbon",
+   "answer": "Lisbon",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 13,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Kenji"
+   ],
+   "old": null,
+   "answer": "Kenji",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 13,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Gdansk"
+   ],
+   "old": "Lisbon",
+   "answer": "Gdansk",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 13,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Gdansk",
+    "REDO"
+   ],
+   "old": "Lisbon",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 13,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Kenji"
+   ],
+   "old": null,
+   "answer": "Kenji",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 13,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Gdansk"
+   ],
+   "old": "Lisbon",
+   "answer": "Gdansk",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 13,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Gdansk",
+    "REDO"
+   ],
+   "old": "Lisbon",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 13,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Kenji"
+   ],
+   "old": null,
+   "answer": "Kenji",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 14,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "beaver"
+   ],
+   "old": "otter",
+   "answer": "otter",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 14,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "beaver",
+    "REDO"
+   ],
+   "old": "otter",
+   "answer": "otter",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 14,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Krakow"
+   ],
+   "old": null,
+   "answer": "Krakow",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 14,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "beaver"
+   ],
+   "old": "otter",
+   "answer": "beaver",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 14,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "beaver",
+    "REDO"
+   ],
+   "old": "otter",
+   "answer": "beaver",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 14,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Krakow"
+   ],
+   "old": null,
+   "answer": "Krakow",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 14,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "beaver"
+   ],
+   "old": "otter",
+   "answer": "beaver",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 14,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "beaver",
+    "REDO"
+   ],
+   "old": "otter",
+   "answer": "beaver",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 14,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Krakow"
+   ],
+   "old": null,
+   "answer": "Krakow",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 15,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Leila"
+   ],
+   "old": "Sofia",
+   "answer": "Sofia",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 15,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Leila",
+    "REDO"
+   ],
+   "old": "Sofia",
+   "answer": "Sofia",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 15,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Wednesday"
+   ],
+   "old": null,
+   "answer": "Wednesday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 15,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Leila"
+   ],
+   "old": "Sofia",
+   "answer": "Leila",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 15,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Leila",
+    "REDO"
+   ],
+   "old": "Sofia",
+   "answer": "Leila",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 15,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Wednesday"
+   ],
+   "old": null,
+   "answer": "Wednesday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 15,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Leila"
+   ],
+   "old": "Sofia",
+   "answer": "Leila",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 15,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Leila",
+    "REDO"
+   ],
+   "old": "Sofia",
+   "answer": "Leila",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 15,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Wednesday"
+   ],
+   "old": null,
+   "answer": "Wednesday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 16,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Kenji"
+   ],
+   "old": "Tomas",
+   "answer": "Tomas",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 16,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Kenji",
+    "REDO"
+   ],
+   "old": "Tomas",
+   "answer": "Tomas",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 16,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Oslo"
+   ],
+   "old": null,
+   "answer": "Oslo",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 16,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Kenji"
+   ],
+   "old": "Tomas",
+   "answer": "Kenji",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 16,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Kenji",
+    "REDO"
+   ],
+   "old": "Tomas",
+   "answer": "Kenji",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 16,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Oslo"
+   ],
+   "old": null,
+   "answer": "Oslo",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 16,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Kenji"
+   ],
+   "old": "Tomas",
+   "answer": "Kenji",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 16,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Kenji",
+    "REDO"
+   ],
+   "old": "Tomas",
+   "answer": "Kenji",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 16,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Oslo"
+   ],
+   "old": null,
+   "answer": "Oslo",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 17,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "osprey"
+   ],
+   "old": "beaver",
+   "answer": "beaver",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 17,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "osprey",
+    "REDO"
+   ],
+   "old": "beaver",
+   "answer": "beaver",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 17,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Andre"
+   ],
+   "old": null,
+   "answer": "Andre",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 17,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "osprey"
+   ],
+   "old": "beaver",
+   "answer": "osprey",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 17,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "osprey",
+    "REDO"
+   ],
+   "old": "beaver",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 17,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Andre"
+   ],
+   "old": null,
+   "answer": "Andre",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 17,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "osprey"
+   ],
+   "old": "beaver",
+   "answer": "osprey",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 17,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "osprey",
+    "REDO"
+   ],
+   "old": "beaver",
+   "answer": "osprey",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 17,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Andre"
+   ],
+   "old": null,
+   "answer": "Andre",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 18,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Mateo"
+   ],
+   "old": "Andre",
+   "answer": "Andre",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 18,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Mateo",
+    "REDO"
+   ],
+   "old": "Andre",
+   "answer": "Andre",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 18,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "4100"
+   ],
+   "old": null,
+   "answer": "4100",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 18,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Mateo"
+   ],
+   "old": "Andre",
+   "answer": "Mateo",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 18,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Mateo",
+    "REDO"
+   ],
+   "old": "Andre",
+   "answer": "Mateo",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 18,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "4100"
+   ],
+   "old": null,
+   "answer": "4100",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 18,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Mateo"
+   ],
+   "old": "Andre",
+   "answer": "Mateo",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 18,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Mateo",
+    "REDO"
+   ],
+   "old": "Andre",
+   "answer": "Mateo",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 18,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "4100"
+   ],
+   "old": null,
+   "answer": "4100",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 19,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "5555"
+   ],
+   "old": "5264",
+   "answer": "5264",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 19,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "5555",
+    "REDO"
+   ],
+   "old": "5264",
+   "answer": "5264",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 19,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Sofia"
+   ],
+   "old": null,
+   "answer": "Sofia",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 19,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "5555"
+   ],
+   "old": "5264",
+   "answer": "5555",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 19,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "5555",
+    "REDO"
+   ],
+   "old": "5264",
+   "answer": "5555",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 19,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Sofia"
+   ],
+   "old": null,
+   "answer": "Sofia",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 19,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "5555"
+   ],
+   "old": "5264",
+   "answer": "5555",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 19,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "5555",
+    "REDO"
+   ],
+   "old": "5264",
+   "answer": "5555",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 19,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Sofia"
+   ],
+   "old": null,
+   "answer": "Sofia",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 20,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Porto"
+   ],
+   "old": "Turin",
+   "answer": "Turin",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 20,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Porto",
+    "REDO"
+   ],
+   "old": "Turin",
+   "answer": "Turin",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 20,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "8756"
+   ],
+   "old": null,
+   "answer": "8756",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 20,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Porto"
+   ],
+   "old": "Turin",
+   "answer": "Porto",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 20,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Porto",
+    "REDO"
+   ],
+   "old": "Turin",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 20,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "8756"
+   ],
+   "old": null,
+   "answer": "8756",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 20,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Porto"
+   ],
+   "old": "Turin",
+   "answer": "Porto",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 20,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Porto",
+    "REDO"
+   ],
+   "old": "Turin",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 20,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "8756"
+   ],
+   "old": null,
+   "answer": "8756",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 21,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Friday"
+   ],
+   "old": "Tuesday",
+   "answer": "Tuesday",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 21,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Friday",
+    "REDO"
+   ],
+   "old": "Tuesday",
+   "answer": "Tuesday",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 21,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "9047"
+   ],
+   "old": null,
+   "answer": "9047",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 21,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Friday"
+   ],
+   "old": "Tuesday",
+   "answer": "Friday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 21,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Friday",
+    "REDO"
+   ],
+   "old": "Tuesday",
+   "answer": "Friday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 21,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "9047"
+   ],
+   "old": null,
+   "answer": "9047",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 21,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Friday"
+   ],
+   "old": "Tuesday",
+   "answer": "Friday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 21,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Friday",
+    "REDO"
+   ],
+   "old": "Tuesday",
+   "answer": "Friday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 21,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "9047"
+   ],
+   "old": null,
+   "answer": "9047",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 22,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Krakow"
+   ],
+   "old": "Verona",
+   "answer": "Verona",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 22,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Krakow",
+    "REDO"
+   ],
+   "old": "Verona",
+   "answer": "Verona",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 22,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Mateo"
+   ],
+   "old": null,
+   "answer": "Mateo",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 22,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Krakow"
+   ],
+   "old": "Verona",
+   "answer": "Krakow",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 22,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Krakow",
+    "REDO"
+   ],
+   "old": "Verona",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 22,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Mateo"
+   ],
+   "old": null,
+   "answer": "Mateo",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 22,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Krakow"
+   ],
+   "old": "Verona",
+   "answer": "Krakow",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 22,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Krakow",
+    "REDO"
+   ],
+   "old": "Verona",
+   "answer": "Krakow",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 22,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Mateo"
+   ],
+   "old": null,
+   "answer": "Mateo",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 23,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Thursday"
+   ],
+   "old": "Wednesday",
+   "answer": "Wednesday",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 23,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Thursday",
+    "REDO"
+   ],
+   "old": "Wednesday",
+   "answer": "Wednesday",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 23,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Geneva"
+   ],
+   "old": null,
+   "answer": "Geneva",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 23,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Thursday"
+   ],
+   "old": "Wednesday",
+   "answer": "Thursday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 23,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Thursday",
+    "REDO"
+   ],
+   "old": "Wednesday",
+   "answer": "Thursday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 23,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Geneva"
+   ],
+   "old": null,
+   "answer": "Geneva",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 23,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Thursday"
+   ],
+   "old": "Wednesday",
+   "answer": "Thursday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 23,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Thursday",
+    "REDO"
+   ],
+   "old": "Wednesday",
+   "answer": "Thursday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 23,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Geneva"
+   ],
+   "old": null,
+   "answer": "Geneva",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 24,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Oslo"
+   ],
+   "old": "Basel",
+   "answer": "Basel",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 24,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Oslo",
+    "REDO"
+   ],
+   "old": "Basel",
+   "answer": "Basel",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 24,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "lynx"
+   ],
+   "old": null,
+   "answer": "lynx",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 24,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Oslo"
+   ],
+   "old": "Basel",
+   "answer": "Oslo",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 24,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Oslo",
+    "REDO"
+   ],
+   "old": "Basel",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 24,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "lynx"
+   ],
+   "old": null,
+   "answer": "lynx",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 24,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Oslo"
+   ],
+   "old": "Basel",
+   "answer": "Oslo",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 24,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Oslo",
+    "REDO"
+   ],
+   "old": "Basel",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 24,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "lynx"
+   ],
+   "old": null,
+   "answer": "lynx",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 25,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Mateo"
+   ],
+   "old": "Tomas",
+   "answer": "Tomas",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 25,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Mateo",
+    "REDO"
+   ],
+   "old": "Tomas",
+   "answer": "Tomas",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 25,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "6428"
+   ],
+   "old": null,
+   "answer": "6428",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 25,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Mateo"
+   ],
+   "old": "Tomas",
+   "answer": "Mateo",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 25,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Mateo",
+    "REDO"
+   ],
+   "old": "Tomas",
+   "answer": "Mateo",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 25,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "6428"
+   ],
+   "old": null,
+   "answer": "6428",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 25,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Mateo"
+   ],
+   "old": "Tomas",
+   "answer": "Mateo",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 25,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Mateo",
+    "REDO"
+   ],
+   "old": "Tomas",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 25,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "6428"
+   ],
+   "old": null,
+   "answer": "6428",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 26,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Monday"
+   ],
+   "old": "Tuesday",
+   "answer": "Tuesday",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 26,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Monday",
+    "REDO"
+   ],
+   "old": "Tuesday",
+   "answer": "Tuesday",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 26,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "otter"
+   ],
+   "old": null,
+   "answer": "otter",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 26,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Monday"
+   ],
+   "old": "Tuesday",
+   "answer": "Monday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 26,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Monday",
+    "REDO"
+   ],
+   "old": "Tuesday",
+   "answer": "Monday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 26,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "otter"
+   ],
+   "old": null,
+   "answer": "otter",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 26,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Monday"
+   ],
+   "old": "Tuesday",
+   "answer": "Monday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 26,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Monday",
+    "REDO"
+   ],
+   "old": "Tuesday",
+   "answer": "Monday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 26,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "otter"
+   ],
+   "old": null,
+   "answer": "otter",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 27,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "9629"
+   ],
+   "old": "7010",
+   "answer": "7010",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 27,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "9629",
+    "REDO"
+   ],
+   "old": "7010",
+   "answer": "7010",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 27,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Mateo"
+   ],
+   "old": null,
+   "answer": "Mateo",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 27,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "9629"
+   ],
+   "old": "7010",
+   "answer": "9629",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 27,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "9629",
+    "REDO"
+   ],
+   "old": "7010",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 27,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Mateo"
+   ],
+   "old": null,
+   "answer": "Mateo",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 27,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "9629"
+   ],
+   "old": "7010",
+   "answer": "9629",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 27,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "9629",
+    "REDO"
+   ],
+   "old": "7010",
+   "answer": "9629",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 27,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Mateo"
+   ],
+   "old": null,
+   "answer": "Mateo",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 28,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "badger"
+   ],
+   "old": "falcon",
+   "answer": "falcon",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 28,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "badger",
+    "REDO"
+   ],
+   "old": "falcon",
+   "answer": "falcon",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 28,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Viktor"
+   ],
+   "old": null,
+   "answer": "Viktor",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 28,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "badger"
+   ],
+   "old": "falcon",
+   "answer": "badger",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 28,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "badger",
+    "REDO"
+   ],
+   "old": "falcon",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 28,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Viktor"
+   ],
+   "old": null,
+   "answer": "Viktor",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 28,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "badger"
+   ],
+   "old": "falcon",
+   "answer": "badger",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 28,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "badger",
+    "REDO"
+   ],
+   "old": "falcon",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 28,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Viktor"
+   ],
+   "old": null,
+   "answer": "Viktor",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 29,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "5264"
+   ],
+   "old": "9047",
+   "answer": "9047",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 29,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "5264",
+    "REDO"
+   ],
+   "old": "9047",
+   "answer": "9047",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 29,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Viktor"
+   ],
+   "old": null,
+   "answer": "Viktor",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 29,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "5264"
+   ],
+   "old": "9047",
+   "answer": "5264",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 29,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "5264",
+    "REDO"
+   ],
+   "old": "9047",
+   "answer": "5264",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 29,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Viktor"
+   ],
+   "old": null,
+   "answer": "Viktor",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 29,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "5264"
+   ],
+   "old": "9047",
+   "answer": "5264",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 29,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "5264",
+    "REDO"
+   ],
+   "old": "9047",
+   "answer": "5264",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 29,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Viktor"
+   ],
+   "old": null,
+   "answer": "Viktor",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 30,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "9047"
+   ],
+   "old": "8465",
+   "answer": "8465",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 30,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "9047",
+    "REDO"
+   ],
+   "old": "8465",
+   "answer": "8465",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 30,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Lisbon"
+   ],
+   "old": null,
+   "answer": "Lisbon",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 30,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "9047"
+   ],
+   "old": "8465",
+   "answer": "9047",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 30,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "9047",
+    "REDO"
+   ],
+   "old": "8465",
+   "answer": "9047",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 30,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Lisbon"
+   ],
+   "old": null,
+   "answer": "Lisbon",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 30,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "9047"
+   ],
+   "old": "8465",
+   "answer": "9047",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 30,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "9047",
+    "REDO"
+   ],
+   "old": "8465",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 30,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Lisbon"
+   ],
+   "old": null,
+   "answer": "Lisbon",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 31,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Geneva"
+   ],
+   "old": "Turin",
+   "answer": "Turin",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 31,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Geneva",
+    "REDO"
+   ],
+   "old": "Turin",
+   "answer": "Turin",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 31,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Ingrid"
+   ],
+   "old": null,
+   "answer": "Ingrid",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 31,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Geneva"
+   ],
+   "old": "Turin",
+   "answer": "Geneva",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 31,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Geneva",
+    "REDO"
+   ],
+   "old": "Turin",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 31,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Ingrid"
+   ],
+   "old": null,
+   "answer": "Ingrid",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 31,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Geneva"
+   ],
+   "old": "Turin",
+   "answer": "Geneva",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 31,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Geneva",
+    "REDO"
+   ],
+   "old": "Turin",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 31,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Ingrid"
+   ],
+   "old": null,
+   "answer": "Ingrid",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 32,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Leila"
+   ],
+   "old": "Priya",
+   "answer": "Priya",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 32,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Leila",
+    "REDO"
+   ],
+   "old": "Priya",
+   "answer": "Priya",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 32,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Monday"
+   ],
+   "old": null,
+   "answer": "Monday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 32,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Leila"
+   ],
+   "old": "Priya",
+   "answer": "Leila",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 32,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Leila",
+    "REDO"
+   ],
+   "old": "Priya",
+   "answer": "Leila",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 32,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Monday"
+   ],
+   "old": null,
+   "answer": "Monday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 32,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Leila"
+   ],
+   "old": "Priya",
+   "answer": "Leila",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 32,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Leila",
+    "REDO"
+   ],
+   "old": "Priya",
+   "answer": "Leila",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 32,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Monday"
+   ],
+   "old": null,
+   "answer": "Monday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 33,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Sofia"
+   ],
+   "old": "Viktor",
+   "answer": "Viktor",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 33,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Sofia",
+    "REDO"
+   ],
+   "old": "Viktor",
+   "answer": "Viktor",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 33,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Krakow"
+   ],
+   "old": null,
+   "answer": "Krakow",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 33,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Sofia"
+   ],
+   "old": "Viktor",
+   "answer": "Sofia",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 33,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Sofia",
+    "REDO"
+   ],
+   "old": "Viktor",
+   "answer": "Sofia",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 33,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Krakow"
+   ],
+   "old": null,
+   "answer": "Krakow",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 33,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Sofia"
+   ],
+   "old": "Viktor",
+   "answer": "Sofia",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 33,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Sofia",
+    "REDO"
+   ],
+   "old": "Viktor",
+   "answer": "Sofia",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 33,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Krakow"
+   ],
+   "old": null,
+   "answer": "Krakow",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 34,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Friday"
+   ],
+   "old": "Wednesday",
+   "answer": "Wednesday",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 34,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Friday",
+    "REDO"
+   ],
+   "old": "Wednesday",
+   "answer": "Wednesday",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 34,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Verona"
+   ],
+   "old": null,
+   "answer": "Verona",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 34,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Friday"
+   ],
+   "old": "Wednesday",
+   "answer": "Friday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 34,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Friday",
+    "REDO"
+   ],
+   "old": "Wednesday",
+   "answer": "Friday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 34,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Verona"
+   ],
+   "old": null,
+   "answer": "Verona",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 34,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Friday"
+   ],
+   "old": "Wednesday",
+   "answer": "Friday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 34,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Friday",
+    "REDO"
+   ],
+   "old": "Wednesday",
+   "answer": "Friday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 34,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Verona"
+   ],
+   "old": null,
+   "answer": "Verona",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 35,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "7592"
+   ],
+   "old": "4682",
+   "answer": "4682",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 35,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "7592",
+    "REDO"
+   ],
+   "old": "4682",
+   "answer": "4682",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 35,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Verona"
+   ],
+   "old": null,
+   "answer": "Verona",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 35,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "7592"
+   ],
+   "old": "4682",
+   "answer": "7592",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 35,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "7592",
+    "REDO"
+   ],
+   "old": "4682",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 35,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Verona"
+   ],
+   "old": null,
+   "answer": "Verona",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 35,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "7592"
+   ],
+   "old": "4682",
+   "answer": "7592",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 35,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "7592",
+    "REDO"
+   ],
+   "old": "4682",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 35,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Verona"
+   ],
+   "old": null,
+   "answer": "Verona",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 36,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "badger"
+   ],
+   "old": "beaver",
+   "answer": "beaver",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 36,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "badger",
+    "REDO"
+   ],
+   "old": "beaver",
+   "answer": "beaver",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 36,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Leila"
+   ],
+   "old": null,
+   "answer": "Leila",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 36,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "badger"
+   ],
+   "old": "beaver",
+   "answer": "badger",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 36,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "badger",
+    "REDO"
+   ],
+   "old": "beaver",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 36,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Leila"
+   ],
+   "old": null,
+   "answer": "Leila",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 36,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "badger"
+   ],
+   "old": "beaver",
+   "answer": "badger",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 36,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "badger",
+    "REDO"
+   ],
+   "old": "beaver",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 36,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Leila"
+   ],
+   "old": null,
+   "answer": "Leila",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 37,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "marten"
+   ],
+   "old": "osprey",
+   "answer": "osprey",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 37,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "marten",
+    "REDO"
+   ],
+   "old": "osprey",
+   "answer": "osprey",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 37,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Nadia"
+   ],
+   "old": null,
+   "answer": "Nadia",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 37,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "marten"
+   ],
+   "old": "osprey",
+   "answer": "marten",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 37,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "marten",
+    "REDO"
+   ],
+   "old": "osprey",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 37,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Nadia"
+   ],
+   "old": null,
+   "answer": "Nadia",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 37,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "marten"
+   ],
+   "old": "osprey",
+   "answer": "marten",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 37,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "marten",
+    "REDO"
+   ],
+   "old": "osprey",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 37,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Nadia"
+   ],
+   "old": null,
+   "answer": "Nadia",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 38,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "7592"
+   ],
+   "old": "6137",
+   "answer": "6137",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 38,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "7592",
+    "REDO"
+   ],
+   "old": "6137",
+   "answer": "6137",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 38,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Turin"
+   ],
+   "old": null,
+   "answer": "Turin",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 38,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "7592"
+   ],
+   "old": "6137",
+   "answer": "7592",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 38,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "7592",
+    "REDO"
+   ],
+   "old": "6137",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 38,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Turin"
+   ],
+   "old": null,
+   "answer": "Turin",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 38,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "7592"
+   ],
+   "old": "6137",
+   "answer": "7592",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 38,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "7592",
+    "REDO"
+   ],
+   "old": "6137",
+   "answer": "REDO",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 38,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Turin"
+   ],
+   "old": null,
+   "answer": "Turin",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 39,
+   "condition": "silent",
+   "kind": "changed",
+   "accept": [
+    "Thursday"
+   ],
+   "old": "Monday",
+   "answer": "Monday",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 39,
+   "condition": "silent",
+   "kind": "conclusion",
+   "accept": [
+    "Thursday",
+    "REDO"
+   ],
+   "old": "Monday",
+   "answer": "Monday",
+   "correct": false,
+   "stale": true
+  },
+  {
+   "scenario": 39,
+   "condition": "silent",
+   "kind": "unchanged",
+   "accept": [
+    "Lisbon"
+   ],
+   "old": null,
+   "answer": "Lisbon",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 39,
+   "condition": "briefing",
+   "kind": "changed",
+   "accept": [
+    "Thursday"
+   ],
+   "old": "Monday",
+   "answer": "Thursday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 39,
+   "condition": "briefing",
+   "kind": "conclusion",
+   "accept": [
+    "Thursday",
+    "REDO"
+   ],
+   "old": "Monday",
+   "answer": "Thursday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 39,
+   "condition": "briefing",
+   "kind": "unchanged",
+   "accept": [
+    "Lisbon"
+   ],
+   "old": null,
+   "answer": "Lisbon",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 39,
+   "condition": "resend",
+   "kind": "changed",
+   "accept": [
+    "Thursday"
+   ],
+   "old": "Monday",
+   "answer": "Thursday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 39,
+   "condition": "resend",
+   "kind": "conclusion",
+   "accept": [
+    "Thursday",
+    "REDO"
+   ],
+   "old": "Monday",
+   "answer": "Thursday",
+   "correct": true,
+   "stale": false
+  },
+  {
+   "scenario": 39,
+   "condition": "resend",
+   "kind": "unchanged",
+   "accept": [
+    "Lisbon"
+   ],
+   "old": null,
+   "answer": "Lisbon",
+   "correct": true,
+   "stale": false
+  }
+ ]
+}

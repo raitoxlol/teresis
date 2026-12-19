@@ -39,3 +39,76 @@ Grade by exact value match on the answer. For the dependent conclusion the corre
 - Change tracking inside a store, validity windows and cascading invalidation exist elsewhere. Cache coherence between agents has been proposed for shared documents ([Token Coherence](https://arxiv.org/abs/2603.15183)). This applies it to individual memories and conclusions within the memory engine.
 - The engine knows about recorded revisions, derivations and disputes. It cannot notice a contradiction nobody recorded.
 - A guard covers records the agent was told and keys it looked up. A new, relevant, unkeyed record is reported by `sync` for watched questions but does not block a write.
+
+## Results
+
+### 1. Model check: no uncorrected belief in 16,000 operations
+
+All 40 seeds passed. The checker tracks what an agent believes using only the messages it received, then compares that with a plain history. It also caught each fault injected on purpose: a dropped correction, only undercuts or only disputes dropped, repeats, a dropped match and an unguarded write. Rewound rankings matched the recorded IDs and scores exactly.
+
+Two changes after the freeze. The guard also withholds a write that would replace a record the agent has never seen; a two-agent trial showed the original rule allowed that. And the checker itself first mishandled forgotten disputes and the order of entries within one message; both were checker errors, and the engine was not changed for them.
+
+Separately, 6,000 mixed writes and 600 searches produced byte-identical files and identical scores on the engine before and after this change. ASan, UBSan and TSan runs of the native tests were clean.
+
+### 2. Lost updates: eight processes, 400 increments, Btrfs, four runs
+
+| Write | Final count | Time |
+| --- | ---: | ---: |
+| Plain `add` | 50 to 53 | 2.6 to 2.7 s |
+| Guarded `add` | **400** | 2.7 s |
+
+### 3. Cost
+
+p50 / p95 in milliseconds, 4-core x86-64 laptop CPU, 31 GiB RAM, Linux 7.2, Btrfs, warm cache. The machine was in ordinary use.
+
+| 250,000 records | 20 told | 200 told | 2,000 told |
+| --- | ---: | ---: | ---: |
+| `sync`, nothing committed | 0.010 / 0.012 | 0.010 / 0.013 | 0.010 / 0.011 |
+| `sync`, unrelated commit | 0.029 / 0.062 | 0.120 / 0.182 | 0.805 / 1.044 |
+| `sync`, a told record changed | 0.028 / 0.075 | 0.137 / 0.276 | 0.741 / 1.044 |
+| Re-read every told ID | 0.018 / 0.032 | 0.135 / 0.212 | 1.243 / 1.856 |
+| Ask again with `hybrid` | 25.1 / 36.4 | 25.7 / 34.8 | 25.3 / 30.5 |
+
+At 50,000 records `sync` cost about the same, because it depends on what the agent holds and not on the size of the store. **Re-reading told IDs is just as fast**; a briefing's advantage there is the cause, disputes, absent keys and the atomic guard, not speed. A watched question adds one `hybrid` search per sync that follows a commit.
+
+Forty-turn session, one question per turn, characters sent to the model:
+
+| | 50,000 | 250,000 |
+| --- | ---: | ---: |
+| Matches once, no corrections | 415,416 | 403,309 |
+| **Briefing** | **418,422** | **406,134** |
+| Everything current, every turn | 8,439,949 | 8,465,841 |
+
+Corrections were rare here: one at 50,000 records and none at 250,000, since the workload's writes are spread over thousands of keys. At 50,000 the uncorrected transcript still carried an outdated record for 19 of 40 turns. This workload does not show how often that happens to real agents.
+
+Rewind rebuilds its index: 393 ms to 1.6 s at 50,000 records and 2.1 to 8.7 s at 250,000. Returning to the latest commit took 8 and 39 ms.
+
+### 4. Models act on corrections
+
+Correct answers out of 40, with answers that repeated the outdated value in brackets.
+
+| Model | Transcript | Changed fact | Conclusion built on it | Unchanged fact |
+| --- | --- | ---: | ---: | ---: |
+| `qwen2.5:3b` | silent | 0 (40) | 0 (40) | 40 |
+| | **briefing** | **37 (0)** | **40 (0)** | **33** |
+| | resend | 40 (0) | 39 (0) | 40 |
+| `qwen3.5:4b` | silent | 0 (40) | 0 (40) | 40 |
+| | **briefing** | **40 (0)** | **40 (0)** | **40** |
+| | resend | 40 (0) | 40 (0) | 40 |
+
+With a correction, neither model repeated an outdated value. For the conclusions, REDO and the new value both count as correct; the models said REDO 22 and 17 times. The smaller model paid for it: it answered REDO to seven questions about facts that had not changed, and to three about the changed fact. The notice was not reworded. The silent row is certain to fail by design, since nothing in that transcript mentions the change; it shows what is at stake, not a competitor. These are short generated scenarios with two small models and an explicit instruction about unreliable notes. They do not show how a correction fares deep in a long, busy context.
+
+Raw answers: [`qwen2.5:3b`](results/briefing-qwen2.5-3b.json), [`qwen3.5:4b`](results/briefing-qwen3.5-4b.json). Timings: [cost](results/briefing-cost.json).
+
+### Reproduce
+
+```sh
+TERESIS_BUILD_MMAP=1 python -m pip install -e . numpy
+for s in 8101 8111 8121 8131; do
+  (cd tests && TERESIS_BRIEFING_SEEDS=$s:10 python -m unittest test_mmap_briefing)
+done
+PYTHONPATH=src python bench/briefing_race.py "$WORK"
+PYTHONPATH=src python bench/briefing_models.py --model qwen3.5:4b --out models.json   # local Ollama
+PYTHONPATH=src:bench python bench/briefing_cost.py --fixture-dir "$WORK/fixtures" \
+  --work-dir "$WORK/store" --seed-dir /dev/shm --out cost.json
+```
