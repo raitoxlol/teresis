@@ -3,10 +3,15 @@
 
 #include <array>
 #include <cmath>
-#include <limits>
+#include <csignal>
+#include <cstdlib>
 #include <filesystem>
+#include <limits>
 #include <stdexcept>
+#include <string_view>
 
+#include <sys/resource.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 using namespace teresis;
@@ -66,6 +71,62 @@ static void check_kernels() {
     }
 }
 
+static void pause_writer(int) { kill(getpid(), SIGSTOP); }
+
+static void crash_test(const std::filesystem::path& path, bool during_checkpoint) {
+    Engine writer(path.string());
+    writer.add("kept", {}, "latest");
+    writer.checkpoint();
+    writer.add("also kept", {}, "latest");
+    const auto prefix = std::filesystem::file_size(path);
+    Engine reader(path.string(), true);
+    const auto child = fork();
+    check(child >= 0);
+    if (child == 0) {
+        try {
+            Engine worker(path.string());
+            // With a native signal handler, SIGSTOP happens inside pwrite,
+            // before unwinding the C++ stack or releasing the writer lease.
+            rlimit limit{};
+            if (getrlimit(RLIMIT_FSIZE, &limit)) _exit(2);
+            limit.rlim_cur = prefix + (during_checkpoint ? 0 : 48);
+            if (setrlimit(RLIMIT_FSIZE, &limit) || signal(SIGXFSZ, pause_writer) == SIG_ERR) _exit(2);
+            if (during_checkpoint) worker.checkpoint();
+            else worker.add(std::string(1024, 'x'), {}, "latest");
+        } catch (...) { _exit(3); }
+        _exit(4);
+    }
+    int status = 0;
+    const auto reap = [&] {
+        kill(child, SIGKILL);
+        return waitpid(child, &status, 0);
+    };
+    try {
+        check(waitpid(child, &status, WUNTRACED) == child && WIFSTOPPED(status));
+        check(reader.size() == 2 && reader.lookup("latest") == 2 && reader.get(2).content == "also kept");
+        if (during_checkpoint) {
+            check(std::filesystem::file_size(path) == prefix);
+            check(std::filesystem::exists(path.string() + ".pending"));
+        } else {
+            check(std::filesystem::file_size(path) > prefix);
+        }
+        bool busy = false;
+        try { writer.add("cannot enter", {}); }
+        catch (const std::runtime_error& e) { busy = std::string_view(e.what()).find("writer busy") != std::string_view::npos; }
+        check(busy);
+    } catch (...) {
+        if (WIFSTOPPED(status)) reap();
+        throw;
+    }
+    check(reap() == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+    Engine recovered(path.string());
+    check(std::filesystem::file_size(path) == prefix);
+    check(recovered.add("after recovery", {}) == 3);
+    check(!std::filesystem::exists(path.string() + ".pending"));
+    recovered.checkpoint();
+    check(reader.get(3).content == "after recovery");
+}
+
 int main(int argc, char** argv) {
     check_kernels();
     // CI's native targets advertise these features; do not silently test only the fallback.
@@ -110,6 +171,8 @@ int main(int argc, char** argv) {
             check(repaired.steps.back().state == StepState::current);
             check(store.get(repaired.goals.front().second).content == "changed!");
         }
+        crash_test(std::filesystem::path(directory) / "append.teresis", false);
+        crash_test(std::filesystem::path(directory) / "checkpoint.teresis", true);
         std::filesystem::remove_all(directory);
     } catch (...) {
         std::filesystem::remove_all(directory);

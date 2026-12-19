@@ -99,8 +99,7 @@ the original goal ID to see the new results.
 **Saving work.** `derive(text, inputs, key=...)` records an agent-produced
 result from distinct, current IDs. A new key must be unused. For a READY
 step, pass `repair=step.id` instead and supply its exact latest input IDs
-in order. The engine rechecks the graph at commit under the exclusive
-opener. If another session changed those IDs, resume and reconsider the
+in order. The engine rechecks the graph while it holds the writer lease. If another session changed those IDs, resume and reconsider the
 result. Plain `add` stays available for source facts and deliberate manual
 revisions. The checks cover recorded dependencies, not missing evidence,
 new unrelated facts, or whether a conclusion is true. IDs belong to one
@@ -233,36 +232,50 @@ with MmapStore("memory.teresis") as store:
   lexical candidates for unambiguous slot/claim corrections and implicit
   dependencies. It commits inferred edges in the same record as explicit
   edges, without running a model. This is a subset of SQLite's write rules.
-- A single exclusive opener appends each checksummed record, flushes it with
-  `fdatasync` on Linux or `F_FULLFSYNC` on macOS, then appends and flushes its
-  commit marker. The mmap is read-only.
-  New files use the `TERESIS2` signature and checksum the frame length and
-  payload checksum separately. Existing `TERESIS1` files retain their format.
-  An open handle belongs to its opening process and cannot be used after fork.
-  Call `store.checkpoint()` after a bulk load or before a planned restart
-  to append a recovery index. It is optional and does not change the
-  durability of individual writes. Checkpoints retain the source log and
-  add disk space; an older engine cannot open a checkpointed file for writes.
-  On open, the engine validates the checkpoint and the covered log with
-  CRC32C. Count, point reads and recall can use the mapped index directly.
-  Writes, graph walks, context lookups and replay of newer records load the
-  in-memory index; older checkpoints also load it on first recall.
-  Without a usable index it rebuilds from the log. A damaged index payload with intact
-  framing is skipped; ambiguous framing follows normal quarantine rules.
-  A recognized incomplete tail is truncated without copying it.
-  A bad committed payload checksum
-  or framing damage followed by a verified committed successor is rejected on
-  open. If the damaged suffix cannot be classified, recovery saves a copy
-  in a private `.teresis.recovery` sidecar and exposes only the verified prefix
-  as read-only (`quarantined_bytes > 0`). The original file stays intact so
-  acknowledged IDs cannot be reused.
-  An interrupted write without an acknowledgement
-  can have committed if its marker survived. Directory sync makes file creation
-  durable on filesystems that honor these sync operations.
-- The file is append-only, with no compaction, deletion, secret scrubbing or
-  multi-tenant isolation. The caller must handle those policies before writing.
-  Do not modify, rename or truncate the file while it is open. The engine was
-  tested with process crashes, not physical power-loss or storage faults.
+- **Concurrent opens.** Open an existing store with `MmapStore(path, read_only=True)`
+  to read without creating or repairing files. All v1 handles hold a shared lock
+  on the data inode. Mutations acquire an exclusive lease on `<path>.lock` before
+  validating their inputs. A competing mutation raises `RuntimeError` with
+  `writer busy`; retry the operation if appropriate. Do not remove the lock file
+  while any store handle is open. Handles cannot be inherited across `fork()`.
+- **Visibility and durability.** Each call reads one committed prefix. Separate
+  calls may see new records or a new generation. Readers sample the file size
+  and accept only complete, checksummed frames with a commit marker. Writers
+  flush the payload with `fdatasync` on Linux or `F_FULLFSYNC` on macOS before
+  writing the marker and flush the marker before returning success. A complete
+  marker can become visible before the writer returns; a write that never
+  returned can survive a process crash. Readers remap when the checkpoint inode
+  changes. The Python binding releases the GIL; calls on one handle are
+  serialized, and other handles can run concurrently. Tool callbacks may read
+  their own handle on the calling thread. They must not wait for another thread
+  to use that handle.
+- **Checkpoints.** Call `store.checkpoint()` after a bulk load. The index stores
+  point reads, postings, graph edges, session neighbors and document statistics.
+  Live changes and tail replay update an in-memory delta while reads keep using
+  the mapped index. The next write folds the delta after 4,096 tail records or
+  base revision overrides, or 32 MiB of tail bytes. A checkpoint copies the log
+  into `<path>.pending`, drops superseded indexes, writes the new index, flushes
+  the staging file, and publishes it by atomic rename followed by a directory
+  sync. Budget temporary disk space for another copy; old readers can keep the
+  prior inode alive until their next call or close. Clean opens validate the
+  checkpoint and its log with CRC32C without syncing either file or directory.
+- **Recovery and compatibility.** `TERESIS1` and `TERESIS2` logs still open.
+  Older indexes are rebuilt from the log; checkpoint once to get the new fast
+  open path. Older builds cannot use the new mapped index format. Damaged index
+  payloads with intact framing are skipped. A bad committed checksum or damaged
+  framing followed by a verified committed successor is rejected. A writable
+  opener copies the verified prefix to a new inode when the tail is incomplete.
+  If staging runs out of space, the original stays intact and a read-only handle
+  can still serve the prefix. For ambiguous damage the writer saves
+  `<path>.recovery` and serves only the verified prefix (`quarantined_bytes > 0`).
+  It keeps the original data file so acknowledged record IDs cannot be reused.
+- **Limits.** Use a local filesystem with `flock`, coherent mmap reads, atomic
+  rename and directory sync. Keep reserved `.lock`, `.pending` and `.recovery`
+  names beside the data file. Hard links and external edits, renames or truncation
+  while open are unsupported. Compaction drops old indexes; it preserves every
+  history record. Deletion, secret scrubbing and tenant isolation are caller
+  responsibilities. Recovery was tested with process kills on Linux; physical
+  power loss and storage faults were not tested.
 
 In the [offline native hybrid benchmarks](../bench/mmap_engine.md), median recall was
 24.5 ms at 50,000 synthetic records and the file occupied 23.9 MiB after a clean close.
@@ -281,7 +294,7 @@ Run the native and Python tests from the checkout:
 
 ```sh
 mkdir -p build
-c++ -std=c++20 -O3 -Wall -Wextra -Werror -o build/test_engine native/engine.cpp native/test_engine.cpp
+c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread -o build/test_engine native/engine.cpp native/test_engine.cpp
 build/test_engine
 TERESIS_BUILD_MMAP=1 python -m pip install -e .
 python -m unittest discover -s tests -p 'test_mmap*.py' -v

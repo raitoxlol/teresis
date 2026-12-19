@@ -57,7 +57,7 @@ using Tool = std::function<std::string(std::vector<Node>)>;
 
 class Engine {
 public:
-    explicit Engine(const std::string& path);
+    explicit Engine(const std::string& path, bool read_only = false);
     ~Engine();
     void checkpoint();
     std::size_t size() const;

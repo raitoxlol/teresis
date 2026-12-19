@@ -161,8 +161,9 @@ class MmapStoreTests(unittest.TestCase):
             replacement = store.add("new", [[1, 0], [0, 1]], key="state")
             late = store.add("late", [[0, 1]], evidence=[Evidence(derived, Relation.DERIVES)])
             self.assertEqual(store.get(late).stale_hops, 2)
-            with self.assertRaises(RuntimeError):
-                MmapStore(self.path)
+            with MmapStore(self.path, read_only=True) as reader:
+                self.assertEqual(reader.get(late).stale_hops, 2)
+                self.assertEqual(reader.lookup("state"), replacement)
 
         with MmapStore(self.path) as store:
             hits = store.search([[1, 0], [0, 1]], k=5)
