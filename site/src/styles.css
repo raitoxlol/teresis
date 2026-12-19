@@ -309,7 +309,7 @@ footer.closing>.wrap{display:flex;flex-direction:column;justify-content:space-be
   .memory .facts li{min-height:44px;padding:7px 9px}
   .memory .facts b{font-size:12px}
   .memory .memory__pane{gap:12px}
-  .stage{padding:12px}
+  .stage{padding:32px 12px 68px}
   .install__text{gap:12px}
   .install__text .link{font-size:15px}
   .plot{padding:12px 12px 48px}

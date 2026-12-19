@@ -1,5 +1,5 @@
 // Run paint.mjs --winter. Keep the centre clear for the visitor's lights.
-window.paintWinter = (canvas, W, H, {seed}) => {
+window.paintWinter = (canvas, W, H, {seed, grove, shade = 0}) => {
   const {blade, fbm, hex, mix, css, range, rnd, setSeed} = window.teresisPaint.kit;
   setSeed(seed);
   canvas.width = W;
@@ -51,7 +51,7 @@ window.paintWinter = (canvas, W, H, {seed}) => {
         }
       }
     }
-    if (lit && x > W / 2) {
+    if (!grove && lit && x > W / 2) {
       g.save();
       g.translate(x, top - 14);
       g.fillStyle = '#d9af5b';
@@ -74,9 +74,9 @@ window.paintWinter = (canvas, W, H, {seed}) => {
   }
   ridge(x => H * (.62 + .045 * Math.sin(x / W * 6)), '#f6faf5');
   ridge(x => H * (.72 + .06 * Math.sin(x / W * 7 + 3)), '#c5dcd9');
-  for (const [position, height, haze] of [[.27,.32,.33],[.78,.38,.25],[.04,.57,.22],[.93,.69,.19],
+  for (const [position, height, haze] of grove ?? [[.27,.32,.33],[.78,.38,.25],[.04,.57,.22],[.93,.69,.19],
     [.18,.53,.1],[.84,.75,0],[.12,.78,0],[.98,.49,.03],[.016,.46,0]]) {
-    fir(position * W, H * .83, H * height * (tall ? .78 : 1), haze, position === .84 || position === .12);
+    fir(position * W, H * .83, H * height * (tall && !grove ? .78 : 1), haze, position === .84 || position === .12);
   }
   const shapes = document.createElement('canvas');
   shapes.width = W;
@@ -90,6 +90,17 @@ window.paintWinter = (canvas, W, H, {seed}) => {
     const patch = fbm(x / 120, y / 85);
     if (y < drift(x) || patch < .49) continue;
     blade(g, x, y, range(22, 126) * patch, range(-28, 24), range(2, 7), pine, mix(pine, snow, rnd()));
+  }
+  if (shade) {
+    g.globalCompositeOperation = 'source-atop';
+    g.fillStyle = css(hex('#0c3034'), shade);
+    g.fillRect(0, 0, W, H);
+    for (const {x, y, s} of flowers) {
+      g.fillStyle = '#ffda88';
+      g.beginPath();
+      g.arc(x, y, s, 0, Math.PI * 2);
+      g.fill();
+    }
   }
   return {flowers, shapes};
 };

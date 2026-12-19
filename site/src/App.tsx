@@ -3,11 +3,9 @@ import {FAQ, HOME_FAQ, WHAT_IS} from './content';
 import {INSTALL, PIP_INSTALL, RELEASE, SETUP_MCP, UVX} from './data';
 import {MemoryDemo} from './MemoryDemo';
 import {useMeadow} from './MeadowArt';
-import {BASE, CopyButton, FooterLinks, Inline, SiteNav} from './Shell';
+import {artBase, BASE, CopyButton, FooterLinks, Inline, seasonal, seasonKey, SiteNav} from './Shell';
 
 const screens = (h: number, hm = h) => ({'--h': h, '--hm': hm}) as CSSProperties;
-
-const seasonal = import.meta.env.VITE_SEASON !== 'default';
 
 function Hero({winter, switchSeason}: {winter: boolean; switchSeason: () => void}) {
   const meadow = useMeadow('hero', winter);
@@ -37,7 +35,7 @@ function Hero({winter, switchSeason}: {winter: boolean; switchSeason: () => void
   );
 }
 
-function Release() {
+function Release({winter}: {winter: boolean}) {
   return (
     <section id="release" className="section" aria-labelledby="release-title">
       <div className="wrap">
@@ -49,7 +47,7 @@ function Release() {
             <p>Teresis {RELEASE.version.slice(1)} lets you try changes on a separate memory branch. Review the differences before you merge. <a className="link" href={RELEASE.pypi}>View on PyPI</a></p>
           </div>
           <div className="span-7 release-film">
-            <video controls playsInline preload="none" width="1920" height="1080" aria-label="Teresis 0.7 in 33 seconds" poster={`${BASE}release/north-pier.webp`} src={`${BASE}release/teresis-0.7.0.mp4`}>
+            <video controls playsInline preload="none" width="1920" height="1080" aria-label="Teresis 0.7 in 33 seconds" poster={`${BASE}release/${winter ? 'winter-' : ''}north-pier.webp`} src={`${BASE}release/teresis-0.7.0.mp4`}>
               <track kind="captions" srcLang="en" label="English" src={`${BASE}release/teresis-0.7.0.vtt`} />
             </video>
             <div className="release-tools">
@@ -80,14 +78,14 @@ function WhatIs() {
   );
 }
 
-function sources(name: string, sizes: string) {
-  const src = `${BASE}art/${name}`;
-  return {srcSet: `${src}-640.webp 640w, ${src}.webp ${name === 'still-faq' ? 753 : 1200}w`, sizes};
+function sources(winter: boolean, name: string, sizes: string) {
+  const src = `${artBase(winter)}${name}`;
+  return {src: `${src}.webp`, srcSet: `${src}-640.webp 640w, ${src}.webp ${name === 'still-faq' ? 753 : 1200}w`, sizes};
 }
 
 const CARD_SIZE = '(max-width: 639px) 90vw, (max-width: 1023px) 44vw, 411px';
 
-function Keeps() {
+function Keeps({winter}: {winter: boolean}) {
   return (
     <section className="section keeps" id="local" data-moment="letters-assemble" aria-labelledby="keeps-title" style={screens(1, 2)}>
       <div className="wrap">
@@ -95,7 +93,7 @@ function Keeps() {
         <div className="grid">
           <article className="keep span-4">
             <div className="keep__art" aria-hidden="true">
-              <img className="keep__ground" src={`${BASE}art/backdrop-day.webp`} {...sources('backdrop-day', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
+              <img className="keep__ground" {...sources(winter, 'backdrop-day', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
               <div className="recall">
                 <p className="bubble bubble--you">Open my config</p>
                 <ul className="facts">
@@ -108,7 +106,7 @@ function Keeps() {
           </article>
           <article className="keep span-4">
             <div className="keep__art" aria-hidden="true">
-              <img className="keep__ground" src={`${BASE}art/backdrop-dusk.webp`} {...sources('backdrop-dusk', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
+              <img className="keep__ground" {...sources(winter, 'backdrop-dusk', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
               <ul className="scopes">
                 <li><code>MEMORY.md</code><b>imported</b></li>
                 <li><code>USER.md</code><b>imported</b></li>
@@ -119,7 +117,7 @@ function Keeps() {
           </article>
           <article className="keep span-4">
             <div className="keep__art" aria-hidden="true">
-              <img className="keep__ground" src={`${BASE}art/backdrop-night.webp`} {...sources('backdrop-night', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
+              <img className="keep__ground" {...sources(winter, 'backdrop-night', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
               <div className="zero"><b>0</b><span>LLM calls to save a fact</span></div>
             </div>
             <h3>Local memory in SQLite</h3>
@@ -137,7 +135,7 @@ function Keeps() {
 
 const METHODS = ['Hermes Agent', 'MCP clients', 'Try with uv'] as const;
 
-function Install() {
+function Install({winter}: {winter: boolean}) {
   const [method, setMethod] = useState<typeof METHODS[number]>('Hermes Agent');
   const [skipTurns, setSkipTurns] = useState(false);
   const [interactive, setInteractive] = useState(false);
@@ -182,7 +180,7 @@ function Install() {
             <p>Using a Python virtual environment? Run <code>{PIP_INSTALL}</code>.</p>
           </div>
           <div className="plot span-7">
-            <img className="plot__ground" src={`${BASE}art/backdrop-dusk.webp`} {...sources('backdrop-dusk', '(max-width: 1023px) 90vw, 736px')} alt="" width="1200" height="1200" loading="lazy" />
+            <img className="plot__ground" {...sources(winter, 'backdrop-dusk', '(max-width: 1023px) 90vw, 736px')} alt="" width="1200" height="1200" loading="lazy" />
             <div className="terminal">
               <div className="terminal__bar">
                 <span>Terminal</span>
@@ -197,7 +195,7 @@ function Install() {
   );
 }
 
-function Questions() {
+function Questions({winter}: {winter: boolean}) {
   return (
     <section className="section questions" id="questions" aria-labelledby="questions-title" style={screens(1, 2)}>
       <div className="wrap">
@@ -205,7 +203,7 @@ function Questions() {
           <div className="questions__head span-5">
             <h2 id="questions-title">Questions about <em>Teresis.</em></h2>
             <a className="link" href={`${BASE}questions`}>Read all {FAQ.length} questions</a>
-            <img src={`${BASE}art/still-faq.webp`} {...sources('still-faq', '(max-width: 1023px) 90vw, 519px')} alt="" width="753" height="595" loading="lazy" />
+            <img {...sources(winter, 'still-faq', '(max-width: 1023px) 90vw, 519px')} alt="" width="753" height="595" loading="lazy" />
           </div>
           <div className="faq span-7">
             {HOME_FAQ.map((item) => <div className="faq__item" key={item.q}><h3>{item.q}</h3><p><Inline text={item.a} /></p></div>)}
@@ -240,7 +238,20 @@ function Closing({winter}: {winter: boolean}) {
 
 export function App() {
   const [winter, setWinter] = useState(seasonal);
+  function switchSeason() {
+    setWinter(!winter);
+    try {
+      sessionStorage.setItem(seasonKey, winter ? 'default' : 'winter');
+    } catch {
+      // Storage is optional; the switch still works on this page.
+    }
+  }
   useEffect(() => {
+    try {
+      if (sessionStorage.getItem(seasonKey) === 'default') setWinter(false);
+    } catch {
+      // Keep the prerendered season.
+    }
     window.dispatchEvent(new Event('teresis:hydrated'));
   }, []);
 
@@ -248,12 +259,12 @@ export function App() {
     <>
       <SiteNav home />
       <main id="top">
-        <Hero winter={winter} switchSeason={() => setWinter(!winter)} />
-        <Release />
-        <MemoryDemo />
-        <Keeps />
-        <Install />
-        <Questions />
+        <Hero winter={winter} switchSeason={switchSeason} />
+        <Release winter={winter} />
+        <MemoryDemo winter={winter} />
+        <Keeps winter={winter} />
+        <Install winter={winter} />
+        <Questions winter={winter} />
       </main>
       <Closing winter={winter} />
     </>

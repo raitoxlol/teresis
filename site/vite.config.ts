@@ -2,7 +2,18 @@ import {defineConfig} from 'vite';
 import react from '@vitejs/plugin-react';
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), {
+    name: 'preview-prerendered-pages',
+    configurePreviewServer(server) {
+      // Vite otherwise serves the homepage for /teresis/compare and other directory URLs.
+      server.middlewares.use((req, _res, next) => {
+        if ('url' in req && typeof req.url === 'string') {
+          req.url = req.url.replace(/^(\/teresis\/[a-z0-9-]+)(?=\?|$)/, '$1/');
+        }
+        next();
+      });
+    },
+  }],
   base: '/teresis/',
   build: {
     assetsDir: 'app',

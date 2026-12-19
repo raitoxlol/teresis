@@ -4,6 +4,9 @@ import {ANSWERS} from './answers';
 import {GITHUB, GUIDE, RESULTS_URL} from './data';
 
 export const BASE = import.meta.env.BASE_URL;
+export const seasonal = import.meta.env.VITE_SEASON !== 'default';
+export const seasonKey = 'teresis.season';
+export const artBase = (winter: boolean) => `${BASE}art/${winter ? 'winter-' : ''}`;
 // Assets use Vite's trailing slash. The public host redirects /teresis/ to /teresis.
 export const HOME = BASE.replace(/\/$/, '') || '/';
 export const LICENSE = `${GITHUB}/blob/main/LICENSE`;
