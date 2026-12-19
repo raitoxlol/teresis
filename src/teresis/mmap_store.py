@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import platform
 import sys
 from os import PathLike, fsdecode
 from pathlib import Path
@@ -15,11 +16,12 @@ except ModuleNotFoundError as exc:
     if exc.name != "teresis._mmap_native":
         raise
     message = "The optional C++ mmap extension is not installed."
-    if sys.platform == "linux" and sys.implementation.name == "cpython":
-        message += (" Install a compatible Linux wheel, or build from a source checkout with "
+    supported = sys.platform == "linux" or (sys.platform == "darwin" and platform.machine() == "arm64")
+    if supported and sys.implementation.name == "cpython":
+        message += (" Install a compatible native wheel, or build from a source checkout with "
                     "'TERESIS_BUILD_MMAP=1 python -m pip install .' and a C++20 compiler.")
     else:
-        message += " The native engine requires CPython on Linux; SQLite is available without it."
+        message += " The native engine requires CPython on Linux or macOS arm64; SQLite is available without it."
     raise ImportError(message) from exc
 
 __all__ = [

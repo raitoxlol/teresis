@@ -56,21 +56,27 @@ jobs:
         include:
           - runner: ubuntu-latest
             arch: x86_64
+            wheel-platform: manylinux
           - runner: ubuntu-24.04-arm
             arch: aarch64
+            wheel-platform: manylinux
+          - runner: macos-15
+            arch: arm64
+            wheel-platform: macosx
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Build and smoke-test Linux native wheels
+      - name: Build and smoke-test native wheels
         env:
-          CIBW_ARCHS_LINUX: ${{ matrix.arch }}
-          CIBW_BUILD: "cp3{10,11,12,13,14}-manylinux_*"
+          CIBW_ARCHS: ${{ matrix.arch }}
+          CIBW_BUILD: "cp3{10,11,12,13,14}-${{ matrix.wheel-platform }}_*"
           CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
           CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
           CIBW_ENVIRONMENT_LINUX: TERESIS_BUILD_MMAP=1
+          CIBW_ENVIRONMENT_MACOS: TERESIS_BUILD_MMAP=1 MACOSX_DEPLOYMENT_TARGET=11.0
           CIBW_TEST_SOURCES: tests/test_mmap_store.py tests/test_mmap_cli.py tests/test_episodic_store.py
           CIBW_TEST_COMMAND: python -c "import teresis._mmap_native" && python -W error::ResourceWarning -m unittest discover -s tests -v
         run: |

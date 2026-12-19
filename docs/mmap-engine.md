@@ -1,6 +1,6 @@
 # C++ mmap engines
 
-Teresis 0.8.0 offers the opt-in C++20 mmap v1 engine for Linux. It stores
+The opt-in C++20 mmap v1 engine runs on Linux and Apple Silicon. It stores
 text, vectors and graph edges in one `.teresis` file, without a background
 worker, model or network access. SQLite remains the default for
 `teresis.MemoryStore`, normal CLI commands, Studio, MCP and Hermes. A
@@ -8,14 +8,14 @@ worker, model or network access. SQLite remains the default for
 
 ## Install and select v1
 
-For the 0.8.0 release, pip selects a native wheel when one matches the
-environment. The native wheels target `manylinux_2_28` for CPython 3.10–3.14
-(not free-threaded) on Linux x86-64 and AArch64. Other environments have a
-pure-Python wheel.
+Pip selects a native wheel when one matches the environment. Native wheels
+are built for CPython 3.10–3.14 (not free-threaded): `manylinux_2_28` for
+Linux x86-64 and AArch64, and `macosx_11_0_arm64` for Apple Silicon. Other
+environments have a pure-Python wheel.
 Installing a native wheel does not switch any existing stores to mmap.
 
 Source installs are pure Python by default. To build the optional extension
-from a checkout, use CPython on Linux with a C++20 compiler:
+from a checkout, use CPython on Linux or Apple Silicon with a C++20 compiler:
 
 ```sh
 TERESIS_BUILD_MMAP=1 python -m pip install .
@@ -234,7 +234,8 @@ with MmapStore("memory.teresis") as store:
   dependencies. It commits inferred edges in the same record as explicit
   edges, without running a model. This is a subset of SQLite's write rules.
 - A single exclusive opener appends each checksummed record, flushes it with
-  `fdatasync`, then appends and flushes its commit marker. The mmap is read-only.
+  `fdatasync` on Linux or `F_FULLFSYNC` on macOS, then appends and flushes its
+  commit marker. The mmap is read-only.
   New files use the `TERESIS2` signature and checksum the frame length and
   payload checksum separately. Existing `TERESIS1` files retain their format.
   An open handle belongs to its opening process and cannot be used after fork.
@@ -270,12 +271,18 @@ questions (72.9%) and a top-five answer alias for 99/100 RULER QA1 and 66/100 RU
 It had lower LoCoMo10 recall than the paired SQLite baseline and reopened more slowly
 after a process crash, because open rebuilds metadata and postings.
 
+Dense and fuzzy-token dot products use AVX2, NEON (dot-product instructions
+when available), or the scalar kernel. They produce identical integer results;
+normalization and ranking are unchanged. CRC32C uses SSE4.2 or ARM CRC when
+available, with the same output as the portable table. See the
+[scale benchmark](../bench/native_scale.md) for timings up to one million records.
+
 Run the native and Python tests from the checkout:
 
 ```sh
 mkdir -p build
-g++ -std=c++20 -O3 -Wall -Wextra -Werror -o build/test_engine native/engine.cpp native/test_engine.cpp
-unshare -Urn build/test_engine
+c++ -std=c++20 -O3 -Wall -Wextra -Werror -o build/test_engine native/engine.cpp native/test_engine.cpp
+build/test_engine
 TERESIS_BUILD_MMAP=1 python -m pip install -e .
-unshare -Urn python -m unittest discover -s tests -p 'test_mmap*.py' -v
+python -m unittest discover -s tests -p 'test_mmap*.py' -v
 ```
