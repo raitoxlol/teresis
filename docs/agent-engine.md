@@ -134,10 +134,14 @@ date order of one collection and updates it from visible record changes.
 
 These reads create no receipt. Verify keys with `memory_read` before
 publishing a conclusion. A receipt on existing keys cannot detect a new
-key added later. If a decision depends on the whole collection, have
-every writer update a separate version key in the same write. Observe
-that key, read the timeline at the observed revision and include the
-version key's record ID among the decision's inputs.
+key added later. For a decision that depends on a whole collection,
+a trusted application can update a separate version key in the same
+batch as each change. This must cover every way membership can change,
+including edits to a dependency that invalidate an event. In Python,
+observe the version key, read the timeline at the observed revision
+and include the version key's record ID among the decision's inputs.
+The single-key MCP publish tool cannot maintain this convention by
+itself. Without that guarantee, recheck the collection before acting.
 
 ## Resume from one key
 
