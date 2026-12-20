@@ -3,7 +3,7 @@
 set -euo pipefail
 data=${1:?pass the directory prepared by python -m bench.reasoning.fetch}
 out=${2:?pass a fresh output directory}
-mkdir -p "$out/answers" "$out/retrieval"
+mkdir -p "$out/answers" "$out/retrieval" "$out/controls"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export PYTHONPATH="$work:$PWD"
@@ -30,6 +30,11 @@ for name in lme lme-m funes-memory sharegpt-en sharegpt-zh swe-chat-pt swe-chat-
     file="$out/answers/$name.jsonl.gz"
     python -m bench.reasoning.answers "$name" "$data" "${options[@]}" | gzip -n >"$file"
     python -m bench.reasoning.answers report "$file"
+    if [[ $name == lme || $name == lme-m ]]; then
+        file="$out/controls/$name.jsonl.gz"
+        python -m bench.reasoning.controls "$name" "$data" "$out" | gzip -n >"$file"
+        python -m bench.reasoning.answers report "$file"
+    fi
 done
 python -m bench.reasoning.projects "$data/repos" | gzip -n >"$out/projects.jsonl.gz"
 python -m bench.reasoning.projects "$data/repos" --corrections | gzip -n >"$out/corrections.jsonl.gz"
