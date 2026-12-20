@@ -1,6 +1,6 @@
 """Compare bounded evidence lists. Only the grader sees answer annotations."""
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 import gzip
 import hashlib
@@ -79,6 +79,31 @@ def meetings(path):
             tasks.append(Question(f'{Path(filename).stem}_{i}', 'meeting', q['query'], set(), set(),
                                   intervals=spans))
         yield docs, [0]*len(docs), tasks
+
+
+def fiqa(path):
+    with path.open('rb') as f:
+        if hashlib.file_digest(f, 'sha256').hexdigest() != '32c7df99ed21252fdfb2cf3f5673502a8d245ee0c44c4a133570d92ce2b3ad02':
+            raise ValueError('unexpected post corpus')
+    with zipfile.ZipFile(path) as archive:
+        docs, ids = [], {}
+        with archive.open('fiqa/corpus.jsonl') as f:
+            for post in map(json.loads, f):
+                ids[post['_id']] = len(docs)
+                docs.append(post['text'] or ' ')
+        with archive.open('fiqa/queries.jsonl') as f:
+            queries = {r['_id']: r['text'] for r in map(json.loads, f)}
+        gold = defaultdict(set)
+        with archive.open('fiqa/qrels/test.tsv') as f:
+            next(f)
+            for line in f:
+                qid, record, score = line.decode().split()
+                if int(score) > 0:
+                    gold[qid].add(ids[record])
+    if len(gold) != 648 or len(docs) != len(ids):
+        raise ValueError('incomplete post corpus')
+    tasks = [Question(qid, 'post', queries[qid], support, support) for qid, support in gold.items()]
+    yield docs, list(range(len(docs))), tasks
 
 
 def hotpot(path):
@@ -269,11 +294,11 @@ def run(source, dataset):
     budgets = [(K, BUDGET)]
     if dataset in ('lme', 'lme-m', 'locomo'):
         budgets.extend([(5, 960), (5, 4096), (10, 4096)])
-    elif dataset == 'meetings':
+    elif dataset in ('meetings', 'fiqa'):
         budgets.append((5, 4096))
     for batch, (texts, groups, tasks) in enumerate(source):
         docs = [s.encode() for s in texts]
-        selector = Selector(texts) if dataset not in ('meetings', 'lme-m') else None
+        selector = Selector(texts) if dataset not in ('meetings', 'lme-m', 'fiqa') else None
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'study.agent'
             with AgentStore(path) as db:
@@ -325,7 +350,7 @@ def report(path):
 
 if __name__ == '__main__':
     corpora = {'lme': longmem, 'lme-m': lambda path: longmem(path, large=True), 'hotpot': hotpot,
-               'locomo': locomo, 'squad': span_tasks, 'meetings': meetings}
+               'locomo': locomo, 'squad': span_tasks, 'meetings': meetings, 'fiqa': fiqa}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=[*corpora, 'report'])
     parser.add_argument('path', type=Path)
