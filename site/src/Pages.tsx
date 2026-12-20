@@ -152,7 +152,7 @@ export function BenchmarksPage() {
                 </article>
               ))}
             </div>
-            <p className="bench__note">These SQLite features are in Teresis 0.7.1. The experimental mmap engine is a separate, source-only Python API on <code>main</code>.</p>
+            <p className="bench__note">These SQLite features are in Teresis 0.8.0. The experimental mmap engine is available in compatible Linux and Apple Silicon wheels.</p>
           </div>
         </section>
         {ARCH_TABLES.map((table) => <ArchTableSection key={table.id} table={table} />)}

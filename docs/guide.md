@@ -11,7 +11,7 @@ Contents: [CLI basics](#using-teresis) · [Resume and Ask](#return-to-a-project)
 [Everett](#everett--teresis) · [Maintenance](#maintenance)
 
 
-After [installing the 0.7 CLI](../README.md#quickstart), try these commands.
+After [installing the 0.8 CLI](../README.md#quickstart), try these commands.
 
 ```bash
 teresis remember "Atlas uses PostgreSQL 16" -s project/atlas --key atlas.database
@@ -304,7 +304,7 @@ Use the explicit profile command below to select Teresis and pin the same absolu
 exits nonzero if any selected client failed or is partial. Use `--only claude-code,cursor,codex`
 for desktop MCP wiring alone.
 
-`doctor` writes and recalls a temporary fact. The 0.7 probe rolls back the transaction,
+`doctor` writes and recalls a temporary fact. The probe rolls back the transaction,
 leaving no fact or deletion record. The v0.6.5 CLI removes the test fact with a hard delete.
 Add `--proof` to see the write and recall times.
 The command also checks the graph, the optional embedder and the saved desktop launcher.
@@ -671,7 +671,7 @@ claude mcp add teresis -- env PYTHONPATH=/path/to/teresis/src python3 -m teresis
 Repeat `--scope` as needed: writes go to the first scope, and recall searches all of them plus their parents.
 
 The server sends usage instructions in `initialize`. Use `tools/list` for the tools and schemas
-available to this launch. The 0.7 server includes `memory_lesson`,
+available to this launch. The server includes `memory_lesson`,
 `memory_remember`, `memory_recall`, `memory_get`, `memory_timeline`, `memory_blocks`, `memory_graph`,
 `memory_context`, `memory_update`, `memory_forget`, `memory_history`, `memory_why`, `memory_feedback`,
 `memory_conflicts`, `memory_dream` and `memory_stats`.
@@ -970,9 +970,9 @@ Direct Python and CLI access uses the database owner's permissions. For agents t
 configure [client grants](#owner-control-which-agents-may-read-or-write-what).
 Use separate database files when agents can open the SQLite file directly.
 
-### Project tools in 0.7
+### Project tools in 0.8
 
-Run this in-memory example in the virtual environment where you installed Teresis 0.7.
+Run this in-memory example in the virtual environment where you installed Teresis 0.8.
 
 ```python
 from time import time

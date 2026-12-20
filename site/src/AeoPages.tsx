@@ -153,7 +153,7 @@ const localOptions = [
 
 function TeresisOnlyResults() {
   return (
-    <p className="compare-source-note">In separate Teresis-only runs, <a href={`${BASE}benchmarks#calibrated-hybrid`}>calibrated SQLite hybrid</a> reached 75.52% top-five recall on LoCoMo10. The <a href={`${BASE}benchmarks#mmap-scale`}>experimental mmap engine</a> is a source-only option on <code>main</code>, not part of 0.7.1. Neither run is a head-to-head provider comparison.</p>
+    <p className="compare-source-note">In separate Teresis-only runs, <a href={`${BASE}benchmarks#calibrated-hybrid`}>calibrated SQLite hybrid</a> reached 75.52% top-five recall on LoCoMo10. The <a href={`${BASE}benchmarks#mmap-scale`}>experimental mmap engine</a> is optional in 0.8.0. Neither run is a head-to-head provider comparison.</p>
   );
 }
 

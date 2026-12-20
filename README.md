@@ -22,10 +22,10 @@ and an MCP server for coding assistants. It saves facts in **one SQLite file on 
 Give a changing fact a key and Teresis recalls the latest value while keeping its history.
 No API key, cloud account or model download is required. Saving a memory never calls an LLM.
 
-[Quickstart](#quickstart) · [Python](#python) · [Try 0.7](#try-07) · [How it works](#how-it-works) · [Memory Studio](#see-what-your-agents-remember) ·
+[Quickstart](#quickstart) · [Python](#python) · [Try 0.8](#try-08) · [How it works](#how-it-works) · [Memory Studio](#see-what-your-agents-remember) ·
 [Benchmarks](#benchmarks) · [Guide](docs/guide.md) · [Compare](https://www.raitox.tech/teresis/compare)
 
-**[What’s new in 0.7](https://www.raitox.tech/teresis#release)** · Ten new CLI commands cover project checkpoints, cited answers, version restore and agent collaboration. On the same 20,000 synthetic records, a timeline lookup returned the same seven IDs in 0.41 ms versus 38.10 ms in 0.6.5. [Method and limits](docs/benchmarks.md#release-comparison) · [Raw results](bench/results/local-0.7.0.json)
+**[What’s new in 0.8.0](CHANGELOG.md)** · Resume work from local Hermes, Claude Code and Codex transcripts. The optional [native engine](docs/mmap-engine.md) can flag corrections to facts an agent has already seen.
 
 ## Quickstart
 
@@ -53,7 +53,7 @@ Start a new Hermes session. [See the profile settings](docs/guide.md#hermes-agen
 
 **Claude Code, Codex and Cursor** can share one local file through MCP. Run setup for the
 installed clients and restart them. The proof checks the saved launchers and reports how long
-it takes to save and recall a test fact. In 0.7, the probe rolls back without
+it takes to save and recall a test fact. The probe rolls back without
 leaving a memory or a deletion record.
 
 ```bash
@@ -94,7 +94,7 @@ store.close()
 
 The [Python guide](docs/guide.md#python) shows how to reopen the file and inspect both versions.
 
-## Try 0.7
+## Try 0.8
 
 [Watch the 33-second Studio walkthrough](https://www.raitox.tech/teresis#release) or open the same practice project with the installed CLI.
 
@@ -112,7 +112,7 @@ For a real project, [save a checkpoint and compare changes](docs/guide.md#return
 [review a draft from another agent](docs/guide.md#handing-a-task-to-another-client) or
 [check which decisions depend on a source](docs/guide.md#rechecking-decisions-after-a-source-changes).
 
-**Switch agents mid-task.** In a source checkout after 0.7.0, run
+**Switch agents mid-task.** Run
 `teresis sessions sync` to index local Hermes, Claude Code and Codex conversations.
 Then use `teresis sessions recall --project "$PWD"` for recent requests and replies,
 or add a question to [follow the exchange across agents](docs/past-sessions.md#pick-up-work-in-another-agent).
