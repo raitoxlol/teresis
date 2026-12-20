@@ -492,3 +492,31 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"oldest_revision": 4})
         self.assertEqual(self.open().get("key", at=4).text, "3")
+
+    def test_racing_compaction_never_loses_an_acknowledged_write(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        self.store.write("seed", [Entry("counter", "0")])
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for i in range(1, 21):
+                gate = Barrier(2)
+                with AgentStore(self.path) as writer:
+                    def attempt():
+                        gate.wait(timeout=10)
+                        try:
+                            return writer.write(f"edit-{i}", [Entry("counter", str(i))])
+                        except RuntimeError as exc:
+                            if "reopen" not in str(exc):
+                                raise
+                            return None
+
+                    future = pool.submit(attempt)
+                    gate.wait(timeout=10)
+                    self.store.compact(keep_revisions=2)
+                    result = future.result(timeout=10)
+                    if result is not None:
+                        self.assertEqual(self.store.get("counter").text, str(i))
+                    replay = self.store.write(f"edit-{i}", [Entry("counter", str(i))])
+                    self.assertEqual(replay.revision, i + 1)
+                    self.assertEqual(self.store.get("counter").text, str(i))
