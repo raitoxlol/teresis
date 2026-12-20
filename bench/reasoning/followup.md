@@ -106,3 +106,21 @@ currency and degrees, and retain percent and per-mille punctuation.
 Test these cases without changing the readers, retrieval, references,
 budgets or any thresholds. Compare all answer and control outcomes
 against the frozen run, including unknowns. Report any differences.
+
+## Score the two remaining search choices
+
+The first answer runs covered the three native comparisons in the
+experiment. As a separate check after those results, run the same
+readers on the two other frozen search outputs. These are the option
+that replaces clipped notes and the speaker-only control. Include both
+LongMemEval sizes and all original limits. As before, run the second
+reader only at ten excerpts in 4,096 bytes. Reconstruct each excerpt
+from the stored source ID and byte range. Verify that this procedure
+gives exactly the same answers, citations and decisions for the first
+three choices. Keep the two extra outputs separate, with no retrieval
+timings. Report the losses too. No choice of defaults, eligibility
+threshold or implementation depends on this extra check.
+
+The five trace sets have no short answers. DROP and CoQA each supply
+one article or story per journal, so they have no other records to
+swap in or reorder. No extra comparisons are needed on those sets.
