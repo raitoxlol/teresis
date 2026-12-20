@@ -11,7 +11,7 @@ from time import perf_counter_ns
 from types import SimpleNamespace
 
 from .data import EXPECTED, RECALL, batches, journal
-from .retrieval import LIMITS
+from .retrieval import LIMITS, NAMES
 
 
 def words(s):
@@ -112,11 +112,13 @@ def run(root, name, prior):
                 for j, (k, budget) in enumerate(limits):
                     key = (q.qid, k, budget)
                     methods = {}
-                    reverse = (batch+pos+j) % 2
-                    for mode in (("both", "original") if reverse else ("original", "both")):
-                        preview = db.conversation if mode == "both" else db.passages
+                    variants = ("original", "both", "pair")
+                    offset = (batch+pos+j) % len(variants)
+                    for mode in variants[offset:] + variants[:offset]:
+                        preview = db.passages if mode == "original" else db.conversation
+                        options = {} if mode == "original" else {"speaker_first": mode == "both"}
                         started = perf_counter_ns()
-                        passages = preview(q.query, k=k, budget=budget)
+                        passages = preview(q.query, k=k, budget=budget, **options)
                         us = (perf_counter_ns()-started)//1000
                         wins = windows(passages, docs, k, budget)
                         if prior is not None and prior[key][mode]["windows"] != wins:
@@ -140,11 +142,14 @@ def read(path):
 def report(data):
     for k, budget in sorted({(r["k"], r["budget"]) for r in data}):
         rows = [r for r in data if (r["k"], r["budget"]) == (k, budget)]
-        print(k, budget, len(rows))
-        for mode in ("original", "both"):
+        print(f"Up to {k} excerpts in {budget} bytes, {len(rows)} questions")
+        for mode in ("original", "pair", "both"):
+            if mode not in rows[0]["methods"]:
+                continue
             times = sorted(r["methods"][mode]["us"] for r in rows)
             elapsed = [times[math.ceil(p*len(times))-1] for p in (.5, .95, .99)]
-            print(mode, "us", elapsed, "mean bytes", round(sum(r["methods"][mode]["size"] for r in rows)/len(rows)))
+            print(NAMES[mode], "retrieval p50/p95/p99 in us", elapsed, "mean bytes",
+                  round(sum(r["methods"][mode]["size"] for r in rows)/len(rows)))
             if "answer" not in rows[0]["methods"][mode]:
                 continue
             for reader in ("statement", "spans"):
@@ -159,9 +164,13 @@ def report(data):
                 neg = [result(r) for r in rows if r["absent"]]
                 for metric in ("copy", "answer"):
                     hits = [r for r in pos if r[metric] in ("exact", "equivalent")]
-                    print(reader, metric, dict(Counter(r[metric] for r in pos)),
-                          "cited", sum(r["overlap"] for r in hits),
-                          "false answers", sum(r[metric] == "wrong" for r in neg), "/", len(neg))
+                    counts = Counter(r[metric] for r in pos)
+                    print("Statement reader" if reader == "statement" else "Value reader",
+                          "copy only" if metric == "copy" else "with calculations",
+                          "correct", len(hits), "including", counts["equivalent"], "equivalents",
+                          "wrong", counts["wrong"], "declined", counts["abstain"],
+                          "correct with a labeled source", sum(r["overlap"] for r in hits),
+                          "false answers on unknowns", sum(r[metric] == "wrong" for r in neg), "/", len(neg))
 
 
 if __name__ == "__main__":

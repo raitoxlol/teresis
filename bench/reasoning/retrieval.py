@@ -10,6 +10,8 @@ from bench.coverage_study import grade, excerpts
 from .data import EXPECTED, RECALL, batches, journal
 
 LIMITS = ((10, 4096), (5, 4096), (3, 960))
+NAMES = {"original": "Usual search", "complete": "Swap clipped notes for whole notes",
+         "speaker": "Speaker first", "pair": "Follow replies", "both": "Follow replies with speaker first"}
 
 
 def speaker(query):
@@ -78,16 +80,19 @@ def report(path):
         rows = [r for r in data if not r["absent"] and (r["k"], r["budget"]) == (k, budget)]
         if len({r["id"] for r in rows}) != len(rows):
             raise ValueError("duplicate ID")
-        print(k, budget, len(rows))
+        print(f"Up to {k} excerpts in {budget} bytes, {len(rows)} answerable questions")
         for method in rows[0]["methods"]:
             def metric(key):
                 pairs = Counter((r["methods"]["original"][key], r["methods"][method][key]) for r in rows)
-                return f"{key} {pairs[1,1]+pairs[0,1]} (+{pairs[0,1]}/-{pairs[1,0]})"
+                label = {"any": "any source", "all": "all sources", "intact": "all in full",
+                         "hit": "answer words in session", "strict": "answer words in source",
+                         "whole_hit": "any source in full"}[key]
+                return f"{label} {pairs[1,1]+pairs[0,1]} (+{pairs[0,1]}/-{pairs[1,0]})"
             stats = [metric(key) for key in ("any", "all", "intact", "hit", "strict", "whole_hit")
                      if key in rows[0]["methods"][method]]
             ranks = [next((i for i, (doc, _, _) in enumerate(r["methods"][method]["windows"], 1)
                            if doc in r["support"]), 0) for r in rows]
-            print(method, *stats, "first", ranks.count(1), "MRR", round(sum(1/i for i in ranks if i)/len(ranks), 4))
+            print(NAMES[method], *stats, "rank one", ranks.count(1), "mean reciprocal rank", round(sum(1/i for i in ranks if i)/len(ranks), 4))
 
 
 if __name__ == "__main__":

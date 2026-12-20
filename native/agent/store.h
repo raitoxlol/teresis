@@ -103,7 +103,8 @@ public:
                                   std::size_t k, std::size_t budget, Revision as_of = 0,
                                   bool prefer_complete = false);
     std::vector<Passage> conversation(const std::string& branch, const std::string& query,
-                                      std::size_t k, std::size_t budget, Revision as_of = 0);
+                                      std::size_t k, std::size_t budget, Revision as_of = 0,
+                                      bool speaker_first = false);
     std::vector<Record> search(const std::string& branch, const std::string& text,
                                const std::vector<float>& vector, std::size_t k, Revision as_of = 0,
                                bool expanded = false, const std::string& model = {});

@@ -95,7 +95,8 @@ void bind_agent(py::module_& m) {
         .def("get", &Store::get, Release{})
         .def("timeline", &Store::timeline, Release{})
         .def("interval", &Store::interval, Release{})
-        .def("conversation", &Store::conversation, Release{})
+        .def("conversation", &Store::conversation, py::arg("branch"), py::arg("query"), py::arg("k"),
+             py::arg("budget"), py::arg("at"), py::arg("speaker_first") = false, Release{})
         .def("status", &Store::status, Release{})
         .def("suggest", &Store::suggest, Release{})
         .def("passages", &Store::passages, py::arg("branch"), py::arg("query"), py::arg("k"),

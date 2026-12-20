@@ -40,7 +40,12 @@ _FIELDS = {
 _OPTIONAL = {
     "memory_timeline": {"start": _DAY, "end": _DAY, "since": {
         "type": "integer", "minimum": 1, "description": "Earlier retained revision to compare with this one."}},
-    "memory_conversation": {"k": {**_K, "default": 10}, "budget": _BUDGET},
+    "memory_conversation": {
+        "k": {**_K, "default": 10}, "budget": _BUDGET,
+        "speaker_first": {"type": "boolean", "default": False,
+                          "description": "Prioritize the speaker inferred from English pronouns. "
+                                         "Leave off when the other speaker may have the answer."},
+    },
     "memory_passages": {
         "k": {**_K, "default": 5}, "budget": _BUDGET,
         "prefer_complete": {

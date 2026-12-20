@@ -82,8 +82,7 @@ inline std::string neighbor_key(Text key, Role role) {
 // A user and their immediate reply may describe the same thing with
 // different words. Share direct relevance once, without feedback loops.
 template<class Read, class Lookup>
-std::vector<Hit> exchanges(const std::vector<Hit>& pool, Text query, Read read, Lookup lookup) {
-    const auto target = speaker(query);
+std::vector<Hit> exchanges(const std::vector<Hit>& pool, Role target, Read read, Lookup lookup) {
     struct Candidate { Id id; Role role; double score; };
     std::vector<Candidate> candidates;
     std::unordered_map<Id, std::size_t> positions;

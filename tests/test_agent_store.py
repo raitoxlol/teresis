@@ -285,9 +285,10 @@ class StoreTests(unittest.TestCase):
         q = "What is my sample color?"
 
         def ids(store, **kwargs):
-            return [p.id for p in store.conversation(q, **kwargs)]
+            return [p.id for p in store.conversation(q, speaker_first=True, **kwargs)]
 
         self.assertEqual([p.id for p in db.passages(q)], [initial.ids[2]])
+        self.assertEqual([p.id for p in db.conversation(q)], [initial.ids[2], changed.ids[0]])
         self.assertEqual(ids(child), [initial.ids[0], initial.ids[2]])
         self.assertEqual(ids(db), [changed.ids[0], initial.ids[2]])
         compacted = self.open()
@@ -313,7 +314,7 @@ class StoreTests(unittest.TestCase):
             result = server.call_tool("memory_conversation", args)[1]["passages"]
             self.assertEqual(result[0]["text"], note)
             self.assertEqual(db.sync("planner").receipt, 0)
-            for invalid in (dict(query=""), dict(query=False), dict(budget=True),
+            for invalid in (dict(query=""), dict(query=False), dict(budget=True), dict(speaker_first=1),
                             dict(k=0), dict(k=True), dict(budget=4097), dict(at=1), dict(prefer_complete=True)):
                 with self.assertRaises(ValueError):
                     server.call_tool("memory_conversation", {**args, **invalid})
@@ -349,10 +350,11 @@ class StoreTests(unittest.TestCase):
             for q in ("What did I say about the incident?", "What did you suggest for the sprint?",
                       "maintenance", "What were our plans?", "number", "nonsense"):
                 pool = [(indices[h.key], h.score) for h in db.recall(q, k=50, at=at)]
-                expected = dict(compare(pool, visible, groups, q))["both"]
-                for k in (1, 8, 20):
-                    results = db.conversation(q, k=k, at=at)
-                    self.assertEqual([p.id for p in results], [records[i].id for i in expected[:k]])
+                orders = dict(compare(pool, visible, groups, q))
+                for name in ("pair", "both"):
+                    for k in (1, 8, 20):
+                        results = db.conversation(q, k=k, at=at, speaker_first=name == "both")
+                        self.assertEqual([p.id for p in results], [records[i].id for i in orders[name][:k]])
 
     def test_work_receipts_scope_and_lifecycle(self):
         db = self.store
@@ -674,7 +676,7 @@ class StoreTests(unittest.TestCase):
         old = self.store.write("seed", [Entry(left, "2024-02-28"), Entry(right, "2024-03-01"),
                                         Entry("ops/0", "user: Where are the rollout dates?"),
                                         Entry("ops/1", "assistant: Check the two saved keys.")])
-        lead = tool("conversation", query="What did you say about rollout dates?", k=1)
+        lead = tool("conversation", query="What did you say about rollout dates?", k=1, speaker_first=True)
         self.assertEqual(lead["structuredContent"]["passages"][0]["key"], "ops/1")
         args = dict(start_key=left, end_key=right)
         preview = tool("interval", **args)["structuredContent"]

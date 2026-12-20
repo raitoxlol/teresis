@@ -435,8 +435,9 @@ struct Store::Impl {
         sync(writer);
         return run();
     }
+    enum class Selection { standard, complete, replies, speaker };
     std::vector<Passage> excerpts(const Branch& b, Revision at, const std::string& query, std::size_t k,
-                                  std::size_t budget, bool prefer_complete, bool exchange) const;
+                                  std::size_t budget, Selection mode) const;
     std::string snapshot(Revision cutoff) const;
     void restore(Bytes body, off_t offset);
     Revision horizon(Revision rev) const {
@@ -797,19 +798,21 @@ std::vector<Suggestion> Store::suggest(const std::string& branch, const std::str
     });
 }
 std::vector<Passage> Store::Impl::excerpts(const Branch& b, Revision at, const std::string& query, std::size_t k,
-                                           std::size_t budget, bool prefer_complete, bool exchange) const {
+                                           std::size_t budget, Selection mode) const {
     const auto view = b.at(at);
     std::vector<Passage> out;
     if (!budget || !k || query.empty()) return out;
     auto content = [&](teresis::Id id) -> Bytes { return docs.at(id - 1).record.text; };
     const auto limit = std::min(k, budget);
-    const auto pool = exchange || (prefer_complete && limit > 1) ? std::max(ranking_pool, limit) : limit;
+    const bool exchange = mode == Selection::replies || mode == Selection::speaker;
+    const auto pool = exchange || (mode == Selection::complete && limit > 1) ? std::max(ranking_pool, limit) : limit;
     auto hits = rank(index, view, forms, content, query, pool);
     if (hits.empty()) return out;
     if (exchange) {
         const auto read = [&](Id id) -> const Record& { return docs.at(id-1).record; };
         const auto lookup = [&](const std::string& key) { return ordinal(visible(b, key, at)); };
-        hits = conversation::exchanges(hits, query, read, lookup);
+        const auto role = mode == Selection::speaker ? conversation::speaker(query) : conversation::Role::unspecified;
+        hits = conversation::exchanges(hits, role, read, lookup);
     }
     Focus focus(index, view, forms, query);
     std::vector<std::size_t> limits(std::min(limit, hits.size()));
@@ -832,7 +835,7 @@ std::vector<Passage> Store::Impl::excerpts(const Branch& b, Revision at, const s
         }
     };
     distribute(budget);
-    if (prefer_complete) {
+    if (mode == Selection::complete) {
         distribute(focus.prefer_complete(index, view, forms, hits, limits, content));
     }
     for (std::size_t i = 0; i < limits.size(); ++i) {
@@ -847,17 +850,19 @@ std::vector<Passage> Store::passages(const std::string& branch, const std::strin
                                       std::size_t k, std::size_t budget, Revision rev, bool prefer_complete) {
     auto& s = *impl_;
     return s.transaction(false, [&] {
-        return s.excerpts(s.branches.at(branch), s.horizon(rev), query, k, budget, prefer_complete, false);
+        const auto mode = prefer_complete ? Impl::Selection::complete : Impl::Selection::standard;
+        return s.excerpts(s.branches.at(branch), s.horizon(rev), query, k, budget, mode);
     });
 }
 
 std::vector<Passage> Store::conversation(const std::string& branch, const std::string& query,
-                                         std::size_t k, std::size_t budget, Revision rev) {
+                                         std::size_t k, std::size_t budget, Revision rev, bool speaker_first) {
     require(!query.empty() && query.size() <= 16000 && k && k <= 20 && budget && budget <= 4096,
             "expected a bounded question, 1 to 20 results and 1 to 4096 bytes");
     auto& s = *impl_;
     return s.transaction(false, [&] {
-        return s.excerpts(s.branches.at(branch), s.horizon(rev), query, k, budget, false, true);
+        const auto mode = speaker_first ? Impl::Selection::speaker : Impl::Selection::replies;
+        return s.excerpts(s.branches.at(branch), s.horizon(rev), query, k, budget, mode);
     });
 }
 

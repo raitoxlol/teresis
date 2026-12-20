@@ -16,7 +16,7 @@ class ReaderTests(unittest.TestCase):
         self.addCleanup(self.store.close)
 
     def ask(self, question, *, today="", spans=False, **kwargs):
-        return read_answer(self.store.conversation(question, **kwargs), question, today, spans)
+        return read_answer(self.store.conversation(question, speaker_first=True, **kwargs), question, today, spans)
 
     def test_answer_anchors_relative_time_and_shows_the_source(self):
         db = self.store

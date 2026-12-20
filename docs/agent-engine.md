@@ -270,17 +270,20 @@ from teresis.agent_store import AgentStore, Entry
 with AgentStore("handoff.agent") as db:
     db.write("handoff", [Entry("chat/0", "user: Which region is safe for the canary?"),
                          Entry("chat/1", "assistant: Oslo, after the index rebuild.")])
-    hits = db.conversation("Which region did you recommend for the canary?")
+    hits = db.conversation("Which region did you recommend for the canary?", speaker_first=True)
     assert hits[0].key == "chat/1"
 ```
 
 The engine starts with 50 text matches. A user turn and the assistant
 reply at the next key each get half the other's original score. A reply
 can enter the list even when it shares no words with the question. This
-works in both directions, within one session and snapshot. The first
-English pronoun such as “I” or “you” gives the corresponding speaker
-priority. Use ordinary `memory_passages` for files, unlabelled notes,
-third-party quotes or when the wording points to the wrong speaker.
+works in both directions, within one session and snapshot. Use ordinary
+`memory_passages` for files and unlabelled notes.
+
+The optional `speaker_first` flag prioritizes the speaker inferred from
+the first English pronoun such as “I” or “you”. Leave it off unless that
+speaker is the one you need. For example, “What was I advised to do?”
+mentions the user first but asks for an assistant's advice.
 
 The same byte limits and source checks apply. The tool returns excerpts.
 It can miss an important message or clip a qualification. See the

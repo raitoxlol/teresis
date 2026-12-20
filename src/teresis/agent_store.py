@@ -80,18 +80,22 @@ class AgentStore:
             raise ValueError("expected a positive comparison revision")
         return self._open().timeline(self.branch, scope, start, end, at, since or 0)
 
-    def conversation(self, query: str, *, k: int = 10, budget: int = 4096, at: int = 0) -> list[Passage]:
+    def conversation(self, query: str, *, k: int = 10, budget: int = 4096, at: int = 0,
+                     speaker_first: bool = False) -> list[Passage]:
         """Preview related user and assistant turns, without an encoder or receipt.
 
         Use session/0, session/1, ... keys with user: and assistant: prefixes.
-        An explicit speaker in the query gets priority. The byte limit covers
-        excerpt text. Read the keys before relying on them for a write.
+        speaker_first prioritizes the speaker inferred from English pronouns.
+        It may hide a reply. The byte limit covers excerpt text. Read source
+        keys before relying on them for a write.
         """
         if not isinstance(query, str) or not query.strip() or type(k) is not int or type(budget) is not int:
             raise ValueError("expected a question and integer limits")
         if not 1 <= k <= 20 or not 1 <= budget <= 4096:
             raise ValueError("use 1 to 20 results and 1 to 4096 bytes")
-        return self._open().conversation(self.branch, query, k, budget, at)
+        if type(speaker_first) is not bool:
+            raise ValueError("speaker_first must be a boolean")
+        return self._open().conversation(self.branch, query, k, budget, at, speaker_first)
 
     def search(self, text: str = "", *, vector: Sequence[float] = (), k: int = 5, at: int = 0,
                expanded: bool = False) -> list[Record]:
