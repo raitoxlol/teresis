@@ -58,6 +58,36 @@ def replay(root, repo):
                            write_ns=written-begin, read_ns=done-written)
 
 
+def intervals(root, repo):
+    """Compare all parent-child intervals with SQLite, preserving direction."""
+    from teresis.agent_store import AgentStore, Entry
+
+    with tempfile.TemporaryDirectory() as tmp, closing(sqlite3.connect(":memory:")) as sql:
+        rows = list(commits(root, repo))
+        sql.execute("CREATE TABLE dates(id TEXT PRIMARY KEY, day TEXT)")
+        sql.executemany("INSERT INTO dates VALUES (?, date(?, 'unixepoch'))", [(k, t) for k, t, _ in rows])
+        entries = [Entry(k, datetime.fromtimestamp(t, timezone.utc).date().isoformat()) for k, t, _ in rows]
+        path = Path(tmp) / "history.agent"
+        with AgentStore(path) as db:
+            imported = db.write("import", entries)
+            ids = {entry.key: i for entry, i in zip(entries, imported.ids, strict=True)}
+            db.checkpoint()
+        with AgentStore(path) as db:
+            for child, _, parents in rows:
+                for parent in parents:
+                    start, end, days = sql.execute(
+                        "SELECT p.day, c.day, julianday(c.day) - julianday(p.day) "
+                        "FROM dates p, dates c WHERE p.id=? AND c.id=?", (parent, child)).fetchone()
+                    before = perf_counter_ns()
+                    result = db.interval(parent, child, at=imported.revision)
+                    elapsed = perf_counter_ns() - before
+                    correct = (result.revision == imported.revision and result.days == days and
+                               (result.start.id, result.start.key, result.start.date) == (ids[parent], parent, start)
+                               and (result.end.id, result.end.key, result.end.date) == (ids[child], child, end))
+                    yield dict(repo=repo, parent=ids[parent], child=ids[child], days=result.days,
+                               correct=correct, read_ns=elapsed)
+
+
 def summary(data):
     def distribution(metric):
         times = sorted(r[metric] for r in data)
@@ -71,9 +101,10 @@ def summary(data):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("repos", type=Path)
+    cli.add_argument("--intervals", action="store_true")
     args = cli.parse_args()
     for repo in REVISIONS:
-        for row in replay(args.repos, repo):
+        for row in (intervals if args.intervals else replay)(args.repos, repo):
             print(json.dumps(row, separators=(",", ":")))
             if not row["correct"]:
                 raise SystemExit("event mismatch")

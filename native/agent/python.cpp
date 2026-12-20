@@ -32,6 +32,11 @@ void bind_agent(py::module_& m) {
         .def_readonly("id", &Event::id)
         .def_readonly("key", &Event::key)
         .def_readonly("date", &Event::date);
+    py::class_<Interval>(m, "AgentInterval")
+        .def_readonly("revision", &Interval::revision)
+        .def_readonly("start", &Interval::start)
+        .def_readonly("end", &Interval::end)
+        .def_readonly("days", &Interval::days);
     py::class_<EventChange>(m, "AgentEventChange")
         .def_readonly("before", &EventChange::before)
         .def_readonly("now", &EventChange::now);
@@ -89,6 +94,7 @@ void bind_agent(py::module_& m) {
         .def("checkpoint", &Store::checkpoint, Release{})
         .def("get", &Store::get, Release{})
         .def("timeline", &Store::timeline, Release{})
+        .def("interval", &Store::interval, Release{})
         .def("conversation", &Store::conversation, Release{})
         .def("status", &Store::status, Release{})
         .def("suggest", &Store::suggest, Release{})

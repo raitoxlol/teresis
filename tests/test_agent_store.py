@@ -77,6 +77,37 @@ class StoreTests(unittest.TestCase):
         db.checkpoint()
         self.assertEqual(self.open().timeline("deploy").first.date, "2024-02-29")
 
+    def test_interval_preserves_direction_sources_and_branch_visibility(self):
+        from teresis.agent_mcp import AgentServer
+
+        db = self.store
+        left, right = "review/start", "release/end"
+        source = db.write("base", [Entry("input", "confirmed")])
+        old = db.write("events", [Entry(left, "2024-02-28\nReady"), Entry(right, "2024-03-01", source.ids)])
+        span = db.interval(left, right)
+        self.assertEqual((span.revision, span.start.id, span.end.id, span.days), (old.revision, *old.ids, 2))
+        self.assertEqual(db.interval(right, left).days, -2)
+        self.assertEqual(db.interval(right, right).days, 0)
+        db.fork("fork", "release")
+        db.write("change", [Entry(left, "2024-03-04")])
+        db.checkpoint()
+        self.assertEqual(self.open("release").interval(left, right).days, 2)
+        server = AgentServer(db, "review")
+        args = dict(start_key=left, end_key=right)
+        result = server.call_tool("memory_interval", args)[1]
+        self.assertEqual(result["days"], -3)
+        self.assertEqual(result["end"], dict(id=old.ids[1], key=right, date="2024-03-01"))
+        self.assertEqual(db.sync("review").receipt, 0)
+        db.write("invalidate", [Entry("input", "unconfirmed")])
+        with self.assertRaises(ValueError):
+            server.call_tool("memory_interval", args)
+        db.compact(keep_revisions=5)
+        self.assertEqual(db.interval(left, right, at=old.revision).days, 2)
+        for invalid in ("1900-02-29", "2024-01-01 suffix", "2024-06", "2022-09-29T00:00Z"):
+            db.write("bad-" + invalid, [Entry(right, invalid)])
+            with self.assertRaises(ValueError):
+                db.interval(left, right)
+
     def test_timeline_mcp_is_a_preview(self):
         from teresis.agent_mcp import AgentServer
 

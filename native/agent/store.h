@@ -35,6 +35,11 @@ struct Event {
     Id id;
     std::string key, date;
 };
+struct Interval {
+    Revision revision;
+    Event start, end;
+    int days;
+};
 struct EventChange {
     std::optional<Event> before, now;
 };
@@ -90,6 +95,8 @@ public:
     Record get(const std::string& branch, const std::string& key, Revision as_of = 0);
     Timeline timeline(const std::string& branch, const std::string& scope, const std::string& start,
                       const std::string& end, Revision as_of = 0, Revision since = 0);
+    Interval interval(const std::string& branch, const std::string& start_key, const std::string& end_key,
+                      Revision as_of = 0);
     std::vector<Suggestion> suggest(const std::string& branch, const std::string& key,
                                     std::size_t k = 5, Revision as_of = 0);
     std::vector<Passage> passages(const std::string& branch, const std::string& query,

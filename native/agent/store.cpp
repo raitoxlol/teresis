@@ -727,6 +727,20 @@ Record Store::get(const std::string& branch, const std::string& key, Revision re
         return s.read(key, s.visible(b, key, at));
     });
 }
+Interval Store::interval(const std::string& branch, const std::string& start_key, const std::string& end_key,
+                         Revision rev) {
+    name(start_key);
+    name(end_key);
+    auto& s = *impl_;
+    return s.transaction(false, [&] {
+        const auto at = s.horizon(rev);
+        const auto& b = s.branches.at(branch);
+        b.at(at);
+        const auto start = s.visible(b, start_key, at), end = s.visible(b, end_key, at);
+        require(start && end, "expected two live event keys");
+        return EventIndex::interval(at, s.doc(start).record, s.doc(end).record);
+    });
+}
 Timeline Store::timeline(const std::string& branch, const std::string& scope, const std::string& start,
                          const std::string& end, Revision rev, Revision since) {
     name(scope);

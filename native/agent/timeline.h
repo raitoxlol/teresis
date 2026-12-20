@@ -22,11 +22,15 @@ class EventIndex {
     static constexpr std::size_t evidence_limit = 20; // Maximum keys in memory_read.
 
     static Text date(const Record& r) { return Text(r.text).substr(0, 10); }
+    static calendar::Day day(const Record& r) {
+        if (r.text.size() > 10 && r.text[10] != '\n')
+            throw std::invalid_argument("each event needs a YYYY-MM-DD first line");
+        return calendar::require_day(date(r));
+    }
     static bool member(const Record& r, Text prefix) {
         if (!r.key.starts_with(prefix)) return false;
-        if (r.key.size() == prefix.size() || !calendar::parse(date(r)) ||
-            (r.text.size() > 10 && r.text[10] != '\n'))
-            throw std::invalid_argument("each event needs its own key and a YYYY-MM-DD first line");
+        if (r.key.size() == prefix.size()) throw std::invalid_argument("expected a key below the collection");
+        day(r);
         return true;
     }
     static Event event(const Record& r) { return {r.id, r.key, std::string(date(r))}; }
@@ -57,6 +61,12 @@ class EventIndex {
     }
 
 public:
+    static Interval interval(Revision revision, const Record& start, const Record& end) {
+        // Direction matters. Swapping the arguments must reverse the sign.
+        const auto days = day(end) - day(start);
+        return {revision, event(start), event(end), static_cast<int>(days.count())};
+    }
+
     template<class Read>
     Timeline query(const Index& index, Index::Snapshot view, Revision revision, const std::string& scope,
                    const std::string& start, const std::string& end, Read read) {

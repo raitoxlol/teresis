@@ -49,6 +49,8 @@ int main() {
                 assert(events.timeline("fork", "deploy", "2000-02-29", "").first->id == first.ids[1]);
                 auto live = events.timeline("main", "deploy", "", "");
                 assert(live.count == 2 && live.days == (live.last->id == first.ids[1] ? 2 : 1));
+                auto span = events.interval("main", "deploy/b", "deploy/a");
+                assert(span.days == (span.start.id == first.ids[1] ? -2 : -1));
             }
         });
         for (int i = 0; i < 30; ++i)

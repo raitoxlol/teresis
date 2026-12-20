@@ -17,6 +17,9 @@ _BUDGET = {"type": "integer", "minimum": 1, "maximum": 4096, "default": 4096,
 _K = {"type": "integer", "minimum": 1, "maximum": _READ["keys"]["maxItems"]}
 _FIELDS = {
     "memory_sync": ("Read pending corrections and the current version.", {}),
+    "memory_interval": ("Calculate signed days from start_key to end_key in one snapshot. Both records "
+                        "need YYYY-MM-DD on line one. Use memory_read to verify.",
+                        {"start_key": _TEXT, "end_key": _TEXT}),
     "memory_timeline": ("Count live keys under scope/ with one event per key and YYYY-MM-DD on line one. "
                         "Start is inclusive, end exclusive. Returns a snapshot, with no read receipt.",
                         {"scope": _TEXT}),
@@ -108,6 +111,10 @@ the identical call. A retry returns the original result. Sync again before relyi
             data = dict(suggestions=[dict(key=h.key, exact=h.exact, depth=h.depth,
                                           support=h.support, latest=h.latest)
                                      for h in store.suggest(_text(args["key"]))])
+        elif name == "memory_interval":
+            interval = store.interval(_text(args["start_key"]), _text(args["end_key"]))
+            data = dict(revision=interval.revision, days=interval.days,
+                        start=_event(interval.start), end=_event(interval.end))
         elif name == "memory_timeline":
             if "since" in args and type(args["since"]) is not int:
                 raise ValueError("expected an integer comparison revision")
