@@ -1,5 +1,8 @@
 # Agent engine evaluation
 
+These are the initial results before mapped vectors and compaction. See
+the [follow-up evaluation](agent_followup.md) for the current build.
+
 The [C++ agent journal](../docs/agent-engine.md) is opt-in. Keep the current
 defaults. The [frozen plan](agent_engine_protocol.md) separates finding
 evidence, using it to repair code and safely publishing work.
@@ -117,7 +120,7 @@ The biggest costs are recovery and memory. The journal still replays
 transactions, repacks source vectors and rebuilds document, dependency,
 branch and retry state. Peak RSS includes the mapped journal during recovery.
 File size includes original float vectors and appended term checkpoints.
-Unbounded retained history remains a reason to avoid a default switch.
+The [follow-up](agent_followup.md) adds explicit retention and mapped vector recovery.
 
 ## Reproduce
 

@@ -86,6 +86,50 @@ results are outside that guarantee. A caller needing completeness must
 recheck its search. A read receipt is scoped by the open file, branch and
 session. Keep those together with the revision.
 
+## Combine wording and meaning
+
+BM25 gives more weight to distinctive query words. This helps with a
+specific file name or an error code. An embedding is a list of numbers
+that a model uses to represent meaning. It can connect “car repair” with
+“automobile maintenance”. It can also return unrelated neighbors.
+
+With a local Ollama model already installed, start a new journal with
+
+```sh
+teresis agent --db search.agent --session planner --embed-model all-minilm
+```
+
+This sends new published text and search queries to the Ollama service on
+127.0.0.1, port 11434. Use an installed local model and a service you trust.
+The client bypasses proxies and rejects redirects. Without the flag the
+server uses expanded text alone. An unavailable encoder fails the operation.
+Retried publications with retained results work even when the encoder is down.
+
+In Python, pass a named embedder to have the store encode writes and queries.
+
+```python
+from teresis.agent_store import AgentStore, Entry
+from teresis.embed import OllamaEmbedder
+
+encoder = OllamaEmbedder("all-minilm", "http://127.0.0.1:11434", no_redirect=True)
+with AgentStore("example.agent", embedder=encoder) as store:
+    store.write("import", [Entry("shop", "Automobile maintenance is due")])
+    print([r.key for r in store.recall("car repair")])
+```
+
+`recall` runs expanded text retrieval and vector search over the same view.
+Each ranking contributes 1 / (60 + rank) for each of its first k results.
+A hit on both lists gets both contributions. Equal scores favor the earlier
+record ID. This can demote a good exact match. Use `search(text, expanded=True)`
+for the text-only control. The MCP server uses `recall` for `memory_find`.
+
+The first vector binds a file to its dimension and model name. Keep the
+model weights fixed. Model names alone cannot detect a tag changing upstream.
+Hand-supplied vectors use a separate unnamed space. Do not mix them with
+automatically generated vectors. Old text-only records remain searchable
+by words. Enabling embeddings only encodes future writes. Existing histories
+are never sent to a provider for automatic backfill.
+
 ## Retrieval and storage
 
 * `search(text)` uses BM25. `expanded=True` applies Teresis's native query
@@ -107,18 +151,47 @@ session. Keep those together with the revision.
   next write. A damaged complete frame fails closed. The journal assumes
   local filesystem locking and working fsync. Never replace or edit a live
   journal. Open a separate handle after a process fork.
-* `checkpoint()` appends term frequencies for records added since the last
-  checkpoint. It does not rewrite the journal. Recovery verifies the mapped
-  file and reconstructs all branches, sessions, request outcomes and vectors.
-  Checkpoints skip retokenization for covered records. They increase disk
-  usage. Live readers follow committed frames and share unchanged bitmap
-  pages across views. A single handle permits concurrent reads when caught
-  up. Writers and tail replay take an exclusive handle lock.
+* `checkpoint()` appends incremental term frequencies and packed int8
+  vectors. Recovery validates checksums, reconstructs branch and session
+  state and scores covered vectors directly from the mapped file. The
+  reader can release read-only command pages after verification and replay.
+  Older term-only segments still work. They require repacking their vectors.
+  Writers and tail replay take an exclusive handle lock. Caught-up readers
+  share the handle and unchanged bitmap pages.
 
-History, receipt state, retry outcomes and checkpoints have no retention
-limit yet. The journal stores source vectors as float32 for exact request
-comparison and packs them to int8 in memory. Reopen still scales with history.
-There is no background compaction, physical erasure, access-control layer
-or authenticated storage. This remains an experimental backend. See the
-[acceptance plan](../bench/agent_engine_protocol.md) and
-[measurements](../bench/agent_engine_results.md).
+## Limit revision history
+
+History stays available until explicit maintenance. To keep the most recent
+1000 journal revisions, stop old clients, take a backup and run
+
+```sh
+teresis agent-compact --db team.agent --keep-revisions 1000
+```
+
+Python applications can call `store.compact(keep_revisions=1000)`. The return
+value is the oldest readable revision, or zero for an empty store. A revision
+is one committed frame, including reads, acknowledgments and checkpoint
+segments. The window advances on each maintenance run. Between runs the file
+continues to grow.
+
+Compaction replaces the file atomically after flushing a complete snapshot
+under the writer lease. It also flushes the directory. The calling Python
+handle reopens automatically. Other handles must reopen. Use one local path
+without hard links. Upgrade all processes before writing new checkpoints,
+using named embeddings or compacting. Older experimental builds cannot read
+the new frames safely. A failed operation after replacement can leave the new
+file installed. Reopen and verify before retrying.
+
+Compaction preserves stable IDs, live branches including sealed ones, fork
+bases needed for merge decisions, observed evidence and pending corrections.
+Old read revisions expire. An old request ID stays reserved even when its
+result has expired. Sync and reconsider the operation before issuing a fresh
+request. Within the window the original reply remains available.
+
+This limits historical views and unreferenced record bodies. Current data,
+keys, branch and session metadata, pinned evidence and reserved IDs can
+still grow. Allow space for both files and memory for the replacement
+snapshot. Compaction drops old posting checkpoints. Call `checkpoint()`
+again for faster subsequent opens. There is no physical erasure guarantee,
+branch access control or authenticated storage. See the [follow-up
+measurements](../bench/agent_followup.md) and [initial evaluation](../bench/agent_engine_results.md).

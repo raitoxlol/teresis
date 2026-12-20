@@ -1,0 +1,8 @@
+{"scale": 50000, "engine": "new", "action": "open", "open_ms": 379.56, "open_peak_mib": 167.05, "bytes": 157281530}
+{"scale": 50000, "engine": "new", "action": "open", "open_ms": 363.39, "open_peak_mib": 165.87, "bytes": 157281530}
+{"scale": 50000, "engine": "new", "action": "open", "open_ms": 470.11, "open_peak_mib": 166.99, "bytes": 157281530}
+{"scale": 50000, "engine": "new", "action": "compare", "open_ms": 466.22, "open_peak_mib": 165.83, "checked": 1800, "bytes": 157281530}
+{"scale": 250000, "engine": "new", "action": "open", "open_ms": 1751.94, "open_peak_mib": 662.26, "bytes": 788660893}
+{"scale": 250000, "engine": "new", "action": "open", "open_ms": 1888.69, "open_peak_mib": 662.01, "bytes": 788660893}
+{"scale": 250000, "engine": "new", "action": "open", "open_ms": 1564.71, "open_peak_mib": 662.11, "bytes": 788660893}
+{"scale": 250000, "engine": "new", "action": "compare", "open_ms": 2617.54, "open_peak_mib": 661.71, "checked": 1800, "bytes": 788660893}

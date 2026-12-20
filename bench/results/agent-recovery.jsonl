@@ -1,0 +1,20 @@
+{"scale": 50000, "engine": "old", "action": "checkpoint", "open_ms": 1826.84, "open_peak_mib": 260.79, "indexed": 50000, "checkpoint_ms": 171.13, "bytes": 137681530}
+{"scale": 50000, "engine": "new", "action": "checkpoint", "open_ms": 1897.37, "open_peak_mib": 260.44, "indexed": 50000, "checkpoint_ms": 151.87, "bytes": 157281530}
+{"scale": 50000, "engine": "old", "action": "open", "open_ms": 1294.82, "open_peak_mib": 275.6, "bytes": 137681530}
+{"scale": 50000, "engine": "new", "action": "open", "open_ms": 291.43, "open_peak_mib": 277.42, "bytes": 157281530}
+{"scale": 50000, "engine": "old", "action": "open", "open_ms": 928.64, "open_peak_mib": 276.04, "bytes": 137681530}
+{"scale": 50000, "engine": "new", "action": "open", "open_ms": 341.36, "open_peak_mib": 277.2, "bytes": 157281530}
+{"scale": 50000, "engine": "old", "action": "open", "open_ms": 983.8, "open_peak_mib": 274.52, "bytes": 137681530}
+{"scale": 50000, "engine": "new", "action": "open", "open_ms": 338.97, "open_peak_mib": 276.05, "bytes": 157281530}
+{"scale": 50000, "engine": "old", "action": "compare", "open_ms": 855.14, "open_peak_mib": 274.64, "checked": 1800, "bytes": 137681530}
+{"scale": 50000, "engine": "new", "action": "compare", "open_ms": 317.11, "open_peak_mib": 277.5, "checked": 1800, "bytes": 157281530}
+{"scale": 250000, "engine": "new", "action": "checkpoint", "open_ms": 9009.91, "open_peak_mib": 1110.64, "indexed": 250000, "checkpoint_ms": 804.0, "bytes": 788660893}
+{"scale": 250000, "engine": "old", "action": "checkpoint", "open_ms": 8814.04, "open_peak_mib": 1104.46, "indexed": 250000, "checkpoint_ms": 761.72, "bytes": 690660893}
+{"scale": 250000, "engine": "new", "action": "open", "open_ms": 1583.84, "open_peak_mib": 1216.81, "bytes": 788660893}
+{"scale": 250000, "engine": "old", "action": "open", "open_ms": 4737.1, "open_peak_mib": 1202.54, "bytes": 690660893}
+{"scale": 250000, "engine": "new", "action": "open", "open_ms": 2245.1, "open_peak_mib": 1216.47, "bytes": 788660893}
+{"scale": 250000, "engine": "old", "action": "open", "open_ms": 3397.16, "open_peak_mib": 1204.05, "bytes": 690660893}
+{"scale": 250000, "engine": "new", "action": "open", "open_ms": 1665.52, "open_peak_mib": 1216.91, "bytes": 788660893}
+{"scale": 250000, "engine": "old", "action": "open", "open_ms": 4369.08, "open_peak_mib": 1202.79, "bytes": 690660893}
+{"scale": 250000, "engine": "new", "action": "compare", "open_ms": 1696.49, "open_peak_mib": 1216.64, "checked": 1800, "bytes": 788660893}
+{"scale": 250000, "engine": "old", "action": "compare", "open_ms": 4965.9, "open_peak_mib": 1202.62, "checked": 1800, "bytes": 690660893}
