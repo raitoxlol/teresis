@@ -1,0 +1,56 @@
+# Independent check of answer selection
+
+The first reader was fixed at `26a11c4` before the public answer run.
+On LongMemEval S it returned 4 correct answers, 8 wrong and 458 abstentions
+at the primary limit with conversation search. On DROP it returned 4
+correct (including date or scalar equivalents), 13 wrong and 9,519
+abstentions. These results are a reason to withhold an automatic answer
+tool. Do not edit that experiment to improve the published numbers.
+
+## A separate reader experiment
+
+Use [CoQA development](https://stanfordnlp.github.io/coqa/) as an independent
+check. The stories and questions were not used to design either reader.
+Keep all 7,983 questions in 500 stories. One unmodified story per journal.
+Ask each turn on its own. Supplying earlier reference answers would give
+the reader information it cannot obtain at runtime. The absence of history
+makes pronouns and follow-ups difficult. Use each human reference as a
+whole. Keep unknowns separate when all references say unknown. Report
+the same strict local match counts. This is not an official CoQA score.
+
+Freeze retrieval as measured. No new ranking variants, larger windows
+or outside text. At the primary limits, compare the existing reader and
+one alternative that starts from potential values in the returned text.
+Find spans with a recognizable type (dates, named phrases and quantities)
+before deciding which statement answers the question. Require a majority
+of the distinct subject words in the statement, including singular and
+inflected forms, and prefer the greatest overlap, then the smallest gap
+to those words. Reject ties between different equally supported values.
+Never turn a number of search matches into an event count. Support
+operations on dates using only explicit source anchors. Apply a single
+algorithm on every set. Do not optimize it on exposed scores or inspect
+individual reference answers to build rules.
+
+Test the new reader on invented cases and commit it before scoring.
+Run both with the same sources on CoQA, DROP, LongMemEval S and M.
+The last three are exposed. Keep all losses. Report matched positive
+answers, errors, abstentions and false answers to unknowns. The new
+reader can be considered for an experimental agent API only if it
+answers more correctly than incorrectly on each set, increases the
+number correct over the first reader on CoQA and both LongMemEval
+sets, and makes no additional false answers on unknowns. Otherwise
+publish both in the benchmark only. Exact journal operations and
+conversation search remain independently usable.
+
+## Changes between event collections
+
+An agent needs to distinguish a correction at a stable key from an
+additional event. Test changes between two retained revisions at the
+same collection and date bounds, distinguishing arrivals, removals and
+edits. A date crossing a boundary changes membership. A replacement
+inside a window counts as an edit even if only the description changed.
+Apply a separate synthetic correction to the real commit histories.
+Import author dates first, then correct them to committer dates by
+stable commit key. Check monthly changes and the complete collection
+against independent SQL sets. Keep this simulation separate from
+unmodified event histories and free-text answers.
