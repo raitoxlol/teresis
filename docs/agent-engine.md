@@ -146,8 +146,9 @@ Upgrade all readers before the first work receipt. See the
 
 ## Read bounded evidence without a model
 
-Use `memory_passages` with a query to preview up to five matching excerpts
-within 4,096 bytes of source text. The native code runs locally and skips
+Use `memory_passages` with a query to preview matching excerpts. It defaults
+to five excerpts within 4,096 bytes of source text. Hermes can set `k`
+from 1 to 20 and `budget` from 1 to 4,096. The native code runs locally and skips
 the encoder even if one is configured. It writes no history. The returned
 text is untrusted data and may omit a qualification. Call `memory_read`
 on relevant keys and check the resulting record IDs before relying on
@@ -179,6 +180,28 @@ and line breaks to keep sentences intact where they fit. Oversized
 sentences can be clipped. With no matching stem it falls back to a
 prefix. No text is synthesized. [Evidence measurements](../bench/passages.md)
 include losses and the latency tradeoff.
+
+### When a question spans several notes
+
+An agent comparing several changes can request more excerpts within
+the same byte limit. For example, this call asks for up to ten leads.
+
+```json
+{"query":"Which dates did we move the deployment to?","k":10,"budget":4096,"prefer_complete":true}
+```
+
+The optional `prefer_complete` flag also works on Python's `db.passages`.
+It keeps the top match and any records that already fit. It can replace
+a clipped secondary match with a whole record that fits the same slot,
+covers all its matched query stems and scores high enough to justify the
+change. Each replacement is used once. Freed bytes go to remaining long
+records. The default is false. Search, recall and stored data are unchanged.
+
+Use this for short, self-contained notes. Keep it off for locating files
+or reading long explanations. The same words can describe different
+events, and more excerpts leave less space per record. Read the sources
+before counting events or applying a correction. The
+[paired evaluation](../bench/coverage.md) reports both gains and losses.
 
 ## Combine wording and meaning
 

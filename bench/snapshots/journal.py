@@ -3,6 +3,7 @@ import argparse
 import gzip
 from itertools import groupby
 import json
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -15,6 +16,14 @@ from teresis.agent_store import AgentStore, Entry
 
 def search(db, row, revision, passages=None):
     question = row["problem_statement"].encode().translate(ASCII).decode()
+    if passages == "cost":
+        # Negative control from the coverage study. Only paths are graded.
+        hits = db.search(question, at=revision, expanded=True, k=50)
+        if hits:
+            share = 4096 // min(5, len(hits))
+            hits[1:] = sorted(hits[1:], reverse=True, key=lambda h:
+                              h.score * math.sqrt(min(1, share / len(h.text.encode()))))
+        return [(r.key, r.id, r.score) for r in hits[:5]]
     if passages:
         hits = db.passages(question, at=revision, k=5, budget=4096, prefer_complete=passages == "complete")
         return [(r.key, r.id, (r.offset, len(r.text.encode()))) for r in hits]
@@ -79,7 +88,7 @@ if __name__ == "__main__":
     parser.add_argument("work", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--grade", action="store_true")
-    parser.add_argument("--passages", choices=("current", "complete"))
+    parser.add_argument("--passages", choices=("current", "cost", "complete"))
     args = parser.parse_args()
     if not args.grade:
         with args.output.open("w") as out:

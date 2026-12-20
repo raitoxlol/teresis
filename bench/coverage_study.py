@@ -152,12 +152,12 @@ def span_tasks(path):
                                              for qid, q, gold, spans, _ in tasks]
 
 
-def choose(pool, groups, sizes, mode):
+def choose(pool, groups, sizes, mode, k=K, budget=BUDGET):
     if not pool:
         return []
     taken = [pool[0][0]]
     counts = Counter([groups[taken[0]]])
-    share = BUDGET // min(K, len(pool))
+    share = budget // min(k, len(pool))
 
     def utility(item):
         i, score = item
@@ -170,7 +170,7 @@ def choose(pool, groups, sizes, mode):
             score /= 1 + seen
         return score
 
-    while len(taken) < min(K, len(pool)):
+    while len(taken) < min(k, len(pool)):
         i, _ = max((hit for hit in pool if hit[0] not in taken), key=utility)
         taken.append(i)
         counts[groups[i]] += 1
@@ -188,9 +188,9 @@ def expand(doc, start, length, limit):
     return lo, hi-lo
 
 
-def excerpts(selector, docs, query, ordered, fill=False):
+def excerpts(selector, docs, query, ordered, fill=False, budget=BUDGET):
     limits = [0] * len(ordered)
-    budget, left = BUDGET, len(ordered)
+    left = len(ordered)
     for size, pos in sorted((len(docs[i]), pos) for pos, i in enumerate(ordered)):
         limits[pos] = min(size, budget // left)
         budget -= limits[pos]
@@ -200,27 +200,25 @@ def excerpts(selector, docs, query, ordered, fill=False):
             for i, (a, n), limit in zip(ordered, windows, limits, strict=True) if n]
 
 
-def retrieve(db, selector, docs, groups, query, spans):
-    live = db.passages(query, k=K, budget=BUDGET)
-    baseline = [(h.id-1, h.offset, len(h.text.encode())) for h in live]
-    for h in live:
-        if not docs[h.id-1].startswith(h.text.encode(), h.offset):
-            raise ValueError('unfaithful passage')
-    ordered = [i for i, _, _ in baseline]
-    if excerpts(selector, docs, query, ordered) != baseline:
-        raise ValueError('selector drift')
-    results = dict(current=baseline, fill=excerpts(selector, docs, query, ordered, True))
-    if not spans:
-        pool = [(h.id-1, h.score) for h in db.recall(query, k=50)]
-        if [i for i, _ in pool[:K]] != ordered:
-            raise ValueError('ranking drift')
+def controls(db, selector, docs, sizes, groups, query, dataset, budgets):
+    # Reconstruct the rejected policies outside the product. The native
+    # default must agree with the reference selector at each budget.
+    pool = [(h.id-1, h.score) for h in db.recall(query, k=50)]
+    for n, (k, budget) in enumerate(budgets):
+        suffix = f'_{k}_{budget}' if n else ''
+        ordered = [i for i, _ in pool[:k]]
+        yield 'current' + suffix, k, budget, excerpts(selector, docs, query, ordered, budget=budget)
+        ids = choose(pool, groups, sizes, 'cost', k, budget)
+        yield 'cost' + suffix, k, budget, excerpts(selector, docs, query, ids, budget=budget)
+    if dataset in ('lme', 'hotpot', 'locomo', 'squad'):
+        ordered = [i for i, _ in pool[:K]]
+        yield 'fill', K, BUDGET, excerpts(selector, docs, query, ordered, fill=True)
+    if dataset in ('lme', 'hotpot', 'locomo'):
         plain = [h.id-1 for h in db.search(query, k=K)]
-        results['bm25'] = excerpts(selector, docs, query, plain)
-        sizes = [len(d) for d in docs]
-        for mode in ('distinct', 'diverse', 'cost', 'both'):
+        yield 'bm25', K, BUDGET, excerpts(selector, docs, query, plain)
+        for mode in ('distinct', 'diverse', 'both'):
             ids = choose(pool, groups, sizes, mode)
-            results[mode] = excerpts(selector, docs, query, ids)
-    return results
+            yield mode, K, BUDGET, excerpts(selector, docs, query, ids)
 
 
 def contains(q, groups, i, doc, start=0, length=None):
@@ -297,9 +295,8 @@ def native_pair(db, query, docs, k, budget, reverse):
 
 def run(source, dataset):
     from teresis.agent_store import AgentStore, Entry
-    controls = dataset in ('lme', 'locomo', 'hotpot', 'squad')
-    if controls:
-        from _coverage_focus import Selector
+    from _coverage_focus import Selector
+
     budgets = [(K, BUDGET)]
     if dataset in ('lme', 'lme-m', 'locomo'):
         budgets.extend([(5, 960), (5, 4096), (10, 4096)])
@@ -307,7 +304,8 @@ def run(source, dataset):
         budgets.append((5, 4096))
     for batch, (texts, groups, tasks) in enumerate(source):
         docs = [s.encode() for s in texts]
-        selector = Selector(texts) if controls else None
+        sizes = [len(d) for d in docs]
+        selector = Selector(texts)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'study.agent'
             with AgentStore(path) as db:
@@ -324,14 +322,13 @@ def run(source, dataset):
                         for name, (windows, us) in pair.items():
                             label = f'{name}_{k}_{budget}' if n else name
                             methods[label] = dict(grade(q, docs, groups, windows, k, budget), us=us)
-                    if selector is not None:
-                        lists = retrieve(db, selector, docs, groups, q.query, dataset == 'squad')
-                        for name, windows in lists.items():
-                            if name in methods:
-                                if methods[name]['windows'] != windows:
-                                    raise ValueError(f'prototype mismatch for {name}')
-                            else:
-                                methods[name] = grade(q, docs, groups, windows)
+                    alternatives = controls(db, selector, docs, sizes, groups, q.query, dataset, budgets)
+                    for name, k, budget, windows in alternatives:
+                        if name in methods:
+                            if methods[name]['windows'] != windows:
+                                raise ValueError(f'prototype mismatch for {name}')
+                        else:
+                            methods[name] = grade(q, docs, groups, windows, k, budget)
                     yield dict(id=q.qid, kind=q.kind, group=batch, absent=q.absent, support=sorted(q.support),
                                anywhere=any(contains(q, groups, i, d) for i, d in enumerate(docs)), methods=methods)
 
@@ -356,6 +353,13 @@ def report(path):
         if any(times):
             metrics.append('us ' + '/'.join(str(times[math.ceil(len(times)*p)-1]) for p in (.5, .95)))
         print(method, *metrics)
+        if 'strict' in rows[0]['methods'][method]:
+            # Diagnostic only. Question categories never enter the selector.
+            intact = [x for x in rows if x['methods'][method]['intact']]
+            missing = sum(not x['methods'][method]['all'] for x in rows)
+            absent = Counter(x['kind'] for x in intact if not x['anywhere'])
+            print('  missing turns', missing, 'clipped only', len(rows)-missing-len(intact),
+                  'intact without literal reference', sum(absent.values()), dict(sorted(absent.items())))
 
 
 if __name__ == '__main__':
