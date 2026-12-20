@@ -37,3 +37,30 @@ class Checks(unittest.TestCase):
             out = grade(ranker, Obj(query="q", absent=False), hits, ["a"])
             self.assertEqual(out["answer"], "abstain")
             validate(dict(windows=[[0, 0, 1]] if value else [], ranked=out), False, {(0, 7): (10, 10)})
+
+    def test_eligibility_uses_the_same_whole_answer_grader(self):
+        from .eligibility import possible
+        from bench.reasoning.answers import mark
+
+        values = ["", "only part", "5 weeks", "-3", "€4", "June 3, 2022", "10%", "X-Ray", "東"]
+        for refs in (["part"], ["five weeks"], ["5"], ["2022-06-03"], ["4"], ["10"], ["X-ray"], ["東"], []):
+            for items in [values, *([v] for v in values)]:
+                targets = {"exact", "equivalent"}
+                expected = any(mark(value, refs, False) in targets for value in items)
+                self.assertEqual(possible(items, refs), expected)
+
+    def test_reachability_cannot_award_ineligible_or_unseen_words(self):
+        from .eligibility import inspect
+
+        q = Obj(query="How many bags did Mia pack?", absent=False)
+        hit = Obj(id=6, text="Intro. Mia packed 71 bags for the trip.", offset=74, source_bytes=113)
+        saved = dict(evidence=[[5, 92, 2]], answer="abstain", proposal="exact")
+        self.assertEqual(inspect(q, [hit], ["71"], saved), "declined")
+        self.assertEqual(inspect(q, [hit], ["71"], dict(saved, answer="exact")), "answered")
+        saved["proposal"] = "wrong"
+        self.assertEqual(inspect(q, [hit], ["a crane"], saved), "unavailable")
+        self.assertEqual(inspect(q, [hit], ["71 bags"], saved), "missed")
+        with self.assertRaises(ValueError):
+            inspect(q, [hit], ["71"], saved)
+        with self.assertRaises(ValueError):
+            inspect(q, [hit], ["71"], dict(saved, evidence=[[5, 1, 2]]))

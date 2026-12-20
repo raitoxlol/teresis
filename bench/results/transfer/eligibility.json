@@ -1,0 +1,32 @@
+{
+  "lme": {
+    "all": {
+      "answered": 12,
+      "declined": 36,
+      "missed": 93,
+      "unavailable": 329,
+      "unknown": 30
+    },
+    "complete": {
+      "answered": 12,
+      "declined": 25,
+      "missed": 65,
+      "unavailable": 153
+    }
+  },
+  "lme-m": {
+    "all": {
+      "answered": 14,
+      "declined": 28,
+      "missed": 88,
+      "unavailable": 340,
+      "unknown": 30
+    },
+    "complete": {
+      "answered": 14,
+      "declined": 21,
+      "missed": 53,
+      "unavailable": 114
+    }
+  }
+}
