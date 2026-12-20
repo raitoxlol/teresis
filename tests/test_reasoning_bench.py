@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 
 from bench.reasoning.answers import grade, mark, windows
-from bench.reasoning.audit import compare as compare_runs, validate_questions
+from bench.reasoning.audit import compare as compare_runs, validate_evidence, validate_questions
 from bench.reasoning.retrieval import compare, speaker
 
 
@@ -27,6 +27,22 @@ class ReasoningBenchTests(unittest.TestCase):
         methods["both"]["windows"] *= 2
         with self.assertRaises(ValueError):
             validate_questions(name, rows)
+
+    def test_audit_links_each_answer_to_its_own_excerpts(self):
+        question = dict(id="q", absent=False, k=10, budget=4096)
+        source = dict(**question, support=[7], methods={"pair": {"windows": [[7, 5, 12]]}})
+        grade = dict(answer="exact", copy="wrong", operation="date", reason="", cited=[7], overlap=True)
+        result = dict(**grade, size=12, spans=grade.copy())
+        row = dict(**question, methods={"pair": result})
+        validate_evidence("lme", [row], [source])
+        for change in (dict(cited=[8]), dict(overlap=False), dict(size=14), dict(answer="abstain"),
+                       dict(spans={**grade, "cited": [9]}), dict(spans=None)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                validate_evidence("lme", [{**row, "methods": {"pair": {**result, **change}}}], [source])
+        with self.assertRaises(ValueError):
+            validate_evidence("lme", [row], [{**source, "id": "other"}])
+        with self.assertRaises(ValueError):
+            validate_evidence("lme", [{**row, "absent": True}], [{**source, "absent": True}])
 
     def test_matching_is_whole_answer_and_preserves_units_and_precision(self):
         self.assertEqual(mark("  On Call.", ["on call"], False), "exact")

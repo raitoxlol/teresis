@@ -1,5 +1,6 @@
 """Check the recorded counts and compare every non-timing field with a replay."""
 import argparse
+from collections import Counter
 import gzip
 import json
 from pathlib import Path
@@ -7,7 +8,7 @@ from statistics import median
 
 from .data import EXPECTED, RECALL
 from .live import summary
-from .retrieval import LIMITS
+from .retrieval import LIMITS, NAMES
 
 EVENT_ROWS = {"projects": 633, "corrections": 633, "intervals": 38099, "live": 30095}
 CLOCKS = {"us", "read_ns", "write_ns"}
@@ -59,6 +60,53 @@ def validate_questions(name, rows):
                 raise ValueError(f"{name} exceeded byte budget")
 
 
+def validate_evidence(dataset, answers, retrieval=None):
+    """Recheck the stored grades and citations without opening the source text."""
+    single = dataset in ("drop", "coqa")
+    if single != (retrieval is None):
+        raise ValueError(f"{dataset} requires its own source format")
+    for a, r in zip(answers, answers if single else retrieval, strict=True):
+        if any(a[k] != r[k] for k in ("id", "k", "budget", "absent")):
+            raise ValueError(f"{dataset} mismatched question")
+        support = {0} if single else set(r["support"])
+        for mode, m in a["methods"].items():
+            if single:
+                available = {0} if m["size"] else set()
+            else:
+                windows = r["methods"][mode]["windows"]
+                if m["size"] != sum(n for _, _, n in windows):
+                    raise ValueError(f"{dataset} changed excerpt size")
+                available = {doc for doc, _, _ in windows}
+            if dataset in RECALL:
+                continue  # No short-answer labels in the trace sets.
+            readers = [m]
+            if (a["k"], a["budget"]) == LIMITS[0]:
+                readers.append(m.get("spans"))
+            allowed = {"abstain", "wrong"} if a["absent"] else {"abstain", "wrong", "exact", "equivalent"}
+            for reader in readers:
+                if not reader:
+                    raise ValueError(f"{dataset} missing reader")
+                cited = set(reader["cited"])
+                declined = reader["answer"] == "abstain"
+                if (reader["answer"] not in allowed or reader["copy"] not in allowed or
+                        (declined and reader["copy"] != "abstain") or bool(reader["reason"]) != declined or
+                        bool(cited) == declined or not cited <= available or reader["overlap"] != bool(cited & support)):
+                    raise ValueError(f"{dataset} inconsistent answer or citation")
+
+
+def intact_answers(answers, retrieval):
+    """After scoring, separate incomplete sources from failures to use complete ones."""
+    for mode in ("original", "pair", "both"):
+        outcomes = Counter(
+            a["methods"][mode]["spans"]["answer"]
+            for a, r in zip(answers, retrieval, strict=True)
+            if not a["absent"] and (a["k"], a["budget"]) == LIMITS[0] and r["methods"][mode]["intact"]
+        )
+        print(NAMES[mode], "with every source in full", sum(outcomes.values()),
+              "correct", outcomes["exact"] + outcomes["equivalent"],
+              "wrong", outcomes["wrong"], "declined", outcomes["abstain"])
+
+
 def audit(root, replay=None):
     def check(name):
         data = load(root, name)
@@ -68,10 +116,15 @@ def audit(root, replay=None):
         return data
 
     for dataset in EXPECTED:
-        kinds = ["answers"] if dataset in {"drop", "coqa"} else ["answers", "retrieval"]
-        for kind in kinds:
-            name = f"{kind}/{dataset}"
-            validate_questions(name, check(name))
+        answers = check(f"answers/{dataset}")
+        validate_questions(f"answers/{dataset}", answers)
+        retrieval = None
+        if dataset not in {"drop", "coqa"}:
+            retrieval = check(f"retrieval/{dataset}")
+            validate_questions(f"retrieval/{dataset}", retrieval)
+        validate_evidence(dataset, answers, retrieval)
+        if dataset in ("lme", "lme-m"):
+            intact_answers(answers, retrieval)
     for name, size in EVENT_ROWS.items():
         rows = check(name)
         if len(rows) != size or any(r["correct"] is not True for r in rows):
