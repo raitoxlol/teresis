@@ -54,3 +54,21 @@ Import author dates first, then correct them to committer dates by
 stable commit key. Check monthly changes and the complete collection
 against independent SQL sets. Keep this simulation separate from
 unmodified event histories and free-text answers.
+
+## Live journal and elapsed days
+
+The monthly queries above reuse an immutable collection. Check the cost
+when a write changes that view before **every** read. Use all commits in
+the same three repositories in reverse topological order, from roots to
+tips. One fresh journal per repository. After each individual synced write,
+ask for that commit's entire UTC calendar month so far, verifying endpoints,
+counts and elapsed days against SQLite. Use backed storage, with the same
+sync and validation paths for both versions. Keep write timings separate
+from the timeline call. Report three paired runs in alternating order, the
+distribution of latencies and errors. Do not count the grader as engine work.
+
+Also check signed elapsed days between two named live events. For each
+commit and each of its parents, measure parent to child, including merges,
+equal timestamps and clocks that run backwards. Require the correct source
+IDs, days and direction. Compare with SQL over the original Unix timestamps.
+These are generated tasks with exact inputs, independent of language QA.
