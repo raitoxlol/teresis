@@ -10,10 +10,11 @@ from ._mmap_native import AgentResult as Result, AgentStatus as Status, AgentSug
 from ._mmap_native import AgentPassage as Passage
 from ._mmap_native import AgentTimeline as Timeline, AgentEvent as Event, AgentInterval as Interval
 from ._mmap_native import AgentResolution as Resolution, AgentStep as Step, AgentReport as Report
+from ._mmap_native import AgentRelationBatch as RelationBatch
 from .embed import Embedder
 
 __all__ = ["AgentStore", "Entry", "Record", "Result", "Status", "Suggestion", "Passage", "Timeline", "Event", "Interval",
-           "Resolution", "Step", "Report"]
+           "Resolution", "Step", "Report", "RelationBatch"]
 
 
 class AgentStore:
@@ -73,6 +74,25 @@ class AgentStore:
         if isinstance(relations, (str, bytes)):
             raise TypeError("pass a sequence of relations")
         return self._open().resolve(self.branch, scope, subject, relations, at)
+
+    def resolve_many(self, scope: str, subjects: Sequence[str], relations: Sequence[str], *,
+                     at: int = 0) -> RelationBatch:
+        """Track a fixed list of subjects at one revision. Initially every answer is new.
+
+        Both .answers and .changes return {subject: (status, value)}. These are
+        previews. For proof IDs call resolve on the same path at batch.revision.
+        """
+        if isinstance(subjects, (str, bytes)) or isinstance(relations, (str, bytes)):
+            raise TypeError("pass sequences of subjects and relations")
+        return self._open().resolve_many(self.branch, scope, subjects, relations, at)
+
+    def refresh(self, prior: RelationBatch, *, at: int = 0) -> RelationBatch:
+        """Recheck changed evidence on the same open branch, leaving prior intact.
+
+        Changes include equal answers with new evidence and newly available
+        records. Only endpoints count. Rebuild after compaction or reopening.
+        """
+        return self._open().refresh(self.branch, prior, at)
 
     def interval(self, start_key: str, end_key: str, *, at: int = 0) -> Interval:
         """Signed calendar days from one live event key to another in the same view.

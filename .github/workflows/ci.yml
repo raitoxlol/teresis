@@ -83,7 +83,7 @@ jobs:
           fi
           python -W error::ResourceWarning -m unittest discover -s tests -p 'test_mmap*.py' -v
           python -W error::ResourceWarning -m unittest discover -s tests -p 'test_episodic_store.py' -v
-          python -W error::ResourceWarning -m unittest discover -s tests -p 'test_agent_store.py' -v
+          python -W error::ResourceWarning -m unittest discover -s tests -p 'test_agent*.py' -v
 
   package:
     runs-on: ubuntu-latest

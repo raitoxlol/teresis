@@ -2,8 +2,8 @@
 import unittest
 from types import SimpleNamespace as Obj
 
-from .evaluate import grade
-from .report import met, validate
+from bench.cases.evaluate import grade
+from bench.cases.report import met, validate
 
 
 class Cases(unittest.TestCase):

@@ -47,6 +47,18 @@ void bind_agent(py::module_& m) {
         .def_readonly("keys", &Resolution::keys)
         .def_readonly("inputs", &Resolution::inputs)
         .def_readonly("steps", &Resolution::steps);
+    auto decisions = [](const RelationBatch& batch, bool changes_only) {
+        py::dict out;
+        for (std::size_t i = 0; i < batch.size(); ++i)
+            if (!changes_only || batch.changed(i))
+                out[py::str(batch.subject(i))] = py::make_tuple(batch.status(i), batch.value(i));
+        return out;
+    };
+    py::class_<RelationBatch>(m, "AgentRelationBatch")
+        .def_property_readonly("revision", &RelationBatch::revision)
+        .def_property_readonly("since", &RelationBatch::since)
+        .def_property_readonly("answers", [decisions](const RelationBatch& batch) { return decisions(batch, false); })
+        .def_property_readonly("changes", [decisions](const RelationBatch& batch) { return decisions(batch, true); });
     py::class_<Event>(m, "AgentEvent")
         .def_readonly("id", &Event::id)
         .def_readonly("key", &Event::key)
@@ -114,6 +126,8 @@ void bind_agent(py::module_& m) {
         .def("get", &Store::get, Release{})
         .def("timeline", &Store::timeline, Release{})
         .def("resolve", &Store::resolve, Release{})
+        .def("resolve_many", &Store::resolve_many, Release{})
+        .def("refresh", &Store::refresh, Release{})
         .def("interval", &Store::interval, Release{})
         .def("conversation", &Store::conversation, py::arg("branch"), py::arg("query"), py::arg("k"),
              py::arg("budget"), py::arg("at"), py::arg("speaker_first") = false, Release{})

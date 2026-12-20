@@ -59,7 +59,8 @@ inline Entry declare(Text scope, Text subject, Text relation, const std::vector<
 
 // The lookup returns pointers into one immutable view. Only the copied
 // proof survives the read lock. No additional index or journal format.
-template<class Lookup>
+enum class Detail { proof, summary };
+template<Detail detail = Detail::proof, class Lookup>
 Resolution follow(Revision at, Text scope, Text subject, const std::vector<std::string>& path, Lookup lookup) {
     if (path.empty() || path.size() > limit/2) throw std::invalid_argument("expected 1 to 50 relations");
     for (const auto& part : path) field(part);
@@ -74,12 +75,14 @@ Resolution follow(Revision at, Text scope, Text subject, const std::vector<std::
     std::size_t remaining = limit;
     for (const auto& relation : path) {
         auto k = key(scope, subject, relation);
-        const auto* rule = lookup(k);
         if (!remaining) throw std::invalid_argument("resolution exceeds 100 evidence records");
         --remaining;
-        const Id id = rule ? rule->id : 0;
-        include(k, id);
-        auto& step = result.steps.emplace_back(Step{id, std::move(k), std::string(subject), relation, {}});
+        const auto* rule = lookup(k);
+        if constexpr (detail == Detail::proof) {
+            const Id id = rule ? rule->id : 0;
+            include(k, id);
+            result.steps.push_back({id, std::move(k), std::string(subject), relation, {}});
+        }
         if (!rule) { result.status = "missing"; break; }
         Text list = rule->text;
         if (!list.starts_with(marker)) throw std::invalid_argument("invalid relation declaration");
@@ -101,9 +104,12 @@ Resolution follow(Revision at, Text scope, Text subject, const std::vector<std::
                 if (value.empty()) value = record->text;
                 else if (value != record->text) result.status = "conflict";
             }
-            const Id source_id = record ? record->id : 0;
-            include(address, source_id);
-            step.reports.push_back({source_id, std::move(address), record ? record->text : std::string{}});
+            if constexpr (detail == Detail::proof) {
+                const Id source_id = record ? record->id : 0;
+                include(address, source_id);
+                auto& reports = result.steps.back().reports;
+                reports.push_back({source_id, std::move(address), record ? record->text : std::string{}});
+            }
             if (end == Text::npos) break;
             list.remove_prefix(end+1);
         } while (true);
@@ -111,7 +117,7 @@ Resolution follow(Revision at, Text scope, Text subject, const std::vector<std::
         subject = value;
     }
     if (result.status == "resolved") result.value = subject;
-    else result.inputs.reset();
+    if (detail != Detail::proof || !result.value) result.inputs.reset();
     return result;
 }
 } // namespace teresis::agent::claims

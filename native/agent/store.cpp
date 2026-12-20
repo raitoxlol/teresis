@@ -9,6 +9,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <unordered_set>
 
 namespace teresis::agent {
 namespace {
@@ -96,6 +97,9 @@ void name(const std::string& value) {
 } // namespace
 
 struct Store::Impl {
+    // Never reuse a batch after close, compaction or opening a different
+    // journal with coincidentally identical revision and record numbers.
+    std::shared_ptr<const RelationBatch::Origin> origin = std::make_shared<RelationBatch::Origin>();
     Journal journal;
     std::unique_ptr<Journal::Mapping> mapping;
     std::shared_mutex mutex;
@@ -745,6 +749,98 @@ Resolution Store::resolve(const std::string& branch, const std::string& scope, c
             auto id = b.raw(key, at);
             return id && s.contains(view, id) ? &s.doc(id).record : nullptr;
         });
+    });
+}
+
+RelationBatch Store::resolve_many(const std::string& branch, const std::string& scope,
+                                  std::vector<std::string> subjects, const std::vector<std::string>& path,
+                                  Revision rev) {
+    require(!subjects.empty(), "expected at least one subject");
+    require(!path.empty() && path.size() <= claims::limit/2, "expected 1 to 50 relations");
+    claims::field(scope);
+    for (const auto& part : path) claims::field(part);
+    name(branch);
+    require(subjects.size() <= max_frame/(sizeof(std::string)+sizeof(RelationBatch::Row)), "batch too large");
+    std::unordered_set<std::string_view> seen;
+    for (const auto& subject : subjects) {
+        claims::field(subject);
+        require(seen.insert(subject).second, "expected distinct subjects");
+    }
+    auto query = std::make_shared<RelationBatch::Query>(impl_->origin, branch, scope, std::move(subjects), path);
+    return evaluate(std::move(query), nullptr, rev);
+}
+
+RelationBatch Store::refresh(const std::string& branch, const RelationBatch& prior, Revision rev) {
+    require(prior.query_ && prior.query_->owner == impl_->origin && prior.query_->branch == branch,
+            "batch belongs to another store or branch");
+    return evaluate(prior.query_, &prior, rev);
+}
+
+RelationBatch Store::evaluate(std::shared_ptr<const RelationBatch::Query> query, const RelationBatch* prior,
+                              Revision rev) {
+    auto& s = *impl_;
+    return s.transaction(false, [&] {
+        const auto at = s.horizon(rev);
+        const auto& b = s.branches.at(query->branch);
+        const auto view = b.at(at);
+        auto lookup = [&](const std::string& key) -> const Record* {
+            auto id = b.raw(key, at);
+            return id && s.contains(view, id) ? &s.doc(id).record : nullptr;
+        };
+        RelationBatch out;
+        out.query_ = query;
+        out.revision_ = at;
+        if (prior) {
+            require(prior->revision_ <= at, "batch is newer than the requested revision");
+            out.since_ = prior->revision_;
+        }
+        const auto n = query->subjects.size();
+        out.rows_.reserve(n);
+        if (prior) out.live_.reserve(prior->live_.size());
+        // Charge retained payload, not traversals. Never truncate a proof
+        // to fit a batch. Split large collections into separate questions.
+        std::size_t bytes = n*(sizeof(std::string)+sizeof(RelationBatch::Row));
+        std::size_t live = 0, absent = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto& subject = query->subjects[i];
+            bytes += subject.size();
+            const auto begin = out.absent_.size();
+            bool reuse = false;
+            if (prior) {
+                const auto& old = prior->rows_[i];
+                auto a = prior->live_.begin()+live, z = prior->live_.begin()+old.live_end;
+                auto p = prior->absent_.begin()+absent, q = prior->absent_.begin()+old.absent_end;
+                // IDs are immutable and a view has at most one live ID per
+                // key. A missing input has no ID, so check its key instead.
+                reuse = std::all_of(a, z, [&](Id id) { return s.contains(view, id); }) &&
+                        std::none_of(p, q, [&](const auto& k) { return lookup(k); });
+                if (reuse) {
+                    out.live_.insert(out.live_.end(), a, z);
+                    out.absent_.insert(out.absent_.end(), p, q);
+                    out.rows_.push_back({out.live_.size(), out.absent_.size(), old.value, old.conflict, false});
+                }
+                live = old.live_end;
+                absent = old.absent_end;
+            }
+            if (!reuse) {
+                // Record *all* lookups including a failed step. A conflict
+                // can clear and a missing report can arrive on a later edit.
+                auto record = [&](const auto& key) {
+                    const auto* hit = lookup(key);
+                    if (hit) out.live_.push_back(hit->id);
+                    else out.absent_.push_back(key);
+                    return hit;
+                };
+                auto answer = claims::follow<claims::Detail::summary>(at, query->scope, subject, query->relations, record);
+                out.rows_.push_back({out.live_.size(), out.absent_.size(), std::move(answer.value),
+                                     answer.status == "conflict", true});
+            }
+            if (out.value(i)) bytes += out.value(i)->size();
+            for (auto j = begin; j < out.absent_.size(); ++j)
+                bytes += sizeof(std::string)+out.absent_[j].size();
+            require(bytes+out.live_.size()*sizeof(Id) <= max_frame, "batch too large");
+        }
+        return out;
     });
 }
 

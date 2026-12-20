@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 import unittest
 
-from .evaluate import checked_grade
+from bench.relations.evaluate import checked_grade
 
 
 class GradingTests(unittest.TestCase):

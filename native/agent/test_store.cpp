@@ -70,6 +70,7 @@ int main() {
              Entry::relation("ops", "b", "owner", {"b/owner"}),
              Entry{"one", "a", {}, {}, false}, Entry{"two", "a", {}, {}, false},
              Entry{"a/owner", "Alice", {}, {}, false}, Entry{"b/owner", "invalid", {}, {}, false}}});
+        const auto baseline = db.resolve_many("main", "ops", {"api", "unknown"}, {"team", "owner"});
         std::atomic<bool> start{false};
         std::vector<std::thread> readers;
         for (int i = 0; i < 4; ++i) readers.emplace_back([&] {
@@ -77,6 +78,10 @@ int main() {
             for (int j = 0; j < 300; ++j) {
                 auto r = db.resolve("main", "ops", "api", {"team", "owner"});
                 assert(r.status == "resolved" && r.steps.size() == 2);
+                const auto updated = db.refresh("main", baseline, r.revision);
+                assert(updated.value(0) == r.value && updated.since() == seed.revision);
+                assert(updated.changed(0) == (r.revision != seed.revision) && !updated.changed(1));
+                assert(!updated.value(1) && baseline.value(0) == "Alice");
                 assert(r.inputs && r.inputs->size() == 5 && r.keys.size() == 5);
                 assert(r.steps[0].reports[0].text == r.steps[0].reports[1].text);
                 assert(r.value == (r.steps[1].subject == "a" ? "Alice" : "Bob"));

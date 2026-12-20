@@ -158,7 +158,54 @@ each declaration and repeated visits. Oversized or malformed declarations
 fail the call. MCP also applies its normal text checks. The journal format,
 ordinary search and existing write checks stay the same.
 
-[How the lookup was tested on package histories](../bench/relations/README.md)
+### Check many decisions after an update
+
+For a long-running Python agent, keep a batch of questions on the same
+open store and branch. Each question follows the same path from a
+different subject. This example starts with a missing source.
+
+```python
+from teresis.agent_store import AgentStore, Entry
+
+with AgentStore("builds.agent") as db:
+    db.write("setup", [
+        Entry.relation("release", "api", "version", ["linux", "mac"]),
+        Entry("linux", "2"),
+    ])
+    first = db.resolve_many("release", ["api", "cli"], ["version"])
+    assert first.answers["api"] == ("missing", None)
+
+    db.write("confirm", [Entry("mac", "2")])
+    current = db.refresh(first)
+    assert current.changes == {"api": ("resolved", "2")}
+    assert current.answers["cli"] == ("missing", None)
+    proof = db.resolve("release", "api", ["version"], at=current.revision)
+    assert proof.value == "2"
+```
+
+Use a fresh file for this example. Each batch is an immutable preview.
+The initial `changes` includes every subject. Refresh returns a new batch
+with `since` set to the earlier revision. It checks the IDs that were live
+and looks up the keys that were missing. Only questions with different
+evidence run again. A replacement with identical words still appears
+in `changes`, since any conclusion citing the old ID needs review. This
+compares two revisions. A key that appeared and disappeared between them
+can still be missing at both ends.
+
+Use `changes` to copy only affected decisions into Python. Use `answers`
+to copy the whole list. A batch creates no read receipt or session.
+Get a full proof for each decision you act on and follow the publication
+steps above. Revision zero means latest, including when the original
+batch was taken on an empty store. Rebuild the batch after reopening,
+compaction, switching stores or changing which subjects to track.
+
+Both calls hold a read lock for the batch. Split large batches to bound
+writer delay. Pass the same nonzero revision to all parts for a consistent
+view. Each subject must be unique. A batch fails if the estimated storage
+for subjects, rows, values, record IDs and missing keys exceeds 64 MiB.
+That limit excludes temporary allocations and the Python dictionaries.
+
+[How both lookups performed on package histories](../bench/relations/README.md)
 
 ## Count events and check dates
 

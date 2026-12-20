@@ -204,3 +204,103 @@ class RelationTests(unittest.TestCase):
                 got = db.resolve("graph", origin, path, at=at)
                 self.assertEqual((got.value, got.status), (target, status))
                 self.assertEqual([[r.id for r in s.reports] for s in got.steps], evidence)
+
+    def test_refresh_reports_evidence_edits_even_when_answers_match(self):
+        db = self.db
+        absent = db.resolve_many("ops", ["search", "api"], ["owner", "contact"])
+        self.assertIsNone(absent.since)
+        self.assertEqual(absent.changes, {"search": ("missing", None), "api": ("missing", None)})
+        first = self.populate()
+        known = db.refresh(absent)
+        self.assertEqual((known.since, known.revision, known.changes), (absent.revision, first.revision,
+                                                                      {"search": ("resolved", "Ari")}))
+        db.write("same", [Entry("roster", "design")])
+        same = db.refresh(known)
+        self.assertEqual(same.answers, known.answers)
+        self.assertEqual(same.changes, known.changes)
+        self.assertEqual(db.refresh(same).changes, {})
+        db.write("add", [Entry.relation("ops", "search", "owner", ["repo", "roster", "audit"])])
+        missing = db.refresh(same)
+        self.assertEqual(missing.changes, {"search": ("missing", None)})
+        self.open().write("dispute", [Entry("audit", "runtime")])
+        conflict = db.refresh(missing)
+        self.assertEqual(conflict.changes, {"search": ("conflict", None)})
+        db.write("unrelated", [Entry("rotation", "Jo")])
+        self.assertEqual(db.refresh(conflict).changes, {})  # Unreached second step.
+        db.write("fix", [Entry("audit", "design")])
+        new = db.refresh(conflict)
+        self.assertEqual(new.changes, {"search": ("resolved", "Jo")})
+        self.assertEqual(db.refresh(known, at=new.revision).answers, new.answers)
+        self.assertEqual(known.answers["search"], ("resolved", "Ari"))
+        with self.assertRaisesRegex(ValueError, "newer"):
+            db.refresh(new, at=known.revision)
+
+    def test_batch_invalidated_input_and_expired_handle(self):
+        db = self.db
+        first = self.populate()
+        db.write("derived", [Entry("rotation", "Ari", [first.ids[1]])])
+        batch = db.resolve_many("ops", ["design"], ["contact"])
+        db.fork("child", "trial")
+        db.branch = "trial"
+        with self.assertRaisesRegex(ValueError, "another"):
+            db.refresh(batch)
+        db.branch = "main"
+        with self.assertRaisesRegex(ValueError, "another"):
+            self.open().refresh(batch)
+        child = self.open("trial")
+        child.write("edit", [Entry("repo", "runtime")])
+        self.assertEqual(db.refresh(batch).changes, {})
+        db.merge("accept", "trial")
+        self.assertEqual(db.refresh(batch).changes, {"design": ("missing", None)})
+        db.checkpoint()
+        db.compact(keep_revisions=2)
+        with self.assertRaisesRegex(ValueError, "another"):
+            db.refresh(batch)
+        self.assertEqual(batch.answers["design"], ("resolved", "Ari"))
+
+    def test_batch_rejects_duplicates_and_is_atomic_on_error(self):
+        db = self.db
+        for subjects in ([], ["a", "a"], ["\n"]):
+            with self.assertRaises(ValueError):
+                db.resolve_many("ops", subjects, ["owner"])
+        for args in (("abc", ["owner"]), (["a"], "owner")):
+            with self.assertRaises(TypeError):
+                db.resolve_many("ops", *args)
+        self.populate()
+        before = db.resolve_many("ops", ["search", "other"], ["owner", "contact"])
+        db.write("malformed", [Entry("rotation", "two\nlines")])
+        with self.assertRaises(ValueError):
+            db.refresh(before)
+        db.write("retry", [Entry("rotation", "Jo")])
+        self.assertEqual(db.refresh(before).changes, {"search": ("resolved", "Jo")})
+        self.assertEqual(before.answers["search"], ("resolved", "Ari"))
+
+    def test_every_batch_change_matches_the_comparison_of_individual_proofs(self):
+        db = self.db
+        subjects = [str(i) for i in range(12)]
+        path = ["next"] * 3
+        db.write("seed", [Entry.relation("g", name, "next", [name]) for name in subjects] +
+                 [Entry(name, str((i+1) % len(subjects))) for i, name in enumerate(subjects)])
+        rng = random.Random(72251)
+        prior = db.resolve_many("g", subjects, path)
+
+        def single(name, revision):
+            x = db.resolve("g", name, path, at=revision)
+            return (x.status, x.value), [(s.id, [(r.key, r.id) for r in s.reports]) for s in x.steps]
+
+        expected = {s: single(s, prior.revision) for s in subjects}
+        for i in range(150):
+            name = rng.choice(subjects)
+            if i % 5 == 0:
+                keys = [name, "mirror/" + name] if rng.randrange(2) else [name]
+                edit = Entry.relation("g", name, "next", keys)
+            else:
+                key = ("mirror/" if rng.randrange(4) == 0 else "") + name
+                edit = Entry(key, erase=True) if rng.randrange(6) == 0 else Entry(key, rng.choice(subjects))
+            db.write(str(i), [edit])
+            updated = db.refresh(prior)
+            now = {s: single(s, updated.revision) for s in subjects}
+            self.assertEqual(updated.answers, {s: now[s][0] for s in subjects})
+            self.assertEqual(updated.changes, {s: now[s][0] for s in subjects if expected[s] != now[s]})
+            self.assertEqual(prior.answers, {s: expected[s][0] for s in subjects})
+            prior, expected = updated, now
