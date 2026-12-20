@@ -402,6 +402,48 @@ class RelationTests(unittest.TestCase):
         self.assertEqual(db.refresh(before).changes, {"search": ("resolved", "Jo")})
         self.assertEqual(before.answers["search"], ("resolved", "Ari"))
 
+    def test_refresh_keeps_variable_length_values_and_multiple_missing_keys_separate(self):
+        db = self.db
+        path = ["where"]
+        labels = ["before", "many", "disputed", "last", "after"]
+        sources = [f"required:{i:02d}/路線" for i in reversed(range(99))]
+        long = "北" * 1365 + "!"
+        db.write("setup", [
+            Entry.relation("ops", "many", "where", sources),
+            Entry.relation("ops", "disputed", "where", ["a", "b", "unknown", "more"]),
+            Entry.relation("ops", "last", "where", ["b"]),
+            Entry("a", "R"), Entry("b", long),
+        ])
+        first = db.resolve_many("ops", labels, path)
+        copied = first.answers
+        self.assertEqual(copied["disputed"], ("conflict", None))
+        self.assertEqual(copied["last"], ("resolved", long))
+        self.assertEqual(db.refresh(first).changes, {})
+        db.write("partial", [Entry(sources[-1], "R"), Entry("more", "R")])
+        partial = db.refresh(first)
+        self.assertEqual(partial.changes, {"many": ("missing", None), "disputed": ("conflict", None)})
+        db.write("finish", [Entry(key, "R") for key in sources[:-1]] + [
+            Entry("b", "R"), Entry("unknown", "R"), Entry.relation("ops", "after", "where", ["a"])])
+        done = db.refresh(partial)
+        self.assertEqual(done.changes, {name: ("resolved", "R") for name in labels[1:]})
+        db.close()
+        self.assertEqual(first.answers, copied)
+        self.assertEqual(done.answers["before"], ("missing", None))
+
+    def test_batch_payload_budget_applies_to_unchanged_and_new_rows_together(self):
+        # Use shared sources to exceed the cap without a large journal.
+        db = self.db
+        subjects = [str(i) for i in range(16500)]
+        db.write("rules", [Entry.relation("ops", k, "value", ["source" if i % 2 else "fixed"])
+                           for i, k in enumerate(subjects)] + [Entry("fixed", "z"*4096)])
+        state = db.resolve_many("ops", subjects, ["value"])
+        db.write("oversize", [Entry("source", "x"*4096)])
+        for compute in (lambda: db.resolve_many("ops", subjects, ["value"]), lambda: db.refresh(state)):
+            with self.assertRaisesRegex(ValueError, "batch too large"):
+                compute()
+        db.write("small", [Entry("source", "ok")])
+        self.assertEqual(len(db.refresh(state).changes), len(subjects)//2)
+
     def test_every_batch_change_matches_the_comparison_of_individual_proofs(self):
         db = self.db
         subjects = [str(i) for i in range(12)]

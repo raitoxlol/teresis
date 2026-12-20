@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace teresis::agent {
@@ -95,29 +96,39 @@ class RelationBatch {
         std::shared_ptr<const Origin> owner;
         std::string branch, scope;
         std::vector<std::string> subjects, relations;
+        std::size_t fixed_bytes;
     };
     struct Row {
-        std::size_t live_end, absent_end;
-        std::optional<std::string> value;
+        std::size_t live_end, absent_end, value_end;
         bool conflict, changed;
     };
     std::shared_ptr<const Query> query_;
     Revision revision_ = 0;
     std::optional<Revision> since_;
     std::vector<Id> live_;
-    std::vector<std::string> absent_;
+    // Rows delimit slices in owned buffers. No pointer into the journal
+    // survives. Names cannot contain NUL, so it separates missing keys.
+    // A value is never empty, so equal endpoints mean no answer.
+    std::string absent_, values_;
     std::vector<Row> rows_;
     RelationBatch() = default;
 public:
     Revision revision() const { return revision_; }
     std::optional<Revision> since() const { return since_; }
     std::size_t size() const { return rows_.size(); }
-    const std::string& subject(std::size_t i) const { return query_->subjects.at(i); }
-    const std::optional<std::string>& value(std::size_t i) const { return rows_.at(i).value; }
+    const std::string& subject(std::size_t i) const & { return query_->subjects.at(i); }
+    const std::string& subject(std::size_t) const && = delete;
+    std::optional<std::string_view> value(std::size_t i) const & {
+        const auto end = rows_.at(i).value_end;
+        const auto begin = i ? rows_[i-1].value_end : 0;
+        if (begin == end) return {};
+        return std::string_view(values_).substr(begin, end-begin);
+    }
+    std::optional<std::string_view> value(std::size_t) const && = delete;
     bool changed(std::size_t i) const { return rows_.at(i).changed; }
     const char* status(std::size_t i) const {
         const auto& row = rows_.at(i);
-        return row.value ? "resolved" : row.conflict ? "conflict" : "missing";
+        return value(i) ? "resolved" : row.conflict ? "conflict" : "missing";
     }
 };
 struct Suggestion {

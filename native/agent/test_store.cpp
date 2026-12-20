@@ -132,6 +132,28 @@ int main() {
         assert(db.commit(cite).revision == saved.revision);
         assert(db.resolve("main", "trip", "meeting", {"place"}, saved.revision).value == proof.value);
     }
+    {
+        Store db(std::string(directory) + "/missing.agent");
+        const std::string wide(4096, 'x');
+        std::vector<std::string> keys;
+        for (int i = 98; i >= 0; --i) keys.push_back("key/" + std::to_string(i));
+        db.commit({"write", "start", "main", "", "", 0,
+            {Entry::relation("ops", "partial", "on", keys), Entry::relation("ops", "ready", "on", {"all"}),
+             Entry{"all", wide, {}, {}, false}}});
+        auto initial = db.resolve_many("main", "ops", {"a", "partial", "ready", "b"}, {"on"});
+        auto same = db.refresh("main", initial);
+        assert(!same.changed(1) && !same.value(1) && same.value(2) == wide);
+        db.commit({"write", "add", "main", "", "", 0, {Entry{keys.back(), "done", {}, {}, false}}});
+        auto added = db.refresh("main", same);
+        assert(added.changed(1) && !added.value(1) && !added.changed(2) && !added.changed(3));
+        std::vector<Entry> rest;
+        keys.pop_back();
+        for (const auto& key : keys) rest.push_back({key, "done", {}, {}, false});
+        db.commit({"write", "finish", "main", "", "", 0, rest});
+        auto done = db.refresh("main", added);
+        assert(done.value(1) == "done" && done.value(2) == wide && !done.value(3));
+        assert(!initial.value(1) && initial.value(2) == wide);
+    }
     std::vector<Record> initial;
     {
         Store store(path);

@@ -1,7 +1,8 @@
 #pragma once
 #include "store.h"
+#include <algorithm>
+#include <array>
 #include <charconv>
-#include <set>
 #include <stdexcept>
 #include <string_view>
 
@@ -16,19 +17,24 @@ inline constexpr Text marker = "Teresis sources v1\n";
 inline constexpr Text quoted = "Teresis quotes v1\n";
 
 inline void field(Text s) {
-    if (s.size() > 4096 || s.find_first_not_of(" \t") == Text::npos || s.find_first_of("\0\n\r", 0, 3) != Text::npos)
-        throw std::invalid_argument("expected a nonempty single-line relation field of at most 4096 bytes");
+    if (s.size() > 4096 || s.find_first_not_of(" \t") == Text::npos)
+        throw std::invalid_argument("expected a nonempty relation field of at most 4096 bytes");
+    for (char c : s)
+        if (!c || c == '\n' || c == '\r') throw std::invalid_argument("expected a single-line relation field");
 }
 
-inline std::string key(Text scope, Text subject, Text relation) {
-    std::string out(prefix);
+inline void assign_key(std::string& out, Text scope, Text subject, Text relation) {
+    out.assign(prefix);
     auto append = [&](Text s) {
         field(s);
-        for (char ch : s) {
-            if (ch == '/') out += "%2F";
-            else if (ch == '%') out += "%25";
-            else out += ch;
+        std::size_t start = 0;
+        for (std::size_t i = 0; i < s.size(); ++i) {
+            if (s[i] != '/' && s[i] != '%') continue;
+            out.append(s.substr(start, i-start));
+            out.append(s[i] == '/' ? "%2F" : "%25");
+            start = i+1;
         }
+        out.append(s.substr(start));
     };
     append(scope);
     out += '/';
@@ -36,23 +42,36 @@ inline std::string key(Text scope, Text subject, Text relation) {
     out += '/';
     append(relation);
     if (out.size() > 4096) throw std::invalid_argument("relation key too long");
-    return out;
 }
 
-inline void source(Text name, std::set<Text>& seen) {
-    field(name);
-    if (name.starts_with(prefix) || !seen.emplace(name).second || seen.size() >= limit)
-        throw std::invalid_argument("expected up to 99 distinct source keys, not declarations");
-}
+// Proofs are bounded. Keep sorted names on the stack to avoid allocating
+// a tree node for every source visited during a batch.
+class SourceKeys {
+    std::array<Text, limit-1> names_;
+    std::size_t n_ = 0;
+public:
+    std::size_t size() const { return n_; }
+    void add(Text name) {
+        field(name);
+        if (name.starts_with(prefix) || n_ == names_.size())
+            throw std::invalid_argument("expected up to 99 source keys, not declarations");
+        auto end = names_.begin()+n_;
+        auto pos = std::lower_bound(names_.begin(), end, name);
+        if (pos != end && *pos == name) throw std::invalid_argument("duplicate source key");
+        std::move_backward(pos, end, end+1);
+        *pos = name;
+        ++n_;
+    }
+};
 
 inline Entry declare(Text scope, Text subject, Text relation, const std::vector<std::string>& sources) {
     Entry entry;
-    entry.key = key(scope, subject, relation);
+    assign_key(entry.key, scope, subject, relation);
     if (sources.empty()) throw std::invalid_argument("expected at least one source key");
     entry.text = marker;
-    std::set<Text> seen;
+    SourceKeys seen;
     for (const auto& name : sources) {
-        source(name, seen);
+        seen.add(name);
         if (seen.size() > 1) entry.text += '\n';
         entry.text += name;
     }
@@ -89,11 +108,11 @@ inline Report quote(Id id, const std::string& name, Text visible, std::size_t ba
 inline Entry cite(Text scope, Text subject, Text relation, const std::vector<Report>& quotes) {
     if (quotes.empty()) throw std::invalid_argument("expected at least one quote");
     Entry entry;
-    entry.key = key(scope, subject, relation);
+    assign_key(entry.key, scope, subject, relation);
     entry.text = quoted;
-    std::set<Text> seen;
+    SourceKeys seen;
     for (const auto& report : quotes) {
-        source(report.key, seen);
+        seen.add(report.key);
         field(report.text);
         if (!report.id || !report.offset) throw std::invalid_argument("expected a pinned quote");
         if (!entry.inputs.empty()) entry.text += '\n';
@@ -147,10 +166,10 @@ void sources(Text list, const std::vector<Id>& inputs, Visit visit) {
     const bool pinned = list.starts_with(quoted);
     if (!pinned && !list.starts_with(marker)) throw std::invalid_argument("invalid relation declaration");
     list.remove_prefix(pinned ? quoted.size() : marker.size());
-    std::set<Text> seen;
+    SourceKeys seen;
     do {
         const Source item(list, pinned);
-        source(item.name, seen);
+        seen.add(item.name);
         if (pinned && seen.size() > inputs.size()) throw std::invalid_argument("missing quote input");
         visit(item, seen.size()-1);
         if (list.empty()) break;
@@ -160,24 +179,26 @@ void sources(Text list, const std::vector<Id>& inputs, Visit visit) {
         throw std::invalid_argument("wrong number of quote inputs");
 }
 
-// The lookup returns pointers into one immutable view. Only the copied
-// proof survives the read lock. No additional index or journal format.
+// Both modes read the same immutable view. A proof owns its text.
+// A summary borrows from a record until the batch copies it under lock.
+struct Scratch { std::string key, address; };
+struct Summary { Text value; bool conflict; };
 enum class Detail { proof, summary };
 template<Detail detail = Detail::proof, class Lookup>
-Resolution follow(Revision at, Text scope, Text subject, const std::vector<std::string>& path, Lookup lookup) {
+auto follow(Revision at, Text scope, Text subject, const std::vector<std::string>& path, Scratch& scratch, Lookup lookup) {
     if (path.empty() || path.size() > limit/2) throw std::invalid_argument("expected 1 to 50 relations");
     for (const auto& part : path) field(part);
     Resolution result{at, "resolved", {}, {}, {}, std::vector<Id>{}};
-    std::set<Id> used;
     auto include = [&](const std::string& k, Id id) {
-        if (!id || used.insert(id).second) {
+        if (!id || std::find(result.inputs->begin(), result.inputs->end(), id) == result.inputs->end()) {
             result.keys.push_back(k);
             result.inputs->push_back(id);
         }
     };
     std::size_t remaining = limit;
     for (const auto& relation : path) {
-        auto k = key(scope, subject, relation);
+        auto& k = scratch.key;
+        assign_key(k, scope, subject, relation);
         if (!remaining) throw std::invalid_argument("resolution exceeds 100 evidence records");
         --remaining;
         const auto* rule = lookup(k);
@@ -191,7 +212,8 @@ Resolution follow(Revision at, Text scope, Text subject, const std::vector<std::
         sources(rule->text, rule->inputs, [&](const Source& item, std::size_t index) {
             if (!remaining) throw std::invalid_argument("resolution exceeds 100 evidence records");
             --remaining;
-            std::string address(item.name);
+            auto& address = scratch.address;
+            address.assign(item.name);
             const auto* record = lookup(address);
             Text reported;
             if (!record) {
@@ -211,8 +233,12 @@ Resolution follow(Revision at, Text scope, Text subject, const std::vector<std::
         if (result.status != "resolved") break;
         subject = value;
     }
-    if (result.status == "resolved") result.value = subject;
-    if (detail != Detail::proof || !result.value) result.inputs.reset();
-    return result;
+    if constexpr (detail == Detail::summary) {
+        return Summary{result.status == "resolved" ? subject : Text{}, result.status == "conflict"};
+    } else {
+        if (result.status == "resolved") result.value = subject;
+        else result.inputs.reset();
+        return result;
+    }
 }
 } // namespace teresis::agent::claims

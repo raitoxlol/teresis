@@ -763,7 +763,8 @@ Resolution Store::resolve(const std::string& branch, const std::string& scope, c
         const auto at = s.horizon(rev);
         const auto& b = s.branches.at(branch);
         const auto view = b.at(at);
-        return claims::follow(at, scope, subject, path, [&](const std::string& key) -> const Record* {
+        claims::Scratch scratch;
+        return claims::follow(at, scope, subject, path, scratch, [&](const std::string& key) -> const Record* {
             auto id = b.raw(key, at);
             return id && s.contains(view, id) ? &s.doc(id).record : nullptr;
         });
@@ -778,13 +779,18 @@ RelationBatch Store::resolve_many(const std::string& branch, const std::string& 
     claims::field(scope);
     for (const auto& part : path) claims::field(part);
     name(branch);
-    require(subjects.size() <= max_frame/(sizeof(std::string)+sizeof(RelationBatch::Row)), "batch too large");
+    constexpr auto row_bytes = sizeof(std::string)+sizeof(RelationBatch::Row);
+    require(subjects.size() <= max_frame/row_bytes, "batch too large");
     std::unordered_set<std::string_view> seen;
+    seen.reserve(subjects.size());
+    std::size_t bytes = subjects.size()*row_bytes;
     for (const auto& subject : subjects) {
         claims::field(subject);
+        bytes += subject.size();
+        require(bytes <= max_frame, "batch too large");
         require(seen.insert(subject).second, "expected distinct subjects");
     }
-    auto query = std::make_shared<RelationBatch::Query>(impl_->origin, branch, scope, std::move(subjects), path);
+    auto query = std::make_shared<RelationBatch::Query>(impl_->origin, branch, scope, std::move(subjects), path, bytes);
     return evaluate(std::move(query), nullptr, rev);
 }
 
@@ -814,28 +820,34 @@ RelationBatch Store::evaluate(std::shared_ptr<const RelationBatch::Query> query,
         }
         const auto n = query->subjects.size();
         out.rows_.reserve(n);
-        if (prior) out.live_.reserve(prior->live_.size());
+        if (prior) {
+            out.live_.reserve(prior->live_.size());
+            out.absent_.reserve(prior->absent_.size());
+            out.values_.reserve(prior->values_.size());
+        }
         // Charge retained payload, not traversals. Never truncate a proof
         // to fit a batch. Split large collections into separate questions.
-        std::size_t bytes = n*(sizeof(std::string)+sizeof(RelationBatch::Row));
+        claims::Scratch scratch;
         std::size_t live = 0, absent = 0;
         for (std::size_t i = 0; i < n; ++i) {
             const auto& subject = query->subjects[i];
-            bytes += subject.size();
-            const auto begin = out.absent_.size();
             bool reuse = false;
             if (prior) {
                 const auto& old = prior->rows_[i];
                 auto a = prior->live_.begin()+live, z = prior->live_.begin()+old.live_end;
-                auto p = prior->absent_.begin()+absent, q = prior->absent_.begin()+old.absent_end;
                 // IDs are immutable and a view has at most one live ID per
                 // key. A missing input has no ID, so check its key instead.
-                reuse = std::all_of(a, z, [&](Id id) { return s.contains(view, id); }) &&
-                        std::none_of(p, q, [&](const auto& k) { return lookup(k); });
+                reuse = std::all_of(a, z, [&](Id id) { return s.contains(view, id); });
+                for (auto pos = absent; reuse && pos < old.absent_end; ) {
+                    scratch.address.assign(prior->absent_.c_str()+pos);
+                    reuse = !lookup(scratch.address);
+                    pos += scratch.address.size()+1;
+                }
                 if (reuse) {
                     out.live_.insert(out.live_.end(), a, z);
-                    out.absent_.insert(out.absent_.end(), p, q);
-                    out.rows_.push_back({out.live_.size(), out.absent_.size(), old.value, old.conflict, false});
+                    out.absent_.append(prior->absent_, absent, old.absent_end-absent);
+                    if (auto value = prior->value(i)) out.values_.append(*value);
+                    out.rows_.push_back({out.live_.size(), out.absent_.size(), out.values_.size(), old.conflict, false});
                 }
                 live = old.live_end;
                 absent = old.absent_end;
@@ -846,17 +858,17 @@ RelationBatch Store::evaluate(std::shared_ptr<const RelationBatch::Query> query,
                 auto record = [&](const auto& key) {
                     const auto* hit = lookup(key);
                     if (hit) out.live_.push_back(hit->id);
-                    else out.absent_.push_back(key);
+                    else out.absent_.append(key).push_back('\0');
                     return hit;
                 };
-                auto answer = claims::follow<claims::Detail::summary>(at, query->scope, subject, query->relations, record);
-                out.rows_.push_back({out.live_.size(), out.absent_.size(), std::move(answer.value),
-                                     answer.status == "conflict", true});
+                auto answer = claims::follow<claims::Detail::summary>(at, query->scope, subject, query->relations,
+                                                                     scratch, record);
+                if (!answer.value.empty()) out.values_.append(answer.value);
+                out.rows_.push_back({out.live_.size(), out.absent_.size(), out.values_.size(),
+                                     answer.conflict, true});
             }
-            if (out.value(i)) bytes += out.value(i)->size();
-            for (auto j = begin; j < out.absent_.size(); ++j)
-                bytes += sizeof(std::string)+out.absent_[j].size();
-            require(bytes+out.live_.size()*sizeof(Id) <= max_frame, "batch too large");
+            require(query->fixed_bytes+out.values_.size()+out.absent_.size()+out.live_.size()*sizeof(Id) <= max_frame,
+                    "batch too large");
         }
         return out;
     });
