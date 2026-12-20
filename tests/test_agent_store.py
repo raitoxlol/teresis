@@ -656,19 +656,52 @@ class StoreTests(unittest.TestCase):
             pool.starmap(increment, [(self.path, str(n)) for n in range(4)])
         self.assertEqual(self.store.get("count").text, "48")
 
-    def test_stdio_lost_correction_and_idempotence(self):
+    def stdio_tool(self, name, **args):
         import json
         import subprocess
         import sys
 
-        def tool(name, **args):
-            msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                   "params": {"name": "memory_" + name, "arguments": args}}
-            process = subprocess.run(
-                [sys.executable, "-m", "teresis", "agent", "--db", str(self.path), "--session", "worker"],
-                input=json.dumps(msg) + "\n", text=True, capture_output=True, check=True)
-            return json.loads(process.stdout)["result"]
+        msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": "memory_" + name, "arguments": args}}
+        process = subprocess.run(
+            [sys.executable, "-m", "teresis", "agent", "--db", str(self.path), "--session", "worker"],
+            input=json.dumps(msg) + "\n", text=True, capture_output=True, check=True)
+        return json.loads(process.stdout)["result"]
 
+    def test_stdio_corrected_interval_cannot_be_published_with_an_old_receipt(self):
+        tool = self.stdio_tool
+        left, right = "rollout/start", "rollout/end"
+        old = self.store.write("seed", [Entry(left, "2024-02-28"), Entry(right, "2024-03-01"),
+                                        Entry("ops/0", "user: Where are the rollout dates?"),
+                                        Entry("ops/1", "assistant: Check the two saved keys.")])
+        lead = tool("conversation", query="What did you say about rollout dates?", k=1)
+        self.assertEqual(lead["structuredContent"]["passages"][0]["key"], "ops/1")
+        args = dict(start_key=left, end_key=right)
+        preview = tool("interval", **args)["structuredContent"]
+        self.assertEqual(preview["days"], 2)
+        state = tool("sync")["structuredContent"]
+        self.assertEqual(state["receipt"], 0)
+        read = tool("read", request="observe", version=state["version"], keys=[left, right, "duration"])
+        fixed = self.store.write("correct", [Entry(right, "2024-02-29")])
+        save = dict(request="wrong", key="duration", text="2 days", inputs=old.ids[:2],
+                    receipt=read["structuredContent"]["receipt"])
+        self.assertTrue(tool("publish", **save)["isError"])
+        changes = tool("timeline", scope="rollout", since=preview["revision"])["structuredContent"]
+        self.assertEqual(changes["delta"]["corrected"], 1)
+        self.assertEqual(changes["delta"]["changes"][0]["now"]["id"], fixed.ids[0])
+        self.assertEqual(tool("interval", **args)["structuredContent"]["days"], 1)
+        sync = tool("sync")["structuredContent"]
+        self.assertEqual(sync["corrections"][0]["now"]["id"], fixed.ids[0])
+        ack = tool("ack", request="accept", version=sync["version"])["structuredContent"]
+        save.update(request="fixed", text="1 day", inputs=[old.ids[0], fixed.ids[0]], receipt=ack["receipt"])
+        self.assertFalse(tool("publish", **save)["isError"])
+        self.assertEqual(self.store.get("duration").text, "1 day")
+        self.store.write("remove", [Entry(left, erase=True)])
+        self.assertEqual(self.store.get("duration").id, 0)
+        self.assertTrue(tool("interval", **args)["isError"])
+
+    def test_stdio_lost_correction_and_idempotence(self):
+        tool = self.stdio_tool
         self.store.write("seed", [Entry("city", "Oslo")])
         self.assertEqual(tool("find", query="oslo")["structuredContent"]["keys"], ["city"])
         preview = tool("passages", query="oslo")["structuredContent"]["passages"]
