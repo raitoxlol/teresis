@@ -6,6 +6,82 @@ worker, model or network access. SQLite remains the default for
 `teresis.MemoryStore`, normal CLI commands, Studio, MCP and Hermes. A
 `.teresis` file is not a SQLite database or a migration format.
 
+## Briefings: memory that takes things back
+
+An agent's context keeps every fact it was ever given, including the ones that
+have changed since. A **briefing** is one agent's account of what this store
+has told it. It sends each record once, and when something already delivered
+stops holding, the next call says so and gives the current text.
+
+```python
+from teresis.briefing import render
+from teresis.mmap_store import MmapStore
+
+with MmapStore("team.teresis") as store:
+    region = store.add("Region is Oslo", key="region")
+    plan = store.derive("Use the Oslo bundle", [region], key="plan")
+
+    agent = store.briefing()                  # one per agent context
+    render(agent.ask("which bundle"))         # NEW: the plan
+    store.add("Region is Bergen", key="region")  # usually another process
+    print(render(agent.sync()))               # the plan no longer holds, and why
+    update = agent.add("Shipped with the Oslo bundle")
+    assert update.written                     # allowed: the agent has read the correction
+```
+
+| Correction | Meaning |
+| --- | --- |
+| `REPLACED` | The record was superseded. `now` is its latest revision. |
+| `UNDERCUT` | A conclusion rests, at any depth, on a record that was superseded. `cause` is the nearest one and `now` its latest revision. |
+| `DISPUTED` | A live record contradicts it. Neither is declared right. |
+
+- **`ask`** returns corrections, then matches the agent has not seen. Matches it
+  already holds come back as IDs only. With `watch=True`, later calls also
+  report newly saved matches for that question.
+- **`look(key)`** reads one keyed record. An absent key is remembered too, and
+  reported if it appears.
+- **`add` and `derive`** commit only if everything the agent was told still
+  stands, every absent key is still absent, and it has seen the record it would
+  replace. Otherwise `written` is 0, nothing is saved and the update explains why.
+  The check and the commit hold one writer lease, so this works across processes.
+  Plain `store.add` is unchanged and unguarded.
+- **`wait(timeout)`** returns as soon as a commit from any process matters to
+  this agent. `save()` and `store.briefing(saved)` continue the same account in
+  another process. A state saved from a different file is refused.
+- Call **`reset()`** when the agent's context is cleared or compacted, or
+  `forget(ids)` for records you removed. Otherwise it will not be told again.
+
+Each update is reported once. If you drop one, the agent never hears it. The
+engine knows only recorded revisions, derivations and disputes: it cannot spot
+a contradiction nobody recorded, or a conclusion saved without its inputs. A
+new, relevant, unkeyed record shows up in `sync` for watched questions but does
+not block a write.
+
+### Rewind
+
+`store.rewind(commit)` opens a frozen, read-only copy of memory as it was right
+after that record was saved. Searches return the same IDs and scores they did
+then, so you can check what an agent could have known when it decided. It
+rebuilds an index in memory unless a checkpoint from before that commit is
+still in the file, so reuse the handle. Commits are record IDs, not dates.
+
+### Give it to your agents
+
+```sh
+claude mcp add team-memory -- teresis mmap serve --db ~/team.teresis
+```
+
+`teresis mmap serve` is an MCP server on stdio. Start one per agent against the
+same file. Subagents usually share their parent's connection, so each should
+pass its own `agent` name to get a separate account. Every reply carries that agent's corrections, whichever tool it
+called. Tools: `memory_ask`, `memory_look`, `memory_remember`, `memory_sync` and
+`memory_rewind`. Secrets are redacted and prompt-injection shapes refused before
+a save. Search is by words unless `TERESIS_EMBED` is set; use the same embedder for
+every agent on a file. There are no scopes or client grants here: anyone who can
+open the file reads all of it. `teresis serve` still uses SQLite.
+
+[Frozen test plan and results](../bench/briefing_protocol.md).
+
 ## Experimental single-fact reader
 
 For paraphrases, store passage vectors and pass a matching query vector to

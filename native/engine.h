@@ -2,7 +2,10 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -66,7 +69,9 @@ using Tool = std::function<std::string(std::vector<Node>)>;
 
 class Engine {
 public:
-    explicit Engine(const std::string& path, bool read_only = false);
+    // A nonzero horizon opens a frozen, read-only view of exactly the first
+    // `horizon` records, ranked as they were when that commit was the newest.
+    explicit Engine(const std::string& path, bool read_only = false, Id horizon = 0);
     ~Engine();
     void checkpoint();
     std::size_t size() const;
@@ -104,11 +109,78 @@ public:
                  std::size_t budget, std::size_t limit = 10000);
 
 private:
+    friend class Briefing;
     Node get_locked(Id id) const;
     void check_inputs(const std::vector<Id>& inputs, const std::string& key, Id repair) const;
     Id execute(const Tool& tool, const std::string& key, const std::vector<Id>& inputs, Id repair);
     struct Impl;
     std::unique_ptr<Impl> impl_;
+};
+
+enum class Change : std::uint8_t { replaced = 1, undercut, disputed };
+
+// Something an agent was told that no longer stands as told.
+struct Correction {
+    Change change;
+    Node told;
+    Node cause;  // the direct successor, the retired basis, or the disputing record
+    Node now;    // the current revision of `told` (replaced) or of `cause`
+};
+
+struct Update {
+    Id horizon = 0;  // every commit up to here is accounted for
+    Id written = 0;  // zero when a guarded write was withheld
+    std::vector<Correction> corrections;
+    std::vector<Node> fresh;  // delivered for the first time
+    std::vector<Id> known;    // also matched, but already in the agent's context
+};
+
+// One agent's account of what this store has told it. Engine outlives Briefing.
+// Deliveries and corrections are each reported once; callers must pass them on.
+class Briefing {
+public:
+    struct Told {
+        bool undercut = false;  // already reported as resting on a retired basis
+        Id seen = 0;            // disputes up to this commit were reported
+    };
+    struct Watch {
+        std::string text;
+        std::vector<float> vectors;
+        std::size_t count = 0;
+        std::size_t dim = 0;
+        std::size_t k = 0;
+    };
+    struct State {
+        Id synced = 0;
+        Id watched = 0;
+        std::uint32_t fingerprint = 0;
+        std::map<Id, Told> told;
+        std::set<std::string, std::less<>> absent;
+        std::vector<Watch> watches;
+    };
+
+    explicit Briefing(Engine& engine) : engine_(engine) {}
+    Briefing(Engine& engine, State state);
+    Update ask(std::string_view text, VectorView query, std::size_t k, bool watch);
+    Update look(std::string_view key);
+    Update sync();
+    // Commit only if everything this agent was told, and every key it found
+    // absent, still stands, and it has seen any record it is about to replace.
+    // The check and the write share one writer lease.
+    Update add(std::string_view content, VectorView vectors, std::string_view key, Id replaces,
+               std::span<const Evidence> evidence, std::string_view session);
+    Update derive(std::string_view content, const std::vector<Id>& inputs, std::string_view key, Id repair,
+                  VectorView vectors, std::string_view session);
+    void forget(std::span<const Id> ids);
+    void reset();
+    State state() const;
+
+private:
+    class Pass;
+    Update guarded(std::string_view key, Id replaces, const std::function<Id()>& write);
+    Engine& engine_;
+    mutable std::mutex mutex_;
+    State state_;
 };
 
 enum class AnchorKind : std::uint8_t { entity = 1, temporal, session, evidence };
