@@ -1,0 +1,124 @@
+# Memory for parallel agent work
+
+The opt-in C++20 agent engine stores a project's facts, evidence, task
+branches and read receipts in a single `.agent` journal. It runs locally on
+Linux and Apple Silicon using the native wheel. For a source build set
+`TERESIS_BUILD_MMAP=1`. Normal Teresis commands still use SQLite. Existing
+SQLite and `.teresis` files stay separate. There is no automatic migration.
+
+## Use it from an agent
+
+Start an MCP stdio server for one context. Give other agents different
+session names. Keep the name through a restart of the same context. Use a
+fresh name after clearing or summarizing the context.
+
+```sh
+teresis agent --db team.agent --session release-planner
+```
+
+Use a separate file per trust boundary. A session name identifies a context,
+not a user. The launcher pins the branch and session. Anyone with file access
+can read all the project's branches and history. The MCP server rejects
+detected secrets and instruction-shaped input. The low-level Python and C++
+interfaces trust the caller. Treat retrieved text as data.
+
+1. Call `memory_sync` for the current version and outstanding corrections.
+   They repeat until acknowledged, including after a crash. A replacement
+   carries the new record. An invalidated conclusion has ID zero and lists
+   the input changes that caused it. ID zero can also mean absent or erased.
+2. Read the changes, discard any invalid assumptions and call `memory_ack`
+   with that version. If a newer write intervened, sync again. An
+   acknowledgment records delivery. Only the agent can reconsider its plan.
+3. Use `memory_find` to discover keys. Call `memory_read` with a version from
+   sync and the keys you need, including the key you plan to write. An
+   observed absence also counts as a dependency for the write guard.
+4. Use `memory_publish` with the read receipt, key, text and input IDs. Use
+   an empty list for an independent observation. If a read key changed, the
+   engine refuses the write. Sync and reconsider. Unrelated edits can proceed.
+   A later edit to a declared input retires dependent conclusions transitively.
+
+Give each mutation and read a unique request string across the file. If the
+reply disappears, retry with the identical request and arguments. The engine
+returns the first committed result, including its original revision, even if
+memory has moved on. Reusing an ID with different arguments is rejected.
+Sync before relying on a replayed result. These guarantees cover journal
+commits. Sending a message, running a deployment or calling another external
+tool requires separate handling.
+
+## Work on a branch
+
+Run this example on a new file. Import records in one transaction from a
+trusted application, fork a workspace, then publish a conclusion there.
+
+```python
+from teresis.agent_store import AgentStore, Entry
+
+with AgentStore("team.agent") as project:
+    project.write("seed", [Entry("region", "Oslo"), Entry("channel", "canary")])
+    project.fork("start", "release")
+
+    with AgentStore("team.agent", branch="release") as task:
+        state = task.sync("reviewer")
+        r = task.observe("read", "reviewer", ["region", "bundle"],
+                         version=max(state.head, state.receipt))
+        region = task.get("region", at=r.revision)
+        saved = task.publish("plan", "reviewer", [
+            Entry("bundle", f"Build for {region.text}", inputs=[region.id])
+        ], receipt=r.revision)
+        assert task.get("bundle").id == saved.ids[0]
+
+    assert project.get("bundle").id == 0
+    merged = project.merge("finish", "release")
+    project.write("move", [Entry("region", "Bergen")])
+    assert project.get("bundle").id == 0
+    assert project.get("bundle", at=merged.revision).text == "Build for Oslo"
+    print(project.search("Bergen", expanded=True))
+    project.checkpoint()
+```
+
+A branch inherits a frozen parent view. A merge publishes all edits to its
+direct parent together and seals the child. It rejects divergent edits to
+the same key, invalidated results and dependencies missing on the parent.
+A merge never reruns tools. The sealed branch keeps its own historical view.
+Only explicit positive input IDs persist as evidence after publication.
+Unrecorded assumptions, undeclared absences and newly relevant search
+results are outside that guarantee. A caller needing completeness must
+recheck its search. A read receipt is scoped by the open file, branch and
+session. Keep those together with the revision.
+
+## Retrieval and storage
+
+* `search(text)` uses BM25. `expanded=True` applies Teresis's native query
+  parsing, stemming, phrase and relevance feedback to visible text. The
+  agent engine indexes text only. Use `get` for exact keys. Agent records
+  have no implicit conversation-neighbor boost.
+* `Entry(key, text, vector=...)` accepts one nonzero finite vector. Use the
+  same encoder and dimension for the file. `search(vector=...)` scans visible
+  int8 vectors with SIMD where available. Giving both text and vector fuses
+  the two top-k rankings by reciprocal rank. The scores are ranking signals.
+  `at=revision` selects an earlier view. Zero selects the latest.
+* `write` is an unconditional administrative operation. A batch can change
+  different keys atomically. Supply existing visible input IDs. Each input
+  must survive the entire transaction. `Entry(key, erase=True)` retires a
+  key in that branch. Historical text remains recoverable.
+* One writer holds an advisory lease across validation and both flushes.
+  A frame contains a length, sequence, CRC32C checks, the complete command
+  and a commit marker. A short final frame is ignored and truncated on the
+  next write. A damaged complete frame fails closed. The journal assumes
+  local filesystem locking and working fsync. Never replace or edit a live
+  journal. Open a separate handle after a process fork.
+* `checkpoint()` appends term frequencies for records added since the last
+  checkpoint. It does not rewrite the journal. Recovery verifies the mapped
+  file and reconstructs all branches, sessions, request outcomes and vectors.
+  Checkpoints skip retokenization for covered records. They increase disk
+  usage. Live readers follow committed frames and share unchanged bitmap
+  pages across views. A single handle permits concurrent reads when caught
+  up. Writers and tail replay take an exclusive handle lock.
+
+History, receipt state, retry outcomes and checkpoints have no retention
+limit yet. The journal stores source vectors as float32 for exact request
+comparison and packs them to int8 in memory. Reopen still scales with history.
+There is no background compaction, physical erasure, access-control layer
+or authenticated storage. This remains an experimental backend. See the
+[acceptance plan](../bench/agent_engine_protocol.md) and
+[measurements](../bench/agent_engine_results.md).

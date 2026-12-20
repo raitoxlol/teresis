@@ -9,8 +9,12 @@ if build_mmap():
 
     extensions.append(Pybind11Extension(
         "teresis._mmap_native",
-        ["native/engine.cpp", "native/python.cpp"],
-        depends=["native/engine.h", "native/kernels.h"],
+        ["native/engine.cpp", "native/python.cpp", "native/agent/store.cpp", "native/agent/python.cpp"],
+        depends=[
+            "native/engine.h", "native/kernels.h", "native/experimental/snapshots.h",
+            "native/agent/store.h", "native/agent/ranking.h", "native/agent/journal.h",
+            "native/agent/checkpoint.h",
+        ],
         cxx_std=20,
     ))
 

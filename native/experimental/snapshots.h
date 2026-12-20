@@ -1,10 +1,13 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <memory>
 #include <bit>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <functional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -28,6 +31,11 @@ public:
 
     std::size_t size() const { return lengths_.size() - 1; }
 
+    using NewTerm = std::function<void(const std::string&)>;
+    using Tokenizer = std::vector<std::string> (*)(std::string_view);
+    Index() = default;
+    Index(Tokenizer tokenize, NewTerm notify) : tokenize_(tokenize), notify_(std::move(notify)) {}
+
     Doc append(std::string_view text) {
         if (size() == std::numeric_limits<Doc>::max() || text.size() > std::numeric_limits<Doc>::max())
             throw std::length_error("document limit exceeded");
@@ -38,7 +46,7 @@ public:
         // failure can leave empty terms but cannot consume the next ID.
         std::vector<List*> touched;
         tokens(text, [&](const std::string& word) {
-            auto& list = terms_[word];
+            auto& list = term(word);
             if (list.epoch != epoch_) {
                 touched.push_back(&list);
                 list.epoch = epoch_;
@@ -53,16 +61,66 @@ public:
         return id;
     }
 
+    // Checkpoints cover disjoint ranges of immutable document IDs. Views
+    // are still reconstructed from transactions, independently of postings.
+    template<class Emit>
+    void postings(Doc after, Doc through, Emit emit) const {
+        for (const auto& [word, list] : terms_) {
+            auto it = std::lower_bound(list.blocks.begin(), list.blocks.end(), after / 64,
+                                       [](const Block& block, Doc n) { return block.index < n; });
+            for (; it != list.blocks.end() && it->index <= through / 64; ++it) {
+                auto offset = it->first;
+                auto mask = it->mask;
+                while (mask) {
+                    Doc id = it->index * 64 + std::countr_zero(mask);
+                    if (id > after && id <= through) emit(word, id, list.frequency[offset]);
+                    ++offset;
+                    mask &= mask - 1;
+                }
+            }
+        }
+    }
+
+    void restore_range(Doc through) { lengths_.resize(std::size_t(through) + 1); }
+    void restore_term(const std::string& word, Doc id, Doc tf) {
+        auto& list = term(word);
+        if (!list.blocks.empty()) {
+            const auto& last = list.blocks.back();
+            if (id <= last.index * 64 + 63 - std::countl_zero(last.mask))
+                throw std::runtime_error("unordered checkpoint");
+        }
+        if (!tf || lengths_.at(id) > UINT32_MAX - tf) throw std::runtime_error("invalid frequency");
+        lengths_[id] += tf;
+        list.pending_tf = tf;
+        list.publish(id);
+    }
+
+    auto statistics(Snapshot snapshot) const {
+        const auto& v = views_.at(snapshot);
+        return std::pair{v.count, v.length};
+    }
+    Doc length(Doc id) const { return lengths_.at(id); }
+    template<class Emit>
+    void matching(Snapshot snapshot, const std::string& term, Emit emit) const {
+        auto it = terms_.find(term);
+        if (it != terms_.end()) visit(views_.at(snapshot), it->second, emit);
+    }
+
+    bool contains(Snapshot snapshot, Doc id) const {
+        const auto& view = views_.at(snapshot);
+        return id / 64 < view.words.size() && ((view.words[id / 64] >> (id % 64)) & 1);
+    }
+
     Snapshot fork(Snapshot parent, std::span<const Doc> remove, std::span<const Doc> add) {
         auto next = views_.at(parent);
         auto edit = [&](Doc id, bool inserting) {
             if (!id || id > size()) throw std::out_of_range("unknown document");
             const auto block = id / 64;
             const auto bit = std::uint64_t{1} << (id % 64);
-            if (block >= next.words.size()) next.words.resize(block + 1);
-            if (bool(next.words[block] & bit) == inserting)
+            auto& word = next.words.edit(block);
+            if (bool(word & bit) == inserting)
                 throw std::invalid_argument("invalid membership change");
-            next.words[block] ^= bit;
+            word ^= bit;
             if (inserting) {
                 ++next.count;
                 next.length += lengths_[id];
@@ -97,18 +155,10 @@ public:
             if (!df) return;
             double idf = std::log((view.count - df + 0.5) / (df + 0.5));
             if (idf <= 0) idf = 1e-6;
-            for (const Block& b : list.blocks) {
-                if (b.index >= view.words.size()) break;
-                auto matching = b.mask & view.words[b.index];
-                while (matching) {
-                    const auto id = b.index * 64 + std::countr_zero(matching);
-                    const auto lower = (matching & -matching) - 1;
-                    const double tf = list.frequency[b.first + std::popcount(b.mask & lower)];
-                    if (!scores[id]) touched.push_back(id);
-                    scores[id] += idf * ((tf * 2.2) / (tf + 1.2 * (0.25 + 0.75 * lengths_[id] / avg)));
-                    matching &= matching - 1;
-                }
-            }
+            visit(view, list, [&](Doc id, double tf) {
+                if (!scores[id]) touched.push_back(id);
+                scores[id] += idf * ((tf * 2.2) / (tf + 1.2 * (0.25 + 0.75 * lengths_[id] / avg)));
+            });
         });
         k = std::min(k, touched.size());
         std::partial_sort(touched.begin(), touched.begin() + k, touched.end(), [&](Doc a, Doc b) {
@@ -121,8 +171,29 @@ public:
     }
 
 private:
+    // Copy only the directory and the pages touched by this commit. Sparse
+    // branch IDs can skip whole pages without allocating their contents.
+    struct Bitmap {
+        using Page = std::array<std::uint64_t, 32>;
+        std::vector<std::shared_ptr<Page>> pages;
+        std::size_t length = 0;
+
+        std::size_t size() const { return length; }
+        std::uint64_t operator[](std::size_t i) const {
+            const auto& page = pages[i / 32];
+            return page ? (*page)[i % 32] : 0;
+        }
+        std::uint64_t& edit(std::size_t i) {
+            length = std::max(length, i + 1);
+            if (pages.size() <= i / 32) pages.resize(i / 32 + 1);
+            auto& page = pages[i / 32];
+            if (!page) page = std::make_shared<Page>();
+            else if (page.use_count() > 1) page = std::make_shared<Page>(*page);
+            return (*page)[i % 32];
+        }
+    };
     struct View {
-        std::vector<std::uint64_t> words;
+        Bitmap words;
         std::uint64_t length = 0;
         Doc count = 0;
     };
@@ -151,7 +222,31 @@ private:
     };
 
     template <class Emit>
-    static void tokens(std::string_view text, Emit emit) {
+    static void visit(const View& view, const List& list, Emit emit) {
+        for (const Block& b : list.blocks) {
+            if (b.index >= view.words.size()) break;
+            auto matching = b.mask & view.words[b.index];
+            while (matching) {
+                const auto id = b.index * 64 + std::countr_zero(matching);
+                const auto lower = (matching & -matching) - 1;
+                emit(id, list.frequency[b.first + std::popcount(b.mask & lower)]);
+                matching &= matching - 1;
+            }
+        }
+    }
+
+    List& term(const std::string& word) {
+        auto [it, inserted] = terms_.try_emplace(word);
+        if (inserted && notify_) notify_(it->first);
+        return it->second;
+    }
+
+    template <class Emit>
+    void tokens(std::string_view text, Emit emit) const {
+        if (tokenize_) {
+            for (const auto& word : tokenize_(text)) emit(word);
+            return;
+        }
         std::string word;
         for (unsigned char c : text) {
             if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
@@ -165,6 +260,8 @@ private:
         if (!word.empty()) emit(word);
     }
 
+    Tokenizer tokenize_ = nullptr;
+    NewTerm notify_ = nullptr;
     std::vector<Doc> lengths_{0};
     std::vector<View> views_{1};
     std::unordered_map<std::string, List> terms_;

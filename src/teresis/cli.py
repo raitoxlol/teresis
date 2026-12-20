@@ -637,6 +637,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"teresis {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
     mmap_cli.add_parser(sub)
+    agent = sub.add_parser("agent", help="serve one native agent context over MCP stdio")
+    agent.add_argument("--db", required=True, metavar="PROJECT.agent")
+    agent.add_argument("--session", required=True, help="unique, stable name for one context")
+    agent.add_argument("--branch", default="main")
 
     branch = sub.add_parser("branch", help="stage and merge isolated memory writes", parents=[common])
     actions = branch.add_subparsers(dest="branch_cmd", required=True)
@@ -1050,6 +1054,18 @@ def main(argv: list[str] | None = None) -> int:
             p.error("--limit cannot be used with --reopen")
         if args.limit is None:
             args.limit = 20
+    if args.cmd == "agent":
+        try:
+            from .agent_mcp import AgentServer
+            from .agent_store import AgentStore
+
+            with AgentStore(args.db, branch=args.branch) as store:
+                store.sync(args.session)
+                AgentServer(store, args.session).serve()
+            return 0
+        except (ImportError, IndexError, OSError, ValueError, RuntimeError) as exc:
+            print(f"teresis agent: {exc}", file=sys.stderr)
+            return 1
     if args.cmd == "mmap":
         try:
             status = mmap_cli.run(args)

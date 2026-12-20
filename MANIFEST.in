@@ -1,2 +1,3 @@
 include _build_backend.py
 include native/engine.h native/kernels.h native/engine.cpp native/python.cpp
+include native/agent/*.h native/agent/store.cpp native/agent/python.cpp native/experimental/snapshots.h
