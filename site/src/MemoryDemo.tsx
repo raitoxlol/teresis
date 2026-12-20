@@ -1,11 +1,11 @@
 import {useEffect, useState, type FormEvent} from 'react';
-import {BASE} from './Shell';
+import {artBase, BASE} from './Shell';
 
 const FACT_KEY = 'teresis.fact.v2';
 const TEA = 'I take my tea unsweetened.';
 const ORIGINAL = 'I take two sugars.';
 
-export function MemoryDemo() {
+export function MemoryDemo({winter}: {winter: boolean}) {
   const [fact, setFact] = useState(TEA);
   const [previous, setPrevious] = useState(ORIGINAL);
   const [draft, setDraft] = useState('');
@@ -59,8 +59,8 @@ export function MemoryDemo() {
         </div>
         <div className="stage ui" data-visual>
           <picture className="stage__art">
-            <source media="(max-width: 700px)" srcSet={`${BASE}art/backdrop-meadow-portrait.webp`} width="720" height="900" />
-            <img className="stage__ground" src={`${BASE}art/backdrop-meadow.webp`} alt="" width="2000" height="900" loading="lazy" />
+            <source media="(max-width: 700px)" srcSet={`${artBase(winter)}backdrop-meadow-portrait.webp`} width="720" height="900" />
+            <img className="stage__ground" src={`${artBase(winter)}backdrop-meadow.webp`} alt="" width="2000" height="900" loading="lazy" />
           </picture>
           <div className="memory">
             <div className="memory__pane">

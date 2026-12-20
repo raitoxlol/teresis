@@ -44,7 +44,7 @@ html[data-buttons="pill"] .btn--secondary{border-color:color-mix(in oklab,var(--
 /* ---------------------------------------------------------------- hero */
 .hero{overflow:clip}
 .hero .hero__c{gap:0;max-width:none;width:100%}
-.hero h1{position:relative;margin-top:0;max-width:none;font-size:clamp(76px,min(13vw,16.8svh),186px);line-height:.89;letter-spacing:-.045em}
+.hero h1{position:relative;margin-top:0;max-width:none;font-size:min(12vw,15svh,186px);line-height:.89;letter-spacing:-.045em}
 .hero h1 em{display:block;letter-spacing:-.05em;font-size:1.16em}
 .butterfly{position:absolute;top:-.085em;right:-.39em;width:.52em;height:.4em;transform:rotate(29deg);pointer-events:none}
 .butterfly::before,.butterfly::after{content:"";position:absolute;inset:0;background:url('/art/butterfly.svg') center/contain no-repeat}
@@ -60,7 +60,7 @@ html[data-buttons="pill"] .btn--secondary{border-color:color-mix(in oklab,var(--
 .hero .btn{padding-inline:30px}
 html[data-buttons="pill"] .hero .btn--secondary{background:rgba(255,255,255,.75);text-decoration:none}
 html[data-buttons="pill"] .hero .btn--secondary:hover{background:white}
-.hero .meadow-pause,.meadow-plant{bottom:-24px}
+.meadow-settings,.meadow-plant{bottom:-24px}
 .meadow-plant{position:absolute;left:0;display:flex;gap:10px;align-items:center;justify-content:center;border-radius:999px;height:44px;padding:0 18px;min-width:158px;font:500 15px var(--font-text);cursor:pointer}
 .meadow-plant,.meadow-pause{background:var(--action);border:1px solid transparent;color:white;transition:background-color .2s}
 .meadow-plant:hover{background:var(--leaf)}
@@ -68,7 +68,7 @@ html[data-buttons="pill"] .hero .btn--secondary:hover{background:white}
 .meadow-plant:focus-visible,.meadow-pause:focus-visible,.terminal .btn:focus-visible{outline-color:white}
 @media(prefers-reduced-motion:reduce){.meadow-pause{display:none}}
 @media(min-width:640px) and (orientation:portrait){
-  .hero h1{margin-top:6svh;font-size:16vw}
+  .hero h1{margin-top:6svh}
 }
 @media(min-width:640px) and (max-height:720px){
   .hero{--hgap:26px}
@@ -78,17 +78,20 @@ html[data-buttons="pill"] .hero .btn--secondary:hover{background:white}
 }
 
 /* Release film */
-main>#release{height:auto;min-height:0;padding-bottom:0}
-#release .grid{align-items:center}
+main>#release{height:auto;min-height:100svh}
+#release .grid{align-items:start}
+#release .wrap{gap:48px}
 .release-copy{display:grid;gap:var(--s-4);padding-right:clamp(0px,2vw,32px)}
 .release-copy h2{font-size:clamp(48px,5vw,74px);text-wrap:balance}
 .release-copy p{max-width:44ch;font-size:clamp(17px,1.45vw,20px);line-height:1.5}
-.release-label{justify-self:start;font:16px var(--font-mono)}
+.release-label{justify-self:start;font:500 16px var(--font-text)}
 .release-film{margin:0;min-width:0}
-.release-film video{display:block;width:100%;height:auto;aspect-ratio:16/9;border-radius:var(--r-md);box-shadow:0 18px 40px -18px rgba(12,43,31,.45);background:var(--p-surface)}
-.release-film figcaption{margin-top:20px;font-size:15px;display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.release-film video{display:block;width:100%;height:auto;aspect-ratio:16/9;border-radius:12px;background:var(--p-surface)}
+.release-tools{margin-top:12px;font-size:15px;display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
 .release-film details[open]{flex-basis:100%}
-.release-film summary{cursor:pointer}
+.release-film summary,.release-tools>a{display:inline-flex;align-items:center;min-height:44px;cursor:pointer}
+.release-film summary::after{content:"+";margin-left:8px}
+.release-film details[open] summary::after{content:"-"}
 .release-film p{margin-top:12px;max-width:68ch}
 @media(max-width:1023px){
   .release-copy{padding:0}
@@ -96,10 +99,11 @@ main>#release{height:auto;min-height:0;padding-bottom:0}
   #release .grid{row-gap:28px}
 }
 @media(max-width:480px){.hero .btn-row .btn{font-size:15px;padding-inline:14px}}
-/* The definition fits its text. The demo below it gets a full screen. */
-main>#what-is{height:auto;min-height:0;padding-bottom:0}
+#what-is{scroll-margin-top:var(--padt)}
+#what-is h3{font:500 20px/1.4 var(--font-text);letter-spacing:0}
+#what-is .measure{font-size:clamp(17px,1.36vw,20px)}
 .what-is__install{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-2) var(--s-3);margin-top:var(--s-4);font-size:var(--t-body);color:var(--muted)}
-.what-is__install code{max-width:100%;padding:4px clamp(4px,1vw,8px);border-radius:var(--r-sm);font-size:.9em;overflow-wrap:anywhere;color:var(--ink);background:var(--p-surface);user-select:all}
+.what-is__install code{max-width:100%;padding-block:4px;font-size:.9em;overflow-wrap:anywhere;color:var(--ink);user-select:all}
 
 /* ---------------------------------------------------------------- shared memory demo */
 .share__head{align-items:start;margin-bottom:var(--s-6)}
@@ -182,7 +186,8 @@ main>#what-is{height:auto;min-height:0;padding-bottom:0}
 .faq code{font-size:.86em}
 
 /* ---------------------------------------------------------------- close and footer */
-footer.closing{--foot:320px;background:var(--leaf)}
+footer.closing{--foot:370px;background:var(--leaf)}
+footer.closing .foot{background:var(--leaf)}
 /* the layer covers the whole footer; its padding keeps the drawing above the links */
 footer.closing>.meadow{box-sizing:border-box;padding-bottom:var(--foot);background-origin:content-box;background-clip:content-box;-webkit-mask-image:linear-gradient(#000 calc(100% - var(--foot) - 72px),transparent calc(100% - var(--foot)));mask-image:linear-gradient(#000 calc(100% - var(--foot) - 72px),transparent calc(100% - var(--foot)))}
 footer.closing .meadow-pause{top:calc(100% - var(--foot) - 32px);bottom:auto}
@@ -226,9 +231,10 @@ footer.closing>.wrap{display:flex;flex-direction:column;justify-content:space-be
   .facts b,.scopes b{padding:3px 8px;font-size:12px}
   .scopes code{font-size:13px}
 }
-@media (min-width:1024px) and (max-height:820px){
-  .faq > .faq__item{padding:var(--s-4) 0}
-  .faq > .faq__item:first-child{padding-top:0}
+@media (min-width:1024px){
+  .questions .faq > .faq__item{padding:11px 0}
+  .questions .faq > .faq__item:first-child{padding-top:0}
+  main>.questions{height:auto;min-height:100svh}
 }
 @media (max-width:639px){
   .keep{margin-bottom:var(--s-5)}
@@ -269,7 +275,7 @@ footer.closing>.wrap{display:flex;flex-direction:column;justify-content:space-be
 }
 @media(min-width:1024px) and (max-height:820px){
   .hero{--hgap:30px}
-  .hero h1{font-size:min(14vw,15svh)}
+  .hero h1{font-size:min(12vw,15svh)}
   .hero .btn-row{--btn-h:48px;margin-top:18px}
   .stage{min-height:358px;padding:16px}
   .memory__pane{padding:20px;gap:16px}
@@ -284,14 +290,15 @@ footer.closing>.wrap{display:flex;flex-direction:column;justify-content:space-be
 }
 @media(max-width:639px){
   .hero{--hgap:clamp(36px,6svh,76px)}
-  .questions__head img{height:clamp(210px,40svh,380px)}
-  .questions .faq__item{padding-block:28px}
+  .questions__head img{height:clamp(144px,20svh,210px)}
+  .questions .faq__item{padding-block:16px}
   .hero::after{height:30vw;background-size:150% 100%;background-position:10% 100%}
-  .hero h1{font-size:min(19vw,10svh);line-height:.92;margin-top:2svh}
+  .hero h1{font-size:min(15vw,10svh);line-height:.92;margin-top:2svh}
   .butterfly{right:0;top:-.31em;width:.61em;height:.5em}
   .hero .hero__lead{max-width:26em;font-size:17px;line-height:1.5;margin-top:24px}
-  .hero .btn-row{gap:10px;--btn-h:50px;max-width:360px;justify-self:center}
-  .hero .meadow-pause,.meadow-plant{bottom:0}
+  .hero .btn-row{gap:10px;--btn-h:50px;max-width:360px;justify-self:center;flex-direction:row;flex-wrap:nowrap;justify-content:center}
+  .hero .btn{padding-inline:16px}
+  .meadow-settings,.meadow-plant{bottom:0}
   .share__head>p{font-size:16px}
   .share__head{margin-bottom:20px;gap:12px}
   .share__form div{flex-direction:row}
@@ -302,7 +309,7 @@ footer.closing>.wrap{display:flex;flex-direction:column;justify-content:space-be
   .memory .facts li{min-height:44px;padding:7px 9px}
   .memory .facts b{font-size:12px}
   .memory .memory__pane{gap:12px}
-  .stage{padding:12px}
+  .stage{padding:32px 12px 68px}
   .install__text{gap:12px}
   .install__text .link{font-size:15px}
   .plot{padding:12px 12px 48px}
@@ -321,8 +328,9 @@ footer.closing>.wrap{display:flex;flex-direction:column;justify-content:space-be
 @media(max-width:639px) and (max-height:700px){
   .hero{--hgap:20px}
   .hero h1{margin-top:10px}
+  .hero .hero__lead{font-size:16px;line-height:1.4}
   .hero .hero__lead,.hero .btn-row{margin-top:16px}
-  .hero .btn-row{--btn-h:44px;flex-direction:row;flex-wrap:nowrap}
+  .hero .btn-row{--btn-h:44px}
   .hero .btn{flex:1;padding:0 8px;font-size:15px}
 }
 @media(max-height:550px) and (min-width:640px){
@@ -341,6 +349,97 @@ footer.closing>.wrap{display:flex;flex-direction:column;justify-content:space-be
   .also{grid-template-columns:1fr}
 }
 
+/* ---------------------------------------------------------------- Christmas edition */
+/* html[data-christmas] turns this on for every page. Berry red marks one word per heading. */
+:root{--berry:#9b2230}
+.garland,.ornament,.lights,.foot__wish{display:none}
+[data-christmas] .garland{display:block;position:absolute;z-index:4;top:calc(var(--nav) - 1px);left:0;right:0;height:72px;background:url('/art/garland.svg') 0 0/480px 72px round no-repeat;pointer-events:none}
+[data-christmas] :is(h1,h2) em{color:var(--berry)}
+[data-christmas] .ornament{display:block;position:absolute;top:0;left:22px;width:auto;height:min(96px,32%);overflow:visible;transform-origin:50% 0}
+/* each hangs in the open part of its sky */
+[data-christmas] .ornament--ball{left:auto;right:24%}
+[data-christmas] .ornament--drop{left:50%;margin-left:-22px}
+[data-christmas] .foot__wish{display:block;margin:0;position:absolute;right:0;bottom:-6px;font:italic 400 30px/1.2 var(--font-display);color:var(--ochre)}
+[data-christmas] .foot{position:relative}
+@media(min-width:640px){[data-christmas] .foot__legal{max-width:calc(100% - 330px)}}
+/* clip, so the lights follow the page and not the panel */
+[data-christmas] .plot{overflow:clip}
+[data-christmas] :is(.page__head,.compare-hero .wrap){padding-top:calc(var(--s-8) + 28px)}
+[data-christmas] .hero{--hgap:76px}
+
+/* the note that changed wears a sprig */
+[data-christmas] .memory{overflow:visible}
+[data-christmas] .memory__pane:first-child{border-radius:var(--r-md) 0 0 var(--r-md)}
+[data-christmas] .memory__pane:last-child{border-radius:0 var(--r-md) var(--r-md) 0}
+[data-christmas] .memory::after{content:"";position:absolute;top:-46px;left:-46px;width:96px;height:72px;background:url('/art/holly.svg') center/contain no-repeat;rotate:-24deg;pointer-events:none}
+
+/* lights come on across the install panel as it scrolls into place */
+[data-christmas] .lights{display:block;position:absolute;z-index:1;inset:0 0 auto;height:44px;background:url('/art/lights-off.svg') 0 0/240px 44px round no-repeat}
+[data-christmas] .lights::after{content:"";position:absolute;inset:0;background:url('/art/lights-on.svg') 0 0/240px 44px round no-repeat}
+@media(prefers-reduced-motion:no-preference){
+  [data-christmas] .ornament{animation:hang 1.8s ease-out both}
+  @keyframes hang{0%{rotate:7deg}30%{rotate:-5deg}58%{rotate:3deg}80%{rotate:-1.2deg}100%{rotate:0deg}}
+  [data-christmas] :is(.keep:hover,.page-intro__art:hover) .ornament{animation-name:nudge}
+  @keyframes nudge{0%{rotate:0deg}22%{rotate:6deg}48%{rotate:-4deg}74%{rotate:2deg}100%{rotate:0deg}}
+  @supports(animation-timeline:view()){
+    [data-christmas] .lights::after{animation:switch-on linear both;animation-timeline:view();animation-range:entry 100% cover 46%}
+    @keyframes switch-on{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 0 0 0)}}
+  }
+}
+
+@media(max-width:700px){
+  [data-christmas] .memory__pane:first-child{border-radius:var(--r-md) var(--r-md) 0 0}
+  [data-christmas] .memory__pane:last-child{border-radius:0 0 var(--r-md) var(--r-md)}
+  [data-christmas] .memory::after{top:-36px;left:-12px;width:64px;height:48px}
+}
+@media(max-width:639px){
+  [data-christmas] .hero{--hgap:clamp(60px,9svh,84px)}
+  [data-christmas] .ornament{height:25%}
+  [data-christmas] .plot{padding-top:56px}
+  [data-christmas] .foot__wish{position:static;margin-top:var(--s-7)}
+}
+
+/* the meadow by day at the top, and on Christmas night at the end */
+.hero[data-winter]::after{display:none}
+.meadow[data-winter]{background-image:url('/art/winter-snow-wide.webp'),linear-gradient(#fff 6%,#d3e2da 46%,#fbe3b0 76%)}
+.meadow--close[data-winter]{background-image:url('/art/winter-eve-wide.webp'),linear-gradient(#0c2b1f 10%,#215c4a 72%)}
+@media(max-width:639px),(max-width:1100px) and (orientation:portrait){
+  .meadow--hero[data-winter]{background-image:url('/art/winter-snow-tall.webp'),linear-gradient(#fff 6%,#d3e2da 46%,#fbe3b0 76%)}
+}
+@media(max-width:639px){.meadow--close[data-winter]{background-image:url('/art/winter-eve-tall.webp'),linear-gradient(#0c2b1f 10%,#215c4a 72%)}}
+[data-christmas] .closing__say h2{color:var(--cream)}
+[data-christmas] .closing__say h2 em{color:var(--ochre)}
+html[data-christmas] .closing__say .btn--primary{background:var(--ochre);color:var(--leaf)}
+html[data-christmas] .closing__say .btn--primary:hover{background:#e6c278}
+[data-christmas] footer.closing .garland{top:0}
+
+/* reading pages end under the same night */
+[data-christmas] .page-foot{padding-top:0}
+[data-christmas] .page-foot::before{content:"";display:block;height:31vw;margin-bottom:var(--s-6);background:linear-gradient(transparent 78%,var(--leaf)),url('/art/winter-eve-wide.webp') 50% 0/100% auto no-repeat,linear-gradient(#0c2b1f,#215c4a)}
+@media(max-width:639px){[data-christmas] .page-foot::before{height:76vw;background-image:linear-gradient(transparent 82%,var(--leaf)),url('/art/winter-eve-tall.webp'),linear-gradient(#0c2b1f,#215c4a)}}
+[data-christmas] .page-intro img[src*=meadow]{object-position:0 100%}
+.meadow-settings{position:absolute;right:0;display:flex;align-items:center;border-radius:999px;background:var(--action);color:var(--cream)}
+.meadow-settings .meadow-pause{position:relative}
+.season{position:relative;display:flex;align-items:center;gap:9px;padding:0 15px;height:44px;border-radius:999px;background:none;color:inherit;border:0;font:500 15px var(--font-text);cursor:pointer}
+.season::after{content:"";width:26px;height:16px;border-radius:999px;background:var(--p-muted)}
+.season::before{content:"";position:absolute;right:27px;width:12px;height:12px;border-radius:50%;background:var(--cream)}
+.season[aria-checked=true]::after{background:var(--ochre)}
+.season[aria-checked=true]::before{transform:translateX(10px);background:var(--leaf)}
+.season:focus-visible,.meadow-settings .meadow-pause:focus-visible{outline:2px solid white;outline-offset:-4px}
+@media(prefers-reduced-motion:no-preference){
+  .season::before{transition:transform .18s ease}
+  .season + .meadow-pause::before{content:"";position:absolute;left:0;height:16px;width:1px;background:var(--p-muted)}
+}
+@media(max-width:639px){
+  .hero .meadow-plant{min-width:0;padding-inline:12px;gap:6px}
+}
+@media(max-width:370px){
+  .hero .btn{padding-inline:8px}
+  .hero .meadow-plant{padding-inline:7px;font-size:14px}
+  .hero .meadow-plant svg{display:none}
+  .season{padding-left:10px;gap:6px}
+}
+
 /* ---------------------------------------------------------------- other pages */
 .page{padding-top:var(--nav)}
 /* reading pages flow with their content; one section per screen is for the home page only */
@@ -353,7 +452,8 @@ main.page.page > section.compare-section{padding-block:var(--s-9)}
 .page__head,.compare-hero .wrap{padding-top:var(--s-8)}
 .page__head{padding-bottom:var(--s-7)}
 .page-intro{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:var(--s-7);align-items:center}
-.page-intro img{width:100%;height:clamp(280px,27vw,400px);object-fit:cover;object-position:50% 100%;border-radius:var(--r-lg)}
+.page-intro__art{position:relative}
+.page-intro img{display:block;width:100%;height:clamp(280px,27vw,400px);object-fit:cover;object-position:50% 100%;border-radius:var(--r-lg)}
 .page-intro h1{font-size:clamp(44px,5.2vw,80px);line-height:1;letter-spacing:-.04em}
 .page__head h1{font-size:clamp(44px,7.8vw,116px)}
 .page__head h1 em{display:block}

@@ -1977,6 +1977,7 @@ struct Engine::Impl {
     Mapping map;
     const std::string path;
     const bool read_only;
+    const Id horizon;
     const std::uint64_t owner_fork = current_fork_generation();
     mode_t permissions = 0600;
     std::size_t observed = 0;
@@ -3070,8 +3071,8 @@ struct Engine::Impl {
             [&](Id id, bool allow_stale) { return visible(id, allow_stale); });
     }
 
-    explicit Impl(const std::string& file_path, bool readonly)
-        : path(std::filesystem::absolute(file_path)), read_only(readonly) {
+    explicit Impl(const std::string& file_path, bool readonly, Id last)
+        : path(std::filesystem::absolute(file_path)), read_only(readonly || last), horizon(last) {
         if (file_path.empty() || file_path.find('\0') != std::string::npos)
             throw std::invalid_argument("invalid .teresis path");
         // Clean opens need only the shared generation lock. Create or recover
@@ -3083,6 +3084,7 @@ struct Engine::Impl {
             else if (observed < magic.size()) throw std::runtime_error(".teresis writer busy");
         }
         if (observed < magic.size()) throw std::runtime_error("missing .teresis header");
+        if (horizon && record_count() != horizon) throw std::invalid_argument("no such commit in this store");
     }
 
     int open_writer() const {
@@ -3095,6 +3097,8 @@ struct Engine::Impl {
             if (!read_only && lstat(path.c_str(), &info) < 0 && errno == ENOENT) return true;
             return false;
         }
+        // The shared lock and open descriptor pin this inode's immutable prefix.
+        if (horizon) return true;
         if (fstat(file.fd, &info) < 0) io_error("fstat .teresis");
         check_generation(info);
         return info.st_nlink != 0 && static_cast<std::size_t>(info.st_size) == observed;
@@ -3232,6 +3236,8 @@ struct Engine::Impl {
         if (signature == legacy_magic) frame_header = legacy_header;
         else if (signature != magic) corrupt();
         restore_snapshot(info.st_size, verify_crc);
+        // An index written later already contains later revisions. Replay the log instead.
+        if (horizon && checkpoint_records > horizon) clear_index();
     }
 
     bool interrupted_snapshot = false;
@@ -3277,7 +3283,7 @@ struct Engine::Impl {
             map.grow(file.fd, length);
             scan(length);
             const std::string_view suffix(map.data + end, length - end);
-            quarantined = !suffix.empty() && !interrupted_snapshot &&
+            quarantined = !horizon && !suffix.empty() && !interrupted_snapshot &&
                 (suffix.starts_with(snapshot_magic) || !incomplete_tail(suffix, frame_header)) ? suffix.size() : 0;
         }
         observed = length;
@@ -3285,6 +3291,7 @@ struct Engine::Impl {
 
     void scan(std::size_t length) {
         while (length - end >= frame_header) {
+            if (horizon && record_count() == horizon) break;
             const std::string_view tail(map.data + end, length - end);
             if (tail.starts_with(snapshot_magic)) {
                 const auto header = snapshot_header_at(tail);
@@ -3866,7 +3873,8 @@ struct Engine::Impl {
     }
 };
 
-Engine::Engine(const std::string& path, bool read_only) : impl_(std::make_unique<Impl>(path, read_only)) {}
+Engine::Engine(const std::string& path, bool read_only, Id horizon)
+    : impl_(std::make_unique<Impl>(path, read_only, horizon)) {}
 Engine::~Engine() = default;
 
 void Engine::checkpoint() {
@@ -4251,6 +4259,245 @@ std::vector<Edge> Engine::walk(Id start, std::uint32_t depth, bool incoming) con
         });
     }
     return result;
+}
+
+// One settling pass under a single engine lock. It visits each told record once
+// per new commit range, plus anything the pass itself delivers.
+class Briefing::Pass {
+public:
+    Pass(Engine& engine, State& state, Update& update)
+        : engine_(engine), s_(*engine.impl_), state_(state), update_(update), size_(s_.record_count()) {
+        if (size_ == state_.synced) return;
+        for (const auto& [id, told] : state_.told) queue_.push_back(id);
+        for (auto key = state_.absent.begin(); key != state_.absent.end();) {
+            const auto id = s_.head(*key);
+            if (id && !s_.revision(id).by) {
+                deliver(id);
+                key = state_.absent.erase(key);
+            } else ++key;
+        }
+        finish();
+    }
+
+    void deliver(Id id) {
+        if (tell(id)) update_.fresh.push_back(engine_.get_locked(id));
+        else if (std::find(update_.known.begin(), update_.known.end(), id) == update_.known.end())
+            update_.known.push_back(id);
+    }
+
+    void watches() {
+        if (size_ == state_.watched) return;
+        for (const auto& watch : state_.watches)
+            for (const auto& hit : match(watch))
+                if (hit.id > state_.watched && !state_.told.contains(hit.id)) deliver(hit.id);
+        state_.watched = size_;
+        finish();
+    }
+
+    std::vector<Hit> match(const Watch& watch) const {
+        // A watch saved before the store held vectors is still valid as text.
+        const VectorView view{watch.vectors.data(), watch.count, watch.dim};
+        const PackedQuery packed(view, s_.dimension);
+        return s_.hybrid_packed(watch.text, packed, watch.k, false);
+    }
+
+    void finish() {
+        for (std::size_t i = 0; i < queue_.size(); ++i) settle(queue_[i]);
+        queue_.clear();
+        state_.synced = update_.horizon = size_;
+    }
+
+private:
+    bool tell(Id id) {
+        const bool added = state_.told.try_emplace(id).second;
+        if (added) queue_.push_back(id);
+        return added;
+    }
+
+    void correct(Change change, Id told, Id cause, Id now) {
+        update_.corrections.push_back(
+            {change, engine_.get_locked(told), engine_.get_locked(cause), engine_.get_locked(now)});
+    }
+
+    void settle(Id id) {
+        const auto it = state_.told.find(id);
+        if (it == state_.told.end()) return;
+        const auto [by, hops] = s_.revision(id);
+        if (by) {
+            const auto now = s_.latest(id, heads_);
+            state_.told.erase(it);
+            correct(Change::replaced, id, by, now);
+            tell(now);
+            return;
+        }
+        auto& told = it->second;
+        if (hops && !told.undercut) {
+            told.undercut = true;
+            const auto cause = retired_basis(id);
+            const auto now = s_.latest(cause, heads_);
+            correct(Change::undercut, id, cause, now);
+            tell(now);
+        }
+        std::vector<Id> disputes;
+        for (const bool incoming : {true, false})
+            s_.each_edge(id, incoming, [&](const Edge& edge) {
+                const auto other = incoming ? edge.source : edge.target;
+                if (edge.relation == Relation::contradicts && other > told.seen && s_.visible(other, false) &&
+                    pairs_.insert(std::minmax(id, other)).second) disputes.push_back(other);
+            });
+        told.seen = size_;
+        for (const auto other : disputes) {
+            correct(Change::disputed, id, other, other);
+            tell(other);
+        }
+    }
+
+    // The nearest superseded ancestor along derivation edges.
+    Id retired_basis(Id id) const {
+        std::vector<Id> pending{id};
+        std::unordered_set<Id> visited{id};
+        for (std::size_t i = 0; i < pending.size(); ++i) {
+            if (i && s_.revision(pending[i]).by) return pending[i];
+            s_.each_edge(pending[i], true, [&](const Edge& edge) {
+                if (edge.relation == Relation::derives && visited.insert(edge.source).second)
+                    pending.push_back(edge.source);
+            });
+        }
+        corrupt();
+    }
+
+    Engine& engine_;
+    const Engine::Impl& s_;
+    State& state_;
+    Update& update_;
+    const Id size_;
+    std::vector<Id> queue_;
+    std::set<std::pair<Id, Id>> pairs_;
+    std::unordered_map<Id, Id> heads_;
+};
+
+// Work on a copy and publish it only with the finished update, so an exception
+// cannot swallow a correction that the caller never received.
+Briefing::Briefing(Engine& engine, State state) : engine_(engine), state_(std::move(state)) {
+    const auto& s = *engine.impl_;
+    Engine::Impl::Access access(*engine.impl_);
+    const auto size = s.record_count();
+    const bool ids = std::all_of(state_.told.begin(), state_.told.end(), [&](const auto& item) {
+        return item.first && item.first <= state_.synced && item.second.seen <= state_.synced;
+    });
+    const bool watches = std::all_of(state_.watches.begin(), state_.watches.end(), [](const Watch& watch) {
+        return watch.k && watch.vectors.size() / std::max<std::size_t>(watch.dim, 1) == watch.count &&
+               watch.vectors.size() == watch.count * watch.dim;
+    });
+    if (!ids || !watches || state_.watched > state_.synced) throw std::invalid_argument("invalid briefing state");
+    if (state_.synced > size || (state_.synced && checksum(s.content(state_.synced)) != state_.fingerprint))
+        throw std::invalid_argument("briefing belongs to a different .teresis store");
+}
+
+Update Briefing::ask(std::string_view text, VectorView query, std::size_t k, bool watch) {
+    std::scoped_lock lock(mutex_);
+    Engine::Impl::Access access(*engine_.impl_);
+    State next = state_;
+    Update update;
+    Pass pass(engine_, next, update);
+    pass.watches();
+    Watch request{std::string(text), {}, query.count, query.dim, k};
+    if (query.count) request.vectors.assign(query.data, query.data + query.count * query.dim);
+    if (k) for (const auto& hit : pass.match(request)) pass.deliver(hit.id);
+    pass.finish();
+    if (watch && k) {
+        std::erase_if(next.watches, [&](const Watch& old) { return old.text == request.text; });
+        next.watches.push_back(std::move(request));
+    }
+    state_ = std::move(next);
+    return update;
+}
+
+Update Briefing::look(std::string_view key) {
+    if (key.empty()) throw std::invalid_argument("look requires a key");
+    std::scoped_lock lock(mutex_);
+    auto& s = *engine_.impl_;
+    Engine::Impl::Access access(s);
+    State next = state_;
+    Update update;
+    Pass pass(engine_, next, update);
+    pass.watches();
+    const auto id = s.head(key);
+    if (id && !s.revision(id).by) pass.deliver(id);
+    else next.absent.emplace(key);
+    pass.finish();
+    state_ = std::move(next);
+    return update;
+}
+
+Update Briefing::sync() {
+    std::scoped_lock lock(mutex_);
+    auto& s = *engine_.impl_;
+    Engine::Impl::Access access(s);
+    Update update;
+    update.horizon = s.record_count();
+    if (update.horizon == state_.synced && update.horizon == state_.watched) return update;
+    State next = state_;
+    Pass(engine_, next, update).watches();
+    state_ = std::move(next);
+    return update;
+}
+
+Update Briefing::guarded(std::string_view key, Id replaces, const std::function<Id()>& write) {
+    std::scoped_lock lock(mutex_);
+    auto& s = *engine_.impl_;
+    Engine::Impl::Access access(s, true);
+    State next = state_;
+    Update update;
+    {
+        Pass check(engine_, next, update);
+        if (!replaces && !key.empty()) replaces = s.head(key);
+        if (replaces) s.require(replaces);
+        if (replaces && !s.revision(replaces).by && !next.told.contains(replaces)) check.deliver(replaces);
+        check.finish();
+    }
+    if (update.corrections.empty() && update.fresh.empty()) {
+        const auto id = write();
+        // Replacing a record is not news to its author. Breaking a conclusion
+        // the author still holds is, so settle again with the new commit.
+        std::erase_if(next.told, [&](const auto& item) { return s.revision(item.first).by == id; });
+        for (auto& [told, entry] : next.told) entry.seen = id;
+        next.told.insert_or_assign(id, Told{false, id});
+        if (const auto key = next.absent.find(s.label(id, false)); key != next.absent.end()) next.absent.erase(key);
+        { Pass consequences(engine_, next, update); }
+        update.written = id;
+    }
+    state_ = std::move(next);
+    return update;
+}
+
+Update Briefing::add(std::string_view content, VectorView vectors, std::string_view key, Id replaces,
+                     std::span<const Evidence> evidence, std::string_view session) {
+    return guarded(key, replaces, [&] { return engine_.add_view(content, vectors, key, replaces, evidence, session); });
+}
+
+Update Briefing::derive(std::string_view content, const std::vector<Id>& inputs, std::string_view key, Id repair,
+                        VectorView vectors, std::string_view session) {
+    return guarded({}, repair, [&] { return engine_.derive_view(content, inputs, key, repair, vectors, session); });
+}
+
+void Briefing::forget(std::span<const Id> ids) {
+    std::scoped_lock lock(mutex_);
+    for (const auto id : ids) state_.told.erase(id);
+}
+
+void Briefing::reset() {
+    std::scoped_lock lock(mutex_);
+    state_ = {};
+}
+
+Briefing::State Briefing::state() const {
+    std::scoped_lock lock(mutex_);
+    auto& s = *engine_.impl_;
+    Engine::Impl::Access access(s);
+    State copy = state_;
+    copy.fingerprint = copy.synced ? checksum(s.content(copy.synced)) : 0;
+    return copy;
 }
 
 namespace {

@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace py = pybind11;
@@ -176,6 +177,34 @@ inline std::vector<Evidence> extract_evidence(py::handle obj) {
     return out;
 }
 
+using ToldRow = std::tuple<Id, bool, Id>;
+using WatchRow = std::tuple<std::string, std::size_t, std::size_t, std::size_t, std::vector<float>>;
+using BriefingRow = std::tuple<Id, Id, std::uint32_t, std::vector<ToldRow>, std::vector<std::string>,
+                               std::vector<WatchRow>>;
+
+BriefingRow export_state(const Briefing& briefing) {
+    const auto state = [&] {
+        py::gil_scoped_release release;
+        return briefing.state();
+    }();
+    BriefingRow row{state.synced, state.watched, state.fingerprint, {}, {state.absent.begin(), state.absent.end()}, {}};
+    for (const auto& [id, told] : state.told) std::get<3>(row).emplace_back(id, told.undercut, told.seen);
+    for (const auto& watch : state.watches)
+        std::get<5>(row).emplace_back(watch.text, watch.k, watch.count, watch.dim, watch.vectors);
+    return row;
+}
+
+Briefing::State import_state(const BriefingRow& row) {
+    Briefing::State state;
+    std::tie(state.synced, state.watched, state.fingerprint) =
+        std::tuple{std::get<0>(row), std::get<1>(row), std::get<2>(row)};
+    for (const auto& [id, undercut, seen] : std::get<3>(row)) state.told[id] = {undercut, seen};
+    state.absent.insert(std::get<4>(row).begin(), std::get<4>(row).end());
+    for (const auto& [text, k, count, dim, vectors] : std::get<5>(row))
+        state.watches.push_back({text, vectors, count, dim, k});
+    return state;
+}
+
 }  // namespace
 
 void bind_agent(py::module_&);
@@ -223,8 +252,8 @@ PYBIND11_MODULE(_mmap_native, module) {
     // releasing the GIL. pybind11's Tool trampoline reacquires it only while
     // invoking the Python callback.
     py::class_<Engine>(module, "Engine")
-        .def(py::init<const std::string&, bool>(), py::arg("path"), py::kw_only(),
-             py::arg("read_only") = false, Release{})
+        .def(py::init<const std::string&, bool, Id>(), py::arg("path"), py::kw_only(),
+             py::arg("read_only") = false, py::arg("horizon") = Id{0}, Release{})
         .def("__len__", &Engine::size, Release{})
         .def("checkpoint", &Engine::checkpoint, Release{})
         .def_property_readonly("quarantined_bytes", [](const Engine& engine) {
@@ -307,6 +336,74 @@ PYBIND11_MODULE(_mmap_native, module) {
              py::arg("key") = "", py::arg("replaces") = Id{0})
         .def("walk", &Engine::walk, py::arg("start"), py::arg("depth") = 1,
              py::kw_only(), py::arg("incoming") = false, Release{});
+    py::enum_<Change>(module, "Change")
+        .value("REPLACED", Change::replaced)
+        .value("UNDERCUT", Change::undercut)
+        .value("DISPUTED", Change::disputed);
+    py::class_<Correction>(module, "Correction")
+        .def_readonly("change", &Correction::change)
+        .def_readonly("told", &Correction::told)
+        .def_readonly("cause", &Correction::cause)
+        .def_readonly("now", &Correction::now);
+    py::class_<Update>(module, "Update")
+        .def_readonly("horizon", &Update::horizon)
+        .def_readonly("written", &Update::written)
+        .def_readonly("corrections", &Update::corrections)
+        .def_readonly("fresh", &Update::fresh)
+        .def_readonly("known", &Update::known);
+    py::class_<Briefing>(module, "Briefing")
+        .def(py::init<Engine&>(), py::arg("engine"), py::keep_alive<1, 2>())
+        .def(py::init([](Engine& engine, const BriefingRow& row) {
+            auto state = import_state(row);
+            py::gil_scoped_release release;
+            return std::make_unique<Briefing>(engine, std::move(state));
+        }), py::arg("engine"), py::arg("state"), py::keep_alive<1, 2>())
+        .def("ask",
+             [](Briefing& briefing, py::object text_obj, py::object query_obj, std::size_t k, bool watch) {
+                 const auto text = as_string_view(text_obj, "text");
+                 const BorrowedVectors query(query_obj);
+                 py::gil_scoped_release release;
+                 return briefing.ask(text, query.view(), k, watch);
+             },
+             py::arg("text"), py::arg("query") = py::tuple(), py::arg("k") = 5, py::kw_only(),
+             py::arg("watch") = false)
+        .def("look",
+             [](Briefing& briefing, py::object key_obj) {
+                 const auto key = as_string_view(key_obj, "key");
+                 py::gil_scoped_release release;
+                 return briefing.look(key);
+             },
+             py::arg("key"))
+        .def("sync", &Briefing::sync, Release{})
+        .def("add",
+             [](Briefing& briefing, py::object content_obj, py::object vectors_obj, py::object key_obj,
+                Id replaces, py::object evidence_obj, py::object session_obj) {
+                 const auto content = as_string_view(content_obj, "content");
+                 const auto key = as_string_view(key_obj, "key");
+                 const auto session = as_string_view(session_obj, "session");
+                 const BorrowedVectors vecs(vectors_obj);
+                 const auto evidence = extract_evidence(evidence_obj);
+                 py::gil_scoped_release release;
+                 return briefing.add(content, vecs.view(), key, replaces, evidence, session);
+             },
+             py::arg("content"), py::arg("vectors") = py::tuple(), py::kw_only(), py::arg("key") = "",
+             py::arg("replaces") = Id{0}, py::arg("evidence") = py::tuple(), py::arg("session") = "")
+        .def("derive",
+             [](Briefing& briefing, py::object content_obj, const std::vector<Id>& inputs, py::object key_obj,
+                Id repair, py::object vectors_obj, py::object session_obj) {
+                 const auto content = as_string_view(content_obj, "content");
+                 const auto key = as_string_view(key_obj, "key");
+                 const auto session = as_string_view(session_obj, "session");
+                 const BorrowedVectors vecs(vectors_obj);
+                 py::gil_scoped_release release;
+                 return briefing.derive(content, inputs, key, repair, vecs.view(), session);
+             },
+             py::arg("content"), py::arg("inputs"), py::kw_only(), py::arg("key") = "", py::arg("repair") = Id{0},
+             py::arg("vectors") = py::tuple(), py::arg("session") = "")
+        .def("forget", [](Briefing& briefing, const std::vector<Id>& ids) { briefing.forget(ids); },
+             py::arg("ids"), Release{})
+        .def("reset", &Briefing::reset, Release{})
+        .def("state", &export_state);
     py::enum_<AnchorKind>(module, "AnchorKind")
         .value("ENTITY", AnchorKind::entity)
         .value("TEMPORAL", AnchorKind::temporal)

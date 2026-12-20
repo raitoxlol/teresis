@@ -3,6 +3,9 @@
 // Without WebGL2 the page keeps the plain painting, which is already on screen.
 
 export type MeadowOptions = {
+  winter: boolean;
+  /** Christmas night, for the end of the page */
+  night: boolean;
   art: string;
   map: string;
   /** painting width / height */
@@ -84,12 +87,23 @@ void main(){
 const SCENE = `#version 300 es
 precision highp float;
 uniform sampler2D uArt,uMap,uGlyphs,uClouds;
+uniform bool uWinter,uNight;
 uniform vec2 uView,uCell;uniform vec4 uRect;uniform float uDpr,uTime,uLevel;
 uniform vec3 uPointer;uniform vec3 uBloom[${MAX_BLOOMS}];
 out vec4 o;
 ${NOISE}
 vec3 screenBlend(vec3 a,vec3 b){return 1.-(1.-a)*(1.-b);}
 float gust(vec2 p){return noise(vec2(p.x*.0045-uTime*.42,p.y*.012+uTime*.05));}
+// Each drifting tile carries one mark from the grass atlas.
+float snow(vec2 px,float spacing,float speed){
+  vec2 p=(px-vec2(9.*sin(uTime*.45+px.y*.005),speed*uTime))/spacing;
+  vec2 tile=floor(p);
+  vec2 offset=vec2(hash(tile),hash(tile+17.));
+  vec2 uv=(fract(p)-.2-.6*offset)*spacing/uCell+.5;
+  if(any(lessThan(uv,vec2(0.)))||any(greaterThan(uv,vec2(1.))))return 0.;
+  float glyph=offset.y<.44?10.:offset.y<.8?0.:2.;
+  return textureLod(uGlyphs,vec2((glyph+uv.x)/${GLYPHS.length}.,uv.y),0.).a;
+}
 void main(){
   vec2 px=vec2(gl_FragCoord.x,uView.y*uDpr-gl_FragCoord.y)/uDpr;
   vec2 uvView=px/uView;
@@ -100,6 +114,18 @@ void main(){
   vec3 cloud=mix(vec3(.756,.832,.868),vec3(1.),smoothstep(.2,.92,cl.g));
   cloud=screenBlend(cloud,vec3(.11,.06,.02)*smoothstep(.75,1.,cl.g));
   col=mix(col,cloud,cl.r*.97);
+  if(uWinter){
+    col=mix(col,vec3(.70,.81,.79),smoothstep(.1,.46,uvView.y)*.66);
+    col=mix(col,vec3(.995,.875,.64),smoothstep(.4,.74,uvView.y)*.8);
+  }
+  if(uNight){
+    col=mix(vec3(.047,.169,.122),vec3(.13,.36,.29),smoothstep(.1,.72,uvView.y));
+    col=mix(col,vec3(.36,.50,.40),cl.r*cl.g*.2);
+    vec2 tile=floor(px/46.);
+    vec2 star=(fract(px/46.)-.2-.6*vec2(hash(tile),hash(tile+5.)))*46.;
+    float size=hash(tile+11.);
+    col=mix(col,vec3(.96,.92,.82),step(.55,size)*(1.-smoothstep(.3,.5+size*.9,length(star)))*(.35+.5*hash(tile+3.))*(1.-smoothstep(.42,.6,uvView.y)));
+  }
 
   // the meadow, cell by cell
   vec2 grid=vec2(uRect.x,uRect.y);
@@ -112,6 +138,7 @@ void main(){
   float touch=uPointer.z*exp(-dot(away,away)/5200.);
   sway+=sign(away.x)*touch*13.;
   vec2 disp=vec2(-sway,touch*-3.);
+  if(uWinter)disp*=.18;
   vec2 cuv=(centre+disp-uRect.xy)/uRect.zw;
   vec2 fuv=(px+disp-uRect.xy)/uRect.zw;
   float inside=step(0.,fuv.x)*step(fuv.x,1.)*step(0.,fuv.y)*step(fuv.y,1.);
@@ -131,7 +158,8 @@ void main(){
     if(dot(d,d)>1.1)continue;
     float r=length(d);
     float a=atan(d.y,d.x)*9.+float(i);
-    petal=max(petal,1.-smoothstep(.90,.99,r+.24*(1.-cos(a))));
+    float edge=uWinter?pow(sqrt(abs(d.x))+sqrt(abs(d.y)),2.):r+.24*(1.-cos(a));
+    petal=max(petal,1.-smoothstep(.90,.99,edge));
     heart=max(heart,1.-smoothstep(.26,.33,r));
     planted=max(planted,1.-smoothstep(.1,1.,r));
   }
@@ -162,16 +190,32 @@ void main(){
   land*=1.+smoothstep(.52,.86,g)*.17*(1.-flower)+touch*.2;
   // halation on the strokes themselves
   land=screenBlend(land,vec3(1.,.5,.2)*bloomInk*smoothstep(.45,.9,dot(over,vec3(.3,.59,.11)))*.6);
+  if(uWinter){
+    vec3 frost=mix(base,paint,fine.a);
+    land=mix(frost,over,ink*mix(.55,.15,smoothstep(.55,.91,lum)));
+    if(flower>.5){
+      float light=1.-smoothstep(.24,.52,length(local-.5));
+      land=mix(frost,vec3(1.,.82,.4),max(light,ink));
+    }
+    if(!uNight)halo*=1.-smoothstep(.35,.8,lum);
+  }
 
   float alpha=max(fine.a,ink*smoothstep(.04,.4,cover));
   col=mix(col,land,alpha);
   col=screenBlend(col,vec3(1.,.4,.14)*smoothstep(.12,1.,halo)*mix(.2,.34,alpha));
 
   // a low wisp of cloud passes in front of the bushes
-  col=mix(col,mix(vec3(.84,.9,.91),vec3(1.),cl.a),cl.b*.6);
+  if(!uNight)col=mix(col,mix(vec3(.84,.9,.91),vec3(1.),cl.a),cl.b*(uWinter?.18:.6));
 
-  col=mix(col,vec3(1.,.96,.83),petal);
-  col=mix(col,vec3(.94,.64,.14),heart);
+  if(uWinter){
+    // Keep the type still and let the snow gather at the edges and below the buttons.
+    float edge=smoothstep(.18,.46,abs(uvView.x-.5));
+    float field=max(edge,smoothstep(.52,.71,uvView.y));
+    float flakes=max(snow(px,82.,13.),snow(px,128.,22.));
+    col=mix(col,vec3(1.),flakes*field*smoothstep(.12,.44,uvView.y)*.84);
+  }
+  col=mix(col,uNight?vec3(.95,.72,.27):uWinter?vec3(.82,.52,.1):vec3(1.,.96,.83),petal);
+  col=mix(col,uWinter?vec3(1.,.98,.81):vec3(.94,.64,.14),heart);
   col=screenBlend(col,vec3(.9,.45,.13)*planted*.4);
   float grain=hash(px*uDpr*.5+fract(floor(uTime*18.)*.1317)*91.)-.5;
   col+=grain*mix(.032,.11,alpha)*smoothstep(.02,.2,uvView.y);
@@ -259,6 +303,7 @@ function storedBlooms(): number[][] {
 export async function mountMeadow(canvas: HTMLCanvasElement, options: MeadowOptions): Promise<Meadow | null> {
   const [art, map] = await Promise.all([load(options.art), load(options.map)]);
   await document.fonts.load('16px "Fragment Mono"').catch(() => undefined);
+  if (!canvas.isConnected) return null; // A season change can replace the canvas during loading.
   // asked for only now: an opaque context is black until its first frame, which follows at once
   const gl = canvas.getContext('webgl2', {alpha: false, antialias: false, powerPreference: 'low-power'});
   if (!gl) return null;
@@ -330,13 +375,17 @@ export async function mountMeadow(canvas: HTMLCanvasElement, options: MeadowOpti
       gl!.useProgram(clouds);
       gl!.uniform2f(at(clouds, 'uSize'), view.smallW, view.smallH);
       gl!.uniform1f(at(clouds, 'uTime'), time);
-      gl!.uniform4fv(at(clouds, 'uCloud'), sky.clouds.flat());
+      // The garland hangs where the phone's top cloud would sit.
+      const heaps = options.winter && sky === PHONE ? sky.clouds.map((cloud) => cloud[1] < .2 ? [0, 0, 0, 0] : cloud) : sky.clouds;
+      gl!.uniform4fv(at(clouds, 'uCloud'), heaps.flat());
       gl!.uniform4fv(at(clouds, 'uWisp'), sky.wisps.flat());
       gl!.drawArrays(gl!.TRIANGLES, 0, 3);
       gl!.bindFramebuffer(gl!.FRAMEBUFFER, null);
     }
     gl!.viewport(0, 0, canvas.width, canvas.height);
     gl!.useProgram(scene);
+    gl!.uniform1i(at(scene, 'uWinter'), Number(options.winter));
+    gl!.uniform1i(at(scene, 'uNight'), Number(options.night));
     [artTexture, mapTexture, atlasTexture, cloudTexture].forEach((t, unit) => {
       gl!.activeTexture(gl!.TEXTURE0 + unit);
       gl!.bindTexture(gl!.TEXTURE_2D, t);
@@ -453,6 +502,10 @@ export async function mountMeadow(canvas: HTMLCanvasElement, options: MeadowOpti
     destroy() {
       cancelAnimationFrame(raf);
       gl!.deleteSync(pending);
+      for (const t of [artTexture, mapTexture, atlasTexture, cloudTexture]) gl!.deleteTexture(t);
+      gl!.deleteFramebuffer(frameBuffer);
+      gl!.deleteProgram(scene);
+      gl!.deleteProgram(clouds);
       reduced.removeEventListener('change', start);
       listeners.delete(refresh);
       resizer.disconnect();

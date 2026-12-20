@@ -35,6 +35,8 @@ def add_parser(sub):
     recall = actions.add_parser("recall", parents=[options], help="search the mmap file by text")
     recall.add_argument("query")
     recall.add_argument("-k", type=int, default=5, help="maximum matches (default 5)")
+    actions.add_parser("serve", parents=[options], help="run the MCP server on stdio for one agent; agents sharing "
+                       "the file correct each other (embeddings from TERESIS_EMBED)")
     actions.add_parser("stats", parents=[options], help="show record count and quarantined bytes")
     actions.add_parser("checkpoint", parents=[options], help="persist an index for faster reopening")
 
@@ -78,9 +80,15 @@ def run(args):
             raise ValueError("specify a .teresis file with --db or TERESIS_MMAP_DB")
         if args.mmap_cmd == "recall" and not 0 < args.k <= sys.maxsize:
             raise ValueError("-k must be a positive integer no larger than the platform limit")
-        if args.mmap_cmd != "remember" and not Path(path).exists():
+        if args.mmap_cmd not in ("remember", "serve") and not Path(path).exists():
             raise ValueError(f"mmap v1 file does not exist: {path}")
         with MmapStore(path) as store:
+            if args.mmap_cmd == "serve":
+                from .embed import from_env
+                from .mmap_mcp import NativeServer
+
+                NativeServer(store, from_env()).serve()
+                return 0
             if args.mmap_cmd in ("remember", "derive"):
                 if args.mmap_cmd == "derive":
                     record_id = store.derive(args.content, args.input, key=args.key, repair=args.repair)

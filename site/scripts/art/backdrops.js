@@ -135,6 +135,47 @@ function grain(g, W, H, strength) {
   g.putImageData(image, 0, 0);
 }
 
+// Change the tree line with the light. Keep the middle open behind the interface.
+const winterScenes = {
+  day: {sky: ['#8fb3b4', '#fbeecd'], grove: [[.2,.36,.4],[.97,.5,.14],[.1,.7,0]], lit: [2], homes: [[.62,.735,.12]]},
+  dusk: {sky: ['#4f7274', '#ffc37e'], shade: .2, grove: [[.12,.46,.32],[.72,.36,.26],[.9,.68,0]], lit: [2], homes: [[.4,.73,.11]]},
+  night: {sky: ['#08211b', '#1f5347'], shade: .7, grove: [[.03,.5,.2],[.93,.42,.22],[.83,.64,0],[.13,.72,0]], lit: [2, 3], homes: [[.47,.735,.1]]},
+  meadow: {sky: ['#a9c6c4', '#fbeccb'], grove: [[.2,.36,.42],[.78,.38,.34],[.99,.5,.08],[.065,.74,0],[.935,.8,0]], lit: [3, 4], homes: [[.27,.73,.12]]},
+  portrait: {sky: ['#a9c6c4', '#fbeccb'], grove: [[.19,.43,.4],[.02,.62,.06],[.9,.66,0]], lit: [2], homes: [[.42,.735,.11]]},
+  faq: {sky: ['#5b8283', '#ffd293'], shade: .1, grove: [[.5,.3,.4],[.96,.5,.12],[.04,.4,.1],[.79,.74,0]], lit: [3], homes: [[.34,.75,.19]], gifts: [[.64,.87,.09,.075,0],[.695,.885,.065,.105,1]]},
+};
+
+function winterBackdrop(canvas, name, W, H, seed) {
+  const scene = winterScenes[name];
+  canvas.width = W; canvas.height = H;
+  const g = canvas.getContext('2d', {willReadFrequently: true});
+  const sky = g.createLinearGradient(0, 0, 0, H * .57);
+  sky.addColorStop(0, scene.sky[0]);
+  sky.addColorStop(1, scene.sky[1]);
+  g.fillStyle = sky;
+  g.fillRect(0, 0, W, H);
+  setSeed(seed);
+  layer(g, W, H, 24, c => clouds(c, W, H, MOODS[name] ?? MOODS.meadow, name), .34);
+  if (name === 'dusk' || name === 'faq') {
+    g.fillStyle = '#fff2c9';
+    g.beginPath();
+    g.arc(W * (name === 'faq' ? .29 : .76), H * .36, H * .052, 0, 2 * Math.PI);
+    g.fill();
+  }
+  const [trees] = make(W, H);
+  window.paintWinter(trees, W, H, {...scene, seed});
+  g.filter = `blur(${name === 'faq' ? .6 : 2.4}px)`;
+  g.drawImage(trees, -10, 0, W + 20, H + 10);
+  g.filter = 'none';
+  g.textAlign = 'center';
+  for (let i = 0; i < W * H / 4600; i++) {
+    g.fillStyle = css(hex('#fffaf0'), range(.24, .82));
+    g.font = `${range(10, 25)}px "Fragment Mono"`;
+    g.fillText(rnd() < .25 ? '*' : '.', rnd() * W, rnd() * H);
+  }
+  grain(g, W, H, 16);
+}
+
 function backdrop(canvas, name, W, H, seed) {
   const mood = MOODS[name];
   setSeed(seed);
@@ -242,5 +283,5 @@ function foreground(canvas) {
   grain(g, W, H, 17);
 }
 
-window.teresisBackdrop = {backdrop, foreground, MOODS};
+window.teresisBackdrop = {backdrop, winterBackdrop, foreground, MOODS};
 })();
