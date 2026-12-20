@@ -106,6 +106,27 @@ public:
         if (it != terms_.end()) visit(views_.at(snapshot), it->second, emit);
     }
 
+    // A stem may have several spellings in one record. Count the union
+    // of their visible masks without decoding frequencies or building hits.
+    std::size_t document_count(Snapshot snapshot, std::span<const std::string> spellings,
+                               std::vector<std::uint64_t>& scratch) const {
+        const auto& view = views_.at(snapshot);
+        if (spellings.empty()) return 0;
+        if (spellings.size() > 1) scratch.assign(view.words.size(), 0);
+        std::size_t count = 0;
+        for (const auto& word : spellings) {
+            for (const auto& b : terms_.at(word).blocks) {
+                if (b.index >= view.words.size()) break;
+                const auto live = b.mask & view.words[b.index];
+                if (spellings.size() == 1) count += std::popcount(live);
+                else scratch[b.index] |= live;
+            }
+        }
+        if (spellings.size() > 1)
+            for (auto word : scratch) count += std::popcount(word);
+        return count;
+    }
+
     bool contains(Snapshot snapshot, Doc id) const {
         const auto& view = views_.at(snapshot);
         return id / 64 < view.words.size() && ((view.words[id / 64] >> (id % 64)) & 1);

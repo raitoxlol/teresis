@@ -96,4 +96,21 @@ int main() {
     } catch (const std::out_of_range&) {}
     assert(edge.search(v, "a", 5).size() == 1);
     assert(edge.fork(v, one, {}) == pair + 1);
+
+    // Count a matching document only once across spelling variants, even
+    // after a sparse fork jumps over a whole bitmap page.
+    Index variants;
+    const std::vector<std::string> forms{"read", "reading"};
+    std::vector<std::uint64_t> scratch;
+    std::vector<Index::Doc> first{variants.append("read reading read")};
+    auto base = variants.fork(0, {}, first);
+    for (int i = 0; i < 4096; ++i) variants.append("reading");
+    std::vector<Index::Doc> last{variants.append("read")};
+    auto both = variants.fork(base, {}, last);
+    auto single = variants.fork(both, first, {});
+    assert(variants.document_count(both, forms, scratch) == 2);
+    assert(variants.document_count(single, forms, scratch) == 1);
+    assert(variants.document_count(base, forms, scratch) == 1);
+    assert(variants.document_count(single, std::span(forms).last(1), scratch) == 0);
+    assert(variants.document_count(0, forms, scratch) == 0);
 }

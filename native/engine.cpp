@@ -4772,37 +4772,45 @@ std::vector<Hit> rank(const experimental::Index& index, std::size_t view, const 
     const double avg = length ? static_cast<double>(length) / total : 1;
     const double b = std::clamp(0.35 + 0.35 * (avg - 50) / 100, 0.35, 0.70);
     const double c0 = 1.2 * (1.0 - b), c1 = 1.2 * b / avg;
-    using List = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
+    using List = std::span<const std::string>;
     const auto size = index.size() + 1;
     const auto cap = std::max<std::size_t>(256, size / 8);
-    std::vector<std::uint32_t> sums(size);
+    std::vector<std::uint64_t> masks;
+    std::vector<std::uint32_t> sums, combined;
     auto lookup = [&](const std::string& stem) {
-        List hits;
         auto it = forms.find(stem);
-        if (it == forms.end()) return hits;
-        for (const auto& spelling : it->second) {
-            index.matching(view, spelling, [&](auto id, auto frequency) {
-                if (!sums[id]) hits.emplace_back(id, 0);
-                sums[id] += frequency;
-            });
-        }
-        for (auto& [id, tf] : hits) tf = std::exchange(sums[id], 0);
-        return hits;
+        return it == forms.end() ? List{} : List(it->second);
     };
-    auto accumulate = [&](const List& list, double idf, float* dest, std::vector<std::uint32_t>& touched,
+    auto frequency = [&](auto&, List list) {
+        return static_cast<double>(index.document_count(view, list, masks));
+    };
+    auto accumulate = [&](List list, double idf, float* dest, std::vector<std::uint32_t>& touched,
                           bool& dense, bool& dirty) {
         dirty = true;
-        for (auto [id, tf] : list) {
+        auto score = [&](std::uint32_t id, std::uint32_t tf) {
             const auto delta = static_cast<float>(idf * 2.2 * tf / (tf + (c0 + c1 * index.length(id))));
             if (!dest[id] && delta > 0 && !dense) {
                 if (touched.size() < cap) touched.push_back(id);
                 else dense = true;
             }
             dest[id] += delta;
+        };
+        if (list.size() == 1) {
+            index.matching(view, list.front(), score);
+            return;
         }
+        sums.resize(size);
+        combined.clear();
+        for (const auto& spelling : list) {
+            index.matching(view, spelling, [&](auto id, auto tf) {
+                if (!sums[id]) combined.push_back(id);
+                sums[id] += tf;
+            });
+        }
+        for (auto id : combined) score(id, std::exchange(sums[id], 0));
     };
     auto result = lexical_rank<List>(text, std::max<std::size_t>(50, k), false, true, total, size, cap,
-        lookup, [](auto&, const List& list) { return static_cast<double>(list.size()); },
+        lookup, frequency,
         accumulate, content, [](auto, int) { return teresis::Id{0}; }, [](auto, bool) { return false; });
     if (result.size() > k) result.resize(k);
     return result;
