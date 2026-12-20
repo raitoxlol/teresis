@@ -85,7 +85,7 @@ class InstallTest(unittest.TestCase):
             target = home / "plugins" / "teresis" / "teresis"
             hermes_setup.install(home, link=True)
             self.assertTrue(target.is_symlink())
-            self.assertEqual(target.resolve(), (ROOT / "src" / "teresis").resolve())
+            self.assertEqual(target.resolve(), Path(hermes_setup.__file__).resolve().parent)
             hermes_setup.install(home)
             self.assertFalse(target.is_symlink())
             self.assertTrue((target / "hermes_setup.py").is_file())
