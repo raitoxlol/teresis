@@ -72,3 +72,26 @@ commit and each of its parents, measure parent to child, including merges,
 equal timestamps and clocks that run backwards. Require the correct source
 IDs, days and direction. Compare with SQL over the original Unix timestamps.
 These are generated tasks with exact inputs, independent of language QA.
+
+## Which chat behavior is safe to offer?
+
+Both of the proposed conversation features together passed the predeclared
+gate. A later breakdown by question type exposed a large loss that the
+overall test missed. On questions about assistant messages, the usual
+search selected every labeled message ID in 52 of 56 cases on S and M.
+Putting the inferred speaker first and following replies selected 7 of 56
+on each. Selection by ID can include clipped text.
+
+Keep the original comparison and report the loss. Following replies
+alone was one of the frozen controls. It also cleared the original gate,
+selected 54 of these 56 on each set and requires no inference about who
+spoke. Expose both choices. Require the caller to opt into speaker
+priority explicitly. No existing search defaults change. This is a
+product decision after looking at the results, not a fresh experiment.
+Never switch policy based on a benchmark label or question category.
+
+Run the same native answer comparison with reply linking alone, in
+addition to the original and combined cases. Require identical source
+windows to the frozen control, including document order and byte offsets.
+Check both earlier answer runs for identical non-timing outcomes.
+Neither research reader passes the safety test. Do not tune either one.
