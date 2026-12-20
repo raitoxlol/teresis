@@ -82,6 +82,65 @@ open the file reads all of it. `teresis serve` still uses SQLite.
 
 [Frozen test plan and results](../bench/briefing_protocol.md).
 
+## Experimental single-fact reader
+
+For paraphrases, store passage vectors and pass a matching query vector to
+`hybrid`. This is the existing ranked search, not a test of answerability. If
+you prefer an empty response to a weak citation, `FactReader` optionally checks
+just the first hybrid result with a local extractive question-answering model.
+It returns a candidate ID or no ID, never a generated answer. It is **not**
+used automatically by the CLI, MCP, Hermes, SQLite or existing native APIs.
+
+```python
+from pathlib import Path
+from teresis.embed import FastEmbedEmbedder
+from teresis.fact_reader import FactReader, LocalAnswerability
+from teresis.mmap_store import MmapStore
+
+encoder = FastEmbedEmbedder(
+    specific_model_path="./models/bge-small",
+    query_prefix="Represent this sentence for searching relevant passages: ",
+)
+verifier = LocalAnswerability(Path("./models/qa"))
+with MmapStore("notes.teresis") as store:
+    text = "The evening class now meets at the library."
+    store.add(text, encoder.embed([text]), key="class.location")
+    reader = FactReader(store, encoder=encoder, verifier=verifier)
+    result = reader.recall("Where does the evening course take place?")
+    print(result.reason, result.id)
+```
+
+Requires a native install with the `all` extra. Stage trusted model files
+locally; [model versions and evaluation](../bench/evidence_protocol.md).
+Only use a collection the caller can read in full. The verifier receives the
+raw passage, not just a vector. Sessions are not access controls. An append
+during lookup or verification invalidates the result (`collection_changed`);
+recheck freshness and authorization before acting on any ID. Model errors
+propagate, never fall back to an unchecked hit. Long question/passage pairs
+(over 512 model tokens) abstain. This is unsuitable for multi-source answers,
+proving a negative, resolving contradictions, or deciding whether to run tools.
+It can both miss supported answers and accept unsupported ones.
+
+### Keep search leads separate from citations
+
+`reader.review(question)` returns the original hybrid top ten in `ranked_ids`
+for authorized inspection. **Do not inject those IDs as verified evidence.**
+Use `citation_id` for a proposed single-fact citation. Unlike `recall`, review
+checks up to three passages, so it can take up to three verifier calls.
+
+| Decision | Citation | Meaning |
+| --- | --- | --- |
+| `supported` | Winner | The first passage yielded a span and no other checked span differed. |
+| `uncertain` | None | Spans differed, only a lower passage matched, or a pair exceeded the model limit. |
+| `unsupported` | None | No checked passage yielded a span. This is not proof the fact is absent. |
+| `collection_changed` | None | Discard the read; even the ranked IDs are withheld. |
+
+Review compares literal spans, folding whitespace only. Different names for the
+same answer may disagree. A second document can also be about another entity,
+or the model can overlook a contradiction. A single supported passage is not
+independent corroboration. This API never promotes a lower-ranked hit. See
+[the evaluation policy and trade-offs](../bench/review_protocol.md).
+
 ## Install and select v1
 
 Pip selects a native wheel when one matches the environment. Native wheels
