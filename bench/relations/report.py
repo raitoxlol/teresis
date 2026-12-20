@@ -12,8 +12,8 @@ READERS = ("statement", "value", "plain", "dictionary")
 DEFAULTS = Path(__file__).resolve().parents[1] / "results" / "relations"
 
 
-def validate(rows, name):
-    if len(rows) != COUNTS[name] or sum(r["absent"] for r in rows) != NEGATIVES[name]:
+def validate(rows, name, *, counts=COUNTS, negatives=NEGATIVES):
+    if len(rows) != counts[name] or sum(r["absent"] for r in rows) != negatives[name]:
         raise ValueError("incorrect number of questions")
     long_history = name in ("lme", "lme-m")
     modes = set(NAMES) if long_history else {"pair"}
