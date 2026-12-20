@@ -114,6 +114,11 @@ int main() {
         for (const auto& bad : {"前日", "\xc3", "\xbc"}) {
             try { hit.quote(bad); assert(false); } catch (const std::invalid_argument&) {}
         }
+        for (const auto& bad : {"\u3000", "a\u2028b", "\xc0\x80", "\xf0\x80\x80\x80",
+                                "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xe0\x80", "\xc3x"}) {
+            try { Entry::relation("ops", bad, "place", {"note"}); assert(false); }
+            catch (const std::invalid_argument&) {}
+        }
         const auto rule = Entry::quoted_relation("trip", "meeting", "place",
             {hit.quote("Zürich"), db.get("main", "day:2").quote("Zürich", 6)});
         const Command cite{"write", "rule", "main", "", "", 0, {rule}};

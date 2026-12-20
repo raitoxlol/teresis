@@ -260,6 +260,37 @@ class RelationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.db.resolve(*self.query)
 
+    def test_blank_or_multiline_unicode_cannot_support_an_answer(self):
+        db = self.db
+        db.write("declare", [self.owner, Entry("roster", "東京"), Entry("repo", "東京")])
+        prior = db.resolve_many("ops", ["search"], ["owner"])
+        invalid = ["\u3000", "\t\u00a0\u1680\u2000\u200a\u202f\u205f\u3000 "]
+        invalid.extend("a"+br+"b" for br in "\v\f\x1c\x1d\x1e\x85\u2028\u2029")
+        for i, value in enumerate(invalid):
+            with self.subTest(value=value):
+                db.write(str(i), [Entry("roster", value), Entry("repo", value)])
+                with self.assertRaises(ValueError):
+                    db.resolve("ops", "search", ["owner"])
+                with self.assertRaises(ValueError):
+                    db.refresh(prior)
+                with self.assertRaises(ValueError):
+                    db.get("repo").quote(value)
+                with self.assertRaises(ValueError):
+                    Entry.relation("ops", value, "owner", ["repo"])
+        value = "\u3000新しい\u00a0担当 🗂"
+        db.write("repair", [Entry("repo", value), Entry("roster", value)])
+        self.assertEqual(db.refresh(prior).answers["search"], ("resolved", value))
+        self.assertEqual(db.get("repo").quote(value).text, value)
+
+    def test_relations_must_be_in_traversal_order(self):
+        self.populate()
+        for path in ({"owner", "contact"}, frozenset(["owner", "contact"])):
+            with self.assertRaises(TypeError):
+                self.db.resolve("ops", "search", path)
+            with self.assertRaises(TypeError):
+                self.db.resolve_many("ops", ["search"], path)
+        self.assertEqual(self.db.resolve("ops", "search", ("owner", "contact")).value, "Ari")
+
     def test_mcp_shows_sources_without_a_receipt(self):
         ids = self.populate().ids
         server = AgentServer(self.db, "reader")

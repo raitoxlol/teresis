@@ -16,11 +16,42 @@ inline constexpr Text prefix = "@relation/1/";
 inline constexpr Text marker = "Teresis sources v1\n";
 inline constexpr Text quoted = "Teresis quotes v1\n";
 
+// C++ callers can supply arbitrary bytes. Decode without the process
+// locale so journal validation agrees across machines.
+inline char32_t scalar(Text s, std::size_t& pos) {
+    const auto lead = static_cast<unsigned char>(s[pos++]);
+    if (lead < 0x80) return lead;
+    constexpr auto error = "invalid UTF-8 in relation field";
+    if (lead < 0xc2 || lead > 0xf4) throw std::invalid_argument(error);
+    const unsigned extra = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
+    if (s.size()-pos < extra) throw std::invalid_argument(error);
+    char32_t c = lead & (0x3f >> extra);
+    for (unsigned i = 0; i < extra; ++i) {
+        const auto b = static_cast<unsigned char>(s[pos++]);
+        if ((b & 0xc0) != 0x80) throw std::invalid_argument(error);
+        c = (c << 6) | (b & 0x3f);
+    }
+    if ((extra == 2 && c < 0x800) || (extra == 3 && c < 0x10000) ||
+        (c >= 0xd800 && c <= 0xdfff) || c > 0x10ffff)
+        throw std::invalid_argument(error);
+    return c;
+}
+
 inline void field(Text s) {
-    if (s.size() > 4096 || s.find_first_not_of(" \t") == Text::npos)
-        throw std::invalid_argument("expected a nonempty relation field of at most 4096 bytes");
-    for (char c : s)
-        if (!c || c == '\n' || c == '\r') throw std::invalid_argument("expected a single-line relation field");
+    if (s.size() > 4096) throw std::invalid_argument("relation field exceeds 4096 bytes");
+    bool content = false;
+    for (std::size_t pos = 0; pos < s.size(); ) {
+        const auto c = scalar(s, pos);
+        if (c > 0x20 && c < 0x80) { content = true; continue; }
+        // Match Python's splitlines() boundaries and whitespace-only check.
+        if (!c || (c >= 0x0a && c <= 0x0d) || (c >= 0x1c && c <= 0x1e) ||
+            c == 0x85 || c == 0x2028 || c == 0x2029)
+            throw std::invalid_argument("expected a single-line relation field");
+        if (c != ' ' && c != '\t' && c != 0x1f && c != 0xa0 && c != 0x1680 &&
+            !(c >= 0x2000 && c <= 0x200a) && c != 0x202f && c != 0x205f && c != 0x3000)
+            content = true;
+    }
+    if (!content) throw std::invalid_argument("expected a nonblank relation field");
 }
 
 inline void assign_key(std::string& out, Text scope, Text subject, Text relation) {

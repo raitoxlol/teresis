@@ -1,9 +1,9 @@
 """Opt-in C++ journal for branching agent work. One trusted project per file."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from os import PathLike, fsdecode
 from os.path import abspath
-from typing import Sequence
 
 from ._mmap_native import AgentEngine, AgentEntry as Entry, AgentRecord as Record
 from ._mmap_native import AgentResult as Result, AgentStatus as Status, AgentSuggestion as Suggestion
@@ -71,8 +71,8 @@ class AgentStore:
         proof includes the declaration IDs so changes to membership invalidate its users.
         This preview does not observe keys or advance a session receipt.
         """
-        if isinstance(relations, (str, bytes)):
-            raise TypeError("pass a sequence of relations")
+        if not isinstance(relations, Sequence) or isinstance(relations, (str, bytes)):
+            raise TypeError("pass an ordered sequence of relations")
         return self._open().resolve(self.branch, scope, subject, relations, at)
 
     def resolve_many(self, scope: str, subjects: Sequence[str], relations: Sequence[str], *,
@@ -82,8 +82,8 @@ class AgentStore:
         Both .answers and .changes return {subject: (status, value)}. These are
         previews. For proof IDs call resolve on the same path at batch.revision.
         """
-        if isinstance(subjects, (str, bytes)) or isinstance(relations, (str, bytes)):
-            raise TypeError("pass sequences of subjects and relations")
+        if any(not isinstance(items, Sequence) or isinstance(items, (str, bytes)) for items in (subjects, relations)):
+            raise TypeError("pass ordered sequences of subjects and relations")
         return self._open().resolve_many(self.branch, scope, subjects, relations, at)
 
     def refresh(self, prior: RelationBatch, *, at: int = 0) -> RelationBatch:
