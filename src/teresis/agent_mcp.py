@@ -71,7 +71,7 @@ the identical call. A retry returns the original result. Sync again before relyi
                                           causes=[dict(before=x.before, now=_record(x.now)) for x in c.causes])
                                      for c in state.pending])
         elif name == "memory_find":
-            hits = store.search(_text(args["query"]), expanded=True)
+            hits = store.recall(_text(args["query"]))
             data = dict(keys=[r.key for r in hits])
         else:
             request = _text(args["request"])

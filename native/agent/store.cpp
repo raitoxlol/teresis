@@ -92,42 +92,100 @@ void name(const std::string& value) {
 
 struct Store::Impl {
     Journal journal;
+    std::unique_ptr<Journal::Mapping> mapping;
     std::shared_mutex mutex;
     bool failed = false;
     Forms forms;
     Index index{tokenize, [this](const auto& word) { register_form(forms, word); }};
     // Dense scans never touch text, keys or adjacency lists.
     std::vector<std::int8_t> vectors;
-    std::vector<Id> vector_ids;
-    std::vector<float> inverse_norms;
+    struct DenseRow {
+        Id ordinal;
+        const char* mapped;
+        std::size_t offset;
+        float inverse;
+    };
+    std::vector<DenseRow> dense_rows;
+    std::vector<VectorView> recovering;
+    VectorView vector_at(Id ordinal) const {
+        auto it = std::lower_bound(dense_rows.begin(), dense_rows.end(), ordinal,
+                                   [](const DenseRow& row, Id n) { return row.ordinal < n; });
+        if (it == dense_rows.end() || it->ordinal != ordinal) return {};
+        auto ptr = it->mapped ? it->mapped : reinterpret_cast<const char*>(vectors.data() + it->offset);
+        return {{ptr, dimension}, it->inverse};
+    }
+    void attach(Id ordinal, VectorView v) {
+        if (v.data.empty()) return;
+        if (dimension && dimension != v.data.size()) corrupt();
+        dimension = v.data.size();
+        dense_rows.push_back({ordinal, v.data.data(), 0, v.inverse});
+    }
+    // Public IDs never change. The compact index has dense local ordinals.
+    Id high = 0;
+    Revision floor = 0;
+    std::unordered_map<Id, Id> remap;
+    Id ordinal(Id id) const {
+        if (id && id <= docs.size() && docs[id - 1].record.id == id) return id;
+        auto it = remap.find(id);
+        return it == remap.end() ? 0 : it->second;
+    }
+    bool contains(View view, Id id) const {
+        auto local = ordinal(id);
+        return local && index.contains(view, local);
+    }
+    void insert_doc(Record record) {
+        auto id = record.id;
+        if (id != docs.size() + 1) remap.emplace(id, docs.size() + 1);
+        docs.push_back({std::move(record), {}});
+        for (Id input : docs.back().record.inputs)
+            docs.at(ordinal(input) - 1).children.push_back(id);
+    }
     Id checkpointed = 0;
     std::vector<Document> docs;
     std::size_t dimension = 0;
+    std::string model;
     std::map<std::string, Branch> branches{{"main", Branch{}}};
     std::map<std::pair<std::string, std::string>, Session> sessions;
     std::unordered_map<std::string, Saved> requests;
 
     explicit Impl(const std::string& path) : journal(path) {
         auto lock = journal.lease(false);
-        auto mapping = journal.map();
+        mapping = journal.map();
         struct Frame { Revision seq; off_t offset; Bytes body; };
         std::vector<Frame> frames;
         journal.follow(false, [&](Revision seq, off_t offset, Bytes body) {
-            if (body.starts_with(checkpoint_magic))
-                checkpointed = restore_segment(body, checkpointed, &index);
-            else frames.push_back({seq, offset, body});
-        }, mapping.bytes());
+            if (is_checkpoint(body))
+                checkpointed = restore_segment(body, checkpointed, &index, &recovering);
+            else {
+                frames.push_back({seq, offset, body});
+                if (!body.starts_with(base_magic)) mapping->release(body);
+            }
+        }, mapping->bytes());
         for (const auto& frame : frames) {
-            auto c = decode(frame.body);
+            if (frame.body.starts_with(base_magic)) {
+                restore(frame.body, frame.offset);
+                continue;
+            }
+            auto ordinal = docs.size();
+            auto c = decode(frame.body, [&](const Entry& e, std::size_t dim) {
+                if (e.erase || e.text.empty()) return false;
+                const auto pos = ordinal++;
+                if (pos >= recovering.size() || recovering[pos].data.empty()) return false;
+                if (recovering[pos].data.size() != dim) corrupt();
+                return true;
+            });
             apply(c, plan(c), frame.seq, frame.offset, frame.body.size());
+            mapping->release(frame.body);
         }
         if (docs.size() < checkpointed) corrupt();
+        std::vector<VectorView>().swap(recovering);
+        if (dense_rows.empty()) mapping.reset();
     }
 
-    const Document& doc(Id id) const { return docs.at(id - 1); }
+    const Document& doc(Id id) const { return docs.at(ordinal(id) - 1); }
     Id visible(const Branch& b, const std::string& key, Revision rev) const {
         Id id = b.raw(key, rev);
-        return id && index.contains(b.at(rev), id) ? id : 0;
+        return id && contains(b.at(rev), id) ? id : 0;
     }
     Record read(const std::string& key, Id id) const {
         if (id) return doc(id).record;
@@ -152,7 +210,7 @@ struct Store::Impl {
                 while (!stack.empty()) {
                     Id old = stack.back();
                     stack.pop_back();
-                    if (!visited.insert(old).second || index.contains(b.at(b.head()), old)) continue;
+                    if (!visited.insert(old).second || contains(b.at(b.head()), old)) continue;
                     const auto& source = doc(old).record;
                     if (b.raw(source.key, b.head()) != old) {
                         auto current = visible(b, source.key, b.head());
@@ -188,11 +246,15 @@ struct Store::Impl {
             for (const auto& key : child.edited) {
                 require(b.raw(key, head) == b.raw(key, child.base), "merge conflict");
                 Id id = child.raw(key, child.head());
-                require(!id || index.contains(child.at(child.head()), id), "stale branch result");
+                require(!id || contains(child.at(child.head()), id), "stale branch result");
                 p.changes.emplace(key, id);
             }
         } else {
-            require(c.target.empty(), "unexpected target");
+            // The target of a generated write names its embedding space.
+            if (!c.target.empty()) {
+                require(guarded || c.op == "write", "unexpected target");
+                name(c.target);
+            }
             if (watching || guarded || c.op == "ack") {
                 name(c.session);
                 const bool changed = std::any_of(s.seen.begin(), s.seen.end(), [&](const auto& item) {
@@ -209,7 +271,7 @@ struct Store::Impl {
             } else require(c.op == "write" && c.session.empty() && !c.expected, "unknown operation");
             require(!c.entries.empty(), "empty batch");
             auto dim = dimension;
-            std::size_t next = docs.size();
+            std::size_t next = high;
             for (const auto& e : c.entries) {
                 name(e.key);
                 if (watching) {
@@ -221,6 +283,7 @@ struct Store::Impl {
                 require(e.erase ? e.text.empty() && e.inputs.empty() && e.vector.empty() : !e.text.empty(),
                         "invalid entry");
                 if (!e.vector.empty()) {
+                    require(!dimension || model == c.target, "embedding model mismatch");
                     if (!dim) dim = e.vector.size();
                     require(dim == e.vector.size(), "vector dimension mismatch");
                     (void)Packed(e.vector);
@@ -243,20 +306,20 @@ struct Store::Impl {
             work.pop_back();
             if (!p.removed.insert(old).second) continue;
             for (Id child : doc(old).children)
-                if (index.contains(view, child)) work.push_back(child);
+                if (contains(view, child)) work.push_back(child);
         }
         for (const auto& [key, id] : p.changes) {
-            if (!id || id > docs.size()) continue;
+            if (!id || id > high) continue;
             for (Id input : doc(id).record.inputs) {
                 const auto& source = doc(input).record.key;
                 auto it = p.changes.find(source);
-                require(it == p.changes.end() ? index.contains(view, input) && !p.removed.contains(input)
+                require(it == p.changes.end() ? contains(view, input) && !p.removed.contains(input)
                                               : it->second == input, "merge lost a dependency");
             }
         }
         for (const auto& e : c.entries) {
             for (Id input : e.inputs) {
-                require(input && index.contains(view, input) && !p.removed.contains(input), "stale or foreign input");
+                require(input && contains(view, input) && !p.removed.contains(input), "stale or foreign input");
                 if (guarded) require(s.seen.contains(doc(input).record.key), "input was not observed");
             }
         }
@@ -281,19 +344,20 @@ struct Store::Impl {
             for (const auto& e : c.entries) {
                 if (e.erase) continue;
                 const Id id = docs.size() < checkpointed ? static_cast<Id>(docs.size() + 1) : index.append(e.text);
+                if (!dimension && (!e.vector.empty() || (id <= recovering.size() && !recovering[id-1].data.empty())))
+                    model = c.target;
                 if (!e.vector.empty()) {
                     dimension = e.vector.size();
                     Packed packed(e.vector);
+                    dense_rows.push_back({id, nullptr, vectors.size(), static_cast<float>(1 / packed.norm)});
                     vectors.insert(vectors.end(), packed.data.begin(), packed.data.end());
-                    vector_ids.push_back(id);
-                    inverse_norms.push_back(static_cast<float>(1 / packed.norm));
-                }
-                docs.push_back({{id, e.key, e.text, e.inputs, 0}, {}});
-                for (Id input : e.inputs) docs[input - 1].children.push_back(id);
+                } else if (id <= recovering.size()) attach(id, recovering[id - 1]);
+                insert_doc({++high, e.key, e.text, e.inputs, 0});
             }
-            std::vector<Id> add, remove(p.removed.begin(), p.removed.end());
+            std::vector<Id> add, remove;
+            for (auto id : p.removed) remove.push_back(ordinal(id));
             for (const auto& [key, id] : p.changes) {
-                if (id) add.push_back(id);
+                if (id) add.push_back(ordinal(id));
                 b.keys[key].emplace_back(seq, id);
                 if (b.parent) b.edited.insert(key);
             }
@@ -315,7 +379,7 @@ struct Store::Impl {
         if (failed) throw std::runtime_error("reopen failed agent store");
         try {
             journal.follow(writer, [&](Revision seq, off_t offset, Bytes body) {
-                if (body.starts_with(checkpoint_magic)) {
+                if (is_checkpoint(body)) {
                     checkpointed = restore_segment(body, checkpointed, nullptr);
                     if (checkpointed > docs.size()) corrupt();
                     return;
@@ -341,21 +405,226 @@ struct Store::Impl {
         sync(writer);
         return run();
     }
+    std::string snapshot(Revision cutoff) const;
+    void restore(Bytes body, off_t offset);
     Revision horizon(Revision rev) const {
+        require(!rev || rev >= floor, "revision expired");
         require(rev < journal.next(), "future revision");
         return rev ? rev : journal.next() - 1;
     }
 };
 
+// Compaction is explicit, under the same writer lease as publication.
+// Keep an anchor view at the cutoff and all later changes. A fork may
+// still need a much older key version to detect a three-way merge conflict.
+std::string Store::Impl::snapshot(Revision cutoff) const {
+    Encoder out;
+    out.bytes = base_magic;
+    out.number(cutoff);
+    out.small(high);
+    out.small(dimension);
+    out.text(model);
+    std::map<const Branch*, std::string> names;
+    std::map<const Branch*, std::set<Revision>> pins;
+    for (const auto& [key, b] : branches) {
+        names[&b] = key;
+        pins[&b].insert(cutoff);
+        if (b.parent) pins[b.parent].insert(b.base);
+    }
+    std::vector<bool> keep(docs.size() + 1);
+    Encoder state;
+    state.number(branches.size());
+    for (const auto& [key, b] : branches) {
+        state.text(key);
+        state.text(b.parent ? names.at(b.parent) : "");
+        state.number(b.base);
+        state.small(b.merged);
+        state.number(b.edited.size());
+        for (const auto& item : b.edited) state.text(item);
+        state.number(b.keys.size());
+        for (const auto& [item, versions] : b.keys) {
+            state.text(item);
+            for (auto it = versions.begin(); it != versions.end(); ++it) {
+                const auto next = std::next(it);
+                auto pin = pins.at(&b).lower_bound(it->first);
+                if (next != versions.end() && it->first < cutoff &&
+                    (pin == pins.at(&b).end() || *pin >= next->first)) continue;
+                state.number(it->first);
+                state.small(it->second);
+            }
+            state.number(0);
+        }
+        auto it = b.views.upper_bound(cutoff);
+        if (it != b.views.begin()) --it;
+        state.number(std::distance(it, b.views.end()));
+        View previous = 0;
+        for (; it != b.views.end(); ++it) {
+            state.number(it->first);
+            index.difference(previous, it->second, [&](Id local, bool add) {
+                if (add) keep[local] = true;
+                state.small(docs[local - 1].record.id);
+                state.small(add);
+            });
+            state.small(0);
+            previous = it->second;
+        }
+    }
+    state.number(sessions.size());
+    for (const auto& [key, session] : sessions) {
+        state.text(key.first);
+        state.text(key.second);
+        state.number(session.receipt);
+        state.number(session.seen.size());
+        for (const auto& [item, id] : session.seen) {
+            state.text(item);
+            state.small(id);
+            if (id) keep[ordinal(id)] = true;
+        }
+    }
+    // Input IDs always precede their conclusions. Backward closure retains
+    // provenance even for an invalidated observation awaiting acknowledgment.
+    for (auto i = docs.size(); i; --i)
+        if (keep[i])
+            for (auto parent : docs[i - 1].record.inputs) keep[ordinal(parent)] = true;
+    out.number(std::count(keep.begin(), keep.end(), true));
+    for (std::size_t i = 1; i <= docs.size(); ++i) {
+        if (!keep[i]) continue;
+        const auto& r = docs[i - 1].record;
+        out.small(r.id);
+        out.text(r.key);
+        out.text(r.text);
+        out.number(r.inputs.size());
+        for (Id input : r.inputs) out.small(input);
+        pack_view(out, vector_at(i));
+    }
+    out.bytes.append(state.bytes);
+    out.number(requests.size());
+    for (const auto& [key, saved] : requests) {
+        out.text(key);
+        if (saved.result.revision < cutoff) {
+            // A retired ID can never turn a delayed retry into a new write.
+            out.number(0);
+            continue;
+        }
+        out.number(saved.result.revision);
+        out.number(saved.result.ids.size());
+        for (auto id : saved.result.ids) out.small(id);
+        out.text(journal.read(saved.offset, saved.length));
+    }
+    return std::move(out.bytes);
+}
+
+void Store::Impl::restore(Bytes body, off_t offset) {
+    Decoder in{body.substr(base_magic.size())};
+    floor = in.number();
+    high = in.small();
+    dimension = in.small();
+    model = in.text();
+    if (dimension > max_dimension || !floor) corrupt();
+    const auto count = in.number(high);
+    docs.reserve(count);
+    for (std::size_t i = 1; i <= count; ++i) {
+        auto id = in.small();
+        if (id > high || id <= (docs.empty() ? 0 : docs.back().record.id)) corrupt();
+        Record r{id, in.text(), in.text(), {}, 0};
+        r.inputs.resize(in.number(max_items));
+        for (auto& input : r.inputs) input = in.small();
+        attach(i, unpack_view(in));
+        if (i > checkpointed) index.append(r.text);
+        insert_doc(std::move(r));
+    }
+    for (auto n = in.number(); n; --n) {
+        auto& b = branches[in.text()];
+        auto parent = in.text();
+        if (!parent.empty()) b.parent = &branches[parent];
+        b.base = in.number();
+        b.merged = in.small();
+        for (auto m = in.number(); m; --m) b.edited.insert(in.text());
+        for (auto m = in.number(); m; --m) {
+            auto& versions = b.keys[in.text()];
+            while (auto rev = in.number()) versions.emplace_back(rev, in.small());
+        }
+        b.views.clear();
+        View view = 0;
+        for (auto m = in.number(); m; --m) {
+            const auto rev = in.number();
+            std::vector<Id> remove, add;
+            while (auto id = in.small()) (in.small() ? add : remove).push_back(ordinal(id));
+            view = index.fork(view, remove, add);
+            b.views.emplace(rev, view);
+        }
+        if (b.views.empty()) corrupt();
+    }
+    for (auto n = in.number(); n; --n) {
+        auto& s = sessions[{in.text(), in.text()}];
+        s.receipt = in.number();
+        for (auto m = in.number(); m; --m) {
+            auto key = in.text();
+            s.seen.emplace(std::move(key), in.small());
+        }
+    }
+    for (auto n = in.number(); n; --n) {
+        auto& saved = requests[in.text()];
+        saved.result.revision = in.number();
+        if (!saved.result.revision) continue;
+        saved.result.ids.resize(in.number(max_items));
+        for (auto& id : saved.result.ids) id = in.small();
+        saved.length = in.number(max_frame);
+        saved.offset = offset + (body.size() - in.bytes.size());
+        in.take(saved.length);
+    }
+    if (!in.bytes.empty()) corrupt();
+}
+
+Revision Store::compact(Revision keep) {
+    auto& s = *impl_;
+    require(keep > 0, "retain at least one revision");
+    return s.transaction(true, [&] {
+        auto last = s.journal.next() - 1;
+        if (!last) return Revision{0};
+        auto cutoff = std::max(s.floor, last > keep ? last - keep + 1 : Revision{1});
+        s.journal.replace(s.snapshot(cutoff));
+        return cutoff;
+    });
+}
+
 Store::Store(const std::string& path) : impl_(std::make_unique<Impl>(path)) {}
 Store::~Store() = default;
+// A generated vector is derived data. Compare the user's original write
+// before contacting the encoder, including when the service is unavailable.
+static bool same_generated(Command a, Command b) {
+    if (a.target.empty() || (a.op != "write" && a.op != "publish")) return false;
+    for (auto& e : a.entries) e.vector.clear();
+    for (auto& e : b.entries) e.vector.clear();
+    return encode(a) == encode(b);
+}
+
+std::optional<Result> Store::prior(const Command& c) {
+    auto& s = *impl_;
+    return s.transaction(false, [&]() -> std::optional<Result> {
+        auto it = s.requests.find(c.request);
+        if (it == s.requests.end()) {
+            require(!s.dimension || c.target == s.model, "embedding model mismatch");
+            return {};
+        }
+        auto& old = it->second;
+        require(old.length, "request expired");
+        require(same_generated(c, decode(s.journal.read(old.offset, old.length))),
+                "request ID reused with different arguments");
+        s.journal.flush();
+        return old.result;
+    });
+}
+
 Result Store::commit(const Command& c) {
     auto& s = *impl_;
     const auto body = encode(c);
     return s.transaction(true, [&] {
         if (auto it = s.requests.find(c.request); it != s.requests.end()) {
             auto& old = it->second;
-            require(old.length == body.size() && s.journal.read(old.offset, old.length) == body,
+            require(old.length, "request expired");
+            auto original = s.journal.read(old.offset, old.length);
+            require(original == body || same_generated(c, decode(original)),
                     "request ID reused with different arguments");
             s.journal.flush();
             return old.result;
@@ -380,7 +649,8 @@ std::size_t Store::checkpoint() {
             std::string bytes;
             for (;;) {
                 try {
-                    bytes = segment(s.index, s.checkpointed, s.checkpointed + count);
+                    bytes = segment(s.index, s.checkpointed, s.checkpointed + count,
+                                    [&](Id id) { return s.vector_at(id); });
                     break;
                 } catch (const std::length_error&) {
                     if (count == 1) throw;
@@ -413,16 +683,17 @@ Record Store::get(const std::string& branch, const std::string& key, Revision re
 }
 std::vector<Record> Store::search(const std::string& branch, const std::string& text,
                                   const std::vector<float>& vector, std::size_t k, Revision rev,
-                                  bool expanded) {
+                                  bool expanded, const std::string& model) {
     auto& s = *impl_;
     Packed query(vector);
     return s.transaction(false, [&] {
         const auto view = s.branches.at(branch).at(s.horizon(rev));
+        require(query.data.empty() || !s.dimension || model == s.model, "embedding model mismatch");
         require(query.data.empty() || !s.dimension || query.data.size() == s.dimension,
                 "vector dimension mismatch");
         std::vector<Index::Hit> hits;
         if (expanded && !text.empty()) {
-            auto content = [&](teresis::Id id) -> Bytes { return s.doc(id).record.text; };
+            auto content = [&](teresis::Id id) -> Bytes { return s.docs.at(id - 1).record.text; };
             for (auto h : rank(s.index, view, s.forms, content, text, k)) hits.emplace_back(h.id, h.score);
         } else hits = s.index.search(view, text, k);
         if (!query.data.empty() && k) {
@@ -450,11 +721,12 @@ std::vector<Record> Store::search(const std::string& branch, const std::string& 
                 }
                 used = 0;
             };
-            for (std::size_t i = 0; i < s.vector_ids.size(); ++i) {
-                if (!s.index.contains(view, s.vector_ids[i])) continue;
-                pointers[used] = s.vectors.data() + i * s.dimension;
-                norms[used] = s.inverse_norms[i];
-                ids[used++] = s.vector_ids[i];
+            for (const auto& row : s.dense_rows) {
+                if (!s.index.contains(view, row.ordinal)) continue;
+                pointers[used] = row.mapped ? reinterpret_cast<const std::int8_t*>(row.mapped)
+                                            : s.vectors.data() + row.offset;
+                norms[used] = row.inverse;
+                ids[used++] = row.ordinal;
                 if (used == chunk) flush();
             }
             if (used) flush();
@@ -472,7 +744,7 @@ std::vector<Record> Store::search(const std::string& branch, const std::string& 
         }
         std::vector<Record> records;
         for (auto [id, score] : hits) {
-            records.push_back(s.doc(id).record);
+            records.push_back(s.docs.at(id - 1).record);
             records.back().score = score;
         }
         return records;

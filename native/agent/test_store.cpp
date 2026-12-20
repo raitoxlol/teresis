@@ -68,5 +68,29 @@ int main() {
             assert(old[k].id == initial[k].id && old[k].score == initial[k].score);
         }
     }
+    {
+        Store stale(path);
+        Store maintenance(path);
+        auto expected = maintenance.search("main", "index data", {1, 0}, 40, 0, true);
+        const auto cutoff = maintenance.compact(4);
+        assert(cutoff > 1);
+        try {
+            stale.commit({"write", "late", "main", "", "", 0, {Entry{"x", "late", {}, {}, false}}});
+            assert(false);
+        } catch (const std::runtime_error&) {}
+        Store fresh(path);
+        assert(fresh.get("other", "1").id == 2);
+        assert(fresh.status("main", "agent").pending.size() == 1);
+        auto actual = fresh.search("main", "index data", {1, 0}, 40, 0, true);
+        assert(actual.size() == expected.size());
+        for (std::size_t i = 0; i < actual.size(); ++i)
+            assert(expected[i].id == actual[i].id && expected[i].score == actual[i].score);
+        auto result = fresh.commit({"write", "tail", "main", "", "", 0,
+                                    {Entry{"tail", "new", {}, {0, 1}, false}}});
+        assert(result.ids.front() == 3051);
+        fresh.checkpoint();
+        Store again(path);
+        assert(again.search("main", "", {0, 1}, 2).back().id == result.ids.front());
+    }
     std::filesystem::remove_all(directory);
 }

@@ -10,7 +10,12 @@ void bind_agent(py::module_& m) {
     py::class_<Entry>(m, "AgentEntry")
         .def(py::init<std::string, std::string, std::vector<Id>, std::vector<float>, bool>(),
              py::arg("key"), py::arg("text") = "", py::arg("inputs") = py::tuple(),
-             py::arg("vector") = py::tuple(), py::arg("erase") = false);
+             py::arg("vector") = py::tuple(), py::arg("erase") = false)
+        .def_readonly("key", &Entry::key)
+        .def_readonly("text", &Entry::text)
+        .def_readonly("inputs", &Entry::inputs)
+        .def_readonly("erase", &Entry::erase)
+        .def_property_readonly("has_vector", [](const Entry& e) { return !e.vector.empty(); });
     py::class_<Record>(m, "AgentRecord")
         .def_readonly("id", &Record::id)
         .def_readonly("key", &Record::key)
@@ -40,6 +45,12 @@ void bind_agent(py::module_& m) {
             return store.commit({std::move(op), std::move(request), std::move(branch), std::move(session),
                                  std::move(target), expected, std::move(entries)});
         }, Release{})
+        .def("prior", [](Store& store, std::string op, std::string request, std::string branch,
+                         std::string session, std::string target, Revision expected, std::vector<Entry> entries) {
+            return store.prior({std::move(op), std::move(request), std::move(branch), std::move(session),
+                                std::move(target), expected, std::move(entries)});
+        }, Release{})
+        .def("compact", &Store::compact, Release{})
         .def("checkpoint", &Store::checkpoint, Release{})
         .def("get", &Store::get, Release{})
         .def("status", &Store::status, Release{})

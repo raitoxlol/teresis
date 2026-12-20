@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -48,12 +49,14 @@ public:
     explicit Store(const std::string& path);
     ~Store();
     std::size_t checkpoint();
+    Revision compact(Revision keep);
+    std::optional<Result> prior(const Command& command);
     Result commit(const Command& command);
     Status status(const std::string& branch, const std::string& session);
     Record get(const std::string& branch, const std::string& key, Revision as_of = 0);
     std::vector<Record> search(const std::string& branch, const std::string& text,
                                const std::vector<float>& vector, std::size_t k, Revision as_of = 0,
-                               bool expanded = false);
+                               bool expanded = false, const std::string& model = {});
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

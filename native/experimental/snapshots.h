@@ -127,6 +127,21 @@ public:
         return count;
     }
 
+    // Encode successive views as membership deltas during maintenance.
+    template<class Emit>
+    void difference(Snapshot before, Snapshot after, Emit emit) const {
+        const auto& a = views_.at(before).words;
+        const auto& b = views_.at(after).words;
+        for (std::size_t i = 0; i < std::max(a.size(), b.size()); ++i) {
+            const auto old = i < a.size() ? a[i] : 0;
+            const auto now = i < b.size() ? b[i] : 0;
+            for (auto diff = old ^ now; diff; diff &= diff - 1) {
+                const auto bit = std::countr_zero(diff);
+                emit(static_cast<Doc>(64 * i + bit), bool((now >> bit) & 1));
+            }
+        }
+    }
+
     bool contains(Snapshot snapshot, Doc id) const {
         const auto& view = views_.at(snapshot);
         return id / 64 < view.words.size() && ((view.words[id / 64] >> (id % 64)) & 1);

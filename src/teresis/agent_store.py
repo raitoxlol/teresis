@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from os import PathLike, fsdecode
+from os.path import abspath
 from typing import Sequence
 
 from ._mmap_native import AgentEngine, AgentEntry as Entry, AgentRecord as Record
 from ._mmap_native import AgentResult as Result, AgentStatus as Status
+from .embed import Embedder
 
 __all__ = ["AgentStore", "Entry", "Record", "Result", "Status"]
 
@@ -13,12 +15,17 @@ __all__ = ["AgentStore", "Entry", "Record", "Result", "Status"]
 class AgentStore:
     """Request IDs are unique across this file. Retry with exactly the same arguments."""
 
-    def __init__(self, path: str | PathLike[str], *, branch: str = "main"):
+    def __init__(self, path: str | PathLike[str], *, branch: str = "main", embedder: Embedder | None = None):
         path = fsdecode(path)
         if not path.endswith(".agent") or "\0" in path:
             raise ValueError("use a separate .agent journal")
+        self._path = abspath(path)
+        self._embedder = embedder
+        self._model = embedder.name if embedder is not None else ""
+        if embedder is not None and not self._model:
+            raise ValueError("a named embedding model is required")
         self.branch = branch
-        self._engine = AgentEngine(path)
+        self._engine = AgentEngine(self._path)
 
     def __enter__(self):
         return self
@@ -34,6 +41,15 @@ class AgentStore:
             raise RuntimeError("store closed")
         return self._engine
 
+    def compact(self, *, keep_revisions: int) -> int:
+        """Atomically replace this journal, expiring old revisions. Reopen other handles."""
+        if type(keep_revisions) is not int or keep_revisions < 1:
+            raise ValueError("retain at least one revision")
+        cutoff = self._open().compact(keep_revisions)
+        if cutoff:
+            self._engine = AgentEngine(self._path)
+        return cutoff
+
     def checkpoint(self) -> int:
         """Append index segments for new records only. Return the number indexed."""
         return self._open().checkpoint()
@@ -44,11 +60,43 @@ class AgentStore:
 
     def search(self, text: str = "", *, vector: Sequence[float] = (), k: int = 5, at: int = 0,
                expanded: bool = False) -> list[Record]:
-        return self._open().search(self.branch, text, vector, k, at, expanded)
+        return self._open().search(self.branch, text, vector, k, at, expanded, "")
+
+    def recall(self, query: str, *, k: int = 5, at: int = 0) -> list[Record]:
+        """Expanded lexical retrieval, fused with semantic matches when configured."""
+        if not query.strip():
+            raise ValueError("empty recall query")
+        db = self._open()
+        if self._embedder is None:
+            return self.search(query, k=k, at=at, expanded=True)
+        encode = getattr(self._embedder, "embed_query", self._embedder.embed)
+        vectors = encode([query])
+        if len(vectors) != 1 or not len(vectors[0]):
+            raise ValueError("invalid query embedding")
+        return db.search(self.branch, query, vectors[0], k, at, True, self._model)
+
+    def _save(self, op, request, session, receipt, entries):
+        db = self._open()
+        args = (op, request, self.branch, session, self._model, receipt)
+        if self._embedder is None:
+            return db.commit(*args, entries)
+        entries = list(entries)
+        if any(e.has_vector for e in entries):
+            raise ValueError("use text entries with the configured encoder")
+        prior = db.prior(*args, entries)
+        if prior is not None:
+            return prior
+        texts = [e.text for e in entries if not e.erase]
+        batch = self._embedder.embed(texts) if texts else []
+        if len(batch) != len(texts) or any(not len(v) for v in batch):
+            raise ValueError("incomplete embedding response")
+        vectors = iter(batch)
+        generated = [e if e.erase else Entry(e.key, e.text, e.inputs, next(vectors)) for e in entries]
+        return db.commit(*args, generated)
 
     def write(self, request: str, entries: Sequence[Entry]) -> Result:
         """Unconditional atomic import or trusted edit. Agents should use publish."""
-        return self._open().commit("write", request, self.branch, "", "", 0, entries)
+        return self._save("write", request, "", 0, entries)
 
     def fork(self, request: str, child: str) -> Result:
         return self._open().commit("fork", request, self.branch, "", child, 0, [])
@@ -72,4 +120,4 @@ class AgentStore:
 
     def publish(self, request: str, session: str, entries: Sequence[Entry], *, receipt: int) -> Result:
         """Write against a durable read receipt, including the observed destination."""
-        return self._open().commit("publish", request, self.branch, session, "", receipt, entries)
+        return self._save("publish", request, session, receipt, entries)
