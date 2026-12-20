@@ -16,12 +16,12 @@ REVISIONS = {
 }
 
 
-def histories(root):
+def histories(root, timestamp="%ct"):
     for repo, revision in REVISIONS.items():
         git = ["git", "--no-replace-objects", "-C", root / repo]
         if subprocess.check_output(git + ["rev-parse", "--is-shallow-repository"]).strip() != b"false":
             raise ValueError("expected the full commit graph")
-        log = subprocess.check_output(git + ["log", "--no-show-signature", "--format=%H %ct", revision, "--"])
+        log = subprocess.check_output(git + ["log", "--no-show-signature", f"--format=%H {timestamp}", revision, "--"])
         for line in log.decode("ascii").splitlines():
             sha, epoch = line.split()
             yield repo, repo + "/" + sha, int(epoch)
@@ -35,6 +35,54 @@ def windows(sql, repo):
         end, = sql.execute("SELECT date(?, '+1 month')", (start,)).fetchone()
         yield start, end
         start = end
+
+
+def corrections(root):
+    """Simulate a switch from author day to committer day without changing commit identity."""
+    from teresis.agent_store import AgentStore, Entry
+
+    def entries(rows):
+        return {key: datetime.fromtimestamp(epoch, timezone.utc).date().isoformat() for _, key, epoch in rows}
+
+    with tempfile.TemporaryDirectory() as tmp, closing(sqlite3.connect(":memory:")) as sql:
+        path = Path(tmp) / "dates.agent"
+        sql.execute("CREATE TABLE commits(repo TEXT, id TEXT, day TEXT, stage INT)")
+        old, now = list(histories(root, "%at")), list(histories(root))
+        for stage, rows in enumerate((old, now)):
+            sql.executemany("INSERT INTO commits VALUES (?, ?, date(?, 'unixepoch'), ?)",
+                            [(*row, stage) for row in rows])
+        sql.execute("CREATE INDEX by_day ON commits(repo, day, stage)")
+        original, final = entries(old), entries(now)
+        with AgentStore(path) as db:
+            before = db.write("author", [Entry(k, v) for k, v in original.items()])
+            edits = [Entry(k, v) for k, v in final.items() if v != original[k]]
+            after = db.write("committer", edits)
+            old_ids = dict(zip(original, before.ids, strict=True))
+            changed = {entry.key: i for entry, i in zip(edits, after.ids, strict=True)}
+            db.checkpoint()
+        with AgentStore(path) as db:
+            for repo in REVISIONS:
+                for start, end in windows(sql, repo):
+                    def records(stage):
+                        return dict(sql.execute("SELECT id, day FROM commits WHERE repo = ? AND "
+                                                "day >= ? AND day < ? AND stage = ?",
+                                                (repo, start, end or "9999-12-31", stage)))
+                    a, b = records(0), records(1)
+                    added, removed = b.keys() - a.keys(), a.keys() - b.keys()
+                    corrected = {k for k in a.keys() & b.keys() if a[k] != b[k]}
+                    timer = perf_counter_ns()
+                    result = db.timeline(repo, start=start, end=end, since=before.revision)
+                    us = (perf_counter_ns()-timer)//1000
+                    delta = result.delta
+                    keys = sorted(added | removed | corrected)
+                    expected = [(old_ids[k] if k in a else 0, changed[k] if k in b else 0) for k in keys]
+                    ids = None if delta.changes is None else [(c.before.id if c.before else 0, c.now.id if c.now else 0)
+                                                              for c in delta.changes]
+                    correct = (result.count == len(b) and delta.added == len(added) and
+                               delta.removed == len(removed) and delta.corrected == len(corrected) and
+                               ids == (expected if len(keys) <= 20 else None))
+                    yield dict(repo=repo, window=start[:7] or "all", count=result.count, added=delta.added,
+                               removed=delta.removed, corrected=delta.corrected, correct=correct, us=us)
 
 
 def run(root):
@@ -82,9 +130,10 @@ def run(root):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("repos", type=Path)
+    cli.add_argument("--corrections", action="store_true")
     args = cli.parse_args()
     failed = 0
-    for row in run(args.repos):
+    for row in (corrections if args.corrections else run)(args.repos):
         print(json.dumps(row, separators=(",", ":")))
         failed += not row["correct"]
     if failed:

@@ -728,7 +728,7 @@ Record Store::get(const std::string& branch, const std::string& key, Revision re
     });
 }
 Timeline Store::timeline(const std::string& branch, const std::string& scope, const std::string& start,
-                         const std::string& end, Revision rev) {
+                         const std::string& end, Revision rev, Revision since) {
     name(scope);
     require(scope.front() != '/' && scope.back() != '/' && scope.find("//") == std::string::npos &&
             scope.find_first_not_of(" \r\n\t") != std::string::npos, "expected a nonempty collection path");
@@ -738,9 +738,18 @@ Timeline Store::timeline(const std::string& branch, const std::string& scope, co
     auto& s = *impl_;
     return s.transaction(false, [&] {
         const auto at = s.horizon(rev);
-        const auto view = s.branches.at(branch).at(at);
-        return s.events.query(s.index, view, at, scope, start, end,
-                              [&](Id id) -> const Record& { return s.docs.at(id - 1).record; });
+        const auto& b = s.branches.at(branch);
+        const auto view = b.at(at);
+        require(!since || s.horizon(since) <= at, "comparison revision is later than the result");
+        auto read = [&](Id id) -> const Record& { return s.docs.at(id - 1).record; };
+        auto out = s.events.query(s.index, view, at, scope, start, end, read);
+        if (since) {
+            auto counterpart = [&](const auto& key, bool added) {
+                return s.ordinal(s.visible(b, key, added ? since : at));
+            };
+            out.delta = EventIndex::changes(s.index, b.at(since), view, since, scope, start, end, read, counterpart);
+        }
+        return out;
     });
 }
 std::vector<Suggestion> Store::suggest(const std::string& branch, const std::string& key,

@@ -92,6 +92,55 @@ class StoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 server.call_tool("memory_timeline", {**args, key: value})
 
+    def test_timeline_diff_groups_replacements_by_key_and_obeys_date_bounds(self):
+        from teresis.agent_mcp import AgentServer
+
+        db = self.store
+        db.write("orphan", [Entry("log/a", "2023-12-30")])
+        first = db.write("base", [Entry("log/a", "2024-02-29"), Entry("log/b", "2024-02-14"),
+                                  Entry("log/c", "2024-02-18"), Entry("log/d", "2024-03-10")])
+        db.fork("child", "audit")
+        new = db.write("fix", [Entry("log/a", "2024-03-01"), Entry("log/b", "2024-02-14\ncorrected"),
+                               Entry("log/c", erase=True), Entry("log/d", "2024-02-25"),
+                               Entry("log/e", "2024-03-11"), Entry("logs/a", "other")])
+        self.assertIsNone(db.timeline("log").delta)
+        self.assertEqual(db.timeline("log", since=new.revision).delta.changes, [])
+        delta = db.timeline("log", since=first.revision).delta
+        self.assertEqual((delta.added, delta.removed, delta.corrected), (1, 1, 3))
+        self.assertEqual(self.open("audit").timeline("log", since=first.revision + 1).delta.changes, [])
+        cutoff = db.compact(keep_revisions=3)
+        self.assertEqual(cutoff, first.revision)
+        args = dict(scope="log", start="2024-02-01", end="2024-03-01", since=first.revision)
+        result = db.timeline(**args)
+        self.assertEqual(result.count, 2)
+        changes = result.delta
+        self.assertEqual((changes.added, changes.removed, changes.corrected), (1, 2, 1))
+        self.assertEqual([(c.before.id if c.before else 0, c.now.id if c.now else 0) for c in changes.changes],
+                         [(first.ids[0], 0), (first.ids[1], new.ids[1]), (first.ids[2], 0), (0, new.ids[3])])
+        out = AgentServer(db, "reader").call_tool("memory_timeline", args)[1]
+        self.assertEqual(out["delta"]["changes"][1]["now"]["id"], new.ids[1])
+        self.assertEqual(out["delta"]["since"], first.revision)
+        for invalid in (True, 0, -1, "1", 1, new.revision+1):
+            with self.assertRaises(ValueError):
+                db.timeline("log", since=invalid)
+        with self.assertRaises(ValueError):
+            db.timeline("log", at=first.revision, since=new.revision)
+
+    def test_timeline_diff_counts_all_changes_even_when_the_list_cannot_fit(self):
+        db = self.store
+        old = db.write("seed", [Entry("a", "source")])
+        added = db.write("events", [Entry(f"runs/{i}", "2024-05-01", old.ids) for i in range(101)])
+        changes = db.timeline("runs", since=old.revision).delta
+        self.assertEqual((changes.added, changes.changes), (101, None))
+        db.write("correct", [Entry("a", "changed")])
+        changes = db.timeline("runs", since=added.revision).delta
+        self.assertEqual((changes.removed, changes.corrected, changes.changes), (101, 0, None))
+        db.write("invalid", [Entry("runs/x", "missing day")])
+        before = db.timeline("other").revision
+        db.write("erase", [Entry("runs/x", erase=True)])
+        with self.assertRaises(ValueError):
+            db.timeline("runs", since=before)
+
     def test_timeline_matches_python_across_edits_and_ranges(self):
         from datetime import date, timedelta
 

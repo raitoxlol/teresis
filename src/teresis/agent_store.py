@@ -60,13 +60,17 @@ class AgentStore:
         """ID zero means absent, erased or invalidated. Revision zero selects the latest view."""
         return self._open().get(self.branch, key, at)
 
-    def timeline(self, scope: str, *, start: str = "", end: str = "", at: int = 0) -> Timeline:
+    def timeline(self, scope: str, *, start: str = "", end: str = "", at: int = 0,
+                 since: int | None = None) -> Timeline:
         """Count all live keys below scope/ with a YYYY-MM-DD first line.
 
         start is inclusive and end exclusive. days measures the span from
-        first to last event. events is None above 20, never a partial list.
+        first to last event. Pass a retained revision as since to compare
+        membership and corrections. Lists above 20 are None, never partial.
         """
-        return self._open().timeline(self.branch, scope, start, end, at)
+        if since is not None and (type(since) is not int or not 0 < since < 2**63):
+            raise ValueError("expected a positive comparison revision")
+        return self._open().timeline(self.branch, scope, start, end, at, since or 0)
 
     def answer(self, query: str, *, today: str = "", k: int = 10, budget: int = 4096, at: int = 0,
                conversation: bool = True) -> Answer:

@@ -47,12 +47,22 @@ void bind_agent(py::module_& m) {
         .def_readonly("id", &Event::id)
         .def_readonly("key", &Event::key)
         .def_readonly("date", &Event::date);
+    py::class_<EventChange>(m, "AgentEventChange")
+        .def_readonly("before", &EventChange::before)
+        .def_readonly("now", &EventChange::now);
+    py::class_<EventDelta>(m, "AgentEventDelta")
+        .def_readonly("since", &EventDelta::since)
+        .def_readonly("added", &EventDelta::added)
+        .def_readonly("removed", &EventDelta::removed)
+        .def_readonly("corrected", &EventDelta::corrected)
+        .def_readonly("changes", &EventDelta::changes);
     py::class_<Timeline>(m, "AgentTimeline")
         .def_readonly("revision", &Timeline::revision)
         .def_readonly("count", &Timeline::count)
         .def_readonly("first", &Timeline::first)
         .def_readonly("last", &Timeline::last)
         .def_readonly("days", &Timeline::days)
+        .def_readonly("delta", &Timeline::delta)
         .def_readonly("events", &Timeline::events);
     py::class_<Suggestion>(m, "AgentSuggestion")
         .def_readonly("key", &Suggestion::key)

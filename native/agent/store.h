@@ -43,6 +43,14 @@ struct Event {
     Id id;
     std::string key, date;
 };
+struct EventChange {
+    std::optional<Event> before, now;
+};
+struct EventDelta {
+    Revision since = 0;
+    std::size_t added = 0, removed = 0, corrected = 0;
+    std::optional<std::vector<EventChange>> changes{std::in_place};
+};
 struct Timeline {
     Revision revision = 0;
     std::size_t count = 0;
@@ -50,6 +58,7 @@ struct Timeline {
     std::optional<int> days;
     // An incomplete list must never look like the evidence for the whole count.
     std::optional<std::vector<Event>> events{std::in_place};
+    std::optional<EventDelta> delta;
 };
 struct Suggestion {
     std::string key;
@@ -88,7 +97,7 @@ public:
     Status status(const std::string& branch, const std::string& session);
     Record get(const std::string& branch, const std::string& key, Revision as_of = 0);
     Timeline timeline(const std::string& branch, const std::string& scope, const std::string& start,
-                      const std::string& end, Revision as_of = 0);
+                      const std::string& end, Revision as_of = 0, Revision since = 0);
     std::vector<Suggestion> suggest(const std::string& branch, const std::string& key,
                                     std::size_t k = 5, Revision as_of = 0);
     std::vector<Passage> passages(const std::string& branch, const std::string& query,

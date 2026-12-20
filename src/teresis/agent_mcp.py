@@ -35,7 +35,8 @@ _FIELDS = {
                         "inputs": {"type": "array", "maxItems": 100, "items": {"type": "integer", "minimum": 1}}}),
 }
 _OPTIONAL = {
-    "memory_timeline": {"start": _DAY, "end": _DAY},
+    "memory_timeline": {"start": _DAY, "end": _DAY, "since": {
+        "type": "integer", "minimum": 1, "description": "Earlier retained revision to compare with this one."}},
     "memory_answer": {
         "today": {**_DAY, "description": "Reference day for elapsed time. Never taken from the system clock."},
         "k": {**_K, "default": 10}, "budget": _BUDGET,
@@ -113,11 +114,17 @@ the identical call. A retry returns the original result. Sync again before relyi
                                           support=h.support, latest=h.latest)
                                      for h in store.suggest(_text(args["key"]))])
         elif name == "memory_timeline":
+            if "since" in args and type(args["since"]) is not int:
+                raise ValueError("expected an integer comparison revision")
             summary = store.timeline(_text(args["scope"]),
-                                     **{k: _text(args[k]) for k in _OPTIONAL[name] if k in args})
+                                     since=args.get("since"), **{k: _text(args[k]) for k in ("start", "end") if k in args})
             data = dict(revision=summary.revision, count=summary.count, days=summary.days,
                         first=_event(summary.first), last=_event(summary.last),
                         events=None if summary.events is None else [_event(e) for e in summary.events])
+            if delta := summary.delta:
+                data["delta"] = dict(since=delta.since, added=delta.added, removed=delta.removed,
+                                     corrected=delta.corrected, changes=None if delta.changes is None else [
+                                         dict(before=_event(c.before), now=_event(c.now)) for c in delta.changes])
         elif name in ("memory_passages", "memory_answer"):
             for key in ("k", "budget"):
                 spec = _OPTIONAL[name][key]

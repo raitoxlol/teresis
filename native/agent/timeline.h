@@ -19,8 +19,17 @@ class EventIndex {
     };
     std::mutex mutex_;
     std::shared_ptr<const Collection> cached_;
+    static constexpr std::size_t evidence_limit = 20; // Maximum keys in memory_read.
 
     static Text date(const Record& r) { return Text(r.text).substr(0, 10); }
+    static bool member(const Record& r, Text prefix) {
+        if (!r.key.starts_with(prefix)) return false;
+        if (r.key.size() == prefix.size() || !calendar::parse(date(r)) ||
+            (r.text.size() > 10 && r.text[10] != '\n'))
+            throw std::invalid_argument("each event needs its own key and a YYYY-MM-DD first line");
+        return true;
+    }
+    static Event event(const Record& r) { return {r.id, r.key, std::string(date(r))}; }
 
     template<class Read>
     std::shared_ptr<const Collection> collect(const Index& index, Index::Snapshot view,
@@ -34,12 +43,7 @@ class EventIndex {
         // Snapshot zero is empty. Include inherited keys and exclude every
         // erased, superseded or invalidated version before parsing its date.
         index.difference(0, view, [&](Id id, bool) {
-            const auto& r = read(id);
-            if (!r.key.starts_with(prefix)) return;
-            if (r.key.size() == prefix.size() || !calendar::parse(date(r)) ||
-                (r.text.size() > 10 && r.text[10] != '\n'))
-                throw std::invalid_argument("each event needs its own key and a YYYY-MM-DD first line");
-            result->ordinals.push_back(id);
+            if (member(read(id), prefix)) result->ordinals.push_back(id);
         });
         auto order = [&](Id id) {
             const auto& r = read(id);
@@ -59,22 +63,53 @@ public:
         const auto collection = collect(index, view, scope, read);
         const auto& ids = collection->ordinals;
         auto before = [&](Id id, Text day) { return date(read(id)) < day; };
-        auto event = [&](Id id) {
-            const auto& r = read(id);
-            return Event{r.id, r.key, std::string(date(r))};
-        };
         const auto lo = start.empty() ? ids.begin() : std::lower_bound(ids.begin(), ids.end(), start, before);
         const auto hi = end.empty() ? ids.end() : std::lower_bound(lo, ids.end(), end, before);
         Timeline out;
         out.revision = revision;
         out.count = hi - lo;
         if (!out.count) return out;
-        out.first = event(*lo);
-        out.last = event(*(hi-1));
+        out.first = event(read(*lo));
+        out.last = event(read(*(hi-1)));
         out.days = (calendar::require_day(out.last->date) - calendar::require_day(out.first->date)).count();
-        // A memory_read receipt accepts at most twenty keys.
-        if (out.count > 20) out.events.reset();
-        else for (auto p = lo; p != hi; ++p) out.events->push_back(event(*p));
+        if (out.count > evidence_limit) out.events.reset();
+        else for (auto p = lo; p != hi; ++p) out.events->push_back(event(read(*p)));
+        return out;
+    }
+
+    // The bitmap reports old and new versions separately. Join replacements
+    // by key so a corrected timestamp does not inflate the number of events.
+    template<class Read, class Lookup>
+    static EventDelta changes(const Index& index, Index::Snapshot old, Index::Snapshot view, Revision since,
+                              const std::string& scope, Text start, Text end, Read read, Lookup counterpart) {
+        EventDelta out;
+        out.since = since;
+        const auto prefix = scope + "/";
+        auto inside = [&](const Record& r) {
+            return member(r, prefix) && date(r) >= start && (end.empty() || date(r) < end);
+        };
+        index.difference(old, view, [&](Id id, bool added) {
+            const auto& r = read(id);
+            if (!inside(r)) return;
+            const auto other = counterpart(r.key, added);
+            const bool both = other && inside(read(other));
+            if (!added && both) return; // The new version accounts for this edit.
+            if (both) ++out.corrected;
+            else if (added) ++out.added;
+            else ++out.removed;
+            if (!out.changes) return;
+            if (out.changes->size() == evidence_limit) { out.changes.reset(); return; }
+            EventChange change;
+            if (added) change.now = event(r);
+            else change.before = event(r);
+            if (both) change.before = event(read(other));
+            out.changes->push_back(std::move(change));
+        });
+        if (out.changes) {
+            auto key = [](const EventChange& c) -> Text { return c.now ? c.now->key : c.before->key; };
+            std::sort(out.changes->begin(), out.changes->end(),
+                      [&](const auto& a, const auto& b) { return key(a) < key(b); });
+        }
         return out;
     }
 };
