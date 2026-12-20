@@ -12,6 +12,29 @@ int main() {
     char directory[] = "/tmp/teresis-agent-XXXXXX";
     if (!mkdtemp(directory)) return 1;
     const auto path = std::string(directory) + "/test.agent";
+    {
+        Store events(std::string(directory) + "/events.agent");
+        const auto first = events.commit({"write", "import", "main", "", "", 0,
+            {Entry{"deploy/a", "2000-02-28", {}, {}, false}, Entry{"deploy/b", "2000-03-01", {}, {}, false},
+             Entry{"other/a", "2020-01-01", {}, {}, false}}});
+        events.commit({"fork", "fork", "main", "", "fork", 0, {}});
+        std::vector<std::thread> readers;
+        for (int i = 0; i < 3; ++i) readers.emplace_back([&] {
+            for (int round = 0; round < 120; ++round) {
+                auto result = events.timeline("main", "deploy", "", "", first.revision);
+                assert(result.count == 2 && result.days == 2 && result.last->id == first.ids[1]);
+                assert(events.timeline("main", "other", "", "").count == 1);
+                assert(events.timeline("fork", "deploy", "2000-02-29", "").first->id == first.ids[1]);
+                auto live = events.timeline("main", "deploy", "", "");
+                assert(live.count == 2 && live.days == (live.last->id == first.ids[1] ? 2 : 1));
+            }
+        });
+        for (int i = 0; i < 30; ++i)
+            events.commit({"write", std::to_string(i), "main", "", "", 0,
+                           {Entry{"deploy/b", "2000-02-29", {}, {}, false}}});
+        for (auto& reader : readers) reader.join();
+        assert(events.timeline("main", "deploy", "", "").days == 1);
+    }
     std::vector<Record> initial;
     {
         Store store(path);

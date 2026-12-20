@@ -14,7 +14,7 @@ if build_mmap():
             "native/engine.h", "native/kernels.h", "native/experimental/snapshots.h",
             "native/agent/store.h", "native/agent/ranking.h", "native/agent/journal.h",
             "native/agent/checkpoint.h", "native/agent/work.h", "native/agent/passages.h",
-            "native/agent/calendar.h",
+            "native/agent/calendar.h", "native/agent/timeline.h",
         ],
         cxx_std=20,
     ))

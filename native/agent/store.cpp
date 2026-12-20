@@ -1,4 +1,4 @@
-#include "calendar.h"
+#include "timeline.h"
 #include "checkpoint.h"
 #include "passages.h"
 #include "work.h"
@@ -151,6 +151,7 @@ struct Store::Impl {
     std::map<std::pair<std::string, std::string>, Session> sessions;
     std::unordered_map<std::string, Saved> requests;
 
+    EventIndex events;
     WorkHistory work;
     std::unordered_map<Id, std::string> work_keys;
     void learn(Revision rev, const std::vector<Id>& ids) {
@@ -731,34 +732,12 @@ Timeline Store::timeline(const std::string& branch, const std::string& scope, co
     if (!start.empty()) calendar::require_day(start);
     if (!end.empty()) calendar::require_day(end);
     require(end.empty() || start < end, "expected start before end");
-    const auto prefix = scope + "/";
     auto& s = *impl_;
     return s.transaction(false, [&] {
-        Timeline out;
-        out.revision = s.horizon(rev);
-        const auto view = s.branches.at(branch).at(out.revision);
-        auto order = [](const Event& e) { return std::pair<Bytes, Bytes>{e.date, e.key}; };
-        // Snapshot zero is empty. Its difference with this view visits each
-        // live ordinal once, including inherited keys, even after compaction.
-        s.index.difference(0, view, [&](Id ordinal, bool) {
-            const auto& r = s.docs.at(ordinal - 1).record;
-            if (!r.key.starts_with(prefix)) return;
-            const Bytes date = Bytes(r.text).substr(0, r.text.find('\n'));
-            require(r.key.size() > prefix.size() && calendar::parse(date).has_value(),
-                    "each event needs its own key and a YYYY-MM-DD first line");
-            if (date < start || (!end.empty() && date >= end)) return;
-            const std::pair<Bytes, Bytes> key{date, r.key};
-            auto event = [&] { return Event{r.id, r.key, std::string(date)}; };
-            if (!out.first || key < order(*out.first)) out.first = event();
-            if (!out.last || key > order(*out.last)) out.last = event();
-            if (++out.count <= 20) out.events->push_back(event());
-            else out.events.reset();
-        });
-        if (out.events) std::sort(out.events->begin(), out.events->end(),
-            [&](const Event& a, const Event& b) { return order(a) < order(b); });
-        if (out.count)
-            out.days = (calendar::require_day(out.last->date) - calendar::require_day(out.first->date)).count();
-        return out;
+        const auto at = s.horizon(rev);
+        const auto view = s.branches.at(branch).at(at);
+        return s.events.query(s.index, view, at, scope, start, end,
+                              [&](Id id) -> const Record& { return s.docs.at(id - 1).record; });
     });
 }
 std::vector<Suggestion> Store::suggest(const std::string& branch, const std::string& key,
