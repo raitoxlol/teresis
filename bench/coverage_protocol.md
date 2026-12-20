@@ -92,3 +92,35 @@ After selecting the truncation rule on S, repeat the native comparison on
 all LongMemEval_M histories at the same four limits. This reuses questions
 with more distractors. It tests history length, not independent generalization.
 Keep the same question order, import, metrics, ranker and no model calls.
+
+## Separate experiment after the file replay
+
+The unrestricted discount found a patched file in 205 of 500 issues.
+The original search found one in 313. Ranking by document length alone
+can remove the very terms a caller asked about. Freeze the above method
+and results as the first experiment. Test one separate policy with a
+structural constraint. Never route by dataset or question category.
+
+Start with the ordinary top k and share the budget as usual. Protect
+the first result and every record already returned in full. Visit other
+slots from lowest rank to highest. An unused candidate outside the top k
+must fit the original slot in full and contain **every** distinct query
+stem found in the original record, with at least one match. Require its
+score to exceed the original score times the square root of the fraction
+of that record that fits the slot. Take the highest-ranked eligible
+candidate. Redistribute freed space under the same budget and keep the
+original slot order. No changes to the underlying lexical score.
+
+Repeat on the same limits and sets. Use the full BEIR FiQA test split
+as a fresh check at 3/960 and 5/4096, one record per post, empty text
+represented by whitespace. Score any and all positive documents, and
+all positive documents fully visible. Keep the earlier, exposed
+experiments separate. This is the only additional ranking trial.
+
+For an opt-in option require improved all-turn and fully visible support
+on S and M at 3/960 with no loss of literal hits there. Require more
+patched files found (any and all questions) than the unrestricted rule,
+and at least as many questions with a relevant post on FiQA as that
+rule at both limits. Report every regression against the original.
+Keep the default unchanged. If the constraints fail, retain research
+only for ranking. No tuning or additional variants.
