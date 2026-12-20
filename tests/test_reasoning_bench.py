@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from bench.reasoning.answers import grade, mark, windows
 from bench.reasoning.audit import compare as compare_runs, validate_evidence, validate_questions
+from bench.reasoning.controls import restore
 from bench.reasoning.retrieval import compare, speaker
 
 
@@ -43,6 +44,14 @@ class ReasoningBenchTests(unittest.TestCase):
             validate_evidence("lme", [row], [{**source, "id": "other"}])
         with self.assertRaises(ValueError):
             validate_evidence("lme", [{**row, "absent": True}], [{**source, "absent": True}])
+
+    def test_replay_uses_the_returned_bytes_without_widening(self):
+        docs = ["earlier".encode(), "a café at noon".encode()]
+        hits = restore([[1, 2, 5]], docs, 1, 5)
+        self.assertEqual([(h.id, h.text, h.offset, h.source_bytes) for h in hits], [(2, "café", 2, 15)])
+        for invalid in ([[1, 2, 4]], [[1, 14, 2]], [[0, 1, 6]], [[1, 2, 0]], [[-1, 0, 1]]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                restore(invalid, docs, 1, 5)
 
     def test_matching_is_whole_answer_and_preserves_units_and_precision(self):
         self.assertEqual(mark("  On Call.", ["on call"], False), "exact")

@@ -44,7 +44,9 @@ def validate_questions(name, rows):
             (r["id"], r["k"], r["budget"]) for r in rows} != expected:
         raise ValueError(f"{name} incomplete or repeated questions")
     methods = {"original", "pair", "both"}
-    if name.startswith("retrieval/"):
+    if name.startswith("controls/"):
+        methods = {"speaker", "complete"}
+    elif name.startswith("retrieval/"):
         methods.update(("speaker", "complete"))
     for r in rows:
         if set(r["methods"]) != methods:
@@ -125,6 +127,9 @@ def audit(root, replay=None):
         validate_evidence(dataset, answers, retrieval)
         if dataset in ("lme", "lme-m"):
             intact_answers(answers, retrieval)
+            controls = check(f"controls/{dataset}")
+            validate_questions(f"controls/{dataset}", controls)
+            validate_evidence(dataset, controls, retrieval)
     for name, size in EVENT_ROWS.items():
         rows = check(name)
         if len(rows) != size or any(r["correct"] is not True for r in rows):

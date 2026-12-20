@@ -146,13 +146,16 @@ def report(data):
     for k, budget in sorted({(r["k"], r["budget"]) for r in data}):
         rows = [r for r in data if (r["k"], r["budget"]) == (k, budget)]
         print(f"Up to {k} excerpts in {budget} bytes, {len(rows)} questions")
-        for mode in ("original", "pair", "both"):
+        for mode in ("original", "pair", "both", "complete", "speaker"):
             if mode not in rows[0]["methods"]:
                 continue
-            times = sorted(r["methods"][mode]["us"] for r in rows)
-            elapsed = [times[math.ceil(p*len(times))-1] for p in (.5, .95, .99)]
-            print(NAMES[mode], "retrieval p50/p95/p99 in us", elapsed, "mean bytes",
-                  round(sum(r["methods"][mode]["size"] for r in rows)/len(rows)))
+            if "us" in rows[0]["methods"][mode]:
+                times = sorted(r["methods"][mode]["us"] for r in rows)
+                elapsed = [times[math.ceil(p*len(times))-1] for p in (.5, .95, .99)]
+                print(NAMES[mode], "retrieval p50/p95/p99 in us", elapsed, "mean bytes",
+                      round(sum(r["methods"][mode]["size"] for r in rows)/len(rows)))
+            else:
+                print(NAMES[mode], "using stored excerpts")
             if "answer" not in rows[0]["methods"][mode]:
                 continue
             for reader in ("statement", "spans"):
