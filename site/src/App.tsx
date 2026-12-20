@@ -1,60 +1,67 @@
 import {useEffect, useState, type CSSProperties} from 'react';
 import {FAQ, HOME_FAQ, WHAT_IS} from './content';
-import {GITHUB, INSTALL, PIP_INSTALL, RELEASE, SETUP_MCP, UVX} from './data';
+import {INSTALL, PIP_INSTALL, RELEASE, SETUP_MCP, UVX} from './data';
 import {MemoryDemo} from './MemoryDemo';
 import {useMeadow} from './MeadowArt';
-import {BASE, CopyButton, FooterLinks, Inline, SiteNav} from './Shell';
+import {Ornament} from './Ornament';
+import {artBase, BASE, CopyButton, FooterLinks, Inline, seasonal, seasonKey, SiteNav} from './Shell';
 
 const screens = (h: number, hm = h) => ({'--h': h, '--hm': hm}) as CSSProperties;
 
-function Hero() {
-  const meadow = useMeadow('hero');
+function Hero({winter, switchSeason}: {winter: boolean; switchSeason: () => void}) {
+  const meadow = useMeadow('hero', winter);
   return (
-    <section className="hero hero--centred" id="hero" aria-labelledby="hero-title" data-enter style={screens(1)}>
+    <section className="hero hero--centred" id="hero" aria-labelledby="hero-title" data-winter={winter || undefined} data-enter style={screens(1)}>
       {meadow.layer}
       <div className="wrap">
         <div className="hero-text">
           <div className="hero__c">
-            <h1 id="hero-title" data-enter-whole>Your agents <em>remember.</em>{meadow.butterfly}</h1>
-            <p className="hero__lead">Teresis gives Hermes Agent long-term memory in a local SQLite file. Resume a project and check what changed.</p>
+            <h1 id="hero-title" data-enter-whole>Hermes Agent <em>remembers.</em>{!winter && meadow.butterfly}</h1>
+            <p className="hero__lead">Teresis learns your preferences, remembers corrections and elaborates on past decisions. It cites notes saved locally in SQLite.</p>
             <div className="btn-row">
               <a className="btn btn--primary" href="#install">Install Teresis</a>
-              <a className="btn btn--secondary" href="#release">What’s new in 0.7</a>
+              <a className="btn btn--secondary" href="#release">New in {RELEASE.version.slice(1)}</a>
             </div>
           </div>
         </div>
         <div role="group" aria-label="Meadow controls">
           {meadow.plant}
-          {meadow.pause}
+          <div className="meadow-settings">
+            {seasonal && <button type="button" className="season" role="switch" aria-checked={winter} onClick={switchSeason}>Christmas</button>}
+            {meadow.pause}
+          </div>
         </div>
       </div>
     </section>
   );
 }
 
-function Release() {
+function Release({winter}: {winter: boolean}) {
   return (
-    <section id="release" aria-labelledby="release-title">
-      <div className="wrap grid">
-        <div className="span-5 release-copy">
-          <a className="link release-label" href={`${GITHUB}/releases/tag/v0.7.0`}>Release notes · v0.7.0</a>
-          <h2 id="release-title">Pick up where <em>you left off.</em></h2>
-          <p>Save a checkpoint before you step away. When you return, see what changed, check the source and review another agent’s draft.</p>
-          <p>A timeline lookup took 0.41 ms in 0.7, down from 38.10 ms in 0.6.5 on 20,000 test records. <a className="link" href={`${BASE}benchmarks#local`}>See the test</a></p>
+    <section id="release" className="section" aria-labelledby="release-title">
+      <div className="wrap">
+        <div className="grid">
+          <div className="span-5 release-copy">
+            <a className="link release-label" href={RELEASE.url}>Release notes · {RELEASE.version}</a>
+            <h2 id="release-title">Checkpoints for <em>project memory.</em></h2>
+            <p>Save a checkpoint before you step away. When you return, see what changed, check the source and review another agent’s draft.</p>
+            <p>Teresis {RELEASE.version.slice(1)} lets you try changes on a separate memory branch. Review the differences before you merge. <a className="link" href={RELEASE.pypi}>View on PyPI</a></p>
+          </div>
+          <div className="span-7 release-film">
+            <video controls playsInline preload="none" width="1920" height="1080" aria-label="Teresis 0.7 in 33 seconds" poster={`${BASE}release/${winter ? 'winter-' : ''}north-pier.webp`} src={`${BASE}release/teresis-0.7.0.mp4`}>
+              <track kind="captions" srcLang="en" label="English" src={`${BASE}release/teresis-0.7.0.vtt`} />
+            </video>
+            <div className="release-tools">
+              <details>
+                <summary>Video transcript · 33 seconds</summary>
+                <p>Friday or Saturday? In Studio, compare the Atlas project with its saved checkpoint. One meeting changed. Ask “Where do we meet?” and open the cited record. Friday at 9 am was replaced by Saturday at 10 am at North Pier.</p>
+                <p>On 20,000 synthetic records, the same seven timeline results took 38.10 ms in 0.6.5 and 0.41 ms in 0.7.0. These are medians of seven runs. Try the practice project with <code>teresis ui --demo</code>.</p>
+              </details>
+              <a className="link" href={`${BASE}release/teresis-0.7.0.mp4`} download>Download MP4</a>
+            </div>
+          </div>
         </div>
-        <figure className="span-7 release-film">
-          <video controls playsInline preload="none" width="1920" height="1080" aria-label="Teresis 0.7 in 33 seconds" poster={`${BASE}release/north-pier.webp`} src={`${BASE}release/teresis-0.7.0.mp4`}>
-            <track kind="captions" srcLang="en" label="English" src={`${BASE}release/teresis-0.7.0.vtt`} />
-          </video>
-          <figcaption>
-            <details>
-              <summary>Video transcript · 33 seconds</summary>
-              <p>Friday or Saturday? In Studio, compare the Atlas project with its saved checkpoint. One meeting changed. Ask “Where do we meet?” and open the cited record. Friday at 9 am was replaced by Saturday at 10 am at North Pier.</p>
-              <p>On 20,000 synthetic records, the same seven timeline results took 38.10 ms in 0.6.5 and 0.41 ms in 0.7.0, measured as the median of seven runs. Try the practice project with <code>teresis ui --demo</code>.</p>
-            </details>
-            <a className="link" href={`${BASE}release/teresis-0.7.0.mp4`} download>Download MP4</a>
-          </figcaption>
-        </figure>
+        <WhatIs />
       </div>
     </section>
   );
@@ -62,26 +69,24 @@ function Release() {
 
 function WhatIs() {
   return (
-    <section id="what-is" aria-labelledby="what-is-title">
-      <div className="wrap grid">
-        <h2 className="span-5" id="what-is-title">{WHAT_IS.q}</h2>
-        <div className="span-7 measure t-lead">
-          <p>{WHAT_IS.a}</p>
-          <p className="what-is__install">Try a practice project with Teresis 0.7 <code>teresis ui --demo</code></p>
-        </div>
+    <div id="what-is" className="grid">
+      <h3 className="span-5" id="what-is-title">{WHAT_IS.q}</h3>
+      <div className="span-7 measure t-lead">
+        <p>{WHAT_IS.a}</p>
+        <p className="what-is__install"><code>teresis ui --demo</code> Try a practice project.</p>
       </div>
-    </section>
+    </div>
   );
 }
 
-function sources(name: string, sizes: string) {
-  const src = `${BASE}art/${name}`;
-  return {srcSet: `${src}-640.webp 640w, ${src}.webp ${name === 'still-faq' ? 753 : 1200}w`, sizes};
+function sources(winter: boolean, name: string, sizes: string) {
+  const src = `${artBase(winter)}${name}`;
+  return {src: `${src}.webp`, srcSet: `${src}-640.webp 640w, ${src}.webp ${name === 'still-faq' ? 753 : 1200}w`, sizes};
 }
 
 const CARD_SIZE = '(max-width: 639px) 90vw, (max-width: 1023px) 44vw, 411px';
 
-function Keeps() {
+function Keeps({winter}: {winter: boolean}) {
   return (
     <section className="section keeps" id="local" data-moment="letters-assemble" aria-labelledby="keeps-title" style={screens(1, 2)}>
       <div className="wrap">
@@ -89,7 +94,8 @@ function Keeps() {
         <div className="grid">
           <article className="keep span-4">
             <div className="keep__art" aria-hidden="true">
-              <img className="keep__ground" src={`${BASE}art/backdrop-day.webp`} {...sources('backdrop-day', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
+              <img className="keep__ground" {...sources(winter, 'backdrop-day', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
+              <Ornament kind="ball" />
               <div className="recall">
                 <p className="bubble bubble--you">Open my config</p>
                 <ul className="facts">
@@ -102,7 +108,8 @@ function Keeps() {
           </article>
           <article className="keep span-4">
             <div className="keep__art" aria-hidden="true">
-              <img className="keep__ground" src={`${BASE}art/backdrop-dusk.webp`} {...sources('backdrop-dusk', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
+              <img className="keep__ground" {...sources(winter, 'backdrop-dusk', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
+              <Ornament kind="star" />
               <ul className="scopes">
                 <li><code>MEMORY.md</code><b>imported</b></li>
                 <li><code>USER.md</code><b>imported</b></li>
@@ -113,7 +120,8 @@ function Keeps() {
           </article>
           <article className="keep span-4">
             <div className="keep__art" aria-hidden="true">
-              <img className="keep__ground" src={`${BASE}art/backdrop-night.webp`} {...sources('backdrop-night', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
+              <img className="keep__ground" {...sources(winter, 'backdrop-night', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
+              <Ornament kind="drop" />
               <div className="zero"><b>0</b><span>LLM calls to save a fact</span></div>
             </div>
             <h3>Local memory in SQLite</h3>
@@ -131,7 +139,7 @@ function Keeps() {
 
 const METHODS = ['Hermes Agent', 'MCP clients', 'Try with uv'] as const;
 
-function Install() {
+function Install({winter}: {winter: boolean}) {
   const [method, setMethod] = useState<typeof METHODS[number]>('Hermes Agent');
   const [skipTurns, setSkipTurns] = useState(false);
   const [interactive, setInteractive] = useState(false);
@@ -176,7 +184,8 @@ function Install() {
             <p>Using a Python virtual environment? Run <code>{PIP_INSTALL}</code>.</p>
           </div>
           <div className="plot span-7">
-            <img className="plot__ground" src={`${BASE}art/backdrop-dusk.webp`} {...sources('backdrop-dusk', '(max-width: 1023px) 90vw, 736px')} alt="" width="1200" height="1200" loading="lazy" />
+            <span className="lights" aria-hidden="true" />
+            <img className="plot__ground" {...sources(winter, 'backdrop-dusk', '(max-width: 1023px) 90vw, 736px')} alt="" width="1200" height="1200" loading="lazy" />
             <div className="terminal">
               <div className="terminal__bar">
                 <span>Terminal</span>
@@ -191,7 +200,7 @@ function Install() {
   );
 }
 
-function Questions() {
+function Questions({winter}: {winter: boolean}) {
   return (
     <section className="section questions" id="questions" aria-labelledby="questions-title" style={screens(1, 2)}>
       <div className="wrap">
@@ -199,7 +208,7 @@ function Questions() {
           <div className="questions__head span-5">
             <h2 id="questions-title">Questions about <em>Teresis.</em></h2>
             <a className="link" href={`${BASE}questions`}>Read all {FAQ.length} questions</a>
-            <img src={`${BASE}art/still-faq.webp`} {...sources('still-faq', '(max-width: 1023px) 90vw, 519px')} alt="" width="753" height="595" loading="lazy" />
+            <img {...sources(winter, 'still-faq', '(max-width: 1023px) 90vw, 519px')} alt="" width="753" height="595" loading="lazy" />
           </div>
           <div className="faq span-7">
             {HOME_FAQ.map((item) => <div className="faq__item" key={item.q}><h3>{item.q}</h3><p><Inline text={item.a} /></p></div>)}
@@ -210,17 +219,19 @@ function Questions() {
   );
 }
 
-function Closing() {
-  const meadow = useMeadow('close');
+function Closing({winter}: {winter: boolean}) {
+  const meadow = useMeadow('close', winter);
+  const keepsake = winter ? 'star' : 'flower';
   return (
     <footer className="closing" id="contact" aria-labelledby="close-title">
       {meadow.layer}
+      <div className="garland" aria-hidden="true" />
       <div className="wrap">
         <div className="closing__say">
           <h2 id="close-title">
             {meadow.count === 0 ? <>Give Hermes a <em>longer memory.</em></>
-              : meadow.count === 1 ? <>Your flower is <em>still here.</em></>
-              : <>Your flowers are <em>still here.</em></>}
+              : meadow.count === 1 ? <>Your {keepsake} is <em>still here.</em></>
+              : <>Your {keepsake}s are <em>still here.</em></>}
           </h2>
           <a className="btn btn--primary" href="#install">Install Teresis</a>
           {meadow.pause}
@@ -232,7 +243,25 @@ function Closing() {
 }
 
 export function App() {
+  const [winter, setWinter] = useState(seasonal);
+  function switchSeason() {
+    setWinter(!winter);
+    try {
+      sessionStorage.setItem(seasonKey, winter ? 'default' : 'winter');
+    } catch {
+      // Storage is optional; the switch still works on this page.
+    }
+  }
+  // One attribute carries the garland, ornaments and berry red on every page.
   useEffect(() => {
+    document.documentElement.toggleAttribute('data-christmas', winter);
+  }, [winter]);
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem(seasonKey) === 'default') setWinter(false);
+    } catch {
+      // Keep the prerendered season.
+    }
     window.dispatchEvent(new Event('teresis:hydrated'));
   }, []);
 
@@ -240,15 +269,14 @@ export function App() {
     <>
       <SiteNav home />
       <main id="top">
-        <Hero />
-        <Release />
-        <WhatIs />
-        <MemoryDemo />
-        <Keeps />
-        <Install />
-        <Questions />
+        <Hero winter={winter} switchSeason={switchSeason} />
+        <Release winter={winter} />
+        <MemoryDemo winter={winter} />
+        <Keeps winter={winter} />
+        <Install winter={winter} />
+        <Questions winter={winter} />
       </main>
-      <Closing />
+      <Closing winter={winter} />
     </>
   );
 }
