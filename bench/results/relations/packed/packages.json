@@ -1,0 +1,202 @@
+{
+  "20250201": {
+    "binary_rows": 143125,
+    "source_rows": 39310,
+    "live": 293861,
+    "outcomes": {
+      "resolved": 70866,
+      "missing": 1161,
+      "conflict": 89
+    },
+    "added": 293861,
+    "deleted": 0,
+    "edited": 0,
+    "open_ns": 13107125,
+    "batches": 72,
+    "write_ns": 1477450313,
+    "checkpoint_ns": 182842148,
+    "bytes": 57157901,
+    "passes": [
+      {
+        "queries": 72116,
+        "sha256": "1b7877dd3a06b0baff1425a4eb059f1d36f9f98dedcd6ccca936e3becd92efd6",
+        "separate": {
+          "ns": [
+            20390,
+            35561,
+            51972
+          ],
+          "per_second": 46731
+        },
+        "native": {
+          "ns": [
+            14751,
+            26545,
+            41475
+          ],
+          "per_second": 65671
+        }
+      },
+      {
+        "queries": 72116,
+        "sha256": "2f87bd40f235468d65bfca2387ed5203f3ebf79b9d4600c4c1c59ef57e4eb70d",
+        "native": {
+          "ns": [
+            14871,
+            27376,
+            42794
+          ],
+          "per_second": 64508
+        },
+        "separate": {
+          "ns": [
+            20566,
+            36603,
+            52702
+          ],
+          "per_second": 45797
+        }
+      },
+      {
+        "queries": 72116,
+        "sha256": "887b3767f0095721b67cee945676c415a46e5b4d1ef656e06666f914676342e0",
+        "separate": {
+          "ns": [
+            20449,
+            35074,
+            50623
+          ],
+          "per_second": 46966
+        },
+        "native": {
+          "ns": [
+            14740,
+            25774,
+            41028
+          ],
+          "per_second": 66227
+        }
+      }
+    ],
+    "reread": {
+      "queries": 72116,
+      "sha256": "1b7877dd3a06b0baff1425a4eb059f1d36f9f98dedcd6ccca936e3becd92efd6",
+      "separate": {
+        "ns": [
+          21317,
+          40113,
+          53797
+        ],
+        "per_second": 42271
+      },
+      "native": {
+        "ns": [
+          15668,
+          30014,
+          43066
+        ],
+        "per_second": 59270
+      }
+    }
+  },
+  "20250208": {
+    "binary_rows": 143014,
+    "source_rows": 39209,
+    "live": 293502,
+    "outcomes": {
+      "resolved": 70797,
+      "missing": 1178,
+      "conflict": 95
+    },
+    "added": 2329,
+    "deleted": 2688,
+    "edited": 5974,
+    "open_ns": 537061969,
+    "batches": 3,
+    "write_ns": 71819332,
+    "checkpoint_ns": 15008794,
+    "bytes": 58685616,
+    "passes": [
+      {
+        "queries": 72070,
+        "sha256": "79c78e387afe0f8bfb684f35d9c04239ae8475700f9a41a138690abe2fed94e6",
+        "separate": {
+          "ns": [
+            20836,
+            41162,
+            59362
+          ],
+          "per_second": 42952
+        },
+        "native": {
+          "ns": [
+            15211,
+            30911,
+            45420
+          ],
+          "per_second": 60170
+        }
+      },
+      {
+        "queries": 72070,
+        "sha256": "9c2985832e48ef289d25a43c5284966ff1a59d48f379d09f71472185d3b8927a",
+        "native": {
+          "ns": [
+            15753,
+            32765,
+            48071
+          ],
+          "per_second": 54307
+        },
+        "separate": {
+          "ns": [
+            21340,
+            44728,
+            61838
+          ],
+          "per_second": 39059
+        }
+      },
+      {
+        "queries": 72070,
+        "sha256": "c27594a0fadcdfb6d8bd5fdc1b3f88457fe000b1f5e855d107cad2f9caf8b740",
+        "separate": {
+          "ns": [
+            20692,
+            39272,
+            55052
+          ],
+          "per_second": 44452
+        },
+        "native": {
+          "ns": [
+            15099,
+            29659,
+            44036
+          ],
+          "per_second": 62039
+        }
+      }
+    ],
+    "reread": {
+      "queries": 72070,
+      "sha256": "79c78e387afe0f8bfb684f35d9c04239ae8475700f9a41a138690abe2fed94e6",
+      "separate": {
+        "ns": [
+          21138,
+          39506,
+          55025
+        ],
+        "per_second": 42963
+      },
+      "native": {
+        "ns": [
+          15505,
+          29714,
+          44362
+        ],
+        "per_second": 60178
+      }
+    }
+  }
+}

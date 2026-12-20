@@ -12,5 +12,7 @@ python -W error::ResourceWarning -m unittest bench.reasoning.test_readers bench.
 python -W error::ResourceWarning -m bench.relations.report >"$out/statements.txt"
 python -W error::ResourceWarning -m bench.cases.report >"$out/examples.txt"
 python -W error::ResourceWarning -m bench.transfer.report >"$out/transfer.txt"
-python -W error::ResourceWarning -m bench.relations.audit_packages >"$out/packages.txt"
-python -W error::ResourceWarning -m bench.relations.paired --report bench/results/relations/paired.json >"$out/paired.txt"
+results=bench/results/relations
+python -W error::ResourceWarning -m bench.relations.audit_packages --replay "$results/packed" >"$out/packages.txt"
+python -W error::ResourceWarning -m bench.relations.paired --report "$results/packed/paired.json" >"$out/layout.txt"
+python -W error::ResourceWarning -m bench.relations.paired --report "$results/paired.json" >"$out/validation.txt"

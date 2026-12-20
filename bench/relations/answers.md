@@ -233,11 +233,12 @@ different load. Do not use these as a direct speed ratio.
 
 ### Reproduction notes
 
-Clean builds repeated the ten-set comparison and the final twelve-set
-comparison, including the earlier answers, refusal decisions, citations
-and excerpt boundaries. Building the final research readers with
-Clang 23.1.3 instead of GCC 16.2.1 also
-reproduced the twelve sets and the counts of available phrases.
+Clean builds repeated the ten-set and twelve-set comparisons. Answer
+grades, refusal decisions, citations and excerpt boundaries matched.
+The traces omit the answer strings, so they cannot establish identical
+wording for every earlier answer. Building the final research readers
+with Clang 23.1.3 instead of GCC 16.2.1 also reproduced all twelve sets
+of decisions and the counts of available phrases.
 
 On one repeat the file check stopped the run
 before grading its first question. A cached LongMemEval S file differed

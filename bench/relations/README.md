@@ -15,6 +15,10 @@ the approach that got four more answers right also got 43 more wrong.
 None of those readers is in the installed package. The tests below get
 no credit toward a language score.
 
+The weekly and individual lookup results below use the final native
+code at `a3f66c0`. The [earlier measurements](../results/relations/packed)
+remain available. All builds agreed on every answer and source ID.
+
 ## A week of updates
 
 We followed all 72,116 binary packages in Debian unstable main on
@@ -34,20 +38,20 @@ at adjacent revisions. Refresh reported every change and no extra ones.
 Jumping from the first revision to the last after compaction and reopen
 found the same 3,164 changes as comparing those endpoints directly.
 
-**Refreshing took 42.84 ms versus 273.01 ms to rebuild**, a 6.37×
+**Refreshing took 30.30 ms versus 180.90 ms to rebuild**, a 5.97×
 speedup using the medians of 21 trials. Daily medians favored refresh
-on all seven dates. Building the first batch took 174.68 ms.
+on all seven dates. Building the first batch took 174.25 ms.
 
 | February 2025 | Evidence changed | Answer or status changed | Rebuild, ms | Refresh, ms |
 | --- | ---: | ---: | ---: | ---: |
-| 2 | 322 | 320 | 262.38 | 42.84 |
-| 3 | 392 | 374 | 307.58 | 48.67 |
-| 4 | 558 | 529 | 397.41 | 55.27 |
-| 5 | 436 | 399 | 315.03 | 49.92 |
-| 6 | 611 | 604 | 267.05 | 34.64 |
-| 7 | 587 | 582 | 188.48 | 30.82 |
-| 8 | 616 | 607 | 202.07 | 29.55 |
-| Rewrite every live record, separate control | 71,980 | 0 | 194.45 | 175.38 |
+| 2 | 322 | 320 | 260.78 | 57.74 |
+| 3 | 392 | 374 | 209.99 | 30.30 |
+| 4 | 558 | 529 | 230.64 | 36.96 |
+| 5 | 436 | 399 | 179.18 | 36.57 |
+| 6 | 611 | 604 | 173.87 | 28.44 |
+| 7 | 587 | 582 | 177.85 | 29.87 |
+| 8 | 616 | 607 | 179.04 | 29.68 |
+| Rewrite every live record, separate control | 71,980 | 0 | 196.43 | 186.52 |
 
 The baseline is one call to `resolve_many` on the **same optimized
 engine**. Both methods use the same open journal and revision, with
@@ -61,14 +65,14 @@ of copying `changes` starts after that conversion. No import, SQL or
 grading work is inside the lookup timers.
 
 Across the 21 [daily measurements](../results/relations/refresh.json)
-the call alone took 230.23 ms to rebuild and 13.63 ms to refresh.
-Copying just the changes took another 8.67 ms at the median on the
+the call alone took 162.45 ms to rebuild and 10.13 ms to refresh.
+Copying just the changes took another 6.78 ms at the median on the
 refresh side. Replacing every live record with identical text and a new
 ID erased most of the advantage. A missing declaration can stay absent
 even when every live record changes.
 
-Import and checkpoint took 2.62 s across all eight days, including
-preparing entries from parsed records. The process peaked at 898.4 MiB.
+Import and checkpoint took 2.44 s across all eight days, including
+preparing entries from parsed records. The process peaked at 901.3 MiB.
 That includes the Python import, SQL, all expected answers, saved proofs
 and the journal. It cannot tell us the engine's memory use in isolation.
 
@@ -85,15 +89,15 @@ or inspected.
 
 | Day in February | Method | p50 µs | p95 µs | p99 µs | Lookups/s |
 | --- | --- | ---: | ---: | ---: | ---: |
-| 1 | Separate reads | 20.45 | 35.56 | 51.97 | 46,731 |
-| 1 | One native proof | 14.75 | 26.55 | 41.48 | 65,671 |
-| 8 | Separate reads | 20.84 | 41.16 | 59.36 | 42,952 |
-| 8 | One native proof | 15.21 | 30.91 | 45.42 | 60,170 |
+| 1 | Separate reads | 24.45 | 42.46 | 52.76 | 36,251 |
+| 1 | One native proof | 19.31 | 33.87 | 41.93 | 47,130 |
+| 8 | Separate reads | 21.57 | 35.38 | 46.44 | 43,901 |
+| 8 | One native proof | 16.93 | 27.08 | 37.02 | 57,234 |
 
 The first import wrote 293,861 live records in 72 batches. Writes took
-1,477 ms and the checkpoint took 183 ms. Reopening took 537 ms. The
+2,135 ms and the checkpoint took 221 ms. Reopening took 598 ms. The
 second import added 2,329 records, edited 5,974 and erased 2,688.
-Three batches took 72 ms plus 15 ms for the checkpoint. The journal
+Three batches took 75 ms plus 17 ms for the checkpoint. The journal
 grew from 57,157,901 to 58,685,616 bytes. These [write times](../results/relations/packages.json)
 exclude downloading, parsing and preparing the entries in Python.
 
@@ -122,8 +126,9 @@ buffers owned by each batch.
 | Build the batch again | 917,151 | 112,401 | 52,790,473 | 22,500,590 |
 | Refresh with no edits | 71,952 | 6 | 10,067,174 | 7,558,966 |
 
-The [probe](allocations.cpp) compares commits `a91eb11` and `a0595f6`
-after one warm build on the same input. It counts calls and cumulative
+The [probe](allocations.cpp) compares `a91eb11` with `a0595f6` after one
+warm build on the same input. The validation fix in `a3f66c0` reproduced
+the latter counts exactly. The probe counts calls and cumulative
 requested bytes for ordinary C++ `operator new` on the calling thread.
 It excludes aligned allocations, other direct uses of malloc and Python.
 The [counts](../results/relations/allocations.json) are specific to the
@@ -132,11 +137,12 @@ compiler and allocator. They do not measure peak memory or latency.
 ### Was the new layout faster?
 
 An [early weekly run](../results/relations/initial-refresh.json) took
-199.03 ms to rebuild and 32.86 ms to refresh. The later release run
-above took longer for both, with high variability. We kept both and ran
+199.03 ms to rebuild and 32.86 ms to refresh. The [first packed build](../results/relations/packed/refresh.json)
+took 273.01 and 42.84 ms on a later run under different load. To isolate
+the effect of the change, we kept both observations and ran
 a [separate comparison](paired.md). We alternated the two builds on one
 journal with the same Python version, four trials on each date. The
-[answers and changes](../results/relations/paired.json) agreed on every
+[answers and changes](../results/relations/packed/paired.json) agreed on every
 trial. The two controls are separate from the daily medians.
 
 | Operation | Before, ms | After, ms | Faster after |
@@ -153,6 +159,30 @@ was slower on two of the seven daily medians and on the unchanged
 control. The large daily speedup comes from reusing evidence across
 revisions. We would not promise a noticeable improvement in Python
 refresh time from the new layout alone.
+
+### What did validating Unicode cost?
+
+The final build rejects whitespace-only values and embedded Unicode
+line breaks. Without that check, two records containing only a full-width
+space could produce a publishable blank answer. We compared `a0595f6`
+and `a3f66c0` with the [alternating protocol](paired.md). Each
+[time](../results/relations/paired.json) below
+includes returning the whole dictionary to Python.
+
+| Edits | Operation | Before, ms | After, ms | Faster after |
+| --- | --- | ---: | ---: | ---: |
+| Daily | Rebuild | 187.75 | 190.78 | 9/28 |
+| Daily | Refresh | 30.32 | 31.15 | 12/28 |
+| No edits | Rebuild | 189.67 | 182.95 | 3/4 |
+| No edits | Refresh | 34.30 | 38.16 | 1/4 |
+| Full rewrite | Rebuild | 207.57 | 189.80 | 4/4 |
+| Full rewrite | Refresh | 174.57 | 187.57 | 0/4 |
+
+The stricter build took 0.83 ms longer for the median daily refresh.
+Full rewrites took longer to refresh on every paired trial. We kept
+the check to prevent publishing blank evidence. The no-edit control
+also varied even though it reused all rows. These timings include
+run-to-run variation and Python allocation costs.
 
 ## Can an edit silently move a quote?
 
@@ -246,18 +276,22 @@ python -m bench.relations.allocations .data/relations/debian "$work" \
     "$work/probe-before" "$work/probe-after"
 ```
 
-For the [paired timing check](paired.md), use this checkout's interpreter
-and a second installation from the earlier commit. Both run the benchmark
-script from this checkout.
+For the [paired timing checks](paired.md), use this checkout's script
+on both the earlier builds and the current installation.
 
 ```sh
-mkdir "$work/earlier"
-git archive a91eb11 | tar -xC "$work/earlier"
-python -m venv "$work/earlier-env"
-TERESIS_BUILD_MMAP=1 "$work/earlier-env/bin/python" -m pip install "$work/earlier"
+for rev in a91eb11 a0595f6; do
+    mkdir "$work/$rev"
+    git archive "$rev" | tar -xC "$work/$rev"
+    python -m venv "$work/$rev-env"
+    TERESIS_BUILD_MMAP=1 "$work/$rev-env/bin/python" -m pip install "$work/$rev"
+done
 python -m bench.relations.paired .data/relations/debian "$work" \
-    "$work/earlier-env/bin/python" "$(command -v python)" >"$work/paired.json"
-python -m bench.relations.paired --report "$work/paired.json"
+    "$work/a91eb11-env/bin/python" "$work/a0595f6-env/bin/python" >"$work/packed.json"
+python -m bench.relations.paired .data/relations/debian "$work" \
+    "$work/a0595f6-env/bin/python" "$(command -v python)" >"$work/validated.json"
+python -m bench.relations.paired --report "$work/packed.json"
+python -m bench.relations.paired --report "$work/validated.json"
 ```
 
 The last [answer experiment](../transfer/protocol.md) runs all readers,
