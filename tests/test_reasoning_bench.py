@@ -3,10 +3,31 @@ import unittest
 from types import SimpleNamespace
 
 from bench.reasoning.answers import grade, mark, windows
+from bench.reasoning.audit import compare as compare_runs, validate_questions
 from bench.reasoning.retrieval import compare, speaker
 
 
 class ReasoningBenchTests(unittest.TestCase):
+    def test_replay_excludes_only_timings_and_checks_the_whole_question_set(self):
+        old = [{"id": "q", "methods": {"pair": {"us": 8, "windows": [[14, 1, 9]]}}}]
+        new = [{"id": "q", "methods": {"pair": {"us": 9, "windows": [[14, 1, 9]]}}}]
+        compare_runs("chat", old, new)
+        new[0]["methods"]["pair"]["windows"][0][1] += 1
+        with self.assertRaises(ValueError):
+            compare_runs("chat", old, new)
+        with self.assertRaises(ValueError):
+            compare_runs("chat", old, [])
+        methods = {m: {"windows": [[14, 1, 9]]} for m in ("original", "speaker", "pair", "both", "complete")}
+        rows = [dict(id=i, k=8, budget=4096, methods=methods) for i in range(36)]
+        name = "retrieval/swe-chat-pt"
+        validate_questions(name, rows)
+        for invalid in (rows[:-1], rows + rows[:1], [*rows[1:], rows[1]]):
+            with self.assertRaises(ValueError):
+                validate_questions(name, invalid)
+        methods["both"]["windows"] *= 2
+        with self.assertRaises(ValueError):
+            validate_questions(name, rows)
+
     def test_matching_is_whole_answer_and_preserves_units_and_precision(self):
         self.assertEqual(mark("  On Call.", ["on call"], False), "exact")
         self.assertEqual(mark("2024-02-29", ["February 29th, 2024"], False), "equivalent")
