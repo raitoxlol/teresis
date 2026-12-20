@@ -167,6 +167,18 @@ includes 270,572 decisions during edits. Restart and compaction preserved
 the original, retired and reissued views. This tests attribution given
 a location. The importer still has to choose the right words and sources.
 
+## Can Hermes correct a plan after restart?
+
+Two [Hermes MCP clients](hermes_stdio.py) ran the installed server against
+one disposable journal. The planner cited two notes to choose a contact.
+The editor changed the rotation. The old answer disappeared, retrying a
+committed request returned its original receipt, and a new write with
+the stale inputs failed. The planner restarted, received the outstanding
+correction, cited the replacement and saved the new contact. A fresh
+client verified the new plan and all four supporting IDs. The calls and
+choice of words were scripted. This checks the real transport and memory
+workflow without evaluating the judgment of a language model.
+
 ## Reproduce
 
 The measurements used Linux 7.2.15 (Omarchy), x86-64, Intel Core
@@ -189,6 +201,16 @@ work=$(mktemp -d .data/check-XXXXXXXX)
 work=$(cd "$work" && pwd)
 bash bench/relations/check.sh "$work/reader"
 python -m bench.relations.audit_packages
+```
+
+For the optional Hermes check, set `HERMES_PYTHON` to the interpreter
+that has Hermes Agent and its MCP extra installed. We used Hermes Agent
+1.0.6, MCP 2.3.0 and Python 3.14.9 for the client. The script uses the
+Hermes connection API, which can change between versions. The server
+runs in the Teresis environment above.
+
+```sh
+"$HERMES_PYTHON" -W error::ResourceWarning bench/relations/hermes_stdio.py "$(command -v teresis)"
 ```
 
 The [fetcher](fetch.py) checks every input against a pinned SHA-256
