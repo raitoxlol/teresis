@@ -11,6 +11,8 @@ void bind_agent(py::module_& m) {
         .def(py::init<std::string, std::string, std::vector<Id>, std::vector<float>, bool>(),
              py::arg("key"), py::arg("text") = "", py::arg("inputs") = py::tuple(),
              py::arg("vector") = py::tuple(), py::arg("erase") = false)
+        .def_static("relation", &Entry::relation, py::arg("scope"), py::arg("subject"),
+                    py::arg("relation"), py::arg("sources"))
         .def_readonly("key", &Entry::key)
         .def_readonly("text", &Entry::text)
         .def_readonly("inputs", &Entry::inputs)
@@ -28,6 +30,23 @@ void bind_agent(py::module_& m) {
         .def_readonly("text", &Passage::text)
         .def_readonly("offset", &Passage::offset)
         .def_readonly("source_bytes", &Passage::source_bytes);
+    py::class_<Report>(m, "AgentReport")
+        .def_readonly("id", &Report::id)
+        .def_readonly("key", &Report::key)
+        .def_readonly("text", &Report::text);
+    py::class_<Step>(m, "AgentStep")
+        .def_readonly("id", &Step::id)
+        .def_readonly("key", &Step::key)
+        .def_readonly("subject", &Step::subject)
+        .def_readonly("relation", &Step::relation)
+        .def_readonly("reports", &Step::reports);
+    py::class_<Resolution>(m, "AgentResolution")
+        .def_readonly("revision", &Resolution::revision)
+        .def_readonly("status", &Resolution::status)
+        .def_readonly("value", &Resolution::value)
+        .def_readonly("keys", &Resolution::keys)
+        .def_readonly("inputs", &Resolution::inputs)
+        .def_readonly("steps", &Resolution::steps);
     py::class_<Event>(m, "AgentEvent")
         .def_readonly("id", &Event::id)
         .def_readonly("key", &Event::key)
@@ -94,6 +113,7 @@ void bind_agent(py::module_& m) {
         .def("checkpoint", &Store::checkpoint, Release{})
         .def("get", &Store::get, Release{})
         .def("timeline", &Store::timeline, Release{})
+        .def("resolve", &Store::resolve, Release{})
         .def("interval", &Store::interval, Release{})
         .def("conversation", &Store::conversation, py::arg("branch"), py::arg("query"), py::arg("k"),
              py::arg("budget"), py::arg("at"), py::arg("speaker_first") = false, Release{})

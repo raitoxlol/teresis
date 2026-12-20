@@ -1,3 +1,4 @@
+#include "relations.h"
 #include "timeline.h"
 #include "checkpoint.h"
 #include "passages.h"
@@ -728,6 +729,25 @@ Record Store::get(const std::string& branch, const std::string& key, Revision re
         return s.read(key, s.visible(b, key, at));
     });
 }
+Entry Entry::relation(const std::string& scope, const std::string& subject, const std::string& relation,
+                      const std::vector<std::string>& sources) {
+    return claims::declare(scope, subject, relation, sources);
+}
+
+Resolution Store::resolve(const std::string& branch, const std::string& scope, const std::string& subject,
+                          const std::vector<std::string>& path, Revision rev) {
+    auto& s = *impl_;
+    return s.transaction(false, [&] {
+        const auto at = s.horizon(rev);
+        const auto& b = s.branches.at(branch);
+        const auto view = b.at(at);
+        return claims::follow(at, scope, subject, path, [&](const std::string& key) -> const Record* {
+            auto id = b.raw(key, at);
+            return id && s.contains(view, id) ? &s.doc(id).record : nullptr;
+        });
+    });
+}
+
 Interval Store::interval(const std::string& branch, const std::string& start_key, const std::string& end_key,
                          Revision rev) {
     name(start_key);

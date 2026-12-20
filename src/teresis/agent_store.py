@@ -9,9 +9,11 @@ from ._mmap_native import AgentEngine, AgentEntry as Entry, AgentRecord as Recor
 from ._mmap_native import AgentResult as Result, AgentStatus as Status, AgentSuggestion as Suggestion
 from ._mmap_native import AgentPassage as Passage
 from ._mmap_native import AgentTimeline as Timeline, AgentEvent as Event, AgentInterval as Interval
+from ._mmap_native import AgentResolution as Resolution, AgentStep as Step, AgentReport as Report
 from .embed import Embedder
 
-__all__ = ["AgentStore", "Entry", "Record", "Result", "Status", "Suggestion", "Passage", "Timeline", "Event", "Interval"]
+__all__ = ["AgentStore", "Entry", "Record", "Result", "Status", "Suggestion", "Passage", "Timeline", "Event", "Interval",
+           "Resolution", "Step", "Report"]
 
 
 class AgentStore:
@@ -59,6 +61,18 @@ class AgentStore:
     def get(self, key: str, *, at: int = 0) -> Record:
         """ID zero means absent, erased or invalidated. Revision zero selects the latest view."""
         return self._open().get(self.branch, key, at)
+
+    def resolve(self, scope: str, subject: str, relations: Sequence[str], *, at: int = 0) -> Resolution:
+        """Follow declared relations at one revision. Every named source must agree.
+
+        Create each declaration with Entry.relation(scope, subject, relation, source_keys).
+        A missing or conflicting hop has no value or publishable inputs. A successful
+        proof includes the declaration IDs so changes to membership invalidate its users.
+        This preview does not observe keys or advance a session receipt.
+        """
+        if isinstance(relations, (str, bytes)):
+            raise TypeError("pass a sequence of relations")
+        return self._open().resolve(self.branch, scope, subject, relations, at)
 
     def interval(self, start_key: str, end_key: str, *, at: int = 0) -> Interval:
         """Signed calendar days from one live event key to another in the same view.

@@ -14,6 +14,9 @@ struct Entry {
     std::vector<Id> inputs;
     std::vector<float> vector;
     bool erase = false;
+
+    static Entry relation(const std::string& scope, const std::string& subject, const std::string& relation,
+                          const std::vector<std::string>& sources);
 };
 struct Command {
     std::string op, request, branch = "main", session, target;
@@ -57,6 +60,25 @@ struct Timeline {
     std::optional<std::vector<Event>> events{std::in_place};
     std::optional<EventDelta> delta;
 };
+struct Report {
+    Id id;
+    std::string key, text;
+};
+struct Step {
+    Id id;
+    std::string key, subject, relation;
+    std::vector<Report> reports;
+};
+struct Resolution {
+    Revision revision;
+    std::string status;
+    std::optional<std::string> value;
+    std::vector<Step> steps;
+    std::vector<std::string> keys;
+    // Include the declarations themselves. A change in membership must
+    // invalidate a saved conclusion even if every old report stays live.
+    std::optional<std::vector<Id>> inputs;
+};
 struct Suggestion {
     std::string key;
     Id id;
@@ -93,6 +115,8 @@ public:
     Result commit(const Command& command);
     Status status(const std::string& branch, const std::string& session);
     Record get(const std::string& branch, const std::string& key, Revision as_of = 0);
+    Resolution resolve(const std::string& branch, const std::string& scope, const std::string& subject,
+                       const std::vector<std::string>& relations, Revision as_of = 0);
     Timeline timeline(const std::string& branch, const std::string& scope, const std::string& start,
                       const std::string& end, Revision as_of = 0, Revision since = 0);
     Interval interval(const std::string& branch, const std::string& start_key, const std::string& end_key,

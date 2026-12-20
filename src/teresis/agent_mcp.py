@@ -17,6 +17,10 @@ _BUDGET = {"type": "integer", "minimum": 1, "maximum": 4096, "default": 4096,
 _K = {"type": "integer", "minimum": 1, "maximum": _READ["keys"]["maxItems"]}
 _FIELDS = {
     "memory_sync": ("Read pending corrections and the current version.", {}),
+    "memory_resolve": ("Follow a declared chain of facts. Missing or conflicting sources stop the answer. "
+                       "Preview only. Read all keys and verify input IDs before publishing.",
+                       {"scope": _TEXT, "subject": _TEXT, "relations": {
+                           "type": "array", "minItems": 1, "maxItems": 50, "items": _TEXT}}),
     "memory_interval": ("Calculate signed days from start_key to end_key in one snapshot. Both records "
                         "need YYYY-MM-DD on line one. Use memory_read to verify.",
                         {"start_key": _TEXT, "end_key": _TEXT}),
@@ -116,6 +120,21 @@ the identical call. A retry returns the original result. Sync again before relyi
             data = dict(suggestions=[dict(key=h.key, exact=h.exact, depth=h.depth,
                                           support=h.support, latest=h.latest)
                                      for h in store.suggest(_text(args["key"]))])
+        elif name == "memory_resolve":
+            path = args["relations"]
+            if not isinstance(path, list) or not 1 <= len(path) <= 50:
+                raise ValueError("expected 1 to 50 relations")
+            proof = store.resolve(_text(args["scope"]), _text(args["subject"]), [_text(r) for r in path])
+            # Following a stored pointer must not bypass the checks on
+            # keys that the caller would otherwise pass to memory_read.
+            for key in proof.keys:
+                _text(key)
+            data = dict(revision=proof.revision, status=proof.status, value=proof.value,
+                        keys=proof.keys, inputs=proof.inputs,
+                        steps=[dict(subject=s.subject, relation=s.relation, key=s.key, id=s.id,
+                                    reports=[dict(key=r.key, id=r.id, text=_text(r.text) if r.id else "")
+                                             for r in s.reports])
+                               for s in proof.steps])
         elif name == "memory_interval":
             interval = store.interval(_text(args["start_key"]), _text(args["end_key"]))
             data = dict(revision=interval.revision, days=interval.days,

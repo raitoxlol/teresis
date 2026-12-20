@@ -59,6 +59,44 @@ int main() {
         for (auto& reader : readers) reader.join();
         assert(events.timeline("main", "deploy", "", "").days == 1);
     }
+    {
+        // No valid snapshot contains mixed routes. The two reports and
+        // the next hop change together while separate handles are open.
+        const auto routes = std::string(directory) + "/routes.agent";
+        Store db(routes), writer(routes);
+        auto seed = db.commit({"write", "seed", "main", "", "", 0,
+            {Entry::relation("ops", "api", "team", {"one", "two"}),
+             Entry::relation("ops", "a", "owner", {"a/owner"}),
+             Entry::relation("ops", "b", "owner", {"b/owner"}),
+             Entry{"one", "a", {}, {}, false}, Entry{"two", "a", {}, {}, false},
+             Entry{"a/owner", "Alice", {}, {}, false}, Entry{"b/owner", "invalid", {}, {}, false}}});
+        std::atomic<bool> start{false};
+        std::vector<std::thread> readers;
+        for (int i = 0; i < 4; ++i) readers.emplace_back([&] {
+            while (!start) std::this_thread::yield();
+            for (int j = 0; j < 300; ++j) {
+                auto r = db.resolve("main", "ops", "api", {"team", "owner"});
+                assert(r.status == "resolved" && r.steps.size() == 2);
+                assert(r.inputs && r.inputs->size() == 5 && r.keys.size() == 5);
+                assert(r.steps[0].reports[0].text == r.steps[0].reports[1].text);
+                assert(r.value == (r.steps[1].subject == "a" ? "Alice" : "Bob"));
+                assert(db.resolve("main", "ops", "api", {"team", "owner"}, seed.revision).value == "Alice");
+            }
+        });
+        start = true;
+        for (unsigned i = 0; i < 48; ++i) {
+            std::string team = i%2 ? "a" : "b";
+            (i%3 ? writer : db).commit({"write", "swap-" + std::to_string(i), "main", "", "", 0,
+                {Entry{"one", team, {}, {}, false}, Entry{"two", team, {}, {}, false},
+                 Entry{"a/owner", i%2 ? "Alice" : "invalid", {}, {}, false},
+                 Entry{"b/owner", i%2 ? "invalid" : "Bob", {}, {}, false}}});
+        }
+        for (auto& t : readers) t.join();
+        writer.commit({"write", "conflict", "main", "", "", 0, {Entry{"one", "b", {}, {}, false}}});
+        auto disagreement = db.resolve("main", "ops", "api", {"team", "owner"});
+        assert(disagreement.status == "conflict" && !disagreement.value && !disagreement.inputs);
+        assert(disagreement.steps.size() == 1 && disagreement.steps.front().reports.size() == 2);
+    }
     std::vector<Record> initial;
     {
         Store store(path);
