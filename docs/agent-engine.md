@@ -86,6 +86,64 @@ results are outside that guarantee. A caller needing completeness must
 recheck its search. A read receipt is scoped by the open file, branch and
 session. Keep those together with the revision.
 
+## Resume from one key
+
+When you know one item in a task, call `memory_suggest` with that key.
+It returns up to five keys from earlier work. For instance, a release
+checklist can bring back the rollback policy and the build that went with
+it, even if the three texts share no words. The engine uses the working
+sets agents deliberately recorded. A new journal has none.
+
+Use `memory_work` like `memory_read` when you know a set of live items
+belongs to the same task. It reads 1–20 distinct live keys, issues a normal
+read receipt and records the group in one commit. Pass the current version
+from sync. Use ordinary reads for exploratory results, absent destinations
+or unrelated items. Neither ordinary reads nor suggestions teach the
+predictor. Do not record a group solely because the predictor proposed it.
+
+```python
+from teresis.agent_store import AgentStore, Entry
+
+with AgentStore("release.agent") as db:
+    db.write("init", [Entry("release/checklist", "Run smoke tests"),
+                      Entry("ops/rollback", "Restore previous image")])
+    state = db.sync("planner")
+    db.work("review", "planner", ["release/checklist", "ops/rollback"],
+            version=max(state.head, state.receipt))
+
+    # A later context can discover the companion without seeing its text.
+    state = db.sync("next-shift")
+    hints = db.suggest("release/checklist", at=state.head)
+    assert hints[0].key == "ops/rollback" and hints[0].exact
+    read = db.observe("verify", "next-shift", [hints[0].key, "decision"],
+                      version=max(state.head, state.receipt))
+    print(db.get(hints[0].key, at=read.revision).text)
+```
+
+A suggestion grants no read receipt and establishes no dependency. Read
+and verify the source before relying on it. Declare evidence with input IDs
+when publishing. Work advances the branch head, so another reader may have
+to sync again. A fork inherits the working sets visible at its base. Merging
+publishes edits and leaves the child's activity on its own branch.
+
+The native predictor uses exact key identity, then the enclosing slash
+prefixes from deepest to shallowest, finally project-wide activity.
+For a new key it can start at an enclosing scope. `exact` distinguishes
+direct co-use from a broader suggestion. `depth` counts matched enclosing
+components. Zero with `exact=false` means only the project was shared.
+`latest` and `support` describe the last revision and number of supporting
+events at that level. The Python API also exposes the visible record ID
+and within-level weight. A weight is not a probability.
+
+Edits to a live item preserve its identity. Erasure or dependency
+invalidation ends it. A replacement can still appear through its own new
+activity. The original group retains its size and the other members keep
+their associations. Compaction explicitly forgets working sets below the
+retention floor, even for a fork. This can change suggestions for retained
+revisions. It does not change their underlying facts or read guards.
+Upgrade all readers before the first work receipt. See the
+[comparison and limitations](../bench/continuation/README.md).
+
 ## Combine wording and meaning
 
 BM25 gives more weight to distinctive query words. This helps with a

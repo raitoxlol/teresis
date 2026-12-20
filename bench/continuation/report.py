@@ -40,7 +40,7 @@ def report(path):
         rng = random.Random(143)
         projects = [v for g, v in results.items() if g != "all"]
         intervals = {}
-        for method in ("bm25", "all_bm25"):
+        for method in ("bm25", "all_bm25", "all_dense", "all_expanded", "all_rrf"):
             diffs = []
             for _ in range(10000):
                 sample = rng.choices(projects, k=len(projects))
