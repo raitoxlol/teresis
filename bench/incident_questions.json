@@ -1,0 +1,36 @@
+{
+  "documents": [
+    "After the Elm outage, the on-call engineer disabled HTTP retries at the edge to stop request amplification.",
+    "The Northwind index rebuild is blocked on a replacement SSD. Leave the old shard mounted read-only.",
+    "For the Atlas release, Priya owns the rollback decision. Escalate to the incident commander if she is unavailable.",
+    "Harbor workers now keep failed invoices in a dead-letter queue for seven days.",
+    "The first signal of the Cedar incident was an alert for elevated database connection wait times.",
+    "A stale DNS entry sent Quartz traffic to the retired cluster. Flushing the resolver cache restored routing.",
+    "The Beacon service reads its public signing certificate from the platform trust store at startup.",
+    "Map tiles for the Delta pilot may only be stored in the Frankfurt region.",
+    "The Iris ingestion job switches to polling when the webhook endpoint is unavailable.",
+    "Support should ask customers affected by the Fern export bug to download a fresh CSV after logging out.",
+    "A full restore of the Vale archive took forty minutes in the last recovery drill.",
+    "During the Solstice migration, only finance administrators may approve manual credits."
+  ],
+  "calibration": [
+    "Who was on call during the Elm outage?", "What is the size of the Northwind SSD?", "Which build of Atlas is live?", "Which team processes Harbor invoices?", "How many customers use Cedar?", "What is the Quartz DNS TTL?", "When does the Beacon certificate expire?", "Where is the Delta project office?", "How often does Iris poll?", "What is the maximum size of a Fern export?", "Which cloud hosts the Vale archive?", "What is the deadline for the Solstice migration?", "Which load balancer does Elm use?", "Who budgeted for the Northwind rebuild?", "Which version of SQL does Cedar run?", "Who paid for the last recovery drill?"
+  ],
+  "positives": [
+    "How did the team prevent one failed call from multiplying during the Elm incident?",
+    "Why can't the Northwind search data be regenerated yet?",
+    "Who gets to decide whether we revert Atlas?",
+    "How long are unsuccessful Harbor bills retained?",
+    "What initially tipped us off that something was wrong with Cedar?",
+    "How was the incorrect destination for Quartz requests fixed?",
+    "Where does Beacon find the certificate it uses on boot?",
+    "Which location is permitted for the Delta trial's cartographic data?",
+    "How does Iris receive updates if callbacks stop working?",
+    "What workaround can the help desk offer people with a broken Fern spreadsheet?",
+    "How much time did we need to get Vale back in the exercise?",
+    "Who can authorize credits by hand while Solstice is moving?"
+  ],
+  "negatives": [
+    "When were HTTP retries turned back on for Elm?", "What is the serial number of the replacement Northwind SSD?", "Which Atlas version did Priya roll back to?", "How many failed invoices are in the Harbor dead-letter queue?", "Which alert threshold was exceeded on Cedar?", "Who changed the Quartz DNS entry?", "Which authority issued the Beacon signing certificate?", "How many map tiles does Delta store in Frankfurt?", "What is the address of the Iris webhook endpoint?", "Which release fixed the Fern export bug?", "What was the target restore time for Vale?", "What is the limit on each manual credit during Solstice migration?"
+  ]
+}
