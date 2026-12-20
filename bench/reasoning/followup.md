@@ -116,8 +116,8 @@ that replaces clipped notes and the speaker-only control. Include both
 LongMemEval sizes and all original limits. As before, run the second
 reader only at ten excerpts in 4,096 bytes. Reconstruct each excerpt
 from the stored source ID and byte range. Verify that this procedure
-gives exactly the same answers, citations and decisions for the first
-three choices. Keep the two extra outputs separate, with no retrieval
+gives exactly the same answer grades, citations and decisions for
+the first three choices. Keep the two extra outputs separate, with no retrieval
 timings. Report the losses too. No choice of defaults, eligibility
 threshold or implementation depends on this extra check.
 

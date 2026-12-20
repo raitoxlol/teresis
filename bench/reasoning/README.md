@@ -191,10 +191,12 @@ one of those questions. The totals include these search failures.
 ### What about the two other search choices?
 
 After the first comparison we replayed all five sets of excerpts from
-the original byte ranges. All 12,000 reader results for the first three
-choices matched, including citations and copy controls. The other two
-choices below used the same readers and limits. This was a separate
-check after the choice of which options to offer agents.
+the original byte ranges. For the first three choices we checked 12,000
+reader decisions. All answer grades, copy grades and source IDs matched.
+We omitted raw answer text from the results, so the comparison cannot
+establish that every answer used identical wording. The other two
+choices below used the same readers and limits. We ran this check
+after deciding which options to offer agents.
 
 | Questions and search | Reader | Correct | Of those, equivalent | Wrong | Declined | False answers on unknowns |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
