@@ -95,3 +95,14 @@ addition to the original and combined cases. Require identical source
 windows to the frozen control, including document order and byte offsets.
 Check both earlier answer runs for identical non-timing outcomes.
 Neither research reader passes the safety test. Do not tune either one.
+
+## Check the answer grader after review
+
+After the initial run an independent review found that the local grader
+discarded some Unicode symbols. For example, it gave a positive number
+credit for an answer with a minus sign, and treated a value in degrees
+as a plain number. Keep Unicode symbols, including mathematical signs,
+currency and degrees, and retain percent and per-mille punctuation.
+Test these cases without changing the readers, retrieval, references,
+budgets or any thresholds. Compare all answer and control outcomes
+against the frozen run, including unknowns. Report any differences.

@@ -51,7 +51,8 @@ class ReasoningBenchTests(unittest.TestCase):
         self.assertEqual(mark("4", ["four"], False), "equivalent")
         self.assertEqual(mark("1 day", ["one day"], False), "equivalent")
         for wrong, target in (("4 days", "4"), ("4", "4 weeks"), ("2024-02", "2024-02-01"),
-                              ("9", "-9"), ("5", "$5"), ("1.2", "1 2"), ("C", "C++"),
+                              ("9", "-9"), ("9", "−9"), ("17", "17°"), ("50", "50‰"),
+                              ("4", "4₹"), ("2×3", "2 3"), ("5", "$5"), ("1.2", "1 2"), ("C", "C++"),
                               ("one", "one and two"), ("2023-02-29", "29 February 2023")):
             self.assertEqual(mark(wrong, [target], False), "wrong")
         self.assertEqual(mark(None, ["x"], False), "abstain")
