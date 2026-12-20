@@ -1,5 +1,5 @@
 #pragma once
-#include "conversation.h"
+#include "../../native/agent/conversation.h"
 #include <array>
 
 namespace teresis::agent::reader {

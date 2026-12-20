@@ -7,11 +7,11 @@ from typing import Sequence
 
 from ._mmap_native import AgentEngine, AgentEntry as Entry, AgentRecord as Record
 from ._mmap_native import AgentResult as Result, AgentStatus as Status, AgentSuggestion as Suggestion
-from ._mmap_native import AgentPassage as Passage, AgentAnswer as Answer
+from ._mmap_native import AgentPassage as Passage
 from ._mmap_native import AgentTimeline as Timeline, AgentEvent as Event
 from .embed import Embedder
 
-__all__ = ["AgentStore", "Entry", "Record", "Result", "Status", "Suggestion", "Passage", "Timeline", "Event", "Answer"]
+__all__ = ["AgentStore", "Entry", "Record", "Result", "Status", "Suggestion", "Passage", "Timeline", "Event"]
 
 
 class AgentStore:
@@ -72,20 +72,18 @@ class AgentStore:
             raise ValueError("expected a positive comparison revision")
         return self._open().timeline(self.branch, scope, start, end, at, since or 0)
 
-    def answer(self, query: str, *, today: str = "", k: int = 10, budget: int = 4096, at: int = 0,
-               conversation: bool = True) -> Answer:
-        """Experimental English reader. Check the cited passages before use.
+    def conversation(self, query: str, *, k: int = 10, budget: int = 4096, at: int = 0) -> list[Passage]:
+        """Preview related user and assistant turns, without an encoder or receipt.
 
-        today is an explicit YYYY-MM-DD day for elapsed time. A missing value
-        means the reader declined. Read-only, without an encoder or receipt.
+        Use session/0, session/1, ... keys with user: and assistant: prefixes.
+        An explicit speaker in the query gets priority. The byte limit covers
+        excerpt text. Read the keys before relying on them for a write.
         """
-        if not isinstance(query, str) or not query.strip() or not isinstance(today, str):
-            raise ValueError("expected a question and an optional reference day")
-        if type(conversation) is not bool or type(k) is not int or type(budget) is not int:
-            raise ValueError("expected a boolean conversation option and integer limits")
+        if not isinstance(query, str) or not query.strip() or type(k) is not int or type(budget) is not int:
+            raise ValueError("expected a question and integer limits")
         if not 1 <= k <= 20 or not 1 <= budget <= 4096:
             raise ValueError("use 1 to 20 results and 1 to 4096 bytes")
-        return self._open().answer(self.branch, query, today, k, budget, at, conversation)
+        return self._open().conversation(self.branch, query, k, budget, at)
 
     def search(self, text: str = "", *, vector: Sequence[float] = (), k: int = 5, at: int = 0,
                expanded: bool = False) -> list[Record]:

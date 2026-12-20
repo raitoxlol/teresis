@@ -20,8 +20,8 @@ _FIELDS = {
     "memory_timeline": ("Count live keys under scope/ with one event per key and YYYY-MM-DD on line one. "
                         "Start is inclusive, end exclusive. Returns a snapshot, with no read receipt.",
                         {"scope": _TEXT}),
-    "memory_answer": ("Try a date, time difference, stated quantity or value from English messages. "
-                      "Experimental. Check cited messages. Null means no supported answer.", {"query": _TEXT}),
+    "memory_conversation": ("Preview chat messages. A user prompt and the next assistant reply at consecutive "
+                            "session/number keys can find one another. Use memory_read to verify.", {"query": _TEXT}),
     "memory_passages": ("Preview verbatim excerpts locally. Read source keys before relying on them.",
                         {"query": _TEXT}),
     "memory_find": ("Find candidate keys. Read them before relying on them.", {"query": _TEXT}),
@@ -37,12 +37,7 @@ _FIELDS = {
 _OPTIONAL = {
     "memory_timeline": {"start": _DAY, "end": _DAY, "since": {
         "type": "integer", "minimum": 1, "description": "Earlier retained revision to compare with this one."}},
-    "memory_answer": {
-        "today": {**_DAY, "description": "Reference day for elapsed time. Never taken from the system clock."},
-        "k": {**_K, "default": 10}, "budget": _BUDGET,
-        "conversation": {"type": "boolean", "default": True,
-                         "description": "Prefer the speaker in the question and link adjacent user and assistant turns."},
-    },
+    "memory_conversation": {"k": {**_K, "default": 10}, "budget": _BUDGET},
     "memory_passages": {
         "k": {**_K, "default": 5}, "budget": _BUDGET,
         "prefer_complete": {
@@ -125,23 +120,16 @@ the identical call. A retry returns the original result. Sync again before relyi
                 data["delta"] = dict(since=delta.since, added=delta.added, removed=delta.removed,
                                      corrected=delta.corrected, changes=None if delta.changes is None else [
                                          dict(before=_event(c.before), now=_event(c.now)) for c in delta.changes])
-        elif name in ("memory_passages", "memory_answer"):
+        elif name in ("memory_passages", "memory_conversation"):
             for key in ("k", "budget"):
                 spec = _OPTIONAL[name][key]
                 if key in args and (type(args[key]) is not int or not spec["minimum"] <= args[key] <= spec["maximum"]):
                     raise ValueError(f"invalid {key}")
             options = {k: args[k] for k in _OPTIONAL[name] if k in args}
             query = _text(args["query"])
-            if name == "memory_answer":
-                if "today" in options:
-                    _text(options["today"])
-                answer = store.answer(query, **options)
-                hits = answer.passages
-                data = dict(value=answer.value, operation=answer.operation, reason=answer.reason,
-                            revision=answer.revision, operands=answer.operands, citations=answer.citations)
-            else:
-                hits = store.passages(query, **options)
-                data = {}
+            preview = store.conversation if name == "memory_conversation" else store.passages
+            hits = preview(query, **options)
+            data = {}
             data["passages"] = [dict(key=h.key, id=h.id, text=h.text, offset=h.offset,
                                      source_bytes=h.source_bytes) for h in hits]
         elif name == "memory_find":

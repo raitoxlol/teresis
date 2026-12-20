@@ -2,6 +2,14 @@
 #include "dates.h"
 
 namespace teresis::agent::reader {
+struct Answer {
+    std::optional<std::string> value;
+    std::string operation, reason;
+    std::vector<std::string> operands;
+    std::vector<Id> citations;
+    std::vector<Passage> passages;
+};
+
 using Terms = std::vector<std::string>;
 using conversation::Role;
 

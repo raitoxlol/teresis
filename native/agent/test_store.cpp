@@ -1,4 +1,4 @@
-#include "dates.h"
+#include "conversation.h"
 #include "store.h"
 
 #include <atomic>
@@ -20,7 +20,6 @@ int main() {
         for (int i = 0; i < 146097; ++i) {
             auto day = start + days{i};
             assert(calendar::parse(calendar::iso(day)) == day);
-            assert(reader::elapsed(start, day, "day") == i);
         }
         assert(!calendar::parse("1900-02-29") && calendar::parse("2000-02-29"));
         assert(!calendar::parse("2024-00-01") && !calendar::parse("2024-02-31"));
@@ -31,10 +30,9 @@ int main() {
         const auto receipt = memory.commit({"write", "put", "main", "", "", 0,
             {Entry{"x/0", "2024-03-01 user: I deployed the database yesterday.", {}, {}, false},
              Entry{"x/1", "assistant: The deployment was successful.", {}, {}, false}}});
-        auto result = memory.answer("main", "How many days since I deployed the database?", "2024-03-04", 5, 4096);
-        assert(result.value == "4 days" && result.citations == std::vector<Id>{receipt.ids[0]});
-        assert(result.revision == receipt.revision && result.reason.empty());
-        assert(!memory.answer("main", "When did I deploy the database?", "", 5, 10).value);
+        auto result = memory.conversation("main", "When did I deploy the database?", 5, 4096);
+        assert(result.size() == 2 && result[0].id == receipt.ids[0] && result[1].id == receipt.ids[1]);
+        assert(memory.conversation("main", "When did I deploy the database?", 1, 10).at(0).text.size() <= 10);
     }
     {
         Store events(std::string(directory) + "/events.agent");

@@ -31,14 +31,6 @@ struct Passage {
     std::string key, text;
     std::size_t offset, source_bytes;
 };
-struct Answer {
-    Revision revision = 0;
-    std::optional<std::string> value;
-    std::string operation, reason;
-    std::vector<std::string> operands;
-    std::vector<Id> citations;
-    std::vector<Passage> passages;
-};
 struct Event {
     Id id;
     std::string key, date;
@@ -103,8 +95,8 @@ public:
     std::vector<Passage> passages(const std::string& branch, const std::string& query,
                                   std::size_t k, std::size_t budget, Revision as_of = 0,
                                   bool prefer_complete = false);
-    Answer answer(const std::string& branch, const std::string& query, const std::string& today,
-                  std::size_t k, std::size_t budget, Revision as_of = 0, bool conversation = true);
+    std::vector<Passage> conversation(const std::string& branch, const std::string& query,
+                                      std::size_t k, std::size_t budget, Revision as_of = 0);
     std::vector<Record> search(const std::string& branch, const std::string& text,
                                const std::vector<float>& vector, std::size_t k, Revision as_of = 0,
                                bool expanded = false, const std::string& model = {});

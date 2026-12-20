@@ -11,7 +11,7 @@ from bench.coverage_study import Question, longmem_rows, normalize
 
 CHECKSUMS = {s[1]: s[0] for s in (x.split() for x in Path(__file__).with_name("checksums.txt").read_text().splitlines())}
 RECALL = {"funes-memory": 240, "sharegpt-en": 100, "sharegpt-zh": 100, "swe-chat-pt": 36, "swe-chat-zh": 100}
-EXPECTED = {"lme": 500, "lme-m": 500, "drop": 9536, **RECALL}
+EXPECTED = {"lme": 500, "lme-m": 500, "drop": 9536, "coqa": 7983, **RECALL}
 
 
 def checked(root, name):
@@ -68,6 +68,24 @@ def drop(root):
         yield [section["passage"]], [""], [0], tasks
 
 
+def coqa(root):
+    stories = json.loads(checked(root, "coqa.json").read_bytes())["data"]
+    if len(stories) != 500:
+        raise ValueError("incomplete CoQA development set")
+    for i, story in enumerate(stories):
+        tasks = []
+        annotations = [story["answers"], *story["additional_answers"].values()]
+        for q, *answers in zip(story["questions"], *annotations, strict=True):
+            turn = q["turn_id"]
+            if any(a["turn_id"] != turn for a in answers):
+                raise ValueError("misaligned CoQA annotations")
+            refs = [a["input_text"] for a in answers]
+            unknown = all(ref.strip().casefold() == "unknown" for ref in refs)
+            task = Question(f"{i}/{turn}", "story", q["input_text"], {0}, {0}, absent=unknown)
+            tasks.append((task, "", refs))
+        yield [story["story"]], [""], [0], tasks
+
+
 def message_text(message):
     parts = [message.get("reasoning_content"), message.get("content")]
     for call in message.get("tool_calls") or []:
@@ -117,6 +135,8 @@ def traces(root, name):
 
 
 def batches(root, name):
+    if name == "coqa":
+        return coqa(root)
     if name == "drop":
         return drop(root)
     if name in RECALL:

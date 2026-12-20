@@ -1,7 +1,7 @@
 #include "timeline.h"
 #include "checkpoint.h"
 #include "passages.h"
-#include "reader.h"
+#include "conversation.h"
 #include "work.h"
 #include <shared_mutex>
 
@@ -837,21 +837,14 @@ std::vector<Passage> Store::passages(const std::string& branch, const std::strin
     });
 }
 
-Answer Store::answer(const std::string& branch, const std::string& query, const std::string& today,
-                     std::size_t k, std::size_t budget, Revision rev, bool exchange) {
+std::vector<Passage> Store::conversation(const std::string& branch, const std::string& query,
+                                         std::size_t k, std::size_t budget, Revision rev) {
     require(!query.empty() && query.size() <= 16000 && k && k <= 20 && budget && budget <= 4096,
             "expected a bounded question, 1 to 20 results and 1 to 4096 bytes");
-    if (!today.empty()) calendar::require_day(today);
     auto& s = *impl_;
-    Answer out;
-    out.passages = s.transaction(false, [&] {
-        out.revision = s.horizon(rev);
-        return s.excerpts(s.branches.at(branch), out.revision, query, k, budget, false, exchange);
+    return s.transaction(false, [&] {
+        return s.excerpts(s.branches.at(branch), s.horizon(rev), query, k, budget, false, true);
     });
-    // No journal references survive the read lock. The reader only sees
-    // the question, reference day and the exact excerpts returned to callers.
-    reader::solve(query, calendar::parse(today), out);
-    return out;
 }
 
 std::vector<Record> Store::search(const std::string& branch, const std::string& text,

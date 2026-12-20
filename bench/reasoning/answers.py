@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 import re
 from time import perf_counter_ns
+from types import SimpleNamespace
 
 from .data import EXPECTED, RECALL, batches, journal
 from .retrieval import LIMITS
@@ -57,6 +58,15 @@ def mark(value, refs, absent):
     return "wrong"
 
 
+def read_answer(passages, query, today, spans=False):
+    from _readers import read
+
+    windows = [(p.id, p.text, p.offset, p.source_bytes) for p in passages]
+    result = read(query, today, windows, spans)
+    evidence = [p for p in passages if p.id in result["citations"]]
+    return SimpleNamespace(**result, evidence=evidence, passages=passages)
+
+
 def grade(out, q, refs):
     # The copy control can return the reader's directly extracted field or
     # original calendar phrase. It never invents digits or computes a span.
@@ -91,7 +101,7 @@ def windows(hits, docs, k, budget):
 
 def run(root, name, prior):
     seen = set()
-    limits = ((8, 4096),) if name in RECALL else (LIMITS[:1] if name == "drop" else LIMITS)
+    limits = ((8, 4096),) if name in RECALL else (LIMITS[:1] if name in {"drop", "coqa"} else LIMITS)
     for batch, (texts, _, groups, tasks) in enumerate(batches(root, name)):
         docs = [s.encode() for s in texts]
         with journal(texts, groups) as db:
@@ -104,16 +114,18 @@ def run(root, name, prior):
                     methods = {}
                     reverse = (batch+pos+j) % 2
                     for mode in (("both", "original") if reverse else ("original", "both")):
+                        preview = db.conversation if mode == "both" else db.passages
                         started = perf_counter_ns()
-                        out = db.answer(q.query, today=today, k=k, budget=budget, conversation=mode == "both")
-                        passages = out.passages
+                        passages = preview(q.query, k=k, budget=budget)
                         us = (perf_counter_ns()-started)//1000
                         wins = windows(passages, docs, k, budget)
                         if prior is not None and prior[key][mode]["windows"] != wins:
                             raise ValueError(f"native conversation mismatch at {name}, {batch}, {pos}, {k}, {mode}")
                         row = dict(us=us, size=sum(w[2] for w in wins))
                         if name not in RECALL:
-                            row.update(grade(out, q, refs))
+                            row.update(grade(read_answer(passages, q.query, today), q, refs))
+                            if j == 0:
+                                row["spans"] = grade(read_answer(passages, q.query, today, spans=True), q, refs)
                         methods[mode] = row
                     yield dict(id=q.qid, absent=q.absent, k=k, budget=budget, methods=methods)
     if len(seen) != EXPECTED[name]:
@@ -135,12 +147,21 @@ def report(data):
             print(mode, "us", elapsed, "mean bytes", round(sum(r["methods"][mode]["size"] for r in rows)/len(rows)))
             if "answer" not in rows[0]["methods"][mode]:
                 continue
-            for metric in ("copy", "answer"):
-                pos = [r["methods"][mode] for r in rows if not r["absent"]]
-                neg = [r["methods"][mode] for r in rows if r["absent"]]
-                hits = [r for r in pos if r[metric] in ("exact", "equivalent")]
-                print(metric, dict(Counter(r[metric] for r in pos)), "cited", sum(r["overlap"] for r in hits),
-                      "false answers", sum(r[metric] == "wrong" for r in neg), "/", len(neg))
+            for reader in ("statement", "spans"):
+                if reader == "spans" and "spans" not in rows[0]["methods"][mode]:
+                    continue
+
+                def result(row):
+                    method = row["methods"][mode]
+                    return method if reader == "statement" else method["spans"]
+
+                pos = [result(r) for r in rows if not r["absent"]]
+                neg = [result(r) for r in rows if r["absent"]]
+                for metric in ("copy", "answer"):
+                    hits = [r for r in pos if r[metric] in ("exact", "equivalent")]
+                    print(reader, metric, dict(Counter(r[metric] for r in pos)),
+                          "cited", sum(r["overlap"] for r in hits),
+                          "false answers", sum(r[metric] == "wrong" for r in neg), "/", len(neg))
 
 
 if __name__ == "__main__":
@@ -152,7 +173,7 @@ if __name__ == "__main__":
     if args.name == "report":
         report(read(args.path))
     else:
-        if args.name != "drop" and not args.retrieval:
+        if args.name not in {"drop", "coqa"} and not args.retrieval:
             cli.error("pass the corresponding retrieval file for the prototype check")
         prior = {(r["id"], r["k"], r["budget"]): r["methods"] for r in read(args.retrieval)} if args.retrieval else None
         for row in run(args.path, args.name, prior):
