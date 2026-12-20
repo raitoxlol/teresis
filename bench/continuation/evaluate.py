@@ -9,7 +9,7 @@ from time import perf_counter_ns
 
 import numpy as np
 from teresis.agent_store import AgentStore, Entry
-from _prototype import Copies, Experience
+from _prototype import Copies, Experience, WorkHistory
 from prepare import anchor, trace_texts, text_sets
 
 
@@ -29,11 +29,11 @@ def measure(output, method, run, gold):
     output[method] = [next((i for i, p in enumerate(result, 1) if p in gold), 0), elapsed]
 
 
-def controls(output, store, q, vec, project, gold):
+def controls(output, store, q, vec, project, gold, *, depth=5):
     for mode in ("bm25", "expanded", "dense", "rrf"):
         def search():
             hits = store.search("" if mode == "dense" else q, expanded=mode != "bm25",
-                                vector=vec if mode in {"dense", "rrf"} else (), k=5)
+                                vector=vec if mode in {"dense", "rrf"} else (), k=depth)
             return project(hits)
         measure(output, mode, search, gold)
 
@@ -58,8 +58,8 @@ def content(root):
                     yield name, i, output
 
 
-def actions(root):
-    for line in Path(__file__).with_name("heads.txt").read_text().splitlines():
+def actions(root, heads="heads.txt", audit=False):
+    for line in Path(__file__).with_name(heads).read_text().splitlines():
         name = line.split()[0].split("/")[-1]
         files, events = json.loads((root / (name+".trace")).read_text())
         vec = vectors(root / (name+".npz"), trace_texts(events))
@@ -67,6 +67,8 @@ def actions(root):
         next_id = len(files)+1
         history = {}
         predictor = Experience()
+        scopes = WorkHistory()
+        last = {}
         with tempfile.TemporaryDirectory() as work, AgentStore(Path(work)/"history.agent") as db:
             for i, (rev, paths, deleted) in enumerate(events):
                 if i >= len(events)-100 and len(paths) >= 2:
@@ -97,12 +99,19 @@ def actions(root):
                             return -len(g & other) / max(1, len(g | other)), live[p]
                         return [live[p] for p in sorted(live, key=score) if p != cue]
 
-                    controls(output, db, cue, vec[len(events)+i], project, gold)
-                    measure(output, "path", similarity, gold)
-                    measure(output, "count", lambda: vote(False), gold)
-                    measure(output, "recent", lambda: vote(True), gold)
-                    measure(output, "episode", lambda: [t for t in predictor.predict(key, len(live)+next_id)
-                                                        if t in available], gold)
+                    if audit:
+                        controls(output, db, cue, vec[len(events)+i], project, gold, depth=len(history))
+                    else:
+                        controls(output, db, cue, vec[len(events)+i], project, gold)
+                        measure(output, "path", similarity, gold)
+                        measure(output, "count", lambda: vote(False), gold)
+                        measure(output, "recent", lambda: vote(True), gold)
+                        measure(output, "episode", lambda: [t for t in predictor.predict(key, len(live)+next_id)
+                                                            if t in available], gold)
+                        measure(output, "global", lambda: sorted(available.intersection(last),
+                                key=lambda t: (-last[t], t)), gold)
+                        measure(output, "scope", lambda: [t for t in scopes.predict(cue, key, next_id)
+                                                           if t in available], gold)
                     yield name, rev, output
                 if not paths:
                     continue
@@ -113,11 +122,14 @@ def actions(root):
                 tokens = [live[p] for p in paths]
                 history[rev] = tokens
                 predictor.learn(i+1, tokens)
+                scopes.learn(i+1, dict(zip(tokens, paths)))
+                last.update(dict.fromkeys(tokens, i))
                 db.write(rev, [Entry(rev, "\n".join(paths), vector=vec[i])])
                 for p in deleted:
                     del live[p]
 
 
 if __name__ == "__main__":
-    for row in {"actions": actions, "content": content}[sys.argv[2]](Path(sys.argv[1])):
+    for row in {"actions": actions, "content": content,
+                "audit": lambda root, heads: actions(root, heads, True)}[sys.argv[2]](Path(sys.argv[1]), *sys.argv[3:]):
         print(json.dumps(row, separators=(",", ":")), flush=True)

@@ -1,0 +1,119 @@
+#pragma once
+
+#include "store.h"
+#include <algorithm>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace teresis::agent {
+
+// Store a working set once. Each address component indexes whole events,
+// so recording a broad edit never materializes a clique of file pairs.
+class WorkHistory {
+    struct Event {
+        Revision revision;
+        std::vector<Id> members;
+    };
+    using Stream = std::vector<std::size_t>;
+    struct Scope {
+        Stream events;
+        std::unordered_map<std::string, std::size_t> children;
+    };
+    std::vector<Scope> scopes_{1};
+    std::unordered_map<Id, Stream> exact_;
+    std::vector<Event> events_;
+
+    template<class F>
+    static void walk(std::string_view key, F step) {
+        for (;;) {
+            auto pos = key.find('/');
+            if (pos == key.npos || !step(std::string(key.substr(0, pos)))) break;
+            key.remove_prefix(pos + 1);
+        }
+    }
+
+public:
+    struct Hint {
+        Id identity;
+        double weight = 0;
+        Revision latest = 0;
+        std::size_t support = 0;
+        std::size_t depth = 0;
+        bool exact = false;
+    };
+    template<class Key>
+    void learn(Revision revision, std::vector<Id> members, Key key) {
+        auto index = events_.size();
+        scopes_[0].events.push_back(index);
+        for (Id id : members) {
+            exact_[id].push_back(index);
+            std::size_t node = 0;
+            walk(key(id), [&](const std::string& part) {
+                auto [it, added] = scopes_[node].children.try_emplace(part, scopes_.size());
+                node = it->second;
+                if (added) scopes_.emplace_back();
+                auto& stream = scopes_[node].events;
+                if (stream.empty() || stream.back() != index) stream.push_back(index);
+                return true;
+            });
+        }
+        events_.push_back({revision, std::move(members)});
+    }
+
+    template<class Visible, class Live>
+    std::vector<Hint> predict(const std::string& key, Id cue, std::size_t k,
+                              Visible visible, Live live) const {
+        std::vector<Hint> result;
+        if (!k) return result;
+        std::unordered_set<Id> emitted;
+        auto fill = [&](const Stream& stream, std::size_t depth, bool exact) {
+            std::unordered_map<Id, Hint> scores;
+            double age = 0;
+            for (auto i = stream.rbegin(); i != stream.rend(); ++i) {
+                const auto& e = events_[*i];
+                if (!visible(e.revision)) continue;
+                ++age;
+                const auto& group = e.members;
+                const auto others = group.size() - (std::find(group.begin(), group.end(), cue) != group.end());
+                if (!others) continue;
+                const double share = 1 / (age * others);
+                for (auto id : group) {
+                    if (id == cue || emitted.contains(id)) continue;
+                    auto& h = scores.try_emplace(id, Hint{id, 0, e.revision, 0, depth, exact}).first->second;
+                    h.weight += share;
+                    ++h.support;
+                }
+            }
+            std::vector<Hint> ranked;
+            for (auto& [id, h] : scores)
+                if (live(id)) ranked.push_back(h);
+            const auto n = std::min(k-result.size(), ranked.size());
+            std::partial_sort(ranked.begin(), ranked.begin()+n, ranked.end(), [](auto a, auto b) {
+                if (a.weight != b.weight) return a.weight > b.weight;
+                if (a.latest != b.latest) return a.latest > b.latest;
+                return a.identity < b.identity;
+            });
+            for (std::size_t i = 0; i < n; ++i) {
+                result.push_back(ranked[i]);
+                emitted.insert(ranked[i].identity);
+            }
+        };
+        std::vector<std::size_t> path{0};
+        walk(key, [&](const std::string& part) {
+            const auto& children = scopes_[path.back()].children;
+            auto it = children.find(part);
+            if (it == children.end()) return false;
+            path.push_back(it->second);
+            return true;
+        });
+        if (auto it = exact_.find(cue); it != exact_.end()) fill(it->second, path.size()-1, true);
+        while (!path.empty() && result.size() < k) {
+            fill(scopes_[path.back()].events, path.size()-1, false);
+            path.pop_back();
+        }
+        return result;
+    }
+};
+
+} // namespace teresis::agent

@@ -92,5 +92,26 @@ int main() {
         Store again(path);
         assert(again.search("main", "", {0, 1}, 2).back().id == result.ids.front());
     }
+    {
+        Store actions(path);
+        auto head = actions.status("main", "editor").head;
+        Command event{"work", "edit", "main", "editor", "", head,
+                      {Entry{"1", "", {}, {}, false}, Entry{"2", "", {}, {}, false}}};
+        auto observed = actions.commit(event);
+        assert(actions.commit(event).revision == observed.revision);
+        assert(actions.suggest("other", "1").empty());
+        assert(actions.suggest("main", "1", 5, head).empty());
+        auto now = actions.commit({"write", "change", "main", "", "", 0,
+                                   {Entry{"2", "updated", {}, {}, false}}});
+        actions.compact(2);
+        Store reopened(path);
+        const auto hints = reopened.suggest("main", "1");
+        assert(hints.size() == 1 && hints[0].exact && hints[0].support == 1);
+        assert(hints[0].id == now.ids[0] && hints[0].latest == observed.revision);
+        assert(reopened.suggest("main", "1", 5, observed.revision)[0].id == 3);
+        assert(reopened.status("main", "editor").pending.size() == 1);
+        reopened.compact(1);
+        assert(Store(path).suggest("main", "1").empty());
+    }
     std::filesystem::remove_all(directory);
 }

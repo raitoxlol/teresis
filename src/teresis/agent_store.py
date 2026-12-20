@@ -6,10 +6,10 @@ from os.path import abspath
 from typing import Sequence
 
 from ._mmap_native import AgentEngine, AgentEntry as Entry, AgentRecord as Record
-from ._mmap_native import AgentResult as Result, AgentStatus as Status
+from ._mmap_native import AgentResult as Result, AgentStatus as Status, AgentSuggestion as Suggestion
 from .embed import Embedder
 
-__all__ = ["AgentStore", "Entry", "Record", "Result", "Status"]
+__all__ = ["AgentStore", "Entry", "Record", "Result", "Status", "Suggestion"]
 
 
 class AgentStore:
@@ -113,6 +113,17 @@ class AgentStore:
         """Pass max(sync.head, sync.receipt). Read the keys at the returned revision."""
         return self._open().commit("observe", request, self.branch, session, "", version,
                                    [Entry(key) for key in keys])
+
+    def work(self, request: str, session: str, keys: Sequence[str], *, version: int) -> Result:
+        """Read distinct live keys together and remember this working set until compaction expires it."""
+        if isinstance(keys, (str, bytes)):
+            raise TypeError("pass a sequence of keys")
+        return self._open().commit("work", request, self.branch, session, "", version,
+                                   [Entry(key) for key in keys])
+
+    def suggest(self, key: str, *, k: int = 5, at: int = 0) -> list[Suggestion]:
+        """Predict companion keys from work history. Read them before using them as evidence."""
+        return self._open().suggest(self.branch, key, k, at)
 
     def acknowledge(self, request: str, session: str, *, version: int) -> Result:
         """Accept the exact corrections shown by sync. Reconsider pending writes afterwards."""

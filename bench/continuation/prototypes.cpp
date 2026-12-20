@@ -1,5 +1,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <map>
+#include "agent/work.h"
 #include "experience.h"
 #include <cmath>
 #include <string>
@@ -81,6 +83,18 @@ public:
 };
 
 PYBIND11_MODULE(_prototype, m) {
+    py::class_<WorkHistory>(m, "WorkHistory").def(py::init<>())
+        .def("learn", [](WorkHistory& h, Revision rev, const std::map<Id, std::string>& keys) {
+            std::vector<Id> members;
+            for (auto& [id, key] : keys) members.push_back(id);
+            h.learn(rev, std::move(members), [&](Id id) -> const auto& { return keys.at(id); });
+        })
+        .def("predict", [](const WorkHistory& h, const std::string& key, Id cue, std::size_t k) {
+            std::vector<Id> out;
+            for (auto p : h.predict(key, cue, k, [](auto) {return true;}, [](auto) {return true;}))
+                out.push_back(p.identity);
+            return out;
+        });
     py::class_<Copies>(m, "Copies").def(py::init<std::vector<std::string>>()).def("predict", &Copies::predict);
     py::class_<Experience>(m, "Experience").def(py::init<>()).def("learn", &Experience::learn)
         .def("predict", [](const Experience& e, Token t, std::size_t k) {

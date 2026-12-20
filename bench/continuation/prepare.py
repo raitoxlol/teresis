@@ -10,8 +10,8 @@ from zipfile import ZipFile
 import numpy as np
 
 
-def histories(repos):
-    for line in Path(__file__).with_name("heads.txt").read_text().splitlines():
+def histories(repos, heads):
+    for line in Path(__file__).with_name(heads).read_text().splitlines():
         name, head = line.split()
         repo = Path.cwd() if name == "raitoxlol/teresis" else repos / name
 
@@ -111,13 +111,17 @@ def anchor(rev, paths):
 
 
 if __name__ == "__main__":
-    root, repos = map(Path, sys.argv[1:])
+    root, repos = map(Path, sys.argv[1:3])
+    heads = sys.argv[3] if len(sys.argv) > 3 else "heads.txt"
+    root.mkdir(parents=True, exist_ok=True)
     enc = Encoder(root)
-    for name, live, events in histories(repos):
+    for name, live, events in histories(repos, heads):
         target = root / name.split("/")[-1]
         target.with_suffix(".trace").write_text(json.dumps([sorted(live), events]))
         enc.save(target.with_suffix(".npz"), trace_texts(events))
         print(name, len(events), flush=True)
+    if heads != "heads.txt":
+        sys.exit(0)
     for name, docs, tasks in text_sets(root):
         enc.save(root / (name+".npz"), [t for _, t in docs] + [t for t, _ in tasks])
         print(name, len(docs), len(tasks), flush=True)

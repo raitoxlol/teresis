@@ -26,6 +26,14 @@ struct Record {
     std::vector<Id> inputs;
     double score = 0;
 };
+struct Suggestion {
+    std::string key;
+    Id id;
+    Revision latest;
+    std::size_t support, depth;
+    bool exact;
+    double weight;
+};
 struct Cause {
     Id before;
     Record now;
@@ -54,6 +62,8 @@ public:
     Result commit(const Command& command);
     Status status(const std::string& branch, const std::string& session);
     Record get(const std::string& branch, const std::string& key, Revision as_of = 0);
+    std::vector<Suggestion> suggest(const std::string& branch, const std::string& key,
+                                    std::size_t k = 5, Revision as_of = 0);
     std::vector<Record> search(const std::string& branch, const std::string& text,
                                const std::vector<float>& vector, std::size_t k, Revision as_of = 0,
                                bool expanded = false, const std::string& model = {});

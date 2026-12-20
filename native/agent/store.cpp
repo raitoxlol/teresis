@@ -1,5 +1,6 @@
 #include "checkpoint.h"
 #include "ranking.h"
+#include "work.h"
 #include <shared_mutex>
 
 #include <map>
@@ -70,6 +71,7 @@ struct Packed {
 struct Document {
     Record record;
     std::vector<Id> children;
+    Id identity; // Stable across edits, fresh after deletion or invalidation.
 };
 struct Saved {
     off_t offset;
@@ -133,10 +135,10 @@ struct Store::Impl {
         auto local = ordinal(id);
         return local && index.contains(view, local);
     }
-    void insert_doc(Record record) {
+    void insert_doc(Record record, Id identity = 0) {
         auto id = record.id;
         if (id != docs.size() + 1) remap.emplace(id, docs.size() + 1);
-        docs.push_back({std::move(record), {}});
+        docs.push_back({std::move(record), {}, identity ? identity : id});
         for (Id input : docs.back().record.inputs)
             docs.at(ordinal(input) - 1).children.push_back(id);
     }
@@ -147,6 +149,19 @@ struct Store::Impl {
     std::map<std::string, Branch> branches{{"main", Branch{}}};
     std::map<std::pair<std::string, std::string>, Session> sessions;
     std::unordered_map<std::string, Saved> requests;
+
+    WorkHistory work;
+    std::unordered_map<Id, std::string> work_keys;
+    void learn(Revision rev, const std::vector<Id>& ids) {
+        std::vector<Id> members;
+        members.reserve(ids.size());
+        for (auto id : ids) {
+            const auto& d = doc(id);
+            work_keys.try_emplace(d.identity, d.record.key);
+            members.push_back(d.identity);
+        }
+        work.learn(rev, std::move(members), [&](Id id) -> const auto& { return work_keys.at(id); });
+    }
 
     explicit Impl(const std::string& path) : journal(path) {
         auto lock = journal.lease(false);
@@ -232,7 +247,7 @@ struct Store::Impl {
         const auto head = b.head();
         const auto view = b.at(head);
         Plan p;
-        const bool watching = c.op == "observe", guarded = c.op == "publish";
+        const bool watching = c.op == "observe" || c.op == "work", guarded = c.op == "publish";
         require(!b.merged, "branch already merged");
         if (c.op == "fork" || c.op == "merge") {
             name(c.target);
@@ -294,7 +309,13 @@ struct Store::Impl {
                 require(p.changes.emplace(e.key, id).second, "duplicate key in batch");
                 p.ids.push_back(id);
             }
-            if (watching) return p;
+            if (watching) {
+                if (c.op == "work") {
+                    const std::set<Id> distinct(p.ids.begin(), p.ids.end());
+                    require(!distinct.contains(0) && distinct.size() == p.ids.size(), "expected distinct live keys");
+                }
+                return p;
+            }
         }
 
         // Retire the full transitive closure, but only inside the target view.
@@ -334,7 +355,12 @@ struct Store::Impl {
             child.base = b.head();
             child.views = {{seq, b.at(b.head())}};
             branches.emplace(c.target, std::move(child));
-        } else if (c.op == "observe" || c.op == "ack") {
+        } else if (c.op == "observe" || c.op == "work" || c.op == "ack") {
+            if (c.op == "work") {
+                learn(seq, p.ids);
+                // A fork pins the parent's head, including the action stream.
+                b.views.emplace(seq, b.at(b.head()));
+            }
             auto& s = sessions[{c.branch, c.session}];
             for (const auto& e : c.entries) s.seen[e.key] = visible(b, e.key, b.head());
             if (c.op == "ack")
@@ -352,7 +378,8 @@ struct Store::Impl {
                     dense_rows.push_back({id, nullptr, vectors.size(), static_cast<float>(1 / packed.norm)});
                     vectors.insert(vectors.end(), packed.data.begin(), packed.data.end());
                 } else if (id <= recovering.size()) attach(id, recovering[id - 1]);
-                insert_doc({++high, e.key, e.text, e.inputs, 0});
+                Id old = visible(b, e.key, b.head());
+                insert_doc({++high, e.key, e.text, e.inputs, 0}, old ? doc(old).identity : 0);
             }
             std::vector<Id> add, remove;
             for (auto id : p.removed) remove.push_back(ordinal(id));
@@ -511,6 +538,11 @@ std::string Store::Impl::snapshot(Revision cutoff) const {
         for (auto id : saved.result.ids) out.small(id);
         out.text(journal.read(saved.offset, saved.length));
     }
+    // Retained work receipts already contain the complete event stream.
+    // Only stable identities need extra storage. Old snapshots omit this tail.
+    if (!work_keys.empty())
+        for (std::size_t i = 1; i <= docs.size(); ++i)
+            if (keep[i]) out.small(docs[i-1].identity);
     return std::move(out.bytes);
 }
 
@@ -563,6 +595,7 @@ void Store::Impl::restore(Bytes body, off_t offset) {
             s.seen.emplace(std::move(key), in.small());
         }
     }
+    std::map<Revision, const Result*> actions;
     for (auto n = in.number(); n; --n) {
         auto& saved = requests[in.text()];
         saved.result.revision = in.number();
@@ -571,9 +604,17 @@ void Store::Impl::restore(Bytes body, off_t offset) {
         for (auto& id : saved.result.ids) id = in.small();
         saved.length = in.number(max_frame);
         saved.offset = offset + (body.size() - in.bytes.size());
-        in.take(saved.length);
+        Decoder command{in.take(saved.length)};
+        if (command.text() == "work") actions.emplace(saved.result.revision, &saved.result);
+    }
+    if (!in.bytes.empty()) {
+        for (auto& d : docs) {
+            d.identity = in.small();
+            if (!d.identity || d.identity > d.record.id) corrupt();
+        }
     }
     if (!in.bytes.empty()) corrupt();
+    for (auto [seq, result] : actions) learn(seq, result->ids);
 }
 
 Revision Store::compact(Revision keep) {
@@ -679,6 +720,35 @@ Record Store::get(const std::string& branch, const std::string& key, Revision re
         auto at = s.horizon(rev);
         b.at(at);
         return s.read(key, s.visible(b, key, at));
+    });
+}
+std::vector<Suggestion> Store::suggest(const std::string& branch, const std::string& key,
+                                       std::size_t k, Revision rev) {
+    name(key);
+    auto& s = *impl_;
+    return s.transaction(false, [&] {
+        const auto& b = s.branches.at(branch);
+        const auto at = s.horizon(rev);
+        b.at(at);
+        const auto id = s.visible(b, key, at);
+        auto inherited = [&](Revision event) {
+            auto until = at;
+            for (auto p = &b; p && event <= until; p = p->parent) {
+                if (p->views.contains(event)) return true;
+                until = p->base;
+            }
+            return false;
+        };
+        auto live = [&](Id identity) {
+            auto now = s.visible(b, s.work_keys.at(identity), at);
+            return now && s.doc(now).identity == identity;
+        };
+        std::vector<Suggestion> out;
+        for (auto h : s.work.predict(key, id ? s.doc(id).identity : 0, k, inherited, live)) {
+            const auto& item = s.work_keys.at(h.identity);
+            out.push_back({item, s.visible(b, item, at), h.latest, h.support, h.depth, h.exact, h.weight});
+        }
+        return out;
     });
 }
 std::vector<Record> Store::search(const std::string& branch, const std::string& text,

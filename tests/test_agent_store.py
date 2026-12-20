@@ -54,6 +54,100 @@ class StoreTests(unittest.TestCase):
         self.addCleanup(store.close)
         return store
 
+    def test_work_receipts_scope_and_lifecycle(self):
+        db = self.store
+        start = db.write("initial", [Entry(p, p) for p in ("a/x", "b/y", "a/z", "root")])
+        self.assertEqual(db.suggest("a/x"), [])
+        for keys in (["a/x", "a/x"], ["absent"], []):
+            with self.assertRaises(ValueError):
+                db.work("invalid", "reader", keys, version=start.revision)
+        with self.assertRaises(ValueError):
+            db.work("stale", "reader", ["a/x"], version=0)
+        args = ("first", "reader", ["a/x", "b/y"])
+        first = db.work(*args, version=start.revision)
+        self.assertEqual(self.open().work(*args, version=start.revision).revision, first.revision)
+        self.assertEqual(db.suggest("a/x", at=start.revision), [])
+        self.assertEqual(db.suggest("a/x", k=0), [])
+        next_read = db.work("next", "reader", ["a/z"], version=first.revision)
+        db.work("last", "reader", ["root"], version=next_read.revision)
+        hits = db.suggest("a/x")
+        self.assertEqual([(h.key, h.exact, h.depth) for h in hits],
+                         [("b/y", True, 1), ("a/z", False, 1), ("root", False, 0)])
+        self.assertEqual(hits[0].support, 1)
+        self.assertEqual(db.suggest("a/new")[0].key, "a/z")
+        edit = self.open().write("edit", [Entry("b/y", "new")])
+        self.assertEqual(db.suggest("a/x")[0].id, edit.ids[0])
+        self.assertEqual(db.sync("reader").pending[0].before, first.ids[1])
+        with self.assertRaisesRegex(ValueError, "pending"):
+            db.work("pending", "reader", ["b/y"], version=edit.revision)
+        db.write("drop", [Entry("b/y", erase=True)])
+        db.write("recreate", [Entry("b/y", "newer")])
+        db.checkpoint()
+        db.compact(keep_revisions=7)
+        self.assertNotIn("b/y", [h.key for h in db.suggest("a/x")])
+        self.assertEqual(db.suggest("a/x", at=first.revision)[0].id, first.ids[1])
+        self.assertEqual(db.suggest("a/x", at=edit.revision)[0].id, edit.ids[0])
+        db.compact(keep_revisions=1)
+        self.assertEqual(db.suggest("a/x"), [])
+        with self.assertRaisesRegex(ValueError, "expired"):
+            db.suggest("a/x", at=first.revision)
+
+    def test_work_frozen_ancestry_dependencies_and_merge(self):
+        db = self.store
+        db.write("seed", [Entry(p, p) for p in ("a", "b", "c")])
+        db.write("claim", [Entry("derived", "old", [1])])
+        db.work("base", "user", ["a", "derived"], version=2)
+        fork = db.fork("fork", "child")
+        child = self.open("child")
+        db.work("later", "user", ["a", "c"], version=3)
+        child.work("local", "other", ["a", "b"], version=fork.revision)
+        child.fork("nested", "grandchild")
+        db.write("revise", [Entry("a", "changed")])
+        self.assertEqual([h.key for h in db.suggest("a")], ["c"])
+        self.assertEqual([h.key for h in self.open("grandchild").suggest("a")], ["b", "derived"])
+        db.merge("merge", "child")
+        self.assertEqual([h.key for h in db.suggest("a")], ["c"])
+        db.compact(keep_revisions=8)
+        self.assertEqual([h.key for h in self.open("grandchild").suggest("a")], ["b", "derived"])
+        self.assertEqual([h.key for h in db.suggest("a")], ["c"])
+
+    def test_work_matches_independent_history_scan(self):
+        rng = random.Random(139)
+        keys = [f"{i%3}/{i%7}/{i}" for i in range(48)]
+        db = self.store
+        head = db.write("seed", [Entry(k, "x") for k in keys]).revision
+        history = []
+
+        def reference(key):
+            # Scan the full history independently at each ancestor.
+            parts = key.split("/")
+            scopes = ["/".join(parts[:i]) + "/" for i in range(len(parts)-1, 0, -1)]
+            result = []
+            for scope in [None, *scopes, ""]:
+                scores, latest = {}, {}
+                age = 0
+                for rev, group in reversed(history):
+                    if not (key in group if scope is None else any(k.startswith(scope) for k in group)):
+                        continue
+                    age += 1
+                    other = set(group) - {key}
+                    for k in other:
+                        scores[k] = scores.get(k, 0) + 1/(age*len(other))
+                        latest.setdefault(k, rev)
+                order = sorted(scores, key=lambda k: (-scores[k], -latest[k], keys.index(k)))
+                result.extend(k for k in order if k not in result)
+            return result
+
+        for i in range(100):
+            group = rng.sample(keys, rng.randint(1, 9))
+            head = db.work(str(i), "reader", group, version=head).revision
+            history.append((head, group))
+            key, k = rng.choice(keys+["0/3/new", "cold"]), rng.randrange(20)
+            self.assertEqual([h.key for h in db.suggest(key, k=k)], reference(key)[:k])
+            if i == 50:
+                db.compact(keep_revisions=17)
+                history = history[-17:]
+
     def test_lost_replies_and_corrections(self):
         s = self.store
         first = s.write("start", [Entry("city", "Oslo")])
@@ -291,6 +385,11 @@ class StoreTests(unittest.TestCase):
         self.assertFalse(response["isError"])
         self.assertEqual(response, tool("publish", **args))
         self.assertTrue(tool("publish", **dict(args, session="other"))["isError"])
+
+        version = tool("sync")["structuredContent"]["version"]
+        learned = tool("work", request="task", version=version, keys=["city", "plan"])
+        self.assertFalse(learned["isError"])
+        self.assertEqual(tool("suggest", key="city")["structuredContent"]["suggestions"][0]["key"], "plan")
 
     def test_expansion_equivalence(self):
         from teresis.mmap_store import MmapStore
