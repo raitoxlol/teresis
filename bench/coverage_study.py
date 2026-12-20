@@ -1,0 +1,232 @@
+"""Compare bounded evidence lists. Only the grader sees answer annotations."""
+import argparse
+from collections import Counter
+from dataclasses import dataclass
+import gzip
+import hashlib
+import json
+import math
+from pathlib import Path
+import tempfile
+
+from passages import BUDGET, K, normalize, read, squad
+
+
+@dataclass
+class Question:
+    qid: str
+    kind: str
+    query: str
+    support: set
+    sources: set
+    target: str | list | None = None
+    absent: bool = False
+
+
+def longmem(path):
+    for r in read(path, 'd6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442'):
+        docs, groups, support, sources = [], [], set(), set()
+        sessions = zip(r['haystack_dates'], r['haystack_sessions'], r['haystack_session_ids'], strict=True)
+        for group, (date, turns, sid) in enumerate(sessions):
+            if sid in r['answer_session_ids']:
+                sources.add(group)
+            for t in turns:
+                if t.get('has_answer'):
+                    support.add(len(docs))
+                docs.append(f'{date} {t["role"]}: {t["content"]}')
+                groups.append(group)
+        qid = r['question_id']
+        yield docs, groups, [Question(qid, r['question_type'], r['question'], support, sources,
+                                      normalize(r['answer']), qid.endswith('_abs'))]
+
+
+def hotpot(path):
+    import pyarrow.parquet as pq
+
+    with path.open('rb') as f:
+        if hashlib.file_digest(f, 'sha256').hexdigest() != 'c20b638ca82b21d04fe12e14ff417ad05153d4d215a65de54497fca4e972f7c6':
+            raise ValueError('unexpected corpus revision')
+    for r in pq.read_table(path).to_pylist():
+        docs, groups, ids = [], [], {}
+        titles = r['context']['title']
+        for group, (title, sentences) in enumerate(zip(titles, r['context']['sentences'], strict=True)):
+            for n, sentence in enumerate(sentences):
+                ids[title, n] = len(docs)
+                docs.append(f'{title}: {sentence}')
+                groups.append(group)
+        facts = r['supporting_facts']
+        support = {ids.get(pair, -1) for pair in zip(facts['title'], facts['sent_id'], strict=True)}
+        sources = {titles.index(title) if title in titles else -1 for title in facts['title']}
+        yield docs, groups, [Question(r['id'], r['type'], r['question'], support, sources)]
+
+
+def locomo(path):
+    from locomo import CAT_NAMES, parse_evidence, units_for_conv
+
+    data = read(path, '79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4')
+    for ci, r in enumerate(data):
+        units, _ = units_for_conv(r['conversation'])
+        ids = {key: i for i, (key, _, _) in enumerate(units)}
+        sessions = {}
+        groups = [sessions.setdefault(key.split(':')[0], len(sessions)) for key, _, _ in units]
+        tasks = []
+        for qi, q in enumerate(r['qa']):
+            kind = CAT_NAMES.get(int(q['category']))
+            gold = parse_evidence(q.get('evidence', []))
+            if kind and gold:
+                support = {ids.get(key, -1) for key in gold}
+                sources = {groups[i] if i >= 0 else -1 for i in support}
+                tasks.append(Question(f'c{ci}_q{qi}', kind, q['question'], support, sources))
+        yield [text for _, text, _ in units], groups, tasks
+
+
+def span_tasks(path):
+    for docs, tasks in squad(path):
+        yield docs, list(range(len(docs))), [Question(qid, 'span', q, gold, gold, spans)
+                                             for qid, q, gold, spans, _ in tasks]
+
+
+def choose(pool, groups, sizes, mode):
+    if not pool:
+        return []
+    taken = [pool[0][0]]
+    counts = Counter([groups[taken[0]]])
+    share = BUDGET // min(K, len(pool))
+
+    def utility(item):
+        i, score = item
+        seen = counts[groups[i]]
+        if mode == 'distinct':
+            return not seen, score
+        if mode in ('cost', 'both'):
+            score *= math.sqrt(min(1, share / sizes[i]))
+        if mode in ('diverse', 'both'):
+            score /= 1 + seen
+        return score
+
+    while len(taken) < min(K, len(pool)):
+        i, _ = max((hit for hit in pool if hit[0] not in taken), key=utility)
+        taken.append(i)
+        counts[groups[i]] += 1
+    return taken
+
+
+def expand(doc, start, length, limit):
+    # Consume remaining space around the original span without splitting UTF-8.
+    lo = min(max(0, start - (limit - length)//2), len(doc) - limit)
+    hi = lo + limit
+    while lo < start and doc[lo] & 192 == 128:
+        lo += 1
+    while hi < len(doc) and doc[hi] & 192 == 128:
+        hi -= 1
+    return lo, hi-lo
+
+
+def excerpts(selector, docs, query, ordered, fill=False):
+    limits = [0] * len(ordered)
+    budget, left = BUDGET, len(ordered)
+    for size, pos in sorted((len(docs[i]), pos) for pos, i in enumerate(ordered)):
+        limits[pos] = min(size, budget // left)
+        budget -= limits[pos]
+        left -= 1
+    windows = selector.windows(query, ordered, limits)
+    return [(i, *expand(docs[i], a, n, limit)) if fill else (i, a, n)
+            for i, (a, n), limit in zip(ordered, windows, limits, strict=True) if n]
+
+
+def retrieve(db, selector, docs, groups, query, spans):
+    live = db.passages(query, k=K, budget=BUDGET)
+    baseline = [(h.id-1, h.offset, len(h.text.encode())) for h in live]
+    for h in live:
+        if not docs[h.id-1].startswith(h.text.encode(), h.offset):
+            raise ValueError('unfaithful passage')
+    ordered = [i for i, _, _ in baseline]
+    if excerpts(selector, docs, query, ordered) != baseline:
+        raise ValueError('selector drift')
+    results = dict(current=baseline, fill=excerpts(selector, docs, query, ordered, True))
+    if not spans:
+        pool = [(h.id-1, h.score) for h in db.recall(query, k=50)]
+        if [i for i, _ in pool[:K]] != ordered:
+            raise ValueError('ranking drift')
+        plain = [h.id-1 for h in db.search(query, k=K)]
+        results['bm25'] = excerpts(selector, docs, query, plain)
+        sizes = [len(d) for d in docs]
+        for mode in ('distinct', 'diverse', 'cost', 'both'):
+            ids = choose(pool, groups, sizes, mode)
+            results[mode] = excerpts(selector, docs, query, ids)
+    return results
+
+
+def contains(q, groups, i, doc, start=0, length=None):
+    if groups[i] not in q.sources or q.absent or q.target is None:
+        return False
+    end = len(doc) if length is None else start + length
+    if isinstance(q.target, list):
+        return any(start <= a and b <= end for a, b in q.target)
+    return bool(q.target.strip()) and q.target in normalize(doc[start:end].decode())
+
+
+def grade(q, docs, groups, hits):
+    selected = {i for i, _, _ in hits}
+    complete = {i for i, _, n in hits if n == len(docs[i])}
+    if len(hits) > K or len(hits) != len(selected) or sum(n for _, _, n in hits) > BUDGET:
+        raise ValueError('invalid result')
+    for i, start, size in hits:
+        if not (0 <= i < len(docs) and 0 <= start < start+size <= len(docs[i])):
+            raise ValueError('invalid slice')
+        docs[i][start:start+size].decode()
+    return dict(any=bool(q.support & selected), all=q.support <= selected, intact=q.support <= complete,
+                sources=q.sources <= {groups[i] for i in selected},
+                hit=any(contains(q, groups, i, docs[i], a, n) for i, a, n in hits),
+                full=any(contains(q, groups, i, docs[i]) for i in selected), windows=hits)
+
+
+def run(source, spans=False):
+    from teresis.agent_store import AgentStore, Entry
+    from _coverage_focus import Selector
+
+    for batch, (texts, groups, tasks) in enumerate(source):
+        docs = [s.encode() for s in texts]
+        selector = Selector(texts)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'study.agent'
+            with AgentStore(path) as db:
+                db.write('seed', [Entry(f'{g}/{i}', s) for i, (g, s) in
+                                  enumerate(zip(groups, texts, strict=True))])
+                db.checkpoint()
+            with AgentStore(path) as db:
+                for q in tasks:
+                    lists = retrieve(db, selector, docs, groups, q.query, spans)
+                    if not q.absent and (not q.support or not q.sources):
+                        raise ValueError('missing evidence labels')
+                    methods = {} if q.absent else {m: grade(q, docs, groups, h) for m, h in lists.items()}
+                    yield dict(id=q.qid, kind=q.kind, group=batch, absent=q.absent, support=sorted(q.support),
+                               anywhere=any(contains(q, groups, i, d) for i, d in enumerate(docs)), methods=methods)
+
+
+def report(path):
+    with (gzip.open if path.suffix == '.gz' else open)(path, 'rt') as stream:
+        data = list(map(json.loads, stream))
+    if len({x['id'] for x in data}) != len(data):
+        raise ValueError('duplicate question IDs')
+    rows = [x for x in data if not x['absent']]
+    print('answerable', len(rows), 'abstention', len(data)-len(rows),
+          'anywhere', sum(x['anywhere'] for x in rows), 'missing', sum(-1 in x['support'] for x in rows))
+    for method in rows[0]['methods']:
+        def counts(metric):
+            pairs = Counter((x['methods']['current'][metric], x['methods'][method][metric]) for x in rows)
+            return f'{metric} {pairs[1,1]+pairs[0,1]} (+{pairs[0,1]}/-{pairs[1,0]})'
+        print(method, *(counts(m) for m in ('any', 'all', 'intact', 'sources', 'hit', 'full')))
+
+
+if __name__ == '__main__':
+    corpora = {'lme': longmem, 'hotpot': hotpot, 'locomo': locomo, 'squad': span_tasks}
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=[*corpora, 'report'])
+    parser.add_argument('path', type=Path)
+    args = parser.parse_args()
+    if args.action == 'report':
+        report(args.path)
+    else:
+        for row in run(corpora[args.action](args.path), args.action == 'squad'):
+            print(json.dumps(row, separators=(',', ':')), flush=True)

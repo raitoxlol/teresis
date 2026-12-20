@@ -57,3 +57,31 @@ LoCoMo regressions. Prefer the simpler rule for a tie. A clipping change
 alone needs better literal and SQuAD span survival. Keep the old default.
 Publish negative results too. These measures test evidence retrieval,
 not generated answers or official QA accuracy.
+
+## Native follow-up after the above experiments
+
+The truncation rule alone met the ranking criteria. The cross-domain
+difference was tiny. Re-run the selected rule in C++, check every
+returned range against the prototype, and keep the first match fixed.
+Filling unused space added one literal hit and can introduce sentence
+fragments. Keep the sentence behavior unchanged in the native trial.
+
+Compare the same rule with the current native selector on this fixed
+set of additional reads. Report each combination independently.
+
+* LongMemEval_S and LoCoMo10. Three records in 960 bytes remains the
+  primary test. Also compare five in 960 bytes, the normal five in
+  4,096 bytes, and ten in 4,096 bytes. No choosing a winning budget.
+  Audit literal hits in the annotated turns themselves and count only
+  words complete in the source for that supplementary measure.
+* Real transcripts. On the fresh QMSum test meetings use all specific
+  queries with evidence intervals, including those with more intervals
+  than slots. Index speaker and utterance. Measure whether a returned
+  utterance intersects each annotated interval, at 3/960 and 5/4096.
+  Report missing or unusable labels.
+* Real code. Replay the 500 exposed SWE-bench Verified issues at 5/4096
+  on their historical journal views. Grade any and all patched source
+  paths. The anticipated failure case is a short incidental file
+  displacing a relevant large file. Do not make this policy the default.
+
+No changes to weights, labels, corpora or method based on these results.
