@@ -122,11 +122,10 @@ int main() {
     {
         Store store(std::string(directory) + "/budget.agent");
         const std::string query = "foo bar baz quux";
-        std::string long_hit = "foo bar baz ";
-        for (int i = 0; i < 200; ++i) long_hit += "blah ";
+        std::string long_hit = "foo bar baz foo bar baz " + std::string(1000, 'x');
         store.commit({"write", "record", "main", "", "", 0,
                       {Entry{"anchor", query, {}, {}, false}, Entry{"long", long_hit, {}, {}, false},
-                       Entry{"short", "foo", {}, {}, false}}});
+                       Entry{"short", "foo bar baz", {}, {}, false}}});
         auto standard = store.passages("main", query, 2, 80);
         auto small = store.passages("main", query, 2, 80, 0, true);
         assert(standard.size() == 2 && small.size() == 2);

@@ -1,5 +1,6 @@
 #pragma once
 #include "ranking.h"
+#include <cmath>
 #include <deque>
 
 namespace teresis::agent {
@@ -25,6 +26,44 @@ public:
             auto df = index.document_count(view, it->second, masks);
             if (df) terms_.emplace(stem, Term{static_cast<std::size_t>(std::bit_width(std::size_t(total) / df)), 0});
         }
+    }
+
+    // Keep the first hit and every record that fits. Replace a clipped
+    // record only with a complete one containing every matched query stem.
+    // Work from the weakest slot up and spend each candidate at most once.
+    template<class Content>
+    std::size_t prefer_complete(const experimental::Index& index, std::size_t view, const Forms& forms,
+                                std::span<Hit> pool, std::span<std::size_t> limits, Content content) const {
+        const auto k = limits.size();
+        if (pool.size() <= k || k < 2) return 0;
+        std::vector<std::span<const std::string>> required;
+        std::vector<bool> used(pool.size());
+        std::size_t spare = 0;
+        for (std::size_t i = k; --i > 0;) {
+            const auto size = content(pool[i].id).size();
+            if (size <= limits[i]) continue;
+            const auto floor = pool[i].score * std::sqrt(double(limits[i]) / size);
+            if (pool[k].score <= floor) continue;
+            required.clear();
+            for (const auto& term : terms_) {
+                const auto& spellings = forms.at(term.first);
+                if (index.matches(view, pool[i].id, spellings)) required.emplace_back(spellings);
+            }
+            if (required.empty()) continue;
+            for (std::size_t j = k; j < pool.size() && pool[j].score > floor; ++j) {
+                if (used[j]) continue;
+                const auto bytes = content(pool[j].id).size();
+                if (bytes > limits[i]) continue;
+                auto matches = [&](auto spellings) { return index.matches(view, pool[j].id, spellings); };
+                if (!std::all_of(required.begin(), required.end(), matches)) continue;
+                pool[i] = pool[j];
+                used[j] = true;
+                spare += limits[i] - bytes;
+                limits[i] = bytes;
+                break;
+            }
+        }
+        return spare;
     }
 
     std::pair<std::size_t, std::size_t> select(std::string_view s, std::size_t limit) {

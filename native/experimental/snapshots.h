@@ -147,6 +147,23 @@ public:
         return id / 64 < view.words.size() && ((view.words[id / 64] >> (id % 64)) & 1);
     }
 
+    // Probe a short list of candidates without decoding the full posting
+    // list for a common word. A masked record cannot satisfy a term.
+    bool matches(Snapshot snapshot, Doc id, std::span<const std::string> spellings) const {
+        if (!contains(snapshot, id)) return false;
+        const auto block = id / 64;
+        const auto bit = std::uint64_t{1} << (id % 64);
+        for (const auto& word : spellings) {
+            auto term = terms_.find(word);
+            if (term == terms_.end()) continue;
+            const auto& blocks = term->second.blocks;
+            auto it = std::lower_bound(blocks.begin(), blocks.end(), block,
+                                       [](const Block& b, Doc n) { return b.index < n; });
+            if (it != blocks.end() && it->index == block && (it->mask & bit)) return true;
+        }
+        return false;
+    }
+
     Snapshot fork(Snapshot parent, std::span<const Doc> remove, std::span<const Doc> add) {
         auto next = views_.at(parent);
         auto edit = [&](Doc id, bool inserting) {

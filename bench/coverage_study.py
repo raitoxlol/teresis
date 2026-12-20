@@ -244,13 +244,13 @@ def whole_words(doc, start, end):
 
 def grade(q, docs, groups, hits, k=K, budget=BUDGET):
     selected = {i for i, _, _ in hits}
-    complete = {i for i, _, n in hits if n == len(docs[i])}
     if len(hits) > k or len(hits) != len(selected) or sum(n for _, _, n in hits) > budget:
         raise ValueError('invalid result')
     for i, start, size in hits:
         if not (0 <= i < len(docs) and 0 <= start < start+size <= len(docs[i])):
             raise ValueError('invalid slice')
         docs[i][start:start+size].decode()
+    complete = {i for i, _, n in hits if n == len(docs[i])}
     result = dict(windows=hits)
     if q.absent:
         return result
@@ -281,16 +281,25 @@ def native_pair(db, query, docs, k, budget, reverse):
             if h.source_bytes != len(docs[i]) or not docs[i].startswith(h.text.encode(), h.offset):
                 raise ValueError('unfaithful passage')
             windows.append((i, h.offset, len(h.text.encode())))
-        results['cost' if prefer else 'current'] = (windows, us)
-    if results['current'][0] and results['current'][0][0][0] != results['cost'][0][0][0]:
-        raise ValueError('first match changed')
+        results['complete' if prefer else 'current'] = (windows, us)
+    # Both sides of these comparisons receive at least 192 bytes per slot.
+    # Tiny caller budgets can omit hits when a UTF-8 character cannot fit.
+    current, complete = results['current'][0], results['complete'][0]
+    for rank, (old, new) in enumerate(zip(current, complete, strict=True)):
+        i, _, before = old
+        j, _, after = new
+        if i != j and (not rank or before == len(docs[i]) or after != len(docs[j])):
+            raise ValueError('unprotected match or incomplete replacement')
+        if before == len(docs[i]) and old != new:
+            raise ValueError('lost complete record')
     return results
 
 
 def run(source, dataset):
     from teresis.agent_store import AgentStore, Entry
-    from _coverage_focus import Selector
-
+    controls = dataset in ('lme', 'locomo', 'hotpot', 'squad')
+    if controls:
+        from _coverage_focus import Selector
     budgets = [(K, BUDGET)]
     if dataset in ('lme', 'lme-m', 'locomo'):
         budgets.extend([(5, 960), (5, 4096), (10, 4096)])
@@ -298,7 +307,7 @@ def run(source, dataset):
         budgets.append((5, 4096))
     for batch, (texts, groups, tasks) in enumerate(source):
         docs = [s.encode() for s in texts]
-        selector = Selector(texts) if dataset not in ('meetings', 'lme-m', 'fiqa') else None
+        selector = Selector(texts) if controls else None
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'study.agent'
             with AgentStore(path) as db:
@@ -336,7 +345,8 @@ def report(path):
     print('answerable', len(rows), 'abstention', len(data)-len(rows),
           'anywhere', sum(x['anywhere'] for x in rows), 'missing', sum(-1 in x['support'] for x in rows))
     for method in rows[0]['methods']:
-        reference = 'current' + method[len(method.split('_')[0]):]
+        _, separator, limits = method.partition('_')
+        reference = 'current' + separator + limits
         def counts(metric):
             pairs = Counter((x['methods'][reference][metric], x['methods'][method][metric]) for x in rows)
             return f'{metric} {pairs[1,1]+pairs[0,1]} (+{pairs[0,1]}/-{pairs[1,0]})'
@@ -358,5 +368,13 @@ if __name__ == '__main__':
     if args.action == 'report':
         report(args.path)
     else:
+        expected = {'lme': 500, 'lme-m': 500, 'locomo': 1536, 'squad': 10570,
+                    'hotpot': 7405, 'meetings': 244, 'fiqa': 648}
+        seen = set()
         for row in run(corpora[args.action](args.path), args.action):
+            if row['id'] in seen:
+                raise ValueError('duplicate question ID')
+            seen.add(row['id'])
             print(json.dumps(row, separators=(',', ':')), flush=True)
+        if len(seen) != expected[args.action]:
+            raise ValueError('incomplete run')

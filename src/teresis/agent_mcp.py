@@ -30,8 +30,11 @@ _OPTIONAL = {
         "k": {"type": "integer", "minimum": 1, "maximum": _READ["keys"]["maxItems"], "default": 5},
         "budget": {"type": "integer", "minimum": 1, "maximum": 4096, "default": 4096,
                    "description": "Total UTF-8 bytes of excerpt text."},
-        "prefer_complete": {"type": "boolean", "default": False,
-                            "description": "Keep the best match and favor additional records that fit in full."},
+        "prefer_complete": {
+            "type": "boolean", "default": False,
+            "description": "For short notes, allow a whole record with the same matched terms to replace a "
+                           "clipped secondary match. Leave off for file search.",
+        },
     }
 }
 
@@ -74,8 +77,9 @@ the identical call. A retry returns the original result. Sync again before relyi
     def call_tool(self, name, args):
         if name not in _FIELDS:
             raise UnknownTool(name)
-        if not isinstance(args, dict) or not _FIELDS[name][1].keys() <= args.keys() <= self.arg_names[name]:
-            raise ValueError("expected exactly the declared arguments")
+        required = _FIELDS[name][1].keys()
+        if not isinstance(args, dict) or not required <= args.keys() <= self.arg_names[name]:
+            raise ValueError("missing required or unexpected argument")
         for key in ("version", "receipt"):
             if key in args and (type(args[key]) is not int or not 0 <= args[key] < 2**63):
                 raise ValueError("invalid version or receipt")

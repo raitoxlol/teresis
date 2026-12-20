@@ -39,7 +39,7 @@ class CoverageStudyTests(unittest.TestCase):
         q.intervals = [(0, 0), (2, 2)]
         self.assertFalse(grade(q, docs, [0, 0, 1], hits)["all"])
         self.assertTrue(grade(q, docs, [0, 0, 1], hits + [(2, 0, 1)])["all"])
-        for invalid in (hits + hits, [(0, 0, 3)]*2, [(0, 0, 4)], [(-1, 0, 1)]):
+        for invalid in (hits + hits, [(0, 0, 3)]*2, [(0, 0, 4)], [(-1, 0, 1)], [(3, 0, 1)]):
             with self.assertRaises(ValueError):
                 grade(q, docs, [0, 0, 1], invalid)
         with self.assertRaises(ValueError):

@@ -77,6 +77,13 @@ int main() {
             auto expected = reference(docs, views[view], query);
             expected.resize(std::min<std::size_t>(k, expected.size()));
             assert(index.search(view, text(query), k) == expected);
+            const std::vector<std::string> forms{"unknown", "t0", "t29"};
+            for (auto candidate : {id, id / 2, id + 1}) {
+                const bool visible = views[view].contains(candidate);
+                assert(index.matches(view, candidate, forms) ==
+                       (visible && std::any_of(docs[candidate].begin(), docs[candidate].end(),
+                                               [](unsigned t) { return t == 0 || t == 29; })));
+            }
         }
     }
 

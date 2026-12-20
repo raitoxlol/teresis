@@ -1,7 +1,6 @@
 #include "checkpoint.h"
 #include "passages.h"
 #include "work.h"
-#include <cmath>
 #include <shared_mutex>
 
 #include <map>
@@ -765,33 +764,31 @@ std::vector<Passage> Store::passages(const std::string& branch, const std::strin
         const auto pool = prefer_complete && limit > 1 ? std::max(ranking_pool, limit) : limit;
         auto hits = rank(s.index, view, s.forms, content, query, pool);
         if (hits.empty()) return out;
-        if (prefer_complete && hits.size() > 1) {
-            // Keep the best lexical lead. For the rest, balance relevance
-            // with how much would survive an equal share of the read.
-            const auto count = std::min(limit, hits.size());
-            const auto share = budget / count;
-            auto utility = [&](Hit h) {
-                const auto size = content(h.id).size();
-                return size <= share ? double(h.score) : h.score * std::sqrt(double(share) / size);
-            };
-            std::stable_sort(hits.begin() + 1, hits.end(),
-                             [&](Hit a, Hit b) { return utility(a) > utility(b); });
-            hits.resize(count);
-        }
         Focus focus(s.index, view, s.forms, query);
-        // Allocate short records first. Their unused share goes to longer
-        // records. Visit in rank order afterward for a deterministic reply.
-        std::vector<std::pair<std::size_t, std::size_t>> sizes;
-        for (auto h : hits) sizes.emplace_back(content(h.id).size(), sizes.size());
-        std::sort(sizes.begin(), sizes.end());
-        std::vector<std::size_t> limits(hits.size());
-        auto remaining = hits.size();
-        for (auto [size, pos] : sizes) {
-            limits[pos] = std::min(size, budget / remaining);
-            budget -= limits[pos];
-            --remaining;
+        std::vector<std::size_t> limits(std::min(limit, hits.size()));
+        // After substitution share only the freed bytes. Reallocating from
+        // scratch could take a rounding byte away from a complete record.
+        auto distribute = [&](std::size_t available) {
+            if (!available) return;
+            std::vector<std::pair<std::size_t, std::size_t>> sizes;
+            for (std::size_t i = 0; i < limits.size(); ++i) {
+                const auto size = content(hits[i].id).size();
+                if (size > limits[i]) sizes.emplace_back(size - limits[i], i);
+            }
+            std::sort(sizes.begin(), sizes.end());
+            auto remaining = sizes.size();
+            for (auto [size, pos] : sizes) {
+                auto bytes = std::min(size, available / remaining);
+                limits[pos] += bytes;
+                available -= bytes;
+                --remaining;
+            }
+        };
+        distribute(budget);
+        if (prefer_complete) {
+            distribute(focus.prefer_complete(s.index, view, s.forms, hits, limits, content));
         }
-        for (std::size_t i = 0; i < hits.size(); ++i) {
+        for (std::size_t i = 0; i < limits.size(); ++i) {
             const auto& r = s.docs.at(hits[i].id - 1).record;
             auto [offset, length] = focus.select(r.text, limits[i]);
             if (length) out.push_back({r.id, r.key, r.text.substr(offset, length), offset, r.text.size()});

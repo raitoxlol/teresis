@@ -67,8 +67,9 @@ class AgentStore:
                  prefer_complete: bool = False) -> list[Passage]:
         """Verbatim excerpts. Budget, offset and source_bytes count UTF-8 bytes.
 
-        prefer_complete keeps the top match and favors additional hits that fit
-        the budget. Leave it off when looking for keys to read in full.
+        prefer_complete keeps the top match and every record that fits. A
+        clipped secondary match may yield to a whole record covering the same
+        query stems. Leave this off when looking for keys to read in full.
         """
         if not query.strip() or type(k) is not int or type(budget) is not int or min(k, budget) < 0:
             raise ValueError("expected a query and nonnegative integer limits")

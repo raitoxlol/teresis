@@ -447,8 +447,8 @@ class StoreTests(unittest.TestCase):
     def test_passage_preference_preserves_top_result_and_visibility(self):
         db = self.store
         query = "foo bar baz quux"
-        first = db.write("initial", [Entry("anchor", query), Entry("long", "foo bar baz " + "blah " * 200),
-                                     Entry("short", "foo")]).revision
+        first = db.write("initial", [Entry("anchor", query), Entry("long", "foo bar baz " * 2 + "x" * 1000),
+                                     Entry("short", "foo bar baz")]).revision
         db.fork("fork", "other")
         db.write("remove", [Entry("short", erase=True)])
         db.checkpoint()
@@ -462,6 +462,13 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(keys(self.open("other"), budget=80, prefer_complete=True), ["anchor", "short"])
         self.assertEqual(keys(db, budget=80, prefer_complete=True), ["anchor", "long"])
         self.assertEqual(keys(db, at=first, budget=4096, prefer_complete=True), ["anchor", "long"])
+        # The second slot has an extra rounding byte. A new allocation
+        # from scratch would clip the replacement to ten bytes.
+        self.assertEqual(keys(db, at=first, budget=20, prefer_complete=True), ["anchor", "long"])
+        self.assertEqual(db.passages(query, at=first, k=2, budget=21, prefer_complete=True)[1].text,
+                         "foo bar baz")
+        db.write("partial", [Entry("short", "foo")])
+        self.assertEqual(keys(db, budget=40, prefer_complete=True), ["anchor", "long"])
         with self.assertRaises(ValueError):
             db.passages(query, prefer_complete=1)
 
@@ -489,28 +496,58 @@ class StoreTests(unittest.TestCase):
             server.call_tool("memory_passages", {"k": 2})
         self.assertEqual(self.store.sync("reader").receipt, 0)
 
+    def test_complete_candidates_match_inflections_and_cannot_be_reused(self):
+        db = self.store
+        query = "build worker restart fix"
+        docs = [query, "workers restarted " * 3 + "x" * 1000, "workers restarted " * 2 + "x" * 1200,
+                "worker restart", "restart worker", "worker"]
+        db.write("initial", [Entry(str(i), text) for i, text in enumerate(docs)])
+        db.checkpoint()
+        db = self.open()
+        self.assertEqual([h.key for h in db.passages(query, k=3, budget=150)], ["0", "1", "2"])
+        hits = db.passages(query, k=3, budget=150, prefer_complete=True)
+        self.assertEqual([h.key for h in hits], ["0", "4", "3"])
+        self.assertTrue(all(h.text == docs[int(h.key)] for h in hits))
+
     def test_passage_preference_matches_budget_reference(self):
         import math
 
         rng = random.Random(4361)
-        words = ["coffee", "trial", "revert", "context", "café", "🍵", "tests", "東京"]
+        words = ["coffee", "trial", "revert", "context", "garden", "silver", "🍵", "東京"]
         docs = ["coffee " + " ".join(rng.choices(words, k=rng.randrange(1, 150))) for _ in range(90)]
         db = self.store
         db.write("initial", [Entry(str(i), text) for i, text in enumerate(docs + docs)])
         for k in (0, 1, 2, 5, 51, 200):
             for budget in (0, 1, 17, 233, 960, 4096, 250000):
-                query = "coffee " + rng.choice(words)
+                query = "coffee " + rng.choice(words[:6])
                 count = min(k, budget)
                 ranked = db.recall(query, k=max(50, count))
-                share = budget // max(1, min(len(ranked), count))
-                ranked[1:] = sorted(ranked[1:], reverse=True, key=lambda h:
-                                    h.score * math.sqrt(min(1, share / len(h.text.encode()))))
                 expected = ranked[:count]
+                spare, candidates = budget, ranked[count:]
+                limits = {}
+                for n, hit in enumerate(sorted(expected, key=lambda h: len(h.text.encode()))):
+                    limits[hit.id] = min(len(hit.text.encode()), spare // (len(expected) - n))
+                    spare -= limits[hit.id]
+                # Independent text scan. The ASCII query words here have
+                # distinct stems and no alternative spellings in the corpus.
+                for i in reversed(range(1, len(expected))):
+                    hit = expected[i]
+                    limit = limits[hit.id]
+                    terms = set(query.split()).intersection(hit.text.split())
+                    threshold = hit.score * math.sqrt(limit / len(hit.text.encode()))
+                    for candidate in candidates:
+                        if (candidate.score > threshold and len(candidate.text.encode()) <= limit and
+                                terms and terms.issubset(candidate.text.split())):
+                            expected[i] = candidate
+                            candidates.remove(candidate)
+                            break
                 actual = db.passages(query, k=k, budget=budget, prefer_complete=True)
                 self.assertEqual([h.id for h in actual], [h.id for h in expected])
                 self.assertLessEqual(sum(len(h.text.encode()) for h in actual), budget)
                 for hit, source in zip(actual, expected):
                     self.assertTrue(source.text.encode().startswith(hit.text.encode(), hit.offset))
+                    if source.id not in limits or len(source.text.encode()) == limits[source.id]:
+                        self.assertEqual(hit.text, source.text)
 
     def test_expansion_equivalence(self):
         from teresis.mmap_store import MmapStore
