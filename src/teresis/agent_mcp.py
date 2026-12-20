@@ -12,11 +12,16 @@ _NUMBER = {"type": "integer", "minimum": 0}
 _DAY = {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
 _READ = {"request": _TEXT, "version": _NUMBER,
          "keys": {"type": "array", "items": _TEXT, "minItems": 1, "maxItems": 20}}
+_BUDGET = {"type": "integer", "minimum": 1, "maximum": 4096, "default": 4096,
+           "description": "Total UTF-8 bytes of excerpt text."}
+_K = {"type": "integer", "minimum": 1, "maximum": _READ["keys"]["maxItems"]}
 _FIELDS = {
     "memory_sync": ("Read pending corrections and the current version.", {}),
     "memory_timeline": ("Count live keys under scope/ with one event per key and YYYY-MM-DD on line one. "
                         "Start is inclusive, end exclusive. Returns a snapshot, with no read receipt.",
                         {"scope": _TEXT}),
+    "memory_answer": ("Try a date, time difference, stated quantity or value from English messages. "
+                      "Experimental. Check cited messages. Null means no supported answer.", {"query": _TEXT}),
     "memory_passages": ("Preview verbatim excerpts locally. Read source keys before relying on them.",
                         {"query": _TEXT}),
     "memory_find": ("Find candidate keys. Read them before relying on them.", {"query": _TEXT}),
@@ -31,10 +36,14 @@ _FIELDS = {
 }
 _OPTIONAL = {
     "memory_timeline": {"start": _DAY, "end": _DAY},
+    "memory_answer": {
+        "today": {**_DAY, "description": "Reference day for elapsed time. Never taken from the system clock."},
+        "k": {**_K, "default": 10}, "budget": _BUDGET,
+        "conversation": {"type": "boolean", "default": True,
+                         "description": "Prefer the speaker in the question and link adjacent user and assistant turns."},
+    },
     "memory_passages": {
-        "k": {"type": "integer", "minimum": 1, "maximum": _READ["keys"]["maxItems"], "default": 5},
-        "budget": {"type": "integer", "minimum": 1, "maximum": 4096, "default": 4096,
-                   "description": "Total UTF-8 bytes of excerpt text."},
+        "k": {**_K, "default": 5}, "budget": _BUDGET,
         "prefer_complete": {
             "type": "boolean", "default": False,
             "description": "For short notes, allow a whole record with the same matched terms to replace a "
@@ -109,14 +118,25 @@ the identical call. A retry returns the original result. Sync again before relyi
             data = dict(revision=summary.revision, count=summary.count, days=summary.days,
                         first=_event(summary.first), last=_event(summary.last),
                         events=None if summary.events is None else [_event(e) for e in summary.events])
-        elif name == "memory_passages":
+        elif name in ("memory_passages", "memory_answer"):
             for key in ("k", "budget"):
                 spec = _OPTIONAL[name][key]
                 if key in args and (type(args[key]) is not int or not spec["minimum"] <= args[key] <= spec["maximum"]):
                     raise ValueError(f"invalid {key}")
-            hits = store.passages(_text(args["query"]), **{k: args[k] for k in _OPTIONAL[name] if k in args})
-            data = dict(passages=[dict(key=h.key, id=h.id, text=h.text, offset=h.offset,
-                                       source_bytes=h.source_bytes) for h in hits])
+            options = {k: args[k] for k in _OPTIONAL[name] if k in args}
+            query = _text(args["query"])
+            if name == "memory_answer":
+                if "today" in options:
+                    _text(options["today"])
+                answer = store.answer(query, **options)
+                hits = answer.passages
+                data = dict(value=answer.value, operation=answer.operation, reason=answer.reason,
+                            revision=answer.revision, operands=answer.operands, citations=answer.citations)
+            else:
+                hits = store.passages(query, **options)
+                data = {}
+            data["passages"] = [dict(key=h.key, id=h.id, text=h.text, offset=h.offset,
+                                     source_bytes=h.source_bytes) for h in hits]
         elif name == "memory_find":
             hits = store.recall(_text(args["query"]))
             data = dict(keys=[r.key for r in hits])

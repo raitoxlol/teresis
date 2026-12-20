@@ -1,0 +1,50 @@
+"""Grader and conversation reference checks without the optional wheel."""
+import unittest
+from types import SimpleNamespace
+
+from bench.reasoning.answers import grade, mark, windows
+from bench.reasoning.retrieval import compare, speaker
+
+
+class ReasoningBenchTests(unittest.TestCase):
+    def test_matching_is_whole_answer_and_preserves_units_and_precision(self):
+        self.assertEqual(mark("  On Call.", ["on call"], False), "exact")
+        self.assertEqual(mark("2024-02-29", ["February 29th, 2024"], False), "equivalent")
+        self.assertEqual(mark("2024-02", ["Feb 2024"], False), "equivalent")
+        self.assertEqual(mark("4", ["four"], False), "equivalent")
+        self.assertEqual(mark("1 day", ["one day"], False), "equivalent")
+        for wrong, target in (("4 days", "4"), ("4", "4 weeks"), ("2024-02", "2024-02-01"),
+                              ("9", "-9"), ("5", "$5"), ("1.2", "1 2"), ("C", "C++"),
+                              ("one", "one and two"), ("2023-02-29", "29 February 2023")):
+            self.assertEqual(mark(wrong, [target], False), "wrong")
+        self.assertEqual(mark(None, ["x"], False), "abstain")
+        self.assertEqual(mark("x", ["x"], True), "wrong")
+
+    def test_sources_and_copy_control(self):
+        p = SimpleNamespace(id=1, text="I moved yesterday.", offset=0, source_bytes=18)
+        answer = SimpleNamespace(value="2024-01-01", operation="date", reason="", operands=["yesterday"],
+                                 passages=[p], citations=[1], evidence=[p])
+        q = SimpleNamespace(absent=False, support={0})
+        out = grade(answer, q, ["2024-01-01"])
+        self.assertEqual((out["answer"], out["copy"], out["overlap"]), ("exact", "wrong", True))
+        answer.operands[0] = "not present"
+        with self.assertRaises(ValueError):
+            grade(answer, q, ["2024-01-01"])
+        answer.citations = [2]
+        with self.assertRaises(ValueError):
+            grade(answer, q, ["2024-01-01"])
+        self.assertEqual(windows([p], [p.text.encode()], 1, 18), [[0, 0, 18]])
+        for hits, k, budget in (([p, p], 2, 36), ([p], 1, 17), ([p], 0, 18)):
+            with self.assertRaises(ValueError):
+                windows(hits, [p.text.encode()], k, budget)
+
+    def test_direction_and_adjacency_are_local_to_the_exchange(self):
+        self.assertEqual(speaker("What did you suggest to me?"), "assistant")
+        self.assertEqual(speaker("What did I tell you?"), "user")
+        self.assertEqual(speaker("Which issue is open?"), "")
+        rows = dict(compare([(1, 3.), (3, 2.), (4, 1.)],
+                            ["user", "assistant", "user", "assistant", "tool"],
+                            [0, 0, 1, 2, 2], "What did I say?"))
+        self.assertEqual(rows["original"], [1, 3, 4])
+        self.assertEqual(rows["pair"], [1, 3, 0, 4])
+        self.assertEqual(rows["both"], [0, 1, 3, 4])

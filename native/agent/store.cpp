@@ -1,6 +1,7 @@
 #include "timeline.h"
 #include "checkpoint.h"
 #include "passages.h"
+#include "reader.h"
 #include "work.h"
 #include <shared_mutex>
 
@@ -434,6 +435,8 @@ struct Store::Impl {
         sync(writer);
         return run();
     }
+    std::vector<Passage> excerpts(const Branch& b, Revision at, const std::string& query, std::size_t k,
+                                  std::size_t budget, bool prefer_complete, bool exchange) const;
     std::string snapshot(Revision cutoff) const;
     void restore(Bytes body, off_t offset);
     Revision horizon(Revision rev) const {
@@ -770,49 +773,76 @@ std::vector<Suggestion> Store::suggest(const std::string& branch, const std::str
         return out;
     });
 }
+std::vector<Passage> Store::Impl::excerpts(const Branch& b, Revision at, const std::string& query, std::size_t k,
+                                           std::size_t budget, bool prefer_complete, bool exchange) const {
+    const auto view = b.at(at);
+    std::vector<Passage> out;
+    if (!budget || !k || query.empty()) return out;
+    auto content = [&](teresis::Id id) -> Bytes { return docs.at(id - 1).record.text; };
+    const auto limit = std::min(k, budget);
+    const auto pool = exchange || (prefer_complete && limit > 1) ? std::max(ranking_pool, limit) : limit;
+    auto hits = rank(index, view, forms, content, query, pool);
+    if (hits.empty()) return out;
+    if (exchange) {
+        const auto read = [&](Id id) -> const Record& { return docs.at(id-1).record; };
+        const auto lookup = [&](const std::string& key) { return ordinal(visible(b, key, at)); };
+        hits = conversation::exchanges(hits, query, read, lookup);
+    }
+    Focus focus(index, view, forms, query);
+    std::vector<std::size_t> limits(std::min(limit, hits.size()));
+    // After substitution share only the freed bytes. Reallocating from
+    // scratch could take a rounding byte away from a complete record.
+    auto distribute = [&](std::size_t available) {
+        if (!available) return;
+        std::vector<std::pair<std::size_t, std::size_t>> sizes;
+        for (std::size_t i = 0; i < limits.size(); ++i) {
+            const auto size = content(hits[i].id).size();
+            if (size > limits[i]) sizes.emplace_back(size - limits[i], i);
+        }
+        std::sort(sizes.begin(), sizes.end());
+        auto remaining = sizes.size();
+        for (auto [size, pos] : sizes) {
+            auto bytes = std::min(size, available / remaining);
+            limits[pos] += bytes;
+            available -= bytes;
+            --remaining;
+        }
+    };
+    distribute(budget);
+    if (prefer_complete) {
+        distribute(focus.prefer_complete(index, view, forms, hits, limits, content));
+    }
+    for (std::size_t i = 0; i < limits.size(); ++i) {
+        const auto& r = docs.at(hits[i].id - 1).record;
+        auto [offset, length] = focus.select(r.text, limits[i]);
+        if (length) out.push_back({r.id, r.key, r.text.substr(offset, length), offset, r.text.size()});
+    }
+    return out;
+}
+
 std::vector<Passage> Store::passages(const std::string& branch, const std::string& query,
                                       std::size_t k, std::size_t budget, Revision rev, bool prefer_complete) {
     auto& s = *impl_;
     return s.transaction(false, [&] {
-        const auto view = s.branches.at(branch).at(s.horizon(rev));
-        std::vector<Passage> out;
-        if (!budget || !k || query.empty()) return out;
-        auto content = [&](teresis::Id id) -> Bytes { return s.docs.at(id - 1).record.text; };
-        const auto limit = std::min(k, budget);
-        const auto pool = prefer_complete && limit > 1 ? std::max(ranking_pool, limit) : limit;
-        auto hits = rank(s.index, view, s.forms, content, query, pool);
-        if (hits.empty()) return out;
-        Focus focus(s.index, view, s.forms, query);
-        std::vector<std::size_t> limits(std::min(limit, hits.size()));
-        // After substitution share only the freed bytes. Reallocating from
-        // scratch could take a rounding byte away from a complete record.
-        auto distribute = [&](std::size_t available) {
-            if (!available) return;
-            std::vector<std::pair<std::size_t, std::size_t>> sizes;
-            for (std::size_t i = 0; i < limits.size(); ++i) {
-                const auto size = content(hits[i].id).size();
-                if (size > limits[i]) sizes.emplace_back(size - limits[i], i);
-            }
-            std::sort(sizes.begin(), sizes.end());
-            auto remaining = sizes.size();
-            for (auto [size, pos] : sizes) {
-                auto bytes = std::min(size, available / remaining);
-                limits[pos] += bytes;
-                available -= bytes;
-                --remaining;
-            }
-        };
-        distribute(budget);
-        if (prefer_complete) {
-            distribute(focus.prefer_complete(s.index, view, s.forms, hits, limits, content));
-        }
-        for (std::size_t i = 0; i < limits.size(); ++i) {
-            const auto& r = s.docs.at(hits[i].id - 1).record;
-            auto [offset, length] = focus.select(r.text, limits[i]);
-            if (length) out.push_back({r.id, r.key, r.text.substr(offset, length), offset, r.text.size()});
-        }
-        return out;
+        return s.excerpts(s.branches.at(branch), s.horizon(rev), query, k, budget, prefer_complete, false);
     });
+}
+
+Answer Store::answer(const std::string& branch, const std::string& query, const std::string& today,
+                     std::size_t k, std::size_t budget, Revision rev, bool exchange) {
+    require(!query.empty() && query.size() <= 16000 && k && k <= 20 && budget && budget <= 4096,
+            "expected a bounded question, 1 to 20 results and 1 to 4096 bytes");
+    if (!today.empty()) calendar::require_day(today);
+    auto& s = *impl_;
+    Answer out;
+    out.passages = s.transaction(false, [&] {
+        out.revision = s.horizon(rev);
+        return s.excerpts(s.branches.at(branch), out.revision, query, k, budget, false, exchange);
+    });
+    // No journal references survive the read lock. The reader only sees
+    // the question, reference day and the exact excerpts returned to callers.
+    reader::solve(query, calendar::parse(today), out);
+    return out;
 }
 
 std::vector<Record> Store::search(const std::string& branch, const std::string& text,

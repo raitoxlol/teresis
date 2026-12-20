@@ -51,9 +51,9 @@ def histories(root, name):
 def drop(root):
     with zipfile.ZipFile(checked(root, "drop.zip")) as archive:
         data = json.loads(archive.read("drop_dataset/drop_dataset_dev.json"))
-    for section in data.values():
+    for index, section in enumerate(data.values()):
         tasks = []
-        for q in section["qa_pairs"]:
+        for position, q in enumerate(section["qa_pairs"]):
             alternatives = []
             for a in [q["answer"], *q.get("validated_answers", [])]:
                 date = " ".join(a["date"][k] for k in ("day", "month", "year") if a["date"][k])
@@ -62,7 +62,8 @@ def drop(root):
                     alternatives.append(value)
             if not alternatives:
                 raise ValueError("no DROP answer")
-            task = Question(q["query_id"], "passage", q["question"], {0}, {0})
+            # One public question ID occurs twice. Keep both rows.
+            task = Question(f"{index}/{position}", "passage", q["question"], {0}, {0})
             tasks.append((task, "", alternatives))
         yield [section["passage"]], [""], [0], tasks
 

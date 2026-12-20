@@ -28,6 +28,21 @@ void bind_agent(py::module_& m) {
         .def_readonly("text", &Passage::text)
         .def_readonly("offset", &Passage::offset)
         .def_readonly("source_bytes", &Passage::source_bytes);
+    py::class_<Answer>(m, "AgentAnswer")
+        .def_readonly("revision", &Answer::revision)
+        .def_readonly("value", &Answer::value)
+        .def_readonly("operation", &Answer::operation)
+        .def_readonly("reason", &Answer::reason)
+        .def_readonly("operands", &Answer::operands)
+        .def_readonly("citations", &Answer::citations)
+        .def_readonly("passages", &Answer::passages)
+        .def_property_readonly("evidence", [](const Answer& a) {
+            std::vector<Passage> out;
+            for (auto id : a.citations)
+                for (const auto& p : a.passages)
+                    if (p.id == id) out.push_back(p);
+            return out;
+        });
     py::class_<Event>(m, "AgentEvent")
         .def_readonly("id", &Event::id)
         .def_readonly("key", &Event::key)
@@ -79,6 +94,7 @@ void bind_agent(py::module_& m) {
         .def("checkpoint", &Store::checkpoint, Release{})
         .def("get", &Store::get, Release{})
         .def("timeline", &Store::timeline, Release{})
+        .def("answer", &Store::answer, Release{})
         .def("status", &Store::status, Release{})
         .def("suggest", &Store::suggest, Release{})
         .def("passages", &Store::passages, py::arg("branch"), py::arg("query"), py::arg("k"),

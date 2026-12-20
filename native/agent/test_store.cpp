@@ -1,3 +1,4 @@
+#include "dates.h"
 #include "store.h"
 
 #include <atomic>
@@ -12,6 +13,29 @@ int main() {
     char directory[] = "/tmp/teresis-agent-XXXXXX";
     if (!mkdtemp(directory)) return 1;
     const auto path = std::string(directory) + "/test.agent";
+    {
+        using namespace std::chrono;
+        // Exercise every leap day and century boundary in a Gregorian cycle.
+        const sys_days start = year{1800}/January/1;
+        for (int i = 0; i < 146097; ++i) {
+            auto day = start + days{i};
+            assert(calendar::parse(calendar::iso(day)) == day);
+            assert(reader::elapsed(start, day, "day") == i);
+        }
+        assert(!calendar::parse("1900-02-29") && calendar::parse("2000-02-29"));
+        assert(!calendar::parse("2024-00-01") && !calendar::parse("2024-02-31"));
+        assert(conversation::neighbor_key("x/18446744073709551615", conversation::Role::user).empty());
+        assert(conversation::neighbor_key("x/0", conversation::Role::assistant).empty());
+        assert(conversation::neighbor_key("x/003", conversation::Role::user).empty());
+        Store memory(std::string(directory) + "/reader.agent");
+        const auto receipt = memory.commit({"write", "put", "main", "", "", 0,
+            {Entry{"x/0", "2024-03-01 user: I deployed the database yesterday.", {}, {}, false},
+             Entry{"x/1", "assistant: The deployment was successful.", {}, {}, false}}});
+        auto result = memory.answer("main", "How many days since I deployed the database?", "2024-03-04", 5, 4096);
+        assert(result.value == "4 days" && result.citations == std::vector<Id>{receipt.ids[0]});
+        assert(result.revision == receipt.revision && result.reason.empty());
+        assert(!memory.answer("main", "When did I deploy the database?", "", 5, 10).value);
+    }
     {
         Store events(std::string(directory) + "/events.agent");
         const auto first = events.commit({"write", "import", "main", "", "", 0,
