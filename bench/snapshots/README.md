@@ -14,13 +14,14 @@ view. Counting the bits gives the exact document frequency used by BM25.
 Switching back to an earlier view takes one handle lookup. No replay or
 per-branch copy of the postings is needed.
 
-This is a rebuildable search index, isolated from the shipping engines. The
+The original run below used the standalone index. The [journal evaluation](../agent_engine_results.md)
+covers the later integration with durable storage and expanded ranking. The
 caller keeps the source, maps keys to version IDs and chooses which versions
 belong in each view. It can select multiple versions of a key. Snapshots do
 not provide access control. Appends and forks need external serialization
 against readers. There is no durability, garbage collection, semantic search
-or delivery protocol here. Flat bitmaps cost one bit per addressable document
-per view, copying a bitmap on fork. Queries allocate scratch space up to the
+or delivery protocol here. The original flat bitmaps cost one bit per addressable
+document per view. The current version shares unchanged bitmap pages on fork. Queries allocate scratch space up to the
 highest block in the view and visit historical blocks even for sparse views.
 
 ## Reproduce
@@ -65,7 +66,7 @@ a speedup versus Teresis. From the environment above run
 
 ```sh
 c++ -std=c++20 -O3 -fPIC -shared $(python -m pybind11 --includes) \
-  native/engine.cpp native/python.cpp -o "$work/_mmap_native.so"
+  native/engine.cpp native/python.cpp native/agent/store.cpp native/agent/python.cpp -o "$work/_mmap_native.so"
 TMPDIR=/dev/shm python bench/snapshots/current.py "$work" "$work/v1.jsonl" 5
 python bench/snapshots/score.py "$work" "$work/sql.jsonl" "$work/new.jsonl" "$work/v1.jsonl"
 ```
@@ -82,8 +83,8 @@ workload. See [the full report](results.json) for each project.
 The shipping C++ engine found a changed file first on 130 issues, within
 five on **313**, and all changed files within five on **277**. It hit 51
 issues the prototype missed at five, while the prototype hit 24 that v1
-missed. Keep v1 as the quality baseline. A useful follow-up would put its
-ranking policy over snapshot-local statistics and test on fresh tasks.
+missed. Keep v1 as the quality baseline. The subsequent journal run applies that ranking
+policy to snapshot-local statistics. Fresh tasks are still needed.
 
 | Forward pass unless specified | SQLite FTS5 | C++ snapshots |
 | --- | ---: | ---: |

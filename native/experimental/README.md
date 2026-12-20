@@ -1,9 +1,9 @@
 # A memory engine for work that branches
 
-**Proposal for 0.8.** Only [snapshot search](snapshots.h) is implemented here.
-It is an independent C++20 prototype. It does not open a Teresis database.
-The [issue replay](../../bench/snapshots/README.md) tests whether that part
-deserves to survive. The remaining design needs separate evidence.
+**Original 0.8 proposal.** The [snapshot index](snapshots.h) now backs the
+[opt-in journal](../../docs/agent-engine.md). See the [evaluation](../../bench/agent_engine_results.md)
+for what was tested. This design sketch includes ideas beyond the implemented
+API, such as automatic query revalidation and history reclamation.
 
 ## The operation to build around
 
