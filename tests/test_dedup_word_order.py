@@ -9,7 +9,8 @@ import os
 import sys
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+if "teresis" not in sys.modules:
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from teresis.store import MemoryStore  # noqa: E402
 from teresis.text import same_order, term_seq, term_set, tokens  # noqa: E402

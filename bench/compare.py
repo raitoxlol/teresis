@@ -33,7 +33,8 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
+if "teresis" not in sys.modules:
+    sys.path.insert(0, str(ROOT / "src"))
 
 UNIT_CHARS = 2000
 TOPN = 50

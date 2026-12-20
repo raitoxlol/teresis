@@ -14,7 +14,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
-sys.path.insert(0, str(SRC))
+if "teresis" not in sys.modules:
+    sys.path.insert(0, str(SRC))
 
 _spec = importlib.util.spec_from_file_location("build_release", ROOT / "scripts" / "build_release.py")
 build_release = importlib.util.module_from_spec(_spec)

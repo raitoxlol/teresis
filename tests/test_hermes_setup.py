@@ -14,7 +14,8 @@ import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
+if "teresis" not in sys.modules:
+    sys.path.insert(0, str(ROOT / "src"))
 
 from teresis import hermes, hermes_setup  # noqa: E402
 from teresis.store import MemoryStore  # noqa: E402
