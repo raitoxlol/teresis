@@ -85,3 +85,10 @@ set of additional reads. Report each combination independently.
   displacing a relevant large file. Do not make this policy the default.
 
 No changes to weights, labels, corpora or method based on these results.
+
+## Scale check
+
+After selecting the truncation rule on S, repeat the native comparison on
+all LongMemEval_M histories at the same four limits. This reuses questions
+with more distractors. It tests history length, not independent generalization.
+Keep the same question order, import, metrics, ranker and no model calls.
