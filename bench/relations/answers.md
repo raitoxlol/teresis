@@ -170,6 +170,28 @@ human reference may also reject a valid wording. The [counts](../results/transfe
 cannot tell these cases apart. Even with every labeled message in full,
 the final reader could offer no passing phrase more than half the time.
 
+### Were the reference words in the messages?
+
+For those cases with **no passing phrase**, we checked whether all the
+words of a reference appeared in order together in a single visible
+excerpt. We used the same word normalization, without accepting alternate
+dates or numbers. This additional check took place after scoring. It
+neither chose an answer nor changed a grade.
+
+| History | In a labeled message body | Elsewhere in the excerpts only | No matching wording |
+| --- | ---: | ---: | ---: |
+| S, all 329 cases | 29 | 38 | 262 |
+| S, all labeled messages present in full (153) | 16 | 8 | 129 |
+| M, all 340 cases | 23 | 40 | 277 |
+| M, all labeled messages present in full (114) | 9 | 8 | 97 |
+
+On S, the reader missed 16 opportunities to copy the reference from a
+labeled message even when all such messages were present in full. On
+129 others in that group, **no excerpt contained the whole wording**.
+Matching words can be incidental, including in a date header or at the
+edge of a clipped word. The absence of a match still allows answers
+that require calculation, combining facts or different wording.
+
 ## What was frozen
 
 1. The [rule reader](read.cpp) identifies the requested role, follows

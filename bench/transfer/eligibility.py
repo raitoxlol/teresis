@@ -53,11 +53,27 @@ def inspect(q, hits, refs, saved):
     return "missed" if possible(values, refs) else "unavailable"
 
 
+def wording(q, hits, refs):
+    """Diagnose missing candidates only. Never use this test to award credit."""
+    targets = [w for ref in refs if (w := words(ref))]
+
+    def contains(text):
+        tokens = words(text)
+        return any(tokens[i:i+len(t)] == t for t in targets for i, w in enumerate(tokens) if w == t[0])
+
+    for p in hits:
+        start = q.body.get(p.id-1)
+        if start is not None and contains(p.text.encode()[max(0, start-p.offset):].decode()):
+            return "labeled_body"
+    return "elsewhere" if any(contains(p.text) for p in hits) else "absent"
+
+
 def evaluate(root, saved):
     _, table = index(saved)
     for name in ("lme", "lme-m"):
         rows = read(saved, name, table)
         totals, full = Counter(), Counter()
+        literal, intact_literal = Counter(), Counter()
         for row, (q, _, refs, modes) in zip(rows, examples(root/"reason", name), strict=True):
             original = row["methods"]["pair"]
             hits, windows, _, intact = modes["pair"]
@@ -67,7 +83,12 @@ def evaluate(root, saved):
             totals[result] += 1
             if intact:
                 full[result] += 1
-        yield name, dict(all=totals, complete=full)
+            if result == "unavailable":
+                match = wording(q, hits, refs)
+                literal[match] += 1
+                if intact:
+                    intact_literal[match] += 1
+        yield name, dict(all=totals, complete=full, unavailable_wording=dict(all=literal, complete=intact_literal))
 
 
 if __name__ == "__main__":

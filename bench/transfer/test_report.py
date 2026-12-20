@@ -64,3 +64,17 @@ class Checks(unittest.TestCase):
             inspect(q, [hit], ["71"], saved)
         with self.assertRaises(ValueError):
             inspect(q, [hit], ["71"], dict(saved, evidence=[[5, 1, 2]]))
+
+    def test_wording_requires_all_tokens_in_one_message_and_separates_headers(self):
+        from .eligibility import wording
+
+        prefix = "Éva: "
+        q = Obj(body={0: len(prefix.encode())})
+        hits = [Obj(id=1, text=prefix+"Here are 17 bags.", offset=0), Obj(id=2, text="of flour", offset=0)]
+        for ref in ("7 bags", "bags of flour", "seventeen bags", ""):
+            self.assertEqual(wording(q, hits, [ref]), "absent")
+        for ref in ("Éva", "of flour"):
+            self.assertEqual(wording(q, hits, [ref]), "elsewhere")
+        self.assertEqual(wording(q, hits, ["of flour", "17 BAGS"]), "labeled_body")
+        clipped = Obj(id=1, text="17 bags.", offset=15)
+        self.assertEqual(wording(q, [clipped], ["17 bags"]), "labeled_body")

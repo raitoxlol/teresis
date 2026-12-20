@@ -12,6 +12,18 @@
       "declined": 25,
       "missed": 65,
       "unavailable": 153
+    },
+    "unavailable_wording": {
+      "all": {
+        "absent": 262,
+        "elsewhere": 38,
+        "labeled_body": 29
+      },
+      "complete": {
+        "absent": 129,
+        "elsewhere": 8,
+        "labeled_body": 16
+      }
     }
   },
   "lme-m": {
@@ -27,6 +39,18 @@
       "declined": 21,
       "missed": 53,
       "unavailable": 114
+    },
+    "unavailable_wording": {
+      "all": {
+        "absent": 277,
+        "elsewhere": 40,
+        "labeled_body": 23
+      },
+      "complete": {
+        "absent": 97,
+        "elsewhere": 8,
+        "labeled_body": 9
+      }
     }
   }
 }

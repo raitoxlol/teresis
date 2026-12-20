@@ -19,3 +19,18 @@ This measures the available choices for one specific way of reading.
 It cannot establish what a more capable reader could do, or what share
 of questions have enough evidence. Only the grader knows which options
 would pass. Never treat that ceiling as an achieved answer score.
+
+## Did the visible words include a whole reference?
+
+After seeing these counts, check the cases with no passing candidate.
+Use the [grader's word normalization](../reasoning/answers.py) on each
+visible excerpt and each reference. Look for the complete sequence of
+reference tokens, first in the body of a labeled message, then anywhere
+in one excerpt. Keep the remaining cases separate. Don't join messages
+or use calendar or number equivalence for this diagnostic. It never
+selects, submits or changes any answer.
+
+A date header, a clipped word at an excerpt boundary or a mention of
+the same number in a different context can produce a match. No matching
+sequence does not imply the underlying facts are missing. A paraphrase,
+a calculation or an answer spanning multiple statements could work.
