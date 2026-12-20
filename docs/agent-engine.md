@@ -86,6 +86,80 @@ results are outside that guarantee. A caller needing completeness must
 recheck its search. A read receipt is scoped by the open file, branch and
 session. Keep those together with the revision.
 
+## Follow a chain of facts
+
+Which person should an agent contact about search? In this project the
+catalog and the handoff must agree on the team. The team's rotation then
+names the person. Declare those relationships once in a trusted import.
+Each source key holds one value. A lookup checks **every** declared
+source at one journal revision. It stops on a missing record or a
+disagreement, even if most reports agree.
+
+```python
+from teresis.agent_store import AgentStore, Entry
+
+with AgentStore("routing.agent") as db:
+    db.write("setup", [
+        Entry("catalog/search", "design"),
+        Entry("handoff/search", "design"),
+        Entry("rotation/design", "Ari"),
+        Entry.relation("ops", "search", "owner", ["catalog/search", "handoff/search"]),
+        Entry.relation("ops", "design", "contact", ["rotation/design"]),
+    ])
+    query = ("ops", "search", ["owner", "contact"])
+    state = db.sync("planner")
+    proof = db.resolve(*query)
+    assert (proof.status, proof.value) == ("resolved", "Ari")
+
+    # Observe the sources, declarations and destination before saving.
+    seen = db.observe("read-route", "planner", proof.keys + ["route"],
+                      version=max(state.head, state.receipt))
+    assert seen.ids[:-1] == proof.inputs
+    db.publish("save-route", "planner", [Entry("route", proof.value, proof.inputs)],
+               receipt=seen.revision)
+
+    # A new authority disagrees. No old report needed to change.
+    db.write("add-audit", [
+        Entry("audit/search", "runtime"),
+        Entry.relation("ops", "search", "owner",
+                       ["catalog/search", "handoff/search", "audit/search"]),
+    ])
+    current = db.resolve(*query)
+    assert (current.status, current.value, current.inputs) == ("conflict", None, None)
+    assert db.get("route").id == 0
+    assert db.resolve(*query, at=proof.revision).value == "Ari"
+```
+
+Use a fresh journal for the example. In a running session, handle pending
+corrections before observing. If the version or any ID changed, sync again
+and reconsider the answer. Never save a conclusion with only the last
+record as its input. The returned `inputs` cover both values and source
+lists. A later edit to either retires the conclusion. That protection
+depends on publishing with those IDs. A lookup by itself creates no
+receipt and does not prevent a future change.
+
+In Hermes, call `memory_resolve` with `scope`, `subject` and an ordered
+array of `relations`. The response includes the revision and each step's
+declaration key, ID and reports. On `missing`, ID zero identifies what's
+absent. On `conflict`, inspect all reports in the last step. Neither
+status supplies an answer or input list. For `resolved`, use
+`memory_read` on the returned `keys` and the destination. Read in batches
+of up to 20, syncing between batches. Compare each ID with `inputs` in
+the same order. Publish with the latest receipt only if they all match.
+
+The scope selects a set of declarations. The application chooses which
+keys to trust. Unlisted records have no effect, and agreement cannot
+prove that the sources are correct. Values compare byte for byte. Keep
+them and the key components to one nonblank line each, at most 4,096
+UTF-8 bytes. The encoded declaration key must fit the same limit. Reserve
+the `@relation/1/` prefix for declarations. The engine follows an explicit
+path of 1–50 steps. It allows up to 100 records visited in total including
+each declaration and repeated visits. Oversized or malformed declarations
+fail the call. MCP also applies its normal text checks. The journal format,
+ordinary search and existing write checks stay the same.
+
+[How the lookup was tested on package histories](../bench/relations/README.md)
+
 ## Count events and check dates
 
 Give each event a stable key under a collection such as `deploy/api`. Put
