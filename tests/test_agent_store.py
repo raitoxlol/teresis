@@ -196,13 +196,43 @@ class StoreTests(unittest.TestCase):
                 start, end = sorted(rng.sample(range(16000), 2))
                 lo, hi = (epoch + timedelta(days=d) for d in (start, end))
                 events = [e for e in expected if lo <= e[0] < hi]
-                result = db.timeline("log", at=rev, start=lo.isoformat(), end=hi.isoformat())
+                earlier, prior = rng.choice(snapshots)
+                earlier = min(rev, earlier)
+                before = expected if earlier == rev else prior
+                result = db.timeline("log", at=rev, start=lo.isoformat(), end=hi.isoformat(), since=earlier)
                 self.assertEqual(result.count, len(events))
                 self.assertEqual(result.days, (events[-1][0]-events[0][0]).days if events else None)
                 if events:
                     self.assertEqual((result.first.id, result.last.id), (events[0][2], events[-1][2]))
                 if len(events) <= 20:
                     self.assertEqual([e.id for e in result.events], [e[2] for e in events])
+                prior_ids = {k: i for d, k, i in before if lo <= d < hi}
+                ids = {k: i for _, k, i in events}
+                changes = sorted(k for k in ids.keys() | prior_ids.keys() if ids.get(k) != prior_ids.get(k))
+                diff = result.delta
+                self.assertEqual(diff.added, len(ids.keys() - prior_ids.keys()))
+                self.assertEqual(diff.removed, len(prior_ids.keys() - ids.keys()))
+                self.assertEqual(diff.corrected, len(changes) - diff.added - diff.removed)
+                if len(changes) <= 20:
+                    self.assertEqual([(c.before.id if c.before else None, c.now.id if c.now else None)
+                                      for c in diff.changes], [(prior_ids.get(k), ids.get(k)) for k in changes])
+                else:
+                    self.assertIsNone(diff.changes)
+
+    def test_timeline_refreshes_from_another_writer_and_recovers_from_invalid_input(self):
+        db = self.store
+        writer = self.open()
+        initial = writer.write("seed", [Entry("log/b", "2024-06-05"), Entry("log/c", "2024-06-12")])
+        self.assertEqual(db.timeline("log").count, 2)
+        writer.write("bad", [Entry("log/a", "pending")])
+        with self.assertRaises(ValueError):
+            db.timeline("log")
+        writer.write("correct", [Entry("log/a", "2024-06-01"), Entry("log/c", erase=True),
+                                 Entry("log/d", "2024-06-03"), Entry("log/z", "2024-06-04")])
+        result = db.timeline("log", since=initial.revision)
+        self.assertEqual([e.key for e in result.events], ["log/a", "log/d", "log/z", "log/b"])
+        self.assertEqual((result.delta.added, result.delta.removed), (3, 1))
+        self.assertEqual([e.key for e in db.timeline("log", at=initial.revision).events], ["log/b", "log/c"])
 
     def test_timeline_rejects_invalid_collection_and_intervals(self):
         db = self.store
@@ -290,6 +320,39 @@ class StoreTests(unittest.TestCase):
             for budget in range(1, len(note.encode())):
                 out = db.conversation(budget=budget, **args)
                 self.assertLessEqual(sum(len(p.text.encode()) for p in out), budget)
+
+    def test_conversation_matches_independent_reference_across_edits_and_retained_views(self):
+        from bench.reasoning.retrieval import compare
+
+        rng = random.Random(6127)
+        db = self.store
+        items = list(range(200))
+        positions = list(range(len(items)))
+        rng.shuffle(positions)
+        groups = [i // 10 for i in items]
+        roles = ["user" if not i % 2 else "assistant" for i in items]
+        keys = [f"project/{groups[i]}/{i % 10}" for i in items]
+        indices = {key: i for i, key in enumerate(keys)}
+
+        def entry(i):
+            topic = rng.choice(("sprint planning", "incident", "postmortem", "maintenance"))
+            return Entry(keys[i], f"2024-04-12 {roles[i]}: {topic} number {i}")
+
+        initial = db.write("seed", [entry(i) for i in positions])
+        mutations = [Entry(keys[i], erase=True) if i % 3 else entry(i) for i in positions[:80]]
+        changed = db.write("change", mutations)
+        db.checkpoint()
+        db.compact(keep_revisions=3)
+        for at in (initial.revision, changed.revision, initial.revision):
+            records = [db.get(key, at=at) for key in keys]
+            visible = [role if r.id else "" for role, r in zip(roles, records)]
+            for q in ("What did I say about the incident?", "What did you suggest for the sprint?",
+                      "maintenance", "What were our plans?", "number", "nonsense"):
+                pool = [(indices[h.key], h.score) for h in db.recall(q, k=50, at=at)]
+                expected = dict(compare(pool, visible, groups, q))["both"]
+                for k in (1, 8, 20):
+                    results = db.conversation(q, k=k, at=at)
+                    self.assertEqual([p.id for p in results], [records[i].id for i in expected[:k]])
 
     def test_work_receipts_scope_and_lifecycle(self):
         db = self.store

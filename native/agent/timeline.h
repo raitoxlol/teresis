@@ -2,6 +2,7 @@
 #include "calendar.h"
 #include "store.h"
 #include "../experimental/snapshots.h"
+#include <algorithm>
 #include <mutex>
 
 namespace teresis::agent {
@@ -38,23 +39,46 @@ class EventIndex {
     template<class Read>
     std::shared_ptr<const Collection> collect(const Index& index, Index::Snapshot view,
                                               const std::string& scope, Read read) {
+        std::shared_ptr<const Collection> base;
         {
             std::lock_guard guard(mutex_);
-            if (cached_ && cached_->view == view && cached_->scope == scope) return cached_;
+            if (cached_ && cached_->scope == scope) base = cached_;
         }
+        if (base && base->view == view) return base;
         auto result = std::make_shared<Collection>(Collection{view, scope, {}});
         const auto prefix = scope + "/";
-        // Snapshot zero is empty. Include inherited keys and exclude every
-        // erased, superseded or invalidated version before parsing its date.
-        index.difference(0, view, [&](Id id, bool) {
-            if (member(read(id), prefix)) result->ordinals.push_back(id);
+        // Every retained ordinal is immutable. XOR works in both directions,
+        // including reads of an older revision or another branch. Validate
+        // and sort only the records entering this collection.
+        bool retired = false;
+        std::vector<Id> added;
+        index.difference(base ? base->view : 0, view, [&](Id id, bool entering) {
+            if (entering) {
+                if (member(read(id), prefix)) added.push_back(id);
+            } else if (!retired && read(id).key.starts_with(prefix)) retired = true;
         });
         auto order = [&](Id id) {
             const auto& r = read(id);
             return std::pair<Text, Text>{date(r), r.key};
         };
+        auto less = [&](Id a, Id b) { return order(a) < order(b); };
+        std::sort(added.begin(), added.end(), less);
         auto& ids = result->ordinals;
-        std::sort(ids.begin(), ids.end(), [&](Id a, Id b) { return order(a) < order(b); });
+        if (!base) ids = std::move(added);
+        else {
+            ids.reserve(base->ordinals.size() + added.size());
+            if (retired) {
+                for (Id id : base->ordinals)
+                    if (index.contains(view, id)) ids.push_back(id);
+            } else ids.assign(base->ordinals.begin(), base->ordinals.end());
+            if (added.size() == 1) {
+                ids.insert(std::lower_bound(ids.begin(), ids.end(), added.front(), less), added.front());
+            } else if (!added.empty()) {
+                const auto middle = ids.size();
+                ids.insert(ids.end(), added.begin(), added.end());
+                std::inplace_merge(ids.begin(), ids.begin() + middle, ids.end(), less);
+            }
+        }
         std::lock_guard guard(mutex_);
         cached_ = result;
         return result;
