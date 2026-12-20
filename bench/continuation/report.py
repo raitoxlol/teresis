@@ -4,6 +4,7 @@ import json
 import math
 from pathlib import Path
 import sys
+import random
 
 
 def summarize(rows):
@@ -33,7 +34,22 @@ def report(path):
                 groups.setdefault(group, []).append(row)
             if name.startswith(("locomo-", "ruler_")):
                 groups.setdefault(name[:6].rstrip("_"), []).append(row)
-    return {g: summarize(records) for g, records in groups.items()}
+    results = {g: summarize(records) for g, records in groups.items()}
+    if "all_bm25" in results["all"]:
+        # Resample whole projects, preserving dependence across adjacent edits.
+        rng = random.Random(143)
+        projects = [v for g, v in results.items() if g != "all"]
+        intervals = {}
+        for method in ("bm25", "all_bm25"):
+            diffs = []
+            for _ in range(10000):
+                sample = rng.choices(projects, k=len(projects))
+                delta = sum(p["scope"]["hits"] - p[method]["hits"] for p in sample)
+                diffs.append(delta / sum(p["n"] for p in sample))
+            diffs.sort()
+            intervals[method] = [round(diffs[i], 6) for i in (249, 9749)]
+        results["project_bootstrap_95"] = intervals
+    return results
 
 
 if __name__ == "__main__":

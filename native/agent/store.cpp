@@ -732,6 +732,7 @@ std::vector<Suggestion> Store::suggest(const std::string& branch, const std::str
         b.at(at);
         const auto id = s.visible(b, key, at);
         auto inherited = [&](Revision event) {
+            if (s.branches.size() == 1) return event <= at;
             auto until = at;
             for (auto p = &b; p && event <= until; p = p->parent) {
                 if (p->views.contains(event)) return true;

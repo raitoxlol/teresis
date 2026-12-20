@@ -85,18 +85,25 @@ public:
                     ++h.support;
                 }
             }
+            // Checking a live identity crosses the branch history and the
+            // visibility bitmap. Only resolve candidates as the heap emits
+            // them. A tombstone consumes no slot and never changes a vote.
             std::vector<Hint> ranked;
-            for (auto& [id, h] : scores)
-                if (live(id)) ranked.push_back(h);
-            const auto n = std::min(k-result.size(), ranked.size());
-            std::partial_sort(ranked.begin(), ranked.begin()+n, ranked.end(), [](auto a, auto b) {
-                if (a.weight != b.weight) return a.weight > b.weight;
-                if (a.latest != b.latest) return a.latest > b.latest;
-                return a.identity < b.identity;
-            });
-            for (std::size_t i = 0; i < n; ++i) {
-                result.push_back(ranked[i]);
-                emitted.insert(ranked[i].identity);
+            ranked.reserve(scores.size());
+            for (auto& [id, h] : scores) ranked.push_back(h);
+            auto lower = [](const Hint& a, const Hint& b) {
+                if (a.weight != b.weight) return a.weight < b.weight;
+                if (a.latest != b.latest) return a.latest < b.latest;
+                return a.identity > b.identity;
+            };
+            std::make_heap(ranked.begin(), ranked.end(), lower);
+            while (!ranked.empty() && result.size() < k) {
+                auto top = ranked.front();
+                std::pop_heap(ranked.begin(), ranked.end(), lower);
+                ranked.pop_back();
+                if (!live(top.identity)) continue;
+                result.push_back(top);
+                emitted.insert(top.identity);
             }
         };
         std::vector<std::size_t> path{0};

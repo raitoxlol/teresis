@@ -24,3 +24,12 @@ global recency and exact-only prediction. Keep only for explicit work
 prediction if pooled hit@5 and MRR@5 beat all original search and simple
 controls, global recency and exact-only on this independent block.
 Disclose paired changes and uncertainty, no claim of general superiority.
+
+## External audit
+
+The pooled earlier-block lift over full-history BM25 was 19/779 and the
+project bootstrap interval crossed zero. Freeze the shipped implementation
+before cloning six additional repositories, one each in Go, Rust,
+TypeScript, C, C++ and Ruby. Use external.txt, the original 200/100 split
+and the same controls including full depth. Report this separately whatever
+the result. No new parameter, ranking change or dataset-specific exclusion.
