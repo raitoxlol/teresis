@@ -137,12 +137,12 @@ function grain(g, W, H, strength) {
 
 // Change the tree line with the light. Keep the middle open behind the interface.
 const winterScenes = {
-  day: {sky: ['#6599b5', '#e6f4f5'], grove: [[.23,.4,.43],[.95,.52,.17],[.06,.65,0]]},
-  dusk: {sky: ['#557889', '#ffcf92'], shade: .21, grove: [[.15,.46,.35],[.75,.4,.24],[.94,.61,.03]]},
-  night: {sky: ['#0a2329', '#27615f'], shade: .76, grove: [[.03,.52,.2],[.89,.41,.25],[.84,.6,0],[.12,.68,0]]},
-  meadow: {sky: ['#abcbd6', '#f4f8f3'], grove: [[.23,.37,.48],[.77,.38,.39],[.08,.61,.07],[.98,.7,0],[.9,.47,.14]]},
-  portrait: {sky: ['#abcbd6', '#f4f8f3'], grove: [[.19,.43,.46],[.02,.68,.06],[.98,.53,.13]]},
-  faq: {sky: ['#84acba', '#f9e5bb'], shade: .11, grove: [[.41,.31,.45],[.78,.57,.19],[.84,.74,0],[.04,.36,.14]]},
+  day: {sky: ['#8fb3b4', '#fbeecd'], grove: [[.2,.36,.4],[.97,.5,.14],[.1,.7,0]], lit: [2], homes: [[.62,.735,.12]]},
+  dusk: {sky: ['#4f7274', '#ffc37e'], shade: .2, grove: [[.12,.46,.32],[.72,.36,.26],[.9,.68,0]], lit: [2], homes: [[.4,.73,.11]]},
+  night: {sky: ['#08211b', '#1f5347'], shade: .7, grove: [[.03,.5,.2],[.93,.42,.22],[.83,.64,0],[.13,.72,0]], lit: [2, 3], homes: [[.47,.735,.1]]},
+  meadow: {sky: ['#a9c6c4', '#fbeccb'], grove: [[.2,.36,.42],[.78,.38,.34],[.99,.5,.08],[.065,.74,0],[.935,.8,0]], lit: [3, 4], homes: [[.27,.73,.12]]},
+  portrait: {sky: ['#a9c6c4', '#fbeccb'], grove: [[.19,.43,.4],[.02,.62,.06],[.9,.66,0]], lit: [2], homes: [[.42,.735,.11]]},
+  faq: {sky: ['#5b8283', '#ffd293'], shade: .1, grove: [[.5,.3,.4],[.96,.5,.12],[.04,.4,.1],[.79,.74,0]], lit: [3], homes: [[.34,.75,.19]], gifts: [[.64,.87,.09,.075,0],[.695,.885,.065,.105,1]]},
 };
 
 function winterBackdrop(canvas, name, W, H, seed) {
@@ -155,7 +155,7 @@ function winterBackdrop(canvas, name, W, H, seed) {
   g.fillStyle = sky;
   g.fillRect(0, 0, W, H);
   setSeed(seed);
-  layer(g, W, H, 24, c => clouds(c, W, H, MOODS[name] ?? MOODS.meadow, name), .46);
+  layer(g, W, H, 24, c => clouds(c, W, H, MOODS[name] ?? MOODS.meadow, name), .34);
   if (name === 'dusk' || name === 'faq') {
     g.fillStyle = '#fff2c9';
     g.beginPath();
@@ -164,7 +164,7 @@ function winterBackdrop(canvas, name, W, H, seed) {
   }
   const [trees] = make(W, H);
   window.paintWinter(trees, W, H, {...scene, seed});
-  g.filter = `blur(${name === 'faq' ? 1 : 4}px)`;
+  g.filter = `blur(${name === 'faq' ? .6 : 2.4}px)`;
   g.drawImage(trees, -10, 0, W + 20, H + 10);
   g.filter = 'none';
   g.textAlign = 'center';

@@ -45,10 +45,10 @@ if (winter) {
     canvas.height = 810;
     const g = canvas.getContext('2d');
     g.drawImage(scene, 0, 162, 1440, 648);
-    const sky = g.createLinearGradient(0, 0, 0, 540);
+    const sky = g.createLinearGradient(0, 0, 0, 470);
     sky.addColorStop(0, 'white');
-    sky.addColorStop(.48, '#eff6f7');
-    sky.addColorStop(1, 'rgba(239,246,247,0)');
+    sky.addColorStop(.36, 'white');
+    sky.addColorStop(1, 'rgba(255,255,255,0)');
     g.fillStyle = sky;
     g.fillRect(0, 0, 1440, 540);
     g.drawImage(logo, 612, 126, 216, 56);

@@ -50,13 +50,14 @@ export function useMeadow(sky: 'hero' | 'close', winter: boolean) {
     }
     const phone = window.matchMedia('(max-width: 639px)').matches;
     const tall = window.matchMedia(TALL[sky]).matches;
-    const name = `${winter ? 'snow-' : ''}${tall ? 'tall' : 'wide'}`;
+    const night = winter && sky === 'close';
+    const name = `${night ? 'eve-' : winter ? 'snow-' : ''}${tall ? 'tall' : 'wide'}`;
     // mount only when the section is near, so the page below costs nothing on arrival
     const watcher = new IntersectionObserver(([entry]) => {
       if (!entry.isIntersecting) return;
       watcher.disconnect();
       mountMeadow(node, {
-        winter, art: art(`${winter ? 'winter' : 'meadow'}-${name}`), map: art(`map-${name}`),
+        winter, night, art: art(`${winter ? 'winter' : 'meadow'}-${name}`), map: art(`map-${name}`),
         ratio: tall ? 1100 / 900 : 2400 / 900,
         reach: phone ? .49 : tall || sky === 'close' ? .66 : .54,
         sky, onPlant, onCount: setCount,

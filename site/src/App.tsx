@@ -3,6 +3,7 @@ import {FAQ, HOME_FAQ, WHAT_IS} from './content';
 import {INSTALL, PIP_INSTALL, RELEASE, SETUP_MCP, UVX} from './data';
 import {MemoryDemo} from './MemoryDemo';
 import {useMeadow} from './MeadowArt';
+import {Ornament} from './Ornament';
 import {artBase, BASE, CopyButton, FooterLinks, Inline, seasonal, seasonKey, SiteNav} from './Shell';
 
 const screens = (h: number, hm = h) => ({'--h': h, '--hm': hm}) as CSSProperties;
@@ -26,7 +27,7 @@ function Hero({winter, switchSeason}: {winter: boolean; switchSeason: () => void
         <div role="group" aria-label="Meadow controls">
           {meadow.plant}
           <div className="meadow-settings">
-            {seasonal && <button type="button" className="season" role="switch" aria-checked={winter} onClick={switchSeason}>Winter</button>}
+            {seasonal && <button type="button" className="season" role="switch" aria-checked={winter} onClick={switchSeason}>Christmas</button>}
             {meadow.pause}
           </div>
         </div>
@@ -94,6 +95,7 @@ function Keeps({winter}: {winter: boolean}) {
           <article className="keep span-4">
             <div className="keep__art" aria-hidden="true">
               <img className="keep__ground" {...sources(winter, 'backdrop-day', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
+              <Ornament kind="ball" />
               <div className="recall">
                 <p className="bubble bubble--you">Open my config</p>
                 <ul className="facts">
@@ -107,6 +109,7 @@ function Keeps({winter}: {winter: boolean}) {
           <article className="keep span-4">
             <div className="keep__art" aria-hidden="true">
               <img className="keep__ground" {...sources(winter, 'backdrop-dusk', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
+              <Ornament kind="star" />
               <ul className="scopes">
                 <li><code>MEMORY.md</code><b>imported</b></li>
                 <li><code>USER.md</code><b>imported</b></li>
@@ -118,6 +121,7 @@ function Keeps({winter}: {winter: boolean}) {
           <article className="keep span-4">
             <div className="keep__art" aria-hidden="true">
               <img className="keep__ground" {...sources(winter, 'backdrop-night', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
+              <Ornament kind="drop" />
               <div className="zero"><b>0</b><span>LLM calls to save a fact</span></div>
             </div>
             <h3>Local memory in SQLite</h3>
@@ -180,6 +184,7 @@ function Install({winter}: {winter: boolean}) {
             <p>Using a Python virtual environment? Run <code>{PIP_INSTALL}</code>.</p>
           </div>
           <div className="plot span-7">
+            <span className="lights" aria-hidden="true" />
             <img className="plot__ground" {...sources(winter, 'backdrop-dusk', '(max-width: 1023px) 90vw, 736px')} alt="" width="1200" height="1200" loading="lazy" />
             <div className="terminal">
               <div className="terminal__bar">
@@ -220,6 +225,7 @@ function Closing({winter}: {winter: boolean}) {
   return (
     <footer className="closing" id="contact" aria-labelledby="close-title">
       {meadow.layer}
+      <div className="garland" aria-hidden="true" />
       <div className="wrap">
         <div className="closing__say">
           <h2 id="close-title">
@@ -246,6 +252,10 @@ export function App() {
       // Storage is optional; the switch still works on this page.
     }
   }
+  // One attribute carries the garland, ornaments and berry red on every page.
+  useEffect(() => {
+    document.documentElement.toggleAttribute('data-christmas', winter);
+  }, [winter]);
   useEffect(() => {
     try {
       if (sessionStorage.getItem(seasonKey) === 'default') setWinter(false);

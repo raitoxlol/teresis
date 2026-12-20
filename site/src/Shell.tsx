@@ -60,6 +60,7 @@ export function SiteNav({home = false, current}: {home?: boolean; current?: NavP
   const to = (hash: string) => (home ? `#${hash}` : `${HOME}#${hash}`);
   const page = (name: NavPage) => ({href: `${BASE}${name}`, 'aria-current': current === name ? ('page' as const) : undefined});
   return (
+    <>
     <header className="nav nav--centre">
       <div className="wrap nav__bar">
         <a className="skip-link" href="#top">Skip to content</a>
@@ -84,6 +85,8 @@ export function SiteNav({home = false, current}: {home?: boolean; current?: NavP
         </button>
       </div>
     </header>
+    <div className="garland" aria-hidden="true" />
+    </>
   );
 }
 
@@ -129,6 +132,7 @@ export function FooterLinks({home = false}: {home?: boolean}) {
           <a href={`${GUIDE}#everett--teresis`} {...external(GITHUB)}>Everett + Teresis</a>
         </div>
       </div>
+      {seasonal && <p className="foot__wish">Merry Christmas from Teresis.</p>}
       <p className="foot__legal">Teresis is free and open source. Product names and logos are trademarks of their owners.</p>
     </div>
   );

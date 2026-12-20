@@ -4,6 +4,8 @@
 
 export type MeadowOptions = {
   winter: boolean;
+  /** Christmas night, for the end of the page */
+  night: boolean;
   art: string;
   map: string;
   /** painting width / height */
@@ -85,7 +87,7 @@ void main(){
 const SCENE = `#version 300 es
 precision highp float;
 uniform sampler2D uArt,uMap,uGlyphs,uClouds;
-uniform bool uWinter;
+uniform bool uWinter,uNight;
 uniform vec2 uView,uCell;uniform vec4 uRect;uniform float uDpr,uTime,uLevel;
 uniform vec3 uPointer;uniform vec3 uBloom[${MAX_BLOOMS}];
 out vec4 o;
@@ -112,7 +114,18 @@ void main(){
   vec3 cloud=mix(vec3(.756,.832,.868),vec3(1.),smoothstep(.2,.92,cl.g));
   cloud=screenBlend(cloud,vec3(.11,.06,.02)*smoothstep(.75,1.,cl.g));
   col=mix(col,cloud,cl.r*.97);
-  if(uWinter)col=mix(col,vec3(.68,.81,.84),smoothstep(.06,.57,uvView.y)*.62);
+  if(uWinter){
+    col=mix(col,vec3(.70,.81,.79),smoothstep(.1,.46,uvView.y)*.66);
+    col=mix(col,vec3(.995,.875,.64),smoothstep(.4,.74,uvView.y)*.8);
+  }
+  if(uNight){
+    col=mix(vec3(.047,.169,.122),vec3(.13,.36,.29),smoothstep(.1,.72,uvView.y));
+    col=mix(col,vec3(.36,.50,.40),cl.r*cl.g*.2);
+    vec2 tile=floor(px/46.);
+    vec2 star=(fract(px/46.)-.2-.6*vec2(hash(tile),hash(tile+5.)))*46.;
+    float size=hash(tile+11.);
+    col=mix(col,vec3(.96,.92,.82),step(.55,size)*(1.-smoothstep(.3,.5+size*.9,length(star)))*(.35+.5*hash(tile+3.))*(1.-smoothstep(.42,.6,uvView.y)));
+  }
 
   // the meadow, cell by cell
   vec2 grid=vec2(uRect.x,uRect.y);
@@ -184,7 +197,7 @@ void main(){
       float light=1.-smoothstep(.24,.52,length(local-.5));
       land=mix(frost,vec3(1.,.82,.4),max(light,ink));
     }
-    halo*=1.-smoothstep(.35,.8,lum);
+    if(!uNight)halo*=1.-smoothstep(.35,.8,lum);
   }
 
   float alpha=max(fine.a,ink*smoothstep(.04,.4,cover));
@@ -192,7 +205,7 @@ void main(){
   col=screenBlend(col,vec3(1.,.4,.14)*smoothstep(.12,1.,halo)*mix(.2,.34,alpha));
 
   // a low wisp of cloud passes in front of the bushes
-  col=mix(col,mix(vec3(.84,.9,.91),vec3(1.),cl.a),cl.b*(uWinter?.28:.6));
+  if(!uNight)col=mix(col,mix(vec3(.84,.9,.91),vec3(1.),cl.a),cl.b*(uWinter?.18:.6));
 
   if(uWinter){
     // Keep the type still and let the snow gather at the edges and below the buttons.
@@ -201,7 +214,7 @@ void main(){
     float flakes=max(snow(px,82.,13.),snow(px,128.,22.));
     col=mix(col,vec3(1.),flakes*field*smoothstep(.12,.44,uvView.y)*.84);
   }
-  col=mix(col,uWinter?vec3(.89,.56,.08):vec3(1.,.96,.83),petal);
+  col=mix(col,uNight?vec3(.95,.72,.27):uWinter?vec3(.82,.52,.1):vec3(1.,.96,.83),petal);
   col=mix(col,uWinter?vec3(1.,.98,.81):vec3(.94,.64,.14),heart);
   col=screenBlend(col,vec3(.9,.45,.13)*planted*.4);
   float grain=hash(px*uDpr*.5+fract(floor(uTime*18.)*.1317)*91.)-.5;
@@ -362,7 +375,9 @@ export async function mountMeadow(canvas: HTMLCanvasElement, options: MeadowOpti
       gl!.useProgram(clouds);
       gl!.uniform2f(at(clouds, 'uSize'), view.smallW, view.smallH);
       gl!.uniform1f(at(clouds, 'uTime'), time);
-      gl!.uniform4fv(at(clouds, 'uCloud'), sky.clouds.flat());
+      // The garland hangs where the phone's top cloud would sit.
+      const heaps = options.winter && sky === PHONE ? sky.clouds.map((cloud) => cloud[1] < .2 ? [0, 0, 0, 0] : cloud) : sky.clouds;
+      gl!.uniform4fv(at(clouds, 'uCloud'), heaps.flat());
       gl!.uniform4fv(at(clouds, 'uWisp'), sky.wisps.flat());
       gl!.drawArrays(gl!.TRIANGLES, 0, 3);
       gl!.bindFramebuffer(gl!.FRAMEBUFFER, null);
@@ -370,6 +385,7 @@ export async function mountMeadow(canvas: HTMLCanvasElement, options: MeadowOpti
     gl!.viewport(0, 0, canvas.width, canvas.height);
     gl!.useProgram(scene);
     gl!.uniform1i(at(scene, 'uWinter'), Number(options.winter));
+    gl!.uniform1i(at(scene, 'uNight'), Number(options.night));
     [artTexture, mapTexture, atlasTexture, cloudTexture].forEach((t, unit) => {
       gl!.activeTexture(gl!.TEXTURE0 + unit);
       gl!.bindTexture(gl!.TEXTURE_2D, t);

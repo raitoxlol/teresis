@@ -231,7 +231,7 @@ function maps(source, flowers, shapes, W, H) {
 
   const [bloom, f2] = make();
   f2.fillStyle = '#fff';
-  for (const f of flowers) { f2.beginPath(); f2.arc(f.x / 4, f.y / 4, Math.max(1.3, f.s / 4 * .8), 0, 6.2832); f2.fill(); }
+  for (const f of flowers) { if (f.glow) continue; f2.beginPath(); f2.arc(f.x / 4, f.y / 4, Math.max(1.3, f.s / 4 * .8), 0, 6.2832); f2.fill(); }
 
   const [out, o] = make();
   const r = g.getImageData(0, 0, w, h).data, gl = l.getImageData(0, 0, w, h).data, bl = f2.getImageData(0, 0, w, h).data;

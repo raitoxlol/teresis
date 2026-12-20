@@ -9,6 +9,7 @@ import {
   QA_METRICS, QA_NOTE, QA_ROWS, REPORTED_NOTE, REPORTED_ROWS, RESULTS_URL,
   type BenchRow, type Metric,
 } from './data';
+import {Ornament} from './Ornament';
 import {artBase, BASE, external, FooterLinks, Inline, seasonal, SiteNav, type NavPage} from './Shell';
 
 export function SubPage({current, children}: {current?: NavPage; children: ReactNode}) {
@@ -21,12 +22,17 @@ export function SubPage({current, children}: {current?: NavPage; children: React
   );
 }
 
+const HANGS = {day: 'ball', dusk: 'star', night: 'drop', meadow: 'ball'} as const;
+
 // Use the three times of day from the home page as chapter illustrations.
 export function PageIntro({mood, children}: {mood: 'day' | 'dusk' | 'night' | 'meadow'; children: ReactNode}) {
   return (
     <div className="page-intro">
       <div>{children}</div>
-      <img src={`${artBase(seasonal)}backdrop-${mood}.webp`} data-default-src={seasonal ? `${artBase(false)}backdrop-${mood}.webp` : undefined} alt="" width={mood === 'meadow' ? 2000 : 1200} height={mood === 'meadow' ? 900 : 1200} />
+      <div className="page-intro__art">
+        <img src={`${artBase(seasonal)}backdrop-${mood}.webp`} data-default-src={seasonal ? `${artBase(false)}backdrop-${mood}.webp` : undefined} alt="" width={mood === 'meadow' ? 2000 : 1200} height={mood === 'meadow' ? 900 : 1200} />
+        <Ornament kind={HANGS[mood]} />
+      </div>
     </div>
   );
 }

@@ -349,12 +349,75 @@ footer.closing>.wrap{display:flex;flex-direction:column;justify-content:space-be
   .also{grid-template-columns:1fr}
 }
 
-/* ---------------------------------------------------------------- winter meadow */
-.hero[data-winter]::after{display:none}
-.meadow[data-winter]{background-image:url('/art/winter-snow-wide.webp'),linear-gradient(#fff 6%,#c2d9df 57%,#f1e9d6)}
-@media(max-width:639px),(max-width:1100px) and (orientation:portrait){
-  .meadow[data-winter]{background-image:url('/art/winter-snow-tall.webp'),linear-gradient(#fff 6%,#c2d9df 57%,#f1e9d6)}
+/* ---------------------------------------------------------------- Christmas edition */
+/* html[data-christmas] turns this on for every page. Berry red marks one word per heading. */
+:root{--berry:#9b2230}
+.garland,.ornament,.lights,.foot__wish{display:none}
+[data-christmas] .garland{display:block;position:absolute;z-index:4;top:calc(var(--nav) - 1px);left:0;right:0;height:72px;background:url('/art/garland.svg') 0 0/480px 72px round no-repeat;pointer-events:none}
+[data-christmas] :is(h1,h2) em{color:var(--berry)}
+[data-christmas] .ornament{display:block;position:absolute;top:0;left:22px;width:auto;height:min(96px,32%);overflow:visible;transform-origin:50% 0}
+/* each hangs in the open part of its sky */
+[data-christmas] .ornament--ball{left:auto;right:24%}
+[data-christmas] .ornament--drop{left:50%;margin-left:-22px}
+[data-christmas] .foot__wish{display:block;margin:0;position:absolute;right:0;bottom:-6px;font:italic 400 30px/1.2 var(--font-display);color:var(--ochre)}
+[data-christmas] .foot{position:relative}
+@media(min-width:640px){[data-christmas] .foot__legal{max-width:calc(100% - 330px)}}
+/* clip, so the lights follow the page and not the panel */
+[data-christmas] .plot{overflow:clip}
+[data-christmas] :is(.page__head,.compare-hero .wrap){padding-top:calc(var(--s-8) + 28px)}
+[data-christmas] .hero{--hgap:76px}
+
+/* the note that changed wears a sprig */
+[data-christmas] .memory{overflow:visible}
+[data-christmas] .memory__pane:first-child{border-radius:var(--r-md) 0 0 var(--r-md)}
+[data-christmas] .memory__pane:last-child{border-radius:0 var(--r-md) var(--r-md) 0}
+[data-christmas] .memory::after{content:"";position:absolute;top:-46px;left:-46px;width:96px;height:72px;background:url('/art/holly.svg') center/contain no-repeat;rotate:-24deg;pointer-events:none}
+
+/* lights come on across the install panel as it scrolls into place */
+[data-christmas] .lights{display:block;position:absolute;z-index:1;inset:0 0 auto;height:44px;background:url('/art/lights-off.svg') 0 0/240px 44px round no-repeat}
+[data-christmas] .lights::after{content:"";position:absolute;inset:0;background:url('/art/lights-on.svg') 0 0/240px 44px round no-repeat}
+@media(prefers-reduced-motion:no-preference){
+  [data-christmas] .ornament{animation:hang 1.8s ease-out both}
+  @keyframes hang{0%{rotate:7deg}30%{rotate:-5deg}58%{rotate:3deg}80%{rotate:-1.2deg}100%{rotate:0deg}}
+  [data-christmas] :is(.keep:hover,.page-intro__art:hover) .ornament{animation-name:nudge}
+  @keyframes nudge{0%{rotate:0deg}22%{rotate:6deg}48%{rotate:-4deg}74%{rotate:2deg}100%{rotate:0deg}}
+  @supports(animation-timeline:view()){
+    [data-christmas] .lights::after{animation:switch-on linear both;animation-timeline:view();animation-range:entry 100% cover 46%}
+    @keyframes switch-on{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 0 0 0)}}
+  }
 }
+
+@media(max-width:700px){
+  [data-christmas] .memory__pane:first-child{border-radius:var(--r-md) var(--r-md) 0 0}
+  [data-christmas] .memory__pane:last-child{border-radius:0 0 var(--r-md) var(--r-md)}
+  [data-christmas] .memory::after{top:-36px;left:-12px;width:64px;height:48px}
+}
+@media(max-width:639px){
+  [data-christmas] .hero{--hgap:clamp(60px,9svh,84px)}
+  [data-christmas] .ornament{height:25%}
+  [data-christmas] .plot{padding-top:56px}
+  [data-christmas] .foot__wish{position:static;margin-top:var(--s-7)}
+}
+
+/* the meadow by day at the top, and on Christmas night at the end */
+.hero[data-winter]::after{display:none}
+.meadow[data-winter]{background-image:url('/art/winter-snow-wide.webp'),linear-gradient(#fff 6%,#d3e2da 46%,#fbe3b0 76%)}
+.meadow--close[data-winter]{background-image:url('/art/winter-eve-wide.webp'),linear-gradient(#0c2b1f 10%,#215c4a 72%)}
+@media(max-width:639px),(max-width:1100px) and (orientation:portrait){
+  .meadow--hero[data-winter]{background-image:url('/art/winter-snow-tall.webp'),linear-gradient(#fff 6%,#d3e2da 46%,#fbe3b0 76%)}
+}
+@media(max-width:639px){.meadow--close[data-winter]{background-image:url('/art/winter-eve-tall.webp'),linear-gradient(#0c2b1f 10%,#215c4a 72%)}}
+[data-christmas] .closing__say h2{color:var(--cream)}
+[data-christmas] .closing__say h2 em{color:var(--ochre)}
+html[data-christmas] .closing__say .btn--primary{background:var(--ochre);color:var(--leaf)}
+html[data-christmas] .closing__say .btn--primary:hover{background:#e6c278}
+[data-christmas] footer.closing .garland{top:0}
+
+/* reading pages end under the same night */
+[data-christmas] .page-foot{padding-top:0}
+[data-christmas] .page-foot::before{content:"";display:block;height:31vw;margin-bottom:var(--s-6);background:linear-gradient(transparent 78%,var(--leaf)),url('/art/winter-eve-wide.webp') 50% 0/100% auto no-repeat,linear-gradient(#0c2b1f,#215c4a)}
+@media(max-width:639px){[data-christmas] .page-foot::before{height:76vw;background-image:linear-gradient(transparent 82%,var(--leaf)),url('/art/winter-eve-tall.webp'),linear-gradient(#0c2b1f,#215c4a)}}
+[data-christmas] .page-intro img[src*=meadow]{object-position:0 100%}
 .meadow-settings{position:absolute;right:0;display:flex;align-items:center;border-radius:999px;background:var(--action);color:var(--cream)}
 .meadow-settings .meadow-pause{position:relative}
 .season{position:relative;display:flex;align-items:center;gap:9px;padding:0 15px;height:44px;border-radius:999px;background:none;color:inherit;border:0;font:500 15px var(--font-text);cursor:pointer}
@@ -389,7 +452,8 @@ main.page.page > section.compare-section{padding-block:var(--s-9)}
 .page__head,.compare-hero .wrap{padding-top:var(--s-8)}
 .page__head{padding-bottom:var(--s-7)}
 .page-intro{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:var(--s-7);align-items:center}
-.page-intro img{width:100%;height:clamp(280px,27vw,400px);object-fit:cover;object-position:50% 100%;border-radius:var(--r-lg)}
+.page-intro__art{position:relative}
+.page-intro img{display:block;width:100%;height:clamp(280px,27vw,400px);object-fit:cover;object-position:50% 100%;border-radius:var(--r-lg)}
 .page-intro h1{font-size:clamp(44px,5.2vw,80px);line-height:1;letter-spacing:-.04em}
 .page__head h1{font-size:clamp(44px,7.8vw,116px)}
 .page__head h1 em{display:block}

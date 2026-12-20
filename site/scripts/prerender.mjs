@@ -21,8 +21,10 @@ const {
 const card = seasonal ? 'og-winter.png' : 'og-card.png';
 const poster = seasonal ? 'winter-north-pier.webp' : 'north-pier.webp';
 if (seasonal) {
+  // Set before first paint, so a visitor who turned Christmas off never sees it flash.
+  template = template.replace('<head>', `<head>\n<script>try{if(sessionStorage.getItem('${seasonKey}')==='default')throw 0;document.documentElement.setAttribute('data-christmas','')}catch(e){if(e!==0)document.documentElement.setAttribute('data-christmas','')}</script>`);
   template = template.replaceAll('/og-card.png', `/${card}`)
-    .replaceAll(/("(?:og|twitter):image:alt" content=")[^"]+/g, '$1Teresis. Hermes Agent remembers. Snow falls over a meadow of fir trees.');
+    .replaceAll(/("(?:og|twitter):image:alt" content=")[^"]+/g, '$1Teresis. Hermes Agent remembers. Christmas trees, a red cottage and winter berries in a snowy meadow.');
 }
 const asFaq = (items) => items.map(({q, a}) => ({question: q, answer: a.replace(/`/g, '')}));
 

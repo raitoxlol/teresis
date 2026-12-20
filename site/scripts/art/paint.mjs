@@ -27,6 +27,23 @@ const SCENES = {
   },
 };
 
+// The Christmas paintings: [x, height, haze, base] per fir, as shares of the canvas.
+const WIDE = {
+  W: 2400, H: 900, seed: 11,
+  grove: [[.27,.28,.36], [.755,.33,.28], [.04,.54,.2], [.945,.62,.16], [.2,.46,.12], [.985,.48,.05], [.012,.42,.02], [.12,.75,0], [.86,.77,0]],
+  lit: [7, 8],
+  homes: [[.345,.735,.12], [.68,.715,.075]],
+  gifts: [[.802,.845,.075,.062,0], [.828,.86,.056,.088,1], [.168,.85,.066,.06,0]],
+};
+const TALL = {
+  W: 1100, H: 900, seed: 29,
+  grove: [[.2,.3,.34], [.74,.34,.26], [.03,.56,.05], [.97,.42,.12], [.86,.62,0]],
+  lit: [4],
+  homes: [[.4,.735,.13]],
+  gifts: [[.71,.85,.07,.06,0], [.765,.862,.052,.082,1]],
+};
+const WINTER = {'snow-wide': WIDE, 'snow-tall': TALL, 'eve-wide': {...WIDE, shade: .7}, 'eve-tall': {...TALL, shade: .7}};
+
 const browser = await chromium.launch({executablePath: process.env.CHROMIUM || undefined});
 const page = await browser.newPage();
 await page.setContent('<canvas id="c"></canvas>');
@@ -34,7 +51,7 @@ await page.evaluate((d) => { window.LOTUS_D = d; }, lotusD);
 await page.addScriptTag({content: readFileSync(resolve(here, 'paint.js'), 'utf8')});
 const winter = process.argv.includes('--winter');
 if (winter) await page.addScriptTag({content: readFileSync(resolve(here, 'winter.js'), 'utf8')});
-for (const [name, scene] of Object.entries(SCENES)) {
+for (const [name, scene] of Object.entries(winter ? WINTER : SCENES)) {
   const files = await page.evaluate((s) => {
     const canvas = document.getElementById('c');
     const paint = s.winter ? window.paintWinter : window.teresisPaint.paint;
@@ -43,7 +60,7 @@ for (const [name, scene] of Object.entries(SCENES)) {
       [`${s.winter ? 'winter' : 'meadow'}-${s.name}.webp`]: canvas.toDataURL('image/webp', .84),
       [`map-${s.name}.webp`]: window.teresisPaint.maps(canvas, flowers, shapes, s.W, s.H).toDataURL('image/webp', 1),
     };
-  }, {...scene, name: winter ? `snow-${name}` : name, winter});
+  }, {...scene, name, winter});
   for (const [file, url] of Object.entries(files)) {
     const bytes = Buffer.from(url.split(',')[1], 'base64');
     writeFileSync(resolve(out, file), bytes);
