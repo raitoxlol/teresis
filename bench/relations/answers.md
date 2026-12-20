@@ -123,6 +123,15 @@ The second asked questions about research papers. Both included cases
 with no answer. Teresis returned no text for 1,733 of the 7,354 dialogue
 questions and 8 of the 1,005 research questions. These stayed in the test.
 
+As a [check for overlap](../transfer/overlap.py) after scoring, we
+compared the text with every SQuAD 2.0 paragraph and question used for
+fitting or calibration. Two of 1,000 QuAC sections contained a complete
+training paragraph. Those sections had 14 questions. Across QuAC, 17
+questions repeated training wording. None occurred with its corresponding
+training paragraph. QASPER had no matches. The [counts](../results/transfer/overlap.json)
+ignore case and whitespace. They cannot rule out paraphrases or shared
+topics. We kept every question.
+
 | Source | Answerable | Unknown | Earlier reader | Statement roles | Solved examples | Compare quotes | Always take the first quote if available |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | QuAC | 5,868 | 1,486 | 65 / 830 / 84 | 57 / 555 / 60 | 100 / 865 / 199 | 51 / 49 / 9 | 203 / 4,281 / 1,041 |
@@ -204,7 +213,11 @@ different load. Do not use these as a direct speed ratio.
 
 Clean builds repeated the ten-set comparison and the final twelve-set
 comparison, including the earlier answers, refusal decisions, citations
-and excerpt boundaries. On one repeat the file check stopped the run
+and excerpt boundaries. Building the final research readers with
+Clang 23.1.3 instead of GCC 16.2.1 also
+reproduced the twelve sets and the counts of available phrases.
+
+On one repeat the file check stopped the run
 before grading its first question. A cached LongMemEval S file differed
 by one byte from a fresh copy of the pinned revision. The cause is
 unknown. The original evaluation had passed its file check. A fresh

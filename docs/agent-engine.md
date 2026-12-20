@@ -155,8 +155,12 @@ UTF-8 bytes. The encoded declaration key must fit the same limit. Reserve
 the `@relation/1/` prefix for declarations. The engine follows an explicit
 path of 1–50 steps. It allows up to 100 records visited in total including
 each declaration and repeated visits. Oversized or malformed declarations
-fail the call. MCP also applies its normal text checks. The journal format,
-ordinary search and existing write checks stay the same.
+fail the call. MCP also applies its normal text checks.
+
+Declarations are ordinary journal records. Their keys and text can show up
+in search. If you configured an optional encoder, it also receives their
+text on write. A lookup uses only the declared records and their IDs.
+No encoder is needed for these examples.
 
 ### Cite words in a longer note
 
