@@ -41,6 +41,10 @@ jobs:
           c++ -std=c++20 -O3 -Wall -Wextra -Werror -c native/engine.cpp -o "$RUNNER_TEMP/engine.o"
           c++ -std=c++20 -O3 -Wall -Wextra -Werror native/test_engine.cpp "$RUNNER_TEMP/engine.o" -o "$RUNNER_TEMP/test_engine"
           "$RUNNER_TEMP/test_engine" --require-accelerated
+      - name: Check experimental snapshot search against exhaustive scoring
+        run: |
+          c++ -std=c++20 -O3 -Wall -Wextra -Werror native/experimental/test_snapshots.cpp -o "$RUNNER_TEMP/test_snapshots"
+          "$RUNNER_TEMP/test_snapshots"
       - name: Measure ARM kernel throughput (informational)
         if: runner.arch == 'ARM64'
         run: |
