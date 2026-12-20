@@ -30,6 +30,7 @@ public:
     Book();
     bool note(Text question, Text passage, std::size_t start, std::size_t end);
     std::size_t seal();
+    bool ready() const { return closed_; }
     Vote quote(Text question, std::span<const Passage> passages) const;
     std::size_t bytes() const;
 };

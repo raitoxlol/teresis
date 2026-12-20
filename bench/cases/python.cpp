@@ -13,6 +13,8 @@ PYBIND11_MODULE(_cases, m) {
         .def("bytes", &cases::Book::bytes)
         .def("quote", [](const cases::Book& book, const std::string& question,
                          std::vector<std::tuple<Id, std::string, std::size_t, std::size_t>> input) {
+            // Check under the GIL. After seal() the book is immutable.
+            if (!book.ready()) throw std::logic_error("seal examples before reading");
             std::vector<Passage> docs;
             for (auto& [id, text, offset, length] : input)
                 docs.push_back({id, {}, std::move(text), offset, length});
