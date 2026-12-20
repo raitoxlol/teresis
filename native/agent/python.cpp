@@ -28,6 +28,17 @@ void bind_agent(py::module_& m) {
         .def_readonly("text", &Passage::text)
         .def_readonly("offset", &Passage::offset)
         .def_readonly("source_bytes", &Passage::source_bytes);
+    py::class_<Event>(m, "AgentEvent")
+        .def_readonly("id", &Event::id)
+        .def_readonly("key", &Event::key)
+        .def_readonly("date", &Event::date);
+    py::class_<Timeline>(m, "AgentTimeline")
+        .def_readonly("revision", &Timeline::revision)
+        .def_readonly("count", &Timeline::count)
+        .def_readonly("first", &Timeline::first)
+        .def_readonly("last", &Timeline::last)
+        .def_readonly("days", &Timeline::days)
+        .def_readonly("events", &Timeline::events);
     py::class_<Suggestion>(m, "AgentSuggestion")
         .def_readonly("key", &Suggestion::key)
         .def_readonly("id", &Suggestion::id)
@@ -67,6 +78,7 @@ void bind_agent(py::module_& m) {
         .def("compact", &Store::compact, Release{})
         .def("checkpoint", &Store::checkpoint, Release{})
         .def("get", &Store::get, Release{})
+        .def("timeline", &Store::timeline, Release{})
         .def("status", &Store::status, Release{})
         .def("suggest", &Store::suggest, Release{})
         .def("passages", &Store::passages, py::arg("branch"), py::arg("query"), py::arg("k"),

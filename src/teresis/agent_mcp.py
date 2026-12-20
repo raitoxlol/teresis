@@ -9,10 +9,14 @@ from .mcp import Server, UnknownTool
 
 _TEXT = {"type": "string", "minLength": 1, "maxLength": 4000}
 _NUMBER = {"type": "integer", "minimum": 0}
+_DAY = {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
 _READ = {"request": _TEXT, "version": _NUMBER,
          "keys": {"type": "array", "items": _TEXT, "minItems": 1, "maxItems": 20}}
 _FIELDS = {
     "memory_sync": ("Read pending corrections and the current version.", {}),
+    "memory_timeline": ("Count live keys under scope/ with one event per key and YYYY-MM-DD on line one. "
+                        "Start is inclusive, end exclusive. Returns a snapshot, with no read receipt.",
+                        {"scope": _TEXT}),
     "memory_passages": ("Preview verbatim excerpts locally. Read source keys before relying on them.",
                         {"query": _TEXT}),
     "memory_find": ("Find candidate keys. Read them before relying on them.", {"query": _TEXT}),
@@ -26,6 +30,7 @@ _FIELDS = {
                         "inputs": {"type": "array", "maxItems": 100, "items": {"type": "integer", "minimum": 1}}}),
 }
 _OPTIONAL = {
+    "memory_timeline": {"start": _DAY, "end": _DAY},
     "memory_passages": {
         "k": {"type": "integer", "minimum": 1, "maximum": _READ["keys"]["maxItems"], "default": 5},
         "budget": {"type": "integer", "minimum": 1, "maximum": 4096, "default": 4096,
@@ -51,6 +56,10 @@ def _text(value):
 
 def _record(record):
     return dict(id=record.id, key=record.key, text=record.text, inputs=record.inputs)
+
+
+def _event(event):
+    return dict(id=event.id, key=event.key, date=event.date) if event is not None else None
 
 
 class AgentServer(Server):
@@ -94,6 +103,12 @@ the identical call. A retry returns the original result. Sync again before relyi
             data = dict(suggestions=[dict(key=h.key, exact=h.exact, depth=h.depth,
                                           support=h.support, latest=h.latest)
                                      for h in store.suggest(_text(args["key"]))])
+        elif name == "memory_timeline":
+            summary = store.timeline(_text(args["scope"]),
+                                     **{k: _text(args[k]) for k in _OPTIONAL[name] if k in args})
+            data = dict(revision=summary.revision, count=summary.count, days=summary.days,
+                        first=_event(summary.first), last=_event(summary.last),
+                        events=None if summary.events is None else [_event(e) for e in summary.events])
         elif name == "memory_passages":
             for key in ("k", "budget"):
                 spec = _OPTIONAL[name][key]

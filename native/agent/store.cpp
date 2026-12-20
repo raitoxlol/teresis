@@ -1,3 +1,4 @@
+#include "calendar.h"
 #include "checkpoint.h"
 #include "passages.h"
 #include "work.h"
@@ -720,6 +721,44 @@ Record Store::get(const std::string& branch, const std::string& key, Revision re
         auto at = s.horizon(rev);
         b.at(at);
         return s.read(key, s.visible(b, key, at));
+    });
+}
+Timeline Store::timeline(const std::string& branch, const std::string& scope, const std::string& start,
+                         const std::string& end, Revision rev) {
+    name(scope);
+    require(scope.front() != '/' && scope.back() != '/' && scope.find("//") == std::string::npos &&
+            scope.find_first_not_of(" \r\n\t") != std::string::npos, "expected a nonempty collection path");
+    if (!start.empty()) calendar::require_day(start);
+    if (!end.empty()) calendar::require_day(end);
+    require(end.empty() || start < end, "expected start before end");
+    const auto prefix = scope + "/";
+    auto& s = *impl_;
+    return s.transaction(false, [&] {
+        Timeline out;
+        out.revision = s.horizon(rev);
+        const auto view = s.branches.at(branch).at(out.revision);
+        auto order = [](const Event& e) { return std::pair<Bytes, Bytes>{e.date, e.key}; };
+        // Snapshot zero is empty. Its difference with this view visits each
+        // live ordinal once, including inherited keys, even after compaction.
+        s.index.difference(0, view, [&](Id ordinal, bool) {
+            const auto& r = s.docs.at(ordinal - 1).record;
+            if (!r.key.starts_with(prefix)) return;
+            const Bytes date = Bytes(r.text).substr(0, r.text.find('\n'));
+            require(r.key.size() > prefix.size() && calendar::parse(date).has_value(),
+                    "each event needs its own key and a YYYY-MM-DD first line");
+            if (date < start || (!end.empty() && date >= end)) return;
+            const std::pair<Bytes, Bytes> key{date, r.key};
+            auto event = [&] { return Event{r.id, r.key, std::string(date)}; };
+            if (!out.first || key < order(*out.first)) out.first = event();
+            if (!out.last || key > order(*out.last)) out.last = event();
+            if (++out.count <= 20) out.events->push_back(event());
+            else out.events.reset();
+        });
+        if (out.events) std::sort(out.events->begin(), out.events->end(),
+            [&](const Event& a, const Event& b) { return order(a) < order(b); });
+        if (out.count)
+            out.days = (calendar::require_day(out.last->date) - calendar::require_day(out.first->date)).count();
+        return out;
     });
 }
 std::vector<Suggestion> Store::suggest(const std::string& branch, const std::string& key,

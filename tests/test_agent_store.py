@@ -54,6 +54,114 @@ class StoreTests(unittest.TestCase):
         self.addCleanup(store.close)
         return store
 
+    def test_timeline_uses_live_keys_not_search_or_insertion_order(self):
+        db = self.store
+        seed = db.write("seed", [Entry("deploy/late", "2024-03-01\nRelease"),
+                                 Entry("deploy/early", "2024-02-28"),
+                                 Entry("deployments/other", "unrelated"),
+                                 Entry("deploy/same", "2024-03-01\nRetry")])
+        summary = db.timeline("deploy")
+        self.assertEqual(summary.revision, seed.revision)
+        self.assertEqual((summary.count, summary.days), (3, 2))
+        self.assertEqual((summary.first.id, summary.last.id), (seed.ids[1], seed.ids[3]))
+        self.assertEqual([x.key for x in summary.events], ["deploy/early", "deploy/late", "deploy/same"])
+        feb = db.timeline("deploy", start="2024-02-01", end="2024-03-01")
+        self.assertEqual((feb.count, feb.days, feb.first.date), (1, 0, "2024-02-28"))
+        none = db.timeline("deploy", end="2024-02-28")
+        self.assertEqual((none.count, none.days, none.first, none.last, none.events), (0, None, None, None, []))
+        db.fork("fork", "audit")
+        db.write("correct", [Entry("deploy/early", "2024-02-29"), Entry("deploy/late", erase=True)])
+        self.assertEqual(db.timeline("deploy").days, 1)
+        self.assertEqual(db.timeline("deploy", at=seed.revision).days, 2)
+        self.assertEqual(self.open("audit").timeline("deploy").days, 2)
+        db.checkpoint()
+        self.assertEqual(self.open().timeline("deploy").first.date, "2024-02-29")
+
+    def test_timeline_mcp_is_a_preview(self):
+        from teresis.agent_mcp import AgentServer
+
+        db = self.store
+        server = AgentServer(db, "review")
+        args = {"scope": "run", "start": "2025-01-01"}
+        result = db.write("save", [Entry("run/1", "2025-03-22\nDetails")])
+        summary = server.call_tool("memory_timeline", args)[1]
+        self.assertEqual(summary["events"], [dict(id=result.ids[0], key="run/1", date="2025-03-22")])
+        self.assertEqual(summary["days"], 0)
+        self.assertEqual(db.sync("review").receipt, 0)
+        for key, value in (("start", None), ("start", ""), ("end", "2024-02-30"), ("at", 0), ("k", 2)):
+            with self.assertRaises(ValueError):
+                server.call_tool("memory_timeline", {**args, key: value})
+
+    def test_timeline_matches_python_across_edits_and_ranges(self):
+        from datetime import date, timedelta
+
+        rng = random.Random(4871)
+        current, snapshots = {}, []
+        epoch = date(1980, 1, 1)
+        for n in range(150):
+            key = f"log/{rng.randrange(45):02d}"
+            when = epoch + timedelta(days=rng.randrange(16000))
+            remove = rng.random() < .2
+            result = self.store.write(str(n), [Entry(key, "" if remove else when.isoformat(), erase=remove)])
+            if remove:
+                current.pop(key, None)
+            else:
+                current[key] = (when, key, result.ids[0])
+            snapshots.append((result.revision, sorted(current.values())))
+        self.store.checkpoint()
+        db = self.open()
+        rng.shuffle(snapshots)
+        for rev, expected in snapshots:
+            for _ in range(3):
+                start, end = sorted(rng.sample(range(16000), 2))
+                lo, hi = (epoch + timedelta(days=d) for d in (start, end))
+                events = [e for e in expected if lo <= e[0] < hi]
+                result = db.timeline("log", at=rev, start=lo.isoformat(), end=hi.isoformat())
+                self.assertEqual(result.count, len(events))
+                self.assertEqual(result.days, (events[-1][0]-events[0][0]).days if events else None)
+                if events:
+                    self.assertEqual((result.first.id, result.last.id), (events[0][2], events[-1][2]))
+                if len(events) <= 20:
+                    self.assertEqual([e.id for e in result.events], [e[2] for e in events])
+
+    def test_timeline_rejects_invalid_collection_and_intervals(self):
+        db = self.store
+        for raw in ("2023-02-29", "2024-13-15", "0000-01-01", "2024-01-32", "2024-03-1",
+                    "2024/03/20", "2024-03-12Z", "2024-03-12 another date", "no date"):
+            db.write("bad" + raw, [Entry("events/a", raw)])
+            with self.assertRaises(ValueError):
+                db.timeline("events", start="2025-01-01")
+            with self.assertRaises(ValueError):
+                db.timeline("other", end=raw)
+        for scope in ("", " ", "events/", "/scope", "events//scope", "abc\0a"):
+            with self.assertRaises(ValueError):
+                db.timeline(scope)
+        with self.assertRaises(ValueError):
+            db.timeline("other", start="2024-01-01", end="2024-01-01")
+        with self.assertRaises(ValueError):
+            db.timeline("other", start="2024-01-01", end="2023-01-01")
+        self.assertEqual(db.timeline("other").count, 0)
+
+    def test_timeline_invalidations_compaction_and_evidence_limits(self):
+        db = self.store
+        source = db.write("seed", [Entry("upstream", "confirmed")]).ids[0]
+        db.write("downstream", [Entry("confirmed/publish", "2025-04-01", [source])])
+        old = db.timeline("confirmed")
+        self.assertEqual(old.count, 1)
+        db.write("edit", [Entry("upstream", "disputed")])
+        self.assertEqual(db.timeline("confirmed").count, 0)
+        rev = db.write("more", [Entry(f"confirmed/{n}", f"2024-01-{n:02d}") for n in range(1, 25)])
+        db.write("last", [Entry("confirmed/10", "2024-03-01")])
+        db.compact(keep_revisions=2)
+        with self.assertRaises(ValueError):
+            db.timeline("confirmed", at=old.revision)
+        result = db.timeline("confirmed")
+        self.assertEqual((result.count, result.days, result.events), (24, 60, None))
+        self.assertEqual(result.last.key, "confirmed/10")
+        self.assertEqual(db.timeline("confirmed", at=rev.revision).days, 23)
+        self.assertEqual(result.first.id, rev.ids[0])
+        self.assertEqual(db.get(result.last.key, at=result.revision).id, result.last.id)
+
     def test_work_receipts_scope_and_lifecycle(self):
         db = self.store
         start = db.write("initial", [Entry(p, p) for p in ("a/x", "b/y", "a/z", "root")])

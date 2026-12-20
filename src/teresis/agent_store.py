@@ -8,9 +8,10 @@ from typing import Sequence
 from ._mmap_native import AgentEngine, AgentEntry as Entry, AgentRecord as Record
 from ._mmap_native import AgentResult as Result, AgentStatus as Status, AgentSuggestion as Suggestion
 from ._mmap_native import AgentPassage as Passage
+from ._mmap_native import AgentTimeline as Timeline, AgentEvent as Event
 from .embed import Embedder
 
-__all__ = ["AgentStore", "Entry", "Record", "Result", "Status", "Suggestion", "Passage"]
+__all__ = ["AgentStore", "Entry", "Record", "Result", "Status", "Suggestion", "Passage", "Timeline", "Event"]
 
 
 class AgentStore:
@@ -58,6 +59,14 @@ class AgentStore:
     def get(self, key: str, *, at: int = 0) -> Record:
         """ID zero means absent, erased or invalidated. Revision zero selects the latest view."""
         return self._open().get(self.branch, key, at)
+
+    def timeline(self, scope: str, *, start: str = "", end: str = "", at: int = 0) -> Timeline:
+        """Count all live keys below scope/ with a YYYY-MM-DD first line.
+
+        start is inclusive and end exclusive. days measures the span from
+        first to last event. events is None above 20, never a partial list.
+        """
+        return self._open().timeline(self.branch, scope, start, end, at)
 
     def search(self, text: str = "", *, vector: Sequence[float] = (), k: int = 5, at: int = 0,
                expanded: bool = False) -> list[Record]:
