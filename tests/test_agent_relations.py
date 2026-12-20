@@ -79,6 +79,91 @@ class RelationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "stale"):
             db.write("bad", [Entry("route", "stale", proof.inputs)])
 
+    def test_quotes_join_whole_record_sources_and_follow_corrections(self):
+        db = self.db
+        message = "受付: design is now responsible.\nDo not contact the former owner."
+        first = db.write("notes", [Entry("minutes:01", message), Entry("report", "Ask design."),
+                                   self.contact, Entry("rotation", "Ari")])
+        a, b = (db.get(key).quote("design") for key in ("minutes:01", "report"))
+        self.assertEqual((a.offset, b.offset), (len("受付: ".encode()), 4))
+        owner = Entry.quoted_relation("ops", "search", "owner", [a, b])
+        self.assertEqual((owner.key, owner.inputs), (self.owner.key, first.ids[:2]))
+        read = db.observe("read", "editor", ["minutes:01", "report", owner.key], version=first.revision)
+        save = db.publish("rule", "editor", [owner], receipt=read.revision)
+        proof = db.resolve(*self.query)
+        self.assertEqual((proof.value, proof.inputs), ("Ari", save.ids+first.ids))
+        self.assertEqual([r.offset for s in proof.steps for r in s.reports], [a.offset, b.offset, None])
+        args = dict(scope="ops", subject="search", relations=["owner", "contact"])
+        preview = AgentServer(db, "a").call_tool("memory_resolve", args)[1]
+        self.assertEqual(preview["steps"][0]["reports"][0],
+                         dict(key=a.key, text=a.text, offset=a.offset, id=a.id))
+        state = db.resolve_many("ops", ["search"], self.query[2])
+        db.write("derived", [Entry("route", proof.value, proof.inputs)])
+        self.open().write("correction", [Entry("minutes:01", message)])
+        self.assertEqual(db.get("route").id, 0)
+        self.assertEqual(db.refresh(state).changes, {"search": ("missing", None)})
+        self.assertEqual({c.key for c in db.sync("editor").pending}, {"minutes:01", owner.key})
+        with self.assertRaisesRegex(ValueError, "stale"):
+            db.write("reuse", [owner])
+        db.compact(keep_revisions=4)
+        self.assertEqual(db.resolve(*self.query, at=proof.revision).value, "Ari")
+        self.assertEqual(db.resolve(*self.query).status, "missing")
+
+    def test_clip_offsets_are_absolute_and_cannot_reach_hidden_text(self):
+        db = self.db
+        prefix = "No news. " * 50
+        db.write("seed", [Entry("memo", prefix + "Meet at the cafe in Zürich. " + prefix)])
+        hit, = db.passages("cafe", budget=32)
+        self.assertGreater(hit.offset, 0)
+        offset = len((prefix + "Meet at the ").encode())
+        self.assertEqual(hit.quote("cafe", offset).offset, offset)
+        self.assertEqual(hit.quote("cafe").offset, offset)
+        for text, pos in [("No", 0), ("cafe", offset-hit.offset), ("No news", None), ("?", 2**62)]:
+            with self.assertRaises(ValueError):
+                hit.quote(text, pos)
+        db.write("quote", [Entry.quoted_relation("ops", "meeting", "venue", [hit.quote("cafe")])])
+        self.assertEqual(db.resolve("ops", "meeting", ["venue"]).value, "cafe")
+
+    def test_quoted_disagreement_and_ambiguous_or_fabricated_words(self):
+        db = self.db
+        db.write("notes", [Entry("A", "aaaa\nSend to A."), Entry("B", "B owns it.")])
+        a, b = db.get("A"), db.get("B")
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            a.quote("aaa")
+        self.assertEqual(a.quote("aaa", offset=1).offset, 1)
+        for text in ["", " ", "a\nS", "B", "aa\0a", "a"*4097]:
+            with self.assertRaises(ValueError):
+                a.quote(text)
+        with self.assertRaises(ValueError):
+            db.get("gone").quote("A")
+        def cite(items):
+            return Entry.quoted_relation("ops", "search", "owner", items)
+
+        for items in [[], [a.quote("A"), a.quote("A")]]:
+            with self.assertRaises(ValueError):
+                cite(items)
+        db.write("disagree", [cite([a.quote("A"), b.quote("B")])])
+        self.assertEqual(db.resolve(*self.query).status, "conflict")
+        db.write("gone", [Entry("B", erase=True)])
+        self.assertEqual(db.resolve(*self.query).status, "missing")
+
+    def test_corrupt_quotes_cannot_become_answers_or_be_cached(self):
+        db = self.db
+        db.write("seed", [Entry("one", "Choose design."), Entry("two", "design")])
+        a, b = db.get("one"), db.get("two")
+        rule = Entry.quoted_relation("ops", "search", "owner", [a.quote("design")])
+        text = rule.text
+        for i, (body, inputs) in enumerate([
+            (text.replace("design", "runtime"), [a.id]), (text, []), (text, [b.id]), (text, [a.id, b.id]),
+            (text.replace("7:", ":"), [a.id]), (text.replace("7:", "-1:"), [a.id]),
+            (text.replace("7:", "1"*25+":"), [a.id]), (text.rsplit("\n", 1)[0], [a.id]), (text+"\n", [a.id])
+        ]):
+            db.write(str(i), [Entry(rule.key, body, inputs)])
+            with self.assertRaises(ValueError):
+                db.resolve(*self.query)
+            with self.assertRaises(ValueError):
+                db.resolve_many("ops", ["search"], ["owner"])
+
     def test_branch_and_compaction(self):
         db = self.db
         self.populate()

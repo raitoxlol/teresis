@@ -7,33 +7,38 @@ using namespace teresis::agent;
 
 void bind_agent(py::module_& m) {
     using Release = py::call_guard<py::gil_scoped_release>;
+    py::class_<Report>(m, "AgentReport")
+        .def_readonly("id", &Report::id)
+        .def_readonly("key", &Report::key)
+        .def_readonly("text", &Report::text)
+        .def_readonly("offset", &Report::offset);
     py::class_<Entry>(m, "AgentEntry")
         .def(py::init<std::string, std::string, std::vector<Id>, std::vector<float>, bool>(),
              py::arg("key"), py::arg("text") = "", py::arg("inputs") = py::tuple(),
              py::arg("vector") = py::tuple(), py::arg("erase") = false)
         .def_static("relation", &Entry::relation, py::arg("scope"), py::arg("subject"),
                     py::arg("relation"), py::arg("sources"))
+        .def_static("quoted_relation", &Entry::quoted_relation, py::arg("scope"), py::arg("subject"),
+                    py::arg("relation"), py::arg("quotes"))
         .def_readonly("key", &Entry::key)
         .def_readonly("text", &Entry::text)
         .def_readonly("inputs", &Entry::inputs)
         .def_readonly("erase", &Entry::erase)
         .def_property_readonly("has_vector", [](const Entry& e) { return !e.vector.empty(); });
     py::class_<Record>(m, "AgentRecord")
+        .def("quote", &Record::quote, py::arg("value"), py::arg("offset") = py::none(), Release{})
         .def_readonly("id", &Record::id)
         .def_readonly("key", &Record::key)
         .def_readonly("text", &Record::text)
         .def_readonly("inputs", &Record::inputs)
         .def_readonly("score", &Record::score);
     py::class_<Passage>(m, "AgentPassage")
+        .def("quote", &Passage::quote, py::arg("value"), py::arg("offset") = py::none(), Release{})
         .def_readonly("id", &Passage::id)
         .def_readonly("key", &Passage::key)
         .def_readonly("text", &Passage::text)
         .def_readonly("offset", &Passage::offset)
         .def_readonly("source_bytes", &Passage::source_bytes);
-    py::class_<Report>(m, "AgentReport")
-        .def_readonly("id", &Report::id)
-        .def_readonly("key", &Report::key)
-        .def_readonly("text", &Report::text);
     py::class_<Step>(m, "AgentStep")
         .def_readonly("id", &Step::id)
         .def_readonly("key", &Step::key)

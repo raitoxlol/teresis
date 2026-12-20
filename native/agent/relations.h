@@ -1,5 +1,6 @@
 #pragma once
 #include "store.h"
+#include <charconv>
 #include <set>
 #include <stdexcept>
 #include <string_view>
@@ -12,6 +13,7 @@ using Text = std::string_view;
 inline constexpr std::size_t limit = 100;
 inline constexpr Text prefix = "@relation/1/";
 inline constexpr Text marker = "Teresis sources v1\n";
+inline constexpr Text quoted = "Teresis quotes v1\n";
 
 inline void field(Text s) {
     if (s.size() > 4096 || s.find_first_not_of(" \t") == Text::npos || s.find_first_of("\0\n\r", 0, 3) != Text::npos)
@@ -57,6 +59,88 @@ inline Entry declare(Text scope, Text subject, Text relation, const std::vector<
     return entry;
 }
 
+inline bool matches(Text text, std::size_t start, Text value) {
+    if (start > text.size() || text.substr(start, value.size()) != value) return false;
+    auto boundary = [&](std::size_t i) {
+        return i == text.size() || (static_cast<unsigned char>(text[i]) & 0xc0) != 0x80;
+    };
+    return boundary(start) && boundary(start+value.size());
+}
+
+inline Report quote(Id id, const std::string& name, Text visible, std::size_t base,
+                    Text value, std::optional<std::size_t> offset) {
+    field(value);
+    if (!id) throw std::invalid_argument("missing quote source");
+    if (!offset) {
+        const auto pos = visible.find(value);
+        if (pos == Text::npos) throw std::invalid_argument("quote not in visible text");
+        if (visible.find(value, pos+1) != Text::npos)
+            throw std::invalid_argument("ambiguous quote, specify a byte offset");
+        offset = base+pos;
+    }
+    if (*offset < base || !matches(visible, *offset-base, value))
+        throw std::invalid_argument("quote does not match the visible bytes");
+    return {id, name, std::string(value), offset};
+}
+
+// Each pair of lines is "offset:key" followed by the exact quote. The
+// ordinary input list pins the sources in order. Edits retire the entire
+// declaration, so old offsets never silently apply to a new document.
+inline Entry cite(Text scope, Text subject, Text relation, const std::vector<Report>& quotes) {
+    if (quotes.empty()) throw std::invalid_argument("expected at least one quote");
+    Entry entry;
+    entry.key = key(scope, subject, relation);
+    entry.text = quoted;
+    std::set<Text> seen;
+    for (const auto& report : quotes) {
+        source(report.key, seen);
+        field(report.text);
+        if (!report.id || !report.offset) throw std::invalid_argument("expected a pinned quote");
+        if (!entry.inputs.empty()) entry.text += '\n';
+        entry.inputs.push_back(report.id);
+        entry.text += std::to_string(*report.offset) + ":" + report.key + "\n" + report.text;
+    }
+    return entry;
+}
+
+struct Source {
+    Text name;
+    std::optional<std::size_t> offset;
+    Text literal;
+
+    explicit Source(Text& list, bool pinned) {
+        if (pinned) {
+            auto colon = list.find(':');
+            std::size_t n = 0;
+            if (colon == Text::npos) throw std::invalid_argument("missing quote offset");
+            auto end = list.data()+colon;
+            auto parsed = std::from_chars(list.data(), end, n);
+            if (parsed.ec != std::errc{} || parsed.ptr != end) throw std::invalid_argument("bad quote offset");
+            offset = n;
+            list.remove_prefix(colon+1);
+        }
+        name = list.substr(0, list.find('\n'));
+        list.remove_prefix(name.size());
+        if (pinned) {
+            if (list.empty()) throw std::invalid_argument("missing quote");
+            list.remove_prefix(1);
+            literal = list.substr(0, list.find('\n'));
+            field(literal);
+            list.remove_prefix(literal.size());
+        }
+    }
+
+    Text read(const Record& record, const std::vector<Id>& inputs, std::size_t index) const {
+        if (!offset) {
+            field(record.text);
+            return record.text;
+        }
+        if (index >= inputs.size() || inputs[index] != record.id || !matches(record.text, *offset, literal))
+            throw std::invalid_argument("quote does not match its source");
+        return literal;
+    }
+};
+
 // The lookup returns pointers into one immutable view. Only the copied
 // proof survives the read lock. No additional index or journal format.
 enum class Detail { proof, summary };
@@ -85,34 +169,37 @@ Resolution follow(Revision at, Text scope, Text subject, const std::vector<std::
         }
         if (!rule) { result.status = "missing"; break; }
         Text list = rule->text;
-        if (!list.starts_with(marker)) throw std::invalid_argument("invalid relation declaration");
-        list.remove_prefix(marker.size());
+        const bool pinned = list.starts_with(quoted);
+        if (!pinned && !list.starts_with(marker)) throw std::invalid_argument("invalid relation declaration");
+        list.remove_prefix(pinned ? quoted.size() : marker.size());
         std::set<Text> seen;
         Text value;
         do {
-            auto end = list.find('\n');
-            const auto name = list.substr(0, end);
-            source(name, seen);
+            const Source item(list, pinned);
+            source(item.name, seen);
             if (!remaining) throw std::invalid_argument("resolution exceeds 100 evidence records");
             --remaining;
-            std::string address(name);
+            std::string address(item.name);
             const auto* record = lookup(address);
+            Text reported;
             if (!record) {
                 if (result.status != "conflict") result.status = "missing";
             } else {
-                field(record->text);
-                if (value.empty()) value = record->text;
-                else if (value != record->text) result.status = "conflict";
+                reported = item.read(*record, rule->inputs, seen.size()-1);
+                if (value.empty()) value = reported;
+                else if (value != reported) result.status = "conflict";
             }
             if constexpr (detail == Detail::proof) {
                 const Id source_id = record ? record->id : 0;
                 include(address, source_id);
                 auto& reports = result.steps.back().reports;
-                reports.push_back({source_id, std::move(address), record ? record->text : std::string{}});
+                reports.push_back({source_id, std::move(address), std::string(reported), item.offset});
             }
-            if (end == Text::npos) break;
-            list.remove_prefix(end+1);
+            if (list.empty()) break;
+            list.remove_prefix(1);
         } while (true);
+        if (pinned && seen.size() != rule->inputs.size())
+            throw std::invalid_argument("wrong number of quote inputs");
         if (result.status != "resolved") break;
         subject = value;
     }

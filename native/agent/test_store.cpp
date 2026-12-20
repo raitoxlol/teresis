@@ -102,6 +102,30 @@ int main() {
         assert(disagreement.status == "conflict" && !disagreement.value && !disagreement.inputs);
         assert(disagreement.steps.size() == 1 && disagreement.steps.front().reports.size() == 2);
     }
+    {
+        // Byte anchors are local to the visible slice but their positions
+        // in the proof are absolute. They cannot split a UTF-8 character.
+        const std::string prefix = "前日\n";
+        const std::string body = "Meet in Zürich.";
+        Store db(std::string(directory) + "/quotes.agent");
+        const auto notes = db.commit({"write", "notes", "main", "", "", 0,
+            {Entry{"day:1", prefix+body, {}, {}, false}, Entry{"day:2", "Visit Zürich.", {}, {}, false}}});
+        const Passage hit{notes.ids[0], "day:1", body, prefix.size(), prefix.size()+body.size()};
+        for (const auto& bad : {"前日", "\xc3", "\xbc"}) {
+            try { hit.quote(bad); assert(false); } catch (const std::invalid_argument&) {}
+        }
+        const auto rule = Entry::quoted_relation("trip", "meeting", "place",
+            {hit.quote("Zürich"), db.get("main", "day:2").quote("Zürich", 6)});
+        const auto saved = db.commit({"write", "rule", "main", "", "", 0, {rule}});
+        const auto proof = db.resolve("main", "trip", "meeting", {"place"});
+        assert(proof.value == "Zürich" && proof.inputs && proof.inputs->size() == 3);
+        assert(proof.steps[0].reports[0].offset == prefix.size()+8);
+        const auto before = db.resolve_many("main", "trip", {"meeting"}, {"place"});
+        db.commit({"write", "again", "main", "", "", 0, {Entry{"day:1", prefix+body, {}, {}, false}}});
+        const auto after = db.refresh("main", before);
+        assert(after.changed(0) && !after.value(0));
+        assert(db.resolve("main", "trip", "meeting", {"place"}, saved.revision).value == proof.value);
+    }
     std::vector<Record> initial;
     {
         Store store(path);

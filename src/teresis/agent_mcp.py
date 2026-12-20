@@ -132,7 +132,8 @@ the identical call. A retry returns the original result. Sync again before relyi
             data = dict(revision=proof.revision, status=proof.status, value=proof.value,
                         keys=proof.keys, inputs=proof.inputs,
                         steps=[dict(subject=s.subject, relation=s.relation, key=s.key, id=s.id,
-                                    reports=[dict(key=r.key, id=r.id, text=_text(r.text) if r.id else "")
+                                    reports=[dict(key=r.key, id=r.id, text=_text(r.text) if r.id else "",
+                                                  offset=r.offset)
                                              for r in s.reports])
                                for s in proof.steps])
         elif name == "memory_interval":

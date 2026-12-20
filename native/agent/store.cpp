@@ -737,6 +737,17 @@ Entry Entry::relation(const std::string& scope, const std::string& subject, cons
                       const std::vector<std::string>& sources) {
     return claims::declare(scope, subject, relation, sources);
 }
+Entry Entry::quoted_relation(const std::string& scope, const std::string& subject, const std::string& relation,
+                             const std::vector<Report>& quotes) {
+    return claims::cite(scope, subject, relation, quotes);
+}
+Report Record::quote(const std::string& value, std::optional<std::size_t> offset) const {
+    return claims::quote(id, key, text, 0, value, offset);
+}
+Report Passage::quote(const std::string& value, std::optional<std::size_t> position) const {
+    require(offset <= source_bytes && text.size() <= source_bytes-offset, "invalid passage");
+    return claims::quote(id, key, text, offset, value, position);
+}
 
 Resolution Store::resolve(const std::string& branch, const std::string& scope, const std::string& subject,
                           const std::vector<std::string>& path, Revision rev) {

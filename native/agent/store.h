@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -9,6 +10,12 @@ namespace teresis::agent {
 using Revision = std::uint64_t;
 using Id = std::uint32_t;
 
+struct Report {
+    Id id;
+    std::string key, text;
+    // Absolute UTF-8 byte offset for a pinned quote. Empty for a whole record.
+    std::optional<std::size_t> offset;
+};
 struct Entry {
     std::string key, text;
     std::vector<Id> inputs;
@@ -17,6 +24,8 @@ struct Entry {
 
     static Entry relation(const std::string& scope, const std::string& subject, const std::string& relation,
                           const std::vector<std::string>& sources);
+    static Entry quoted_relation(const std::string& scope, const std::string& subject, const std::string& relation,
+                                 const std::vector<Report>& quotes);
 };
 struct Command {
     std::string op, request, branch = "main", session, target;
@@ -28,11 +37,13 @@ struct Record {
     std::string key, text;
     std::vector<Id> inputs;
     double score = 0;
+    Report quote(const std::string& value, std::optional<std::size_t> offset = {}) const;
 };
 struct Passage {
     Id id;
     std::string key, text;
     std::size_t offset, source_bytes;
+    Report quote(const std::string& value, std::optional<std::size_t> position = {}) const;
 };
 struct Event {
     Id id;
@@ -59,10 +70,6 @@ struct Timeline {
     // An incomplete list must never look like the evidence for the whole count.
     std::optional<std::vector<Event>> events{std::in_place};
     std::optional<EventDelta> delta;
-};
-struct Report {
-    Id id;
-    std::string key, text;
 };
 struct Step {
     Id id;
