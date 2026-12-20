@@ -1,5 +1,5 @@
 #include "checkpoint.h"
-#include "ranking.h"
+#include "passages.h"
 #include "work.h"
 #include <shared_mutex>
 
@@ -752,6 +752,38 @@ std::vector<Suggestion> Store::suggest(const std::string& branch, const std::str
         return out;
     });
 }
+std::vector<Passage> Store::passages(const std::string& branch, const std::string& query,
+                                      std::size_t k, std::size_t budget, Revision rev) {
+    auto& s = *impl_;
+    return s.transaction(false, [&] {
+        const auto view = s.branches.at(branch).at(s.horizon(rev));
+        std::vector<Passage> out;
+        if (!budget || !k || query.empty()) return out;
+        auto content = [&](teresis::Id id) -> Bytes { return s.docs.at(id - 1).record.text; };
+        const auto hits = rank(s.index, view, s.forms, content, query, std::min(k, budget));
+        if (hits.empty()) return out;
+        Focus focus(s.index, view, s.forms, query);
+        // Allocate short records first. Their unused share goes to longer
+        // records. Visit in rank order afterward for a deterministic reply.
+        std::vector<std::pair<std::size_t, std::size_t>> sizes;
+        for (auto h : hits) sizes.emplace_back(content(h.id).size(), sizes.size());
+        std::sort(sizes.begin(), sizes.end());
+        std::vector<std::size_t> limits(hits.size());
+        auto remaining = hits.size();
+        for (auto [size, pos] : sizes) {
+            limits[pos] = std::min(size, budget / remaining);
+            budget -= limits[pos];
+            --remaining;
+        }
+        for (std::size_t i = 0; i < hits.size(); ++i) {
+            const auto& r = s.docs.at(hits[i].id - 1).record;
+            auto [offset, length] = focus.select(r.text, limits[i]);
+            if (length) out.push_back({r.id, r.key, r.text.substr(offset, length), offset, r.text.size()});
+        }
+        return out;
+    });
+}
+
 std::vector<Record> Store::search(const std::string& branch, const std::string& text,
                                   const std::vector<float>& vector, std::size_t k, Revision rev,
                                   bool expanded, const std::string& model) {

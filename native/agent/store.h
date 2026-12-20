@@ -26,6 +26,11 @@ struct Record {
     std::vector<Id> inputs;
     double score = 0;
 };
+struct Passage {
+    Id id;
+    std::string key, text;
+    std::size_t offset, source_bytes;
+};
 struct Suggestion {
     std::string key;
     Id id;
@@ -64,6 +69,8 @@ public:
     Record get(const std::string& branch, const std::string& key, Revision as_of = 0);
     std::vector<Suggestion> suggest(const std::string& branch, const std::string& key,
                                     std::size_t k = 5, Revision as_of = 0);
+    std::vector<Passage> passages(const std::string& branch, const std::string& query,
+                                  std::size_t k, std::size_t budget, Revision as_of = 0);
     std::vector<Record> search(const std::string& branch, const std::string& text,
                                const std::vector<float>& vector, std::size_t k, Revision as_of = 0,
                                bool expanded = false, const std::string& model = {});

@@ -371,6 +371,9 @@ class StoreTests(unittest.TestCase):
 
         self.store.write("seed", [Entry("city", "Oslo")])
         self.assertEqual(tool("find", query="oslo")["structuredContent"]["keys"], ["city"])
+        preview = tool("passages", query="oslo")["structuredContent"]["passages"]
+        self.assertEqual(preview, [dict(key="city", id=1, text="Oslo", offset=0, source_bytes=4)])
+        self.assertEqual(tool("sync")["structuredContent"]["receipt"], 0)
         first = tool("read", request="observe", version=1, keys=["city", "plan"])["structuredContent"]
         self.store.write("move", [Entry("city", "Bergen")])
         args = dict(request="plan-1", key="plan", text="use Oslo", receipt=first["receipt"], inputs=[])
@@ -390,6 +393,50 @@ class StoreTests(unittest.TestCase):
         learned = tool("work", request="task", version=version, keys=["city", "plan"])
         self.assertFalse(learned["isError"])
         self.assertEqual(tool("suggest", key="city")["structuredContent"]["suggestions"][0]["key"], "plan")
+
+    def test_native_passages_need_no_model(self):
+        class Offline:
+            name = "offline"
+
+            def embed(self, _):
+                raise AssertionError("unexpected model call")
+
+        text = "No news. " * 50 + "Café Zürich opens on Monday. " + "No news. " * 50
+        db = self.store
+        old = db.write("seed", [Entry("cafe", text)]).revision
+        db.fork("fork", "branch")
+        db.write("change", [Entry("cafe", "The cafe is closed.")])
+        db.checkpoint()
+        with AgentStore(self.path, embedder=Offline()) as other:
+            hit = other.passages("cafe zurich", budget=32, at=old)[0]
+            self.assertEqual(hit.text, "Café Zürich opens on Monday.")
+            self.assertEqual(hit.offset, len(("No news. " * 50).encode()))
+            self.assertEqual(other.passages("cafe")[0].text, "The cafe is closed.")
+        self.assertEqual(self.open("branch").passages("cafe", budget=32)[0].text, hit.text)
+        db.compact(keep_revisions=10)
+        self.assertEqual(db.passages("cafe", at=old, budget=32)[0].id, hit.id)
+        self.assertEqual(db.passages("cafe", budget=0), [])
+        self.assertEqual(db.passages("cafe", k=0), [])
+        with self.assertRaises(ValueError):
+            db.passages("cafe", budget=-1)
+
+    def test_native_passage_limits_and_sources(self):
+        rng = random.Random(774)
+        words = ["tea", "coffee", "界", "❤️", "São", "café", "🍵", "water.", "coffee?"]
+        docs = ["tea " + " ".join(rng.choices(words, k=rng.randrange(5, 95))) for _ in range(25)]
+        db = self.store
+        db.write("import", [Entry(str(i), text) for i, text in enumerate(docs)])
+        for limit in range(0, 600, 3):
+            query = "tea " + rng.choice(words)
+            hits = db.passages(query, k=8, budget=limit)
+            order = [h.key for h in db.recall(query, k=8)]
+            keys = [h.key for h in hits]
+            self.assertEqual(keys, [k for k in order if k in keys])
+            self.assertLessEqual(sum(len(h.text.encode()) for h in hits), limit)
+            for h in hits:
+                raw = docs[int(h.key)].encode()
+                self.assertTrue(h.text and raw.startswith(h.text.encode(), h.offset))
+                self.assertEqual(len(raw), h.source_bytes)
 
     def test_expansion_equivalence(self):
         from teresis.mmap_store import MmapStore

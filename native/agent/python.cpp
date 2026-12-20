@@ -22,6 +22,12 @@ void bind_agent(py::module_& m) {
         .def_readonly("text", &Record::text)
         .def_readonly("inputs", &Record::inputs)
         .def_readonly("score", &Record::score);
+    py::class_<Passage>(m, "AgentPassage")
+        .def_readonly("id", &Passage::id)
+        .def_readonly("key", &Passage::key)
+        .def_readonly("text", &Passage::text)
+        .def_readonly("offset", &Passage::offset)
+        .def_readonly("source_bytes", &Passage::source_bytes);
     py::class_<Suggestion>(m, "AgentSuggestion")
         .def_readonly("key", &Suggestion::key)
         .def_readonly("id", &Suggestion::id)
@@ -63,5 +69,6 @@ void bind_agent(py::module_& m) {
         .def("get", &Store::get, Release{})
         .def("status", &Store::status, Release{})
         .def("suggest", &Store::suggest, Release{})
+        .def("passages", &Store::passages, Release{})
         .def("search", &Store::search, Release{});
 }
