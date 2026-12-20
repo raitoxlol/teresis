@@ -116,7 +116,12 @@ int main() {
         }
         const auto rule = Entry::quoted_relation("trip", "meeting", "place",
             {hit.quote("Zürich"), db.get("main", "day:2").quote("Zürich", 6)});
-        const auto saved = db.commit({"write", "rule", "main", "", "", 0, {rule}});
+        const Command cite{"write", "rule", "main", "", "", 0, {rule}};
+        auto wrong = cite;
+        wrong.entries[0].text.back() = 'x';
+        try { db.commit(wrong); assert(false); } catch (const std::invalid_argument&) {}
+        assert(db.resolve("main", "trip", "meeting", {"place"}).status == "missing");
+        const auto saved = db.commit(cite);
         const auto proof = db.resolve("main", "trip", "meeting", {"place"});
         assert(proof.value == "Zürich" && proof.inputs && proof.inputs->size() == 3);
         assert(proof.steps[0].reports[0].offset == prefix.size()+8);
@@ -124,6 +129,7 @@ int main() {
         db.commit({"write", "again", "main", "", "", 0, {Entry{"day:1", prefix+body, {}, {}, false}}});
         const auto after = db.refresh("main", before);
         assert(after.changed(0) && !after.value(0));
+        assert(db.commit(cite).revision == saved.revision);
         assert(db.resolve("main", "trip", "meeting", {"place"}, saved.revision).value == proof.value);
     }
     std::vector<Record> initial;

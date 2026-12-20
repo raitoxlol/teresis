@@ -248,7 +248,7 @@ struct Store::Impl {
 
     // All logical checks precede the first write. Replaying the same command
     // reconstructs the same IDs, branch roots and outstanding corrections.
-    Plan plan(const Command& c) const {
+    Plan plan(const Command& c, bool appending = false) const {
         name(c.request); name(c.branch);
         const auto& b = branches.at(c.branch);
         const auto& s = session(c.branch, c.session);
@@ -350,6 +350,13 @@ struct Store::Impl {
             for (Id input : e.inputs) {
                 require(input && contains(view, input) && !p.removed.contains(input), "stale or foreign input");
                 if (guarded) require(s.seen.contains(doc(input).record.key), "input was not observed");
+            }
+            // Validate submitted quotes after receipt and liveness checks.
+            // Replaying older journals must not impose new constraints.
+            if (appending && e.key.starts_with(claims::prefix) && e.text.starts_with(claims::quoted)) {
+                claims::sources(e.text, e.inputs, [&](const claims::Source& source, std::size_t i) {
+                    source.read(doc(e.inputs[i]).record, e.inputs, i);
+                });
             }
         }
         return p;
@@ -681,7 +688,7 @@ Result Store::commit(const Command& c) {
             s.journal.flush();
             return old.result;
         }
-        const auto p = s.plan(c);
+        const auto p = s.plan(c, true);
         const auto seq = s.journal.next();
         try {
             auto offset = s.journal.append(body);

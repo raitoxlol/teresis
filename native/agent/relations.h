@@ -135,11 +135,30 @@ struct Source {
             field(record.text);
             return record.text;
         }
-        if (index >= inputs.size() || inputs[index] != record.id || !matches(record.text, *offset, literal))
+        if (index >= inputs.size() || inputs[index] != record.id || record.key != name ||
+            !matches(record.text, *offset, literal))
             throw std::invalid_argument("quote does not match its source");
         return literal;
     }
 };
+
+template<class Visit>
+void sources(Text list, const std::vector<Id>& inputs, Visit visit) {
+    const bool pinned = list.starts_with(quoted);
+    if (!pinned && !list.starts_with(marker)) throw std::invalid_argument("invalid relation declaration");
+    list.remove_prefix(pinned ? quoted.size() : marker.size());
+    std::set<Text> seen;
+    do {
+        const Source item(list, pinned);
+        source(item.name, seen);
+        if (pinned && seen.size() > inputs.size()) throw std::invalid_argument("missing quote input");
+        visit(item, seen.size()-1);
+        if (list.empty()) break;
+        list.remove_prefix(1);
+    } while (true);
+    if (pinned && seen.size() != inputs.size())
+        throw std::invalid_argument("wrong number of quote inputs");
+}
 
 // The lookup returns pointers into one immutable view. Only the copied
 // proof survives the read lock. No additional index or journal format.
@@ -168,15 +187,8 @@ Resolution follow(Revision at, Text scope, Text subject, const std::vector<std::
             result.steps.push_back({id, std::move(k), std::string(subject), relation, {}});
         }
         if (!rule) { result.status = "missing"; break; }
-        Text list = rule->text;
-        const bool pinned = list.starts_with(quoted);
-        if (!pinned && !list.starts_with(marker)) throw std::invalid_argument("invalid relation declaration");
-        list.remove_prefix(pinned ? quoted.size() : marker.size());
-        std::set<Text> seen;
         Text value;
-        do {
-            const Source item(list, pinned);
-            source(item.name, seen);
+        sources(rule->text, rule->inputs, [&](const Source& item, std::size_t index) {
             if (!remaining) throw std::invalid_argument("resolution exceeds 100 evidence records");
             --remaining;
             std::string address(item.name);
@@ -185,7 +197,7 @@ Resolution follow(Revision at, Text scope, Text subject, const std::vector<std::
             if (!record) {
                 if (result.status != "conflict") result.status = "missing";
             } else {
-                reported = item.read(*record, rule->inputs, seen.size()-1);
+                reported = item.read(*record, rule->inputs, index);
                 if (value.empty()) value = reported;
                 else if (value != reported) result.status = "conflict";
             }
@@ -195,11 +207,7 @@ Resolution follow(Revision at, Text scope, Text subject, const std::vector<std::
                 auto& reports = result.steps.back().reports;
                 reports.push_back({source_id, std::move(address), std::string(reported), item.offset});
             }
-            if (list.empty()) break;
-            list.remove_prefix(1);
-        } while (true);
-        if (pinned && seen.size() != rule->inputs.size())
-            throw std::invalid_argument("wrong number of quote inputs");
+        });
         if (result.status != "resolved") break;
         subject = value;
     }

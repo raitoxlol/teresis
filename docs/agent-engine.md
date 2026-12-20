@@ -91,7 +91,7 @@ session. Keep those together with the revision.
 Which person should an agent contact about search? In this project the
 catalog and the handoff must agree on the team. The team's rotation then
 names the person. Declare those relationships once in a trusted import.
-Each source key holds one value. A lookup checks **every** declared
+Here each source key holds one value. A lookup checks **every** declared
 source at one journal revision. It stops on a missing record or a
 disagreement, even if most reports agree.
 
@@ -157,6 +157,64 @@ path of 1–50 steps. It allows up to 100 records visited in total including
 each declaration and repeated visits. Oversized or malformed declarations
 fail the call. MCP also applies its normal text checks. The journal format,
 ordinary search and existing write checks stay the same.
+
+### Cite words in a longer note
+
+An importer can point to an exact phrase in the original message.
+In this example the importer knows which sentence assigns the work.
+Teresis checks the words and keeps the source, its ID and the position.
+
+```python
+from teresis.agent_store import AgentStore, Entry
+
+with AgentStore("notes.agent") as db:
+    db.write("import", [Entry("chat/1", "The design team owns search.\nAsk them first.")])
+    note = db.get("chat/1")
+    owner = Entry.quoted_relation("ops", "search", "owner", [note.quote("design")])
+    db.write("assign", [owner])
+    proof = db.resolve("ops", "search", ["owner"])
+    assert proof.value == "design"
+    assert proof.steps[0].reports[0].offset == 4
+
+    # This edit also invalidates any conclusion published with proof.inputs.
+    db.write("edit", [Entry("chat/1", "The runtime team owns search.")])
+    assert db.resolve("ops", "search", ["owner"]).status == "missing"
+    assert db.resolve("ops", "search", ["owner"], at=proof.revision).value == "design"
+```
+
+Use a fresh journal. A record or a search excerpt can supply a quote.
+If the phrase occurs more than once in the visible text, specify
+`note.quote("design", offset=4)`. Positions count UTF-8 bytes from the
+start of the **original record**, even for a clipped excerpt. Hidden
+bytes cannot be quoted. The importer chooses the phrase and its meaning.
+A verbatim quote can be misleading or irrelevant.
+
+Use one quote per distinct record key. Each quote must meet the
+single-line value limit. Multiple sources must still agree. A quote
+pins its exact source version. Editing even an unrelated sentence
+retires the declaration until the importer checks the new record
+and writes a new declaration. For a regular agent session, observe
+the source keys and declaration key and use `publish` with a current
+receipt. The declaration's `inputs` already name the sources. Hermes
+receives the quoted text and byte offset in `memory_resolve`. An
+offset of `null` means the report covers the entire source.
+
+To save a quote from Hermes, use the native agent server.
+
+1. Call `memory_resolve` with one relation. Its first step gives the
+   declaration key even when it is missing. Replacing a declaration
+   replaces its **entire** list of sources.
+2. Sync and read that key and every source with `memory_read`. Check
+   the latest records. Keep every required source, including dissent.
+3. Call `memory_cite` with a new `request`, the latest `receipt`,
+   `scope`, `subject`, a single `relation` and an array of `quotes`.
+   Each quote gives the original `key` and `id`, the exact `text`
+   and the absolute byte `offset`. The encoded declaration, including
+   keys and offsets, must fit the server's 4,000 character limit.
+4. Resolve again to see whether the sources agree. The engine checks
+   each quote before committing the group. A stale input or an invented
+   quote makes the whole write fail. A disagreement can be recorded and
+   returns `conflict`.
 
 ### Check many decisions after an update
 

@@ -8,6 +8,8 @@ using namespace teresis::agent;
 void bind_agent(py::module_& m) {
     using Release = py::call_guard<py::gil_scoped_release>;
     py::class_<Report>(m, "AgentReport")
+        .def(py::init<Id, std::string, std::string, std::size_t>(),
+             py::arg("id"), py::arg("key"), py::arg("text"), py::arg("offset"))
         .def_readonly("id", &Report::id)
         .def_readonly("key", &Report::key)
         .def_readonly("text", &Report::text)

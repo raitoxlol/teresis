@@ -670,6 +670,27 @@ class StoreTests(unittest.TestCase):
             input=json.dumps(msg) + "\n", text=True, capture_output=True, check=True)
         return json.loads(process.stdout)["result"]
 
+    def test_stdio_resolution_from_a_cited_note_survives_restart_and_retires_after_an_edit(self):
+        tool = self.stdio_tool
+        note, = self.store.write("seed", [Entry("chat/1", "Owner: Ari.")]).ids
+        lookup = dict(scope="ops", subject="search", relations=["contact"])
+        key, = tool("resolve", **lookup)["structuredContent"]["keys"]
+        version = tool("sync")["structuredContent"]["version"]
+        read = tool("read", request="read", version=version, keys=[key, "chat/1"])
+        quote = dict(key="chat/1", id=note, text="Ari", offset=7)
+        args = dict(request="claim", receipt=read["structuredContent"]["receipt"], scope="ops",
+                    subject="search", relation="contact", quotes=[quote])
+        invented = {**args, "quotes": [{**quote, "text": "Kai"}]}
+        self.assertTrue(tool("cite", **invented)["isError"])
+        saved = tool("cite", **args)["structuredContent"]
+        proof = tool("resolve", **lookup)["structuredContent"]
+        self.assertEqual((proof["value"], proof["inputs"]), ("Ari", saved["saved"]+[note]))
+        self.assertEqual(proof["steps"][0]["reports"], [quote])
+        self.store.write("edit", [Entry("chat/1", "Owner: Kai.")])
+        self.assertEqual(tool("cite", **args)["structuredContent"], saved)
+        self.assertEqual(tool("resolve", **lookup)["structuredContent"]["status"], "missing")
+        self.assertIn(key, {r["now"]["key"] for r in tool("sync")["structuredContent"]["corrections"]})
+
     def test_stdio_corrected_interval_cannot_be_published_with_an_old_receipt(self):
         tool = self.stdio_tool
         left, right = "rollout/start", "rollout/end"

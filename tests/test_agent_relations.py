@@ -147,7 +147,50 @@ class RelationTests(unittest.TestCase):
         db.write("gone", [Entry("B", erase=True)])
         self.assertEqual(db.resolve(*self.query).status, "missing")
 
-    def test_corrupt_quotes_cannot_become_answers_or_be_cached(self):
+    def test_mcp_citation_requires_a_receipt_and_survives_retries_after_edits(self):
+        db = self.db
+        db.write("import", [Entry("chat/1", "Owner: Ari"), Entry("chat/2", "Ask Jo.")])
+        server = AgentServer(db, "reader")
+        query = dict(scope="ops", subject="search", relations=["contact"])
+        preview = server.call_tool("memory_resolve", query)[1]
+        key, = preview["keys"]
+        self.assertEqual(preview["status"], "missing")
+        fields = dict(request="cite", scope="ops", subject="search", relation="contact")
+        a = dict(id=1, key="chat/1", text="Ari", offset=7)
+        b = dict(id=2, key="chat/2", text="Jo", offset=4)
+
+        def read(label, keys):
+            state = server.call_tool("memory_sync", {})[1]
+            args = dict(version=state["version"], request=label, keys=keys)
+            return server.call_tool("memory_read", args)[1]["receipt"]
+
+        fields["receipt"] = read("source", ["chat/1"])
+        with self.assertRaisesRegex(ValueError, "destination"):
+            server.call_tool("memory_cite", dict(**fields, quotes=[a]))
+        fields["receipt"] = read("dest", [key])
+        with self.assertRaisesRegex(ValueError, "not observed"):
+            server.call_tool("memory_cite", dict(**fields, quotes=[a, b]))
+        fields["receipt"] = read("other", ["chat/2"])
+        for row in ({}, {**a, "id": True}, {**a, "offset": False}, {**a, "offset": 5},
+                    {**a, "text": "Jo"}, {**a, "key": "chat/2"}, {**a, "id": 2}, {**a, "x": 3}):
+            with self.assertRaises(ValueError):
+                server.call_tool("memory_cite", dict(**fields, quotes=[row]))
+        self.assertEqual(db.get(key).id, 0)
+        command = dict(**fields, quotes=[a, b])
+        saved = server.call_tool("memory_cite", command)[1]
+        conflict = server.call_tool("memory_resolve", query)[1]
+        self.assertEqual((conflict["status"], conflict["value"]), ("conflict", None))
+        self.assertEqual(conflict["steps"][0]["reports"], [a, b])
+        self.open().write("update", [Entry("chat/1", "Owner: Jo")])
+        same = AgentServer(self.open(), "reader")
+        self.assertEqual(same.call_tool("memory_cite", command)[1], saved)
+        self.assertEqual(same.call_tool("memory_resolve", query)[1]["status"], "missing")
+        with self.assertRaisesRegex(ValueError, "different arguments"):
+            same.call_tool("memory_cite", {**command, "quotes": [a]})
+        with self.assertRaisesRegex(ValueError, "pending corrections"):
+            same.call_tool("memory_cite", {**command, "request": "stale"})
+
+    def test_corrupt_quotes_cannot_be_committed(self):
         db = self.db
         db.write("seed", [Entry("one", "Choose design."), Entry("two", "design")])
         a, b = db.get("one"), db.get("two")
@@ -158,11 +201,10 @@ class RelationTests(unittest.TestCase):
             (text.replace("7:", ":"), [a.id]), (text.replace("7:", "-1:"), [a.id]),
             (text.replace("7:", "1"*25+":"), [a.id]), (text.rsplit("\n", 1)[0], [a.id]), (text+"\n", [a.id])
         ]):
-            db.write(str(i), [Entry(rule.key, body, inputs)])
             with self.assertRaises(ValueError):
-                db.resolve(*self.query)
-            with self.assertRaises(ValueError):
-                db.resolve_many("ops", ["search"], ["owner"])
+                db.write(str(i), [Entry("other", "part"), Entry(rule.key, body, inputs)])
+            self.assertEqual(db.get("other").id, 0)
+            self.assertEqual(db.resolve(*self.query).status, "missing")
 
     def test_branch_and_compaction(self):
         db = self.db
