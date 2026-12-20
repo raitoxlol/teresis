@@ -1,0 +1,310 @@
+{
+  "sqlite": {
+    "quality": {
+      "astropy/astropy": {
+        "issues": 22,
+        "first": 7,
+        "any5": 15,
+        "all5": 13
+      },
+      "total": {
+        "issues": 500,
+        "first": 142,
+        "any5": 286,
+        "all5": 246
+      },
+      "django/django": {
+        "issues": 231,
+        "first": 76,
+        "any5": 150,
+        "all5": 129
+      },
+      "matplotlib/matplotlib": {
+        "issues": 34,
+        "first": 6,
+        "any5": 16,
+        "all5": 14
+      },
+      "mwaskom/seaborn": {
+        "issues": 2,
+        "first": 1,
+        "any5": 2,
+        "all5": 1
+      },
+      "pallets/flask": {
+        "issues": 1,
+        "first": 0,
+        "any5": 0,
+        "all5": 0
+      },
+      "psf/requests": {
+        "issues": 8,
+        "first": 1,
+        "any5": 6,
+        "all5": 6
+      },
+      "pydata/xarray": {
+        "issues": 22,
+        "first": 2,
+        "any5": 7,
+        "all5": 5
+      },
+      "pylint-dev/pylint": {
+        "issues": 10,
+        "first": 3,
+        "any5": 6,
+        "all5": 3
+      },
+      "pytest-dev/pytest": {
+        "issues": 19,
+        "first": 6,
+        "any5": 10,
+        "all5": 10
+      },
+      "scikit-learn/scikit-learn": {
+        "issues": 32,
+        "first": 12,
+        "any5": 23,
+        "all5": 22
+      },
+      "sphinx-doc/sphinx": {
+        "issues": 44,
+        "first": 8,
+        "any5": 17,
+        "all5": 12
+      },
+      "sympy/sympy": {
+        "issues": 75,
+        "first": 20,
+        "any5": 34,
+        "all5": 31
+      }
+    },
+    "forward": {
+      "update": {
+        "total_s": 60.273026638000005,
+        "p50_ms": 75.974662,
+        "p95_ms": 390.917248,
+        "p99_ms": 740.183667
+      },
+      "search": {
+        "total_s": 35.981808631,
+        "p50_ms": 54.576086,
+        "p95_ms": 184.828569,
+        "p99_ms": 323.425382
+      }
+    },
+    "revisit": {
+      "update": {
+        "total_s": 67.59648820199999,
+        "p50_ms": 88.240054,
+        "p95_ms": 389.559818,
+        "p99_ms": 678.068325
+      },
+      "search": {
+        "total_s": 47.524818812,
+        "p50_ms": 65.686157,
+        "p95_ms": 266.143678,
+        "p99_ms": 492.495159
+      }
+    }
+  },
+  "snapshots": {
+    "quality": {
+      "astropy/astropy": {
+        "issues": 22,
+        "first": 7,
+        "any5": 15,
+        "all5": 13
+      },
+      "total": {
+        "issues": 500,
+        "first": 142,
+        "any5": 286,
+        "all5": 246
+      },
+      "django/django": {
+        "issues": 231,
+        "first": 76,
+        "any5": 150,
+        "all5": 129
+      },
+      "matplotlib/matplotlib": {
+        "issues": 34,
+        "first": 6,
+        "any5": 16,
+        "all5": 14
+      },
+      "mwaskom/seaborn": {
+        "issues": 2,
+        "first": 1,
+        "any5": 2,
+        "all5": 1
+      },
+      "pallets/flask": {
+        "issues": 1,
+        "first": 0,
+        "any5": 0,
+        "all5": 0
+      },
+      "psf/requests": {
+        "issues": 8,
+        "first": 1,
+        "any5": 6,
+        "all5": 6
+      },
+      "pydata/xarray": {
+        "issues": 22,
+        "first": 2,
+        "any5": 7,
+        "all5": 5
+      },
+      "pylint-dev/pylint": {
+        "issues": 10,
+        "first": 3,
+        "any5": 6,
+        "all5": 3
+      },
+      "pytest-dev/pytest": {
+        "issues": 19,
+        "first": 6,
+        "any5": 10,
+        "all5": 10
+      },
+      "scikit-learn/scikit-learn": {
+        "issues": 32,
+        "first": 12,
+        "any5": 23,
+        "all5": 22
+      },
+      "sphinx-doc/sphinx": {
+        "issues": 44,
+        "first": 8,
+        "any5": 17,
+        "all5": 12
+      },
+      "sympy/sympy": {
+        "issues": 75,
+        "first": 20,
+        "any5": 34,
+        "all5": 31
+      }
+    },
+    "forward": {
+      "update": {
+        "total_s": 17.965361381999998,
+        "p50_ms": 19.897176,
+        "p95_ms": 128.645025,
+        "p99_ms": 206.135844
+      },
+      "search": {
+        "total_s": 0.311937226,
+        "p50_ms": 0.498728,
+        "p95_ms": 1.477002,
+        "p99_ms": 2.261871
+      }
+    },
+    "revisit": {
+      "update": {
+        "total_s": 0.00036302000000000003,
+        "p50_ms": 0.000677,
+        "p95_ms": 0.001342,
+        "p99_ms": 0.001542
+      },
+      "search": {
+        "total_s": 0.309919442,
+        "p50_ms": 0.452325,
+        "p95_ms": 1.487424,
+        "p99_ms": 2.152047
+      }
+    }
+  },
+  "current": {
+    "quality": {
+      "astropy/astropy": {
+        "issues": 22,
+        "first": 6,
+        "any5": 15,
+        "all5": 13
+      },
+      "total": {
+        "issues": 500,
+        "first": 130,
+        "any5": 313,
+        "all5": 277
+      },
+      "django/django": {
+        "issues": 231,
+        "first": 61,
+        "any5": 156,
+        "all5": 141
+      },
+      "matplotlib/matplotlib": {
+        "issues": 34,
+        "first": 6,
+        "any5": 19,
+        "all5": 16
+      },
+      "mwaskom/seaborn": {
+        "issues": 2,
+        "first": 1,
+        "any5": 2,
+        "all5": 1
+      },
+      "pallets/flask": {
+        "issues": 1,
+        "first": 0,
+        "any5": 0,
+        "all5": 0
+      },
+      "psf/requests": {
+        "issues": 8,
+        "first": 2,
+        "any5": 8,
+        "all5": 8
+      },
+      "pydata/xarray": {
+        "issues": 22,
+        "first": 3,
+        "any5": 10,
+        "all5": 8
+      },
+      "pylint-dev/pylint": {
+        "issues": 10,
+        "first": 3,
+        "any5": 6,
+        "all5": 3
+      },
+      "pytest-dev/pytest": {
+        "issues": 19,
+        "first": 6,
+        "any5": 10,
+        "all5": 8
+      },
+      "scikit-learn/scikit-learn": {
+        "issues": 32,
+        "first": 12,
+        "any5": 23,
+        "all5": 23
+      },
+      "sphinx-doc/sphinx": {
+        "issues": 44,
+        "first": 9,
+        "any5": 18,
+        "all5": 14
+      },
+      "sympy/sympy": {
+        "issues": 75,
+        "first": 21,
+        "any5": 46,
+        "all5": 42
+      }
+    }
+  },
+  "ranking_differences": [],
+  "exact_hits_and_scores": 500,
+  "distinct_versions": 59035,
+  "file_appearances": 837380,
+  "current_only_any5": 51,
+  "snapshots_only_any5": 24
+}

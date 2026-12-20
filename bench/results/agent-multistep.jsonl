@@ -1,0 +1,39 @@
+{"commit": "04bc9d4446561cae4a89e68cbbf54b38cae3fb64", "valid": true, "parent": 0, "reference": 20}
+{"commit": "04bc9d4446561cae4a89e68cbbf54b38cae3fb64", "ranking": "text", "windows": [361, 313, 25, 337, 265], "overlap": [true, true, false, true, true]}
+{"commit": "04bc9d4446561cae4a89e68cbbf54b38cae3fb64", "ranking": "vector", "windows": [193, 385, 265, 241, 25], "overlap": [false, true, true, false, false]}
+{"commit": "04bc9d4446561cae4a89e68cbbf54b38cae3fb64", "ranking": "hybrid", "windows": [25, 265, 193, 361, 313], "overlap": [false, true, false, true, true]}
+{"commit": "04bc9d4446561cae4a89e68cbbf54b38cae3fb64", "arm": "text", "turn": 1, "windows": [361, 313, 25, 337, 265], "outcome": "HTTPError", "seconds": 43.372}
+{"commit": "04bc9d4446561cae4a89e68cbbf54b38cae3fb64", "arm": "hybrid", "turn": 1, "windows": [25, 265, 193, 361, 313], "prompt": 1235, "generated": 160, "outcome": "invalid edit", "seconds": 44.048}
+{"commit": "04bc9d4446561cae4a89e68cbbf54b38cae3fb64", "arm": "hybrid", "turn": 2, "windows": [25, 265, 193, 361, 313], "prompt": 1250, "generated": 50, "outcome": "invalid edit", "seconds": 33.695}
+{"commit": "8fa436a7991766867c34aa7f30072f28cfa57556", "valid": true, "parent": 0, "reference": 8}
+{"commit": "8fa436a7991766867c34aa7f30072f28cfa57556", "ranking": "text", "windows": [241, 265, 865, 553, 193], "overlap": [false, true, true, false, false]}
+{"commit": "8fa436a7991766867c34aa7f30072f28cfa57556", "ranking": "vector", "windows": [265, 289, 241, 865, 313], "overlap": [true, false, false, true, false]}
+{"commit": "8fa436a7991766867c34aa7f30072f28cfa57556", "ranking": "hybrid", "windows": [265, 241, 865, 289, 553], "overlap": [true, false, true, false, false]}
+{"commit": "8fa436a7991766867c34aa7f30072f28cfa57556", "arm": "hybrid", "turn": 1, "windows": [265, 241, 865, 289, 553], "prompt": 1107, "generated": 59, "outcome": "failed tests", "seconds": 52.674}
+{"commit": "8fa436a7991766867c34aa7f30072f28cfa57556", "arm": "hybrid", "turn": 2, "windows": [265, 1033, 409, 1009, 457], "prompt": 1409, "generated": 55, "outcome": "invalid edit", "seconds": 39.516}
+{"commit": "8fa436a7991766867c34aa7f30072f28cfa57556", "arm": "text", "turn": 1, "windows": [241, 265, 865, 553, 193], "prompt": 1107, "generated": 81, "outcome": "failed tests", "seconds": 31.86}
+{"commit": "8fa436a7991766867c34aa7f30072f28cfa57556", "arm": "text", "turn": 2, "windows": [265, 241, 1033, 409, 553], "prompt": 1385, "generated": 81, "outcome": "failed tests", "seconds": 44.348}
+{"commit": "6b2ec893968b0e286da48de7dc3da60ffd9d8ec3", "valid": true, "parent": 0, "reference": 8}
+{"commit": "6b2ec893968b0e286da48de7dc3da60ffd9d8ec3", "ranking": "text", "windows": [25, 1, 49], "overlap": [true, false, false]}
+{"commit": "6b2ec893968b0e286da48de7dc3da60ffd9d8ec3", "ranking": "vector", "windows": [49, 1, 25], "overlap": [false, false, true]}
+{"commit": "6b2ec893968b0e286da48de7dc3da60ffd9d8ec3", "ranking": "hybrid", "windows": [25, 49, 1], "overlap": [true, false, false]}
+{"commit": "6b2ec893968b0e286da48de7dc3da60ffd9d8ec3", "arm": "text", "turn": 1, "windows": [25, 1, 49], "prompt": 1431, "generated": 160, "outcome": "invalid edit", "seconds": 76.72}
+{"commit": "6b2ec893968b0e286da48de7dc3da60ffd9d8ec3", "arm": "text", "turn": 2, "windows": [25, 1, 49], "prompt": 1446, "generated": 131, "outcome": "failed tests", "seconds": 62.701}
+{"commit": "6b2ec893968b0e286da48de7dc3da60ffd9d8ec3", "arm": "hybrid", "turn": 1, "windows": [25, 49, 1], "prompt": 1365, "generated": 46, "outcome": "failed tests", "seconds": 41.392}
+{"commit": "6b2ec893968b0e286da48de7dc3da60ffd9d8ec3", "arm": "hybrid", "turn": 2, "windows": [25, 49, 1], "prompt": 1577, "generated": 160, "outcome": "invalid edit", "seconds": 66.402}
+{"commit": "55d3b7f9e65159e8a7dd00db759744fbabe16e81", "valid": true, "parent": 0, "reference": 7}
+{"commit": "55d3b7f9e65159e8a7dd00db759744fbabe16e81", "ranking": "text", "windows": [673, 49, 841, 721, 817], "overlap": [true, false, false, false, false]}
+{"commit": "55d3b7f9e65159e8a7dd00db759744fbabe16e81", "ranking": "vector", "windows": [313, 97, 817, 721, 289], "overlap": [false, false, false, false, false]}
+{"commit": "55d3b7f9e65159e8a7dd00db759744fbabe16e81", "ranking": "hybrid", "windows": [817, 721, 313, 673, 49], "overlap": [false, false, false, true, false]}
+{"commit": "55d3b7f9e65159e8a7dd00db759744fbabe16e81", "arm": "hybrid", "turn": 1, "windows": [817, 721, 313, 673, 49], "prompt": 1297, "generated": 36, "outcome": "failed tests", "seconds": 65.379}
+{"commit": "55d3b7f9e65159e8a7dd00db759744fbabe16e81", "arm": "hybrid", "turn": 2, "windows": [553, 625, 817, 841, 577], "prompt": 1408, "generated": 37, "outcome": "invalid edit", "seconds": 55.343}
+{"commit": "55d3b7f9e65159e8a7dd00db759744fbabe16e81", "arm": "text", "turn": 1, "windows": [673, 49, 841, 721, 817], "prompt": 1230, "generated": 57, "outcome": "failed tests", "seconds": 56.992}
+{"commit": "55d3b7f9e65159e8a7dd00db759744fbabe16e81", "arm": "text", "turn": 2, "windows": [673, 817, 121, 313, 217], "prompt": 1453, "generated": 41, "outcome": "invalid edit", "seconds": 69.182}
+{"commit": "76645f92c7dee7d508b328a84634590306da0771", "valid": true, "parent": 0, "reference": 32}
+{"commit": "76645f92c7dee7d508b328a84634590306da0771", "ranking": "text", "windows": [25, 169, 97, 121, 1], "overlap": [false, false, false, false, false]}
+{"commit": "76645f92c7dee7d508b328a84634590306da0771", "ranking": "vector", "windows": [97, 25, 1, 121, 49], "overlap": [false, false, false, false, true]}
+{"commit": "76645f92c7dee7d508b328a84634590306da0771", "ranking": "hybrid", "windows": [25, 97, 1, 121, 169], "overlap": [false, false, false, false, false]}
+{"commit": "76645f92c7dee7d508b328a84634590306da0771", "arm": "text", "turn": 1, "windows": [25, 169, 97, 121, 1], "prompt": 1295, "generated": 64, "outcome": "failed tests", "seconds": 89.651}
+{"commit": "76645f92c7dee7d508b328a84634590306da0771", "arm": "text", "turn": 2, "windows": [25, 169, 97, 1, 145], "prompt": 1535, "generated": 83, "outcome": "failed tests", "seconds": 82.032}
+{"commit": "76645f92c7dee7d508b328a84634590306da0771", "arm": "hybrid", "turn": 1, "windows": [25, 97, 1, 121, 169], "prompt": 1262, "generated": 87, "outcome": "failed tests", "seconds": 48.029}
+{"commit": "76645f92c7dee7d508b328a84634590306da0771", "arm": "hybrid", "turn": 2, "windows": [25, 49, 97, 169, 1], "prompt": 1606, "generated": 75, "outcome": "failed tests", "seconds": 48.78}

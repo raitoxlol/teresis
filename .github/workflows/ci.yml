@@ -41,6 +41,12 @@ jobs:
           c++ -std=c++20 -O3 -Wall -Wextra -Werror -c native/engine.cpp -o "$RUNNER_TEMP/engine.o"
           c++ -std=c++20 -O3 -Wall -Wextra -Werror native/test_engine.cpp "$RUNNER_TEMP/engine.o" -o "$RUNNER_TEMP/test_engine"
           "$RUNNER_TEMP/test_engine" --require-accelerated
+      - name: Check concurrent journal replay and snapshot search against exhaustive scoring
+        run: |
+          c++ -std=c++20 -O3 -Wall -Wextra -Werror native/experimental/test_snapshots.cpp -o "$RUNNER_TEMP/test_snapshots"
+          "$RUNNER_TEMP/test_snapshots"
+          c++ -std=c++20 -O3 -Wall -Wextra -Werror native/agent/test_store.cpp native/agent/store.cpp "$RUNNER_TEMP/engine.o" -o "$RUNNER_TEMP/test_agent"
+          "$RUNNER_TEMP/test_agent"
       - name: Check native recovery under write and sync faults
         if: runner.os == 'Linux'
         run: |
@@ -77,6 +83,7 @@ jobs:
           fi
           python -W error::ResourceWarning -m unittest discover -s tests -p 'test_mmap*.py' -v
           python -W error::ResourceWarning -m unittest discover -s tests -p 'test_episodic_store.py' -v
+          python -W error::ResourceWarning -m unittest discover -s tests -p 'test_agent_store.py' -v
 
   package:
     runs-on: ubuntu-latest

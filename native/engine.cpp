@@ -1,5 +1,6 @@
 #include "engine.h"
 #include "kernels.h"
+#include "agent/ranking.h"
 
 #include <algorithm>
 #include <array>
@@ -1607,6 +1608,258 @@ const auto lexical_order = [](const Hit& a, const Hit& b) {
     return a.score != b.score ? a.score > b.score : a.id < b.id;
 };
 
+// Shared ranker. The storage adapters supply only statistics, postings and
+// visible source text. Query parsing, feedback and tie breaking stay identical.
+template<class PostingList, class Lookup, class Frequency, class Accumulate,
+         class Content, class Neighbor, class Visible>
+std::vector<Hit> lexical_rank(std::string_view text, std::size_t k, bool stale, bool expand,
+                              std::size_t total, std::size_t size, std::size_t sparse_cap,
+                              Lookup posting_list, Frequency df_of, Accumulate accumulate,
+                              Content content, Neighbor neighbor, Visible visible) {
+    const auto tokens = query_words(text);
+    if (tokens.empty()) return {};
+    std::unordered_map<std::string, unsigned, StringHash, std::equal_to<>> terms;
+    for (const auto& token : tokens)
+        scan_words(token, false, [&](std::string&& w) { ++terms[porter(std::move(w))]; });
+    const auto has_content = std::any_of(terms.begin(), terms.end(),
+                                         [](const auto& t) { return !is_framing_term(t.first); });
+    thread_local LexicalScratch scratch;
+    scratch.prepare(size);
+    float* scores = scratch.scores.data();
+    float* prf = scratch.prf.data();
+    bool scores_dense = false;
+    bool prf_dense = false;
+    bool scores_dirty = false;
+    bool prf_dirty = false;
+    struct CleanGuard {
+        LexicalScratch& sc;
+        std::size_t size;
+        bool& scores_dense;
+        bool& prf_dense;
+        bool& scores_dirty;
+        bool& prf_dirty;
+        ~CleanGuard() {
+            if (scores_dirty) {
+                if (scores_dense) std::memset(sc.scores.data(), 0, size * sizeof(float));
+                else for (const auto id : sc.touched) sc.scores[id] = 0.0f;
+            }
+            if (prf_dirty) {
+                if (prf_dense) std::memset(sc.prf.data(), 0, size * sizeof(float));
+                else for (const auto id : sc.prf_touched) sc.prf[id] = 0.0f;
+            }
+        }
+    } guard{scratch, size, scores_dense, prf_dense, scores_dirty, prf_dirty};
+
+    const auto idf_for = [&](double count) {
+        return total < 100 ? std::log1p((total + 1) / (count + 0.5)) :
+               std::max(0.01, std::log((total - count + 0.5) / (count + 0.5)));
+    };
+
+    std::unordered_map<std::string_view, double> term_df_cache;
+    term_df_cache.reserve(terms.size() * 2);
+    for (const auto& [term, count] : terms) {
+        const auto list = posting_list(term);
+        if (list.empty()) {
+            term_df_cache.emplace(term, 0.0);
+            continue;
+        }
+        const double d = df_of(term, list);
+        term_df_cache.emplace(term, d);
+        double idf = idf_for(d);
+        if (has_content && is_framing_term(term)) idf *= 0.25;
+        if (terms.size() >= 8 && count > 1) {
+            const auto tf = std::min(count, 3u);
+            idf *= 8.0 * tf / (7 + tf);
+        }
+        accumulate(list, idf, scores, scratch.touched, scores_dense, scores_dirty);
+    }
+    static const auto positive_hits = kernels::select_positive_hits();
+    std::vector<Hit> ranked;
+    if (!scores_dense) {
+        ranked.reserve(scratch.touched.size());
+        for (const auto id : scratch.touched) {
+            ranked.push_back({id, scores[id]});
+            scores[id] = 0.0f;
+        }
+        scratch.touched.clear();
+    } else {
+        positive_hits(std::span<const float>(scores, size), ranked);
+        std::memset(scores, 0, size * sizeof(float));
+        scores_dense = false;
+        scratch.touched.clear();
+    }
+    scores_dirty = false;
+    sort_top(ranked, k, lexical_order);
+    if (!expand || ranked.empty()) return ranked;
+
+    std::set<std::pair<std::string, std::string>> seen_bigrams;
+    struct Bigram { std::string first, second; double weight; };
+    std::vector<Bigram> bigrams;
+    const auto smooth_idf = [&](const std::string& term) {
+        double count = 0.0;
+        if (const auto it = term_df_cache.find(term); it != term_df_cache.end()) count = it->second;
+        else {
+            const auto list = posting_list(term);
+            count = df_of(term, list);
+        }
+        return 1 + std::log((total + 1) / (count + 1));
+    };
+    std::string prev;
+    for (const auto& token : tokens) {
+        std::string first_stem;
+        scan_words(token, false, [&](std::string&& w) {
+            if (first_stem.empty()) first_stem = porter(std::move(w));
+        });
+        if (first_stem.empty()) continue;
+        if (!prev.empty() && prev != first_stem && seen_bigrams.emplace(prev, first_stem).second)
+            bigrams.push_back({prev, first_stem, smooth_idf(prev) + smooth_idf(first_stem)});
+        prev = std::move(first_stem);
+        if (bigrams.size() == 24) break;
+    }
+    const auto head = std::min<std::size_t>(40, ranked.size());
+    std::vector<float> phrase(head);
+    std::unordered_map<std::string, double, StringHash, std::equal_to<>> mass;
+    const auto peak = ranked.front().score;
+    const auto feedback = std::min<std::size_t>(8, head);
+    std::vector<std::string> sequence;
+    sequence.reserve(64);
+    for (std::size_t i = 0; i < head; ++i) {
+        if (bigrams.empty() && (i >= feedback || total < 20 || feedback < 2)) break;
+        const auto id = ranked[i].id;
+        const auto doc_text = content(id);
+        sequence.clear();
+        scan_words(doc_text, false, [&](std::string&& w) { sequence.push_back(porter(std::move(w))); });
+        if (i < feedback && total >= 20 && feedback >= 2) {
+            const auto weight = std::exp((ranked[i].score - peak) / std::max(1.0f, peak * 0.25f)) /
+                                std::max<std::size_t>(1, sequence.size());
+            for (const auto& term : query_words(doc_text, false)) {
+                scan_words(term, false, [&](std::string&& word) {
+                    const auto stem = porter(std::move(word));
+                    if (stem.size() >= 3 && !terms.contains(stem) && !is_framing_term(stem) &&
+                        !std::all_of(stem.begin(), stem.end(), digit)) mass[stem] += weight;
+                });
+            }
+        }
+        for (const auto& [a, b_term, weight] : bigrams) {
+            std::size_t gap = 12;
+            for (std::size_t pos = 0; pos < sequence.size() && gap; ++pos) {
+                if (sequence[pos] != a) continue;
+                for (std::size_t d = 1; d <= gap; ++d) {
+                    if ((pos + d < sequence.size() && sequence[pos + d] == b_term) ||
+                        (pos >= d && sequence[pos - d] == b_term)) {
+                        gap = d - 1;
+                        break;
+                    }
+                }
+            }
+            if (gap < 12) phrase[i] += weight * std::exp(-0.5 * gap);
+        }
+    }
+    struct ExpTerm {
+        double weight;
+        std::string_view term;
+        PostingList list;
+    };
+    std::vector<ExpTerm> expansion;
+    expansion.reserve(mass.size());
+    for (const auto& [term, weight] : mass) {
+        const auto list = posting_list(term);
+        const auto count = df_of(term, list);
+        if (count >= 2 && count <= total * 0.4) expansion.push_back({weight * idf_for(count), term, list});
+    }
+    std::sort(expansion.begin(), expansion.end(), [](const ExpTerm& a, const ExpTerm& b) {
+        return a.weight != b.weight ? a.weight > b.weight : a.term > b.term;
+    });
+    for (std::size_t i = 0; i < std::min<std::size_t>(10, expansion.size()); ++i)
+        accumulate(expansion[i].list, expansion[i].weight, prf, scratch.prf_touched, prf_dense, prf_dirty);
+    float prf_top = 0.0f;
+    if (prf_dirty) {
+        if (!prf_dense) {
+            for (const auto id : scratch.prf_touched) prf_top = std::max(prf_top, prf[id]);
+        } else {
+            for (std::size_t id = 1; id < size; ++id) prf_top = std::max(prf_top, prf[id]);
+        }
+    }
+    const auto phrase_top = *std::max_element(phrase.begin(), phrase.end());
+
+    scores_dirty = true;
+    auto touch_score = [&](std::uint32_t id, float val) {
+        if (scores[id] == 0.0f && val > 0.0f && !scores_dense) {
+            if (scratch.touched.size() < sparse_cap) scratch.touched.push_back(id);
+            else scores_dense = true;
+        }
+        scores[id] = val;
+    };
+    for (const auto& hit : ranked) touch_score(static_cast<std::uint32_t>(hit.id), hit.score / peak);
+    if (phrase_top > 0) {
+        const float inv_phrase = 0.14f / phrase_top;
+        for (std::size_t i = 0; i < head; ++i)
+            touch_score(static_cast<std::uint32_t>(ranked[i].id),
+                        scores[ranked[i].id] + phrase[i] * inv_phrase);
+    }
+    if (prf_top > 0) {
+        const float inv_prf = 0.20f / prf_top;
+        if (!prf_dense) {
+            for (const auto id : scratch.prf_touched) {
+                const float add = prf[id] * inv_prf;
+                prf[id] = 0.0f;
+                if (add > 0.0f) touch_score(id, scores[id] + add);
+            }
+            scratch.prf_touched.clear();
+        } else {
+            scores_dense = true;
+            for (std::size_t id = 1; id < size; ++id) {
+                scores[id] += prf[id] * inv_prf;
+                prf[id] = 0.0f;
+            }
+            prf_dense = false;
+            scratch.prf_touched.clear();
+        }
+        prf_dirty = false;
+    } else if (prf_dirty) {
+        if (!prf_dense) {
+            for (const auto id : scratch.prf_touched) prf[id] = 0.0f;
+            scratch.prf_touched.clear();
+        } else {
+            std::memset(prf, 0, size * sizeof(float));
+            prf_dense = false;
+            scratch.prf_touched.clear();
+        }
+        prf_dirty = false;
+    }
+    const std::vector<Hit> anchors(ranked.begin(), ranked.begin() + std::min<std::size_t>(10, ranked.size()));
+    for (const auto& hit : anchors) {
+        const auto next = neighbor(hit.id, 1);
+        if (!next) continue;
+        const auto anchor_text = content(hit.id);
+        const auto last = anchor_text.find_last_not_of(" \t\r\n\"'");
+        if (last == anchor_text.npos || anchor_text[last] != '?') continue;
+        for (auto id = next; id; id = neighbor(id, 1)) {
+            if (!visible(id, stale)) continue;
+            const float boosted = std::max(scores[id], 0.8f * scores[hit.id]);
+            touch_score(static_cast<std::uint32_t>(id), boosted);
+            break;
+        }
+    }
+    ranked.clear();
+    if (!scores_dense) {
+        ranked.reserve(scratch.touched.size());
+        for (const auto id : scratch.touched) {
+            if (scores[id] > 0.0f) ranked.push_back({id, scores[id]});
+            scores[id] = 0.0f;
+        }
+        scratch.touched.clear();
+    } else {
+        positive_hits(std::span<const float>(scores, size), ranked);
+        std::memset(scores, 0, size * sizeof(float));
+        scores_dense = false;
+        scratch.touched.clear();
+    }
+    scores_dirty = false;
+    sort_top(ranked, k, lexical_order);
+    return ranked;
+}
+
 std::atomic<std::uint64_t> g_fork_generation{1};
 
 inline std::uint64_t current_fork_generation() noexcept {
@@ -2646,13 +2899,6 @@ struct Engine::Impl {
 
     std::vector<Hit> lexical(std::string_view text, std::size_t k, bool stale, bool expand = false,
                              bool history = false) const {
-        const auto tokens = query_words(text);
-        if (tokens.empty()) return {};
-        std::unordered_map<std::string, unsigned, StringHash, std::equal_to<>> terms;
-        for (const auto& token : tokens)
-            scan_words(token, false, [&](std::string&& w) { ++terms[porter(std::move(w))]; });
-        const auto has_content = std::any_of(terms.begin(), terms.end(),
-                                             [](const auto& t) { return !is_framing_term(t.first); });
         const auto [total, length] = stats[history ? 0 : stale ? 1 : 2];
         const auto size = record_count() + 1;
         if (!total) return {};
@@ -2661,33 +2907,6 @@ struct Engine::Impl {
         const double c0 = 1.2 * (1.0 - b);
         const double c1 = 1.2 * b / avg;
         const std::size_t sparse_cap = std::max<std::size_t>(256, size / 8);
-
-        thread_local LexicalScratch scratch;
-        scratch.prepare(size);
-        float* scores = scratch.scores.data();
-        float* prf = scratch.prf.data();
-        bool scores_dense = false;
-        bool prf_dense = false;
-        bool scores_dirty = false;
-        bool prf_dirty = false;
-        struct CleanGuard {
-            LexicalScratch& sc;
-            std::size_t size;
-            bool& scores_dense;
-            bool& prf_dense;
-            bool& scores_dirty;
-            bool& prf_dirty;
-            ~CleanGuard() {
-                if (scores_dirty) {
-                    if (scores_dense) std::memset(sc.scores.data(), 0, size * sizeof(float));
-                    else for (const auto id : sc.touched) sc.scores[id] = 0.0f;
-                }
-                if (prf_dirty) {
-                    if (prf_dense) std::memset(sc.prf.data(), 0, size * sizeof(float));
-                    else for (const auto id : sc.prf_touched) sc.prf[id] = 0.0f;
-                }
-            }
-        } guard{scratch, size, scores_dense, prf_dense, scores_dirty, prf_dirty};
 
         const auto eligible = [&](Id id) {
             if (!id || id >= size) corrupt();
@@ -2717,11 +2936,6 @@ struct Engine::Impl {
             list.each([&](const Posting& hit) { count += eligible(hit.id); });
             return count;
         };
-        const auto idf_for = [&](double count) {
-            return total < 100 ? std::log1p((total + 1) / (count + 0.5)) :
-                   std::max(0.01, std::log((total - count + 0.5) / (count + 0.5)));
-        };
-
         const std::uint8_t* flags_ptr = snapshot_v3 ? active_flags_ptr() : nullptr;
         const char* lengths_ptr = snapshot_v3 ? (map.data + mapped_index + lengths_dir) : nullptr;
         const std::uint8_t vis_mask = stale ? 1u : 2u;
@@ -2851,209 +3065,10 @@ struct Engine::Impl {
             }
         };
 
-        std::unordered_map<std::string_view, double> term_df_cache;
-        term_df_cache.reserve(terms.size() * 2);
-        for (const auto& [term, count] : terms) {
-            const auto list = posting_list(term);
-            if (list.empty()) {
-                term_df_cache.emplace(term, 0.0);
-                continue;
-            }
-            const double d = df_of(term, list);
-            term_df_cache.emplace(term, d);
-            double idf = idf_for(d);
-            if (has_content && is_framing_term(term)) idf *= 0.25;
-            if (terms.size() >= 8 && count > 1) {
-                const auto tf = std::min(count, 3u);
-                idf *= 8.0 * tf / (7 + tf);
-            }
-            accumulate(list, idf, scores, scratch.touched, scores_dense, scores_dirty);
-        }
-        static const auto positive_hits = kernels::select_positive_hits();
-        std::vector<Hit> ranked;
-        if (!scores_dense) {
-            ranked.reserve(scratch.touched.size());
-            for (const auto id : scratch.touched) {
-                ranked.push_back({id, scores[id]});
-                scores[id] = 0.0f;
-            }
-            scratch.touched.clear();
-        } else {
-            positive_hits(std::span<const float>(scores, size), ranked);
-            std::memset(scores, 0, size * sizeof(float));
-            scores_dense = false;
-            scratch.touched.clear();
-        }
-        scores_dirty = false;
-        sort_top(ranked, k, lexical_order);
-        if (!expand || ranked.empty()) return ranked;
-
-        std::set<std::pair<std::string, std::string>> seen_bigrams;
-        struct Bigram { std::string first, second; double weight; };
-        std::vector<Bigram> bigrams;
-        const auto smooth_idf = [&](const std::string& term) {
-            double count = 0.0;
-            if (const auto it = term_df_cache.find(term); it != term_df_cache.end()) count = it->second;
-            else {
-                const auto list = posting_list(term);
-                count = df_of(term, list);
-            }
-            return 1 + std::log((total + 1) / (count + 1));
-        };
-        std::string prev;
-        for (const auto& token : tokens) {
-            std::string first_stem;
-            scan_words(token, false, [&](std::string&& w) {
-                if (first_stem.empty()) first_stem = porter(std::move(w));
-            });
-            if (first_stem.empty()) continue;
-            if (!prev.empty() && prev != first_stem && seen_bigrams.emplace(prev, first_stem).second)
-                bigrams.push_back({prev, first_stem, smooth_idf(prev) + smooth_idf(first_stem)});
-            prev = std::move(first_stem);
-            if (bigrams.size() == 24) break;
-        }
-        const auto head = std::min<std::size_t>(40, ranked.size());
-        std::vector<float> phrase(head);
-        std::unordered_map<std::string, double, StringHash, std::equal_to<>> mass;
-        const auto peak = ranked.front().score;
-        const auto feedback = std::min<std::size_t>(8, head);
-        std::vector<std::string> sequence;
-        sequence.reserve(64);
-        for (std::size_t i = 0; i < head; ++i) {
-            if (bigrams.empty() && (i >= feedback || total < 20 || feedback < 2)) break;
-            const auto id = ranked[i].id;
-            const auto doc_text = content(id);
-            sequence.clear();
-            scan_words(doc_text, false, [&](std::string&& w) { sequence.push_back(porter(std::move(w))); });
-            if (i < feedback && total >= 20 && feedback >= 2) {
-                const auto weight = std::exp((ranked[i].score - peak) / std::max(1.0f, peak * 0.25f)) /
-                                    std::max<std::size_t>(1, sequence.size());
-                for (const auto& term : query_words(doc_text, false)) {
-                    scan_words(term, false, [&](std::string&& word) {
-                        const auto stem = porter(std::move(word));
-                        if (stem.size() >= 3 && !terms.contains(stem) && !is_framing_term(stem) &&
-                            !std::all_of(stem.begin(), stem.end(), digit)) mass[stem] += weight;
-                    });
-                }
-            }
-            for (const auto& [a, b_term, weight] : bigrams) {
-                std::size_t gap = 12;
-                for (std::size_t pos = 0; pos < sequence.size() && gap; ++pos) {
-                    if (sequence[pos] != a) continue;
-                    for (std::size_t d = 1; d <= gap; ++d) {
-                        if ((pos + d < sequence.size() && sequence[pos + d] == b_term) ||
-                            (pos >= d && sequence[pos - d] == b_term)) {
-                            gap = d - 1;
-                            break;
-                        }
-                    }
-                }
-                if (gap < 12) phrase[i] += weight * std::exp(-0.5 * gap);
-            }
-        }
-        struct ExpTerm {
-            double weight;
-            std::string_view term;
-            PostingList list;
-        };
-        std::vector<ExpTerm> expansion;
-        expansion.reserve(mass.size());
-        for (const auto& [term, weight] : mass) {
-            const auto list = posting_list(term);
-            const auto count = df_of(term, list);
-            if (count >= 2 && count <= total * 0.4) expansion.push_back({weight * idf_for(count), term, list});
-        }
-        std::sort(expansion.begin(), expansion.end(), [](const ExpTerm& a, const ExpTerm& b) {
-            return a.weight != b.weight ? a.weight > b.weight : a.term > b.term;
-        });
-        for (std::size_t i = 0; i < std::min<std::size_t>(10, expansion.size()); ++i)
-            accumulate(expansion[i].list, expansion[i].weight, prf, scratch.prf_touched, prf_dense, prf_dirty);
-        float prf_top = 0.0f;
-        if (prf_dirty) {
-            if (!prf_dense) {
-                for (const auto id : scratch.prf_touched) prf_top = std::max(prf_top, prf[id]);
-            } else {
-                for (std::size_t id = 1; id < size; ++id) prf_top = std::max(prf_top, prf[id]);
-            }
-        }
-        const auto phrase_top = *std::max_element(phrase.begin(), phrase.end());
-
-        scores_dirty = true;
-        auto touch_score = [&](std::uint32_t id, float val) {
-            if (scores[id] == 0.0f && val > 0.0f && !scores_dense) {
-                if (scratch.touched.size() < sparse_cap) scratch.touched.push_back(id);
-                else scores_dense = true;
-            }
-            scores[id] = val;
-        };
-        for (const auto& hit : ranked) touch_score(static_cast<std::uint32_t>(hit.id), hit.score / peak);
-        if (phrase_top > 0) {
-            const float inv_phrase = 0.14f / phrase_top;
-            for (std::size_t i = 0; i < head; ++i)
-                touch_score(static_cast<std::uint32_t>(ranked[i].id),
-                            scores[ranked[i].id] + phrase[i] * inv_phrase);
-        }
-        if (prf_top > 0) {
-            const float inv_prf = 0.20f / prf_top;
-            if (!prf_dense) {
-                for (const auto id : scratch.prf_touched) {
-                    const float add = prf[id] * inv_prf;
-                    prf[id] = 0.0f;
-                    if (add > 0.0f) touch_score(id, scores[id] + add);
-                }
-                scratch.prf_touched.clear();
-            } else {
-                scores_dense = true;
-                for (std::size_t id = 1; id < size; ++id) {
-                    scores[id] += prf[id] * inv_prf;
-                    prf[id] = 0.0f;
-                }
-                prf_dense = false;
-                scratch.prf_touched.clear();
-            }
-            prf_dirty = false;
-        } else if (prf_dirty) {
-            if (!prf_dense) {
-                for (const auto id : scratch.prf_touched) prf[id] = 0.0f;
-                scratch.prf_touched.clear();
-            } else {
-                std::memset(prf, 0, size * sizeof(float));
-                prf_dense = false;
-                scratch.prf_touched.clear();
-            }
-            prf_dirty = false;
-        }
-        const std::vector<Hit> anchors(ranked.begin(), ranked.begin() + std::min<std::size_t>(10, ranked.size()));
-        for (const auto& hit : anchors) {
-            const auto next = neighbor(hit.id, 1);
-            if (!next) continue;
-            const auto anchor_text = content(hit.id);
-            const auto last = anchor_text.find_last_not_of(" \t\r\n\"'");
-            if (last == anchor_text.npos || anchor_text[last] != '?') continue;
-            for (auto id = next; id; id = neighbor(id, 1)) {
-                if (!visible(id, stale)) continue;
-                const float boosted = std::max(scores[id], 0.8f * scores[hit.id]);
-                touch_score(static_cast<std::uint32_t>(id), boosted);
-                break;
-            }
-        }
-        ranked.clear();
-        if (!scores_dense) {
-            ranked.reserve(scratch.touched.size());
-            for (const auto id : scratch.touched) {
-                if (scores[id] > 0.0f) ranked.push_back({id, scores[id]});
-                scores[id] = 0.0f;
-            }
-            scratch.touched.clear();
-        } else {
-            positive_hits(std::span<const float>(scores, size), ranked);
-            std::memset(scores, 0, size * sizeof(float));
-            scores_dense = false;
-            scratch.touched.clear();
-        }
-        scores_dirty = false;
-        sort_top(ranked, k, lexical_order);
-        return ranked;
+        return lexical_rank<PostingList>(text, k, stale, expand, total, size, sparse_cap,
+            [&](std::string_view term) { return posting_list(term); }, df_of, accumulate,
+            [&](Id id) { return content(id); }, [&](Id id, int direction) { return neighbor(id, direction); },
+            [&](Id id, bool allow_stale) { return visible(id, allow_stale); });
     }
 
     explicit Impl(const std::string& file_path, bool readonly, Id last)
@@ -4989,3 +5004,62 @@ std::vector<Hit> EpisodicEngine::search(const std::string& query, std::size_t k,
 }
 
 }  // namespace teresis
+
+namespace teresis::agent {
+void register_form(Forms& forms, const std::string& word) {
+    forms[porter(word)].push_back(word);
+}
+std::vector<std::string> tokenize(std::string_view text) { return words(text); }
+
+std::vector<Hit> rank(const experimental::Index& index, std::size_t view, const Forms& forms,
+                      const std::function<std::string_view(teresis::Id)>& content,
+                      std::string_view text, std::size_t k) {
+    const auto [total, length] = index.statistics(view);
+    if (!total || !k) return {};
+    const double avg = length ? static_cast<double>(length) / total : 1;
+    const double b = std::clamp(0.35 + 0.35 * (avg - 50) / 100, 0.35, 0.70);
+    const double c0 = 1.2 * (1.0 - b), c1 = 1.2 * b / avg;
+    using List = std::span<const std::string>;
+    const auto size = index.size() + 1;
+    const auto cap = std::max<std::size_t>(256, size / 8);
+    std::vector<std::uint64_t> masks;
+    std::vector<std::uint32_t> sums, combined;
+    auto lookup = [&](const std::string& stem) {
+        auto it = forms.find(stem);
+        return it == forms.end() ? List{} : List(it->second);
+    };
+    auto frequency = [&](auto&, List list) {
+        return static_cast<double>(index.document_count(view, list, masks));
+    };
+    auto accumulate = [&](List list, double idf, float* dest, std::vector<std::uint32_t>& touched,
+                          bool& dense, bool& dirty) {
+        dirty = true;
+        auto score = [&](std::uint32_t id, std::uint32_t tf) {
+            const auto delta = static_cast<float>(idf * 2.2 * tf / (tf + (c0 + c1 * index.length(id))));
+            if (!dest[id] && delta > 0 && !dense) {
+                if (touched.size() < cap) touched.push_back(id);
+                else dense = true;
+            }
+            dest[id] += delta;
+        };
+        if (list.size() == 1) {
+            index.matching(view, list.front(), score);
+            return;
+        }
+        sums.resize(size);
+        combined.clear();
+        for (const auto& spelling : list) {
+            index.matching(view, spelling, [&](auto id, auto tf) {
+                if (!sums[id]) combined.push_back(id);
+                sums[id] += tf;
+            });
+        }
+        for (auto id : combined) score(id, std::exchange(sums[id], 0));
+    };
+    auto result = lexical_rank<List>(text, std::max<std::size_t>(50, k), false, true, total, size, cap,
+        lookup, frequency,
+        accumulate, content, [](auto, int) { return teresis::Id{0}; }, [](auto, bool) { return false; });
+    if (result.size() > k) result.resize(k);
+    return result;
+}
+} // namespace teresis::agent

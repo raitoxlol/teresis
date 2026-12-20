@@ -102,6 +102,15 @@ log = logging.getLogger("teresis")
 DAY = 86400.0
 
 
+def _new_memory_id() -> str:
+    # A digits-only UUID prefix can look like a payment card to handoff
+    # and prompt guards. Resample at creation, leaving imported IDs alone.
+    while True:
+        candidate = uuid.uuid4().hex[:16]
+        if not candidate.isdigit():
+            return candidate
+
+
 def _pair(id_a: str, id_b: str) -> tuple[str, str]:
     """An unordered memory id pair in one stable order."""
     return (id_a, id_b) if id_a <= id_b else (id_b, id_a)
@@ -837,7 +846,7 @@ class MemoryStore:
                                      json.loads(dup["meta"] or "{}"), dup["source"], now)
                 return RememberResult(dup["id"], "duplicate", redacted=redacted)
 
-            new_id = _capture_id or uuid.uuid4().hex[:16]
+            new_id = _capture_id or _new_memory_id()
             replaced: list[str] = []
             if key:
                 rows = c.execute(

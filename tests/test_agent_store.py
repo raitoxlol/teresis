@@ -1,0 +1,621 @@
+import multiprocessing
+from pathlib import Path
+import random
+import tempfile
+import unittest
+
+try:
+    from teresis.agent_store import AgentStore, Entry
+except ModuleNotFoundError as exc:
+    if exc.name != "teresis._mmap_native":
+        raise
+    raise unittest.SkipTest("native extension not built") from exc
+
+
+def increment(path, name):
+    with AgentStore(path) as store:
+        done = 0
+        for attempt in range(1000):
+            state = store.sync(name)
+            key = f"{name}-{attempt}"
+            try:
+                if state.pending:
+                    store.acknowledge(key, name, version=max(state.head, state.receipt))
+                    continue
+                read = store.observe(key, name, ["count"], version=max(state.head, state.receipt))
+                value = int(store.get("count", at=read.revision).text)
+                store.publish(key + "-write", name, [Entry("count", str(value + 1))], receipt=read.revision)
+            except ValueError as exc:
+                if not any(part in str(exc) for part in ("pending", "changed")):
+                    raise
+                continue
+            done += 1
+            if done == 12:
+                return
+        raise RuntimeError("retry limit")
+
+
+def crash_writer(path, replies):
+    with AgentStore(path) as store:
+        for i in range(100):
+            result = store.write(str(i), [Entry("x", str(i)), Entry("y", str(i))])
+            replies.send((i, result.revision))
+
+
+class StoreTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "project.agent"
+        self.store = self.open()
+
+    def open(self, branch="main"):
+        store = AgentStore(self.path, branch=branch)
+        self.addCleanup(store.close)
+        return store
+
+    def test_work_receipts_scope_and_lifecycle(self):
+        db = self.store
+        start = db.write("initial", [Entry(p, p) for p in ("a/x", "b/y", "a/z", "root")])
+        self.assertEqual(db.suggest("a/x"), [])
+        for keys in (["a/x", "a/x"], ["absent"], []):
+            with self.assertRaises(ValueError):
+                db.work("invalid", "reader", keys, version=start.revision)
+        with self.assertRaises(ValueError):
+            db.work("stale", "reader", ["a/x"], version=0)
+        args = ("first", "reader", ["a/x", "b/y"])
+        first = db.work(*args, version=start.revision)
+        self.assertEqual(self.open().work(*args, version=start.revision).revision, first.revision)
+        self.assertEqual(db.suggest("a/x", at=start.revision), [])
+        self.assertEqual(db.suggest("a/x", k=0), [])
+        next_read = db.work("next", "reader", ["a/z"], version=first.revision)
+        db.work("last", "reader", ["root"], version=next_read.revision)
+        hits = db.suggest("a/x")
+        self.assertEqual([(h.key, h.exact, h.depth) for h in hits],
+                         [("b/y", True, 1), ("a/z", False, 1), ("root", False, 0)])
+        self.assertEqual(hits[0].support, 1)
+        self.assertEqual(db.suggest("a/new")[0].key, "a/z")
+        edit = self.open().write("edit", [Entry("b/y", "new")])
+        self.assertEqual(db.suggest("a/x")[0].id, edit.ids[0])
+        self.assertEqual(db.sync("reader").pending[0].before, first.ids[1])
+        with self.assertRaisesRegex(ValueError, "pending"):
+            db.work("pending", "reader", ["b/y"], version=edit.revision)
+        db.write("drop", [Entry("b/y", erase=True)])
+        db.write("recreate", [Entry("b/y", "newer")])
+        db.checkpoint()
+        db.compact(keep_revisions=7)
+        self.assertNotIn("b/y", [h.key for h in db.suggest("a/x")])
+        self.assertEqual(db.suggest("a/x", at=first.revision)[0].id, first.ids[1])
+        self.assertEqual(db.suggest("a/x", at=edit.revision)[0].id, edit.ids[0])
+        db.compact(keep_revisions=1)
+        self.assertEqual(db.suggest("a/x"), [])
+        with self.assertRaisesRegex(ValueError, "expired"):
+            db.suggest("a/x", at=first.revision)
+
+    def test_work_frozen_ancestry_dependencies_and_merge(self):
+        db = self.store
+        db.write("seed", [Entry(p, p) for p in ("a", "b", "c")])
+        db.write("claim", [Entry("derived", "old", [1])])
+        db.work("base", "user", ["a", "derived"], version=2)
+        fork = db.fork("fork", "child")
+        child = self.open("child")
+        db.work("later", "user", ["a", "c"], version=3)
+        child.work("local", "other", ["a", "b"], version=fork.revision)
+        child.fork("nested", "grandchild")
+        db.write("revise", [Entry("a", "changed")])
+        self.assertEqual([h.key for h in db.suggest("a")], ["c"])
+        self.assertEqual([h.key for h in self.open("grandchild").suggest("a")], ["b", "derived"])
+        db.merge("merge", "child")
+        self.assertEqual([h.key for h in db.suggest("a")], ["c"])
+        db.compact(keep_revisions=8)
+        self.assertEqual([h.key for h in self.open("grandchild").suggest("a")], ["b", "derived"])
+        self.assertEqual([h.key for h in db.suggest("a")], ["c"])
+
+    def test_work_matches_independent_history_scan(self):
+        rng = random.Random(139)
+        keys = [f"{i%3}/{i%7}/{i}" for i in range(48)]
+        db = self.store
+        head = db.write("seed", [Entry(k, "x") for k in keys]).revision
+        history = []
+
+        def reference(key):
+            # Scan the full history independently at each ancestor.
+            parts = key.split("/")
+            scopes = ["/".join(parts[:i]) + "/" for i in range(len(parts)-1, 0, -1)]
+            result = []
+            for scope in [None, *scopes, ""]:
+                scores, latest = {}, {}
+                age = 0
+                for rev, group in reversed(history):
+                    if not (key in group if scope is None else any(k.startswith(scope) for k in group)):
+                        continue
+                    age += 1
+                    other = set(group) - {key}
+                    for k in other:
+                        scores[k] = scores.get(k, 0) + 1/(age*len(other))
+                        latest.setdefault(k, rev)
+                order = sorted(scores, key=lambda k: (-scores[k], -latest[k], keys.index(k)))
+                result.extend(k for k in order if k not in result)
+            return result
+
+        for i in range(100):
+            group = rng.sample(keys, rng.randint(1, 9))
+            head = db.work(str(i), "reader", group, version=head).revision
+            history.append((head, group))
+            key, k = rng.choice(keys+["0/3/new", "cold"]), rng.randrange(20)
+            self.assertEqual([h.key for h in db.suggest(key, k=k)], reference(key)[:k])
+            if i == 50:
+                db.compact(keep_revisions=17)
+                history = history[-17:]
+
+    def test_lost_replies_and_corrections(self):
+        s = self.store
+        first = s.write("start", [Entry("city", "Oslo")])
+        receipt = s.observe("look", "reader", ["city", "plan"], version=first.revision).revision
+        self.open().write("move", [Entry("city", "Bergen")])
+        for _ in range(2):
+            s = self.open()
+            state = s.sync("reader")
+            self.assertEqual(state.pending[0].now.text, "Bergen")
+            with self.assertRaisesRegex(ValueError, "pending"):
+                s.publish("lost", "reader", [Entry("plan", "Oslo")], receipt=receipt)
+        s.write("move2", [Entry("city", "Paris")])
+        with self.assertRaisesRegex(ValueError, "changed"):
+            s.acknowledge("ack", "reader", version=state.head)
+        read = s.acknowledge("ack", "reader", version=s.sync("reader").head)
+        with self.assertRaisesRegex(ValueError, "expired"):
+            s.publish("lost", "reader", [Entry("plan", "Oslo")], receipt=receipt)
+        entry = Entry("plan", "Paris", inputs=[s.get("city").id])
+        s.write("unrelated", [Entry("weather", "cloudy")])
+        result = s.publish("save", "reader", [entry], receipt=read.revision)
+        s.write("later", [Entry("city", "Rome")])
+        retry = self.open().publish("save", "reader", [entry], receipt=read.revision)
+        self.assertEqual((result.revision, result.ids), (retry.revision, retry.ids))
+        self.assertFalse(s.get("plan").id)
+        changes = {c.key: c for c in s.sync("reader").pending}
+        self.assertEqual(set(changes), {"city", "plan"})
+        self.assertEqual(changes["plan"].causes[0].now.text, "Rome")
+        with self.assertRaisesRegex(ValueError, "reused"):
+            s.write("save", [Entry("plan", "different")])
+
+    def test_absence_and_unseen_writes(self):
+        s = self.store
+        v = s.observe("look", "a", ["x"], version=0)
+        self.assertEqual(v.ids, [0])
+        with self.assertRaisesRegex(ValueError, "destination"):
+            s.publish("blind", "a", [Entry("y", "yes")], receipt=v.revision)
+        s.write("seen", [Entry("x", "new")])
+        self.assertEqual(self.open().sync("a").pending[0].before, 0)
+
+    def test_branch_rewind_and_merge(self):
+        s = self.store
+        base = s.write("base", [Entry("a", "alpha", vector=[0, 1]), Entry("b", "beta")])
+        s.fork("fork", "side")
+        child = self.open("side")
+        c = child.write("work", [Entry("c", "conclusion", [base.ids[0]], [1, 0])])
+        self.assertFalse(s.get("c").id)
+        self.assertEqual([r.key for r in s.search(vector=[1, 0])], ["a"])
+        s.write("other", [Entry("b", "delta")])
+        merged = s.merge("merge", "side")
+        self.assertEqual(s.get("c").id, c.ids[0])
+        self.assertEqual(s.search("conclusion", vector=[1, 0])[0].key, "c")
+        s.write("cascade", [Entry("a", erase=True)])
+        self.assertFalse(s.search("conclusion", vector=[1, 0]))
+        self.assertEqual(self.open().get("c", at=merged.revision).text, "conclusion")
+        self.assertEqual(child.get("a").text, "alpha")
+        with self.assertRaisesRegex(ValueError, "merged"):
+            child.write("again", [Entry("z", "more")])
+
+    def test_conflicting_merge_and_atomic_batch(self):
+        s = self.store
+        old = s.write("old", [Entry("x", "old")]).ids[0]
+        s.fork("fork", "test")
+        self.open("test").write("child", [Entry("result", "ok", [old]), Entry("new", "other")])
+        s.write("changed", [Entry("x", "current")])
+        with self.assertRaisesRegex(ValueError, "dependency"):
+            s.merge("merge", "test")
+        self.assertFalse(s.get("new").id)
+        for bad in (Entry("z", "bad", [old]), Entry("z", "bad", vector=[float("nan")]),
+                    Entry("z", "bad", [s.get("x").id])):
+            with self.assertRaises(ValueError):
+                s.write("bad", [Entry("x", "partial"), bad])
+        self.assertEqual(self.open().get("x").text, "current")
+
+    def test_every_torn_final_frame_and_corruption(self):
+        s = self.store
+        s.write("one", [Entry("a", "A")])
+        boundary = self.path.stat().st_size
+        s.write("two", [Entry("b", "B"), Entry("a", "C")])
+        full = self.path.read_bytes()
+        other = self.path.with_name("copy.agent")
+        for cut in range(boundary, len(full)):
+            other.write_bytes(full[:cut])
+            with AgentStore(other) as copy:
+                self.assertEqual(copy.get("a").text, "A")
+                self.assertFalse(copy.get("b").id)
+        with AgentStore(other) as copy:
+            copy.write("replace", [Entry("b", "recovered")])
+        with AgentStore(other) as copy:
+            self.assertEqual(copy.get("b").text, "recovered")
+        for i in (0, boundary, boundary+8, boundary+32, len(full)-1):
+            damaged = bytearray(full)
+            damaged[i] ^= 1
+            other.write_bytes(damaged)
+            with self.assertRaises(RuntimeError):
+                AgentStore(other)
+            self.assertEqual(other.read_bytes(), damaged)
+
+    def test_checkpointed_prefix_and_live_tail(self):
+        first, second = self.store, self.open()
+        versions = []
+        for batch in range(5):
+            docs = [Entry(str(i), f"v{batch} a{i} item item", vector=[i, 1]) for i in range(137)]
+            rev = first.write(str(batch), docs).revision
+            versions.append((rev, [(r.id, r.score) for r in second.search("item a1", k=137)]))
+            if batch < 4:
+                self.assertEqual(second.checkpoint(), 137)
+                self.assertEqual(first.checkpoint(), 0)
+        reopened = self.open()
+        for rev, hits in versions:
+            self.assertEqual([(r.id, r.score) for r in reopened.search("item a1", at=rev, k=137)], hits)
+        self.assertEqual(reopened.checkpoint(), 137)
+        self.assertEqual(first.get("2").id, self.open().get("2").id)
+
+    def test_branch_conflicts_and_multiple_hops(self):
+        s = self.store
+        a = s.write("a", [Entry("a", "a")]).ids[0]
+        b = s.write("b", [Entry("b", "b", [a])]).ids[0]
+        s.write("c", [Entry("c", "c", [b])])
+        s.fork("fork", "child")
+        child = self.open("child")
+        child.write("d", [Entry("a", "new")])
+        self.assertFalse(child.get("c").id)
+        self.assertTrue(s.get("c").id)
+        s.write("e", [Entry("a", "other")])
+        with self.assertRaisesRegex(ValueError, "conflict"):
+            s.merge("merge", "child")
+
+    def test_nested_fork_freezes_ancestors(self):
+        s = self.store
+        s.write("one", [Entry("a", "alpha"), Entry("b", "original")])
+        s.fork("f1", "first")
+        first = self.open("first")
+        first.write("two", [Entry("b", "child")])
+        first.fork("f2", "second")
+        s.write("three", [Entry("a", "later")])
+        first.write("four", [Entry("b", "later")])
+        second = self.open("second")
+        self.assertEqual((second.get("a").text, second.get("b").text), ("alpha", "child"))
+        second.write("five", [Entry("c", "from second")])
+        first.merge("m1", "second")
+        s.merge("m2", "first")
+        self.assertEqual(s.get("c").text, "from second")
+        self.assertEqual(s.get("a").text, "later")
+        self.assertEqual(self.open("second").get("a").text, "alpha")
+
+    def test_deep_invalidation_reports_root(self):
+        s = self.store
+        root = s.write("root", [Entry("a", "alpha")]).ids[0]
+        left, right = s.write("both", [Entry("b", "left", [root]), Entry("c", "right", [root])]).ids
+        rev = s.write("combined", [Entry("d", "combined", [left, right])]).revision
+        s.observe("observe", "agent", ["d"], version=rev)
+        s.write("remove", [Entry("a", erase=True)])
+        delta = self.open().sync("agent").pending[0]
+        self.assertEqual(delta.now.id, 0)
+        self.assertEqual([(c.before, c.now.key, c.now.id) for c in delta.causes], [(root, "a", 0)])
+
+    def test_random_history(self):
+        rng = random.Random(808)
+        s = self.store
+        history, current = {}, {}
+        for i in range(250):
+            key = str(rng.randrange(50))
+            erase = rng.randrange(5) == 0
+            text = "" if erase else "token " + str(i)
+            r = s.write(str(i), [Entry(key, text, erase=erase)])
+            if erase:
+                current.pop(key, None)
+            else:
+                current[key] = text
+            history[r.revision] = dict(current)
+        s = self.open()
+        for rev, expected in history.items():
+            actual = {r.key: r.text for r in s.search("token", k=100, at=rev)}
+            self.assertEqual(actual, expected)
+
+    def test_process_kill_after_acknowledgment(self):
+        ctx = multiprocessing.get_context("spawn")
+        receiver, sender = ctx.Pipe(duplex=False)
+        process = ctx.Process(target=crash_writer, args=(self.path, sender))
+        process.start()
+        sender.close()
+        confirmed = []
+        try:
+            for _ in range(10):
+                self.assertTrue(receiver.poll(15))
+                confirmed.append(receiver.recv())
+        finally:
+            process.kill()
+            process.join(15)
+            receiver.close()
+        self.assertFalse(process.is_alive())
+        reopened = self.open()
+        for i, rev in confirmed:
+            for key in ("x", "y"):
+                self.assertEqual(reopened.get(key, at=rev).text, str(i))
+        self.assertEqual(reopened.get("x").text, reopened.get("y").text)
+        # The next call may have committed before the kill. It must be
+        # safe to issue the same request in either case.
+        recovered = reopened.write("10", [Entry("x", "10"), Entry("y", "10")])
+        self.assertEqual(recovered.revision, 11)
+
+    def test_process_race(self):
+        self.store.write("initial", [Entry("count", "0")])
+        ctx = multiprocessing.get_context("spawn")
+        with ctx.Pool(4) as pool:
+            pool.starmap(increment, [(self.path, str(n)) for n in range(4)])
+        self.assertEqual(self.store.get("count").text, "48")
+
+    def test_stdio_lost_correction_and_idempotence(self):
+        import json
+        import subprocess
+        import sys
+
+        def tool(name, **args):
+            msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                   "params": {"name": "memory_" + name, "arguments": args}}
+            process = subprocess.run(
+                [sys.executable, "-m", "teresis", "agent", "--db", str(self.path), "--session", "worker"],
+                input=json.dumps(msg) + "\n", text=True, capture_output=True, check=True)
+            return json.loads(process.stdout)["result"]
+
+        self.store.write("seed", [Entry("city", "Oslo")])
+        self.assertEqual(tool("find", query="oslo")["structuredContent"]["keys"], ["city"])
+        first = tool("read", request="observe", version=1, keys=["city", "plan"])["structuredContent"]
+        self.store.write("move", [Entry("city", "Bergen")])
+        args = dict(request="plan-1", key="plan", text="use Oslo", receipt=first["receipt"], inputs=[])
+        self.assertTrue(tool("publish", **args)["isError"])
+        sync = tool("sync")["structuredContent"]
+        self.assertEqual(sync["corrections"][0]["now"]["text"], "Bergen")
+        self.assertEqual(tool("sync")["structuredContent"], sync)
+        ack = tool("ack", request="accept", version=sync["version"])["structuredContent"]
+        self.assertTrue(tool("publish", **args)["isError"])
+        args.update(request="plan-2", text="use Bergen", receipt=ack["receipt"], inputs=[2])
+        response = tool("publish", **args)
+        self.assertFalse(response["isError"])
+        self.assertEqual(response, tool("publish", **args))
+        self.assertTrue(tool("publish", **dict(args, session="other"))["isError"])
+
+        version = tool("sync")["structuredContent"]["version"]
+        learned = tool("work", request="task", version=version, keys=["city", "plan"])
+        self.assertFalse(learned["isError"])
+        self.assertEqual(tool("suggest", key="city")["structuredContent"]["suggestions"][0]["key"], "plan")
+
+    def test_expansion_equivalence(self):
+        from teresis.mmap_store import MmapStore
+
+        rng = random.Random(3324)
+        words = "tracking café trial read work context memories fixes compiling versions fix tracker tests".split()
+        docs = [" ".join(rng.choices(words, k=rng.randint(1, 20))) for _ in range(140)]
+        queries = [" ".join(rng.sample(words, 4)) for _ in range(50)]
+        s = self.store
+        rev = s.write("original", [Entry(str(i), text) for i, text in enumerate(docs)]).revision
+        s.write("future", [Entry("4", "new change"), Entry("5", erase=True)])
+        s.checkpoint()
+        reopened = self.open()
+        with MmapStore(self.path.with_suffix(".teresis")) as ref:
+            for text in docs:
+                ref.add(text)
+            for q in queries:
+                expected = [(h.id, h.score) for h in ref.hybrid(q)]
+                for db in (s, reopened):
+                    self.assertEqual([(h.id, h.score) for h in db.search(q, expanded=True, at=rev)], expected)
+
+    def test_compaction_preserves_views_and_ids(self):
+        s = self.store
+        rng = random.Random(194)
+        original = self.open()
+        for cycle in range(4):
+            states = []
+            for i in range(50):
+                item = Entry(str(rng.randrange(8)), f"alpha {i}", vector=[i, 1])
+                request = f"{cycle}:{i}"
+                r = s.write(request, [item])
+                self.assertEqual(r.ids, [cycle * 50 + i + 1])
+                states.append((r.revision, [(x.id, x.text, x.score) for x in
+                                            s.search("alpha", vector=[1, 1], k=10, expanded=True)]))
+            cutoff = s.compact(keep_revisions=10)
+            self.assertEqual(cutoff, states[-10][0])
+            for rev, hits in states[-10:]:
+                actual = [(x.id, x.text, x.score) for x in
+                          s.search("alpha", vector=[1, 1], k=10, expanded=True, at=rev)]
+                self.assertEqual(hits, actual)
+            self.assertEqual(s.write(request, [item]).revision, r.revision)
+            with self.assertRaisesRegex(ValueError, "expired"):
+                s.get("a", at=cutoff-1)
+            with self.assertRaisesRegex(ValueError, "expired"):
+                s.write("0:0", [item])
+            s.checkpoint()
+            s = self.open()
+            self.assertEqual(s.write(request, [item]).revision, r.revision)
+        with self.assertRaisesRegex(RuntimeError, "reopen"):
+            original.write("late", [Entry("x", "late")])
+
+    def test_compaction_preserves_forks_and_pending_evidence(self):
+        s = self.store
+        a = s.write("init", [Entry("a", "root"), Entry("b", "stable")]).ids[0]
+        result = s.write("result", [Entry("c", "child", inputs=[a])])
+        s.observe("obs", "worker", ["c"], version=result.revision)
+        s.fork("start", "work")
+        s.fork("parallel", "unchanged")
+        s.write("move", [Entry("a", "moved")])
+        s.write("last", [Entry("a", "latest")])
+        s.compact(keep_revisions=1)
+        self.assertEqual(s.sync("worker").pending[0].causes[0].now.text, "latest")
+        side = self.open("work")
+        self.assertEqual(side.get("a").id, a)
+        side.write("edit", [Entry("a", "branch")])
+        with self.assertRaisesRegex(ValueError, "conflict"):
+            s.merge("conflict", "work")
+        self.open("unchanged").write("stable", [Entry("b", "updated")])
+        s.merge("ok", "unchanged")
+        self.assertEqual(s.get("b").text, "updated")
+        s.compact(keep_revisions=1)
+        self.assertEqual(s.sync("worker").pending[0].before, result.ids[0])
+        s.acknowledge("ack", "worker", version=s.sync("worker").head)
+        self.assertFalse(s.sync("worker").pending)
+
+    def test_compaction_shrinks_and_fails_closed(self):
+        s = self.store
+        for i in range(40):
+            s.write(str(i), [Entry("a", str(i) + " abc" * 1024)])
+        size = self.path.stat().st_size
+        with self.assertRaises(ValueError):
+            s.compact(keep_revisions=0)
+        s.compact(keep_revisions=2)
+        self.assertLess(self.path.stat().st_size, size // 3)
+        full = self.path.read_bytes()
+        other = self.path.with_name("broken.agent")
+        for cut in (8, 10, 40, len(full)//2, len(full)-1):
+            other.write_bytes(full[:cut])
+            with self.assertRaises(RuntimeError):
+                AgentStore(other)
+        self.assertEqual(s.get("a").id, 40)
+
+    def test_mapped_vectors_across_live_tail(self):
+        s = self.store
+        s.write("x", [Entry("a", "one", vector=[1, 2]), Entry("b", "text only")])
+        s.checkpoint()
+        reader = self.open()
+        for i in range(8):
+            s.write(str(i), [Entry(str(i), "two", vector=[3, i])])
+            if i % 2 == 0:
+                s.checkpoint()
+        for rev in (1, 2, 0):
+            def dense(db):
+                return [(h.id, h.score) for h in db.search(vector=[1, 2], at=rev, k=12)]
+            self.assertEqual(dense(s), dense(reader))
+            self.assertEqual(dense(s), dense(self.open()))
+        with self.assertRaisesRegex(ValueError, "dimension"):
+            reader.write("bad", [Entry("a", "three", vector=[1, 2, 3])])
+
+    def test_named_encoder_fusion_retry_and_guard(self):
+        class Encoder:
+            name = "local:example"
+            calls = 0
+            offline = False
+
+            def embed(self, texts):
+                if self.offline:
+                    raise OSError("encoder unavailable")
+                self.calls += 1
+                return [[1, 0] if "automobile" in t else [0, 1] for t in texts]
+
+            def embed_query(self, texts):
+                return [[1, 0] for _ in texts]
+
+        encoder = Encoder()
+        with AgentStore(self.path, embedder=encoder) as s:
+            entries = [Entry("car", "red automobile"), Entry("manual", "vehicle handbook")]
+            result = s.write("seed", entries)
+            self.assertEqual(encoder.calls, 1)
+            self.assertEqual([h.key for h in s.search("vehicle")], ["manual"])
+            self.assertEqual({h.key for h in s.recall("vehicle")}, {"manual", "car"})
+            with self.assertRaisesRegex(ValueError, "text entries"):
+                s.write("raw", [Entry("bad", "wrong", vector=[1, 1])])
+            s.checkpoint()
+        with AgentStore(self.path, embedder=encoder) as s:
+            self.assertEqual([h.id for h in s.recall("vehicle", k=2)], [2, 1])
+            encoder.offline = True
+            self.assertEqual(s.write("seed", entries).revision, result.revision)
+            with self.assertRaisesRegex(ValueError, "reused"):
+                s.write("seed", [Entry("car", "different")])
+            with self.assertRaises(OSError):
+                s.write("new", [Entry("new", "failed")])
+            self.assertFalse(s.get("new").id)
+            encoder.offline = False
+            read = s.observe("read", "user", ["car", "answer"], version=result.revision)
+            answer = [Entry("answer", "red automobile", inputs=[1])]
+            saved = s.publish("save", "user", answer, receipt=read.revision)
+            s.compact(keep_revisions=2)
+            encoder.offline = True
+            retry = s.publish("save", "user", answer, receipt=read.revision)
+            self.assertEqual(retry.ids, saved.ids)
+            self.assertIn("answer", [h.key for h in s.recall("car")])
+            encoder.offline = False
+            s.write("remove", [Entry("car", erase=True)])
+            self.assertNotIn("answer", [h.key for h in s.recall("car")])
+        wrong = Encoder()
+        wrong.name = "local:different"
+        with AgentStore(self.path, embedder=wrong) as s:
+            with self.assertRaisesRegex(ValueError, "model mismatch"):
+                s.recall("car")
+            with self.assertRaisesRegex(ValueError, "model mismatch"):
+                s.write("other", entries)
+        with self.open() as raw:
+            with self.assertRaisesRegex(ValueError, "model mismatch"):
+                raw.search(vector=[1, 0])
+
+    def test_named_encoder_malformed_batch_is_atomic(self):
+        class Empty:
+            name = "test"
+
+            def embed(self, texts):
+                return [[]]
+
+        with AgentStore(self.path, embedder=Empty()) as s:
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                s.write("put", [Entry("a", "item")])
+            with self.assertRaisesRegex(ValueError, "query"):
+                s.recall("query")
+            self.assertFalse(s.get("a").id)
+
+    def test_retention_cli(self):
+        import json
+        import subprocess
+        import sys
+
+        def compact(path, keep):
+            return subprocess.run([sys.executable, "-m", "teresis", "agent-compact",
+                                   "--db", str(path), "--keep-revisions", str(keep)],
+                                  capture_output=True, text=True)
+
+        other = self.path.with_name("missing.agent")
+        self.assertNotEqual(compact(other, 1).returncode, 0)
+        self.assertFalse(other.exists())
+        for i in range(5):
+            self.store.write(str(i), [Entry("key", str(i))])
+        self.assertNotEqual(compact(self.path, 0).returncode, 0)
+        self.assertEqual(self.store.get("key", at=1).text, "0")
+        result = compact(self.path, 2)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"oldest_revision": 4})
+        self.assertEqual(self.open().get("key", at=4).text, "3")
+
+    def test_racing_compaction_never_loses_an_acknowledged_write(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        self.store.write("seed", [Entry("counter", "0")])
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for i in range(1, 21):
+                gate = Barrier(2)
+                with AgentStore(self.path) as writer:
+                    def attempt():
+                        gate.wait(timeout=10)
+                        try:
+                            return writer.write(f"edit-{i}", [Entry("counter", str(i))])
+                        except RuntimeError as exc:
+                            if "reopen" not in str(exc):
+                                raise
+                            return None
+
+                    future = pool.submit(attempt)
+                    gate.wait(timeout=10)
+                    self.store.compact(keep_revisions=2)
+                    result = future.result(timeout=10)
+                    if result is not None:
+                        self.assertEqual(self.store.get("counter").text, str(i))
+                    replay = self.store.write(f"edit-{i}", [Entry("counter", str(i))])
+                    self.assertEqual(replay.revision, i + 1)
+                    self.assertEqual(self.store.get("counter").text, str(i))

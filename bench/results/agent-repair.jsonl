@@ -1,0 +1,16 @@
+{"commit": "5b6ed7f972c88d3ca195a23046ff6b96b5949a8e", "arm": "none", "seconds": 24.681, "prompt_tokens": 334, "generated": 32, "outcome": "invalid edit"}
+{"commit": "5b6ed7f972c88d3ca195a23046ff6b96b5949a8e", "arm": "v1", "seconds": 183.392, "prompt_tokens": 2839, "generated": 321, "outcome": "failed tests"}
+{"commit": "5b6ed7f972c88d3ca195a23046ff6b96b5949a8e", "arm": "agent", "seconds": 96.51, "prompt_tokens": 2552, "generated": 32, "outcome": "failed tests"}
+{"commit": "daa43c4cb63ff6134526a574e8aee2d988ff05fe", "outcome": "invalid case", "parent": 10, "reference": 10}
+{"commit": "41a3bf19d9ca61af67e509d41bcb1abb6cc5d2f6", "arm": "none", "seconds": 12.024, "prompt_tokens": 232, "generated": 48, "outcome": "invalid edit"}
+{"commit": "41a3bf19d9ca61af67e509d41bcb1abb6cc5d2f6", "arm": "v1", "seconds": 126.303, "prompt_tokens": 2460, "generated": 206, "outcome": "invalid edit"}
+{"commit": "41a3bf19d9ca61af67e509d41bcb1abb6cc5d2f6", "arm": "agent", "seconds": 102.974, "prompt_tokens": 2424, "generated": 112, "outcome": "invalid edit"}
+{"commit": "da6b9fac419ff66b8133f5d249bc6820cc0b8ebb", "arm": "none", "seconds": 16.899, "prompt_tokens": 240, "generated": 42, "outcome": "invalid edit"}
+{"commit": "da6b9fac419ff66b8133f5d249bc6820cc0b8ebb", "arm": "v1", "seconds": 118.693, "prompt_tokens": 2468, "generated": 60, "outcome": "invalid edit"}
+{"commit": "da6b9fac419ff66b8133f5d249bc6820cc0b8ebb", "arm": "agent", "seconds": 44.672, "prompt_tokens": 2419, "generated": 60, "outcome": "invalid edit"}
+{"commit": "7195fa53131a934b0fd8adf18dd9dea4430206ba", "arm": "none", "seconds": 13.591, "prompt_tokens": 232, "generated": 42, "outcome": "invalid edit"}
+{"commit": "7195fa53131a934b0fd8adf18dd9dea4430206ba", "arm": "v1", "seconds": 180.134, "outcome": "TimeoutError"}
+{"commit": "7195fa53131a934b0fd8adf18dd9dea4430206ba", "arm": "agent", "seconds": 77.373, "prompt_tokens": 2412, "generated": 50, "outcome": "invalid edit"}
+{"commit": "5cbc59c422dbd289c530a2c82abb935b3d61c903", "arm": "none", "seconds": 12.322, "prompt_tokens": 236, "generated": 33, "outcome": "invalid edit"}
+{"commit": "5cbc59c422dbd289c530a2c82abb935b3d61c903", "arm": "v1", "seconds": 127.694, "prompt_tokens": 2442, "generated": 102, "outcome": "invalid edit"}
+{"commit": "5cbc59c422dbd289c530a2c82abb935b3d61c903", "arm": "agent", "seconds": 60.436, "prompt_tokens": 2401, "generated": 102, "outcome": "invalid edit"}

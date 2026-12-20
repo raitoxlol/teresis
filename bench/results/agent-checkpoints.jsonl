@@ -1,0 +1,4 @@
+{"scale": 50000, "engine": "v1", "bytes": 59522296, "open_ms": 7960.265210999751, "checkpoint_ms": 511.0878660002527, "after_bytes": 88504938, "peak_mib": 177.97}
+{"scale": 50000, "engine": "agent", "bytes": 116744800, "open_ms": 2803.8772950003477, "checkpoint_ms": 271.8524549995891, "after_bytes": 137681530, "peak_mib": 254.91}
+{"scale": 250000, "engine": "v1", "bytes": 299199452, "open_ms": 27282.032397999956, "checkpoint_ms": 1824.6593750000102, "after_bytes": 444309828, "peak_mib": 733.19}
+{"scale": 250000, "engine": "agent", "bytes": 585308683, "open_ms": 11160.179161999622, "checkpoint_ms": 765.741713999887, "after_bytes": 690660893, "peak_mib": 1105.05}

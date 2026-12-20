@@ -1,0 +1,6 @@
+golang/go 203c30e5a71d9c7be4c271af79364a1120c6c541
+BurntSushi/ripgrep 3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f
+microsoft/TypeScript fa381208a351c8293d38ea796aed80374e92b87a
+redis/redis 41eb2cb372fb7b90b72004f4fe455a0195823f59
+fmtlib/fmt 94019edb88c0a2cce60719a8e156e03687969826
+ruby/ruby e51fcfbc30b3a4a313272323d8f1dd9c78d6e67c

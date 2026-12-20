@@ -1,5 +1,8 @@
 # C++ mmap engines
 
+For the separate opt-in C++ engine with durable agent sessions, branches,
+acknowledged corrections and guarded publication, see [Agent memory](agent-engine.md).
+
 The opt-in C++20 mmap v1 engine runs on Linux and Apple Silicon. It stores
 text, vectors and graph edges in one `.teresis` file, without a background
 worker, model or network access. SQLite remains the default for

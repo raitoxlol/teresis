@@ -1,0 +1,117 @@
+#include "store.h"
+
+#include <atomic>
+#include <cassert>
+#include <filesystem>
+#include <thread>
+#include <unistd.h>
+
+using namespace teresis::agent;
+
+int main() {
+    char directory[] = "/tmp/teresis-agent-XXXXXX";
+    if (!mkdtemp(directory)) return 1;
+    const auto path = std::string(directory) + "/test.agent";
+    std::vector<Record> initial;
+    {
+        Store store(path);
+        Store writer(path);
+        std::vector<Entry> entries;
+        for (int i = 0; i < 3000; ++i) {
+            entries.push_back({std::to_string(i), "indexing data number " + std::to_string(i), {},
+                               {static_cast<float>(i), 1}, false});
+        }
+        auto first = store.commit({"write", "create", "main", "", "", 0, entries});
+        assert(first.ids.size() == entries.size());
+        initial = store.search("main", "index data", {1, 0}, 17, first.revision, true);
+        assert(initial.size() == 17);
+        store.commit({"fork", "fork", "main", "", "other", 0, {}});
+        auto read = store.commit({"observe", "watch", "main", "agent", "", first.revision,
+                                  {Entry{"1", "", {}, {}, false}}});
+        auto publish = Command{"publish", "save", "main", "agent", "", read.revision,
+                               {Entry{"1", "change", {}, {}, false}}};
+        std::atomic<bool> start{false};
+        std::vector<std::thread> readers;
+        for (int i = 0; i < 4; ++i) {
+            readers.emplace_back([&] {
+                while (!start.load()) std::this_thread::yield();
+                for (unsigned j = 0; j < 100; ++j) {
+                    auto old = store.search("main", "index data", {1, 0}, 17, first.revision, true);
+                    assert(old.size() == initial.size());
+                    for (std::size_t k = 0; k < old.size(); ++k) {
+                        assert(old[k].id == initial[k].id && old[k].score == initial[k].score);
+                    }
+                    assert(store.get("other", "1").id == 2);
+                    assert(store.search("main", "", {1, 1}, 10).size() == 10);
+                }
+            });
+        }
+        start = true;
+        for (unsigned i = 0; i < 50; ++i) {
+            (i % 2 ? store : writer).commit({"write", "change-" + std::to_string(i), "main", "", "", 0,
+                                              {Entry{"1", "edit", {}, {}, false}}});
+            if (i == 20) writer.checkpoint();
+        }
+        for (auto& reader : readers) reader.join();
+        assert(store.checkpoint() == 29);
+        try {
+            store.commit(publish);
+            assert(false);
+        } catch (const std::invalid_argument&) {}
+    }
+    {
+        Store recovered(path);
+        assert(recovered.status("main", "agent").pending.size() == 1);
+        auto old = recovered.search("main", "index data", {1, 0}, 17, 1, true);
+        assert(old.size() == initial.size());
+        for (std::size_t k = 0; k < old.size(); ++k) {
+            assert(old[k].id == initial[k].id && old[k].score == initial[k].score);
+        }
+    }
+    {
+        Store stale(path);
+        Store maintenance(path);
+        auto expected = maintenance.search("main", "index data", {1, 0}, 40, 0, true);
+        const auto cutoff = maintenance.compact(4);
+        assert(cutoff > 1);
+        try {
+            stale.commit({"write", "late", "main", "", "", 0, {Entry{"x", "late", {}, {}, false}}});
+            assert(false);
+        } catch (const std::runtime_error&) {}
+        Store fresh(path);
+        assert(fresh.get("other", "1").id == 2);
+        assert(fresh.status("main", "agent").pending.size() == 1);
+        auto actual = fresh.search("main", "index data", {1, 0}, 40, 0, true);
+        assert(actual.size() == expected.size());
+        for (std::size_t i = 0; i < actual.size(); ++i)
+            assert(expected[i].id == actual[i].id && expected[i].score == actual[i].score);
+        auto result = fresh.commit({"write", "tail", "main", "", "", 0,
+                                    {Entry{"tail", "new", {}, {0, 1}, false}}});
+        assert(result.ids.front() == 3051);
+        fresh.checkpoint();
+        Store again(path);
+        assert(again.search("main", "", {0, 1}, 2).back().id == result.ids.front());
+    }
+    {
+        Store actions(path);
+        auto head = actions.status("main", "editor").head;
+        Command event{"work", "edit", "main", "editor", "", head,
+                      {Entry{"1", "", {}, {}, false}, Entry{"2", "", {}, {}, false}}};
+        auto observed = actions.commit(event);
+        assert(actions.commit(event).revision == observed.revision);
+        assert(actions.suggest("other", "1").empty());
+        assert(actions.suggest("main", "1", 5, head).empty());
+        auto now = actions.commit({"write", "change", "main", "", "", 0,
+                                   {Entry{"2", "updated", {}, {}, false}}});
+        actions.compact(2);
+        Store reopened(path);
+        const auto hints = reopened.suggest("main", "1");
+        assert(hints.size() == 1 && hints[0].exact && hints[0].support == 1);
+        assert(hints[0].id == now.ids[0] && hints[0].latest == observed.revision);
+        assert(reopened.suggest("main", "1", 5, observed.revision)[0].id == 3);
+        assert(reopened.status("main", "editor").pending.size() == 1);
+        reopened.compact(1);
+        assert(Store(path).suggest("main", "1").empty());
+    }
+    std::filesystem::remove_all(directory);
+}

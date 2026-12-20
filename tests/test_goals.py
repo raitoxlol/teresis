@@ -1,6 +1,8 @@
 """Project goal lifecycle, work ownership and event history."""
 import tempfile
 import unittest
+from unittest.mock import patch
+from uuid import UUID
 from pathlib import Path
 
 from teresis import MemoryStore, clients
@@ -199,6 +201,18 @@ class Goals(GoalCase):
         with self.assertRaises(ValueError):
             self.call("transfer", task=task, version=1, to="next")
         self.assertTrue(self.call("show")["tasks"][0]["needs_recheck"])
+
+    def test_generated_task_id_cannot_trip_the_payment_card_guard(self):
+        from teresis import secrets
+
+        unsafe = UUID("40000000-0000-4004-8000-000000000000")
+        safe = UUID("deadbeef-1234-4abc-8000-000000000000")
+        self.assertEqual(secrets.contains_secret(unsafe.hex[:16]), "payment_card")
+        with patch("teresis.store.uuid") as ids:
+            ids.uuid4.side_effect = [unsafe, safe]
+            task = self.s.remember("Review the mobile guide", scope=self.scope).id
+        self.handoff("offer_review", "editor", task)
+        self.assertEqual(task, safe.hex[:16])
 
     def test_task_lookup_survives_a_full_first_page(self):
         early = self.offer("First offer")

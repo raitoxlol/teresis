@@ -207,7 +207,10 @@ Briefing::State import_state(const BriefingRow& row) {
 
 }  // namespace
 
+void bind_agent(py::module_&);
+
 PYBIND11_MODULE(_mmap_native, module) {
+    bind_agent(module);
     py::enum_<Relation>(module, "Relation")
         .value("SUPPORTS", Relation::supports)
         .value("CONTRADICTS", Relation::contradicts)

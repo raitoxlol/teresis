@@ -1,0 +1,5 @@
+{"revision": 100, "cutoff": 81, "ms": 76.31, "full": 2762058, "before": 2762058, "after": 1027207}
+{"revision": 200, "cutoff": 181, "ms": 35.24, "full": 5525282, "before": 3790431, "after": 1030166}
+{"revision": 300, "cutoff": 281, "ms": 24.95, "full": 8288490, "before": 3793374, "after": 1032656}
+{"revision": 400, "cutoff": 381, "ms": 50.89, "full": 11051670, "before": 3795836, "after": 1035140}
+{"revision": 500, "cutoff": 481, "ms": 126.73, "full": 13814850, "before": 3798320, "after": 1037666}

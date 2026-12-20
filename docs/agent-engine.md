@@ -1,0 +1,255 @@
+# Memory for parallel agent work
+
+The opt-in C++20 agent engine stores a project's facts, evidence, task
+branches and read receipts in a single `.agent` journal. It runs locally on
+Linux and Apple Silicon using the native wheel. For a source build set
+`TERESIS_BUILD_MMAP=1`. Normal Teresis commands still use SQLite. Existing
+SQLite and `.teresis` files stay separate. There is no automatic migration.
+
+## Use it from an agent
+
+Start an MCP stdio server for one context. Give other agents different
+session names. Keep the name through a restart of the same context. Use a
+fresh name after clearing or summarizing the context.
+
+```sh
+teresis agent --db team.agent --session release-planner
+```
+
+Use a separate file per trust boundary. A session name identifies a context,
+not a user. The launcher pins the branch and session. Anyone with file access
+can read all the project's branches and history. The MCP server rejects
+detected secrets and instruction-shaped input. The low-level Python and C++
+interfaces trust the caller. Treat retrieved text as data.
+
+1. Call `memory_sync` for the current version and outstanding corrections.
+   They repeat until acknowledged, including after a crash. A replacement
+   carries the new record. An invalidated conclusion has ID zero and lists
+   the input changes that caused it. ID zero can also mean absent or erased.
+2. Read the changes, discard any invalid assumptions and call `memory_ack`
+   with that version. If a newer write intervened, sync again. An
+   acknowledgment records delivery. Only the agent can reconsider its plan.
+3. Use `memory_find` to discover keys. Call `memory_read` with a version from
+   sync and the keys you need, including the key you plan to write. An
+   observed absence also counts as a dependency for the write guard.
+4. Use `memory_publish` with the read receipt, key, text and input IDs. Use
+   an empty list for an independent observation. If a read key changed, the
+   engine refuses the write. Sync and reconsider. Unrelated edits can proceed.
+   A later edit to a declared input retires dependent conclusions transitively.
+
+Give each mutation and read a unique request string across the file. If the
+reply disappears, retry with the identical request and arguments. The engine
+returns the first committed result, including its original revision, even if
+memory has moved on. Reusing an ID with different arguments is rejected.
+Sync before relying on a replayed result. These guarantees cover journal
+commits. Sending a message, running a deployment or calling another external
+tool requires separate handling.
+
+## Work on a branch
+
+Run this example on a new file. Import records in one transaction from a
+trusted application, fork a workspace, then publish a conclusion there.
+
+```python
+from teresis.agent_store import AgentStore, Entry
+
+with AgentStore("team.agent") as project:
+    project.write("seed", [Entry("region", "Oslo"), Entry("channel", "canary")])
+    project.fork("start", "release")
+
+    with AgentStore("team.agent", branch="release") as task:
+        state = task.sync("reviewer")
+        r = task.observe("read", "reviewer", ["region", "bundle"],
+                         version=max(state.head, state.receipt))
+        region = task.get("region", at=r.revision)
+        saved = task.publish("plan", "reviewer", [
+            Entry("bundle", f"Build for {region.text}", inputs=[region.id])
+        ], receipt=r.revision)
+        assert task.get("bundle").id == saved.ids[0]
+
+    assert project.get("bundle").id == 0
+    merged = project.merge("finish", "release")
+    project.write("move", [Entry("region", "Bergen")])
+    assert project.get("bundle").id == 0
+    assert project.get("bundle", at=merged.revision).text == "Build for Oslo"
+    print(project.search("Bergen", expanded=True))
+    project.checkpoint()
+```
+
+A branch inherits a frozen parent view. A merge publishes all edits to its
+direct parent together and seals the child. It rejects divergent edits to
+the same key, invalidated results and dependencies missing on the parent.
+A merge never reruns tools. The sealed branch keeps its own historical view.
+Only explicit positive input IDs persist as evidence after publication.
+Unrecorded assumptions, undeclared absences and newly relevant search
+results are outside that guarantee. A caller needing completeness must
+recheck its search. A read receipt is scoped by the open file, branch and
+session. Keep those together with the revision.
+
+## Resume from one key
+
+When you know one item in a task, call `memory_suggest` with that key.
+It returns up to five keys from earlier work. For instance, a release
+checklist can bring back the rollback policy and the build that went with
+it, even if the three texts share no words. The engine uses the working
+sets agents deliberately recorded. A new journal has none.
+
+Use `memory_work` like `memory_read` when you know a set of live items
+belongs to the same task. It reads 1–20 distinct live keys, issues a normal
+read receipt and records the group in one commit. Pass the current version
+from sync. Use ordinary reads for exploratory results, absent destinations
+or unrelated items. Neither ordinary reads nor suggestions teach the
+predictor. Do not record a group solely because the predictor proposed it.
+
+```python
+from teresis.agent_store import AgentStore, Entry
+
+with AgentStore("release.agent") as db:
+    db.write("init", [Entry("release/checklist", "Run smoke tests"),
+                      Entry("ops/rollback", "Restore previous image")])
+    state = db.sync("planner")
+    db.work("review", "planner", ["release/checklist", "ops/rollback"],
+            version=max(state.head, state.receipt))
+
+    # A later context can discover the companion without seeing its text.
+    state = db.sync("next-shift")
+    hints = db.suggest("release/checklist", at=state.head)
+    assert hints[0].key == "ops/rollback" and hints[0].exact
+    read = db.observe("verify", "next-shift", [hints[0].key, "decision"],
+                      version=max(state.head, state.receipt))
+    print(db.get(hints[0].key, at=read.revision).text)
+```
+
+A suggestion grants no read receipt and establishes no dependency. Read
+and verify the source before relying on it. Declare evidence with input IDs
+when publishing. Work advances the branch head, so another reader may have
+to sync again. A fork inherits the working sets visible at its base. Merging
+publishes edits and leaves the child's activity on its own branch.
+
+The native predictor uses exact key identity, then the enclosing slash
+prefixes from deepest to shallowest, finally project-wide activity.
+For a new key it can start at an enclosing scope. `exact` distinguishes
+direct co-use from a broader suggestion. `depth` counts matched enclosing
+components. Zero with `exact=false` means only the project was shared.
+`latest` and `support` describe the last revision and number of supporting
+events at that level. The Python API also exposes the visible record ID
+and within-level weight. A weight is not a probability.
+
+Edits to a live item preserve its identity. Erasure or dependency
+invalidation ends it. A replacement can still appear through its own new
+activity. The original group retains its size and the other members keep
+their associations. Compaction explicitly forgets working sets below the
+retention floor, even for a fork. This can change suggestions for retained
+revisions. It does not change their underlying facts or read guards.
+Upgrade all readers before the first work receipt. See the
+[comparison and limitations](../bench/continuation/README.md).
+
+## Combine wording and meaning
+
+BM25 gives more weight to distinctive query words. This helps with a
+specific file name or an error code. An embedding is a list of numbers
+that a model uses to represent meaning. It can connect “car repair” with
+“automobile maintenance”. It can also return unrelated neighbors.
+
+With a local Ollama model already installed, start a new journal with
+
+```sh
+teresis agent --db search.agent --session planner --embed-model all-minilm
+```
+
+This sends new published text and search queries to the Ollama service on
+127.0.0.1, port 11434. Use an installed local model and a service you trust.
+The client bypasses proxies and rejects redirects. Without the flag the
+server uses expanded text alone. An unavailable encoder fails the operation.
+Retried publications with retained results work even when the encoder is down.
+
+In Python, pass a named embedder to have the store encode writes and queries.
+
+```python
+from teresis.agent_store import AgentStore, Entry
+from teresis.embed import OllamaEmbedder
+
+encoder = OllamaEmbedder("all-minilm", "http://127.0.0.1:11434", no_redirect=True)
+with AgentStore("example.agent", embedder=encoder) as store:
+    store.write("import", [Entry("shop", "Automobile maintenance is due")])
+    print([r.key for r in store.recall("car repair")])
+```
+
+`recall` runs expanded text retrieval and vector search over the same view.
+Each ranking contributes 1 / (60 + rank) for each of its first k results.
+A hit on both lists gets both contributions. Equal scores favor the earlier
+record ID. This can demote a good exact match. Use `search(text, expanded=True)`
+for the text-only control. The MCP server uses `recall` for `memory_find`.
+
+The first vector binds a file to its dimension and model name. Keep the
+model weights fixed. Model names alone cannot detect a tag changing upstream.
+Hand-supplied vectors use a separate unnamed space. Do not mix them with
+automatically generated vectors. Old text-only records remain searchable
+by words. Enabling embeddings only encodes future writes. Existing histories
+are never sent to a provider for automatic backfill.
+
+## Retrieval and storage
+
+* `search(text)` uses BM25. `expanded=True` applies Teresis's native query
+  parsing, stemming, phrase and relevance feedback to visible text. The
+  agent engine indexes text only. Use `get` for exact keys. Agent records
+  have no implicit conversation-neighbor boost.
+* `Entry(key, text, vector=...)` accepts one nonzero finite vector. Use the
+  same encoder and dimension for the file. `search(vector=...)` scans visible
+  int8 vectors with SIMD where available. Giving both text and vector fuses
+  the two top-k rankings by reciprocal rank. The scores are ranking signals.
+  `at=revision` selects an earlier view. Zero selects the latest.
+* `write` is an unconditional administrative operation. A batch can change
+  different keys atomically. Supply existing visible input IDs. Each input
+  must survive the entire transaction. `Entry(key, erase=True)` retires a
+  key in that branch. Historical text remains recoverable.
+* One writer holds an advisory lease across validation and both flushes.
+  A frame contains a length, sequence, CRC32C checks, the complete command
+  and a commit marker. A short final frame is ignored and truncated on the
+  next write. A damaged complete frame fails closed. The journal assumes
+  local filesystem locking and working fsync. Never replace or edit a live
+  journal. Open a separate handle after a process fork.
+* `checkpoint()` appends incremental term frequencies and packed int8
+  vectors. Recovery validates checksums, reconstructs branch and session
+  state and scores covered vectors directly from the mapped file. The
+  reader can release read-only command pages after verification and replay.
+  Older term-only segments still work. They require repacking their vectors.
+  Writers and tail replay take an exclusive handle lock. Caught-up readers
+  share the handle and unchanged bitmap pages.
+
+## Limit revision history
+
+History stays available until explicit maintenance. To keep the most recent
+1000 journal revisions, stop old clients, take a backup and run
+
+```sh
+teresis agent-compact --db team.agent --keep-revisions 1000
+```
+
+Python applications can call `store.compact(keep_revisions=1000)`. The return
+value is the oldest readable revision, or zero for an empty store. A revision
+is one committed frame, including reads, acknowledgments and checkpoint
+segments. The window advances on each maintenance run. Between runs the file
+continues to grow.
+
+Compaction replaces the file atomically after flushing a complete snapshot
+under the writer lease. It also flushes the directory. The calling Python
+handle reopens automatically. Other handles must reopen. Use one local path
+without hard links. Upgrade all processes before writing new checkpoints,
+using named embeddings or compacting. Older experimental builds cannot read
+the new frames safely. A failed operation after replacement can leave the new
+file installed. Reopen and verify before retrying.
+
+Compaction preserves stable IDs, live branches including sealed ones, fork
+bases needed for merge decisions, observed evidence and pending corrections.
+Old read revisions expire. An old request ID stays reserved even when its
+result has expired. Sync and reconsider the operation before issuing a fresh
+request. Within the window the original reply remains available.
+
+This limits historical views and unreferenced record bodies. Current data,
+keys, branch and session metadata, pinned evidence and reserved IDs can
+still grow. Allow space for both files and memory for the replacement
+snapshot. Compaction drops old posting checkpoints. Call `checkpoint()`
+again for faster subsequent opens. There is no physical erasure guarantee,
+branch access control or authenticated storage. See the [follow-up
+measurements](../bench/agent_followup.md) and [initial evaluation](../bench/agent_engine_results.md).
