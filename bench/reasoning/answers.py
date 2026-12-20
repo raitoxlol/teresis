@@ -9,14 +9,17 @@ from pathlib import Path
 import re
 from time import perf_counter_ns
 from types import SimpleNamespace
+import unicodedata
 
 from .data import EXPECTED, RECALL, batches, journal
 from .retrieval import LIMITS, NAMES
 
 
 def words(s):
-    # Case and ordinary punctuation are incidental, signs and units are not.
-    return tuple(re.findall(r"\w+|[+%$£€¥#-]|(?<=\d)\.(?=\d)", s.casefold()))
+    # Keep signs, units and currency in any script. Percent characters are
+    # punctuation in Unicode, so preserve them separately from symbols.
+    parts = re.findall(r"(\w+|[#%‰‱٪﹪％-]|(?<=\d)\.(?=\d))|(\S)", s.casefold())
+    return tuple(token or ch for token, ch in parts if token or unicodedata.category(ch).startswith("S"))
 
 
 def comparable(s):
