@@ -49,7 +49,14 @@ class PackageFilesTest(unittest.TestCase):
         self.assertIn(f'<!-- mcp-name: {registry["name"]} -->', (ROOT / "README.md").read_text())
 
     def test_package_tree_matches_the_directory_without_bytecode(self):
-        self.assertEqual(hermes_setup.package_tree(), _tree(SRC / "teresis"))
+        expected = _tree(SRC / "teresis")
+        # The wheel also ships its compiled extension. Keep comparing every
+        # source file byte for byte and require the extension to be copied.
+        spec = importlib.util.find_spec("teresis._mmap_native")
+        if spec is not None:
+            extension = Path(spec.origin)
+            expected[extension.name] = extension.read_bytes()
+        self.assertEqual(hermes_setup.package_tree(), expected)
         self.assertIn("plugin.yaml", hermes_setup.package_tree())
         self.assertEqual(hermes_setup.package_text("plugin.yaml"), (SRC / "teresis" / "plugin.yaml").read_text())
 
