@@ -1,0 +1,16 @@
+[
+  {
+    "questions": 72116,
+    "rebuild_calls": 917151,
+    "rebuild_bytes": 52790473,
+    "refresh_calls": 71952,
+    "refresh_bytes": 10067174
+  },
+  {
+    "questions": 72116,
+    "rebuild_calls": 112401,
+    "rebuild_bytes": 22500590,
+    "refresh_calls": 6,
+    "refresh_bytes": 7558966
+  }
+]
