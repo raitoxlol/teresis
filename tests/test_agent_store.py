@@ -373,6 +373,10 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(tool("find", query="oslo")["structuredContent"]["keys"], ["city"])
         preview = tool("passages", query="oslo")["structuredContent"]["passages"]
         self.assertEqual(preview, [dict(key="city", id=1, text="Oslo", offset=0, source_bytes=4)])
+        self.assertEqual(tool("passages", query="oslo", prefer_complete=True)["structuredContent"]["passages"],
+                         preview)
+        self.assertTrue(tool("passages", query="oslo", prefer_complete="false")["isError"])
+        self.assertTrue(tool("find", query="oslo", prefer_complete=True)["isError"])
         self.assertEqual(tool("sync")["structuredContent"]["receipt"], 0)
         first = tool("read", request="observe", version=1, keys=["city", "plan"])["structuredContent"]
         self.store.write("move", [Entry("city", "Bergen")])
@@ -409,6 +413,8 @@ class StoreTests(unittest.TestCase):
         db.checkpoint()
         with AgentStore(self.path, embedder=Offline()) as other:
             hit = other.passages("cafe zurich", budget=32, at=old)[0]
+            self.assertEqual(other.passages("cafe zurich", budget=32, at=old, prefer_complete=True)[0].id,
+                             hit.id)
             self.assertEqual(hit.text, "Café Zürich opens on Monday.")
             self.assertEqual(hit.offset, len(("No news. " * 50).encode()))
             self.assertEqual(other.passages("cafe")[0].text, "The cafe is closed.")
@@ -437,6 +443,74 @@ class StoreTests(unittest.TestCase):
                 raw = docs[int(h.key)].encode()
                 self.assertTrue(h.text and raw.startswith(h.text.encode(), h.offset))
                 self.assertEqual(len(raw), h.source_bytes)
+
+    def test_passage_preference_preserves_top_result_and_visibility(self):
+        db = self.store
+        query = "foo bar baz quux"
+        first = db.write("initial", [Entry("anchor", query), Entry("long", "foo bar baz " + "blah " * 200),
+                                     Entry("short", "foo")]).revision
+        db.fork("fork", "other")
+        db.write("remove", [Entry("short", erase=True)])
+        db.checkpoint()
+        db.compact(keep_revisions=10)
+
+        def keys(reader, **options):
+            return [h.key for h in reader.passages(query, k=2, **options)]
+
+        self.assertEqual(keys(db, at=first, budget=80), ["anchor", "long"])
+        self.assertEqual(keys(db, at=first, budget=80, prefer_complete=True), ["anchor", "short"])
+        self.assertEqual(keys(self.open("other"), budget=80, prefer_complete=True), ["anchor", "short"])
+        self.assertEqual(keys(db, budget=80, prefer_complete=True), ["anchor", "long"])
+        self.assertEqual(keys(db, at=first, budget=4096, prefer_complete=True), ["anchor", "long"])
+        with self.assertRaises(ValueError):
+            db.passages(query, prefer_complete=1)
+
+    def test_passage_mcp_budget_and_optional_fields(self):
+        from teresis.agent_mcp import AgentServer
+
+        self.store.write("initial", [Entry(str(i), "coffee café " * 20) for i in range(25)])
+        server = AgentServer(self.store, "reader")
+        schema = next(t["inputSchema"] for t in server.tool_schemas() if t["name"] == "memory_passages")
+        self.assertEqual(schema["required"], ["query"])
+        self.assertFalse(schema["properties"]["prefer_complete"]["default"])
+
+        def preview(**options):
+            return server.call_tool("memory_passages", {"query": "coffee", **options})[1]["passages"]
+
+        self.assertEqual(preview(), preview(k=5, budget=4096, prefer_complete=False))
+        hits = preview(k=10, budget=960, prefer_complete=True)
+        self.assertEqual(len(hits), 10)
+        self.assertLessEqual(sum(len(h["text"].encode()) for h in hits), 960)
+        for options in (dict(k=21), dict(k=True), dict(k=0), dict(budget=0), dict(budget=4097),
+                        dict(budget=1.0), dict(prefer_complete=None), dict(session="other")):
+            with self.assertRaises(ValueError):
+                preview(**options)
+        with self.assertRaises(ValueError):
+            server.call_tool("memory_passages", {"k": 2})
+        self.assertEqual(self.store.sync("reader").receipt, 0)
+
+    def test_passage_preference_matches_budget_reference(self):
+        import math
+
+        rng = random.Random(4361)
+        words = ["coffee", "trial", "revert", "context", "café", "🍵", "tests", "東京"]
+        docs = ["coffee " + " ".join(rng.choices(words, k=rng.randrange(1, 150))) for _ in range(90)]
+        db = self.store
+        db.write("initial", [Entry(str(i), text) for i, text in enumerate(docs + docs)])
+        for k in (0, 1, 2, 5, 51, 200):
+            for budget in (0, 1, 17, 233, 960, 4096, 250000):
+                query = "coffee " + rng.choice(words)
+                count = min(k, budget)
+                ranked = db.recall(query, k=max(50, count))
+                share = budget // max(1, min(len(ranked), count))
+                ranked[1:] = sorted(ranked[1:], reverse=True, key=lambda h:
+                                    h.score * math.sqrt(min(1, share / len(h.text.encode()))))
+                expected = ranked[:count]
+                actual = db.passages(query, k=k, budget=budget, prefer_complete=True)
+                self.assertEqual([h.id for h in actual], [h.id for h in expected])
+                self.assertLessEqual(sum(len(h.text.encode()) for h in actual), budget)
+                for hit, source in zip(actual, expected):
+                    self.assertTrue(source.text.encode().startswith(hit.text.encode(), hit.offset))
 
     def test_expansion_equivalence(self):
         from teresis.mmap_store import MmapStore

@@ -7,9 +7,15 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import tempfile
+from time import perf_counter_ns
+import zipfile
 
-from passages import BUDGET, K, normalize, read, squad
+if __package__:
+    from .passages import BUDGET, K, normalize, read, squad
+else:
+    from passages import BUDGET, K, normalize, read, squad
 
 
 @dataclass
@@ -21,11 +27,26 @@ class Question:
     sources: set
     target: str | list | None = None
     absent: bool = False
+    body: dict | None = None
+    intervals: list | None = None
 
 
-def longmem(path):
-    for r in read(path, 'd6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442'):
-        docs, groups, support, sources = [], [], set(), set()
+def longmem_rows(path, large):
+    if not large:
+        yield from read(path, 'd6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442')
+        return
+    import ijson
+
+    with path.open('rb') as f:
+        if hashlib.file_digest(f, 'sha256').hexdigest() != '9d79e5524794a2e6900a3aa9cb7d9152c5a3e8319c9a87c25494ba1eacee495f':
+            raise ValueError('unexpected corpus revision')
+    with path.open('rb') as f:
+        yield from ijson.items(f, 'item', use_float=True)
+
+
+def longmem(path, large=False):
+    for r in longmem_rows(path, large):
+        docs, groups, support, sources, body = [], [], set(), set(), {}
         sessions = zip(r['haystack_dates'], r['haystack_sessions'], r['haystack_session_ids'], strict=True)
         for group, (date, turns, sid) in enumerate(sessions):
             if sid in r['answer_session_ids']:
@@ -33,11 +54,31 @@ def longmem(path):
             for t in turns:
                 if t.get('has_answer'):
                     support.add(len(docs))
+                    body[len(docs)] = len(f'{date} {t["role"]}: '.encode())
                 docs.append(f'{date} {t["role"]}: {t["content"]}')
                 groups.append(group)
         qid = r['question_id']
         yield docs, groups, [Question(qid, r['question_type'], r['question'], support, sources,
-                                      normalize(r['answer']), qid.endswith('_abs'))]
+                                      normalize(r['answer']), qid.endswith('_abs'), body)]
+
+
+def meetings(path):
+    with zipfile.ZipFile(path) as archive:
+        files = sorted(p for p in archive.namelist() if '/data/ALL/test/' in p and p.endswith('.json'))
+        raw = [archive.read(p) for p in files]
+    if hashlib.sha256(b''.join(raw)).hexdigest() != '88234fc3b72a77988bc530e3521e89cb31d28c9e9d8da891878fd746929fab45':
+        raise ValueError('unexpected meeting transcripts')
+    for filename, data in zip(files, raw, strict=True):
+        meeting = json.loads(data)
+        docs = [f'{t["speaker"]}: {t["content"]}' for t in meeting['meeting_transcripts']]
+        tasks = []
+        for i, q in enumerate(meeting['specific_query_list']):
+            spans = [(int(a), int(b)) for a, b in q['relevant_text_span']]
+            if not spans or not all(0 <= a <= b < len(docs) for a, b in spans):
+                raise ValueError('invalid interval')
+            tasks.append(Question(f'{Path(filename).stem}_{i}', 'meeting', q['query'], set(), set(),
+                                  intervals=spans))
+        yield docs, [0]*len(docs), tasks
 
 
 def hotpot(path):
@@ -166,28 +207,73 @@ def contains(q, groups, i, doc, start=0, length=None):
     return bool(q.target.strip()) and q.target in normalize(doc[start:end].decode())
 
 
-def grade(q, docs, groups, hits):
+def whole_words(doc, start, end):
+    """Exclude a clipped prefix or suffix of a word from supplementary grading."""
+    text = doc[start:end].decode().casefold()
+    if re.search(r'\w\Z', doc[:start].decode().casefold()):
+        text = re.sub(r'^\w+', '', text)
+    if re.match(r'\w', doc[end:].decode().casefold()):
+        text = re.sub(r'\w+\Z', '', text)
+    return normalize(text)
+
+
+def grade(q, docs, groups, hits, k=K, budget=BUDGET):
     selected = {i for i, _, _ in hits}
     complete = {i for i, _, n in hits if n == len(docs[i])}
-    if len(hits) > K or len(hits) != len(selected) or sum(n for _, _, n in hits) > BUDGET:
+    if len(hits) > k or len(hits) != len(selected) or sum(n for _, _, n in hits) > budget:
         raise ValueError('invalid result')
     for i, start, size in hits:
         if not (0 <= i < len(docs) and 0 <= start < start+size <= len(docs[i])):
             raise ValueError('invalid slice')
         docs[i][start:start+size].decode()
-    return dict(any=bool(q.support & selected), all=q.support <= selected, intact=q.support <= complete,
-                sources=q.sources <= {groups[i] for i in selected},
-                hit=any(contains(q, groups, i, docs[i], a, n) for i, a, n in hits),
-                full=any(contains(q, groups, i, docs[i]) for i in selected), windows=hits)
+    result = dict(windows=hits)
+    if q.absent:
+        return result
+    if q.intervals:
+        reached = [any(a <= i <= b for i in selected) for a, b in q.intervals]
+        result.update(any=any(reached), all=all(reached))
+        return result
+    result.update(any=bool(q.support & selected), all=q.support <= selected, intact=q.support <= complete,
+                  sources=q.sources <= {groups[i] for i in selected})
+    if q.target is not None:
+        result.update(hit=any(contains(q, groups, i, docs[i], a, n) for i, a, n in hits),
+                      full=any(contains(q, groups, i, docs[i]) for i in selected))
+    if q.body is not None:
+        result['strict'] = any(q.target in whole_words(docs[i], max(a, q.body[i]), a+n)
+                               for i, a, n in hits if i in q.body and a+n > q.body[i])
+    return result
 
 
-def run(source, spans=False):
+def native_pair(db, query, docs, k, budget, reverse):
+    results = {}
+    for prefer in (reverse, not reverse):
+        started = perf_counter_ns()
+        hits = db.passages(query, k=k, budget=budget, prefer_complete=prefer)
+        us = (perf_counter_ns()-started)//1000
+        windows = []
+        for h in hits:
+            i = h.id - 1
+            if h.source_bytes != len(docs[i]) or not docs[i].startswith(h.text.encode(), h.offset):
+                raise ValueError('unfaithful passage')
+            windows.append((i, h.offset, len(h.text.encode())))
+        results['cost' if prefer else 'current'] = (windows, us)
+    if results['current'][0] and results['current'][0][0][0] != results['cost'][0][0][0]:
+        raise ValueError('first match changed')
+    return results
+
+
+def run(source, dataset):
     from teresis.agent_store import AgentStore, Entry
     from _coverage_focus import Selector
 
+    budgets = [(K, BUDGET)]
+    if dataset in ('lme', 'lme-m', 'locomo'):
+        budgets.extend([(5, 960), (5, 4096), (10, 4096)])
+    elif dataset == 'meetings':
+        budgets.append((5, 4096))
     for batch, (texts, groups, tasks) in enumerate(source):
         docs = [s.encode() for s in texts]
-        selector = Selector(texts)
+        selector = Selector(texts) if dataset not in ('meetings', 'lme-m') else None
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'study.agent'
             with AgentStore(path) as db:
@@ -195,11 +281,23 @@ def run(source, spans=False):
                                   enumerate(zip(groups, texts, strict=True))])
                 db.checkpoint()
             with AgentStore(path) as db:
-                for q in tasks:
-                    lists = retrieve(db, selector, docs, groups, q.query, spans)
-                    if not q.absent and (not q.support or not q.sources):
+                for pos, q in enumerate(tasks):
+                    if not q.absent and not q.intervals and (not q.support or not q.sources):
                         raise ValueError('missing evidence labels')
-                    methods = {} if q.absent else {m: grade(q, docs, groups, h) for m, h in lists.items()}
+                    methods = {}
+                    for n, (k, budget) in enumerate(budgets):
+                        pair = native_pair(db, q.query, docs, k, budget, bool((batch+pos+n) % 2))
+                        for name, (windows, us) in pair.items():
+                            label = f'{name}_{k}_{budget}' if n else name
+                            methods[label] = dict(grade(q, docs, groups, windows, k, budget), us=us)
+                    if selector is not None:
+                        lists = retrieve(db, selector, docs, groups, q.query, dataset == 'squad')
+                        for name, windows in lists.items():
+                            if name in methods:
+                                if methods[name]['windows'] != windows:
+                                    raise ValueError(f'prototype mismatch for {name}')
+                            else:
+                                methods[name] = grade(q, docs, groups, windows)
                     yield dict(id=q.qid, kind=q.kind, group=batch, absent=q.absent, support=sorted(q.support),
                                anywhere=any(contains(q, groups, i, d) for i, d in enumerate(docs)), methods=methods)
 
@@ -213,14 +311,21 @@ def report(path):
     print('answerable', len(rows), 'abstention', len(data)-len(rows),
           'anywhere', sum(x['anywhere'] for x in rows), 'missing', sum(-1 in x['support'] for x in rows))
     for method in rows[0]['methods']:
+        reference = 'current' + method[len(method.split('_')[0]):]
         def counts(metric):
-            pairs = Counter((x['methods']['current'][metric], x['methods'][method][metric]) for x in rows)
+            pairs = Counter((x['methods'][reference][metric], x['methods'][method][metric]) for x in rows)
             return f'{metric} {pairs[1,1]+pairs[0,1]} (+{pairs[0,1]}/-{pairs[1,0]})'
-        print(method, *(counts(m) for m in ('any', 'all', 'intact', 'sources', 'hit', 'full')))
+        times = sorted(x['methods'][method].get('us', 0) for x in rows)
+        metrics = [counts(m) for m in ('any', 'all', 'intact', 'sources', 'hit', 'strict', 'full')
+                   if m in rows[0]['methods'][method]]
+        if any(times):
+            metrics.append('us ' + '/'.join(str(times[math.ceil(len(times)*p)-1]) for p in (.5, .95)))
+        print(method, *metrics)
 
 
 if __name__ == '__main__':
-    corpora = {'lme': longmem, 'hotpot': hotpot, 'locomo': locomo, 'squad': span_tasks}
+    corpora = {'lme': longmem, 'lme-m': lambda path: longmem(path, large=True), 'hotpot': hotpot,
+               'locomo': locomo, 'squad': span_tasks, 'meetings': meetings}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=[*corpora, 'report'])
     parser.add_argument('path', type=Path)
@@ -228,5 +333,5 @@ if __name__ == '__main__':
     if args.action == 'report':
         report(args.path)
     else:
-        for row in run(corpora[args.action](args.path), args.action == 'squad'):
+        for row in run(corpora[args.action](args.path), args.action):
             print(json.dumps(row, separators=(',', ':')), flush=True)

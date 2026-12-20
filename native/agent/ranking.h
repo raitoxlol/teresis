@@ -3,6 +3,9 @@
 #include "../experimental/snapshots.h"
 
 namespace teresis::agent {
+// Minimum number of candidates scored by the expanded ranker before truncation.
+inline constexpr std::size_t ranking_pool = 50;
+
 // Map the original spellings to v1 stems once per distinct word. One set
 // of frequency postings serves both literal BM25 and expanded retrieval.
 using Forms = std::unordered_map<std::string, std::vector<std::string>>;

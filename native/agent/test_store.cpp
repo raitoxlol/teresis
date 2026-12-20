@@ -25,6 +25,7 @@ int main() {
         assert(first.ids.size() == entries.size());
         initial = store.search("main", "index data", {1, 0}, 17, first.revision, true);
         assert(initial.size() == 17);
+        const auto lead = store.search("main", "index data", {}, 3, first.revision, true).front().id;
         store.commit({"fork", "fork", "main", "", "other", 0, {}});
         auto read = store.commit({"observe", "watch", "main", "agent", "", first.revision,
                                   {Entry{"1", "", {}, {}, false}}});
@@ -43,6 +44,11 @@ int main() {
                     }
                     assert(store.get("other", "1").id == 2);
                     assert(store.search("main", "", {1, 1}, 10).size() == 10);
+                    auto excerpts = store.passages("main", "index data", 3, 48, first.revision, true);
+                    assert(excerpts.size() == 3 && excerpts.front().id == lead);
+                    for (const auto& p : excerpts) {
+                        assert(entries.at(p.id-1).text.substr(p.offset, p.text.size()) == p.text);
+                    }
                 }
             });
         }
@@ -112,6 +118,23 @@ int main() {
         assert(reopened.status("main", "editor").pending.size() == 1);
         reopened.compact(1);
         assert(Store(path).suggest("main", "1").empty());
+    }
+    {
+        Store store(std::string(directory) + "/budget.agent");
+        const std::string query = "foo bar baz quux";
+        std::string long_hit = "foo bar baz ";
+        for (int i = 0; i < 200; ++i) long_hit += "blah ";
+        store.commit({"write", "record", "main", "", "", 0,
+                      {Entry{"anchor", query, {}, {}, false}, Entry{"long", long_hit, {}, {}, false},
+                       Entry{"short", "foo", {}, {}, false}}});
+        auto standard = store.passages("main", query, 2, 80);
+        auto small = store.passages("main", query, 2, 80, 0, true);
+        assert(standard.size() == 2 && small.size() == 2);
+        assert(small[0].id == standard[0].id && small[0].key == "anchor");
+        assert(standard[1].key == "long" && small[1].key == "short");
+        assert(store.passages("main", query, 2, 4096, 0, true).at(1).key == "long");
+        assert(store.passages("main", query, 2, 0, 0, true).empty());
+        assert(store.passages("main", "absent", 10, 1024, 0, true).empty());
     }
     {
         Store store(std::string(directory) + "/passages.agent");

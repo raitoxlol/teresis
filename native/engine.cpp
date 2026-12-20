@@ -5077,7 +5077,7 @@ std::vector<Hit> rank(const experimental::Index& index, std::size_t view, const 
         }
         for (auto id : combined) score(id, std::exchange(sums[id], 0));
     };
-    auto result = lexical_rank<List>(text, std::max<std::size_t>(50, k), false, true, total, size, cap,
+    auto result = lexical_rank<List>(text, std::max(ranking_pool, k), false, true, total, size, cap,
         lookup, frequency,
         accumulate, content, [](auto, int) { return teresis::Id{0}; }, [](auto, bool) { return false; });
     if (result.size() > k) result.resize(k);

@@ -1,6 +1,7 @@
 #include "checkpoint.h"
 #include "passages.h"
 #include "work.h"
+#include <cmath>
 #include <shared_mutex>
 
 #include <map>
@@ -753,15 +754,30 @@ std::vector<Suggestion> Store::suggest(const std::string& branch, const std::str
     });
 }
 std::vector<Passage> Store::passages(const std::string& branch, const std::string& query,
-                                      std::size_t k, std::size_t budget, Revision rev) {
+                                      std::size_t k, std::size_t budget, Revision rev, bool prefer_complete) {
     auto& s = *impl_;
     return s.transaction(false, [&] {
         const auto view = s.branches.at(branch).at(s.horizon(rev));
         std::vector<Passage> out;
         if (!budget || !k || query.empty()) return out;
         auto content = [&](teresis::Id id) -> Bytes { return s.docs.at(id - 1).record.text; };
-        const auto hits = rank(s.index, view, s.forms, content, query, std::min(k, budget));
+        const auto limit = std::min(k, budget);
+        const auto pool = prefer_complete && limit > 1 ? std::max(ranking_pool, limit) : limit;
+        auto hits = rank(s.index, view, s.forms, content, query, pool);
         if (hits.empty()) return out;
+        if (prefer_complete && hits.size() > 1) {
+            // Keep the best lexical lead. For the rest, balance relevance
+            // with how much would survive an equal share of the read.
+            const auto count = std::min(limit, hits.size());
+            const auto share = budget / count;
+            auto utility = [&](Hit h) {
+                const auto size = content(h.id).size();
+                return size <= share ? double(h.score) : h.score * std::sqrt(double(share) / size);
+            };
+            std::stable_sort(hits.begin() + 1, hits.end(),
+                             [&](Hit a, Hit b) { return utility(a) > utility(b); });
+            hits.resize(count);
+        }
         Focus focus(s.index, view, s.forms, query);
         // Allocate short records first. Their unused share goes to longer
         // records. Visit in rank order afterward for a deterministic reply.
