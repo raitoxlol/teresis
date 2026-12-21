@@ -465,6 +465,16 @@ Without `--db`, activation reuses the profile's configured database or pins
 Use `--no-import-existing` to leave those files out of the Teresis store. Start a new Hermes session
 after activation. Hermes's built-in memory remains active.
 
+### Upgrading checkpoint settings to 0.8
+
+The `pre_compress_checkpoint` option keeps its original 0.6.1 behavior. It saves
+counts and session metadata only. In 0.7.1 it could also save dialogue. To keep
+saving that dialogue, explicitly set `plugins.teresis.pre_compress_dialogue` to
+`true`. This works independently of turn capture and may read the profile’s
+`state.db` to link the original messages. Existing records stay in place.
+A metadata checkpoint alone cannot satisfy a request to preserve dialogue before
+compression.
+
 ### Already ran `teresis setup` and saw a partial Hermes install?
 
 Plain `teresis setup` can copy the plugin files before you select the provider. The CLI then sees
@@ -511,7 +521,7 @@ Review the proposed changes and scopes before removing `--dry-run`. A note under
 | `prefetch` | Recall over `hermes/<profile>`, `hermes/<profile>/user`, `global`, and explicitly selected shared scopes, injected before each turn. Trivial prompts ("ok", "thanks", slash commands) skip recall. |
 | `sync_turn` | `capture_turns` saves episodes (on after a first `teresis hermes install --activate`, otherwise off); opt-in `auto_extract` extracts stated preferences, rules and decisions from qualifying human turns. |
 | `on_memory_write` | Mirrors Hermes' built-in `memory` tool. `add` → remember, `replace` → new version of the matching memory, `remove` → forget. |
-| `on_pre_compress` | Off by default. `pre_compress_checkpoint` saves direct user and assistant evidence. Required API v2 checkpoints commit together or raise so Hermes keeps the transcript. |
+| `on_pre_compress` | Off by default. `pre_compress_checkpoint` records counts and session metadata. Only `pre_compress_dialogue` enables durable dialogue checkpoints. If a required checkpoint fails, Hermes keeps the transcript. |
 | `on_delegation` | Off by default; `capture_delegations` opts into recording task and result as an episode. |
 | subagent / cron / flush | Read-only. Write tools return an error, and the hooks do not save anything. |
 
@@ -530,7 +540,9 @@ Config goes under `plugins.teresis` in `config.yaml`:
 | `capture_turns` | `false`, or `true` after a first `install --activate` | Save turns as episodes. Needed for recall and prefetch of past conversation, including the reply after a question. Turn on with `teresis hermes install --activate --profile <name> --capture-turns`. |
 | `tool_receipt_names` | `""` | Comma-separated exact tool names, e.g. `check_suite`. A matching tool call and result can save one unambiguous outcome line (up to 512 UTF-8 bytes) with the session, call ID, tool and observation time. Secret-bearing lines are skipped. |
 | `capture_delegations` | `false` | Save delegation tasks and results as episodes |
-| `pre_compress_checkpoint` | `false` | Save permitted direct dialogue before compression. Tool results are available through the separate turn hook. |
+| `pre_compress_checkpoint` | `false` | Save the message counts and session metadata only. |
+| `pre_compress_dialogue` | `false` | Save direct user and assistant messages before compression, even if `capture_turns` is off. Excludes tools and marked summaries. |
+| `show_recall_indicator` | `true` | Show the number of recalled notes. Turning this off leaves recall enabled. |
 | `episode_ttl_days` | `0` | Days to keep saved turns. `0` keeps them until you delete them. |
 | `auto_extract` | `false` | Rule-based; precision over recall. See [Auto-capture trust](#auto-capture-trust). |
 | `extract_on_pre_compress` | `false` | Compaction summaries are model-written, so extraction there is off. If you turn it on, rows land in the candidate quarantine only. |

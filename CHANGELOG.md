@@ -26,6 +26,15 @@ when you upgrade](README.md#upgrading-to-08).
   and revisions. Another agent can run `memory_check_citations` to see if those
   notes changed. [Try the handoff example](examples/agent_handoff.py).
 
+### Hermes settings on upgrade
+
+- `pre_compress_checkpoint` again saves counts and session metadata only, as it
+  did in 0.6.1. On 0.7.1 it could also save messages. To save direct dialogue
+  before compression, opt in with `pre_compress_dialogue`. It defaults to off
+  and works separately from `capture_turns`. Existing records stay in place.
+- Set `show_recall_indicator` to `false` to hide the note count while keeping recall
+  enabled. [Hermes settings](docs/guide.md#upgrading-checkpoint-settings-to-08).
+
 ### Optional C++ tools
 
 - [`teresis agent`](docs/agent-engine.md) records which facts an agent read in a

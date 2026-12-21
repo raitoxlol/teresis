@@ -4,6 +4,34 @@ Teresis saves facts and their history in a SQLite file for one Hermes profile.
 It works alongside Hermes’s built-in memory. Local text search needs no model
 or API key. Other agents can use the same file over MCP.
 
+## Install or update in Hermes
+
+If you installed Teresis from the marketplace, use `hermes plugins update teresis`
+in that profile. For a first install, run `hermes plugins install teresis` and
+choose Teresis in `hermes memory setup`. Start a new session after installation.
+Use one installation method per profile. The marketplace pins a reviewed commit
+and can ship a different version from the CLI.
+
+## What changes in 0.8
+
+Agents can use `memory_recall_evidence` to find related notes in a single
+project and `memory_check_citations` to check the versions before acting.
+
+**Checkpoints and conversation text are separate choices.** The original
+`pre_compress_checkpoint` setting saves message counts and session metadata only.
+Upgrading a 0.6.1 profile with this setting enabled keeps that behavior.
+
+To save direct user and assistant messages before Hermes shortens a conversation,
+enable `plugins.teresis.pre_compress_dialogue` explicitly. It defaults to off and
+works independently of `capture_turns`. Leave both off to skip dialogue capture
+through these hooks. If you used 0.7.1, the old checkpoint switch could also
+save messages. Upgrading leaves previously saved records in place.
+
+Set `plugins.teresis.show_recall_indicator` to `false` to hide the recalled note
+count. Your agent still receives the notes.
+
+## Install with the separate CLI
+
 Install the CLI with [uv](https://docs.astral.sh/uv/) and activate it for
 an existing profile. A fresh CLI activation copies existing notes and saves
 future turns locally. Add `--no-capture-turns` to the activation command to
@@ -125,6 +153,11 @@ is separate from future turn capture. Agents with access can use
   profile home. It mirrors native memory-tool writes. Turn capture and extraction are off by
   default in the provider. Saved episodes stay until deleted unless `episode_ttl_days` is set.
   Credential-pattern redaction is best effort.
+- When dialogue capture is enabled, the provider can read the profile’s `state.db`
+  to link a message to its original record. It stores a reference when it can
+  identify the source, or stores the permitted text directly. Tool output is
+  excluded from dialogue checkpoints. Tool receipts, extracting candidates from
+  messages and indexing earlier conversations each have separate settings.
 - On first activation with `teresis hermes install --activate`, the standalone CLI enables turn
   capture and imports existing `MEMORY.md` and `USER.md` when present. Use `--no-capture-turns` and
   `--no-import-existing` to opt out. `teresis hermes import` can also read those files on request.
@@ -133,7 +166,7 @@ is separate from future turn capture. Agents with access can use
 - Lexical mode, the default, makes no provider network or model calls and requires
   no credentials. The provider does not emit telemetry. Explicit Ollama or
   OpenAI-compatible embeddings send text and queries to the selected profile's
-  configured endpoint. Use a trusted endpoint; local endpoints keep this traffic
+  configured endpoint. Use a trusted endpoint. Local endpoints keep this traffic
   on-device. Hermes reads optional `TERESIS_EMBED_KEY` through its active profile
   secret API for OpenAI-compatible embeddings. `embed_auth: none` sends no bearer.
   A bearer requires HTTPS or loopback HTTP; redirects are refused. The key is not
