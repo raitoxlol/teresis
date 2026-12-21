@@ -54,6 +54,15 @@ class AgentStore:
         """Append index segments for new records only. Return the number indexed."""
         return self._open().checkpoint()
 
+    def index(self) -> bool:
+        """Write the derived open index now. Opening does this on its own when enough has changed.
+        False means the folder refused the file, which costs open time and nothing else."""
+        return self._open().index()
+
+    def verify(self) -> None:
+        """Replay and check every byte of the journal, ignoring the open index. Raises on damage."""
+        self._open().verify()
+
     def get(self, key: str, *, at: int = 0) -> Record:
         """ID zero means absent, erased or invalidated. Revision zero selects the latest view."""
         return self._open().get(self.branch, key, at)

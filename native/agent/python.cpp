@@ -60,6 +60,8 @@ void bind_agent(py::module_& m) {
         }, Release{})
         .def("compact", &Store::compact, Release{})
         .def("checkpoint", &Store::checkpoint, Release{})
+        .def("index", &Store::index, Release{})
+        .def("verify", &Store::verify, Release{})
         .def("get", &Store::get, Release{})
         .def("status", &Store::status, Release{})
         .def("suggest", &Store::suggest, Release{})

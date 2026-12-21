@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Changed
+- **Agent sessions open in milliseconds.** The `.agent` engine keeps a derived `-index` file that every process maps. At 250,000 memories an open drops from about 5 s to 11–18 ms, and memory per process from about 1.2 GB to 61 MB. Rankings are unchanged. The first open after enough new writes builds the file and takes slightly longer than before. [Measurements and limits](bench/agent_fleet.md).
+- Threads sharing one `AgentStore` share flushes. 32 concurrent writers go from about 157 to 2,400 durable writes per second. Upgrade every process using a file first: 0.8.0 refuses a journal that contains a shared flush.
+- `AgentStore.index()` refreshes the open index at a time you choose. `AgentStore.verify()` replays and checks the whole journal.
+
+### Fixed
+- Agents that keep searching no longer starve one that saves through the same `AgentStore`.
+
 ## [v0.8.0](https://github.com/raitoxlol/teresis/releases/tag/v0.8.0) (2026-12-20)
 
 ### Added

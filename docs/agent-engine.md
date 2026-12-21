@@ -210,12 +210,41 @@ are never sent to a provider for automatic backfill.
   local filesystem locking and working fsync. Never replace or edit a live
   journal. Open a separate handle after a process fork.
 * `checkpoint()` appends incremental term frequencies and packed int8
-  vectors. Recovery validates checksums, reconstructs branch and session
-  state and scores covered vectors directly from the mapped file. The
-  reader can release read-only command pages after verification and replay.
+  vectors to the journal itself. They speed up a full replay when there is no
+  open index. Recovery validates checksums, reconstructs branch and session
+  state and reuses the packed vectors. The reader can release read-only
+  command pages after verification and replay.
   Older term-only segments still work. They require repacking their vectors.
-  Writers and tail replay take an exclusive handle lock. Caught-up readers
-  share the handle and unchanged bitmap pages.
+  Tail replay takes an exclusive handle lock. Caught-up readers share the
+  handle and unchanged bitmap pages, and step aside for a waiting writer.
+
+## Open many sessions at once
+
+Every agent process opens the journal for itself. To keep that cheap the
+engine writes a derived index next to it, named `team.agent-index`. All
+processes map the same file. Opening checks its checksums, matches it to the
+journal and replays only what was added since. The first open that would
+replay more than 256 to 2048 revisions refreshes it. That one open is slower
+than a plain replay. Call `store.index()` to do it at a time you choose.
+
+The journal stays the only source of truth. You can delete the index or
+leave it out of a backup. One that is missing, stale, from another file or
+damaged is rebuilt. If damage is found partway through a search, the call
+fails, removes the index and asks you to reopen. The index holds keys, words,
+packed vectors and offsets with the same permissions as the journal. Record
+bodies stay in the journal. Compaction deletes the index first.
+
+An indexed open does not reread the covered part of the journal. Each record
+body and saved request is checked when it is used, and damage fails closed
+at that point. Run `store.verify()` to replay and check every byte.
+
+Threads sharing one `AgentStore` also share flushes. Commands that arrive
+during a flush go into the next one together, each with its own revision,
+checks and error. Readers continue on the last durable revision meanwhile.
+Separate processes still flush separately. A shared flush writes a group
+frame that version 0.8.0 refuses to open, so upgrade every process that uses
+a file before sharing a store between threads. See the
+[measurements](../bench/agent_fleet.md).
 
 ## Limit revision history
 
