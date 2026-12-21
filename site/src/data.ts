@@ -1,6 +1,5 @@
-// Interactive-page data. Every number is copied from README.md (tables "Head-to-head: LongMemEval",
-// "Head-to-head: LoCoMo", "200-fact E2E") and matches bench/results/*.json.
-// Do not edit a value here without changing the README and the results file it comes from.
+// See docs/benchmarks.md and bench/results/*.json for the underlying runs.
+// Preserve the reported scores. The site formats fractions as percentages.
 
 export type BenchRow = {
   label: string;
@@ -16,8 +15,8 @@ export type Metric = {id: string; label: string; hint: string};
 
 export const LONGMEMEVAL_METRICS: Metric[] = [
   {id: 'ndcg10', label: 'NDCG@10', hint: 'Ranking quality of the top 10'},
-  {id: 'all10', label: 'recall_all@10', hint: 'Every evidence session in the top 10'},
-  {id: 'any5', label: 'recall_any@5', hint: 'Any evidence session in the top 5'},
+  {id: 'all10', label: 'recall_all@10', hint: 'All required sessions in the top 10'},
+  {id: 'any5', label: 'recall_any@5', hint: 'Any required session in the top 5'},
 ];
 
 export const LONGMEMEVAL_ROWS: BenchRow[] = [
@@ -37,12 +36,12 @@ export const LONGMEMEVAL_ROWS: BenchRow[] = [
 ];
 
 export const LONGMEMEVAL_NOTE =
-  'LongMemEval_s (Wu et al., ICLR 2025), 100-question test split, scored per session. All systems used the same test file. Retrieval only, no LLM calls.';
+  'In this earlier LongMemEval_s test (Wu et al., ICLR 2025), each system got the same 100 questions. Teresis without a model found at least one required session in the first five results for 98 questions. For 89 questions it found every required session in the first ten. Higher scores and shorter search times are better. This test measured retrieval only.';
 
 export const LOCOMO_METRICS: Metric[] = [
-  {id: 'any5', label: 'recall_any@5', hint: 'Any evidence turn in the top 5'},
-  {id: 'any10', label: 'recall_any@10', hint: 'Any evidence turn in the top 10'},
-  {id: 'all10', label: 'recall_all@10', hint: 'Every evidence turn in the top 10'},
+  {id: 'any5', label: 'recall_any@5', hint: 'Any required message in the top 5'},
+  {id: 'any10', label: 'recall_any@10', hint: 'Any required message in the top 10'},
+  {id: 'all10', label: 'recall_all@10', hint: 'All required messages in the top 10'},
   {id: 'ndcg10', label: 'NDCG@10', hint: 'Ranking quality of the top 10'},
 ];
 
@@ -64,12 +63,12 @@ export const LOCOMO_ROWS: BenchRow[] = [
 ];
 
 export const LOCOMO_NOTE =
-  'LoCoMo (Maharana et al., ACL 2024), 10 conversations, 1,536 questions, scored on the exact evidence turns. The Teresis (no model) row is from bench/results/fair-eval.json (seeds 7/13/42; a separate rerun in bench/results/locomo-teresis.json scored 0.703). The + all-minilm, + reranker, and rival rows are from the earlier v0.3.0 run in bench/results/locomo-*.json, so this table mixes two runs. Retrieval only, not answer accuracy.';
+  'We checked the first results against the messages needed for 1,536 questions across 10 LoCoMo conversations (Maharana et al., ACL 2024). The ranking score (NDCG) rewards finding useful messages earlier. A perfect ranking scores 1. The Teresis row without a model uses fair-eval.json (seeds 7/13/42). A separate rerun scored 70.3% for at least one message in five. The other rows come from the earlier v0.3.0 run. This table mixes two runs.';
 
 // LoCoMo answer accuracy, mem0 paper protocol: gpt-4o-mini answers, gpt-4o-mini judges, categories 1-4,
 // 1,540 questions. Teresis rows: bench/results/locomo-qa-teresis*.json. Other rows quoted from the mem0
 // paper (Chhikara et al., 2025, Table 2), not re-run here.
-export const QA_METRICS: Metric[] = [{id: 'j', label: 'J score', hint: 'Share of answers an LLM judge marks correct'}];
+export const QA_METRICS: Metric[] = [{id: 'j', label: 'J score', hint: 'Answers judged correct'}];
 
 export const QA_ROWS: BenchRow[] = [
   {label: 'Full conversation in context (paper)', scores: {j: 0.729}, p50: '—', p50ms: 0},
@@ -84,7 +83,7 @@ export const QA_ROWS: BenchRow[] = [
 ];
 
 export const QA_NOTE =
-  'LoCoMo answer accuracy with the mem0 paper method: gpt-4o-mini answers from the top 20 results, gpt-4o-mini judges, 1,540 questions. One run per Teresis row, at v0.3.0. Rows marked (paper) are quoted from the mem0 paper, not re-run. Teresis search time is the median per query. v0.2.0 with no model scores 67.14 in the same pipeline.';
+  'For 1,540 questions, GPT-4o mini answered using the first 20 results. A separate GPT-4o mini call judged each answer. Each Teresis row used v0.3.0 once. “No model” applies to retrieval only. Rows marked (paper) come from the Mem0 paper. Times cover search alone. An earlier v0.2.0 run without a retrieval model scored 67.14%.';
 
 // Scores each provider published about itself on LoCoMo (categories 1-4). Different answer models,
 // judges and harnesses, so these are not a ranking. Sources: Zep blog (6 May 2025, corrected figure),
@@ -109,17 +108,17 @@ export const REPORTED_NOTE =
 
 // Corrections: bench/corrections.py. "X", then a change or "not X", then a question; the old value must
 // not come back. Holdout 2 was written before results and scored once.
-export const CORRECTION_METRICS: Metric[] = [{id: 'pass', label: 'Cases passed', hint: 'Newest value wins, look-alikes survive'}];
+export const CORRECTION_METRICS: Metric[] = [{id: 'pass', label: 'Cases passed', hint: 'Cases passed'}];
 
 export const CORRECTION_ROWS: BenchRow[] = [
-  {label: 'Teresis now: main set (30)', teresis: true, scores: {pass: 29 / 30}, p50: '29/30', p50ms: 0},
-  {label: 'Teresis now: holdout 1 (20)', teresis: true, scores: {pass: 17 / 20}, p50: '17/20', p50ms: 0},
-  {label: 'Teresis now: holdout 2 (17)', teresis: true, scores: {pass: 13 / 17}, p50: '13/17', p50ms: 0},
-  {label: 'Teresis before: main set (30)', scores: {pass: 17 / 30}, p50: '17/30', p50ms: 0},
+  {label: 'Teresis · original set (29 of 30)', teresis: true, scores: {pass: 29 / 30}, p50: '29/30', p50ms: 0},
+  {label: 'Teresis · first reserved set (17 of 20)', teresis: true, scores: {pass: 17 / 20}, p50: '17/20', p50ms: 0},
+  {label: 'Teresis · second reserved set (13 of 17)', teresis: true, scores: {pass: 13 / 17}, p50: '13/17', p50ms: 0},
+  {label: 'Earlier Teresis · original set (17 of 30)', scores: {pass: 17 / 30}, p50: '17/30', p50ms: 0},
 ];
 
 export const CORRECTION_NOTE =
-  'Value changes, "not X" after "X", "no, it is Y", keyed updates, and look-alike facts that must both survive. No model on save: rules parse the claim. Misses are changes stated with no cue ("uses Postgres", then "uses SQLite"): Teresis keeps both rather than delete a fact that may still be true. No look-alike was merged in any set.';
+  'After a correction, the current value should come first. Similar facts about other subjects must remain separate. Teresis kept both versions when the update lacked a clear cue. It kept unrelated facts separate in every set.';
 
 // 200-fact end-to-end run: same 220 turns in, same 100 questions, same answer model, string-match grading.
 export const E2E = {
@@ -139,10 +138,11 @@ export const GUIDE = `${GITHUB}/blob/main/docs/guide.md`;
 export const BENCHMARKS = `${GITHUB}/blob/main/docs/benchmarks.md`;
 export const RESULTS_URL = `${GITHUB}/tree/main/bench/results`;
 
-// Latest published tag, independent of development versions.
+// Release links target a specific version. Installation links follow the latest package.
 const version = 'v0.8.0';
+export const PYPI = 'https://pypi.org/project/teresis/';
 export const INSTALL = 'uv tool install teresis';
 export const PIP_INSTALL = 'pip install teresis';
 export const UVX = 'uvx teresis';
 export const SETUP_MCP = 'teresis setup --only claude-code,codex,cursor';
-export const RELEASE = {version, date: '2026-12-20', url: `${GITHUB}/releases/tag/${version}`, pypi: `https://pypi.org/project/teresis/${version.slice(1)}/`};
+export const RELEASE = {version, date: '2026-12-20', url: `${GITHUB}/releases/tag/${version}`, pypi: `${PYPI}${version.slice(1)}/`};

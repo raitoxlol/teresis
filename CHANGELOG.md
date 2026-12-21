@@ -4,17 +4,58 @@
 
 ## [v0.8.0](https://github.com/raitoxlol/teresis/releases/tag/v0.8.0) (2026-12-20)
 
-### Added
-- **Native wheels.** CPython 3.10–3.14 wheels for Linux x86_64 and aarch64 and macOS arm64 include the C++20 extension. SQLite remains the default. Use `teresis mmap` or Python’s `MmapStore` to open a separate `.teresis` file. Source builds can opt in with `TERESIS_BUILD_MMAP=1`.
-- **[Agent memory](docs/agent-engine.md).** The opt-in `teresis agent` MCP server keeps branch-local recall and durable read receipts in a separate `.agent` journal. Working-set prediction suggests facts an agent may need together. Suggestions alone do not create read receipts.
-- **[Briefings and guarded writes](docs/mmap-engine.md#briefings-memory-that-takes-things-back).** A briefing tells an agent when a fact it saw changes or a conclusion loses support. Guarded writes reject retracted premises and unseen changes, even across processes. Use `rewind` to read an earlier commit with its original ranking or `teresis mmap serve` to share one file over MCP.
-- **[Single-fact lookups](docs/mmap-engine.md#experimental-single-fact-reader).** Python callers can use the experimental `FactReader` with a local verifier to return a record ID or abstain when the evidence is weak.
-- **[Long-horizon benchmarks](bench/memory_reliability.md).** Synthetic histories test recall and evidence over a simulated year. Separate process-crash tests check native recovery.
-- **Resume from transcripts.** `teresis sessions recall --project "$PWD"` and `memory_sessions` with `op=recall` return recent requests and replies. Ask a question to include nearby turns and later mentions of the same ticket or file in another agent's session. Every quote has a message reference.
-- **Past sessions.** `teresis sessions sync` indexes the Claude Code, Codex and Hermes sessions already on this machine into the same local memory file. Only what you and the assistant wrote is kept — no tool output and no hidden instructions — secrets are redacted, the transcripts and the Hermes database are never changed and nothing leaves the machine. Agents search with `memory_sessions` and open the conversation around a hit; named clients need a read grant on `sessions`. Studio's Sessions page searches and shows the conversations, and its button runs the same sync. After the first sync, the `memory_sessions` tool and Studio's Sessions page pick up new sessions by themselves, at most once a minute. When saved memory has no answer, `ask` points to matching past sessions.
+**Catch a change before saving a plan.** An agent drafts a Friday reminder.
+Someone moves the meeting to Saturday. In 0.8, the agent can find the notes
+it needs, check what changed and revise the reminder. [Keep your SQLite file
+when you upgrade](README.md#upgrading-to-08).
 
-### Changed
-- Native mmap v1 batches vector scoring with SIMD, uses a striped reader-writer lock for concurrent reads and packs postings and visibility data into the `TRSREAD3` checkpoint layout.
+### Try it
+
+- Run `teresis demo`. It uses temporary data and needs no model. With the C++
+  extension it also tries to save the outdated reminder, checks that the save
+  failed and then saves the new time.
+- Run `teresis ui --demo` to explore the same meeting. In **Ask**, choose
+  **Where do we meet?** In **Sessions**, search for `Friday` to see why it moved.
+  The Sessions tab now shows that searches cover all indexed projects.
+  [Past conversation search](docs/past-sessions.md) was already available in 0.7.1.
+
+### Share notes between agents
+
+- In the default SQLite store, the new MCP tool `memory_recall_evidence` finds
+  related notes in one exact scope. It returns possible sources with their IDs
+  and revisions. Another agent can run `memory_check_citations` to see if those
+  notes changed. [Try the handoff example](examples/agent_handoff.py).
+
+### Optional C++ tools
+
+- [`teresis agent`](docs/agent-engine.md) records which facts an agent read in a
+  separate `.agent` file. The agent can work on a branch, see corrections until
+  it acknowledges them and check for changes before publishing a result.
+  Teresis can suggest facts the agent used together before.
+- [`teresis mmap`](docs/mmap-engine.md) can warn an agent when a fact changes
+  or a conclusion loses support. An agent can check its inputs before saving,
+  revisit an earlier version or share the `.teresis` file over MCP.
+- CPython 3.10–3.14 wheels for Linux x86-64, Linux ARM64 and Apple Silicon
+  include the native extension. For source builds use `TERESIS_BUILD_MMAP=1`.
+  SQLite stays the default. The native store can score vectors in batches and
+  serve multiple readers at once. Older native indexes rebuild from the
+  log. Use `teresis mmap checkpoint --db project.teresis` with your own filename
+  to save the new index.
+- The experimental Python [`FactReader`](docs/mmap-engine.md#experimental-single-fact-reader)
+  can use a local verifier to select a record or decline when evidence is weak.
+
+### Tests and measurements
+
+- [The agent engine tests](bench/agent_engine_results.md#recovery-and-concurrency)
+  cover interrupted writes and corrections across restarts. In a separate
+  [coding pilot](bench/agent_followup.md#five-historical-repairs), the local
+  model fixed none of the five bugs with either search method.
+- [The evidence tests](bench/witness.md) show when following related notes
+  helps and when it misses relevant sources.
+- [Session recall](bench/session_recall.md) compares the messages found by
+  keyword search and by reading whole exchanges at the same length limit.
+- [Memory reliability](bench/memory_reliability.md) tests a simulated year of updates.
+  Separate tests check recovery after a process crash.
 
 ## [v0.7.0](https://github.com/raitoxlol/teresis/releases/tag/v0.7.0) (2026-12-13)
 

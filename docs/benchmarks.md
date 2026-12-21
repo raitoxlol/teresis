@@ -12,6 +12,21 @@ Every number here comes from a script in [`bench/`](../bench) with its result fi
 
 ## Benchmarks at a glance
 
+**Can an agent catch a changed input?** The [journal tests](../bench/agent_engine_results.md#recovery-and-concurrency)
+check corrections across restarts, interrupted writes and simultaneous updates.
+Try `teresis demo` on a build with the C++ extension to exercise a rejected write.
+The [coding pilot](../bench/agent_followup.md#five-historical-repairs) measures a
+different outcome. A local model fixed none of the five bugs with either search
+method. See also the [tests of related notes and citation checks](../bench/witness.md).
+
+**Past conversation search.** This feature shipped in 0.7.1. The [session recall test](../bench/session_recall.md)
+asks whether a new agent can find every message needed for a question in its
+first ten results. With the same limit on reply length, session recall found
+all the references for 915 of 1,536 LoCoMo questions. Keyword search did so
+for 709. Recall gained 245 cases and lost 39. Two of the ten conversations
+were used during development. This test scores the transcript index separately
+from saved facts and generated answers.
+
 Like-for-like first: in the two retrieval tests below, every system was run in this repository,
 in the same harness, on the same data, with no LLM calls. Details and caveats follow in each section.
 

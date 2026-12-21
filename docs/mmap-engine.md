@@ -1,20 +1,21 @@
-# C++ mmap engines
+# The C++ memory store
 
-For the separate opt-in C++ engine with durable agent sessions, branches,
-acknowledged corrections and guarded publication, see [Agent memory](agent-engine.md).
+Use `teresis mmap` or Python’s `MmapStore` to keep facts and their supporting
+evidence in a separate `.teresis` file. You can revisit an earlier version or
+find the work affected by a change. The store runs on Linux and Apple Silicon
+without a background worker, model or network connection.
 
-The opt-in C++20 mmap v1 engine runs on Linux and Apple Silicon. It stores
-text, vectors and graph edges in one `.teresis` file, without a background
-worker, model or network access. SQLite remains the default for
-`teresis.MemoryStore`, normal CLI commands, Studio, MCP and Hermes. A
-`.teresis` file is not a SQLite database or a migration format.
+Hermes Agent, Studio and `teresis serve` keep using SQLite. For agents that
+need separate branches and corrections that repeat until acknowledged,
+see [`teresis agent`](agent-engine.md). [Which file do I need?](../README.md#which-file-do-i-need)
 
-## Briefings: memory that takes things back
+<a id="briefings-memory-that-takes-things-back"></a>
 
-An agent's context keeps every fact it was ever given, including the ones that
-have changed since. A **briefing** is one agent's account of what this store
-has told it. It sends each record once, and when something already delivered
-stops holding, the next call says so and gives the current text.
+## How a briefing flags a change
+
+A briefing tracks the facts one agent has seen. Suppose a build plan depends on
+the destination being Oslo. Someone changes the destination to Bergen. The next
+time the agent checks in, it can see which plan lost its supporting evidence.
 
 ```python
 from teresis.briefing import render

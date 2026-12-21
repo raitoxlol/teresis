@@ -55,6 +55,7 @@ const BENCHMARKS_URL = `${SITE}/benchmarks`;
 const BENCHMARKS_MODIFIED = '2026-12-20';
 const stripTicks = (text) => text.replace(/`/g, '');
 const FEATURES = [
+  'Optional search of local Hermes Agent, Claude Code and Codex conversations with message references',
   'Local SQLite FTS5 search with no model or API key',
   'Zero LLM calls when saving a memory',
   ...PARTS.map((part) => `${part.title}: ${stripTicks(part.facts.join('; '))}`),
@@ -99,7 +100,7 @@ function jsonLd({url, name, description, faq, extra = []}) {
       '@type': 'SoftwareSourceCode',
       '@id': `${GITHUB}#source`,
       name: 'Teresis',
-      description: 'Source code for Teresis, a local, zero-dependency long-term memory provider for AI agents: one SQLite file with FTS5, optional offline ONNX vectors behind a 50 ms lexical fallback, a zero-LLM evidence graph, memory branches and an MCP server.',
+      description: 'Source code for Teresis, local memory for Hermes Agent and MCP clients. It keeps facts and their history in SQLite, searches past conversations and offers optional C++ tools for tracking changes.',
       codeRepository: GITHUB,
       url: GITHUB,
       programmingLanguage: 'Python',
@@ -210,8 +211,8 @@ const comparePath = staticPage({slug: 'compare', title: compareTitle, descriptio
 
 // Each architecture table is a Dataset whose distribution is the write-up it was copied from, and
 // the page is a TechArticle whose reproduction steps are a HowTo, so answer engines can cite both.
-const benchmarksTitle = 'Teresis benchmarks: calibrated SQLite hybrid and experimental mmap';
-const benchmarksDescription = 'Teresis LoCoMo10 and RULER retrieval benchmarks, including 75.52% calibrated SQLite hybrid recall and the opt-in mmap engine’s latency, disk use and recovery trade-offs.';
+const benchmarksTitle = 'Teresis benchmarks | Session search, saved facts and C++ storage';
+const benchmarksDescription = 'See how often Teresis finds the messages needed for a question. Compare search methods, check latency and storage, and reproduce the LoCoMo10 and RULER tests.';
 const benchmarksExtra = [
   {
     '@type': 'TechArticle',
@@ -280,7 +281,7 @@ const questionsPath = staticPage({
 const pricingPath = staticPage({
   slug: 'pricing',
   title: 'Teresis (AI agent memory) pricing: $0 and open source',
-  description: 'Teresis costs $0 under Apache 2.0 and version 0.8.0 is on PyPI. There is no subscription or hosted tier. See when third-party model or embedding charges can apply.',
+  description: 'Teresis costs $0 under Apache 2.0. There is no subscription or hosted tier. See when third-party model or embedding charges can apply.',
   appHtml: renderPricing(),
   faq: asFaq(PRICING_FAQ),
 });
@@ -303,6 +304,12 @@ const alternativesPath = staticPage({
 
 const checks = [
   [templatePath, 'Tell Hermes once'],
+  [templatePath, 'docs/agent-engine.md'],
+  [questionsPath, 'docs/past-sessions.md'],
+  [templatePath, 'Studio 0.7 walkthrough'],
+  [templatePath, 'uvx teresis@0.8.0 demo'],
+  [templatePath, 'teresis ui --demo'],
+  [benchmarksPath, '915/1,536'],
   [templatePath, '"softwareVersion":"0.8.0","dateModified":"2026-12-20","downloadUrl":"https://pypi.org/project/teresis/0.8.0/"'],
   [comparePath, 'How does Teresis compare with other memory tools?'],
   [benchmarksPath, 'LoCoMo retrieval'],
@@ -343,6 +350,7 @@ for (const [file, needle] of checks) {
 const benchmarkSchema = readFileSync(benchmarksPath, 'utf8').match(/<script type="application\/ld\+json">([^<]+)<\/script>/);
 const datasets = JSON.parse(benchmarkSchema[1])['@graph'].filter((node) => node['@type'] === 'Dataset');
 for (const [id, expected] of [
+  ['session-recall', ['709/1,536', '915/1,536', '1,008/1,536', 'lost 39']],
   ['calibrated-hybrid', ['75.52%']],
   ['mmap-scale', ['24.5', '23.9 MiB']],
   ['mmap-retrieval', ['72.9%', '99/100', '66/100']],

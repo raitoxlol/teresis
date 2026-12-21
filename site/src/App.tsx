@@ -1,12 +1,13 @@
 import {useEffect, useState, type CSSProperties} from 'react';
 import {FAQ, HOME_FAQ, WHAT_IS} from './content';
-import {INSTALL, PIP_INSTALL, RELEASE, SETUP_MCP, UVX} from './data';
+import {GITHUB, INSTALL, PIP_INSTALL, PYPI, RELEASE, SETUP_MCP, UVX} from './data';
 import {MemoryDemo} from './MemoryDemo';
 import {useMeadow} from './MeadowArt';
 import {Ornament} from './Ornament';
 import {artBase, BASE, CopyButton, FooterLinks, Inline, seasonal, seasonKey, SiteNav} from './Shell';
 
 const screens = (h: number, hm = h) => ({'--h': h, '--hm': hm}) as CSSProperties;
+const DEMO = `${UVX}@${RELEASE.version.slice(1)} demo`;
 
 function Hero({winter, switchSeason}: {winter: boolean; switchSeason: () => void}) {
   const meadow = useMeadow('hero', winter);
@@ -43,9 +44,13 @@ function Release({winter}: {winter: boolean}) {
         <div className="grid">
           <div className="span-5 release-copy">
             <a className="link release-label" href={RELEASE.url}>Release notes · {RELEASE.version}</a>
-            <h2 id="release-title">Checkpoints for <em>project memory.</em></h2>
-            <p>Save a checkpoint before you step away. When you return, see what changed, check the source and review another agent’s draft.</p>
-            <p>Teresis {RELEASE.version.slice(1)} lets you try changes on a separate memory branch. Review the differences before you merge. <a className="link" href={RELEASE.pypi}>View on PyPI</a></p>
+            <h2 id="release-title">Catch a change <em>before you save.</em></h2>
+            <p>Your agent drafts a reminder for Friday. The meeting moves to Saturday. Teresis shows the agent which note changed.</p>
+            <p>Try it with temporary data. The <a className="link" href={`${GITHUB}/blob/main/docs/agent-engine.md`}>optional C++ engine</a> also blocks the old reminder and accepts the corrected one.</p>
+            <div className="release-demo">
+              <code>{DEMO}</code>
+              <CopyButton text={DEMO} label="Copy the meeting demo command" />
+            </div>
           </div>
           <div className="span-7 release-film">
             <video controls playsInline preload="none" width="1920" height="1080" aria-label="Teresis 0.7 in 33 seconds" poster={`${BASE}release/${winter ? 'winter-' : ''}north-pier.webp`} src={`${BASE}release/teresis-0.7.0.mp4`}>
@@ -53,7 +58,7 @@ function Release({winter}: {winter: boolean}) {
             </video>
             <div className="release-tools">
               <details>
-                <summary>Video transcript · 33 seconds</summary>
+                <summary>Studio 0.7 walkthrough · 33s · Transcript</summary>
                 <p>Friday or Saturday? In Studio, compare the Atlas project with its saved checkpoint. One meeting changed. Ask “Where do we meet?” and open the cited record. Friday at 9 am was replaced by Saturday at 10 am at North Pier.</p>
                 <p>On 20,000 synthetic records, the same seven timeline results took 38.10 ms in 0.6.5 and 0.41 ms in 0.7.0. These are medians of seven runs. Try the practice project with <code>teresis ui --demo</code>.</p>
               </details>
@@ -73,7 +78,7 @@ function WhatIs() {
       <h3 className="span-5" id="what-is-title">{WHAT_IS.q}</h3>
       <div className="span-7 measure t-lead">
         <p>{WHAT_IS.a}</p>
-        <p className="what-is__install"><code>teresis ui --demo</code> Try a practice project.</p>
+        <p className="what-is__install">Upgrading? Keep your SQLite file. <a className="link" href={`${GITHUB}#upgrading-to-08`}>Upgrade instructions</a></p>
       </div>
     </div>
   );
@@ -147,7 +152,7 @@ function Install({winter}: {winter: boolean}) {
   const commands = {
     'Hermes Agent': [INSTALL, `teresis hermes install --activate --profile default${skipTurns ? ' --no-capture-turns' : ''}`, 'hermes --profile default memory status'],
     'MCP clients': [INSTALL, SETUP_MCP, 'teresis doctor --proof'],
-    'Try with uv': [`${UVX} ui --demo`],
+    'Try with uv': [DEMO],
   }[method];
 
   return (
@@ -165,11 +170,11 @@ function Install({winter}: {winter: boolean}) {
             {method === 'Hermes Agent' ? (
               <>
                 <p>Install with <a className="link" href="https://docs.astral.sh/uv/">uv</a> and put its tools directory on your PATH. Look for <code className="nowrap">Provider: teresis</code>, then start a new session.</p>
-                <p>A fresh install saves conversations locally by default.</p>
+                <p>First-time setup saves new Hermes messages locally. You can choose separately whether to index older chats.</p>
                 {interactive ? (
                   <label className="capture">
                     <input type="checkbox" checked={skipTurns} onChange={(event) => setSkipTurns(event.target.checked)} />
-                    Turn off conversation capture
+                    Skip saving future messages in Teresis
                   </label>
                 ) : (
                   <p>To stop future capture, add <code>--no-capture-turns</code> to the second command.</p>
@@ -178,9 +183,9 @@ function Install({winter}: {winter: boolean}) {
             ) : method === 'MCP clients' ? (
               <p>Use uv to install the CLI and connect Claude Code, Codex and Cursor on this machine. Restart the clients, then <a className="link" href={`${BASE}claude-code-codex-shared-memory`}>test a shared fact</a>.</p>
             ) : (
-              <p>Run Studio with uv in a temporary practice project. Your own database stays closed.</p>
+              <p>Run the meeting demo with uv. It checks two temporary notes and leaves your own data alone. To see why the meeting moved, open <code>teresis ui --demo</code> with the installed CLI and search Sessions for “Friday”.</p>
             )}
-            <p><a className="link" href={RELEASE.pypi}>Teresis {RELEASE.version.slice(1)} on PyPI</a> · <a className="link" href={RELEASE.url}>Release notes</a></p>
+            <p><a className="link" href={PYPI}>Teresis on PyPI</a> · <a className="link" href={`${GITHUB}#upgrading-to-08`}>Upgrade to 0.8</a></p>
             <p>Using a Python virtual environment? Run <code>{PIP_INSTALL}</code>.</p>
           </div>
           <div className="plot span-7">

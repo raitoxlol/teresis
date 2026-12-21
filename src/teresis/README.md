@@ -1,21 +1,24 @@
-# Teresis for Hermes
+# Teresis for Hermes Agent
 
-Teresis adds a local SQLite memory store to one Hermes profile, alongside Hermes's
-built-in memory. It can share a database with other local agents using Teresis MCP.
-No account or API key is required for local lexical search.
+Teresis saves facts and their history in a SQLite file for one Hermes profile.
+It works alongside Hermes’s built-in memory. Local text search needs no model
+or API key. Other agents can use the same file over MCP.
 
-Install the Teresis CLI with Homebrew, then activate it for a profile:
+Install the CLI with [uv](https://docs.astral.sh/uv/) and activate it for
+an existing profile. A fresh CLI activation copies existing notes and saves
+future turns locally. Add `--no-capture-turns` to the activation command to
+skip recording turns.
 
 ```sh
-brew install raitoxlol/tap/teresis
+uv tool install teresis
 teresis hermes install --activate --profile default
+hermes --profile default memory status
 ```
 
-Without Homebrew, one [uv](https://docs.astral.sh/uv/) command does the same with no persistent install:
-
-```sh
-uvx --from git+https://github.com/raitoxlol/teresis teresis hermes install --activate --profile default
-```
+Check for `Provider: teresis` and start a new session. To upgrade a uv tool
+install, run `uv tool upgrade teresis` and repeat activation for the same
+profile. A Homebrew install uses `brew install raitoxlol/tap/teresis` and
+may ship a different version.
 
 With the Teresis CLI installed, choose an existing profile and database:
 
@@ -104,6 +107,16 @@ decisions and open handoffs. Use `memory_decision` to inspect a blocker and `mem
 to read the current task. `memory_restore` can preview a retained earlier version. Apply
 the token only after reviewing both values. Each operation checks the current grants and
 the profile's scope settings. Write operations also require a writable profile.
+
+## Searching earlier chats
+
+Use `teresis ui --demo` to try **Sessions** with fictional conversations.
+To include real chats, choose the database and apps you want to index.
+For example, `teresis sessions sync --only hermes --db /absolute/path/memory.db`
+copies messages from all standard Hermes profiles into that file. This choice
+is separate from future turn capture. Agents with access can use
+`memory_sessions` to search and refresh those copies.
+[Read how access and removal work](https://github.com/raitoxlol/teresis/blob/main/docs/past-sessions.md).
 
 ## Data, network and processes
 

@@ -4,14 +4,19 @@ The full reference for the CLI, the memory inspector, Hermes, MCP, HTTP, Python,
 Start with the [README](../README.md) for installation. See [Teresis on PyPI](https://pypi.org/project/teresis/),
 the [GitHub releases](https://github.com/raitoxlol/teresis/releases) and [changelog](../CHANGELOG.md).
 
-Contents: [CLI basics](#using-teresis) · [Resume and Ask](#return-to-a-project) · [Memory Studio](#inspect-it-teresis-ui) · [Setup and doctor](#wire-every-agent-at-once-teresis-setup--teresis-doctor) ·
+Contents: [CLI basics](#using-teresis) · [Resume and Ask](#return-to-a-project) · [Past conversations](past-sessions.md) · [Memory Studio](#inspect-it-teresis-ui) · [Setup and doctor](#wire-every-agent-at-once-teresis-setup--teresis-doctor) ·
 [Entities](#entities-and-multi-hop-recall) · [Relations](#typed-relations) · [Sync](#sync-between-machines-teresis-sync) ·
 [Hermes Agent](#hermes-agent) · [Prefetch](#prefetch-what-gets-injected) · [MCP](#mcp-claude-code-codex-cursor-omp-) ·
 [HTTP](#http-anything-else) · [Python](#python) · [Embeddings](#embeddings-optional) · [Reranker](#optional-local-reranker) ·
 [Everett](#everett--teresis) · [Maintenance](#maintenance)
 
 
-After [installing the 0.8 CLI](../README.md#quickstart), try these commands.
+After [installing the 0.8 CLI](../README.md#quickstart), try `teresis demo`.
+It checks a meeting change using temporary data. With the optional C++ extension,
+the planner also tries to save an outdated reminder. Run `teresis ui --demo` to
+see the conversation in Studio. Both demos ignore your database settings.
+
+To save your first facts in your own database, run these commands.
 
 ```bash
 teresis remember "Atlas uses PostgreSQL 16" -s project/atlas --key atlas.database
@@ -103,6 +108,11 @@ teresis blocks list -s project/atlas --no-inherit
   name and scope. Pass `append=True` to `set_block` to add a line.
 
 ## Return to a project
+
+Use `teresis resume` for the current plan, pins and recent facts in a scope.
+To see what someone actually said, [search past conversations](past-sessions.md)
+after you choose which apps to index. Session search keeps quotes separate from
+saved decisions. The [Studio demo](../README.md#try-08) shows both.
 
 For recurring work, [keep a goal across agent switches](persistent-goals.md). Resume shows the current brief, task owner, reported progress and pending checks. The owner can transfer a task and review proposed guidance in Studio.
 
@@ -431,7 +441,10 @@ hermes --profile default memory status
 On a fresh install, activating Teresis through this CLI saves future turns in the profile database.
 Add `--no-capture-turns` to keep that off or to turn it off on an existing install.
 Use `--capture-turns` to turn it on. Omitting both flags preserves an existing setting.
-This controls future Teresis captures. It leaves older records and Hermes’s own session history alone.
+This setting controls what Teresis records from now on. It leaves older records and
+Hermes’s own session history alone. [Indexing past conversations](past-sessions.md)
+is a separate choice. If you enable it, it can include chats from every Hermes profile
+under the home directory you scan.
 
 Run `teresis doctor --proof` and check the Hermes row for the selected provider, capture
 setting and file path. To inspect the imported entries in that database, run
@@ -680,18 +693,29 @@ Start with `memory_resume` for project highlights or `memory_ask`
 for cited evidence. Pass the `items` from an answer or the `references` from a context as
 `references` to `memory_check_citations`. It checks one exact scope, even for inherited answers.
 
-For multi-hop recall, opt into `memory_recall_evidence` with
-`{"scope":"project/atlas","query":"Who approves the Nightingale rollout?","k":5}`.
-It returns candidate evidence, not an answer: `operator` describes the join, `witnesses`
-lists the IDs supporting it, and `items` contains the disclosed text and its citations.
-It searches one exact scope, never its parents or the other configured scopes. If omitted,
-`scope` defaults to the first configured scope and `k` defaults to 5 (range: 1–50).
+### Check related notes before acting
 
-Hand off only the `scope`, `id` and `revision` of each item, not the cached text. The receiving
-agent calls `memory_check_citations` with the original scope and those entries as `references`.
-If any reference was edited, replaced or is unavailable, recall again before acting. A current
-revision does not prove a claim; review the sources separately. No model call or memory write
-is needed for either tool.
+Suppose one note names the team that approves a rollout and another says who
+is on call. Use `memory_recall_evidence` to find them together. For example,
+send these arguments to the tool.
+
+```json
+{"scope":"project/atlas","query":"Who approves the Nightingale rollout?","k":5}
+```
+
+The tool searches only the selected scope. It skips parent scopes. The default
+is the first configured scope and up to five results. Set `k` from 1 to 50.
+Read `items` for the notes and their references. Long replies can shorten or
+omit text to keep the references. The `operator` describes how the tool linked
+the notes and `witnesses` lists the IDs it used.
+
+Pass just the `scope`, `id` and `revision` of each item to the next agent.
+It can call `memory_check_citations` with the original scope and those entries
+as `references`. If any note changed or became unavailable, search again.
+A current version can still be wrong, so review the sources. Neither call
+requires a model or writes to memory. [Run the handoff example](../examples/agent_handoff.py).
+
+### Work with a named client
 
 A named client can pass `since` to `memory_resume` and use these tools.
 
