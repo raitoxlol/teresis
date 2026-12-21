@@ -2,11 +2,19 @@
 
 ## Unreleased
 
+## [v0.8.0](https://github.com/raitoxlol/teresis/releases/tag/v0.8.0) (2026-12-20)
+
 ### Added
-- **Memory that takes things back (native store).** A briefing tracks what one agent was told and corrects it when a fact is replaced, disputed, or pulled out from under a conclusion. Guarded writes refuse to commit on a retracted premise or over a value the agent has not seen, across processes. `rewind` reopens memory as it stood at any earlier commit, with its original ranking. Run `teresis mmap serve` to share one `.teresis` file between MCP agents. See [Briefings](docs/mmap-engine.md#briefings-memory-that-takes-things-back).
-- **Opt-in C++ mmap v1 engine.** Compatible Linux wheels include the C++20 extension for `teresis mmap` and the Python `MmapStore` API. Source builds can opt in with `TERESIS_BUILD_MMAP=1`; SQLite remains the default. The separate episodic v2 engine is experimental and Python-only.
+- **Native wheels.** CPython 3.10–3.14 wheels for Linux x86_64 and aarch64 and macOS arm64 include the C++20 extension. SQLite remains the default. Use `teresis mmap` or Python’s `MmapStore` to open a separate `.teresis` file. Source builds can opt in with `TERESIS_BUILD_MMAP=1`.
+- **[Agent memory](docs/agent-engine.md).** The opt-in `teresis agent` MCP server keeps branch-local recall and durable read receipts in a separate `.agent` journal. Working-set prediction suggests facts an agent may need together. Suggestions alone do not create read receipts.
+- **[Briefings and guarded writes](docs/mmap-engine.md#briefings-memory-that-takes-things-back).** A briefing tells an agent when a fact it saw changes or a conclusion loses support. Guarded writes reject retracted premises and unseen changes, even across processes. Use `rewind` to read an earlier commit with its original ranking or `teresis mmap serve` to share one file over MCP.
+- **[Single-fact lookups](docs/mmap-engine.md#experimental-single-fact-reader).** Python callers can use the experimental `FactReader` with a local verifier to return a record ID or abstain when the evidence is weak.
+- **[Long-horizon benchmarks](bench/memory_reliability.md).** Synthetic histories test recall and evidence over a simulated year. Separate process-crash tests check native recovery.
 - **Resume from transcripts.** `teresis sessions recall --project "$PWD"` and `memory_sessions` with `op=recall` return recent requests and replies. Ask a question to include nearby turns and later mentions of the same ticket or file in another agent's session. Every quote has a message reference.
 - **Past sessions.** `teresis sessions sync` indexes the Claude Code, Codex and Hermes sessions already on this machine into the same local memory file. Only what you and the assistant wrote is kept — no tool output and no hidden instructions — secrets are redacted, the transcripts and the Hermes database are never changed and nothing leaves the machine. Agents search with `memory_sessions` and open the conversation around a hit; named clients need a read grant on `sessions`. Studio's Sessions page searches and shows the conversations, and its button runs the same sync. After the first sync, the `memory_sessions` tool and Studio's Sessions page pick up new sessions by themselves, at most once a minute. When saved memory has no answer, `ask` points to matching past sessions.
+
+### Changed
+- Native mmap v1 batches vector scoring with SIMD, uses a striped reader-writer lock for concurrent reads and packs postings and visibility data into the `TRSREAD3` checkpoint layout.
 
 ## [v0.7.0](https://github.com/raitoxlol/teresis/releases/tag/v0.7.0) (2026-12-13)
 

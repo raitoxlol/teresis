@@ -52,7 +52,7 @@ const homeDescription = template.match(/<meta name="description" content="([^"]+
 if (!homeTitle || !homeDescription) throw new Error('Missing home page title or description');
 const pageUrls = new Set([HOME_URL]);
 const BENCHMARKS_URL = `${SITE}/benchmarks`;
-const BENCHMARKS_MODIFIED = '2026-12-17';
+const BENCHMARKS_MODIFIED = '2026-12-20';
 const stripTicks = (text) => text.replace(/`/g, '');
 const FEATURES = [
   'Local SQLite FTS5 search with no model or API key',
@@ -280,7 +280,7 @@ const questionsPath = staticPage({
 const pricingPath = staticPage({
   slug: 'pricing',
   title: 'Teresis (AI agent memory) pricing: $0 and open source',
-  description: 'Teresis costs $0 under Apache 2.0 and version 0.7.1 is on PyPI. There is no subscription or hosted tier. See when third-party model or embedding charges can apply.',
+  description: 'Teresis costs $0 under Apache 2.0 and version 0.8.0 is on PyPI. There is no subscription or hosted tier. See when third-party model or embedding charges can apply.',
   appHtml: renderPricing(),
   faq: asFaq(PRICING_FAQ),
 });
@@ -303,7 +303,7 @@ const alternativesPath = staticPage({
 
 const checks = [
   [templatePath, 'Tell Hermes once'],
-  [templatePath, '"softwareVersion":"0.7.1","dateModified":"2026-12-17","downloadUrl":"https://pypi.org/project/teresis/0.7.1/"'],
+  [templatePath, '"softwareVersion":"0.8.0","dateModified":"2026-12-20","downloadUrl":"https://pypi.org/project/teresis/0.8.0/"'],
   [comparePath, 'How does Teresis compare with other memory tools?'],
   [benchmarksPath, 'LoCoMo retrieval'],
   [benchmarksPath, 'Offline hybrid retrieval on LoCoMo'],

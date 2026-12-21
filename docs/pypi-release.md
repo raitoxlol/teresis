@@ -1,7 +1,7 @@
 # Publish Teresis to PyPI
 
 [Teresis 0.7.1](https://pypi.org/project/teresis/0.7.1/) was the first PyPI release.
-Install it with `pip install teresis` or see the [GitHub release](https://github.com/raitoxlol/teresis/releases/tag/v0.7.1).
+Install the latest version with `pip install teresis` or see the [0.8.0 release](https://github.com/raitoxlol/teresis/releases/tag/v0.8.0).
 
 ## One-time Trusted Publishing setup
 
@@ -31,5 +31,5 @@ Install it with `pip install teresis` or see the [GitHub release](https://github
 
    Set `version` to the new version without the `v` prefix before running these commands.
 
-2. Monitor [Publish to PyPI](https://github.com/raitoxlol/teresis/actions/workflows/publish-pypi.yml) and approve the `pypi` deployment if reviewers are configured. The workflow validates a source distribution, a universal pure-Python wheel and native manylinux wheels for CPython 3.10–3.14 on x86-64 and AArch64. Pull requests affecting packaging or the engine run the build jobs without publishing. Only a version tag push can publish; a GitHub Release made from the existing tag won't upload a second time.
+2. Monitor [Publish to PyPI](https://github.com/raitoxlol/teresis/actions/workflows/publish-pypi.yml) and approve the `pypi` deployment if reviewers are configured. The workflow validates a source distribution, a universal pure-Python wheel and native CPython 3.10–3.14 wheels for Linux x86-64 and AArch64 and macOS arm64. Pull requests affecting packaging or the engine run the build jobs without publishing. Only a version tag push can publish; a GitHub Release made from the existing tag won't upload a second time.
 3. Once [PyPI lists the new version](https://pypi.org/project/teresis/#history), verify `uvx "teresis==${version}" --version`. Then submit `server.json` to the [MCP Registry](https://modelcontextprotocol.io/registry/quickstart) from the same tagged checkout, after authenticating as the GitHub owner (`mcp-publisher login github`, then `mcp-publisher publish`). The Registry checks that the exact PyPI version exists and that its description contains the `mcp-name` ownership marker from the README. Clients can launch the registered server with `uvx "teresis==${version}" serve`.
