@@ -29,7 +29,7 @@ function showControls() {
         ${icon(ask ? "message" : "search")}
         <input id="q" name="query" type="search" aria-label="${label}" placeholder="${label}…" autocomplete="off"
                value="${esc(view === "resume" ? "" : query)}" maxlength="2048" ${search ? "required" : ""}>
-        ${search ? `<button class="submit" aria-label="${ask ? "Ask" : "Recall"}" type="submit">${icon("arrow")}</button>` : ""}
+        ${search ? `<button class="submit" aria-label="${ask ? "Ask" : view === "sessions" ? "Search sessions" : "Recall"}" type="submit">${icon("arrow")}</button>` : ""}
       </div>
       ${filters ? `<select id="kind" aria-label="Memory kind"><option value="">All kinds</option>${kindOptions()}</select>` : ""}
       ${view === "browse" ? `<select id="life" aria-label="Show versions">
@@ -177,7 +177,7 @@ async function askView(read) {
     const intro = empty("What would you like to know?",
       "Ask about a name, place or detail. Teresis quotes matching memories with their sources using local search.");
     if (!stats?.demo || (state.scope && state.scope !== "project/atlas")) return intro;
-    const questions = ["When does the last ferry leave?", "Where do we meet?", "What color is the ticket booth?"];
+    const questions = ["Where do we meet?", "When does the last ferry leave?", "What color is the ticket booth?"];
     return intro + '<div class="actions examples">' + questions.map(q =>
       `<button data-view="ask" data-query="${esc(q)}">${esc(q)}</button>`).join("") + "</div>";
   }
@@ -255,12 +255,13 @@ let openSession = null, lastIndex = "";
 
 async function indexSessions(button) {
   button.disabled = true;
-  button.textContent = "Indexing…";
+  button.textContent = "Adding chats…";
   try {
     const res = await post("sessions/index", {});
-    lastIndex = Object.values(res.harnesses).map(s =>
-      `${s.sessions} sessions, ${s.messages_added} messages added`).join(" · ");
-    toast("Sessions indexed");
+    lastIndex = Object.entries(res.harnesses).map(([name, s]) =>
+      `${harnessName(name)} · ${s.messages_added} new message${s.messages_added === 1 ? "" : "s"}` +
+      (s.unreadable ? `, ${s.unreadable} unreadable file${s.unreadable === 1 ? "" : "s"}` : "")).join(" / ");
+    toast("Session search updated");
     load();
   } catch (err) {
     showError(err);
@@ -285,8 +286,8 @@ async function sessionThread() {
       <p class="bubble-meta">${m.role === "user" ? "You" : harnessName(s.harness)} · ${fmtAt(m.at)}</p>
       <p>${esc(m.text)}</p></div>`).join("");
   return `<div class="section-head"><h2>${esc(s.title || "Past session")}</h2>
-      <div class="actions">${copyButton("Copy ref", fullRef)}
-        <button class="quiet" data-action="back-sessions">${icon("back")}Results</button></div></div>
+      <div class="actions">${copyButton("Copy reference", fullRef)}
+        <button class="quiet" data-action="back-sessions">${icon("back")}Back to results</button></div></div>
     ${summary(`${harnessName(s.harness)} · ${projectName(s.project)} · ${s.messages} messages`)}
     <div class="thread">
       ${data.more_before ? `<button class="quiet" data-action="thread-earlier">${icon("up")}Earlier</button>` : ""}
@@ -298,16 +299,18 @@ async function sessionThread() {
 async function sessionsView(read) {
   if (openSession) return sessionThread();
   const data = await read("sessions", {q: state.query, limit: pageSize});
-  if (!data.installed) {
-    return `<section class="empty"><h2>Nothing indexed yet</h2>
-      <p>Indexing reads the Claude Code, Codex and Hermes conversations already on this computer.
-        It keeps only what you and the assistant wrote. Nothing leaves the machine.</p>
-      ${stats?.demo ? "<p>The practice project already has sample sessions.</p>" :
-        '<button class="primary" data-action="index-sessions">Index my sessions</button>'}</section>`;
+  if (!data.installed && !stats?.demo) {
+    return `<section class="empty"><h2>Search your past conversations</h2>
+      <p>Teresis copies messages and replies from Hermes Agent, Claude Code and Codex
+        into this local database across all projects. Studio and agents with access
+        can read them and pick up new messages when they search.</p>
+      <button class="primary" data-action="index-sessions">Index all three</button>
+      <p>To choose which apps to include, see <code>teresis sessions sync --help</code>.</p></section>`;
   }
-  const updater = stats?.demo ? "" : `<p class="subtle sync-note">
-    ${lastIndex ? `Indexed: ${esc(lastIndex)} · ` : ""}
-    <button class="quiet" data-action="index-sessions">${icon("refresh")}Update</button></p>`;
+  const updater = stats?.demo ? "" : `<div class="section-head">
+    <p class="subtle">Scan Hermes Agent, Claude Code and Codex across all projects.</p>
+    <button class="quiet" data-action="index-sessions">${icon("refresh")}Index all three</button></div>
+    ${lastIndex ? summary(lastIndex) : ""}`;
   if (state.query) {
     return updater + (data.hits.map(h => `<button class="memory-row" data-session="${esc(h.ref)}">
         <span class="row-body"><span class="meta">${fmtAt(h.at)} · ${harnessName(h.harness)} ·
@@ -316,8 +319,11 @@ async function sessionsView(read) {
         <span class="cite"><code>${esc(h.ref)}</code></span></span>${icon("right")}</button>`).join("")
       || empty("No past session mentions this."));
   }
-  return updater + (data.sessions.map(sessionRow).join("")
-    || empty("No sessions yet", "Sync again when more transcripts appear."));
+  const example = stats?.demo ? `<div class="section-head">
+    <p>Why did the meeting move?</p>
+    <button data-view="sessions" data-query="Friday">Search for “Friday”</button></div>` : "";
+  return updater + example + (data.sessions.map(sessionRow).join("")
+    || empty("No conversations found", "Try again after your next session."));
 }
 
 async function renderView(read) {

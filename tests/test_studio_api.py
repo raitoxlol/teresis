@@ -679,7 +679,7 @@ class StudioSessionsTests(unittest.TestCase):
         self.assertIn("esc(h.snippet)", body)
         self.assertIn("esc(s.title", body)
         self.assertIn("${ref}#${focus}", body)                # the thread ref keeps the hit's seq
-        self.assertIn('copyButton("Copy ref", fullRef)', body)
+        self.assertIn('copyButton("Copy reference", fullRef)', body)
 
     def test_sessions_endpoints_match_python_api(self):
         from teresis import sessions

@@ -102,12 +102,19 @@ function canResume(name) {
 }
 
 function scopeOptions() {
+  const picker = $("#scope");
+  // Session transcripts span projects. Keep the selected memory scope for the return trip.
+  picker.disabled = state.view === "sessions";
+  if (picker.disabled) {
+    picker.replaceChildren(new Option("All projects", ""));
+    picker.title = "Search covers all indexed projects";
+    return;
+  }
   if (!state.scope && state.view === "resume") {
     state.scope = scopes.find(s => s.resumable !== false)?.scope || scopes[0]?.scope || "global";
   }
   const choices = new Set(scopes.map(r => r.scope));
   if (state.scope) choices.add(state.scope);
-  const picker = $("#scope");
   picker.replaceChildren();
   if (state.view !== "resume") picker.add(new Option("All scopes", ""));
   choices.forEach(name => picker.add(new Option(name, name)));

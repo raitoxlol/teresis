@@ -54,6 +54,20 @@ class StoreTests(unittest.TestCase):
         self.addCleanup(store.close)
         return store
 
+    def test_demo_requires_a_real_rejection_before_saving_the_new_time(self):
+        from unittest.mock import patch
+
+        from teresis.demo import correction_demo
+
+        result = correction_demo()
+        self.assertEqual(result["reminder"], "Saturday at 10 am")
+        with patch.object(AgentStore, "publish", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "outdated reminder was accepted"):
+                correction_demo()
+        with patch.object(AgentStore, "publish", side_effect=ValueError("invalid request")):
+            with self.assertRaisesRegex(ValueError, "invalid request"):
+                correction_demo()
+
     def test_work_receipts_scope_and_lifecycle(self):
         db = self.store
         start = db.write("initial", [Entry(p, p) for p in ("a/x", "b/y", "a/z", "root")])
