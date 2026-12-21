@@ -307,7 +307,7 @@ const checks = [
   [templatePath, 'docs/agent-engine.md'],
   [questionsPath, 'docs/past-sessions.md'],
   [templatePath, 'Studio 0.7 walkthrough'],
-  [templatePath, 'uvx teresis@0.8.0 demo'],
+  [templatePath, 'uvx teresis@0.8.0 ui --demo'],
   [templatePath, 'teresis ui --demo'],
   [benchmarksPath, '915/1,536'],
   [templatePath, '"softwareVersion":"0.8.0","dateModified":"2026-12-20","downloadUrl":"https://pypi.org/project/teresis/0.8.0/"'],

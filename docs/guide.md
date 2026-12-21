@@ -11,10 +11,9 @@ Contents: [CLI basics](#using-teresis) · [Resume and Ask](#return-to-a-project)
 [Everett](#everett--teresis) · [Maintenance](#maintenance)
 
 
-After [installing the 0.8 CLI](../README.md#quickstart), try `teresis demo`.
-It checks a meeting change using temporary data. With the optional C++ extension,
-the planner also tries to save an outdated reminder. Run `teresis ui --demo` to
-see the conversation in Studio. Both demos ignore your database settings.
+After [installing the 0.8 CLI](../README.md#quickstart), run `teresis ui --demo`
+to explore a meeting change using temporary data. The [development build](tester-guide.md#catch-an-outdated-reminder)
+also has a command to check whether a planner can save an outdated reminder.
 
 To save your first facts in your own database, run these commands.
 
@@ -441,7 +440,8 @@ hermes --profile default memory status
 On a fresh install, activating Teresis through this CLI saves future turns in the profile database.
 Add `--no-capture-turns` to keep that off or to turn it off on an existing install.
 Use `--capture-turns` to turn it on. Omitting both flags preserves an existing setting.
-This setting controls what Teresis records from now on. It leaves older records and
+[Pre-compression checkpoints](#upgrading-checkpoint-settings-to-08) have a separate
+setting and can also save messages on 0.8.0. Changing turn capture leaves older records and
 Hermes’s own session history alone. [Indexing past conversations](past-sessions.md)
 is a separate choice. If you enable it, it can include chats from every Hermes profile
 under the home directory you scan.
@@ -467,13 +467,19 @@ after activation. Hermes's built-in memory remains active.
 
 ### Upgrading checkpoint settings to 0.8
 
-The `pre_compress_checkpoint` option keeps its original 0.6.1 behavior. It saves
-counts and session metadata only. In 0.7.1 it could also save dialogue. To keep
-saving that dialogue, explicitly set `plugins.teresis.pre_compress_dialogue` to
+**Published plugins 0.7.1 and 0.8.0.** If you enabled `pre_compress_checkpoint`,
+Teresis can save user and assistant messages before compression, even with
+`capture_turns` off. To stop those checkpoints, set
+`plugins.teresis.pre_compress_checkpoint` to `false` and restart Hermes.
+This option is off by default. Existing records stay in place.
+
+**Development plugin.** The settings below describe the plugin in this checkout.
+As in 0.6.1, `pre_compress_checkpoint` saves only counts and session metadata.
+To save dialogue, explicitly set `plugins.teresis.pre_compress_dialogue` to
 `true`. This works independently of turn capture and may read the profile’s
-`state.db` to link the original messages. Existing records stay in place.
-A metadata checkpoint alone cannot satisfy a request to preserve dialogue before
-compression.
+`state.db` to link the original messages. Only a dialogue checkpoint satisfies a
+request to preserve messages before compression. The separate dialogue and
+`show_recall_indicator` settings are unavailable in the published 0.8.0 package.
 
 ### Already ran `teresis setup` and saw a partial Hermes install?
 
@@ -540,7 +546,7 @@ Config goes under `plugins.teresis` in `config.yaml`:
 | `capture_turns` | `false`, or `true` after a first `install --activate` | Save turns as episodes. Needed for recall and prefetch of past conversation, including the reply after a question. Turn on with `teresis hermes install --activate --profile <name> --capture-turns`. |
 | `tool_receipt_names` | `""` | Comma-separated exact tool names, e.g. `check_suite`. A matching tool call and result can save one unambiguous outcome line (up to 512 UTF-8 bytes) with the session, call ID, tool and observation time. Secret-bearing lines are skipped. |
 | `capture_delegations` | `false` | Save delegation tasks and results as episodes |
-| `pre_compress_checkpoint` | `false` | Save the message counts and session metadata only. |
+| `pre_compress_checkpoint` | `false` | Counts and session metadata in this checkout. [On 0.7.1 and 0.8.0 this can save dialogue.](#upgrading-checkpoint-settings-to-08) |
 | `pre_compress_dialogue` | `false` | Save direct user and assistant messages before compression, even if `capture_turns` is off. Excludes tools and marked summaries. |
 | `show_recall_indicator` | `true` | Show the number of recalled notes. Turning this off leaves recall enabled. |
 | `episode_ttl_days` | `0` | Days to keep saved turns. `0` keeps them until you delete them. |

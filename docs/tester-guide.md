@@ -16,18 +16,6 @@ teresis --version
 
 The commands below assume this virtual environment is active. In a new shell, run `source .venv-teresis/bin/activate` in the same directory first.
 
-### Catch an outdated reminder
-
-Run `teresis demo`. A planner reads a Friday meeting time. The organizer moves
-the meeting to Saturday. Teresis checks the original notes in SQLite and should
-flag only the time. The place is still North Pier.
-
-If the C++ extension is installed, the demo also reopens a temporary `.agent`
-file, tries to save the Friday reminder and checks that the engine refuses.
-The planner reviews the change and saves Saturday at 10 am. A Python-only
-installation says it skipped this last check. Any failed check exits with
-an error. Use `teresis demo --json` for the result in a script.
-
 ### Find a decision and its source
 
 Run `teresis ui --demo`. Studio opens a temporary project with fictional notes
@@ -35,7 +23,7 @@ and chats. Leave the project set to `project/atlas`.
 
 1. Open **Ask** and choose **Where do we meet?** You should see Saturday at
    10 am at North Pier. The Friday plan should be absent.
-2. Open **Sessions** and choose **Search for “Friday”**. Open the result.
+2. Open **Sessions** and search for `Friday`. Open the result.
    The harbour survey conflicted with the Friday meeting. The following messages
    show the group choosing Saturday.
 3. Return to **Resume**. Check that `project/atlas` is still selected. Compare
@@ -55,6 +43,29 @@ the older draft in the other. The older form should retain your text and report 
 Refresh and confirm that only the appended version was saved.
 
 Stop the server with Ctrl+C to discard the project.
+
+### Catch an outdated reminder
+
+This optional command is in the source checkout. The 0.8.0 package only
+includes the Studio demo. In a separate terminal at the root of the checkout,
+use [uv](https://docs.astral.sh/uv/) to run the new command in isolation.
+
+```sh
+uv run --no-project --with . teresis demo
+```
+
+For the native check, run the command with `TERESIS_BUILD_MMAP=1` and a C++
+compiler. Add `--no-cache` after `uv run` if you already built without it.
+
+A planner reads a Friday meeting time. The organizer moves
+the meeting to Saturday. Teresis checks the original notes in SQLite and should
+flag only the time. The place is still North Pier.
+
+If the C++ extension is installed, the demo also reopens a temporary `.agent`
+file, tries to save the Friday reminder and checks that the engine refuses.
+The planner reviews the change and saves Saturday at 10 am. A Python-only
+installation says it skipped this last check. Any failed check exits with
+an error. Append `--json` to the command above for the result in a script.
 
 From a source checkout you can also run `python examples/project_resume.py`.
 

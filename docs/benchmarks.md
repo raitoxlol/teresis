@@ -14,7 +14,7 @@ Every number here comes from a script in [`bench/`](../bench) with its result fi
 
 **Can an agent catch a changed input?** The [journal tests](../bench/agent_engine_results.md#recovery-and-concurrency)
 check corrections across restarts, interrupted writes and simultaneous updates.
-Try `teresis demo` on a build with the C++ extension to exercise a rejected write.
+[Try a rejected write](tester-guide.md#catch-an-outdated-reminder) on a development build with the C++ extension.
 The [coding pilot](../bench/agent_followup.md#five-historical-repairs) measures a
 different outcome. A local model fixed none of the five bugs with either search
 method. See also the [tests of related notes and citation checks](../bench/witness.md).

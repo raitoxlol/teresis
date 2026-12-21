@@ -30,25 +30,15 @@ Both checks work without a model or API key.
 
 ## Try 0.8
 
-Run this with [uv](https://docs.astral.sh/uv/) or use `teresis demo` if you already
-have the 0.8 CLI. It uses temporary data and leaves your notes and chats alone.
+Open a practice project in Studio with [uv](https://docs.astral.sh/uv/).
+With the [installed CLI](#quickstart), use `teresis ui --demo` instead.
 
 ```bash
-uvx teresis@0.8.0 demo
+uvx teresis@0.8.0 ui --demo
 ```
 
-The demo finds two notes, one for the place and one for the time. The meeting
-moves to Saturday. Teresis checks both notes and flags only the old time.
-With the C++ extension, it also reopens the file, rejects the Friday reminder
-and saves the corrected one after the planner reviews the change.
-
-### See why the meeting moved
-
-Open the same example in Studio with `uvx teresis@0.8.0 ui --demo` or run
-`teresis ui --demo` with the [installed CLI](#quickstart).
-
 1. In **Ask**, choose **Where do we meet?** The saved plan says Saturday at 10 am at North Pier.
-2. In **Sessions**, choose **Search for “Friday”**. Open the result to see the clash
+2. In **Sessions**, search for `Friday`. Open the result to see the clash
    with the harbour survey and the conversation that moved the meeting.
 3. In **Resume**, compare `before-fieldwork` to see which saved fact changed.
 
@@ -118,6 +108,11 @@ Check `teresis --version`. If you installed the Hermes plugin with the CLI, repe
 the [activation command](#hermes-agent) for the same profile to refresh its copy.
 Restart your clients. Upgrading alone does not index past conversations.
 Previously indexed apps can still refresh in Studio and through `memory_sessions`.
+
+**If you enabled Hermes checkpoints**, the 0.7.1 and 0.8.0 plugins can save
+messages before compression even when turn capture is off. To stop this, set
+`plugins.teresis.pre_compress_checkpoint` to `false` and restart Hermes.
+[Check which settings apply to your plugin](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#upgrading-checkpoint-settings-to-08).
 
 **For agents using MCP**, `memory_recall_evidence` can now find related notes in
 one project. Use `memory_check_citations` to check the versions before acting.

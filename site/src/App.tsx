@@ -7,7 +7,7 @@ import {Ornament} from './Ornament';
 import {artBase, BASE, CopyButton, FooterLinks, Inline, seasonal, seasonKey, SiteNav} from './Shell';
 
 const screens = (h: number, hm = h) => ({'--h': h, '--hm': hm}) as CSSProperties;
-const DEMO = `${UVX}@${RELEASE.version.slice(1)} demo`;
+const DEMO = `${UVX}@${RELEASE.version.slice(1)} ui --demo`;
 
 function Hero({winter, switchSeason}: {winter: boolean; switchSeason: () => void}) {
   const meadow = useMeadow('hero', winter);
@@ -45,8 +45,8 @@ function Release({winter}: {winter: boolean}) {
           <div className="span-5 release-copy">
             <a className="link release-label" href={RELEASE.url}>Release notes · {RELEASE.version}</a>
             <h2 id="release-title">Catch a change <em>before you save.</em></h2>
-            <p>Your agent drafts a reminder for Friday. The meeting moves to Saturday. Teresis shows the agent which note changed.</p>
-            <p>Try it with temporary data. The <a className="link" href={`${GITHUB}/blob/main/docs/agent-engine.md`}>optional C++ engine</a> also blocks the old reminder and accepts the corrected one.</p>
+            <p>Your agent drafts a Friday reminder. The meeting moves to Saturday. The <a className="link" href={`${GITHUB}/blob/main/docs/agent-engine.md`}>optional C++ engine</a> can block the old reminder.</p>
+            <p>In Studio, ask “Where do we meet?” Then search Sessions for “Friday” to see why the meeting moved.</p>
             <div className="release-demo">
               <code>{DEMO}</code>
               <CopyButton text={DEMO} label="Copy the meeting demo command" />
@@ -183,7 +183,7 @@ function Install({winter}: {winter: boolean}) {
             ) : method === 'MCP clients' ? (
               <p>Use uv to install the CLI and connect Claude Code, Codex and Cursor on this machine. Restart the clients, then <a className="link" href={`${BASE}claude-code-codex-shared-memory`}>test a shared fact</a>.</p>
             ) : (
-              <p>Run the meeting demo with uv. It checks two temporary notes and leaves your own data alone. To see why the meeting moved, open <code>teresis ui --demo</code> with the installed CLI and search Sessions for “Friday”.</p>
+              <p>Open Studio with a temporary project. Ask “Where do we meet?” and search Sessions for “Friday”. Stop Studio to discard the project.</p>
             )}
             <p><a className="link" href={PYPI}>Teresis on PyPI</a> · <a className="link" href={`${GITHUB}#upgrading-to-08`}>Upgrade to 0.8</a></p>
             <p>Using a Python virtual environment? Run <code>{PIP_INSTALL}</code>.</p>

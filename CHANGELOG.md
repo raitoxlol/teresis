@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Run `teresis demo` to check a changed meeting time using temporary notes.
+  With the C++ extension, the demo also tries to save the old reminder,
+  verifies that the save failed and then saves the new time.
+- In Studio, **Sessions** now shows that searches cover all indexed projects.
+  Try the Friday search shortcut in `teresis ui --demo`.
+
+### Hermes settings on upgrade
+
+- `pre_compress_checkpoint` again saves counts and session metadata only, as it
+  did in 0.6.1. On 0.7.1 and 0.8.0 it could also save messages. To save direct
+  dialogue before compression, opt in with `pre_compress_dialogue`. It defaults
+  to off and works independently of `capture_turns`. Existing records stay in place.
+- Set `show_recall_indicator` to `false` to hide the note count while keeping recall
+  enabled. [Hermes settings](docs/guide.md#upgrading-checkpoint-settings-to-08).
+
 ## [v0.8.0](https://github.com/raitoxlol/teresis/releases/tag/v0.8.0) (2026-12-20)
 
 **Catch a change before saving a plan.** An agent drafts a Friday reminder.
@@ -11,12 +26,8 @@ when you upgrade](README.md#upgrading-to-08).
 
 ### Try it
 
-- Run `teresis demo`. It uses temporary data and needs no model. With the C++
-  extension it also tries to save the outdated reminder, checks that the save
-  failed and then saves the new time.
-- Run `teresis ui --demo` to explore the same meeting. In **Ask**, choose
-  **Where do we meet?** In **Sessions**, search for `Friday` to see why it moved.
-  The Sessions tab now shows that searches cover all indexed projects.
+- Run `teresis ui --demo`. In **Ask**, choose **Where do we meet?** In
+  **Sessions**, search for `Friday` to see why the meeting moved to Saturday.
   [Past conversation search](docs/past-sessions.md) was already available in 0.7.1.
 
 ### Share notes between agents
@@ -25,15 +36,6 @@ when you upgrade](README.md#upgrading-to-08).
   related notes in one exact scope. It returns possible sources with their IDs
   and revisions. Another agent can run `memory_check_citations` to see if those
   notes changed. [Try the handoff example](examples/agent_handoff.py).
-
-### Hermes settings on upgrade
-
-- `pre_compress_checkpoint` again saves counts and session metadata only, as it
-  did in 0.6.1. On 0.7.1 it could also save messages. To save direct dialogue
-  before compression, opt in with `pre_compress_dialogue`. It defaults to off
-  and works separately from `capture_turns`. Existing records stay in place.
-- Set `show_recall_indicator` to `false` to hide the note count while keeping recall
-  enabled. [Hermes settings](docs/guide.md#upgrading-checkpoint-settings-to-08).
 
 ### Optional C++ tools
 

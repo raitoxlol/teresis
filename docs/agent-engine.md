@@ -10,7 +10,7 @@ and a record of what each session read. It stays separate from the SQLite databa
 used by Hermes Agent and from [`.teresis` files](mmap-engine.md). To search old
 chats, use [`teresis sessions`](past-sessions.md) with SQLite.
 
-Try `teresis demo` first. It creates a temporary journal, closes it after a
+The [development demo](tester-guide.md#catch-an-outdated-reminder) creates a temporary journal, closes it after a
 meeting changes and reopens it to check whether the planner can still save the
 old time. The planner reviews the change before saving the new reminder.
 

@@ -36,13 +36,13 @@
 
 ## What changed in 0.8
 
-- Run `uvx teresis@0.8.0 demo` or `teresis demo` with the 0.8 CLI. A meeting moves from Friday to Saturday. The demo checks two temporary SQLite notes and flags the time that changed. If the C++ extension is installed, the demo also reopens a temporary journal, rejects an outdated reminder and saves the revised one.
+- Run `uvx teresis@0.8.0 ui --demo` for a temporary project in Studio. It uses fictional notes and chats and needs no model or API key.
 - In SQLite, `memory_recall_evidence` finds related notes in one exact scope. Review the sources and use `memory_check_citations` to see if they changed before acting.
 - For [agents working in parallel](https://github.com/raitoxlol/teresis/blob/main/docs/agent-engine.md), the optional `teresis agent` server records what a session read in a separate .agent file. It can reject a result until the agent reviews a correction. Hermes keeps using SQLite.
 
 ## Past conversations
 
-- Run `teresis ui --demo` to try fictional chats. Ask “Where do we meet?” and search Sessions for “Friday” to see why the meeting moved. The [Studio 0.7 video](https://www.raitox.tech/teresis#release) shows the earlier checkpoint feature.
+- Ask “Where do we meet?” and search Sessions for “Friday” to see why the meeting moved. The [Studio 0.7 video](https://www.raitox.tech/teresis#release) shows the earlier checkpoint feature.
 - Indexing older chats is optional and independent of saving new Hermes turns. The owner can start with `teresis sessions sync --only hermes`. This reads all standard Hermes profiles under the selected home. Studio and `memory_sessions` can refresh indexed sources.
 - `teresis sessions recall --project "$PWD"` shows requests and replies from that exact directory. Use `memory_sessions` with `op=recall` for quoted messages. Named clients need read access to the relevant app under `sessions`.
 - `teresis ask` quotes current records with citations and flags possible conflicts. `teresis resume` and `teresis changes` can produce Markdown handovers. Use `teresis citations` to check saved versions.

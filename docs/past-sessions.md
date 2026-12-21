@@ -4,7 +4,7 @@ Use **Ask** for a saved fact. Use **Sessions** to see what people actually said,
 including ideas they later dropped. Finding a quote leaves your saved facts alone.
 
 Try `teresis ui --demo` to explore fictional chats first. In **Ask**, choose
-**Where do we meet?** In **Sessions**, choose **Search for “Friday”**.
+**Where do we meet?** In **Sessions**, search for `Friday`.
 Open the result to see why the group moved the meeting to Saturday.
 
 ## Choose what to index
