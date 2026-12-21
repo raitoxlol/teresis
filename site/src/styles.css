@@ -103,7 +103,8 @@ main>#release{height:auto;min-height:100svh}
 #what-is h3{font:500 20px/1.4 var(--font-text);letter-spacing:0}
 #what-is .measure{font-size:clamp(17px,1.36vw,20px)}
 .what-is__install{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-2) var(--s-3);margin-top:var(--s-4);font-size:var(--t-body);color:var(--muted)}
-.what-is__install code{max-width:100%;padding-block:4px;font-size:.9em;overflow-wrap:anywhere;color:var(--ink);user-select:all}
+.release-demo{display:flex;align-items:center;gap:var(--s-3);flex-wrap:wrap}
+.release-demo code{max-width:100%;font-size:15px;overflow-wrap:anywhere;color:var(--ink);user-select:all}
 
 /* ---------------------------------------------------------------- shared memory demo */
 .share__head{align-items:start;margin-bottom:var(--s-6)}

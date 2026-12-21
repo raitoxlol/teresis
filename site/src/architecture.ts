@@ -7,6 +7,7 @@ import {GITHUB} from './data';
 const BLOB = `${GITHUB}/blob/main`;
 
 export const SOURCES = {
+  sessions: `${BLOB}/bench/session_recall.md`,
   calibrated: `${BLOB}/bench/locomo_hybrid_gap.md`,
   mmap: `${BLOB}/bench/mmap_engine.md`,
   hybrid: `${BLOB}/bench/locomo_hybrid.md`,
@@ -23,7 +24,7 @@ export const PARTS: Part[] = [
   {
     id: 'hybrid',
     title: 'Offline hybrid retrieval',
-    body: 'SQLite lexical search always runs. With `TERESIS_EMBED=fastembed`, a local BGE-small ONNX encoder embeds the query on one worker thread. Dense hits that arrive within 50 ms are blended with the lexical list; anything later is dropped and the lexical order is returned unchanged.',
+    body: 'Teresis starts with a text search. A local embedding model can also find notes that use different words. If the model takes more than 50 ms, Teresis keeps the original text results.',
     facts: ['Top-50 lexical ∪ top-50 dense, 0.6 / 0.4 score blend', '`vector_deadline_ms = 50`', 'CPU only, model files staged locally, no network'],
   },
   {
@@ -47,7 +48,7 @@ export const PARTS: Part[] = [
 ];
 
 export const SINGLE_FILE =
-  'One SQLite file holds memories, the FTS5 index, optional vectors, evidence edges, branches and consolidation links. The optional encoder is a separate local ONNX file. Nothing runs as a server.';
+  'One local SQLite file holds facts, earlier versions and links between them. The default search works without a model. To search by meaning as well as by words, you can add a local embedding model.';
 
 export type ArchTable = {
   id: string;
@@ -62,19 +63,31 @@ export type ArchTable = {
 
 export const ARCH_TABLES: ArchTable[] = [
   {
+    id: 'session-recall',
+    title: 'Finding past conversations',
+    columns: ['Method', 'All sources found', 'All sources quoted in full', 'All sources when linking clues'],
+    rows: [
+      {label: 'Keyword search', cells: ['709/1,536', '409/1,536', '29/282']},
+      {label: 'Session recall, same length limit', cells: ['915/1,536', '794/1,536', '39/282']},
+      {label: 'Session recall, 1,200-token budget', cells: ['1,008/1,536', '1,008/1,536', '53/282']},
+    ],
+    note: 'Session search was already available in 0.7.1. Each LoCoMo question counts once if the first ten results include every required message. A reference can point to a shortened quote. At the same reply length limit, session recall gained 245 questions and lost 39. The default 1,200-token budget can return longer replies. Most questions that require linking several clues still lack a source. We used two of the ten conversations during development. This test scores messages retrieved, without generating answers.',
+    source: {label: 'bench/session_recall.md', href: SOURCES.sessions},
+  },
+  {
     id: 'calibrated-hybrid',
-    title: 'Calibrated SQLite hybrid on LoCoMo10',
+    title: 'Text search with local embeddings on LoCoMo10',
     columns: ['Configuration', 'All 10 conversations', 'Held-out 5–9', 'Median query'],
     rows: [
       {label: 'BGE-small, before calibration', cells: ['1,125/1,536 (73.24%)', '565/776 (72.81%)', '21.20 ms']},
       {label: 'BGE-small, with calibration', teresis: true, cells: ['1,160/1,536 (75.52%)', '577/776 (74.36%)', '21.10 ms']},
     ],
-    note: 'Paired offline run of production SQLite hybrid on the same snapshots, with live query encoding and the normal deadline. A hit is at least one exact gold turn in the top five. The only change was subtracting the mean visible cosine score before normalizing the dense contribution. This calibration is on main and shipped in 0.7.1.',
+    note: 'Both runs searched the same saved notes with the same local model. We counted questions with at least one supporting message in the first five results. The second run adjusted the model scores relative to their average before combining them with text matches. This change shipped in 0.7.1.',
     source: {label: 'bench/locomo_hybrid_gap.md', href: SOURCES.calibrated},
   },
   {
     id: 'mmap-scale',
-    title: 'Experimental mmap engine at 50,000 records',
+    title: 'C++ memory store at 50,000 records',
     columns: ['Backend', 'Median / p95 recall', 'Disk after clean close', 'Process-crash recovery'],
     rows: [
       {label: 'SQLite NORMAL', cells: ['1,280.668 / 1,575.050 ms', '133.39 MiB', '2.34 ms']},
@@ -246,7 +259,7 @@ export const BENCH_FAQ: QA[] = [
   },
   {
     q: 'What happens when the embedding model is slow or missing?',
-    a: 'Lexical results are authoritative. Dense results are only blended when they arrive within `vector_deadline_ms`, 50 ms by default. A missing model, busy encoder, failed index or late result returns the lexical ranking unchanged. In the LoCoMo run, 3 of 1,536 queries fell back.',
+    a: 'Teresis keeps the text matches in their original order. It only adds matches from the model if they arrive within the time limit, 50 ms by default. In the LoCoMo run, 3 of 1,536 queries used text search alone.',
   },
   {
     q: 'How much does hybrid retrieval improve LoCoMo recall?',
@@ -262,7 +275,7 @@ export const BENCH_FAQ: QA[] = [
   },
   {
     q: 'Can Claude Code, Codex and Hermes work on separate memory branches?',
-    a: 'Yes, on main. Each task forks a branch in the same SQLite file, for example `codex/task-43`. Branch writes stay out of main recall until `teresis branch merge`, which can require `--probe` recall checks to pass. `delete` drops an unmerged branch and `rollback` undoes a merge. MCP clients and Hermes use the `memory_branch` tool.',
+    a: 'Yes. Each task can use its own branch in the same SQLite file, for example `codex/task-43`. Branch writes stay out of main recall until `teresis branch merge`, which can require `--probe` recall checks to pass. `delete` drops an unmerged branch and `rollback` undoes a merge. MCP clients and Hermes use the `memory_branch` tool.',
   },
   {
     q: 'What does idle consolidation do, and does it cost model calls?',

@@ -1,14 +1,14 @@
 import {PageIntro, SubPage} from './Pages';
 import {BASE, external, HOME, Inline, LICENSE} from './Shell';
-import {BENCHMARKS, GITHUB, PIP_INSTALL, RELEASE} from './data';
+import {BENCHMARKS, GITHUB, PIP_INSTALL, PYPI} from './data';
 
 const COMPARE_SOURCE = `${GITHUB}/blob/main/site/src/Compare.tsx`;
 const OFFLINE_RESULTS = `${GITHUB}/blob/main/bench/results/fair-eval-offline.json`;
 const FAIR_RESULTS = `${GITHUB}/blob/main/bench/results/fair-eval.json`;
 
 export const PRICING_FAQ = [
-  {q: 'How much does Teresis cost?', a: 'Teresis (AI agent memory) costs $0. The Hermes Agent plugin, MCP server, CLI, Python library and Studio UI are open source under Apache 2.0. There is no subscription or hosted tier.'},
-  {q: 'Can I install Teresis from PyPI for free?', a: `Yes. Teresis ${RELEASE.version.slice(1)} is on PyPI. In a Python virtual environment, run \`${PIP_INSTALL}\`.`},
+  {q: 'How much does Teresis cost?', a: 'Teresis costs $0. The Hermes Agent plugin, MCP server, CLI, Python library and Studio UI are open source under Apache 2.0. There is no subscription or hosted tier.'},
+  {q: 'Can I install Teresis from PyPI for free?', a: `Yes. In a Python virtual environment, run \`${PIP_INSTALL}\`.`},
   {q: 'Do I have to pay for model tokens or embeddings?', a: 'No model or API key is needed for default local search. If your agent sends recalled text to a paid model, that text can count toward its token bill. If you enable a hosted embedding service, that provider can also charge for usage. Neither is a Teresis fee.'},
   {q: 'Is Teresis (AI agent memory) affiliated with teresis.com?', a: 'No. Teresis (AI agent memory) is the open-source developer tool for local AI agent memory at raitox.tech/teresis and github.com/raitoxlol/teresis. It is not affiliated with teresis.com.'},
 ];
@@ -49,7 +49,7 @@ export function PricingPage() {
           <div className="wrap">
             <PageIntro mood="day">
               <h1 id="pricing-title">Teresis pricing: <em>$0.</em></h1>
-              <p className="compare-lead">Teresis (AI agent memory) is an open-source developer tool for local AI agent memory. There is no subscription or hosted tier.</p>
+              <p className="compare-lead">Teresis is free, open-source memory for Hermes Agent and other assistants. You run it locally. There is no subscription.</p>
               <p className="compare-source-note">The project lives at <a href={HOME}>raitox.tech/teresis</a> and <a href={GITHUB} {...external(GITHUB)}>github.com/raitoxlol/teresis</a>. It is not affiliated with teresis.com.</p>
             </PageIntro>
           </div>
@@ -64,7 +64,7 @@ export function PricingPage() {
               <article className="compare-evidence-panel">
                 <h3>$0 for the software</h3>
                 <p>The Hermes Agent plugin, MCP server for Claude Code, Codex and Cursor, CLI, Python library and local Studio UI are all covered by the <a href={LICENSE} {...external(LICENSE)}>Apache 2.0 license</a>. Default local search needs no model or API key.</p>
-                <p>Install <a href={RELEASE.pypi} {...external(RELEASE.pypi)}>Teresis {RELEASE.version.slice(1)} from PyPI</a> with <code>{PIP_INSTALL}</code> in a Python virtual environment.</p>
+                <p>Install <a href={PYPI} {...external(PYPI)}>Teresis from PyPI</a> with <code>{PIP_INSTALL}</code> in a Python virtual environment.</p>
                 <a className="link" href={`${HOME}#install`}>See setup options</a>
               </article>
               <article className="compare-evidence-panel">
@@ -100,7 +100,7 @@ export function VsMem0Page() {
             <div className="compare-choices">
               <article className="compare-choice">
                 <h3>Teresis: local SQLite</h3>
-                <p>Save a fact under a key and scope. A new value replaces the active one without removing its history. Writes need no LLM, and default search needs no embedding model. Teresis {RELEASE.version.slice(1)} is available with <code>{PIP_INSTALL}</code>.</p>
+                <p>Save a fact under a key and scope. A new value replaces the active one without removing its history. Writes need no LLM, and default search needs no embedding model. Install it with <code>{PIP_INSTALL}</code>.</p>
                 <a className="link" href={`${BASE}pricing`}>Teresis pricing</a>
               </article>
               <article className="compare-choice">
@@ -188,7 +188,7 @@ export function AlternativesPage() {
               ))}
             </div>
             <p className="compare-source-note">See the <a href={`${BASE}compare#local`}>local feature matrix</a>, its <a href={COMPARE_SOURCE} {...external(COMPARE_SOURCE)}>project sources</a> and the focused <a href={`${BASE}vs-mem0`}>Teresis vs Mem0 comparison</a>.</p>
-            <p className="compare-source-note"><a href={RELEASE.pypi} {...external(RELEASE.pypi)}>Teresis {RELEASE.version.slice(1)} is on PyPI</a>: <code>{PIP_INSTALL}</code> in a Python virtual environment.</p>
+            <p className="compare-source-note">Install <a href={PYPI} {...external(PYPI)}>Teresis from PyPI</a> with <code>{PIP_INSTALL}</code> in a Python virtual environment.</p>
           </div>
         </section>
 

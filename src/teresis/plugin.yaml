@@ -1,6 +1,6 @@
 name: teresis
 version: 0.8.0
-description: "Local SQLite memory provider with scoped recall, versioned facts and optional shared MCP storage."
+description: "Save facts, track corrections and search past conversations in a local SQLite file."
 requires_hermes: ">=0.23.3"
 config_schema:
   embed_api_key:

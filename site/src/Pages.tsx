@@ -92,6 +92,8 @@ function ArchTableSection({table}: {table: ArchTable}) {
   );
 }
 
+const percentage = new Intl.NumberFormat('en', {style: 'percent', maximumFractionDigits: 2});
+
 function Table({title, rows, metrics, note, time = true}: {title: string; rows: BenchRow[]; metrics: Metric[]; note: string; time?: boolean}) {
   return (
     <section className="bench wrap" aria-label={title}>
@@ -99,13 +101,15 @@ function Table({title, rows, metrics, note, time = true}: {title: string; rows: 
       <div className="table-scroll" tabIndex={0} role="region" aria-label={`${title} table`}>
         <table>
           <thead>
-            <tr><th scope="col">System</th>{metrics.map((m) => <th scope="col" key={m.id}>{m.label}</th>)}{time && <th scope="col">Median query</th>}</tr>
+            <tr><th scope="col">System</th>{metrics.map((m) => <th scope="col" key={m.id} title={m.label}>{m.hint}</th>)}{time && <th scope="col">Median query</th>}</tr>
           </thead>
           <tbody>
             {rows.map((row) => (
               <tr className={row.teresis ? 'is-teresis' : undefined} key={row.label}>
                 <th scope="row">{row.label}</th>
-                {metrics.map((m) => <td key={m.id}>{row.scores[m.id].toFixed(3)}</td>)}
+                {metrics.map((m) => <td key={m.id}>
+                  {m.id === 'ndcg10' ? row.scores[m.id].toFixed(3) : percentage.format(row.scores[m.id])}
+                </td>)}
                 {time && <td>{row.p50}</td>}
               </tr>
             ))}
@@ -123,11 +127,13 @@ export function BenchmarksPage() {
       <div className="page__head wrap">
         <PageIntro mood="night">
           <h1>Teresis <em>benchmarks.</em></h1>
-          <p>Recall, latency and storage for local agent memory. See calibrated hybrid retrieval in the default SQLite store and what changes with the experimental mmap engine.</p>
+          <p>How often does Teresis find the evidence an agent needs? See results for past conversations, saved facts and the optional C++ store.</p>
           <p className="bench-toc">
-            <a className="link" href="#architecture">Architecture</a>
-            <a className="link" href="#calibrated-hybrid">Calibrated hybrid</a>
-            <a className="link" href="#mmap-scale">Experimental mmap</a>
+            <a className="link" href="#session-recall">Past conversations</a>
+            <a className="link" href="#retrieval">LoCoMo and LongMemEval</a>
+            <a className="link" href="#architecture">How search works</a>
+            <a className="link" href="#calibrated-hybrid">Text and embeddings</a>
+            <a className="link" href="#mmap-scale">C++ storage</a>
             <a className="link" href="#reproduce">Reproduce</a>
             <a className="link" href="#benchmark-questions">Questions</a>
             <a className="link" href={RESULTS_URL} {...external(RESULTS_URL)}>Result files</a>
@@ -138,7 +144,7 @@ export function BenchmarksPage() {
         <section className="compare-section compare-section--alt" id="architecture" aria-labelledby="architecture-title">
           <div className="wrap">
             <div className="compare-heading">
-              <h2 id="architecture-title">One SQLite file, no model on write</h2>
+              <h2 id="architecture-title">How Teresis searches saved facts</h2>
               <p>{SINGLE_FILE}</p>
             </div>
             <div className="compare-evidence">
@@ -152,7 +158,7 @@ export function BenchmarksPage() {
                 </article>
               ))}
             </div>
-            <p className="bench__note">These SQLite features are in Teresis 0.8.0. The experimental mmap engine is available in compatible Linux and Apple Silicon wheels.</p>
+            <p className="bench__note">SQLite is the default. The optional C++ tools store their data separately. <a className="link" href={`${GITHUB}#which-file-do-i-need`}>Which file do I need?</a></p>
           </div>
         </section>
         {ARCH_TABLES.map((table) => <ArchTableSection key={table.id} table={table} />)}
@@ -160,7 +166,7 @@ export function BenchmarksPage() {
           <div className="wrap">
             <div className="compare-heading">
               <h2 id="reproduce-title">Reproduce these numbers</h2>
-              <p>For the new runs, follow the checked-in <a href={`${SOURCES.calibrated}#reproduction`} {...external(SOURCES.calibrated)}>calibration</a> and <a href={`${SOURCES.mmap}#reproduce`} {...external(SOURCES.mmap)}>mmap</a> methods. Run the blocks below at the repository root for the other SQLite tables. Outputs land in <code>.data/</code>, which git ignores. Latency and RSS will differ with hardware, and deadline-based recall can vary.</p>
+              <p>Follow the <a href={`${SOURCES.sessions}#reproduce`} {...external(SOURCES.sessions)}>session search</a>, <a href={`${SOURCES.calibrated}#reproduction`} {...external(SOURCES.calibrated)}>text and embedding</a> and <a href={`${SOURCES.mmap}#reproduce`} {...external(SOURCES.mmap)}>C++ storage</a> methods. Run the blocks below at the repository root for the other SQLite tables. Outputs land in <code>.data/</code>, which git ignores. Latency and RSS will differ with hardware, and deadline-based recall can vary.</p>
             </div>
             {REPRO.map((step) => (
               <div className="repro" id={step.id} key={step.id}>
@@ -195,8 +201,10 @@ export function BenchmarksPage() {
         <p className="bench__note">We ran both published apps on the same machine with synthetic data. Times are medians of seven warm runs. Both versions returned the same seven timeline IDs and five vector matches. Peak allocations measure one separate query and exclude the existing index and some native memory. Results depend on hardware and workload.</p>
         <p className="bench__note"><a className="link" href={`${BENCHMARKS}#release-comparison`}>Reproduce the test</a> · <a className="link" href={`${GITHUB}/blob/main/bench/results/local-0.7.0.json`}>Raw results</a></p>
       </section>
-      <Table title="LoCoMo retrieval" rows={LOCOMO_ROWS} metrics={LOCOMO_METRICS} note={LOCOMO_NOTE} />
-      <Table title="LongMemEval retrieval" rows={LONGMEMEVAL_ROWS} metrics={LONGMEMEVAL_METRICS} note={LONGMEMEVAL_NOTE} />
+      <div id="retrieval">
+        <Table title="LoCoMo retrieval" rows={LOCOMO_ROWS} metrics={LOCOMO_METRICS} note={LOCOMO_NOTE} />
+        <Table title="LongMemEval retrieval" rows={LONGMEMEVAL_ROWS} metrics={LONGMEMEVAL_METRICS} note={LONGMEMEVAL_NOTE} />
+      </div>
       <Table title="LoCoMo answer accuracy" rows={QA_ROWS} metrics={QA_METRICS} note={QA_NOTE} />
       <section className="bench wrap" aria-label="200 facts, end to end">
         <h2>200 facts, end to end</h2>

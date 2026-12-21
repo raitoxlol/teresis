@@ -1,10 +1,21 @@
 # Memory for parallel agent work
 
-The opt-in C++20 agent engine stores a project's facts, evidence, task
-branches and read receipts in a single `.agent` journal. It runs locally on
-Linux and Apple Silicon using the native wheel. For a source build set
-`TERESIS_BUILD_MMAP=1`. Normal Teresis commands still use SQLite. Existing
-SQLite and `.teresis` files stay separate. There is no automatic migration.
+Suppose one agent plans a build for Oslo while another changes the destination
+to Bergen. The first agent needs to know that its plan is stale. The C++ engine
+records what the agent read and can reject a result based on the old destination.
+The agent decides how to revise the plan.
+
+Use `teresis agent` for this workflow. Its `.agent` file holds facts, branches,
+and a record of what each session read. It stays separate from the SQLite database
+used by Hermes Agent and from [`.teresis` files](mmap-engine.md). To search old
+chats, use [`teresis sessions`](past-sessions.md) with SQLite.
+
+The [development demo](tester-guide.md#catch-an-outdated-reminder) creates a temporary journal, closes it after a
+meeting changes and reopens it to check whether the planner can still save the
+old time. The planner reviews the change before saving the new reminder.
+
+Compatible Linux and Apple Silicon wheels include the native extension.
+For a source build set `TERESIS_BUILD_MMAP=1`.
 
 ## Use it from an agent
 

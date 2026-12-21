@@ -166,6 +166,50 @@ class PreCompressTests(Base):
         self.assertEqual(p.on_pre_compress(self.MESSAGES), "")
         self.assertEqual(list(p._store.export()), [])
 
+    def test_legacy_checkpoint_saves_counts_only_even_after_upgrade(self):
+        p = self.provider(pre_compress_checkpoint=True, capture_turns=False)
+        msgs = [{"role": role, "content": f"Private {role} detail", "message_uid": f"opaque-{role}"}
+                for role in ("system", "user", "assistant", "tool")]
+        p.on_pre_compress(msgs)
+        p.on_pre_compress(msgs)
+        (row,) = list(p._store.export())
+        self.assertIn("4 messages, 1 with the user role", row["content"])
+        self.assertEqual(row["meta"]["session_id"], "s-1")
+        self.assertEqual(row["source"], "hermes:pre-compress")
+        self.assertNotIn("Private", str(row))
+        self.assertNotIn("opaque-", str(row))
+        self.assertEqual(p.pre_compress_checkpoint_api_version, 1)
+
+    def test_metadata_cannot_satisfy_a_required_dialogue_checkpoint(self):
+        p = self.provider(pre_compress_checkpoint=True)
+        with self.assertRaises(PermissionError):
+            p.on_pre_compress([{"role": "user", "content": "A private reminder."}], require_checkpoint=True)
+        self.assertEqual(list(p._store.export()), [])
+
+    def test_turn_capture_does_not_opt_in_to_dialogue_during_compression(self):
+        p = self.provider(pre_compress_checkpoint=True, capture_turns=True)
+        settings = {s["key"]: s for s in p.get_config_schema()}
+        self.assertIs(settings["pre_compress_dialogue"]["default"], False)
+        self.assertIs(settings["pre_compress_checkpoint"]["default"], False)
+        p.on_pre_compress([{"role": "assistant", "content": "A private reply."}])
+        (row,) = list(p._store.export())
+        self.assertNotIn("private reply", str(row))
+        self.assertEqual(p.pre_compress_checkpoint_api_version, 1)
+
+    def test_dialogue_capture_requires_its_own_opt_in(self):
+        p = self.provider(capture_turns=False, pre_compress_dialogue=True)
+        self.assertEqual(p.pre_compress_checkpoint_api_version, 2)
+        p.on_pre_compress([{"role": "user", "content": "Keep the violet ticket."},
+                           {"role": "assistant", "content": "The ticket is filed."},
+                           {"role": "tool", "content": "internal output"},
+                           {"role": "user", "content": "old summary", "_compressed_summary": True}],
+                          require_checkpoint=True)
+        rows = list(p._store.export())
+        self.assertEqual(sorted(m["meta"]["role"] for m in rows), ["assistant", "user"])
+        self.assertIn("violet ticket", str(rows))
+        self.assertNotIn("internal output", str(rows))
+        self.assertNotIn("old summary", str(rows))
+
     def test_opt_in_checkpoint_and_delegation(self):
         p = self.provider(pre_compress_checkpoint=True, capture_delegations=True)
         p.on_pre_compress(self.MESSAGES)

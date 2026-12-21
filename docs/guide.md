@@ -4,14 +4,18 @@ The full reference for the CLI, the memory inspector, Hermes, MCP, HTTP, Python,
 Start with the [README](../README.md) for installation. See [Teresis on PyPI](https://pypi.org/project/teresis/),
 the [GitHub releases](https://github.com/raitoxlol/teresis/releases) and [changelog](../CHANGELOG.md).
 
-Contents: [CLI basics](#using-teresis) · [Resume and Ask](#return-to-a-project) · [Memory Studio](#inspect-it-teresis-ui) · [Setup and doctor](#wire-every-agent-at-once-teresis-setup--teresis-doctor) ·
+Contents: [CLI basics](#using-teresis) · [Resume and Ask](#return-to-a-project) · [Past conversations](past-sessions.md) · [Memory Studio](#inspect-it-teresis-ui) · [Setup and doctor](#wire-every-agent-at-once-teresis-setup--teresis-doctor) ·
 [Entities](#entities-and-multi-hop-recall) · [Relations](#typed-relations) · [Sync](#sync-between-machines-teresis-sync) ·
 [Hermes Agent](#hermes-agent) · [Prefetch](#prefetch-what-gets-injected) · [MCP](#mcp-claude-code-codex-cursor-omp-) ·
 [HTTP](#http-anything-else) · [Python](#python) · [Embeddings](#embeddings-optional) · [Reranker](#optional-local-reranker) ·
 [Everett](#everett--teresis) · [Maintenance](#maintenance)
 
 
-After [installing the 0.8 CLI](../README.md#quickstart), try these commands.
+After [installing the 0.8 CLI](../README.md#quickstart), run `teresis ui --demo`
+to explore a meeting change using temporary data. The [development build](tester-guide.md#catch-an-outdated-reminder)
+also has a command to check whether a planner can save an outdated reminder.
+
+To save your first facts in your own database, run these commands.
 
 ```bash
 teresis remember "Atlas uses PostgreSQL 16" -s project/atlas --key atlas.database
@@ -103,6 +107,11 @@ teresis blocks list -s project/atlas --no-inherit
   name and scope. Pass `append=True` to `set_block` to add a line.
 
 ## Return to a project
+
+Use `teresis resume` for the current plan, pins and recent facts in a scope.
+To see what someone actually said, [search past conversations](past-sessions.md)
+after you choose which apps to index. Session search keeps quotes separate from
+saved decisions. The [Studio demo](../README.md#try-08) shows both.
 
 For recurring work, [keep a goal across agent switches](persistent-goals.md). Resume shows the current brief, task owner, reported progress and pending checks. The owner can transfer a task and review proposed guidance in Studio.
 
@@ -431,7 +440,11 @@ hermes --profile default memory status
 On a fresh install, activating Teresis through this CLI saves future turns in the profile database.
 Add `--no-capture-turns` to keep that off or to turn it off on an existing install.
 Use `--capture-turns` to turn it on. Omitting both flags preserves an existing setting.
-This controls future Teresis captures. It leaves older records and Hermes’s own session history alone.
+[Pre-compression checkpoints](#upgrading-checkpoint-settings-to-08) have a separate
+setting and can also save messages on 0.8.0. Changing turn capture leaves older records and
+Hermes’s own session history alone. [Indexing past conversations](past-sessions.md)
+is a separate choice. If you enable it, it can include chats from every Hermes profile
+under the home directory you scan.
 
 Run `teresis doctor --proof` and check the Hermes row for the selected provider, capture
 setting and file path. To inspect the imported entries in that database, run
@@ -451,6 +464,22 @@ Without `--db`, activation reuses the profile's configured database or pins
 `USER.md` entries into Teresis and leaves both files in place.
 Use `--no-import-existing` to leave those files out of the Teresis store. Start a new Hermes session
 after activation. Hermes's built-in memory remains active.
+
+### Upgrading checkpoint settings to 0.8
+
+**Published plugins 0.7.1 and 0.8.0.** If you enabled `pre_compress_checkpoint`,
+Teresis can save user and assistant messages before compression, even with
+`capture_turns` off. To stop those checkpoints, set
+`plugins.teresis.pre_compress_checkpoint` to `false` and restart Hermes.
+This option is off by default. Existing records stay in place.
+
+**Development plugin.** The settings below describe the plugin in this checkout.
+As in 0.6.1, `pre_compress_checkpoint` saves only counts and session metadata.
+To save dialogue, explicitly set `plugins.teresis.pre_compress_dialogue` to
+`true`. This works independently of turn capture and may read the profile’s
+`state.db` to link the original messages. Only a dialogue checkpoint satisfies a
+request to preserve messages before compression. The separate dialogue and
+`show_recall_indicator` settings are unavailable in the published 0.8.0 package.
 
 ### Already ran `teresis setup` and saw a partial Hermes install?
 
@@ -498,7 +527,7 @@ Review the proposed changes and scopes before removing `--dry-run`. A note under
 | `prefetch` | Recall over `hermes/<profile>`, `hermes/<profile>/user`, `global`, and explicitly selected shared scopes, injected before each turn. Trivial prompts ("ok", "thanks", slash commands) skip recall. |
 | `sync_turn` | `capture_turns` saves episodes (on after a first `teresis hermes install --activate`, otherwise off); opt-in `auto_extract` extracts stated preferences, rules and decisions from qualifying human turns. |
 | `on_memory_write` | Mirrors Hermes' built-in `memory` tool. `add` → remember, `replace` → new version of the matching memory, `remove` → forget. |
-| `on_pre_compress` | Off by default. `pre_compress_checkpoint` saves direct user and assistant evidence. Required API v2 checkpoints commit together or raise so Hermes keeps the transcript. |
+| `on_pre_compress` | Off by default. `pre_compress_checkpoint` records counts and session metadata. Only `pre_compress_dialogue` enables durable dialogue checkpoints. If a required checkpoint fails, Hermes keeps the transcript. |
 | `on_delegation` | Off by default; `capture_delegations` opts into recording task and result as an episode. |
 | subagent / cron / flush | Read-only. Write tools return an error, and the hooks do not save anything. |
 
@@ -517,7 +546,9 @@ Config goes under `plugins.teresis` in `config.yaml`:
 | `capture_turns` | `false`, or `true` after a first `install --activate` | Save turns as episodes. Needed for recall and prefetch of past conversation, including the reply after a question. Turn on with `teresis hermes install --activate --profile <name> --capture-turns`. |
 | `tool_receipt_names` | `""` | Comma-separated exact tool names, e.g. `check_suite`. A matching tool call and result can save one unambiguous outcome line (up to 512 UTF-8 bytes) with the session, call ID, tool and observation time. Secret-bearing lines are skipped. |
 | `capture_delegations` | `false` | Save delegation tasks and results as episodes |
-| `pre_compress_checkpoint` | `false` | Save permitted direct dialogue before compression. Tool results are available through the separate turn hook. |
+| `pre_compress_checkpoint` | `false` | Counts and session metadata in this checkout. [On 0.7.1 and 0.8.0 this can save dialogue.](#upgrading-checkpoint-settings-to-08) |
+| `pre_compress_dialogue` | `false` | Save direct user and assistant messages before compression, even if `capture_turns` is off. Excludes tools and marked summaries. |
+| `show_recall_indicator` | `true` | Show the number of recalled notes. Turning this off leaves recall enabled. |
 | `episode_ttl_days` | `0` | Days to keep saved turns. `0` keeps them until you delete them. |
 | `auto_extract` | `false` | Rule-based; precision over recall. See [Auto-capture trust](#auto-capture-trust). |
 | `extract_on_pre_compress` | `false` | Compaction summaries are model-written, so extraction there is off. If you turn it on, rows land in the candidate quarantine only. |
@@ -680,18 +711,29 @@ Start with `memory_resume` for project highlights or `memory_ask`
 for cited evidence. Pass the `items` from an answer or the `references` from a context as
 `references` to `memory_check_citations`. It checks one exact scope, even for inherited answers.
 
-For multi-hop recall, opt into `memory_recall_evidence` with
-`{"scope":"project/atlas","query":"Who approves the Nightingale rollout?","k":5}`.
-It returns candidate evidence, not an answer: `operator` describes the join, `witnesses`
-lists the IDs supporting it, and `items` contains the disclosed text and its citations.
-It searches one exact scope, never its parents or the other configured scopes. If omitted,
-`scope` defaults to the first configured scope and `k` defaults to 5 (range: 1–50).
+### Check related notes before acting
 
-Hand off only the `scope`, `id` and `revision` of each item, not the cached text. The receiving
-agent calls `memory_check_citations` with the original scope and those entries as `references`.
-If any reference was edited, replaced or is unavailable, recall again before acting. A current
-revision does not prove a claim; review the sources separately. No model call or memory write
-is needed for either tool.
+Suppose one note names the team that approves a rollout and another says who
+is on call. Use `memory_recall_evidence` to find them together. For example,
+send these arguments to the tool.
+
+```json
+{"scope":"project/atlas","query":"Who approves the Nightingale rollout?","k":5}
+```
+
+The tool searches only the selected scope. It skips parent scopes. The default
+is the first configured scope and up to five results. Set `k` from 1 to 50.
+Read `items` for the notes and their references. Long replies can shorten or
+omit text to keep the references. The `operator` describes how the tool linked
+the notes and `witnesses` lists the IDs it used.
+
+Pass just the `scope`, `id` and `revision` of each item to the next agent.
+It can call `memory_check_citations` with the original scope and those entries
+as `references`. If any note changed or became unavailable, search again.
+A current version can still be wrong, so review the sources. Neither call
+requires a model or writes to memory. [Run the handoff example](../examples/agent_handoff.py).
+
+### Work with a named client
 
 A named client can pass `since` to `memory_resume` and use these tools.
 

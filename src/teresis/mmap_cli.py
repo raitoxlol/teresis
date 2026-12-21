@@ -12,7 +12,11 @@ def add_parser(sub):
     options.add_argument("--db", default=argparse.SUPPRESS, metavar="FILE.teresis",
                          help="mmap v1 file (default $TERESIS_MMAP_DB)")
     options.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
-    parser = sub.add_parser("mmap", parents=[options], help="use the optional C++ mmap v1 store (not SQLite)")
+    parser = sub.add_parser(
+        "mmap", parents=[options], help="track evidence and revisit earlier versions in a .teresis file (C++)",
+        description="Use the optional C++ store to record facts and the conclusions that depend on them. "
+                    "Open a separate .teresis file. Your usual SQLite database stays in place.",
+    )
     actions = parser.add_subparsers(dest="mmap_cmd", required=True)
     remember = actions.add_parser("remember", parents=[options], help="save text to the mmap file")
     remember.add_argument("content")

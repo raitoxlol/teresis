@@ -629,17 +629,29 @@ def build_parser() -> argparse.ArgumentParser:
                         help="database path (default $TERESIS_DB or ~/.local/share/teresis/memory.db)")
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
 
-    p = argparse.ArgumentParser(prog="teresis", description="Local long-term memory for agents.")
+    p = argparse.ArgumentParser(
+        prog="teresis",
+        description="Local memory for Hermes Agent and other clients. SQLite is the default.",
+        epilog="Run 'teresis demo' to try a correction or 'teresis ui --demo' to explore Studio.",
+    )
     p.add_argument("--db", default=None, help="database path (default $TERESIS_DB or ~/.local/share/teresis/memory.db)")
     p.add_argument("--json", action="store_true", default=False, help="machine-readable output")
     p.add_argument("--client", dest="acting_client", metavar="ID",
                    help="use owner-granted scopes for direct memory and vault commands")
     p.add_argument("--version", action="version", version=f"teresis {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
+    demo = sub.add_parser("demo", help="try a meeting change with temporary data",
+                          description="Check a changed meeting in SQLite and, if installed, the C++ journal. "
+                                      "Uses only temporary data. Ignores --db and TERESIS_DB.")
+    demo.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
     mmap_cli.add_parser(sub)
-    agent = sub.add_parser("agent", help="serve one native agent context over MCP stdio")
+    agent = sub.add_parser(
+        "agent", help="track what each agent read in a separate .agent journal (C++ MCP server)",
+        description="Run an MCP server that reports changes to facts an agent has read. "
+                    "Use a separate .agent file. For the default SQLite database, run 'teresis serve'.",
+    )
     agent.add_argument("--db", required=True, metavar="PROJECT.agent")
-    agent.add_argument("--session", required=True, help="unique, stable name for one context")
+    agent.add_argument("--session", required=True, help="reuse this name only while the agent keeps the same context")
     agent.add_argument("--branch", default="main")
     agent.add_argument("--embed-model", help="embed writes and queries with this local Ollama model")
 
@@ -813,7 +825,7 @@ def build_parser() -> argparse.ArgumentParser:
     bk.add_argument("--out", required=True, help="target file (must not exist unless --force)")
     bk.add_argument("--force", action="store_true", help="overwrite an existing target file")
 
-    s = sub.add_parser("serve", help="run the MCP server on stdio", parents=[common])
+    s = sub.add_parser("serve", help="share a SQLite database over MCP stdio", parents=[common])
     s.add_argument("-s", "--scope", action="append",
                    help="default scope (repeatable: writes use the first, recall searches all)")
     s.add_argument("--goal-model", default="", help="trusted pinned model@revision for approved goal context")
@@ -869,28 +881,41 @@ def build_parser() -> argparse.ArgumentParser:
     clx = cl_sub.add_parser("remove", help="forget the client; launches that name it are refused", parents=[common])
     clx.add_argument("client")
 
-    se = sub.add_parser("sessions", help="index and search past Claude Code, Codex and Hermes sessions on this machine")
+    se = sub.add_parser(
+        "sessions", help="search past conversations from Hermes Agent, Claude Code and Codex",
+        description="Search local copies of past conversations. Run 'teresis sessions sync' to "
+                    "make the first copy. The CLI searches what is already in the database.",
+        epilog="Try 'teresis sessions recall --project \"$PWD\"' in a project you worked on.",
+    )
     se_sub = se.add_subparsers(dest="sessions_cmd", required=True)
-    ssy = se_sub.add_parser("sync", help="index session transcripts under --home (owner only)",
-                            parents=[common])
+    ssy = se_sub.add_parser(
+        "sync", help="copy messages and replies into this database (owner only)", parents=[common],
+        description="Index conversations across all projects. By default this reads Hermes Agent, "
+                    "Claude Code and Codex. Studio and memory_sessions can refresh these sources "
+                    "when you use them. A later --only adds sources and keeps earlier ones.",
+        epilog="To remove an app's indexed messages and stop refreshing it, use "
+               "'teresis sessions forget --harness APP'. The original conversations stay in place.",
+    )
     ssy.add_argument("--home", default=None, help="home directory to scan (default ~)")
-    ssy.add_argument("--only", default=None, help="comma-separated harnesses (claude-code,codex,hermes)")
-    for op, help_text in (("search", "keyword search over past session messages"),
-                          ("recall", "recover quoted exchanges and follow project references across agents")):
+    ssy.add_argument("--only", default=None, metavar="APPS",
+                     help="apps to read this time, separated by commas (hermes,claude-code,codex)")
+    for op, help_text in (("search", "find individual messages by keyword"),
+                          ("recall", "read requests, replies and later mentions of a ticket or file")):
         ss = se_sub.add_parser(op, help=help_text, parents=[common])
         if op == "recall":
             ss.add_argument("query", nargs="?", help="omit to resume recent work in --project")
         else:
             ss.add_argument("query")
         ss.add_argument("--harness", choices=["claude-code", "codex", "hermes"])
-        ss.add_argument("--project", help="exact working directory for recall, substring for search")
+        ss.add_argument("--project", help=("exact working directory recorded in the session" if op == "recall"
+                                          else "part of the recorded project path"))
         ss.add_argument("--since", type=parse_as_of, help="messages at or after this Unix or ISO time (UTC)")
         ss.add_argument("--until", type=parse_as_of, help="messages before this Unix or ISO time (UTC)")
         ss.add_argument("--limit", type=int, default=8)
         ss.add_argument("--client", dest="project_client", metavar="ID", help="use this client's read grants")
         if op == "recall":
             ss.add_argument("--budget", type=int, default=1200, help="estimated tokens including citations")
-    sh = se_sub.add_parser("show", help="open messages around a session ref", parents=[common])
+    sh = se_sub.add_parser("show", help="read the conversation around a quoted message", parents=[common])
     sh.add_argument("ref", help="session://<harness>/<session_id>[#<seq>]")
     sh.add_argument("--before", type=int, default=3)
     sh.add_argument("--after", type=int, default=3)
@@ -900,11 +925,15 @@ def build_parser() -> argparse.ArgumentParser:
     sl.add_argument("--project")
     sl.add_argument("--limit", type=int, default=10)
     sl.add_argument("--client", dest="project_client", metavar="ID", help="use this client's read grants")
-    sf = se_sub.add_parser("forget", help="remove indexed sessions (owner only)", parents=[common])
+    sf = se_sub.add_parser(
+        "forget", help="remove copies from this database (owner only)", parents=[common],
+        description="Delete indexed conversations from this database. The original chats stay in place.",
+    )
     sf_group = sf.add_mutually_exclusive_group(required=True)
-    sf_group.add_argument("--harness", choices=["claude-code", "codex", "hermes"])
-    sf_group.add_argument("--session", metavar="ID")
-    sf_group.add_argument("--all", action="store_true")
+    sf_group.add_argument("--harness", choices=["claude-code", "codex", "hermes"],
+                          help="remove one app's messages and stop refreshing it")
+    sf_group.add_argument("--session", metavar="ID", help="remove one session's messages up to now")
+    sf_group.add_argument("--all", action="store_true", help="clear all indexed chats and stop automatic refresh")
 
     w = sub.add_parser("http", help="run the local HTTP API", parents=[common])
     w.add_argument("--host", default="127.0.0.1")
@@ -1059,6 +1088,30 @@ def main(argv: list[str] | None = None) -> int:
             p.error("--limit cannot be used with --reopen")
         if args.limit is None:
             args.limit = 20
+    if args.cmd == "demo":
+        from .demo import correction_demo
+
+        try:
+            result = correction_demo()
+            if args.json:
+                print(json.dumps(result))
+            else:
+                print("Practice meeting (temporary data)")
+                print(result["venue"])
+                print(f"The planner drafted a reminder for {result['before']}.")
+                print(f"The organizer moved the meeting to {result['after']}.")
+                print("Teresis checked both notes in SQLite. Only the meeting time changed.")
+                if result["reminder"] is None:
+                    print("Skipped the reminder check. This installation has no C++ extension.")
+                else:
+                    print("The C++ engine reopened the file and refused to save the old reminder.")
+                    print(f"After reviewing the change, the planner saved a reminder for {result['reminder']}.")
+            return 0
+        except BrokenPipeError:
+            return _quiet_broken_pipe()
+        except (ImportError, OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            print(f"teresis demo: {exc}", file=sys.stderr)
+            return 1
     if args.cmd == "agent-compact":
         try:
             from .agent_store import AgentStore

@@ -58,6 +58,42 @@ async function inspectMeeting(p) {
   await p.locator("#detail .versions").waitFor();
 }
 
+async function checkMeetingHistory(p) {
+  await view(p, "ask");
+  await click(p, "Where do we meet?");
+  await ready(p);
+  const answer = await p.locator("#results").textContent();
+  assert.match(answer, /North Pier at 10 am on Saturday/);
+  assert.doesNotMatch(answer, /Friday/);
+
+  await view(p, "sessions");
+  assert(await p.locator("#scope").isDisabled());
+  assert.equal(await p.locator("#scope option:checked").textContent(), "All projects");
+  assert.equal(await p.locator('[data-action="index-sessions"]').count(), 0);
+  await click(p, "Search for “Friday”");
+  await ready(p);
+  assert.equal(await p.locator("#q").inputValue(), "Friday");
+  await p.locator("[data-session]").filter({hasText: "harbour survey"}).click();
+  await ready(p);
+  assert.match(await p.locator(".bubble.focus").textContent(), /Friday/);
+  assert.match(await p.locator("#results").textContent(), /North Pier at 10 am on Saturday/);
+  assert.equal(await button(p, "Copy reference").getAttribute("data-copy"), "session://claude-code/demo-meeting#0");
+  await click(p, "Back to results");
+  await ready(p);
+  assert.equal(await p.locator("[data-session]").count(), 1);
+
+  await view(p, "resume");
+  assert(await p.locator("#scope").isEnabled());
+  assert.equal(await p.locator("#scope").inputValue(), "project/atlas");
+  await p.locator("#scope").selectOption("project/westlake");
+  await ready(p);
+  await view(p, "sessions");
+  await view(p, "resume");
+  assert.equal(await p.locator("#scope").inputValue(), "project/westlake");
+  await p.locator("#scope").selectOption("project/atlas");
+  await ready(p);
+}
+
 async function switchWhileCopying(p) {
   const opened = await p.evaluate(async () => {
     let deny;
@@ -237,6 +273,7 @@ async function checkBlocks(p, peer) {
 async function exercise(url) {
   const p = await openTab(url);
   const peer = await openTab(url);
+  await checkMeetingHistory(p);
   // Keep even demo records off the machine's real clipboard.
   await switchWhileCopying(p);
   await p.evaluate(() => Object.defineProperty(navigator, "clipboard", {
@@ -377,7 +414,7 @@ async function exercise(url) {
 
   for (const width of [1440, 1024, 768, 390, 320]) {
     await p.setViewportSize({width, height: 800});
-    for (const name of ["resume", "ask", "browse", "recall", "timeline", "review", "conflicts", "blocks", "graph"]) {
+    for (const name of ["resume", "ask", "browse", "recall", "timeline", "sessions", "review", "conflicts", "blocks", "graph"]) {
       await view(p, name);
       if (name === "resume" && width < 680) {
         await checkCitations(p, citation, "Review changes");
@@ -505,7 +542,7 @@ try {
   browser = await chromium.launch({executablePath: process.env.CHROMIUM});
   await exercise(url);
   assert(!(await readdir(dir)).some(f => f.startsWith("untouched.db")));
-  console.log("Studio OK · 2 sessions, 9 views, 5 widths, stale and successful restores, checkpoints, citations, conflict resolution, merged histories, concurrent block edits, search and review");
+  console.log("Studio OK · 2 tabs, 10 views, 5 widths, session search, stale and successful restores, checkpoints, citations, conflict resolution, merged histories, concurrent block edits, search and review");
 } finally {
   if (browser) await browser.close();
   server.kill("SIGINT");

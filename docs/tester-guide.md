@@ -1,6 +1,7 @@
-# Teresis 0.8.0 Tester Guide
+# Try Teresis 0.8.0
 
-Teresis is a local, zero-dependency SQLite memory store for AI agents (Hermes Agent, Claude Code, Codex, Cursor, HTTP API, CLI, and two-way Obsidian vault sync). No cloud service or LLM calls on write are required.
+Try a change of plan before connecting Hermes Agent. Both demos use temporary
+data and work locally without a model.
 
 ## 1. Clean-room install
 
@@ -9,20 +10,31 @@ Requires Python 3.10 or later. Use an empty directory for these checks.
 ```sh
 python3 -m venv .venv-teresis
 source .venv-teresis/bin/activate
-pip install teresis
+python -m pip install teresis==0.8.0
 teresis --version
 ```
 
 The commands below assume this virtual environment is active. In a new shell, run `source .venv-teresis/bin/activate` in the same directory first.
 
-### Try the 0.8 practice project
+### Find a decision and its source
 
-Run `teresis ui --demo`. In **Resume**, compare `before-fieldwork` and check that the
-meeting was revised and two records were added. Open the North Pier meeting, use
-**Preview restore** and save Friday as a new version. Check that Saturday remains
-in the history. In **Ask**, try the ferry and ticket booth questions. The ferry has a
-cited departure time. The booth has two competing colours. Check that **Copy citations**
-keeps the warning with both records.
+Run `teresis ui --demo`. Studio opens a temporary project with fictional notes
+and chats. Leave the project set to `project/atlas`.
+
+1. Open **Ask** and choose **Where do we meet?** You should see Saturday at
+   10 am at North Pier. The Friday plan should be absent.
+2. Open **Sessions** and search for `Friday`. Open the result.
+   The harbour survey conflicted with the Friday meeting. The following messages
+   show the group choosing Saturday.
+3. Return to **Resume**. Check that `project/atlas` is still selected. Compare
+   `before-fieldwork`. One meeting changed and two records were added.
+
+### Try editing the practice project
+
+Open the North Pier meeting, use **Preview restore** and save Friday as a new
+version. Check that Saturday remains in the history. In **Ask**, try the ferry
+and ticket booth questions. The ferry has a cited departure time. The booth has
+two competing colours. Check that **Copy citations** keeps both records and the warning.
 
 In **Blocks**, create a note called `route` with a limit of 64 characters. Try one extra
 character and check that the form keeps the text and disables **Save block**. Save a short
@@ -31,6 +43,29 @@ the older draft in the other. The older form should retain your text and report 
 Refresh and confirm that only the appended version was saved.
 
 Stop the server with Ctrl+C to discard the project.
+
+### Catch an outdated reminder
+
+This optional command is in the source checkout. The 0.8.0 package only
+includes the Studio demo. In a separate terminal at the root of the checkout,
+use [uv](https://docs.astral.sh/uv/) to run the new command in isolation.
+
+```sh
+uv run --no-project --with . teresis demo
+```
+
+For the native check, run the command with `TERESIS_BUILD_MMAP=1` and a C++
+compiler. Add `--no-cache` after `uv run` if you already built without it.
+
+A planner reads a Friday meeting time. The organizer moves
+the meeting to Saturday. Teresis checks the original notes in SQLite and should
+flag only the time. The place is still North Pier.
+
+If the C++ extension is installed, the demo also reopens a temporary `.agent`
+file, tries to save the Friday reminder and checks that the engine refuses.
+The planner reviews the change and saves Saturday at 10 am. A Python-only
+installation says it skipped this last check. Any failed check exits with
+an error. Append `--json` to the command above for the result in a script.
 
 From a source checkout you can also run `python examples/project_resume.py`.
 

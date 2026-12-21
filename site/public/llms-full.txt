@@ -4,8 +4,8 @@ Teresis (AI agent memory) is a free, open-source memory provider for Hermes Agen
 
 - Product https://www.raitox.tech/teresis
 - Source https://github.com/raitoxlol/teresis
-- Teresis 0.8.0 on PyPI (2026-12-20) https://pypi.org/project/teresis/0.8.0/
-- GitHub release v0.8.0 https://github.com/raitoxlol/teresis/releases/tag/v0.8.0
+- Install Teresis from PyPI https://pypi.org/project/teresis/
+- GitHub release v0.8.0 (2026-12-20) https://github.com/raitoxlol/teresis/releases/tag/v0.8.0
 - Latest CLI release https://github.com/raitoxlol/teresis/releases/latest
 - Documentation https://github.com/raitoxlol/teresis/blob/main/docs/guide.md
 
@@ -18,7 +18,7 @@ See [Teresis pricing](https://www.raitox.tech/teresis/pricing) for the cost brea
 ## Install the CLI
 
 Install from PyPI with `pip install teresis` in a Python virtual environment or `uv tool install teresis` for an isolated CLI. Homebrew and the Hermes catalog have independent versions.
-To try the CLI without a permanent install, run `uvx teresis --help`.
+Use `teresis --version` to check your install. To upgrade, use `python -m pip install --upgrade teresis` or `uv tool upgrade teresis`. Keep your SQLite file. If the CLI installed the Hermes plugin, repeat activation for the same profile and restart Hermes.
 
 ## How does Hermes Agent remember across chats?
 
@@ -35,9 +35,31 @@ On a fresh install, CLI activation imports existing MEMORY.md and USER.md entrie
 
 On a fresh install, CLI activation also saves subsequent conversation turns by default. Add `--no-capture-turns` to prevent or stop that capture. Omitting both capture flags keeps an existing setting. This does not erase prior records or change Hermes's own chat history.
 
+On 0.7.1 and 0.8.0, a separate setting can also save messages before compression even if turn capture is off. Leave `plugins.teresis.pre_compress_checkpoint` off to prevent this.
+
 See the [Hermes setup and privacy guide](https://www.raitox.tech/teresis/hermes-agent-memory).
 
 The Hermes marketplace plugin is pinned independently at https://hermesagent.com/marketplace/teresis. Installing that plugin alone leaves turn capture off. Use one installation method per profile.
+
+## What changed in 0.8?
+
+Run `uvx teresis@0.8.0 ui --demo` for a temporary project in Studio. It uses fictional notes and chats and needs no model or API key.
+
+On the default SQLite database, agents can call `memory_recall_evidence` to find related notes in one exact scope. Review the sources. Pass their IDs and revisions to `memory_check_citations` before acting. The check tells you whether the records changed. You still need to judge the contents.
+
+With the optional C++ tools, [teresis agent](https://github.com/raitoxlol/teresis/blob/main/docs/agent-engine.md) records what each session read and can block a save until the agent reviews a correction. [teresis mmap](https://github.com/raitoxlol/teresis/blob/main/docs/mmap-engine.md) tracks the facts behind a conclusion and can show earlier versions. They use separate files. Existing Hermes profiles keep using SQLite.
+
+## How do I find past conversations?
+
+In the Studio demo, choose “Where do we meet?” in Ask. The current plan says Saturday. In Sessions, search for “Friday” to find the conflict with the harbour survey. The demo leaves real transcripts and the configured database closed.
+
+Indexing your own past chats is optional and separate from saving new Hermes turns. The owner chooses which apps to index. `teresis sessions sync --only hermes` copies messages and replies from all standard Hermes profiles under the selected home into the CLI database. Use `--db` to select a particular destination. Without `--only`, or with Studio’s “Index all three” button, the scan covers Hermes Agent, Claude Code and Codex across all projects.
+
+Use `teresis sessions recall --project "$PWD"` to see recent exchanges from this exact directory. Add a question to follow later mentions of shared tickets and file paths. `--project` filters the results. A quote can be an outdated proposal. It never changes a saved fact.
+
+Agents can call `memory_sessions` with `op=recall`. Studio and the tool can refresh previously indexed sources. CLI searches need a new sync to see changes. Named clients need a read grant for `sessions` or the relevant app, such as `sessions/hermes`. Anyone with file access can read the indexed text. `teresis sessions forget --harness hermes` removes the Hermes copies and stops refreshing them until another sync includes Hermes.
+
+See [past sessions, privacy and removal](https://github.com/raitoxlol/teresis/blob/main/docs/past-sessions.md).
 
 ## Can Claude Code, Codex and Cursor share memory?
 
@@ -73,6 +95,8 @@ Use `teresis ui` to inspect facts, versions and review items locally. Use `teres
 
 ## Evidence
 
+In the [past-session test](https://github.com/raitoxlol/teresis/blob/main/bench/session_recall.md), the first ten results contained every required message reference for 709 of 1,536 LoCoMo questions with keyword search. At the same reply length limit, session recall found them for 915 questions, gaining 245 cases and losing 39. Two conversations were used during development. These counts measure evidence in transcripts separately from saved facts or answer accuracy.
+
 In the project's LoCoMo retrieval test on 1,536 questions, no-model Teresis found at least one supporting turn in the top five results for 69.3% of questions. Mem0 OSS hybrid with infer=False scored 56.4% under that protocol. This measures retrieval. It does not establish which agent answers more questions correctly or describe every Mem0 configuration.
 
 - Methods and limits https://github.com/raitoxlol/teresis/blob/main/docs/benchmarks.md#fair-multi-provider-benchmark
@@ -84,10 +108,10 @@ In the project's LoCoMo retrieval test on 1,536 questions, no-model Teresis foun
 
 ## Single-file SQLite architecture
 
-SQLite is the default in 0.8.0 and on `main`. One SQLite file holds memories, the FTS5 index, optional vectors, evidence edges, branches and consolidation links. The optional encoder is a separate local ONNX file. LoCoMo10 recall_any@5 counts questions with an exact gold turn in the top five. Different write-ups use different harnesses; compare numbers only within one.
+SQLite is the default in 0.8.0. One SQLite file holds memories, the FTS5 index, optional vectors, evidence edges, branches and consolidation links. The optional encoder is a separate local ONNX file. LoCoMo10 recall_any@5 counts questions with an exact gold turn in the top five. Different write-ups use different harnesses; compare numbers only within one.
 
 - Offline hybrid retrieval. Lexical SQLite search always runs. With `TERESIS_EMBED=fastembed` and BGE-small ONNX files staged locally, a worker thread embeds the query on CPU. The top 50 lexical and top 50 dense hits are blended 0.6/0.4. Dense results later than `vector_deadline_ms` (50 ms), or a missing model, busy encoder or failed index, leave the lexical order unchanged. Benchmark prototype at 3aa40d42: 1,078 → 1,181 of 1,536 (70.18% → 76.89%); held-out 532 → 587 of 776 (68.56% → 75.64%); p50/p95 9.80/13.42 → 10.80/15.57 ms; peak RSS 51.06 → 302.02 MiB; 3 of 1,536 queries fell back. https://github.com/raitoxlol/teresis/blob/main/bench/locomo_hybrid.md
-- Calibrated production hybrid on `main` and in 0.8.0. In the paired offline run with the same snapshots and local BGE-small, cosine background subtraction lifted LoCoMo10 recall from 1,125/1,536 (73.24%) to 1,160/1,536 (75.52%). Held-out conversations 5–9 improved from 565/776 to 577/776. Calibrated median query time was 21.10 ms. This is not the prototype or a provider comparison. https://github.com/raitoxlol/teresis/blob/main/bench/locomo_hybrid_gap.md
+- Text search with a local embedding model. The calibration shipped in 0.7.1. In the paired offline run with the same snapshots and local BGE-small, cosine background subtraction lifted LoCoMo10 recall from 1,125/1,536 (73.24%) to 1,160/1,536 (75.52%). Held-out conversations 5–9 improved from 565/776 to 577/776. Calibrated median query time was 21.10 ms. This is not the prototype or a provider comparison. https://github.com/raitoxlol/teresis/blob/main/bench/locomo_hybrid_gap.md
 - Evidence graph and belief revision. `remember()` writes `derived` and `depends` edges by rule with zero LLM calls. `Weights.revision` (0.6) down-ranks memories whose basis was superseded, forgotten or corrected and caps them below the current fact. Downstream suite 7/15 → 15/15; corrections 29/30, 17/20 and 13/17 unchanged. Two-hop propagation (`graph`) is off by default: it lifted lexical recall 1,078 → 1,088 but lowered hybrid recall 1,181 → 1,174. https://github.com/raitoxlol/teresis/blob/main/bench/locomo_graph.md
 - Memory branches. `teresis branch fork|remember|recall|diff|merge|rollback|delete` (or the `memory_branch` MCP tool, or Python) stages writes for one task in the same SQLite file, for example `claude-code/task-42`, `codex/task-43` or `hermes/task-44`. Branch writes stay out of main recall until merge; `--probe "query" ID` makes a merge check recall first, and `rollback MERGE_ID` undoes a merge. https://github.com/raitoxlol/teresis/blob/main/docs/memory-branches.md
 - Idle consolidation. Opt-in: call `consolidate_batch()` in an idle tick or `run_idle_consolidation(stop, is_idle)` on a host thread. Each slice handles at most 16 rows under a 50 ms soft deadline and reuses stored vectors and entity links, with no encoder, LLM or network call. Across 10 LoCoMo databases it processed 5,882 rows and wrote 35,190 bridge edges in 22.65 s of active work, peak RSS 26.89 MiB. Store hybrid recall moved 1,114 → 1,115 of 1,536 with bridges (held-out 552 → 554 of 776). https://github.com/raitoxlol/teresis/blob/main/bench/locomo_consolidation.md
@@ -102,18 +126,18 @@ PYTHONPATH=src python bench/corrections_downstream.py --revision 0  # "passed": 
 
 The LoCoMo tables need the pinned fixture (SHA-256 79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4) and BGE-small ONNX snapshot (SHA-256 51f1bd0addd6e859e42c2c8021a5e5461385bb676a649f4b269aa445449f2431). Full staging and run commands: https://www.raitox.tech/teresis/benchmarks#reproduce
 
-## Experimental mmap on main
+## Optional C++ tools
+
+`teresis agent --db team.agent --session planner` opens an MCP server for one agent context. Agents can read facts, track changes across restarts and check their inputs before publishing a result. Corrections repeat until the agent acknowledges them. Keep the same session name only while the context is intact. The .agent file stays separate from SQLite and .teresis files. See [agent memory](https://github.com/raitoxlol/teresis/blob/main/docs/agent-engine.md).
 
 Compatible Linux and Apple Silicon wheels include the opt-in C++20 `.teresis` engine. Native hybrid measured 24.5 ms median recall and 23.9 MiB on disk after a clean close at 50,000 synthetic records. After a process crash, reopening took 732.58 ms versus 2.34 ms for the paired SQLite NORMAL baseline; mmap rebuilds metadata and postings. In separate retrieval workloads, native hybrid found an exact gold turn in the top five for 1,120/1,536 LoCoMo10 questions (72.9%), and a top-five answer alias for 99/100 RULER QA1 and 66/100 RULER QA2 questions. RULER here measures answer spans, not generated answers. SQLite remains the default.
 
 - Methods and results https://github.com/raitoxlol/teresis/blob/main/bench/mmap_engine.md
 - Build instructions and limitations https://github.com/raitoxlol/teresis/blob/main/docs/mmap-engine.md
 
-## Project memory in Teresis 0.8
+## Saved facts and checkpoints
 
-[Watch the 33-second Studio walkthrough](https://www.raitox.tech/teresis#release) or read its transcript.
-
-Run `teresis ui --demo` with the 0.8 CLI for a disposable practice project. Use `tools/list` to discover the capabilities of an installed server.
+[Watch the Studio 0.7 walkthrough](https://www.raitox.tech/teresis#release) or read its transcript. Use `tools/list` to discover the capabilities of an installed server.
 
 - `memory_ask` finds complete current records using local keyword search. Check the returned status (`found`, `no_match`, `over_budget` or `needs_review`). Keep any disagreement warning with the cited records. Use `memory_recall` for broader search.
 - `memory_resume` returns pinned and recent records from one exact scope. Named clients can include changes since their own checkpoint. Run `teresis resume --markdown` for a brief with IDs and revisions.

@@ -6,7 +6,7 @@ backend-path = ["."]
 [project]
 name = "teresis"
 version = "0.8.0"
-description = "Teresis (AI agent memory): local, long-term memory with SQLite full-text search and an MCP server."
+description = "Local memory for Hermes Agent and MCP clients. Save facts, track changes and search past conversations."
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.10"
 license = "Apache-2.0"

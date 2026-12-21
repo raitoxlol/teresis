@@ -1,22 +1,52 @@
 # Past sessions
 
-Teresis can search the coding sessions already on this machine.
-`teresis sessions sync` reads Claude Code and Codex transcripts and the Hermes
-`state.db` files (`~/.hermes/state.db` and `~/.hermes/profiles/*/state.db`) and
-indexes them into the same memory file your agent already uses. After that
-first sync, the `memory_sessions` tool and the Studio Sessions page pick up new
-sessions by themselves, at most once a minute. The CLI read commands never
-write, so run `teresis sessions sync` again before a CLI search if you need the
-newest messages. The agent searches past sessions with `memory_sessions` and
-opens the conversation around any hit. Works with Hermes Agent; also works
-with Claude Code, Codex and Cursor through MCP.
+Use **Ask** for a saved fact. Use **Sessions** to see what people actually said,
+including ideas they later dropped. Finding a quote leaves your saved facts alone.
+
+Try `teresis ui --demo` to explore fictional chats first. In **Ask**, choose
+**Where do we meet?** In **Sessions**, search for `Friday`.
+Open the result to see why the group moved the meeting to Saturday.
+
+## Choose what to index
+
+Indexing copies messages and replies into the SQLite database you select.
+Anyone who can read the file can read those copies. Choose a database and the
+apps to include before you start. **Every project in the selected apps is in scope.**
+The `--project` option filters results when you search.
+
+To start with Hermes Agent alone in the CLI's database, run
+
+```sh
+teresis sessions sync --only hermes
+teresis sessions list
+```
+
+Hermes normally has a separate file for each profile. To search from that profile,
+use the database path shown by `teresis doctor --proof`. Add `--db /path/to/memory.db`
+to both commands above and any later commands. Choosing one destination database
+still reads **all** standard Hermes profiles under the home directory you scan.
+
+| Source | What Teresis reads |
+| --- | --- |
+| `hermes` | `~/.hermes/state.db` and `~/.hermes/profiles/*/state.db` |
+| `claude-code` | Conversation files under `~/.claude/projects/` |
+| `codex` | Conversation files under `~/.codex/sessions/` and `~/.codex/archived_sessions/` |
+
+- Use `--only hermes,codex` for two apps. Omitting `--only` or clicking
+  **Index all three** in Studio scans all three. Use `--home` to change the home
+  directory to scan.
+- Studio's Sessions page and the `memory_sessions` tool can pick up new chats
+  when used, at most once a minute per process and database. They remember
+  all sources you have indexed. A later `--only` limits that scan but keeps
+  earlier sources enabled. [Remove a source](#privacy-and-grants) to stop refreshing it.
+- CLI searches use the saved copy. Repeat the same sync command for fresh
+  results. If you have no matching project, try `teresis sessions list` or
+  `teresis sessions search "invoice"`. Some chats have no project directory.
 
 ## Pick up work in another agent
 
-You open a new agent in the same project and type “continue”. The last
-session contains a request and dozens of progress messages. Give the agent
-the last request and the final reply together, even if one is many turns
-away from the other.
+Run this in the directory where you worked. You get recent requests and replies
+together, even when progress updates came between them.
 
 ```sh
 teresis sessions recall --project "$PWD"
@@ -110,38 +140,53 @@ session://hermes/h7
 session://claude-code/f4a1
 ```
 
-Sync is incremental: a second run adds only new messages. A ref like
+A second sync usually adds only new messages. A reference like
 `session://codex/c9#1` names one message inside one session.
 
 ![Teresis Studio's Sessions page showing a hit in an old Claude Code conversation](img/past-sessions.png)
 
-`teresis ui` has the same page under **Sessions** — search, then open the
-conversation around a hit. The button in that page runs the same sync.
+In `teresis ui`, choose **Sessions** and search for part of a message. Open a
+result to read the surrounding conversation. **Copy reference** gives you a
+link to the indexed message. Session search spans all indexed projects.
 
 ## What is kept and what is skipped
 
-Kept: what you typed and what the assistant replied.
-Skipped: tool calls and their output, hidden instructions, injected context
-blocks, side chains and reasoning. Stored text is capped per message and runs
-through the same secret redaction as saved memories.
+Teresis keeps user messages and assistant replies. It skips tool calls, tool
+output, hidden instructions, injected context blocks, side chains and reasoning.
+It limits the text per message and masks recognized secret patterns. A message
+can still contain sensitive information.
 
 ## Privacy and grants
 
-Nothing leaves the machine and the transcript files are never modified.
-Reading a Hermes database may leave `state.db-wal` and `state.db-shm` side
-files next to it; the database itself is never changed.
-The owner reads everything. A named client sees nothing until you grant it:
+Indexing runs locally and leaves the original conversations in place. Reading
+a Hermes database may create `state.db-wal` and `state.db-shm` files beside it.
+An agent using a remote model may send retrieved text to that model.
+
+The owner can read every indexed conversation. A named client needs a grant
+for the app you want it to search. Replace `reviewer` with its client ID.
 
 ```bash
-teresis clients grant <id> sessions          # all three harnesses
-teresis clients grant <id> sessions/codex    # codex only
+teresis clients grant reviewer sessions/hermes
 ```
 
-Grants are read fresh per call, so a revoke applies to the next call.
-`teresis sessions forget --harness claude-code` removes indexed sessions and
-stops reading that harness. `forget --session <id>` removes a session's messages
-and keeps a bookmark, so it stays gone; only transcript text written after the
-forget is indexed on later syncs. Sync and forget are owner-only.
+To grant access to **all three apps**, use `teresis clients grant reviewer sessions`.
+Grants apply to every project in the selected apps. A revoke takes effect on
+the next call. A project filter limits results and provides no access control.
+
+### Remove indexed conversations
+
+Only the owner can sync or forget sessions. These commands change the Teresis
+copy. Your original chats stay in place.
+
+| To remove… | Run |
+| --- | --- |
+| One conversation up to now | `teresis sessions forget --session ID` |
+| All Hermes copies and stop refreshing Hermes | `teresis sessions forget --harness hermes` |
+| All indexed conversations and stop automatic refresh | `teresis sessions forget --all` |
+
+For one conversation, Teresis keeps its place so it can add later messages.
+After removing an app or clearing the index, another sync that includes the
+app can copy its conversations again.
 
 ## Limits
 

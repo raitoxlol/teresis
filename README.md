@@ -1,7 +1,7 @@
 <!-- mcp-name: io.github.raitoxlol/teresis -->
 
 <p align="center">
-  <img src="docs/img/hero.png" alt="Teresis: memory for Hermes Agent" width="820">
+  <img src="https://raw.githubusercontent.com/raitoxlol/teresis/main/docs/img/hero.png" alt="Teresis: memory for Hermes Agent" width="820">
 </p>
 
 <p align="center">
@@ -11,75 +11,121 @@
 
 <p align="center">
   <a href="https://github.com/raitoxlol/teresis/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/raitoxlol/teresis?color=123a2a&label=release"></a>
-  <a href="LICENSE"><img alt="Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-123a2a"></a>
+  <a href="https://github.com/raitoxlol/teresis/blob/main/LICENSE"><img alt="Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-123a2a"></a>
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-123a2a">
   <img alt="No dependencies" src="https://img.shields.io/badge/dependencies-none-d9af5b">
   <a href="https://www.raitox.tech/teresis"><img alt="Website" src="https://img.shields.io/badge/site-raitox.tech%2Fteresis-d9af5b"></a>
 </p>
 
-[Teresis](https://www.raitox.tech/teresis) is a free, open-source memory provider for Hermes Agent
-and an MCP server for coding assistants. It saves facts in **one SQLite file on your machine**.
-Give a changing fact a key and Teresis recalls the latest value while keeping its history.
-No API key, cloud account or model download is required. Saving a memory never calls an LLM.
+**Your agent drafts a reminder for Friday. The meeting moves to Saturday.**
+Teresis can catch the change before the agent saves the wrong reminder.
 
-[Quickstart](#quickstart) · [Python](#python) · [Try 0.8](#try-08) · [How it works](#how-it-works) · [Memory Studio](#see-what-your-agents-remember) ·
-[Benchmarks](#benchmarks) · [Guide](docs/guide.md) · [Compare](https://www.raitox.tech/teresis/compare)
+[Teresis](https://www.raitox.tech/teresis) saves facts and their history in a local
+SQLite file. In **0.8**, agents can find related notes together and check which
+ones changed. With the [optional C++ engine](https://github.com/raitoxlol/teresis/blob/main/docs/agent-engine.md),
+an agent can ask Teresis to block a save until it reviews the change.
+Both checks work without a model or API key.
 
-**[What’s new in 0.8.0](CHANGELOG.md)** · Resume work from local Hermes, Claude Code and Codex transcripts. The optional [native engine](docs/mmap-engine.md) can flag corrections to facts an agent has already seen.
+[Try 0.8](#try-08) · [Quickstart](#quickstart) · [Upgrade](#upgrading-to-08) · [Python](#python) · [How it works](#how-it-works) · [Benchmarks](#benchmarks) · [Guide](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md) · [Release notes](https://github.com/raitoxlol/teresis/blob/main/CHANGELOG.md)
+
+## Try 0.8
+
+Open a practice project in Studio with [uv](https://docs.astral.sh/uv/).
+With the [installed CLI](#quickstart), use `teresis ui --demo` instead.
+
+```bash
+uvx teresis@0.8.0 ui --demo
+```
+
+1. In **Ask**, choose **Where do we meet?** The saved plan says Saturday at 10 am at North Pier.
+2. In **Sessions**, search for `Friday`. Open the result to see the clash
+   with the harbour survey and the conversation that moved the meeting.
+3. In **Resume**, compare `before-fieldwork` to see which saved fact changed.
+
+Stop Studio to discard the demo. [Try more examples](https://github.com/raitoxlol/teresis/blob/main/docs/tester-guide.md) or
+[watch the 0.7 Studio walkthrough](https://www.raitox.tech/teresis#release).
 
 ## Quickstart
 
-Install [Teresis from PyPI](https://pypi.org/project/teresis/) in a Python virtual environment:
+Install [Teresis from PyPI](https://pypi.org/project/teresis/) in a Python 3.10+ virtual environment.
 
 ```bash
-pip install teresis
+python -m pip install teresis
 teresis --version
 ```
 
-For an isolated CLI install, use `uv tool install teresis` and make sure the uv tools directory is on your PATH.
-See [GitHub releases](https://github.com/raitoxlol/teresis/releases) for release notes.
-Homebrew and the Hermes catalog ship independently.
+For a standalone command, use `uv tool install teresis`. Homebrew and the Hermes
+catalog can ship different versions.
 
-**Hermes Agent** can recall relevant facts before it replies. On a fresh CLI install, activation copies
-existing `MEMORY.md` and `USER.md` notes into Teresis and saves subsequent turns locally. The originals
-stay in place. Add `--no-capture-turns` to skip recording conversations in Teresis.
+### Hermes Agent
+
+Activate Teresis for an existing profile, then start a new Hermes session. On a fresh
+install, activation copies `MEMORY.md` and `USER.md` entries and saves future turns
+locally. The original notes stay in place. Add `--no-capture-turns` to the first
+command to skip saving future conversations in Teresis.
 
 ```bash
 teresis hermes install --activate --profile default
 hermes --profile default memory status   # look for "Provider: teresis"
 ```
 
-Start a new Hermes session. [See the profile settings](docs/guide.md#hermes-agent).
+[Hermes profile settings](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#hermes-agent) cover the database path, capture and note import.
 
-**Claude Code, Codex and Cursor** can share one local file through MCP. Run setup for the
-installed clients and restart them. The proof checks the saved launchers and reports how long
-it takes to save and recall a test fact. The probe rolls back without
-leaving a memory or a deletion record.
+### Claude Code, Codex and Cursor
+
+Connect the installed clients through MCP and restart them. The second command
+checks the setup by saving and recalling a test fact, then rolls it back.
 
 ```bash
 teresis setup --only claude-code,codex,cursor
 teresis doctor --proof
 ```
 
-Hermes uses its own file by default. To share with MCP clients, give both setup and first
-activation the same absolute `--db` path. Only facts in scopes both clients read are shared.
-[Check the result across two clients](https://www.raitox.tech/teresis/claude-code-codex-shared-memory).
+Hermes uses a separate file by default. To share saved facts, give both setup and
+first activation the same absolute `--db` path and use a scope both clients can read.
+[Check sharing across clients](https://www.raitox.tech/teresis/claude-code-codex-shared-memory).
 
-**Try the CLI with [uv](https://docs.astral.sh/uv/)** without a permanent install.
+### Use your own conversations
+
+Indexing is optional. The first command copies messages and replies from
+**all standard Hermes profiles and projects** into the CLI database. The second
+limits the results to sessions that recorded this exact directory.
 
 ```bash
-uvx teresis --help
+teresis sessions sync --only hermes
+teresis sessions recall --project "$PWD"
 ```
 
-The [5-minute tester guide](docs/tester-guide.md) walks through a first session.
+To use your Hermes profile's database instead, pass its `--db` path to both commands.
+Studio and the `memory_sessions` tool can refresh sources you indexed. Re-run sync
+for fresh CLI results. [Choose apps, control access or remove indexed chats](https://github.com/raitoxlol/teresis/blob/main/docs/past-sessions.md).
+
+## Upgrading to 0.8
+
+**Keep your SQLite file.** Upgrade with `python -m pip install --upgrade teresis`
+in your existing environment or `uv tool upgrade teresis` for a uv tool install.
+Check `teresis --version`. If you installed the Hermes plugin with the CLI, repeat
+the [activation command](#hermes-agent) for the same profile to refresh its copy.
+Restart your clients. Upgrading alone does not index past conversations.
+Previously indexed apps can still refresh in Studio and through `memory_sessions`.
+
+**If you enabled Hermes checkpoints**, the 0.7.1 and 0.8.0 plugins can save
+messages before compression even when turn capture is off. To stop this, set
+`plugins.teresis.pre_compress_checkpoint` to `false` and restart Hermes.
+[Check which settings apply to your plugin](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#upgrading-checkpoint-settings-to-08).
+
+**For agents using MCP**, `memory_recall_evidence` can now find related notes in
+one project. Use `memory_check_citations` to check the versions before acting.
+[Pass the references to another agent](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#check-related-notes-before-acting)
+or [try the Python example](https://github.com/raitoxlol/teresis/blob/main/examples/agent_handoff.py).
+
+The [optional C++ tools](#which-file-do-i-need) use separate files. Installing
+them leaves your SQLite data in place. Your existing Hermes setup keeps using SQLite.
 
 ## Python
 
-Use Python 3.10 or later. Install from PyPI in the virtual environment your code uses:
-
-```bash
-python -m pip install teresis
-```
+Install Teresis in the environment your code uses. A key identifies a fact that
+can change. Reuse it in the same scope to update the value.
 
 ```python
 from teresis import MemoryStore
@@ -92,43 +138,16 @@ print([hit.content for hit in hits])  # ['Atlas uses port 6600']
 store.close()
 ```
 
-The [Python guide](docs/guide.md#python) shows how to reopen the file and inspect both versions.
-
-## Try 0.8
-
-[Watch the 33-second Studio walkthrough](https://www.raitox.tech/teresis#release) or open the same practice project with the installed CLI.
-
-```bash
-teresis ui --demo
-```
-
-In **Resume**, compare `before-fieldwork` to see the new Saturday meeting time.
-Ask **“When does the last ferry leave?”** and open the citation. Ask **“What color is the
-ticket booth?”** to see the two records that disagree. Try **Copy brief**, edit the
-meeting, then paste the brief into **Check citations** to find the replacement.
-Open **Blocks** to pin a travel note and add a line. Changes disappear when you stop Studio. Your own database stays closed.
-
-For a real project, [save a checkpoint and compare changes](docs/guide.md#return-to-a-project),
-[review a draft from another agent](docs/guide.md#handing-a-task-to-another-client) or
-[check which decisions depend on a source](docs/guide.md#rechecking-decisions-after-a-source-changes).
-
-**Switch agents mid-task.** Run
-`teresis sessions sync` to index local Hermes, Claude Code and Codex conversations.
-Then use `teresis sessions recall --project "$PWD"` for recent requests and replies,
-or add a question to [follow the exchange across agents](docs/past-sessions.md#pick-up-work-in-another-agent).
-Each quote links back to the original message.
-
-For recurring work, [persistent goals](docs/persistent-goals.md) can also carry progress and
-checks across restarts. Try the [offline example](examples/persistent_goals.py). Learning is opt-in and experimental.
+The [Python guide](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#python) shows how to reopen the file and inspect both versions.
 
 ## How it works
 
 <p align="center">
-  <img src="docs/img/architecture.svg" alt="Hermes, Claude Code, Codex, Cursor and your own scripts reach one memory.db through the Hermes provider, MCP server, HTTP API, CLI or Python API" width="860">
+  <img src="https://raw.githubusercontent.com/raitoxlol/teresis/main/docs/img/architecture.svg" alt="Hermes, Claude Code, Codex, Cursor and your own scripts reach one memory.db through the Hermes provider, MCP server, HTTP API, CLI or Python API" width="860">
 </p>
 
-An agent can recall a fact another saved in the same file and scope. A fact
-saved with a `key` is a slot: a new value replaces the old one, and the old one stays in history.
+Agents can share facts in the same SQLite file. A scope groups related memories.
+Here two updates in the same project use the key `atlas.database`.
 
 ```console
 $ teresis remember "Atlas uses PostgreSQL 14" -s project/atlas --key atlas.database
@@ -144,114 +163,115 @@ $ teresis recall "postgress" -s project/kestrel     # other projects can't see i
 (no memories)
 ```
 
-What you get:
-
 | Feature | What it does |
 | --- | --- |
-| **Updates, not duplicates** | Repeats reinforce one memory. Changed facts supersede the old value; `history` and `--as-of` show the timeline. |
+| **History** | A new value under the same key replaces the old one. Use `history` or `--as-of` to see past values. |
 | **Scopes** | `project/atlas` includes `project` and `global`. Use `--no-inherit` to search just that project. |
-| **Search that forgives** | BM25 with stemming, plus trigram matching for typos (`postgress` finds PostgreSQL). |
-| **Optional meaning search** | Set `TERESIS_EMBED` to Ollama or any OpenAI-compatible server to match paraphrases. |
+| **Text search** | Search by words or partial matches. A typo like `postgress` can still find PostgreSQL. |
+| **Optional embeddings** | [Add a model](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#embeddings-optional) to find notes that use different words for the same idea. |
 | **Saved dates** | Use `recall --since 2026-03-01 --until 2026-04-01` to find versions saved in March. |
-| **Core blocks** | [Edit shared notes](docs/guide.md#edit-a-shared-block) in Studio or from your agent. Check the character budget and keep another writer’s changes intact. |
+| **Core blocks** | [Edit shared notes](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#edit-a-shared-block) in Studio or from your agent. Check the character budget and keep another writer’s changes intact. |
 | **Prompt budgets** | `context --budget 800 --json` reports the included IDs and revisions. Pins get first priority. |
-| **Entities and relations** | Facts that name the same thing link up, so multi-hop questions work. |
-| **Safe by default** | API keys, tokens and passwords are redacted before storage. Recalled memory is marked as records, not instructions. |
-| **Many agents at once** | WAL mode and short write transactions. The tests run four processes writing together. |
+| **Related facts** | Follow links between notes about the same person, project or place. |
+| **Sensitive text** | Teresis masks recognized secret patterns and labels recalled records. Review what you share with an agent. |
+| **Concurrent use** | Several agents can read and write the same local SQLite file. |
 
-Read [how retrieval works](docs/how-it-works.md) or
-[what ten memory projects taught us about agent switches](docs/research/memory-core/README.md).
+Read [how retrieval works](https://github.com/raitoxlol/teresis/blob/main/docs/how-it-works.md) or
+[what ten memory projects taught us about agent switches](https://github.com/raitoxlol/teresis/blob/main/docs/research/memory-core/README.md).
 
 ## See what your agents remember
 
 `teresis ui` opens **Teresis Studio** on `127.0.0.1`. Save a checkpoint, copy a project
-brief with cited previews, [check a saved brief](docs/guide.md#check-a-saved-brief) or
+brief with cited previews, [check a saved brief](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#check-a-saved-brief) or
 restore an earlier value as a new version. Use **Review** for
 auto-captured memories and **Conflicts** to compare possible contradictions.
 
 <p align="center">
-  <img src="docs/img/memory-studio.png" alt="Teresis Studio showing Atlas meeting details, recent notes and the before-fieldwork checkpoint" width="860">
+  <img src="https://raw.githubusercontent.com/raitoxlol/teresis/main/docs/img/memory-studio.png" alt="Teresis Studio showing Atlas meeting details, recent notes and the before-fieldwork checkpoint" width="860">
 </p>
 
 ## Benchmarks
 
-Every number below comes from a script in [`bench/`](bench) that you can rerun. The full tables,
-methods and caveats are in **[docs/benchmarks.md](docs/benchmarks.md)**.
+**Does the agent catch a changed input?** The [C++ tests](https://github.com/raitoxlol/teresis/blob/main/bench/agent_engine_results.md#recovery-and-concurrency)
+check corrections across restarts and interrupted writes. The [coding pilot](https://github.com/raitoxlol/teresis/blob/main/bench/agent_followup.md#five-historical-repairs)
+asked whether better context helped a local model fix bugs. Neither search method
+led to a fix on any of the five tasks.
 
-**Calibrated hybrid on `main`.** SQLite search with local BGE-small found an exact gold turn
-in the top five for **75.52%** of LoCoMo10 questions (1,160/1,536), up from 73.24% in
-the paired run. [Method and results](bench/locomo_hybrid_gap.md).
+**Can a new agent find the whole exchange?** In a [past-session test](https://github.com/raitoxlol/teresis/blob/main/bench/session_recall.md)
+on 1,536 LoCoMo questions, keyword search found every required message reference in
+the first ten results for 709 questions. With the same reply length limit, session
+recall did so for 915. It gained 245 cases and lost 39. We used two of the ten
+conversations during development. This test checks which messages an agent receives.
+It does not score the agent’s answer.
 
-**Opt-in C++ mmap v1.** In the original Linux benchmark, the `.teresis` engine measured
-**24.5 ms median recall** and **23.9 MiB on disk** at 50,000 synthetic records. In separate
-retrieval runs, native hybrid scored **99/100 and 66/100** on RULER QA1 and QA2, and
-**72.9%** on LoCoMo10 (1,120/1,536). SQLite remains the default.
-[Benchmark and trade-offs](bench/mmap_engine.md).
+**How does saved memory compare?** In a separate [100-question LongMemEval test](https://github.com/raitoxlol/teresis/blob/main/docs/benchmarks.md#head-to-head-longmemeval),
+Teresis without a model found every required session in the first ten results for
+89 questions. Mem0 OSS found all of them for 93 with hybrid search and 96 with
+vector search. These earlier tests use different data and scoring from the session test.
 
-**Retrieval, like for like.** On LoCoMo's 1,536 questions, Teresis with no model at all finds the
-evidence more often than every other system in `bench/results/fair-eval.json`: 0.693 top-5 recall
-vs 0.564 for mem0 OSS hybrid (`infer=False`), at 14 ms vs 221 ms p50. Retrieval only, not answer accuracy.
+<details>
+<summary>Earlier retrieval results and trade-offs</summary>
+
+In the [multi-provider LoCoMo test](https://github.com/raitoxlol/teresis/blob/main/docs/benchmarks.md#fair-multi-provider-benchmark),
+Teresis without a model found at least one supporting message in the first five
+results for 69.3% of questions. Mem0 OSS hybrid (`infer=False`) did so for 56.4%.
+Median search times were 14 ms and 221 ms respectively.
 
 <p align="center">
-  <img src="docs/img/locomo-retrieval.svg" alt="LoCoMo recall_any@5 from bench/results/fair-eval.json: Teresis no model 0.693, mem0 OSS hybrid 0.564, ChromaDB 0.448" width="860">
+  <img src="https://raw.githubusercontent.com/raitoxlol/teresis/main/docs/img/locomo-retrieval.svg" alt="LoCoMo questions with evidence in the first five results. Teresis without a model 69.3%, Mem0 OSS hybrid 56.4%, ChromaDB 44.8%." width="860">
 </p>
 
-**Integrity.** [`bench/integrity.py`](bench/integrity.py) checks whether memory stays honest. No LLM
-judge; reruns are byte-identical.
+With an [optional local embedding model](https://github.com/raitoxlol/teresis/blob/main/bench/locomo_hybrid_gap.md), Teresis
+found a supporting message for 1,160 of 1,536 questions (75.52%) on LoCoMo10.
+This test used a different setup from the comparison above.
 
-| Check | Teresis 0.5.1 | holographic | mem0 2.2.1 |
-| --- | --- | --- | --- |
-| Current value shown first | **6/6** | 3/6 | 3/6 |
-| Forgotten facts stay forgotten | **4/4** | 3/3 | 3/3 |
-| Injected instructions reach the agent unmarked | **0/3** | 3/3 | 3/3 |
-| Says nothing rather than a look-alike wrong fact | **4/4** | 1/4 | 0/4 |
-| Model calls per write | **0** | 0 | 1.005 |
+In the [C++ storage test](https://github.com/raitoxlol/teresis/blob/main/bench/mmap_engine.md), the `.teresis` file took
+23.9 MiB for 50,000 synthetic records. Median search time was 24.5 ms.
+Reopening after a process crash took 732.58 ms for the C++ file and 2.34 ms
+for SQLite. The same report includes separate LoCoMo10 and RULER results.
+See [answer accuracy](https://github.com/raitoxlol/teresis/blob/main/docs/benchmarks.md#locomo-answer-accuracy-mem0-paper-method),
+[corrections](https://github.com/raitoxlol/teresis/blob/main/docs/benchmarks.md#corrections) and the [integrity results](https://github.com/raitoxlol/teresis/blob/main/docs/benchmarks.md#integrity-does-memory-stay-honest).
 
-More: [LongMemEval](docs/benchmarks.md#head-to-head-longmemeval),
-[LoCoMo answer accuracy](docs/benchmarks.md#locomo-answer-accuracy-mem0-paper-method),
-[corrections](docs/benchmarks.md#corrections),
-[200-fact end to end](docs/benchmarks.md#head-to-head-200-fact-e2e-including-llm-backed-mem0-infertrue),
-[BEIR](docs/benchmarks.md#objective-public-ir-benchmark-beir--zero-overlap-paraphrase-benchobjective_benchpy)
-and the [fair multi-provider run](docs/benchmarks.md#fair-multi-provider-benchmark).
+</details>
+
+[All methods and results](https://github.com/raitoxlol/teresis/blob/main/docs/benchmarks.md) · [Reproduction scripts](https://github.com/raitoxlol/teresis/tree/main/bench) · [Compare tools](https://www.raitox.tech/teresis/compare)
 
 ## Use it from anywhere
 
 | Interface | Start here |
 | --- | --- |
-| Hermes Agent | [`teresis hermes install`](docs/guide.md#hermes-agent), profiles, storage and [what prefetch injects](docs/guide.md#prefetch-what-gets-injected) |
-| MCP (Claude Code, Codex, Cursor, OMP, …) | [`teresis serve`](docs/guide.md#mcp-claude-code-codex-cursor-omp-) or `teresis setup` |
-| HTTP | [`teresis http`](docs/guide.md#http-anything-else) |
-| Python | [`from teresis import MemoryStore`](docs/guide.md#python) |
-| CLI | [`teresis remember / recall / context / history`](docs/guide.md#using-teresis) |
-| Several machines | [`teresis sync`](docs/guide.md#sync-between-machines-teresis-sync) |
+| Hermes Agent | [`teresis hermes install`](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#hermes-agent), profiles, storage and [what prefetch injects](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#prefetch-what-gets-injected) |
+| MCP (Claude Code, Codex, Cursor, OMP, …) | [`teresis serve`](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#mcp-claude-code-codex-cursor-omp-) or `teresis setup` |
+| HTTP | [`teresis http`](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#http-anything-else) |
+| Python | [`from teresis import MemoryStore`](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#python) |
+| CLI | [`teresis remember / recall / context / history`](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#using-teresis) |
+| Several machines | [`teresis sync`](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#sync-between-machines-teresis-sync) |
 
-Teresis packages the [C++20 mmap v1 engine](docs/mmap-engine.md) in compatible
-Linux and Apple Silicon wheels. On an install with the extension, use `teresis mmap remember "Atlas uses port 6600" --db atlas.teresis`
-or Python's `MmapStore` to opt in. SQLite remains the default even with the extension installed;
-the separate episodic v2 engine is experimental and Python-only.
-With v1, an agent can [resume a goal after a correction](docs/mmap-engine.md#resume-a-goal-after-its-inputs-change)
-and rerun only affected local tools, even after a restart.
+The CLI uses `$TERESIS_DB` or the user data directory, usually
+`~/.local/share/teresis/memory.db`. For recurring tasks, [keep a goal across sessions](https://github.com/raitoxlol/teresis/blob/main/docs/persistent-goals.md),
+[review a draft](https://github.com/raitoxlol/teresis/blob/main/docs/guide.md#handing-a-task-to-another-client) or
+[try changes on a memory branch](https://github.com/raitoxlol/teresis/blob/main/docs/memory-branches.md).
 
-The standalone CLI uses `$TERESIS_DB` or the user data directory, usually
-`~/.local/share/teresis/memory.db`. The [guide](docs/guide.md) covers every command,
-embeddings, the reranker, auto-capture review and cleanup.
+## Which file do I need?
 
-Claude Code, Codex and Hermes can stage writes independently in
-[memory branches](docs/memory-branches.md) and merge them back into the same SQLite store.
+| I want to… | Use |
+| --- | --- |
+| Save facts, search chats or use Studio | **SQLite**. Hermes Agent, `teresis serve` and Python’s `MemoryStore` use it by default. |
+| Tell a working agent when a fact it read changes | [`teresis agent`](https://github.com/raitoxlol/teresis/blob/main/docs/agent-engine.md) with a separate `.agent` file. Corrections repeat until the agent acknowledges them. |
+| Track which conclusions depend on a fact or replay an earlier version | [`teresis mmap`](https://github.com/raitoxlol/teresis/blob/main/docs/mmap-engine.md) or `MmapStore` with a separate `.teresis` file. Record the inputs when saving a conclusion. |
 
-For Python hosts, [experimental idle consolidation and ranking feedback](bench/locomo_consolidation.md)
-can use locally staged embeddings, without changing the default SQLite recall path.
+The last two options require the C++ extension. Compatible Linux and Apple Silicon
+wheels include it. Each file holds its own data. Share a native file only with
+agents you trust to read its full history.
 
 ## Limits
 
-- Corrections need a shared `key` or a cue. "Actually, the port is 6600" replaces the old value; a
-  plain restatement ("Atlas uses Postgres", later "Atlas uses SQLite") keeps both and ranks the newer
-  one first. Use keys for facts that change.
+- Use a shared `key` for facts that change. Without a key or a cue such as “actually”,
+  Teresis may keep both “Atlas uses Postgres” and “Atlas uses SQLite” active.
 - Vector search compares every matching vector. Teresis caches up to four indexes with
   a combined 256 MiB of vector data. Larger searches run in batches. Install the optional
   `fast` extra for NumPy acceleration. Only vector searches load NumPy.
-- No LLM in the loop, so no automatic summarization. The agent decides what is worth keeping, which
-  keeps writes deterministic and fast.
+- Session search quotes past messages. A proposal in a transcript can be out of date. Reading it leaves saved facts unchanged.
 
 ## Development
 
@@ -268,6 +288,6 @@ python3 docs/img/charts.py   # redraw the README charts
 
 ## License
 
-Apache 2.0. See [LICENSE](LICENSE).
+Apache 2.0. See [LICENSE](https://github.com/raitoxlol/teresis/blob/main/LICENSE).
 
 The name Teresis comes from *τήρησις* (“faithful keeping”).

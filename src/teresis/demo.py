@@ -1,11 +1,78 @@
-"""A disposable field guide project for trying Studio without opening a real store."""
+"""Disposable field guide examples for the CLI and Studio."""
 
 import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from . import provenance, sessions
 from .store import MemoryStore
 
 _SCOPE = "project/atlas"
+
+
+def correction_demo() -> dict:
+    """Follow a meeting change in SQLite, then try a guarded write if C++ is installed."""
+    from .witness import recall_evidence
+
+    with MemoryStore(":memory:", embedder=None, reranker=None) as store:
+        project = store.project(_SCOPE)
+        venue = store.remember("The field guide team meets at North Pier.", scope=_SCOPE, key="venue")
+
+        def set_time_and_find_notes(time_text):
+            meeting = store.remember(time_text, scope=_SCOPE, key="schedule", meta={"title": "North Pier"})
+            evidence = recall_evidence(project, "When does the field guide team meet?")
+            if [item["id"] for item in evidence["items"]] != [venue.id, meeting.id]:
+                raise RuntimeError("could not link the meeting to its schedule")
+            return evidence["items"]
+
+        original = set_time_and_find_notes("Friday at 9 am")
+        updated = set_time_and_find_notes("Saturday at 10 am")
+        check = project.check_citations(original)
+        if [item["status"] for item in check["items"]] != ["current", "replaced"]:
+            raise RuntimeError("expected only the schedule to change")
+
+    before, after = original[1]["content"], updated[1]["content"]
+    return {"venue": original[0]["content"], "before": before, "after": after,
+            "citation": check["items"][1]["status"], "reminder": _guarded_reminder(before, after)}
+
+
+def _guarded_reminder(before: str, after: str) -> str | None:
+    try:
+        from .agent_store import AgentStore, Entry
+    except ModuleNotFoundError as exc:
+        if exc.name != "teresis._mmap_native":
+            raise
+        return None
+
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "practice.agent"
+        with AgentStore(path) as store:
+            initial = store.write("original", [Entry("meeting", before)])
+            read = store.observe("draft", "planner", ["meeting", "reminder"], version=initial.revision)
+            old = store.get("meeting", at=read.revision)
+            store.write("reschedule", [Entry("meeting", after)])
+
+        # Reopen before publishing. The journal must remember what the planner read.
+        with AgentStore(path) as store:
+            try:
+                store.publish("save-draft", "planner", [Entry("reminder", old.text, [old.id])],
+                              receipt=read.revision)
+            except ValueError as exc:
+                if str(exc) != "pending corrections":
+                    raise
+            else:
+                raise RuntimeError("the outdated reminder was accepted")
+            state = store.sync("planner")
+            if store.get("reminder").id or len(state.pending) != 1 or state.pending[0].now.text != after:
+                raise RuntimeError("expected a correction and no saved reminder")
+            current = state.pending[0].now
+            ack = store.acknowledge("review", "planner", version=max(state.head, state.receipt))
+            store.publish("save-revised", "planner", [Entry("reminder", current.text, [current.id])],
+                          receipt=ack.revision)
+            saved = store.get("reminder")
+            if saved.text != after:
+                raise RuntimeError("the revised reminder did not match the new time")
+            return saved.text
 
 
 def open_demo() -> MemoryStore:
