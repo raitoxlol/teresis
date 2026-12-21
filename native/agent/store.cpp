@@ -442,7 +442,7 @@ struct Store::Impl {
         const auto local = ordinal(id);
         if (!local) return false;
         bool now = b.live.contains(local);
-        for (auto i = b.changes.size(), end = b.end(rev); i-- > end;)
+        for (std::uint64_t i = b.changes.size(), end = b.end(rev); i-- > end;)
             if ((b.changes[i] & ~removal) == local) now = b.changes[i] & removal;
         return now;
     }
