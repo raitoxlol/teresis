@@ -14,6 +14,7 @@ class LocalEncoder:
 
 
 def stage(s, mid, degrees):
+    """Seed one vector. Open the reader with its encoder so NumPy loads before the first query."""
     rad = math.radians(degrees)
     with s.transaction() as c:
         c.execute("INSERT INTO vectors VALUES (?, ?, ?)", (mid, LocalEncoder.name, pack([math.cos(rad), math.sin(rad)])))
@@ -98,8 +99,8 @@ class IdleRankingScenario(ScenarioCase):
 
     def test_evidence_revision_still_runs_with_consolidation_and_feedback_enabled(self):
         scope = "project/x"
-        with MemoryStore(self.db, embedder=None, reranker=None, adaptive_retrieval=True,
-                         consolidated_retrieval=True) as s:
+        opts = dict(reranker=None, adaptive_retrieval=True, consolidated_retrieval=True)
+        with MemoryStore(self.db, embedder=None, **opts) as s:
             basis = s.remember("Our cloud provider is AWS", scope=scope, key="infra.cloud").id
             dependent = s.remember("We store backups in S3 buckets with weekly lifecycle rules",
                                    scope=scope, meta={"derived_from": [basis]}).id
@@ -107,7 +108,7 @@ class IdleRankingScenario(ScenarioCase):
             stage(s, dependent, 0)
             stage(s, replacement, 10)
             s.consolidate_batch()
-            s.embedder = LocalEncoder()
+        with MemoryStore(self.db, embedder=LocalEncoder(), **opts) as s:
             results = s.recall("where do we store backups", scope=scope, touch=False, explain=True)
             ids = [m.id for m in results]
             self.assertLess(ids.index(replacement), ids.index(dependent))
@@ -116,8 +117,8 @@ class IdleRankingScenario(ScenarioCase):
             self.assertEqual(s.record_retrieval_feedback(corrected=[old]), 1)
 
     def test_filtered_recall_keeps_incoming_bridge_below_unreadable_peers(self):
-        with MemoryStore(self.db, embedder=None, reranker=None, consolidated_retrieval=True,
-                         weights=Weights(neighbor=0, entity_hop=0)) as s:
+        opts = dict(reranker=None, consolidated_retrieval=True, weights=Weights(neighbor=0, entity_hop=0))
+        with MemoryStore(self.db, embedder=None, **opts) as s:
             anchor = s.remember("Aardvark investigation", scope="project/x", tags=["visible"]).id
             reachable = s.remember("Cymbal rehearsal", scope="project/x", tags=["visible"]).id
             hidden = [s.remember(f"Extra turn {n}", scope="project/x", kind="episode").id for n in range(6)]
@@ -125,7 +126,7 @@ class IdleRankingScenario(ScenarioCase):
             with s.transaction() as c:
                 c.executemany("INSERT INTO consolidation_links VALUES (?, ?, 'bridge', ?)",
                               [(peer, anchor, 0.9) for peer in hidden] + [(reachable, anchor, 0.7)])
-            s.embedder = LocalEncoder()
+        with MemoryStore(self.db, embedder=LocalEncoder(), **opts) as s:
             results = s.recall("aardvark", scope="project/x", tags=["visible"], touch=False, explain=True)
             self.assertEqual([m.id for m in results], [anchor, reachable])
             self.assertEqual(results[1].why["consolidation"]["hops"], 1)
@@ -154,14 +155,14 @@ class IdleRankingScenario(ScenarioCase):
             self.assertEqual([m.id for m in s.recall(**query)], [a])
 
     def test_feedback_from_agent_recall_reranks_after_reopen_without_affecting_lexical(self):
-        opts = dict(embedder=None, reranker=None, adaptive_retrieval=True,
+        opts = dict(reranker=None, adaptive_retrieval=True,
                     weights=Weights(vector=1.0, min_cosine=0.1, neighbor=0, entity_hop=0))
-        with MemoryStore(self.db, **opts) as s:
+        with MemoryStore(self.db, embedder=None, **opts) as s:
             lexical = s.remember("Cardamom", scope="project").id
             dense = s.remember("The selected seasoning is coriander", scope="project").id
             stage(s, lexical, 90)
             stage(s, dense, 0)
-            s.embedder = LocalEncoder()
+        with MemoryStore(self.db, embedder=LocalEncoder(), **opts) as s:
             args = dict(query="cardamom", scope="project", touch=False, explain=True)
             before = s.recall(**args)
             self.assertEqual({m.id for m in before}, {lexical, dense})
@@ -172,12 +173,12 @@ class IdleRankingScenario(ScenarioCase):
             self.assertGreater(weights["vector"], 1)
             self.assertLess(weights["fts"], 1)
             fallback = [(m.id, m.score) for m in s.recall(**args, lexical_only=True)]
-        with MemoryStore(self.db, **{**opts, "embedder": LocalEncoder()}) as s:
+        with MemoryStore(self.db, embedder=LocalEncoder(), **opts) as s:
             self.assertEqual(s.retrieval_multipliers(), weights)
             tuned = s.recall(**args)
             self.assertEqual(tuned[0].id, dense)
             self.assertGreater(tuned[0].score, by_id[dense].score)
             s.embedder = None
             self.assertEqual([(m.id, m.score) for m in s.recall(**args)], fallback)
-        with MemoryStore(self.tmp / "other.db", **opts) as s:
+        with MemoryStore(self.tmp / "other.db", embedder=None, **opts) as s:
             self.assertEqual(s.retrieval_multipliers(), {})
