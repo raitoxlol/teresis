@@ -1,7 +1,7 @@
 # Publish Teresis to PyPI
 
 [Teresis 0.7.1](https://pypi.org/project/teresis/0.7.1/) was the first PyPI release.
-Install the latest version with `pip install teresis` or see the [0.8.0 release](https://github.com/raitoxlol/teresis/releases/tag/v0.8.0).
+Install the latest version with `pip install teresis` or see the [0.8.5 release](https://github.com/raitoxlol/teresis/releases/tag/v0.8.5).
 
 ## One-time Trusted Publishing setup
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [v0.8.5](https://github.com/raitoxlol/teresis/releases/tag/v0.8.5) (2026-12-23)
 
 ### Added
 - **Models for agent recall.** `teresis agent-models` downloads small, checksummed models, about 240 MB. The engine runs them itself. Use them with `teresis agent --models`, or pass `embedder=` and `reader=` to `AgentStore`. [Guide](docs/agent-engine.md#use-the-built-in-models).
