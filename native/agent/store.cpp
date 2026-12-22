@@ -1701,16 +1701,19 @@ std::vector<Record> Store::recall(const std::string& branch, const std::string& 
     }
     // One conversation should not fill every place. Each result costs the lines
     // near it in its thread some score. Long texts pay in full, since they stand
-    // on their own. Short lines pay little, since they need their neighbors.
+    // on their own. Short lines pay little, since they need their neighbors. However
+    // many results are near a line, it pays no more than the support neighbors can
+    // give it. Otherwise finding a question would push out the answer after it.
     const auto window = std::min(records.size(), head);
     if (window > 1) {
         const double floor = records[window - 1].score, range = records.front().score - floor;
-        std::vector<double> worth, cost;
+        std::vector<double> worth, cost, owed;
         std::vector<Record> left, spread;
         for (std::size_t i = 0; i < window; ++i) {
             const auto length = static_cast<double>(std::min(records[i].text.size(), standalone));
             worth.push_back(range > 0 ? (records[i].score - floor) / range : 0);
             cost.push_back(crowding * length / static_cast<double>(standalone));
+            owed.push_back(support);
             left.push_back(std::move(records[i]));
         }
         while (!left.empty()) {
@@ -1719,10 +1722,14 @@ std::vector<Record> Store::recall(const std::string& branch, const std::string& 
             left.erase(left.begin() + best);
             worth.erase(worth.begin() + best);
             cost.erase(cost.begin() + best);
+            owed.erase(owed.begin() + best);
             const auto from = Impl::line(taken.key);
             for (std::size_t i = 0; i < left.size() && !from.home.empty(); ++i) {
                 const auto other = Impl::line(left[i].key);
-                if (other.home == from.home && std::abs(other.number - from.number) <= nearby) worth[i] -= cost[i];
+                if (other.home != from.home || std::abs(other.number - from.number) > nearby) continue;
+                const auto charge = std::min(cost[i], owed[i]);
+                worth[i] -= charge;
+                owed[i] -= charge;
             }
             if (!spread.empty()) taken.score = std::min(taken.score, spread.back().score);
             spread.push_back(std::move(taken));
