@@ -183,6 +183,21 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(encoder.name, AgentModel(str(self.root / "e")).name)
         self.assertNotEqual(encoder.name, AgentModel(str(self.root / "e2")).name)
 
+    def test_name_covers_the_vocabulary(self):
+        write_model(self.root, scoring=False)
+        vocabulary = self.root / "vocab.txt"
+        words = vocabulary.read_bytes()
+        name = AgentModel(str(self.root)).name
+        # Line endings do not change what the model does.
+        vocabulary.write_bytes(words.replace(b"\n", b"\r\n"))
+        self.assertEqual(AgentModel(str(self.root)).name, name)
+        # The same words on other rows give other vectors.
+        lines = words.splitlines()
+        a, b = lines.index(b"red"), lines.index(b"blue")
+        lines[a], lines[b] = lines[b], lines[a]
+        vocabulary.write_bytes(b"\n".join(lines) + b"\n")
+        self.assertNotEqual(AgentModel(str(self.root)).name, name)
+
     def test_damaged_files_are_refused(self):
         write_model(self.root, scoring=True)
         weights = self.root / "model.safetensors"
@@ -582,7 +597,7 @@ class HostileModelTests(unittest.TestCase):
         def change(header, body):
             return struct.pack(f"<{len(body) // 4}f", *((i % 97 - 48) / 64 for i in range(len(body) // 4)))
 
-        self.assertEqual(AgentModel(str(self.edited(change))).name, "native:bert-2x8:946cd68ca6e9306c")
+        self.assertEqual(AgentModel(str(self.edited(change))).name, "native:bert-2x8:eed40e375522bbeb")
 
 
 class Words:

@@ -432,12 +432,14 @@ class Vocabulary {
 public:
     int open = 0, close = 0;
     // A token's id is its line number, so the file holds each of `count` ids once.
-    void load(const std::string& path, std::uint64_t count) {
+    // Appends the words to `sample`: moving one to another row changes every vector.
+    void load(const std::string& path, std::uint64_t count, std::string& sample) {
         std::istringstream in(*slurp(path));
         std::string line;
         int id = 0;
         while (std::getline(in, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
+            sample.append(line).push_back('\n');
             if (!ids_.emplace(line, id++).second) bad("duplicate word in the vocabulary");
         }
         if (ids_.size() != count) bad("vocabulary size");
@@ -629,7 +631,8 @@ struct Model::Impl {
         }
         if (const auto settings = slurp(folder + "/tokenizer_config.json", false))
             if (Json(*settings).object()["do_lower_case"] == "false") bad("cased vocabulary");
-        words.load(folder + "/vocab.txt", vocabulary);
+        std::string sample;
+        words.load(folder + "/vocab.txt", vocabulary, sample);
 
         prefix = header.contains("bert.embeddings.word_embeddings.weight") ? "bert." : "";
         const auto e = prefix + "embeddings.";
@@ -661,7 +664,7 @@ struct Model::Impl {
         const auto pooling = pooled.value_or("");
 
         // The header fixes every tensor. Samples across the data tell two trainings apart.
-        std::string sample = text + pooling + front;
+        sample += text + pooling + front;
         for (std::size_t i = 0; i < 64; ++i) {
             const auto at = body / 64 * i;
             std::string part(std::min<std::size_t>(4096, body - at), '\0');
