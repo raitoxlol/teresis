@@ -7,6 +7,10 @@
 
 namespace teresis::agent {
 std::vector<std::string> tokenize(std::string_view text);
+// The indexed pieces of one scanned word: itself, or pairs for Chinese and Japanese.
+void pieces(std::string word, const std::function<void(std::string&&)>& emit);
+// How many of those pieces are Chinese or Japanese.
+std::size_t unspaced_pieces(std::string_view text);
 std::string stem(const std::string& word);
 
 // Visibility of one branch. Pages are shared until edited, so a fork or an

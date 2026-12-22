@@ -686,6 +686,68 @@ class RecallTests(unittest.TestCase):
                     + [Entry("chat:6", "deploy port " + long)] + [Entry(f"other{i}", "deploy port " + long) for i in range(6)])
             self.assertIn("chat:6", [h.key for h in s.recall("gateway deploy port", k=5)])
 
+    def test_chinese_and_japanese_match_inside_a_sentence(self):
+        with AgentStore(self.path, embedder=Words()) as s:
+            s.write("a", [Entry("zh", "我们决定把网关部署在端口8080上，因为防火墙只开放了它"),
+                          Entry("ja", "本番環境のデプロイは金曜日の夜に行うと決めました"),
+                          Entry("ko", "배포는 금요일 밤에 합니다"),
+                          *(Entry(f"n{i}", "今天的午饭很好吃 昼ご飯はおいしかった") for i in range(20))])
+            for question, key in (("网关用哪个端口？", "zh"), ("防火墙", "zh"), ("デプロイはいつ？", "ja"),
+                                  ("本番環境", "ja"), ("8080", "zh"), ("금요일", "ko")):
+                with self.subTest(question):
+                    self.assertEqual(s.recall(question, k=1)[0].key, key)
+                    self.assertEqual(s.search(question, k=1)[0].key, key)
+                    self.assertEqual(s.search(question, k=1, expanded=True)[0].key, key)
+
+    def test_a_model_sits_out_a_question_it_cannot_read(self):
+        self.assertTrue(self.reader.understands("which port? 端口"))
+        self.assertTrue(self.reader.understands("¿qué puerto? 어느 포트"))
+        self.assertTrue(self.reader.understands(""))
+        self.assertFalse(self.reader.understands("网关用哪个端口 8080"))
+        self.assertFalse(self.reader.understands("デプロイはいつ"))
+
+        class Encoder(Words):
+            asked = []
+
+            def understands(self, text):
+                return "port" in text
+
+            def embed_query(self, texts):
+                self.asked += texts
+                return self.embed(texts)
+
+        with AgentStore(self.path, embedder=Encoder(), reader=self.reader) as s, \
+                AgentStore(self.root / "plain.agent") as plain:
+            for store in (s, plain):
+                store.write("a", [Entry(f"n{i}", "网关端口" * i + " port") for i in range(1, 9)])
+            self.assertEqual([h.key for h in s.recall("网关用哪个端口")], [h.key for h in plain.recall("网关用哪个端口")])
+            self.assertEqual(Encoder.asked, [])
+            s.recall("port")
+            self.assertEqual(Encoder.asked, ["port"])
+
+    def test_a_file_from_before_pairs_searches_like_a_new_one(self):
+        # Written by the engine before Chinese and Japanese were split:
+        # a compacted, checkpointed journal with its index.
+        source = Path(__file__).parent / "fixtures"
+        texts = json.loads((source / "agent_cjk.json").read_text())
+        for index in (False, True):
+            old = self.root / f"old{index}.agent"
+            old.write_bytes((source / "agent_cjk.agent").read_bytes())
+            if index:
+                Path(f"{old}-index").write_bytes((source / "agent_cjk.agent-index").read_bytes())
+            with AgentStore(old) as a, AgentStore(self.root / f"new{index}.agent") as b:
+                b.write("a", [Entry(k, t) for k, t in texts])
+                for turn in range(2):
+                    for question in ("端口", "网关端口8080", "デプロイ", "port", "部署port", "夜"):
+                        for expanded in (False, True):
+                            with self.subTest(question, index=index, expanded=expanded, turn=turn):
+                                found = [[(h.key, round(h.score)) for h in s.search(question, k=9, expanded=expanded)]
+                                         for s in (a, b)]
+                                self.assertTrue(found[0])
+                                self.assertEqual(*found)
+                    for s in (a, b):
+                        s.write("later", [Entry("later", "新的端口 port デプロイ")])
+
     def test_numbered_notes_far_apart_are_not_a_conversation(self):
         with AgentStore(self.path, embedder=Words()) as s:
             s.write("a", [Entry(f"note/{i * 100}", "deploy port " + "x" * (2000 if i % 2 else 1)) for i in range(1, 8)])
