@@ -1,0 +1,62 @@
+name: Build the agent program
+
+# Builds downloads of teresis-agent as workflow artifacts. It does not publish them.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/agent-program.yml"
+      - "scripts/package_agent_program.py"
+      - "tests/test_agent_package.py"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            image: quay.io/pypa/manylinux_2_28_x86_64
+          - runner: ubuntu-24.04-arm
+            image: quay.io/pypa/manylinux_2_28_aarch64
+          - runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify tag matches source version
+        if: github.ref_type == 'tag'
+        run: grep -qxF "__version__ = \"${GITHUB_REF_NAME#v}\"" src/teresis/__init__.py
+      - name: Build on an old Linux, so it runs on old and new ones
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -w /src ${{ matrix.image }} \
+            /opt/python/cp312-cp312/bin/python scripts/package_agent_program.py --out dist
+      - name: Build on macOS
+        if: runner.os == 'macOS'
+        run: python scripts/package_agent_program.py --out dist
+      - name: Compare the packed program with the Python server
+        env:
+          TERESIS_BUILD_MMAP: "1"
+        run: |
+          mkdir unpacked
+          tar xzf dist/teresis-agent-*.tar.gz -C unpacked --strip-components 1
+          if [ "$RUNNER_OS" = macOS ]; then
+            # setup-python uses a universal2 interpreter, but the engine is built for arm64 only.
+            export ARCHFLAGS="-arch arm64" MACOSX_DEPLOYMENT_TARGET=11.0 _PYTHON_HOST_PLATFORM=macosx-11.0-arm64
+          fi
+          python -m pip install .
+          TERESIS_AGENT_PROGRAM="$PWD/unpacked/teresis-agent" \
+            python -W error::ResourceWarning -m unittest discover -s tests -p 'test_agent_program.py' -v
+      - uses: actions/upload-artifact@v4
+        with:
+          name: teresis-agent-${{ runner.os }}-${{ runner.arch }}
+          path: dist/teresis-agent-*
+          if-no-files-found: error
