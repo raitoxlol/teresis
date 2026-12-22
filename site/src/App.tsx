@@ -3,33 +3,32 @@ import {FAQ, HOME_FAQ, WHAT_IS} from './content';
 import {INSTALL, LOCOMO_ROWS, PIP_INSTALL, RELEASE, SETUP_MCP, UVX} from './data';
 import {MemoryDemo} from './MemoryDemo';
 import {useMeadow} from './MeadowArt';
+import {PETALS} from './lotus';
 import {Ornament} from './Ornament';
 import {artBase, BASE, CopyButton, FooterLinks, Inline, seasonal, seasonKey, SiteNav} from './Shell';
 
-const oneScreen = {'--h': 1, '--hm': 1} as CSSProperties;
 
-function Hero({winter, switchSeason}: {winter: boolean; switchSeason: () => void}) {
+function Opening({winter, switchSeason}: {winter: boolean; switchSeason: () => void}) {
   const meadow = useMeadow('hero', winter);
   return (
-    <section className="hero hero--centred" id="hero" aria-labelledby="hero-title" data-winter={winter || undefined} data-enter style={oneScreen}>
+    <section className="opening" id="hero" aria-labelledby="hero-title" data-winter={winter || undefined}>
       {meadow.layer}
-      <div className="wrap">
-        <div className="hero-text">
-          <div className="hero__c">
-            <h1 id="hero-title" data-enter-whole>Hermes Agent <em>remembers.</em>{!winter && meadow.butterfly}</h1>
-            <p className="hero__lead">Teresis keeps your preferences, corrections and decisions in a SQLite file on your machine.</p>
-            <div className="btn-row">
-              <a className="btn btn--primary" href="#install">Install Teresis</a>
-              <a className="btn btn--secondary" href="#release">New in {RELEASE.version.slice(1)}</a>
-            </div>
-          </div>
+      <h1 className="opening__title" id="hero-title">
+        <span className="opening__agent">Hermes Agent{!winter && meadow.butterfly}</span>{' '}
+        <em className="opening__word"><span>remembers.</span></em>
+      </h1>
+      <div className="opening__side">
+        <p>Teresis keeps your preferences, corrections and decisions in a SQLite file on your machine.</p>
+        <div className="btn-row">
+          <a className="btn btn--primary" href="#install">Install Teresis</a>
+          <a className="btn btn--secondary" href="#release">New in {RELEASE.version.slice(1)}</a>
         </div>
-        <div role="group" aria-label="Meadow controls">
-          {meadow.plant}
-          <div className="meadow-settings">
-            {seasonal && <button type="button" className="season" role="switch" aria-checked={winter} onClick={switchSeason}>Christmas</button>}
-            {meadow.pause}
-          </div>
+      </div>
+      <div className="opening__controls" role="group" aria-label="Meadow controls">
+        {meadow.plant}
+        <div className="meadow-settings">
+          {seasonal && <button type="button" className="season" role="switch" aria-checked={winter} onClick={switchSeason}>Christmas</button>}
+          {meadow.pause}
         </div>
       </div>
     </section>
@@ -45,63 +44,68 @@ function WhatIs() {
         <div className="what__answer">
           <p className="what__first">{first.split(/(open-source)/).map((part) => part === 'open-source' ? <span className="nowrap" key={part}>{part}</span> : part)}</p>
           <p>{rest.join(' ')}</p>
+          <ul className="also">
+            <li>Also works with</li>
+            {[['claude-code', 'Claude Code'], ['codex', 'Codex'], ['cursor', 'Cursor'], ['mcp', 'any MCP client']].map(([icon, name]) => (
+              <li key={icon}><img loading="lazy" src={`${BASE}assets/icons/${icon}.svg`} alt="" width="20" height="20" />{name}</li>
+            ))}
+          </ul>
         </div>
       </div>
     </section>
   );
 }
 
-function Shared() {
+// A string of lights between two agents. The curve and the lamps share one formula.
+const LAMPS = Array.from({length: 11}, (_, i) => i / 10);
+const sag = (t: number) => 38 + 96 * t * (1 - t);
+
+function Shared({winter}: {winter: boolean}) {
   return (
-    <section className="section shared" id="shared" aria-labelledby="shared-title">
+    <section className="section scene scene--deep" id="shared" aria-labelledby="shared-title">
+      <img className="scene__sky" src={`${artBase(winter)}backdrop-night-wide.webp`} alt="" width="2000" height="900" loading="lazy" />
       <div className="wrap">
-        <div className="shared__panel">
-          <div className="shared__text">
-            <h2 id="shared-title">Tell Claude Code. <em>Ask Codex.</em></h2>
-            <p>Claude Code, Codex and Cursor can read and write the same local file over MCP. Hermes keeps a file for each profile unless you choose to share one.</p>
-            <a className="link" href={`${BASE}claude-code-codex-shared-memory`}>Share memory between agents</a>
-          </div>
-          <ol className="relay" aria-label="Example of a fact shared between two agents">
-            <li>
-              <p className="relay__who"><img src={`${BASE}assets/icons/claude-code.svg`} alt="" width="22" height="22" loading="lazy" />Claude Code</p>
-              <p className="bubble bubble--you">Atlas moved to PostgreSQL 16.</p>
-            </li>
-            <li className="relay__file">
-              <img src={`${BASE}logos/teresis-mark.svg`} alt="" width="22" height="22" loading="lazy" />
-              <code>memory.db</code>
-              <span>atlas.database</span>
-            </li>
-            <li>
-              <p className="relay__who"><img src={`${BASE}assets/icons/codex.svg`} alt="" width="22" height="22" loading="lazy" />Codex</p>
-              <p className="bubble bubble--you">What database does Atlas use?</p>
-              <p className="bubble">PostgreSQL 16.</p>
-            </li>
-          </ol>
+        <div className="scene__say">
+          <h2 id="shared-title">Tell Claude Code. <em>Ask Codex.</em></h2>
+          <p>Claude Code, Codex and Cursor can share one local file over MCP. Hermes keeps a file for each profile unless you choose to share one.</p>
+          <a className="link" href={`${BASE}claude-code-codex-shared-memory`}>Share memory between agents</a>
         </div>
+        <ol className="relay planted" aria-label="Example of a fact shared between two agents">
+          <li className="relay__card">
+            <p className="relay__who"><img src={`${BASE}assets/icons/claude-code.svg`} alt="" width="26" height="26" loading="lazy" />Claude Code</p>
+            <p className="bubble bubble--you">Atlas moved to PostgreSQL 16.</p>
+          </li>
+          <li className="relay__file">
+            <svg className="relay__wire" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+              <path d={`M0 38 ${LAMPS.map((t) => `L${t * 100} ${sag(t)}`).join(' ')}`} fill="none" stroke="#d9af5b" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+            </svg>
+            {LAMPS.slice(1, -1).map((t, i) => <i className="lamp" key={t} style={{left: `${t * 100}%`, top: `${sag(t)}%`, '--i': i} as CSSProperties} aria-hidden="true" />)}
+            <p className="relay__chip"><img src={`${BASE}logos/teresis-mark.svg`} alt="" width="22" height="22" loading="lazy" /><code>memory.db</code></p>
+          </li>
+          <li className="relay__card">
+            <p className="relay__who"><img src={`${BASE}assets/icons/codex.svg`} alt="" width="26" height="26" loading="lazy" />Codex</p>
+            <p className="bubble bubble--you">What database does Atlas use?</p>
+            <p className="bubble">PostgreSQL 16.</p>
+          </li>
+        </ol>
       </div>
     </section>
   );
 }
 
-function Studio({winter}: {winter: boolean}) {
+function Studio() {
   return (
     <section className="section studio" id="studio" aria-labelledby="studio-title">
       <div className="wrap">
-        <div className="head-row">
+        <div className="scene__say">
           <h2 id="studio-title">Read what your agents <em>wrote down.</em></h2>
-          <p>Teresis Studio runs in your browser, on your machine. Search a project, open the source of a note and fix what’s wrong. Try it on a practice project with <code className="nowrap">teresis ui --demo</code>.</p>
+          <p>Teresis Studio runs in your browser, on your machine. Open the source of a note and fix what’s wrong. Try a practice project with <code className="nowrap">teresis ui --demo</code>.</p>
         </div>
-        <div className="studio__scene">
-          <picture className="stage__art">
-            <source media="(max-width: 700px)" srcSet={`${artBase(winter)}backdrop-meadow-portrait.webp`} width="720" height="900" />
-            <img className="stage__ground" src={`${artBase(winter)}backdrop-meadow.webp`} alt="" width="2000" height="900" loading="lazy" />
-          </picture>
-          <picture className="studio__shot">
-            <source media="(max-width: 700px)" srcSet={`${BASE}studio/studio-phone.webp`} width="960" height="731" />
-            <img src={`${BASE}studio/studio.webp`} width="2000" height="1112" loading="lazy"
-              alt="Teresis Studio showing the Atlas practice project: pinned and recent notes with their dates, and a saved checkpoint called before-fieldwork." />
-          </picture>
-        </div>
+        <picture className="studio__shot">
+          <source media="(max-width: 700px)" srcSet={`${BASE}studio/studio-phone.webp`} width="960" height="731" />
+          <img className="planted" src={`${BASE}studio/studio.webp`} width="2000" height="1112" loading="lazy"
+            alt="Teresis Studio showing the Atlas practice project: pinned and recent notes with their dates, and a saved checkpoint called before-fieldwork." />
+        </picture>
       </div>
     </section>
   );
@@ -172,7 +176,11 @@ function Proof() {
             {PROOF.map((row) => (
               <div key={row.label} className={row.teresis ? 'is-teresis' : undefined}>
                 <dt>{row.label.replace(/ \((?!BM25).*\)/, '')}</dt>
-                <dd><i style={{width: percent(row.scores.any5)}} aria-hidden="true" /><span>{percent(row.scores.any5)}</span></dd>
+                <dd style={{'--score': row.scores.any5} as CSSProperties}>
+                  <i aria-hidden="true" />
+                  <svg viewBox="0 0 156 135" aria-hidden="true"><path d={PETALS.join('')} /></svg>
+                  <span>{percent(row.scores.any5)}</span>
+                </dd>
               </div>
             ))}
           </dl>
@@ -249,16 +257,16 @@ function Install({winter}: {winter: boolean}) {
   }[method];
 
   return (
-    <section className="section install" id="install" aria-labelledby="install-title">
+    <>
+    <section className="section scene scene--deep install" id="install" aria-labelledby="install-title">
+      <span className="lights" aria-hidden="true" />
+      <img className="scene__sky" src={`${artBase(winter)}backdrop-dusk-wide.webp`} alt="" width="2000" height="900" loading="lazy" />
       <div className="wrap">
-        <div className="head-row">
+        <div className="scene__say">
           <h2 id="install-title">Install <em>Teresis.</em></h2>
-          <p>Teresis costs $0 on macOS and Linux. Your agent’s model may cost extra.</p>
+          <p>$0 on macOS and Linux. Your agent’s model may cost extra.</p>
         </div>
-        <div className="plot">
-          <span className="lights" aria-hidden="true" />
-          <img className="plot__ground" {...sources(winter, 'backdrop-dusk', '(max-width: 1360px) 92vw, 1280px')} alt="" width="1200" height="1200" loading="lazy" />
-          <div className="terminal">
+          <div className="terminal planted">
             <div className="terminal__bar">
               <div className="methods" role="group" aria-label="Installation method">
                 {METHODS.map((name) => (
@@ -275,8 +283,9 @@ function Install({winter}: {winter: boolean}) {
               </label>
             )}
           </div>
-        </div>
-        <div className="install__notes">
+      </div>
+    </section>
+    <div className="wrap install__notes">
           {method === 'Hermes Agent' ? (
             <>
               <p>Install with <a className="link" href="https://docs.astral.sh/uv/">uv</a> and put its tools directory on your PATH. Look for <code className="nowrap">Provider: teresis</code>, then start a new session.</p>
@@ -288,9 +297,8 @@ function Install({winter}: {winter: boolean}) {
             <p>Run Studio with uv in a temporary practice project. Your own database stays closed.</p>
           )}
           <p>Using a Python virtual environment? Run <code className="nowrap">{PIP_INSTALL}</code>. <a className="link" href={RELEASE.pypi}>View Teresis on PyPI</a></p>
-        </div>
-      </div>
-    </section>
+    </div>
+    </>
   );
 }
 
@@ -368,12 +376,12 @@ export function App() {
     <>
       <SiteNav home />
       <main id="top">
-        <Hero winter={winter} switchSeason={switchSeason} />
+        <Opening winter={winter} switchSeason={switchSeason} />
         <MemoryDemo winter={winter} />
         <WhatIs />
         <Keeps winter={winter} />
-        <Shared />
-        <Studio winter={winter} />
+        <Shared winter={winter} />
+        <Studio />
         <Release winter={winter} />
         <Proof />
         <Install winter={winter} />

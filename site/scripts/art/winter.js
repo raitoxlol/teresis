@@ -1,5 +1,5 @@
 // The Christmas meadow. Run paint.mjs --winter. Keep the centre clear for the visitor's stars.
-window.paintWinter = (canvas, W, H, {seed, grove, lit = [], homes = [], gifts = [], shade = 0}) => {
+window.paintWinter = (canvas, W, H, {seed, grove, behind = [], split = false, lit = [], homes = [], gifts = [], shade = 0}) => {
   const {blade, fbm, hex, mix, css, range, rnd, setSeed} = window.teresisPaint.kit;
   setSeed(seed);
   canvas.width = W;
@@ -221,6 +221,16 @@ window.paintWinter = (canvas, W, H, {seed, grove, lit = [], homes = [], gifts = 
       fir(x, crest(x) + 18, range(50, 205) * fbm(x / 160, phase), haze);
     }
   }
+  for (const [position, height, haze, base = .83] of behind) fir(position * W, H * base, H * height, haze);
+  // The headline stands here: what is painted from now on is also its mask.
+  let back;
+  if (split) {
+    back = document.createElement('canvas');
+    back.width = W;
+    back.height = H;
+    back.getContext('2d').drawImage(canvas, 0, 0);
+    g.clearRect(0, 0, W, H);
+  }
   ridge(x => H * (.62 + .045 * Math.sin(x / W * 6)), '#fbf8ee');
   ridge(x => H * (.72 + .06 * Math.sin(x / W * 7 + 3)), '#d3e2da');
   for (const [x, y, s] of homes) home(x * W, y * H, s * H);
@@ -254,6 +264,16 @@ window.paintWinter = (canvas, W, H, {seed, grove, lit = [], homes = [], gifts = 
       glow(() => { dot(bx, by, r, BERRY); dot(bx - r * .3, by - r * .35, r * .25, '#f6c9b8'); });
     }
   }
+  let front;
+  if (split) {
+    front = document.createElement('canvas');
+    front.width = W;
+    front.height = H;
+    front.getContext('2d').drawImage(canvas, 0, 0);
+    g.globalCompositeOperation = 'destination-over';
+    g.drawImage(back, 0, 0);
+    g.globalCompositeOperation = 'source-over';
+  }
   if (shade) {
     g.globalCompositeOperation = 'source-atop';
     g.fillStyle = css(hex('#0c2f2a'), shade);
@@ -261,5 +281,54 @@ window.paintWinter = (canvas, W, H, {seed, grove, lit = [], homes = [], gifts = 
     g.globalCompositeOperation = 'source-over';
     for (const paint of warm) paint();
   }
-  return {flowers, shapes};
+  return {flowers, shapes, front};
+};
+
+// Snow and winterberry close to the lens. The snow runs out to paper white, so a scene can end in the page.
+window.winterForeground = (canvas) => {
+  const {blade, fbm, hex, mix, range, rnd, setSeed} = window.teresisPaint.kit;
+  const W = canvas.width = 2400;
+  const H = canvas.height = 350;
+  const g = canvas.getContext('2d');
+  const pine = hex('#0b3325'), snow = hex('#f7faf4');
+  setSeed(57);
+  const edge = x => Math.abs(2 * x / W - 1) ** 1.7;
+  const drift = (x, lift, phase) => H * (1 - lift) + H * .07 * Math.sin(x / W * 9 + phase) - edge(x) * H * .16;
+  for (const [lift, phase, top, size, count, blur] of [[.34, .4, '#dfe9e2', .8, 520, 1.2], [.2, 3.1, '#ffffff', 1.25, 420, 2.4]]) {
+    const layer = document.createElement('canvas');
+    layer.width = W;
+    layer.height = H;
+    const c = layer.getContext('2d');
+    const berries = [];
+    for (let i = 0; i < count; i++) {
+      const x = rnd() * W;
+      if (fbm(x / 150, phase * 9) < .46 - edge(x) * .2) continue;
+      const y = drift(x, lift, phase) + range(4, 34);
+      const tall = range(40, 120) * size * (.55 + edge(x) * .9);
+      const lean = range(-34, 34);
+      blade(c, x, y, tall, lean, range(4, 9) * size, pine, mix(pine, snow, rnd() * .4));
+      if (rnd() < .16) berries.push([x + lean * .8, y - tall * .82]);
+    }
+    for (const [x, y] of berries) {
+      for (let i = 0; i < 5; i++) {
+        const bx = x + range(-14, 14) * size, by = y + range(-12, 16) * size, r = range(5, 8.5) * size;
+        c.fillStyle = '#a8202d';
+        c.beginPath(); c.arc(bx, by, r, 0, 7); c.fill();
+        c.fillStyle = '#f6c9b8';
+        c.beginPath(); c.arc(bx - r * .3, by - r * .35, r * .24, 0, 7); c.fill();
+      }
+    }
+    const fall = c.createLinearGradient(0, H * (1 - lift) - 40, 0, H);
+    fall.addColorStop(0, top);
+    fall.addColorStop(.75, '#ffffff');
+    c.fillStyle = fall;
+    c.beginPath();
+    c.moveTo(0, H);
+    for (let x = 0; x <= W; x += 3) c.lineTo(x, drift(x, lift, phase) + 16 + 5 * fbm(x / 22, phase));
+    c.lineTo(W, H);
+    c.fill();
+    g.filter = `blur(${blur}px)`;
+    g.drawImage(layer, -8, 0, W + 16, H + 8);
+    g.filter = 'none';
+  }
 };

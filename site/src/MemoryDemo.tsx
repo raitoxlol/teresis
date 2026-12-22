@@ -51,18 +51,17 @@ export function MemoryDemo({winter}: {winter: boolean}) {
   }
 
   return (
-    <section className="section share" id="how" aria-labelledby="how-title">
+    <section className="section scene scene--day share" id="how" aria-labelledby="how-title">
+      <picture>
+        <source media="(max-width: 700px)" srcSet={`${artBase(winter)}backdrop-meadow-portrait.webp`} width="720" height="900" />
+        <img className="scene__sky" src={`${artBase(winter)}backdrop-meadow.webp`} alt="" width="2000" height="900" loading="lazy" />
+      </picture>
       <div className="wrap">
-        <div className="head-row">
+        <div className="scene__say">
           <h2 id="how-title">Change your <em>mind.</em></h2>
-          <p>Write a new note. Hermes gets the latest one, and the old one stays in history. This demo runs in your browser.</p>
+          <p>Write a new note. Hermes gets the latest one, and the old one stays in history.</p>
         </div>
-        <div className="stage ui" data-visual>
-          <picture className="stage__art">
-            <source media="(max-width: 700px)" srcSet={`${artBase(winter)}backdrop-meadow-portrait.webp`} width="720" height="900" />
-            <img className="stage__ground" src={`${artBase(winter)}backdrop-meadow.webp`} alt="" width="2000" height="900" loading="lazy" />
-          </picture>
-          <div className="memory">
+          <div className="memory ui planted" data-visual>
             <div className="memory__pane">
               <div className="memory__bar">
                 <img src={`${BASE}logos/teresis-mark.svg`} width="24" height="24" alt="" loading="lazy" />
@@ -99,14 +98,6 @@ export function MemoryDemo({winter}: {winter: boolean}) {
               </button>
             </div>
           </div>
-        </div>
-        <ul className="also">
-          <li>Also works with</li>
-          <li><img loading="lazy" src={`${BASE}assets/icons/claude-code.svg`} alt="" width="20" height="20" />Claude Code</li>
-          <li><img loading="lazy" src={`${BASE}assets/icons/codex.svg`} alt="" width="20" height="20" />Codex</li>
-          <li><img loading="lazy" src={`${BASE}assets/icons/cursor.svg`} alt="" width="20" height="20" />Cursor</li>
-          <li><img loading="lazy" src={`${BASE}assets/icons/mcp.svg`} alt="" width="20" height="20" />any MCP client</li>
-        </ul>
       </div>
     </section>
   );
