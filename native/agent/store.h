@@ -52,6 +52,7 @@ struct Result {
     Revision revision;
     std::vector<Id> ids;
 };
+class Model;
 class Store {
 public:
     explicit Store(const std::string& path);
@@ -72,6 +73,11 @@ public:
     std::vector<Record> search(const std::string& branch, const std::string& text,
                                const std::vector<float>& vector, std::size_t k, Revision as_of = 0,
                                bool expanded = false, const std::string& model = {});
+    // Finds candidates by words, meaning and position in a thread, then lets a
+    // local cross-encoder read the best of them. Vector and reader are optional.
+    std::vector<Record> recall(const std::string& branch, const std::string& text,
+                               const std::vector<float>& vector, std::size_t k, Revision as_of = 0,
+                               const std::string& model = {}, const Model* reader = nullptr, std::size_t threads = 0);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

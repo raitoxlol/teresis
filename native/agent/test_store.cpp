@@ -149,6 +149,7 @@ int main() {
                     assert(now >= last);
                     last = now;
                     assert(store.search("main", "common text", {1, 1}, 5, 0, true).size() == 5);
+                    assert(store.recall("main", "common text", {1, 1}, 5).size() == 5);
                     const auto again = store.search("main", "common text", {1, 0}, 9, 200, true);
                     assert(again.size() == old.size());
                     for (std::size_t i = 0; i < old.size(); ++i)

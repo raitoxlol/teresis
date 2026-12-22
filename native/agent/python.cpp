@@ -1,5 +1,6 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include "model.h"
 #include "store.h"
 
 namespace py = pybind11;
@@ -45,6 +46,14 @@ void bind_agent(py::module_& m) {
         .def_readonly("head", &Status::head)
         .def_readonly("receipt", &Status::receipt)
         .def_readonly("pending", &Status::pending);
+    py::class_<Model>(m, "AgentModel")
+        .def(py::init<const std::string&>(), Release{})
+        .def_property_readonly("name", &Model::name)
+        .def_property_readonly("dimension", &Model::dimension)
+        .def_property_readonly("reads", &Model::reads)
+        .def("tokens", &Model::tokens, Release{})
+        .def("encode", &Model::encode, py::arg("texts"), py::arg("threads") = 0, Release{})
+        .def("score", &Model::score, py::arg("query"), py::arg("passages"), py::arg("threads") = 0, Release{});
     py::class_<Store>(m, "AgentEngine")
         .def(py::init<const std::string&>(), Release{})
         .def("commit", [](Store& store, std::string op, std::string request, std::string branch,
@@ -65,5 +74,8 @@ void bind_agent(py::module_& m) {
         .def("get", &Store::get, Release{})
         .def("status", &Store::status, Release{})
         .def("suggest", &Store::suggest, Release{})
-        .def("search", &Store::search, Release{});
+        .def("search", &Store::search, Release{})
+        .def("recall", &Store::recall, py::arg("branch"), py::arg("text"), py::arg("vector"), py::arg("k"),
+             py::arg("as_of") = 0, py::arg("model") = "", py::arg("reader") = nullptr, py::arg("threads") = 0,
+             Release{});
 }

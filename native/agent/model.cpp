@@ -1,0 +1,665 @@
+#include "model.h"
+#include "unicode.h"
+#include "../kernels.h"
+
+#include <algorithm>
+#include <atomic>
+#include <bit>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <stdexcept>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+#include <unordered_map>
+
+namespace teresis::agent {
+namespace {
+[[noreturn]] void bad(const std::string& why) { throw std::invalid_argument("unsupported model: " + why); }
+
+// ---- Files
+
+struct File {
+    const char* data = nullptr;
+    std::size_t size = 0;
+    explicit File(const std::string& path) {
+        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) bad("cannot open " + path);
+        struct stat info;
+        if (::fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0) {
+            size = static_cast<std::size_t>(info.st_size);
+            void* at = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+            if (at != MAP_FAILED) data = static_cast<const char*>(at);
+        }
+        ::close(fd);
+        if (!data) bad("cannot read " + path);
+    }
+    ~File() { if (data) ::munmap(const_cast<char*>(data), size); }
+    File(const File&) = delete;
+    File& operator=(const File&) = delete;
+    std::string_view bytes() const { return {data, size}; }
+};
+std::string slurp(const std::string& path, bool required = true) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) { if (required) bad("cannot open " + path); return {}; }
+    std::ostringstream out;
+    out << in.rdbuf();
+    return out.str();
+}
+
+// Reads the flat JSON these files use. Values are kept as source text.
+class Json {
+    std::string_view s_;
+    std::size_t at_ = 0;
+    void space() { while (at_ < s_.size() && std::strchr(" \t\r\n", s_[at_])) ++at_; }
+    char peek() { space(); if (at_ >= s_.size()) bad("truncated JSON"); return s_[at_]; }
+    std::string string() {
+        if (peek() != '"') bad("invalid JSON");
+        const auto from = ++at_;
+        while (at_ < s_.size() && s_[at_] != '"') at_ += s_[at_] == '\\' ? 2 : 1;
+        if (at_ >= s_.size()) bad("truncated JSON");
+        return std::string(s_.substr(from, at_++ - from));
+    }
+    std::string_view value() {
+        const char c = peek();
+        const auto from = at_;
+        if (c == '"') { string(); return s_.substr(from, at_ - from); }
+        if (c == '{' || c == '[') {
+            int depth = 0;
+            do {
+                const char n = peek();
+                if (n == '"') { string(); continue; }
+                if (n == '{' || n == '[') ++depth;
+                if (n == '}' || n == ']') --depth;
+                ++at_;
+            } while (depth);
+            return s_.substr(from, at_ - from);
+        }
+        while (at_ < s_.size() && !std::strchr(",}] \t\r\n", s_[at_])) ++at_;
+        if (at_ == from) bad("invalid JSON");
+        return s_.substr(from, at_ - from);
+    }
+public:
+    explicit Json(std::string_view s) : s_(s) {}
+    std::map<std::string, std::string_view> object() {
+        std::map<std::string, std::string_view> out;
+        if (peek() != '{') bad("invalid JSON");
+        ++at_;
+        if (peek() == '}') return out;
+        for (;;) {
+            auto key = string();
+            if (peek() != ':') bad("invalid JSON");
+            ++at_;
+            out.emplace(std::move(key), value());
+            const char c = peek();
+            ++at_;
+            if (c == '}') return out;
+            if (c != ',') bad("invalid JSON");
+        }
+    }
+    static std::uint64_t number(std::string_view v) {
+        std::uint64_t out = 0;
+        if (v.empty() || v.size() > 15) bad("invalid number");
+        for (char c : v) { if (c < '0' || c > '9') bad("invalid number"); out = out * 10 + (c - '0'); }
+        return out;
+    }
+    static std::vector<std::uint64_t> numbers(std::string_view v) {
+        std::vector<std::uint64_t> out;
+        for (std::size_t i = 0; i < v.size();) {
+            if (v[i] < '0' || v[i] > '9') { ++i; continue; }
+            const auto from = i;
+            while (i < v.size() && v[i] >= '0' && v[i] <= '9') ++i;
+            out.push_back(number(v.substr(from, i - from)));
+        }
+        return out;
+    }
+};
+
+// ---- Arithmetic. Fixed-width vectors that GCC and Clang lower to AVX or NEON.
+
+constexpr std::size_t lane = 8, panel = 16;
+typedef float Vec __attribute__((vector_size(32)));
+typedef std::int32_t Int __attribute__((vector_size(32)));
+
+#if defined(__x86_64__)
+#define TERESIS_WIDE __attribute__((target("avx2,fma")))
+bool wide() { static const bool ok = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma"); return ok; }
+#define TERESIS_CLONE(NAME, ARGS, CALL)                              \
+    TERESIS_WIDE void NAME##_wide ARGS { NAME##_body CALL; }         \
+    void NAME##_plain ARGS { NAME##_body CALL; }                     \
+    void NAME ARGS { wide() ? NAME##_wide CALL : NAME##_plain CALL; }
+#else
+#define TERESIS_CLONE(NAME, ARGS, CALL) void NAME ARGS { NAME##_body CALL; }
+#endif
+#define TERESIS_INLINE __attribute__((always_inline)) inline
+
+// Macros, not functions: passing a wide vector across a target boundary warns.
+#define LOAD(V, P) std::memcpy(&(V), (P), sizeof(Vec))
+#define STORE(P, V) std::memcpy((P), &(V), sizeof(Vec))
+
+template<std::size_t rows>
+TERESIS_INLINE void block(const float* x, std::size_t stride, const float* w, std::size_t n, float* y, std::size_t out,
+                          std::size_t width) {
+    Vec low[rows], high[rows];
+    for (std::size_t r = 0; r < rows; ++r) { low[r] = Vec{}; high[r] = Vec{}; }
+    for (std::size_t k = 0; k < n; ++k, w += panel) {
+        Vec a, b;
+        LOAD(a, w);
+        LOAD(b, w + lane);
+        for (std::size_t r = 0; r < rows; ++r) {
+            const float v = x[r * stride + k];
+            low[r] += a * v;
+            high[r] += b * v;
+        }
+    }
+    for (std::size_t r = 0; r < rows; ++r) {
+        float line[panel];
+        STORE(line, low[r]);
+        STORE(line + lane, high[r]);
+        std::memcpy(y + r * out, line, width * sizeof(float));
+    }
+}
+// y = x * w, where w holds panels of 16 output columns.
+TERESIS_INLINE void multiply_body(const float* x, std::size_t t, std::size_t n, std::size_t stride,
+                                  const float* w, std::size_t m, float* y, std::size_t out) {
+    for (std::size_t c = 0; c < m; c += panel, w += n * panel) {
+        const auto width = std::min(panel, m - c);
+        std::size_t r = 0;
+        for (; r + 4 <= t; r += 4) block<4>(x + r * stride, stride, w, n, y + r * out + c, out, width);
+        for (; r < t; ++r) block<1>(x + r * stride, stride, w, n, y + r * out + c, out, width);
+    }
+}
+TERESIS_CLONE(multiply, (const float* x, std::size_t t, std::size_t n, std::size_t stride,
+                         const float* w, std::size_t m, float* y, std::size_t out), (x, t, n, stride, w, m, y, out))
+
+// exp for x <= 0 and x >= 0 alike, clamped to the float range.
+#define EXP(OUT, IN) do {                                                           \
+    Vec e_ = (IN);                                                                  \
+    const Vec lo_ = Vec{} - 87.0f, hi_ = Vec{} + 88.0f;                             \
+    e_ = e_ < lo_ ? lo_ : e_;                                                       \
+    e_ = e_ > hi_ ? hi_ : e_;                                                       \
+    Vec f_ = e_ * 1.44269504088896341f + 12582912.0f;                               \
+    Int bits_;                                                                      \
+    std::memcpy(&bits_, &f_, sizeof bits_);                                         \
+    f_ -= 12582912.0f;                                                              \
+    e_ = e_ - f_ * 0.693359375f + f_ * 2.12194440e-4f;                              \
+    Vec p_ = e_ * 1.9875691500e-4f + 1.3981999507e-3f;                              \
+    p_ = p_ * e_ + 8.3334519073e-3f;                                                \
+    p_ = p_ * e_ + 4.1665795894e-2f;                                                \
+    p_ = p_ * e_ + 1.6666665459e-1f;                                                \
+    p_ = p_ * e_ + 5.0000001201e-1f;                                                \
+    p_ = p_ * e_ * e_ + e_ + 1.0f;                                                  \
+    bits_ = (bits_ + 127) << 23;                                                    \
+    Vec s_;                                                                         \
+    std::memcpy(&s_, &bits_, sizeof s_);                                            \
+    (OUT) = p_ * s_;                                                                \
+} while (0)
+
+// The exact error-function GELU, through Abramowitz and Stegun 7.1.26.
+TERESIS_INLINE void gelu_body(float* x, std::size_t n) {
+    for (std::size_t i = 0; i < n; i += lane) {
+        const auto width = std::min(lane, n - i);
+        float part[lane] = {};
+        std::memcpy(part, x + i, width * sizeof(float));
+        Vec v;
+        LOAD(v, part);
+        const Vec u = v < 0.0f ? v * -0.70710678118654752f : v * 0.70710678118654752f;
+        const Vec t = 1.0f / (1.0f + 0.3275911f * u);
+        Vec p = t * 1.061405429f - 1.453152027f;
+        p = p * t + 1.421413741f;
+        p = p * t - 0.284496736f;
+        p = (p * t + 0.254829592f) * t;
+        Vec e;
+        EXP(e, Vec{} - u * u);
+        const Vec half = 0.5f * p * e; // Upper tail probability of |v|.
+        v = v < 0.0f ? v * half : v * (1.0f - half);
+        STORE(part, v);
+        std::memcpy(x + i, part, width * sizeof(float));
+    }
+}
+TERESIS_CLONE(gelu, (float* x, std::size_t n), (x, n))
+
+TERESIS_INLINE void softmax_body(float* x, std::size_t n) {
+    float peak = x[0];
+    for (std::size_t i = 1; i < n; ++i) peak = std::max(peak, x[i]);
+    float total = 0;
+    for (std::size_t i = 0; i < n; i += lane) {
+        const auto width = std::min(lane, n - i);
+        float part[lane];
+        for (std::size_t j = 0; j < lane; ++j) part[j] = j < width ? x[i + j] - peak : -1000.0f;
+        Vec v;
+        LOAD(v, part);
+        EXP(v, v);
+        STORE(part, v);
+        for (std::size_t j = 0; j < width; ++j) total += x[i + j] = part[j];
+    }
+    const float scale = 1 / total;
+    for (std::size_t i = 0; i < n; ++i) x[i] *= scale;
+}
+TERESIS_CLONE(softmax, (float* x, std::size_t n), (x, n))
+
+TERESIS_INLINE void normalize_body(float* x, std::size_t rows, std::size_t n, const float* weight, const float* bias,
+                                   float epsilon) {
+    for (std::size_t r = 0; r < rows; ++r, x += n) {
+        Vec sum{}, square{};
+        for (std::size_t i = 0; i < n; i += lane) { Vec v; LOAD(v, x + i); sum += v; }
+        float mean = 0, variance = 0;
+        for (std::size_t j = 0; j < lane; ++j) mean += sum[j];
+        mean /= static_cast<float>(n);
+        for (std::size_t i = 0; i < n; i += lane) { Vec v; LOAD(v, x + i); v -= mean; square += v * v; }
+        for (std::size_t j = 0; j < lane; ++j) variance += square[j];
+        const float scale = 1 / std::sqrt(variance / static_cast<float>(n) + epsilon);
+        for (std::size_t i = 0; i < n; ++i) x[i] = (x[i] - mean) * scale * weight[i] + bias[i];
+    }
+}
+TERESIS_CLONE(normalize, (float* x, std::size_t rows, std::size_t n, const float* weight, const float* bias,
+                          float epsilon), (x, rows, n, weight, bias, epsilon))
+
+// ---- Words
+
+template<std::size_t N> bool within(const unicode::Range (&table)[N], char32_t c) {
+    const auto* at = std::upper_bound(table, table + N, c, [](char32_t v, const auto& r) { return v < r.first; });
+    return at != table && c <= at[-1].last;
+}
+bool ideograph(char32_t c) {
+    return (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) || (c >= 0x20000 && c <= 0x2A6DF) ||
+           (c >= 0x2A700 && c <= 0x2B81F) || (c >= 0x2B920 && c <= 0x2CEAF) || (c >= 0xF900 && c <= 0xFAFF) ||
+           (c >= 0x2F800 && c <= 0x2FA1F);
+}
+template<class F> void fold(char32_t c, F emit) {
+    if (c < 0x80) { emit(c >= 'A' && c <= 'Z' ? c + 32 : c); return; }
+    if (c >= 0xAC00 && c < 0xD7A4) {
+        const auto s = c - 0xAC00;
+        emit(0x1100 + s / 588);
+        emit(0x1161 + s % 588 / 28);
+        if (s % 28) emit(0x11A7 + s % 28);
+        return;
+    }
+    {
+        const auto* at = std::upper_bound(std::begin(unicode::shifts), std::end(unicode::shifts), c,
+                                          [](char32_t v, const auto& r) { return v < r.first; });
+        // Interleaved runs may overlap. A few steps back always reach the match.
+        for (int back = 0; back < 4 && at != std::begin(unicode::shifts); ++back) {
+            --at;
+            if (c <= at->last && (c - at->first) % at->step == 0) {
+                emit(static_cast<char32_t>(static_cast<std::int64_t>(c) + at->delta));
+                return;
+            }
+        }
+    }
+    const auto* at = std::lower_bound(std::begin(unicode::expands), std::end(unicode::expands), c,
+                                      [](const auto& r, char32_t v) { return r.from < v; });
+    if (at != std::end(unicode::expands) && at->from == c) {
+        for (char32_t to : at->to) if (to) emit(to);
+        return;
+    }
+    emit(c);
+}
+void append(std::string& out, char32_t c) {
+    if (c < 0x80) out += static_cast<char>(c);
+    else if (c < 0x800) { out += static_cast<char>(0xC0 | c >> 6); out += static_cast<char>(0x80 | (c & 63)); }
+    else if (c < 0x10000) {
+        out += static_cast<char>(0xE0 | c >> 12);
+        out += static_cast<char>(0x80 | (c >> 6 & 63));
+        out += static_cast<char>(0x80 | (c & 63));
+    } else {
+        out += static_cast<char>(0xF0 | c >> 18);
+        out += static_cast<char>(0x80 | (c >> 12 & 63));
+        out += static_cast<char>(0x80 | (c >> 6 & 63));
+        out += static_cast<char>(0x80 | (c & 63));
+    }
+}
+char32_t decode(std::string_view s, std::size_t& i) {
+    const auto lead = static_cast<unsigned char>(s[i++]);
+    if (lead < 0x80) return lead;
+    const int more = lead >= 0xF0 ? 3 : lead >= 0xE0 ? 2 : lead >= 0xC0 ? 1 : 0;
+    char32_t c = more == 3 ? lead & 7 : more == 2 ? lead & 15 : lead & 31;
+    if (!more) return 0xFFFD;
+    for (int n = 0; n < more; ++n) {
+        if (i >= s.size() || (static_cast<unsigned char>(s[i]) & 0xC0) != 0x80) return 0xFFFD;
+        c = c << 6 | (static_cast<unsigned char>(s[i++]) & 63);
+    }
+    return c;
+}
+
+class Vocabulary {
+    struct Hash {
+        using is_transparent = void;
+        std::size_t operator()(std::string_view s) const { return std::hash<std::string_view>{}(s); }
+    };
+    std::unordered_map<std::string, int, Hash, std::equal_to<>> ids_;
+    int unknown_ = 0;
+
+    void word(const std::string& w, std::size_t characters, std::vector<int>& out) const {
+        if (characters > 100) { out.push_back(unknown_); return; }
+        const auto start = out.size();
+        std::string piece;
+        for (std::size_t from = 0; from < w.size();) {
+            std::size_t to = w.size();
+            int found = -1;
+            for (; to > from; --to) {
+                if (to < w.size() && (static_cast<unsigned char>(w[to]) & 0xC0) == 0x80) continue;
+                const std::string_view part(w.data() + from, to - from);
+                if (from) {
+                    piece.assign("##").append(part);
+                    if (auto it = ids_.find(piece); it != ids_.end()) { found = it->second; break; }
+                } else if (auto it = ids_.find(part); it != ids_.end()) { found = it->second; break; }
+            }
+            if (found < 0) { out.resize(start); out.push_back(unknown_); return; }
+            out.push_back(found);
+            from = to;
+        }
+    }
+public:
+    int open = 0, close = 0;
+    void load(const std::string& path) {
+        std::istringstream in(slurp(path));
+        std::string line;
+        int id = 0;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            ids_.emplace(line, id++);
+        }
+        auto need = [&](const char* w) {
+            auto it = ids_.find(w);
+            if (it == ids_.end()) bad("vocabulary lacks " + std::string(w));
+            return it->second;
+        };
+        unknown_ = need("[UNK]");
+        open = need("[CLS]");
+        close = need("[SEP]");
+    }
+    std::size_t size() const { return ids_.size(); }
+    // Stop once `limit` pieces are known. Later text cannot change them.
+    std::vector<int> split(std::string_view text, std::size_t limit) const {
+        std::vector<int> out;
+        std::string w;
+        std::size_t characters = 0;
+        auto finish = [&] {
+            if (characters) word(w, characters, out);
+            w.clear();
+            characters = 0;
+        };
+        for (std::size_t i = 0; i < text.size() && out.size() < limit;) {
+            const auto raw = decode(text, i);
+            if (raw == ' ' || raw == '\t' || raw == '\n' || raw == '\r' ||
+                (raw >= 0x80 && within(unicode::spaces, raw))) { finish(); continue; }
+            if (raw < 0x20 || raw == 0x7F || raw == 0xFFFD || (raw >= 0x80 && within(unicode::removed, raw))) continue;
+            const bool alone = ideograph(raw);
+            if (alone) finish();
+            fold(raw, [&](char32_t c) {
+                const bool mark = c < 0x80 ? (c >= 33 && c <= 47) || (c >= 58 && c <= 64) ||
+                                             (c >= 91 && c <= 96) || (c >= 123 && c <= 126)
+                                           : within(unicode::punctuation, c);
+                if (mark) finish();
+                append(w, c);
+                ++characters;
+                if (mark) finish();
+            });
+            if (alone) finish();
+        }
+        finish();
+        if (out.size() > limit) out.resize(limit);
+        return out;
+    }
+};
+
+struct Dense {
+    std::vector<float> weight; // Panels of 16 outputs.
+    const float* bias = nullptr;
+    std::size_t in = 0, out = 0;
+    void apply(const float* x, std::size_t t, float* y) const {
+        multiply(x, t, in, in, weight.data(), out, y, out);
+        for (std::size_t r = 0; r < t; ++r) for (std::size_t c = 0; c < out; ++c) y[r * out + c] += bias[c];
+    }
+};
+struct Norm { const float* weight; const float* bias; };
+struct Layer {
+    Dense query, key, value, output, up, down;
+    Norm attended, fed;
+};
+
+template<class F> void share(std::size_t jobs, std::size_t threads, F run) {
+    if (!threads) threads = std::min(4u, std::max(1u, std::thread::hardware_concurrency()));
+    threads = std::min({threads, jobs, std::size_t{64}});
+    std::atomic<std::size_t> next = 0;
+    std::exception_ptr error;
+    std::atomic<bool> stopped = false;
+    auto work = [&] {
+        try {
+            for (std::size_t i; !stopped && (i = next++) < jobs;) run(i);
+        } catch (...) {
+            if (!stopped.exchange(true)) error = std::current_exception();
+        }
+    };
+    std::vector<std::thread> crew;
+    for (std::size_t i = 1; i < threads; ++i) {
+        // A machine out of threads still finishes on this one.
+        try { crew.emplace_back(work); } catch (const std::system_error&) { break; }
+    }
+    work();
+    for (auto& t : crew) t.join();
+    if (error) std::rethrow_exception(error);
+}
+} // namespace
+
+struct Model::Impl {
+    // Judging reads less than embedding: 128 tokens kept the same recall for half the time.
+    static constexpr std::size_t embedded = 256, judged = 128;
+    File file;
+    std::string_view data;
+    std::map<std::string, std::string_view> header;
+    std::string prefix, name;
+    Vocabulary words;
+    mutable std::vector<std::unique_ptr<float[]>> moved;
+    std::size_t hidden = 0, heads = 0, inner = 0, positions = 0;
+    float epsilon = 1e-12f;
+    bool mean = false;
+    const float *word_rows = nullptr, *position_rows = nullptr, *type_rows = nullptr;
+    Norm entry{};
+    std::vector<Layer> layers;
+    Dense pooler, head;
+
+    const float* tensor(const std::string& key, std::vector<std::uint64_t>& shape) const {
+        const auto it = header.find(key);
+        if (it == header.end()) bad("missing " + key);
+        auto field = Json(it->second).object();
+        if (field["dtype"] != "\"F32\"") bad("weights must be float32");
+        shape = Json::numbers(field["shape"]);
+        const auto span = Json::numbers(field["data_offsets"]);
+        std::uint64_t count = 1;
+        for (auto n : shape) { if (!n || n > 1u << 28 || (count *= n) > 1u << 30) bad("tensor shape"); }
+        if (span.size() != 2 || span[1] > data.size() || span[0] > span[1] || span[1] - span[0] != count * sizeof(float))
+            bad("tensor bounds");
+        const auto* at = data.data() + span[0];
+        if (reinterpret_cast<std::uintptr_t>(at) % alignof(float) == 0) return reinterpret_cast<const float*>(at);
+        // Some exporters leave an odd header length.
+        moved.push_back(std::make_unique<float[]>(count));
+        std::memcpy(moved.back().get(), at, count * sizeof(float));
+        return moved.back().get();
+    }
+    const float* tensor(const std::string& key, std::size_t rows, std::size_t columns = 0) const {
+        std::vector<std::uint64_t> shape;
+        const auto* at = tensor(key, shape);
+        if (shape.size() != (columns ? 2u : 1u) || shape[0] != rows || (columns && shape[1] != columns)) bad("shape of " + key);
+        return at;
+    }
+    Dense dense(const std::string& key, std::size_t in, std::size_t out) const {
+        const auto* w = tensor(key + ".weight", out, in);
+        Dense d;
+        d.in = in;
+        d.out = out;
+        d.bias = tensor(key + ".bias", out);
+        d.weight.resize((out + panel - 1) / panel * panel * in);
+        for (std::size_t o = 0; o < out; ++o)
+            for (std::size_t i = 0; i < in; ++i) d.weight[o / panel * panel * in + i * panel + o % panel] = w[o * in + i];
+        return d;
+    }
+    Norm norm(const std::string& key) const { return {tensor(key + ".weight", hidden), tensor(key + ".bias", hidden)}; }
+
+    explicit Impl(const std::string& folder) : file(folder + "/model.safetensors") {
+        static_assert(std::endian::native == std::endian::little);
+        const auto all = file.bytes();
+        std::uint64_t length = 0;
+        if (all.size() < 8) bad("truncated weights");
+        std::memcpy(&length, all.data(), 8);
+        if (length > all.size() - 8 || length > 16u << 20) bad("truncated weights");
+        header = Json(all.substr(8, length)).object();
+        data = all.substr(8 + length);
+
+        const auto text = slurp(folder + "/config.json");
+        auto config = Json(text).object();
+        if (config["model_type"] != "\"bert\"") bad("only BERT encoders");
+        if (config["hidden_act"] != "\"gelu\"") bad("activation");
+        if (auto it = config.find("position_embedding_type"); it != config.end() && it->second != "\"absolute\"")
+            bad("position embeddings");
+        hidden = Json::number(config["hidden_size"]);
+        heads = Json::number(config["num_attention_heads"]);
+        inner = Json::number(config["intermediate_size"]);
+        positions = Json::number(config["max_position_embeddings"]);
+        const auto depth = Json::number(config["num_hidden_layers"]);
+        const auto vocabulary = Json::number(config["vocab_size"]);
+        if (!heads || !hidden || hidden > 4096 || hidden % heads || hidden % lane || !depth || depth > 48 ||
+            !inner || inner > 16384 || positions < 8) bad("dimensions");
+        if (auto it = config.find("layer_norm_eps"); it != config.end()) epsilon = std::stof(std::string(it->second));
+        const auto settings = slurp(folder + "/tokenizer_config.json", false);
+        if (settings.find("\"do_lower_case\": false") != settings.npos) bad("cased vocabulary");
+        words.load(folder + "/vocab.txt");
+        if (words.size() > vocabulary) bad("vocabulary size");
+
+        prefix = header.contains("bert.embeddings.word_embeddings.weight") ? "bert." : "";
+        const auto e = prefix + "embeddings.";
+        word_rows = tensor(e + "word_embeddings.weight", vocabulary, hidden);
+        position_rows = tensor(e + "position_embeddings.weight", positions, hidden);
+        type_rows = tensor(e + "token_type_embeddings.weight", 2, hidden);
+        entry = norm(e + "LayerNorm");
+        for (std::size_t i = 0; i < depth; ++i) {
+            const auto at = prefix + "encoder.layer." + std::to_string(i) + ".";
+            layers.push_back({dense(at + "attention.self.query", hidden, hidden),
+                              dense(at + "attention.self.key", hidden, hidden),
+                              dense(at + "attention.self.value", hidden, hidden),
+                              dense(at + "attention.output.dense", hidden, hidden),
+                              dense(at + "intermediate.dense", hidden, inner),
+                              dense(at + "output.dense", inner, hidden),
+                              norm(at + "attention.output.LayerNorm"), norm(at + "output.LayerNorm")});
+        }
+        if (header.contains("classifier.weight")) {
+            pooler = dense(prefix + "pooler.dense", hidden, hidden);
+            head = dense("classifier", hidden, 1);
+        }
+        const auto pooling = slurp(folder + "/1_Pooling/config.json", false);
+        if (!pooling.empty()) mean = Json(pooling).object()["pooling_mode_mean_tokens"] == "true";
+
+        // The header fixes every tensor. Samples across the data tell two trainings apart.
+        std::string sample = text + pooling + std::string(all.substr(0, 8 + length));
+        for (std::size_t i = 0; i < 64; ++i) sample += data.substr(data.size() / 64 * i, 4096);
+        const auto sum = [&](std::string_view s) { return kernels::select_crc32c()(s); };
+        char tag[64];
+        std::snprintf(tag, sizeof tag, "native:bert-%zux%zu:%08x%08x", layers.size(), hidden,
+                      sum(sample), sum(sample + "teresis"));
+        name = tag;
+    }
+
+    // Returns the final hidden states, one row per token.
+    std::vector<float> run(const std::vector<int>& ids, std::size_t question) const {
+        const auto t = ids.size(), h = hidden, size = h / heads;
+        std::vector<float> x(t * h), q(t * h), k(t * h), v(t * h), y(t * std::max(h, inner));
+        for (std::size_t r = 0; r < t; ++r) {
+            const auto* w = word_rows + static_cast<std::size_t>(ids[r]) * h;
+            const auto* p = position_rows + r * h;
+            const auto* s = type_rows + (r >= question ? h : 0);
+            for (std::size_t c = 0; c < h; ++c) x[r * h + c] = w[c] + p[c] + s[c];
+        }
+        normalize(x.data(), t, h, entry.weight, entry.bias, epsilon);
+        const auto wide = (t + panel - 1) / panel * panel;
+        std::vector<float> keys(wide * size), weights(t * t), packed((size + panel - 1) / panel * panel * t);
+        const float scale = 1 / std::sqrt(static_cast<float>(size));
+        for (const auto& layer : layers) {
+            layer.query.apply(x.data(), t, q.data());
+            layer.key.apply(x.data(), t, k.data());
+            layer.value.apply(x.data(), t, v.data());
+            for (std::size_t n = 0; n < heads; ++n) {
+                const auto at = n * size;
+                for (std::size_t r = 0; r < t; ++r) for (std::size_t c = 0; c < size; ++c) {
+                    keys[r / panel * panel * size + c * panel + r % panel] = k[r * h + at + c] * scale;
+                    packed[c / panel * panel * t + r * panel + c % panel] = v[r * h + at + c];
+                }
+                multiply(q.data() + at, t, size, h, keys.data(), t, weights.data(), t);
+                for (std::size_t r = 0; r < t; ++r) softmax(weights.data() + r * t, t);
+                multiply(weights.data(), t, t, t, packed.data(), size, y.data() + at, h);
+            }
+            layer.output.apply(y.data(), t, q.data());
+            for (std::size_t i = 0; i < t * h; ++i) x[i] += q[i];
+            normalize(x.data(), t, h, layer.attended.weight, layer.attended.bias, epsilon);
+            layer.up.apply(x.data(), t, y.data());
+            gelu(y.data(), t * inner);
+            layer.down.apply(y.data(), t, q.data());
+            for (std::size_t i = 0; i < t * h; ++i) x[i] += q[i];
+            normalize(x.data(), t, h, layer.fed.weight, layer.fed.bias, epsilon);
+        }
+        return x;
+    }
+};
+
+Model::Model(const std::string& folder) : impl_(std::make_unique<Impl>(folder)) {}
+Model::~Model() = default;
+const std::string& Model::name() const { return impl_->name; }
+std::size_t Model::dimension() const { return impl_->hidden; }
+bool Model::reads() const { return impl_->head.out == 1; }
+std::vector<int> Model::tokens(std::string_view text) const { return impl_->words.split(text, SIZE_MAX); }
+
+std::vector<std::vector<float>> Model::encode(const std::vector<std::string>& texts, std::size_t threads) const {
+    const auto& s = *impl_;
+    if (reads()) throw std::invalid_argument("this model scores passages. It does not produce embeddings");
+    std::vector<std::vector<float>> out(texts.size());
+    share(texts.size(), threads, [&](std::size_t i) {
+        auto ids = s.words.split(texts[i], std::min(Impl::embedded, s.positions) - 2);
+        ids.insert(ids.begin(), s.words.open);
+        ids.push_back(s.words.close);
+        const auto x = s.run(ids, ids.size());
+        std::vector<float> v(x.begin(), x.begin() + static_cast<std::ptrdiff_t>(s.hidden));
+        if (s.mean) for (std::size_t r = 1; r < ids.size(); ++r) for (std::size_t c = 0; c < s.hidden; ++c) v[c] += x[r * s.hidden + c];
+        double norm = 0;
+        for (float n : v) norm += static_cast<double>(n) * n;
+        norm = 1 / std::max(std::sqrt(norm), 1e-12);
+        for (float& n : v) n = static_cast<float>(n * norm);
+        out[i] = std::move(v);
+    });
+    return out;
+}
+
+std::vector<float> Model::score(std::string_view query, const std::vector<std::string>& passages,
+                                std::size_t threads) const {
+    const auto& s = *impl_;
+    if (!reads()) throw std::invalid_argument("this model has no scoring head");
+    std::vector<float> out(passages.size());
+    if (passages.empty()) return out;
+    const auto room = std::min(Impl::judged, s.positions) - 3;
+    const auto question = s.words.split(query, room);
+    share(passages.size(), threads, [&](std::size_t i) {
+        const auto passage = s.words.split(passages[i], room);
+        // Trim the longer side first, as the reference tokenizer does.
+        const auto first = std::min(question.size(), std::max(room / 2, room - passage.size()));
+        const auto second = std::min(passage.size(), room - first);
+        std::vector<int> ids{s.words.open};
+        ids.insert(ids.end(), question.begin(), question.begin() + static_cast<std::ptrdiff_t>(first));
+        ids.push_back(s.words.close);
+        const auto split = ids.size();
+        ids.insert(ids.end(), passage.begin(), passage.begin() + static_cast<std::ptrdiff_t>(second));
+        ids.push_back(s.words.close);
+        const auto x = s.run(ids, split);
+        std::vector<float> pooled(s.hidden);
+        s.pooler.apply(x.data(), 1, pooled.data());
+        for (float& n : pooled) n = std::tanh(n);
+        s.head.apply(pooled.data(), 1, &out[i]);
+        if (!std::isfinite(out[i])) throw std::runtime_error("model produced a non-finite score");
+    });
+    return out;
+}
+} // namespace teresis::agent
