@@ -77,10 +77,13 @@ class AgentStore:
 
     def recall(self, query: str, *, k: int = 5, at: int = 0) -> list[Record]:
         """Rank by words, plus meaning with an embedder, plus a close read of the best 20 with a reader.
-        Keys such as chat/7:12 and chat/7:13 form a thread, and live neighbors inform each other."""
+        Keys such as chat/7:12 and chat/7:13 form a thread, ordered by key with numbers
+        by value, and live neighbors inform each other."""
         if not query.strip():
             raise ValueError("empty recall query")
         query.encode()  # A lone surrogate raises a ValueError here, not a TypeError in the binding.
+        if not 0 <= k < 2**64 or not 0 <= at < 2**64:
+            raise ValueError("k and at must not be negative or oversized")
         db = self._open()
         if self._embedder is None and self._reader is None:
             return self.search(query, k=k, at=at, expanded=True)
@@ -88,9 +91,9 @@ class AgentStore:
         if self._embedder is not None:
             encode = getattr(self._embedder, "embed_query", self._embedder.embed)
             vectors = encode([query])
-            if len(vectors) != 1 or not len(vectors[0]):
-                raise ValueError("invalid query embedding")
             try:
+                if len(vectors) != 1 or not len(vectors[0]):
+                    raise ValueError("invalid query embedding")
                 vector = [float(n) for n in vectors[0]]
             except (TypeError, OverflowError):
                 raise ValueError("invalid query embedding") from None
