@@ -19,11 +19,11 @@ _FILES = {
         "config.json": "094f8e891b932f2000c92cfc663bac4c62069f5d8af5b5278c4306aef3084750",
         "vocab.txt": _VOCAB,
         "model.safetensors": "3c9f31665447c8911517620762200d2245a2518d6e7208acc78cd9db317e21ad"}),
-    "reader": ("cross-encoder/ms-marco-TinyBERT-L2-v2", "81d1926f67cb8eee2c2be17ca9f793c7c3bd20cc", {
+    "fast": ("cross-encoder/ms-marco-TinyBERT-L2-v2", "81d1926f67cb8eee2c2be17ca9f793c7c3bd20cc", {
         "config.json": "2144195e107cd7ea61556478e7add12986ebfbc3085f924fc0b90c2410604879",
         "vocab.txt": _VOCAB,
         "model.safetensors": "a0e7364ddf91ff7028f1102e1b91ac7a72e3db4061241bd84efe45c72c9af03a"}),
-    "careful": ("cross-encoder/ms-marco-MiniLM-L6-v2", "233902d25c440f23af6f7d6e94d2946bac0bee0a", {
+    "reader": ("cross-encoder/ms-marco-MiniLM-L6-v2", "233902d25c440f23af6f7d6e94d2946bac0bee0a", {
         "config.json": "380e02c93f431831be65d99a4e7e5f67c133985bf2e77d9d4eba46847190bacc",
         "vocab.txt": _VOCAB,
         "model.safetensors": "821d1aa69520101d6e0737f78a042ae25b19e5cb9160701909d10434f4aeb0ae"}),
@@ -52,15 +52,15 @@ def default_folder() -> Path:
     return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "teresis" / "agent-models"
 
 
-def load(folder: str | PathLike[str] | None = None, *, careful: bool = False) -> tuple[LocalEncoder, AgentModel]:
+def load(folder: str | PathLike[str] | None = None, *, fast: bool = False) -> tuple[LocalEncoder, AgentModel]:
     """The encoder and reader saved by `teresis agent-models`. Never uses the network.
 
-    `careful` picks the larger reader. It finds more and takes over ten times as long.
+    `fast` picks the smaller reader. It takes a fraction of the time and finds a little less.
     """
     root = Path(folder) if folder else default_folder()
-    reader = root / ("careful" if careful else "reader")
+    reader = root / ("fast" if fast else "reader")
     if not (root / "embed").is_dir() or not reader.is_dir():
-        raise ValueError(f"no models in {root}. Run: teresis agent-models --dir {root}" + " --careful" * careful)
+        raise ValueError(f"no models in {root}. Run: teresis agent-models --dir {root}")
     return LocalEncoder(root / "embed", query_prefix=_QUERY_PREFIX), AgentModel(str(reader))
 
 
@@ -72,14 +72,12 @@ def _digest(path: Path) -> str:
     return sha.hexdigest()
 
 
-def fetch(folder: str | PathLike[str] | None = None, *, careful: bool = False, say=lambda line: None) -> Path:
+def fetch(folder: str | PathLike[str] | None = None, *, say=lambda line: None) -> Path:
     """Download pinned revisions and check every file before it takes its final name."""
     import urllib.request
 
     root = Path(folder) if folder else default_folder()
     for part, (repository, revision, files) in _FILES.items():
-        if part == "careful" and not careful:
-            continue
         (root / part).mkdir(parents=True, exist_ok=True)
         for name, expected in files.items():
             target = root / part / name

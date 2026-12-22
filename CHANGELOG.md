@@ -3,14 +3,14 @@
 ## Unreleased
 
 ### Added
-- **Models for agent recall.** `teresis agent-models` downloads two small, checksummed models, about 150 MB. The engine runs them itself. Use them with `teresis agent --models`, or pass `embedder=` and `reader=` to `AgentStore`. [Guide](docs/agent-engine.md#use-the-built-in-models).
+- **Models for agent recall.** `teresis agent-models` downloads small, checksummed models, about 240 MB. The engine runs them itself. Use them with `teresis agent --models`, or pass `embedder=` and `reader=` to `AgentStore`. [Guide](docs/agent-engine.md#use-the-built-in-models).
 
 ### Changed
 - **Agent recall ranks differently.** With an embedder or a reader, `AgentStore.recall` and `memory_find` combine words and meaning in a new way. Keys such as `chat/7:12` and `chat/7:13` form a thread, and live neighbors inform each other. A reader can reread the best 20. `search` results are unchanged. The reader did not help on SciFact and NFCorpus. [Method and measurements](bench/agent_recall.md).
 - **Agent sessions open in milliseconds.** The `.agent` engine keeps a derived `-index` file that every process maps. At 250,000 memories an open drops from about 5 s to 11–18 ms, and memory per process from about 1.2 GB to 61 MB. Rankings are unchanged. The first open after enough new writes builds the file and takes slightly longer than before. [Measurements and limits](bench/agent_fleet.md).
 - `AgentStore.recall` with an embedder or a reader can give fifth place to the next numbered line in a top result's thread, if it already ranks in the best 20. On the tuning half of LoCoMo, questions with every needed line in the top five rose from 62.11% to 64.21% with the reader. `search` is unchanged. [Numbers and limits](bench/agent_recall_multi.md).
 - `AgentStore.recall` no longer lets several long messages from one conversation fill the top places. On LongMemEval, that had left out other conversations a question needed. [Numbers and limits](bench/agent_recall_multi.md#one-conversation-must-not-fill-every-place).
-- `teresis agent-models --careful` and `teresis agent --models --careful` use a larger reader that finds more and takes about 0.7 s per query.
+- The built-in models run about four times as fast on x86 with AVX-512 and about three times with AVX2, with the same results bit for bit. That makes room for a better default reader. `teresis agent --models --fast` uses the smaller one. [Measurements](bench/agent_recall.md#the-readers).
 - Threads sharing one `AgentStore` share flushes. 32 concurrent writers go from about 157 to 2,400 durable writes per second. Upgrade every process using a file first: 0.8.0 refuses a journal that contains a shared flush.
 - `AgentStore.index()` refreshes the open index at a time you choose. `AgentStore.verify()` replays and checks the whole journal.
 

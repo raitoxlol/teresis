@@ -645,11 +645,9 @@ def build_parser() -> argparse.ArgumentParser:
     encoders.add_argument("--embed-model", help="embed writes and queries with this local Ollama model")
     encoders.add_argument("--models", nargs="?", const="", metavar="DIR",
                           help="search by meaning and reread results with the models from `teresis agent-models`")
-    agent.add_argument("--careful", action="store_true",
-                       help="with --models: the larger reader from `teresis agent-models --careful`")
-    models = sub.add_parser("agent-models", help="download the two small models that agent recall can run (about 150 MB)")
+    agent.add_argument("--fast", action="store_true", help="with --models: use the smaller, faster reader")
+    models = sub.add_parser("agent-models", help="download the models that agent recall can run (about 240 MB)")
     models.add_argument("--dir", help="where to keep them (default: ~/.cache/teresis/agent-models)")
-    models.add_argument("--careful", action="store_true", help="also download the larger, slower reader (91 MB more)")
 
     compact = sub.add_parser("agent-compact", help="expire old agent history and replace its journal")
     compact.add_argument("--db", required=True, metavar="PROJECT.agent")
@@ -1071,7 +1069,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             from .agent_models import fetch
 
-            print(fetch(args.dir, careful=args.careful, say=lambda line: print(f"fetching {line}", file=sys.stderr)))
+            print(fetch(args.dir, say=lambda line: print(f"fetching {line}", file=sys.stderr)))
             return 0
         except (ImportError, OSError, ValueError) as exc:
             print(f"teresis agent-models: {exc}", file=sys.stderr)
@@ -1095,12 +1093,12 @@ def main(argv: list[str] | None = None) -> int:
             from .agent_store import AgentStore
 
             encoder = reader = None
-            if args.careful and args.models is None:
-                raise ValueError("--careful needs --models")
+            if args.fast and args.models is None:
+                raise ValueError("--fast needs --models")
             if args.models is not None:
                 from .agent_models import load
 
-                encoder, reader = load(args.models or None, careful=args.careful)
+                encoder, reader = load(args.models or None, fast=args.fast)
             elif args.embed_model:
                 from .embed import OllamaEmbedder
 
