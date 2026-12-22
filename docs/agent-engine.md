@@ -45,6 +45,31 @@ Sync before relying on a replayed result. These guarantees cover journal
 commits. Sending a message, running a deployment or calling another external
 tool requires separate handling.
 
+## Run it without Python
+
+`teresis-agent` is the same MCP server as one program, with no Python. It
+reads and writes the same `.agent` journals, and both kinds of server can use
+one file at the same time. There is no download yet. Build it from a source
+checkout with a C++20 compiler on Linux or Apple Silicon:
+
+```sh
+c++ -std=c++20 -O3 -pthread native/agent/main.cpp native/agent/store.cpp \
+  native/agent/model.cpp native/engine.cpp -o teresis-agent
+./teresis-agent --db team.agent --session release-planner
+```
+
+`--branch`, `--models` and `--fast` work as in `teresis agent`.
+`teresis-agent compact --db team.agent --keep-revisions 100` replaces
+`teresis agent-compact`. It cannot download the built-in models yet, so fetch
+them once with `teresis agent-models`. It has no `--embed-model` for Ollama.
+
+Every tool gives the same reply as the Python server, byte for byte, and the
+same text is refused. The rules come from the Python source through
+`scripts/build_agent_guard.py`. The tests send both servers the same messages,
+including thousands of randomly altered secrets and instructions. The program
+is stricter about broken input: it answers invalid UTF-8, lines over 8 MiB and
+nesting deeper than 64 levels with a parse error.
+
 ## Work on a branch
 
 Run this example on a new file. Import records in one transaction from a
