@@ -49,8 +49,20 @@ tool requires separate handling.
 
 `teresis-agent` is the same MCP server as one program, with no Python. It
 reads and writes the same `.agent` journals, and both kinds of server can use
-one file at the same time. There is no download yet. Build it from a source
-checkout with a C++20 compiler on Linux or Apple Silicon:
+one file at the same time.
+
+Download the archive for your system and its `.sha256` file from the
+[latest release](https://github.com/raitoxlol/teresis/releases/latest). There
+is one for Linux x86_64, Linux arm64 and Apple Silicon. Linux needs glibc 2.28
+or newer, and a Mac needs macOS 11 or newer:
+
+```sh
+shasum -a 256 -c teresis-agent-*.tar.gz.sha256
+tar xzf teresis-agent-*.tar.gz --strip-components 1
+./teresis-agent --db team.agent --session release-planner
+```
+
+Or build it from a source checkout with a C++20 compiler:
 
 ```sh
 c++ -std=c++20 -O3 -pthread native/agent/main.cpp native/agent/store.cpp \
