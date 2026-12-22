@@ -283,6 +283,12 @@ moves encrypted bundles over SSH or as files you copy yourself.
 - No LLM in the loop, so no automatic summarization. The agent decides what is worth keeping, which
   keeps writes deterministic and fast.
 
+## Listing
+
+[![Teresis on Glama](https://glama.ai/mcp/servers/raitoxlol/teresis/badges/score.svg)](https://glama.ai/mcp/servers/raitoxlol/teresis)
+
+Browse the server's tools and checks on [its Glama page](https://glama.ai/mcp/servers/raitoxlol/teresis).
+
 ## Development
 
 Maintainers: see the [PyPI release checklist](https://github.com/raitoxlol/teresis/blob/main/docs/pypi-release.md).
