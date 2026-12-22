@@ -2,8 +2,12 @@ import hashlib
 import io
 import json
 import math
+import os
 import random
+import shutil
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -218,6 +222,365 @@ class ModelTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in (root / "embed").iterdir()), ["config.json", "vocab.txt"])
         with self.assertRaisesRegex(ValueError, "teresis agent-models"):
             agent_models.load(self.root / "absent")
+
+
+# Loads each folder it is given, in a process of its own, so a crash, a hang or a
+# runaway allocation fails one test and not the whole run.
+CHILD = """
+import json, sys
+try:
+    import resource
+    resource.setrlimit(resource.RLIMIT_AS, (1 << 31, 1 << 31))
+except (ImportError, ValueError, OSError):
+    pass
+from teresis._mmap_native import AgentModel
+for line in sys.stdin:
+    folder, use = json.loads(line)
+    try:
+        model = AgentModel(folder)
+        if use:
+            if model.reads:
+                model.score("what port?", ["the port is 80", "red"])
+            else:
+                model.encode(["the red port", ""])
+        outcome = "loaded"
+    except ValueError as error:
+        outcome = "ValueError: " + str(error)
+    except BaseException as error:
+        outcome = "other error: " + type(error).__name__ + ": " + str(error)
+    print(json.dumps(outcome), flush=True)
+"""
+REFUSED = "ValueError: unsupported model"
+QUERY = "bert.encoder.layer.0.attention.self.query.weight"
+
+
+class HostileModelTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.count = 0
+        self.tensors = {}
+        for role in ("reader", "encoder"):
+            write_model(self.root / role, scoring=role == "reader")
+
+    def copy(self, role="reader"):
+        self.count += 1
+        folder = self.root / f"case{self.count}"
+        shutil.copytree(self.root / role, folder)
+        return folder
+
+    def having(self, name, content, role="reader"):
+        """A good folder with one file replaced."""
+        folder = self.copy(role)
+        (folder / name).parent.mkdir(exist_ok=True)
+        (folder / name).write_bytes(content.encode() if isinstance(content, str) else content)
+        return folder
+
+    def parts(self, role="reader"):
+        raw = (self.root / role / "model.safetensors").read_bytes()
+        end = 8 + struct.unpack("<Q", raw[:8])[0]
+        return raw[8:end].decode().rstrip(), raw[end:]
+
+    def weights(self, header, body, role="reader"):
+        text = (header if isinstance(header, str) else json.dumps(header)).encode()
+        text += b" " * (-len(text) % 8)
+        return self.having("model.safetensors", struct.pack("<Q", len(text)) + text + body, role)
+
+    def edited(self, change, role="reader"):
+        """change(header, body) edits the header in place and may return a new body."""
+        text, body = self.parts(role)
+        header = json.loads(text)
+        changed = change(header, body)
+        return self.weights(header, body if changed is None else changed, role)
+
+    def filled(self, values, role="reader"):
+        """values maps a tensor name to {position: number}, or to one number for all of it."""
+        def change(header, body):
+            body = bytearray(body)
+            for name, new in values.items():
+                first, last = header[name]["data_offsets"]
+                if not isinstance(new, dict):
+                    new = dict.fromkeys(range((last - first) // 4), new)
+                for i, value in new.items():
+                    struct.pack_into("<f", body, first + i % ((last - first) // 4) * 4, value)
+            return bytes(body)
+        return self.edited(change, role)
+
+    def config(self, key, raw, role="reader"):
+        """config.json with one value written exactly as given. None removes the key."""
+        values = json.loads((self.root / role / "config.json").read_text())
+        values.pop(key, None)
+        items = [f"{json.dumps(k)}: {json.dumps(v)}" for k, v in values.items()]
+        if raw is not None:
+            items.append(f"{json.dumps(key)}: {raw}")
+        return self.having("config.json", "{" + ", ".join(items) + "}", role)
+
+    def outcomes(self, folders, use=False):
+        jobs = "".join(json.dumps([str(f), use]) + "\n" for f in folders)
+        source = str(Path(agent_models.__file__).resolve().parent.parent)
+        try:
+            done = subprocess.run([sys.executable, "-c", CHILD], input=jobs.encode(), capture_output=True,
+                                  timeout=30, env={**os.environ, "PYTHONPATH": source})
+            printed, ending = done.stdout, f"the process died with code {done.returncode}: {done.stderr[-300:]!r}"
+        except subprocess.TimeoutExpired as expired:
+            printed, ending = expired.stdout or b"", "the process hung"
+        out = [json.loads(line) for line in printed.splitlines()]
+        if len(out) < len(folders):
+            out += [ending] + ["not run"] * (len(folders) - len(out) - 1)
+        return out
+
+    def assert_outcomes(self, cases, expected=REFUSED, use=False):
+        """cases is a list of (label, folder)."""
+        for (label, _), outcome in zip(cases, self.outcomes([f for _, f in cases], use), strict=True):
+            with self.subTest(label):
+                self.assertTrue(outcome.startswith(expected), outcome[:400])
+
+    def test_vocabulary_has_one_line_per_id_and_no_duplicates(self):
+        def lines(words):
+            return "".join(w + "\n" for w in words)
+
+        bad = {
+            "duplicates appended": lines(WORDS + ["the"] * 50),
+            "one duplicate appended": lines(WORDS + ["ss"]),
+            "word replaced by a duplicate": lines(WORDS[:-1] + ["the"]),
+            "special token twice": lines(WORDS[:-1] + ["[CLS]"]),
+            "one line short": lines(WORDS[:-1]),
+            "one line long": lines(WORDS + ["extra"]),
+            "only the special tokens": lines(WORDS[:4]),
+            "empty": "",
+        }
+        for token in ("[UNK]", "[CLS]", "[SEP]"):
+            bad["no " + token] = lines(["other" if w == token else w for w in WORDS])
+        for end in range(0, len(lines(WORDS[:-1])), 5):
+            bad[f"cut at byte {end}"] = lines(WORDS)[:end]
+        self.assert_outcomes([(label, self.having("vocab.txt", text)) for label, text in bad.items()])
+        self.assert_outcomes([(label, self.having("vocab.txt", text)) for label, text in (
+            ("windows line ends", lines(WORDS).replace("\n", "\r\n")),
+            ("no final newline", lines(WORDS)[:-1]))], "loaded", use=True)
+
+    def test_layer_norm_eps_is_a_whole_finite_positive_number(self):
+        bad = ["1e999", "1e39", "1e-999", "0", "-0.0", "-1e-12", "-1", "NaN", "nan", "Infinity", "inf", "-inf",
+               "1e-12x", "1e-12.5", "1e", "0x1p-3", "abc", '"abc"', '"1e-12"', "true", "null", "[1e-12]",
+               '{"a": 1}', ""]
+        self.assert_outcomes([(raw, self.config("layer_norm_eps", raw)) for raw in bad])
+        self.assert_outcomes([(raw, self.config("layer_norm_eps", raw))
+                              for raw in (None, "1e-12", "1e-05", "0.00001", "1E-6")], "loaded", use=True)
+
+    def test_absurd_dimensions(self):
+        keys = ("hidden_size", "num_attention_heads", "intermediate_size", "num_hidden_layers", "vocab_size",
+                "max_position_embeddings")
+        values = ("0", "-1", "-8", "1000000000", "100000000000000", str(2 ** 32 + 8), str(2 ** 64 + 8),
+                  "1" + "0" * 400, "8.5", "1e3", '"8"', "[8]", "true", "null", "", None)
+        cases = [(f"{key} = {str(raw)[:30]}", self.config(key, raw)) for key in keys for raw in values]
+        cases += [(f"layers = {n}", self.config("num_hidden_layers", str(n))) for n in (3, 48, 49)]
+        self.assert_outcomes(cases)
+
+    def test_json_that_is_not_json(self):
+        good = (self.root / "reader" / "config.json").read_text()
+        body = good[:-1]
+        deep = 100_000
+        bad = {f"cut at byte {end}": good[:end] for end in range(len(good))}
+        bad.update({
+            "not an object": "[1]",
+            "text after": good + "x",
+            "brace after": good + "}",
+            "second object": good + "{}",
+            "nul after": good + "\0",
+            "trailing comma": body + ",}",
+            "duplicate key": body + ', "hidden_size": 8}',
+            "duplicate unused key": body + ', "a": 1, "a": 2}',
+            "unknown escape": body + r', "a": "\q"}',
+            "short unicode escape": body + r', "a": "\u12"}',
+            "bad unicode escape": body + r', "a": "\u12G4"}',
+            "escape at the end": body + ', "a": "\\',
+            "bare word": body + ', "a": bogus}',
+            "square closed by brace": body + ', "a": [1}}',
+            "brace closed by square": body + ', "a": {"b": 1]}',
+            "deep arrays": body + ', "a": ' + "[" * deep + "]" * deep + "}",
+            "deep objects": body + ', "a": ' + '{"a":' * deep + "1" + "}" * deep + "}",
+            "deep and never closed": body + ', "a": ' + "[" * 2_000_000,
+            "deep from the start": "[" * 2_000_000,
+        })
+        self.assert_outcomes([(label, self.having("config.json", text)) for label, text in bad.items()])
+        nested = body + r', "id2label": {"0": "A\n\"\\\/\u00e9"}, "a": [[1, -2.5e-3], {"b": null}, false]}'
+        self.assert_outcomes([("ordinary nesting and escapes", self.having("config.json", nested))],
+                             "loaded", use=True)
+
+    def test_optional_files_are_checked_too(self):
+        deep = "[" * 100_000 + "]" * 100_000
+        for name, good in (("tokenizer_config.json", '{"do_lower_case": true, "a": {"b": [1]}}'),
+                           ("1_Pooling/config.json", '{"word_embedding_dimension": 8, "pooling_mode_mean_tokens": true}')):
+            with self.subTest(name):
+                bad = {f"cut at byte {end}": good[:end] for end in range(1, len(good))}
+                bad.update({"text after": good + "x", "not an object": "[1]", "duplicate key": good[:-1] + ', "z": 1, "z": 2}',
+                            "deep": good[:-1] + ', "z": ' + deep + "}"})
+                self.assert_outcomes([(label, self.having(name, text, "encoder")) for label, text in bad.items()])
+                self.assert_outcomes([("good", self.having(name, good, "encoder"))], "loaded", use=True)
+
+    def test_damaged_weight_files(self):
+        raw = (self.root / "reader" / "model.safetensors").read_bytes()
+        end = 8 + struct.unpack("<Q", raw[:8])[0]
+        cuts = [0, 1, 7, 8, 9, 10, end // 4, end // 2, end - 9, end - 1, end, end + 1, end + 3,
+                (end + len(raw)) // 2, len(raw) - 4, len(raw) - 1]
+        cases = [(f"cut at byte {n}", self.having("model.safetensors", raw[:n])) for n in cuts]
+        cases += [(f"header length {n}", self.having("model.safetensors", struct.pack("<Q", n) + raw[8:]))
+                  for n in (0, 1, len(raw) - 7, 1 << 32, (1 << 64) - 1, (1 << 64) - 8)]
+        text, body = self.parts()
+        metadata = '{"__metadata__": {"format": "pt"}, '
+        cases += [(label, self.weights(header, body)) for label, header in (
+            ("text after the header", text + "x"),
+            ("second object after the header", text + "{}"),
+            ("duplicate tensor", text[:-1] + f', "{QUERY}": {json.dumps(json.loads(text)[QUERY])}}}'),
+            ("duplicate field", text.replace('"dtype": "F32"', '"dtype": "F32", "dtype": "F32"', 1)),
+            ("unknown escape", metadata.replace('"pt"', r'"\q"') + text[1:]),
+            ("deep metadata", '{"__metadata__": ' + "[" * 100_000 + "]" * 100_000 + ", " + text[1:]),
+            ("entry that is not an object", text[:-1] + ', "extra": 5}'),
+        )]
+        self.assert_outcomes(cases)
+        self.assert_outcomes([("metadata", self.weights(metadata + text[1:], body))], "loaded", use=True)
+
+    def test_tensor_shapes_and_offsets(self):
+        def field(name, key, value):
+            def change(header, body):
+                header[name][key] = value(header[name][key]) if callable(value) else value
+            return self.edited(change)
+
+        cases = []
+        for label, value in (
+                ("negative", lambda s: [-s[0], s[1]]), ("both negative", lambda s: [-n for n in s]),
+                ("a string", "8, 8"), ("strings", ["8", "8"]), ("an object", {"8": 8}), ("a number", 8),
+                ("nested", [[8, 8]]), ("floats", [8.5, 8]), ("empty", []), ("zero", [0, 8]),
+                ("huge", [1 << 28, 1 << 28]), ("overflowing", [1 << 32, 1 << 32]), ("enormous", [10 ** 30, 8]),
+                ("wrapping", [(1 << 64) + 8, 8]), ("many", [1 << 14] * 20), ("extra rank", [8, 8, 1])):
+            cases.append(("shape " + label, field(QUERY, "shape", value)))
+        for label, value in (
+                ("negative", lambda o: [-o[0], o[1]]), ("negative end", lambda o: [o[0], -o[1]]),
+                ("a string", lambda o: f"{o[0]}, {o[1]}"), ("strings", lambda o: [str(n) for n in o]),
+                ("an object", lambda o: {str(o[0]): o[1]}), ("floats", lambda o: [o[0] + 0.5, o[1]]),
+                ("reversed", lambda o: o[::-1]), ("one", lambda o: o[:1]), ("three", lambda o: o + [o[1]]),
+                ("past the data", lambda o: [1 << 40, (1 << 40) + o[1] - o[0]]),
+                ("overflowing", lambda o: [(1 << 64) + o[0], (1 << 64) + o[1]]), ("missing", None)):
+            cases.append(("offsets " + label, field(QUERY, "data_offsets", value)))
+
+        def add(offsets, data=8, dtype="I64"):
+            def change(header, body):
+                header["extra"] = dict(dtype=dtype, shape=[1], data_offsets=[
+                    n + len(body) if n >= 0 else header[QUERY]["data_offsets"][0] - n - 1 for n in offsets])
+                return body + bytes(data)
+            return self.edited(change)
+
+        def raw_extra(offsets):
+            def change(header, body):
+                header["extra"] = dict(dtype="I64", shape=[1], data_offsets=offsets)
+            return self.edited(change)
+
+        def share_between_layers(header, body):
+            header[QUERY.replace("layer.0", "layer.1")]["data_offsets"] = header[QUERY]["data_offsets"]
+
+        def overlap_by_one_value(header, body):
+            first, last = header["classifier.weight"]["data_offsets"]
+            header["classifier.weight"]["data_offsets"] = [first - 4, last - 4]
+
+        def two_unused(header, body):
+            for name, first in (("extra", 0), ("other", 4)):
+                header[name] = dict(dtype="I64", shape=[1], data_offsets=[len(body) + first, len(body) + first + 8])
+            return body + bytes(16)
+
+        cases += [
+            ("two layers on the same data", self.edited(share_between_layers)),
+            ("overlap by one value", self.edited(overlap_by_one_value)),
+            ("two unused tensors overlap", self.edited(two_unused)),
+            ("unused tensor inside a used one", add([-1, -9])),
+            ("unused tensor ends past the data", add([0, 16])),
+            ("unused tensor far outside", raw_extra([1 << 40, (1 << 40) + 8])),
+            ("unused tensor overflowing", raw_extra([0, 10 ** 30])),
+            ("unused tensor negative", raw_extra([-8, 0])),
+            ("unused tensor offsets not an array", raw_extra("0, 8")),
+        ]
+        self.assert_outcomes(cases)
+        self.assert_outcomes([("unused tensor of another type", add([0, 8]))], "loaded", use=True)
+
+    def test_weights_that_are_not_finite(self):
+        cases = []
+        for name in ("bert.embeddings.word_embeddings.weight", "bert.embeddings.position_embeddings.weight",
+                     "bert.embeddings.token_type_embeddings.weight", "bert.embeddings.LayerNorm.weight",
+                     QUERY, "bert.encoder.layer.1.output.dense.bias", "bert.pooler.dense.weight",
+                     "classifier.weight", "classifier.bias"):
+            for position, value in ((0, math.nan), (-1, math.inf), (-1, -math.inf)):
+                cases.append((f"{name} {value}", self.filled({name: {position: value}})))
+        self.assert_outcomes(cases)
+
+    def test_huge_finite_weights_never_give_a_non_finite_answer(self):
+        last = f"encoder.layer.{LAYERS - 1}.output.LayerNorm"
+        cases = [
+            ("score", self.filled({"bert.pooler.dense.bias": 3e38, "classifier.weight": 3e38})),
+            ("encode", self.filled({last + ".weight": 3e38, last + ".bias": 3e38}, "encoder")),
+        ]
+        self.assert_outcomes(cases, "ValueError", use=True)
+
+    def test_only_regular_files_are_read(self):
+        def replace(name, make):
+            folder = self.copy("encoder")
+            path = folder / name
+            path.parent.mkdir(exist_ok=True)
+            path.unlink(missing_ok=True)
+            make(path)
+            return folder
+
+        kinds = {"directory": Path.mkdir, "endless device": lambda p: p.symlink_to("/dev/zero"),
+                 "empty device": lambda p: p.symlink_to("/dev/null")}
+        if hasattr(os, "mkfifo"):
+            kinds["pipe"] = os.mkfifo
+        for name in ("config.json", "vocab.txt", "model.safetensors", "tokenizer_config.json",
+                     "1_Pooling/config.json"):
+            for kind, make in kinds.items():
+                # One process each: a hang on one must not hide the next.
+                self.assert_outcomes([(f"{kind} as {name}", replace(name, make))])
+
+    def test_links_to_regular_files_are_followed(self):
+        folder = self.root / "linked"
+        folder.mkdir()
+        for name in ("config.json", "vocab.txt", "model.safetensors"):
+            (folder / name).symlink_to(self.root / "reader" / name)
+        self.assert_outcomes([("links", folder)], "loaded", use=True)
+
+    def test_text_files_have_a_size_limit(self):
+        padding = " " * (64 << 20)
+        good = (self.root / "encoder" / "config.json").read_text()
+        cases = [
+            ("config.json", self.having("config.json", good + padding, "encoder")),
+            ("vocab.txt", self.having("vocab.txt", "\n".join(WORDS[:-1] + ["x" * (64 << 20)]) + "\n", "encoder")),
+            ("tokenizer_config.json", self.having("tokenizer_config.json", "{" + padding + "}", "encoder")),
+            ("1_Pooling/config.json", self.having("1_Pooling/config.json", "{" + padding + "}", "encoder")),
+        ]
+        for case in cases:
+            self.assert_outcomes([case])
+
+    def test_empty_and_enormous_text(self):
+        reader = AgentModel(str(self.root / "reader"))
+        encoder = AgentModel(str(self.root / "encoder"))
+        texts = ["", " \t\r\n", "\0", "?" * 100_000, "red " * 500_000, "x" * 4_000_000,
+                 "\u0301\u200b\ufffd\U0010ffff\U0001f600 中" * 1000]
+        self.assertEqual(reader.tokens(""), [])
+        self.assertEqual(len(reader.tokens("red " * 500_000)), 500_000)
+        for token in (t for text in texts for t in reader.tokens(text)):
+            self.assertIn(token, range(len(WORDS)))
+        self.assertEqual(reader.score("port", []), [])
+        self.assertEqual(encoder.encode([]), [])
+        for query in ("", "red " * 500_000):
+            scores = reader.score(query, texts)
+            self.assertEqual(len(scores), len(texts))
+            self.assertTrue(all(map(math.isfinite, scores)))
+        for vector in encoder.encode(texts):
+            self.assertAlmostEqual(sum(v * v for v in vector), 1, places=4)
+
+    def test_names_of_stored_vectors_do_not_change(self):
+        # Journals keep this name. Fixed weights, so it is the same on every machine.
+        def change(header, body):
+            return struct.pack(f"<{len(body) // 4}f", *((i % 97 - 48) / 64 for i in range(len(body) // 4)))
+
+        self.assertEqual(AgentModel(str(self.edited(change))).name, "native:bert-2x8:946cd68ca6e9306c")
 
 
 class Words:
