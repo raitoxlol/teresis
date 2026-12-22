@@ -778,6 +778,32 @@ class HostileRecallTests(unittest.TestCase):
                         store.recall(query, k=k)
             self.assertEqual(len(self.recall(store)), 2)
 
+    def test_wrong_typed_input(self):
+        for mode in self.MODES:
+            store = self.open(mode, mode)
+            store.write("a", [Entry("k", "apple"), Entry("k2", "the apple")])
+            before = self.recall(store, "apple")
+            for query in (None, b"apple", bytearray(b"apple"), 5, 1.5, ["apple"]):
+                with self.subTest(mode=mode, query=query), self.assertRaises(ValueError):
+                    store.recall(query)
+            for name in ("k", "at"):
+                for value in (1.5, 1.0, None, "3", b"3", [3]):
+                    with self.subTest(mode=mode, **{name: value}), self.assertRaises(ValueError):
+                        store.recall("apple", **{name: value})
+            self.assertEqual(self.recall(store, "apple"), before)
+
+    def test_query_embedding_that_is_a_mapping(self):
+        seeded = self.open("x", "embedder")
+        seeded.write("a", [Entry("k", "port")])
+        for mode in ("embedder", "both"):
+            for answer in ({"a": 1}, {"a": [0.0, 1.0, 0.0, 0.0, 0.0]}):
+                class Mapping(Words):
+                    def embed_query(self, texts):
+                        return answer
+
+                with self.subTest(mode=mode, answer=answer), self.assertRaises(ValueError):
+                    self.open("x", mode, embedder=Mapping()).recall("port")
+
     def test_hostile_query_vectors(self):
         seeded = self.open("x", "embedder")
         seeded.write("a", [Entry("p", "port"), Entry("d", "deploy port"), Entry("l", "lunch port"),
