@@ -25,7 +25,7 @@ No API key, cloud account or model download is required. Saving a memory never c
 [Quickstart](#quickstart) · [Python](#python) · [Try 0.8](#try-08) · [How it works](#how-it-works) · [Memory Studio](#see-what-your-agents-remember) ·
 [Benchmarks](#benchmarks) · [Guide](docs/guide.md) · [Compare](https://www.raitox.tech/teresis/compare)
 
-**[What’s new in 0.8.5](CHANGELOG.md)** · The optional [agent engine](docs/agent-engine.md) finds more of what an agent needs, can run small local models itself, opens large files in milliseconds, and now works in Chinese and Japanese.
+**[What’s new in 0.8.3](CHANGELOG.md)** · The optional [agent engine](docs/agent-engine.md) finds more of what an agent needs, can run small local models itself, opens large files in milliseconds, and now works in Chinese and Japanese.
 
 ## Quickstart
 
