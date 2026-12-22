@@ -14,6 +14,7 @@
 
 ### Fixed
 - Agents that keep searching no longer starve one that saves through the same `AgentStore`.
+- Opening an `AgentStore` while other processes compact it no longer fails with `journal replaced, reopen store`.
 
 ## [v0.8.0](https://github.com/raitoxlol/teresis/releases/tag/v0.8.0) (2026-12-20)
 

@@ -1373,22 +1373,34 @@ Revision Store::compact(Revision keep) {
 }
 
 Store::Store(const std::string& path) {
-    try {
-        impl_ = std::make_unique<Impl>(path);
-    } catch (const std::exception&) {
-        // Replay everything. This also reports real damage in the journal.
-        impl_ = std::make_unique<Impl>(path, false);
-    }
+    const auto open = [&] {
+        try {
+            return std::make_unique<Impl>(path);
+        } catch (const Replaced&) {
+            throw;
+        } catch (const std::exception&) {
+            // Replay everything. This also reports real damage in the journal.
+            return std::make_unique<Impl>(path, false);
+        }
+    };
+    // Another process may compact between finding the file and locking it.
+    // Each retry needs one more finished compaction, so this does not spin.
+    const auto settle = [&] {
+        for (int left = 100;; --left) {
+            try {
+                return open();
+            } catch (const Replaced&) {
+                if (!left) throw;
+            }
+        }
+    };
+    impl_ = settle();
     // Pay for a new image only when the next session would replay enough to
     // notice. Then drop the replayed copy and share the mapped one.
     const auto covered = impl_->durable - impl_->replayed;
     const auto limit = std::clamp<Revision>(covered / 16, 256, 2048);
     if (impl_->replayed < limit || !impl_->save_image()) return;
-    try {
-        impl_ = std::make_unique<Impl>(path);
-    } catch (const std::exception&) {
-        impl_ = std::make_unique<Impl>(path, false);
-    }
+    impl_ = settle();
 #ifdef __GLIBC__
     malloc_trim(0);
 #endif

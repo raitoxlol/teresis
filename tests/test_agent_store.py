@@ -598,6 +598,30 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), {"oldest_revision": 4})
         self.assertEqual(self.open().get("key", at=4).text, "3")
 
+    def test_opening_survives_repeated_compactions(self):
+        self.store.write("seed", [Entry("fact", "kept")])
+        self.store.close()
+        content = self.path.read_bytes()
+        # Swap the file twice, each time while the opener waits for its lock.
+        with ThreadPoolExecutor(1) as pool:
+            files = [self.path.open("rb")]
+            fcntl.flock(files[0], fcntl.LOCK_EX)
+            try:
+                opening = pool.submit(self.open)
+                for i in range(2):
+                    time.sleep(0.3)
+                    staged = self.path.with_name(f"staged{i}")
+                    staged.write_bytes(content)
+                    files.append(staged.open("rb"))
+                    if not i:
+                        fcntl.flock(files[1], fcntl.LOCK_EX)
+                    os.replace(staged, self.path)
+                    files[i].close()
+            finally:
+                for file in files:
+                    file.close()
+            self.assertEqual(opening.result(timeout=30).get("fact").text, "kept")
+
     def test_racing_compaction_never_loses_an_acknowledged_write(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
