@@ -1,4 +1,4 @@
-"""Behaviour AgentStore.recall promises and does not keep yet."""
+"""Threads and scores must not depend on storage order, edits or other branches."""
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,8 +35,6 @@ class RecallAttackTests(unittest.TestCase):
     def fillers(self, store, request="fill"):
         store.write(request, [Entry(f"fill/{i}", "lunch") for i in range(20)])
 
-    # Thread neighbors are found by storage position, at most 16 slots away.
-
     def test_compaction_does_not_change_thread_support(self):
         store = self.open()
         self.seed(store)
@@ -69,6 +67,18 @@ class RecallAttackTests(unittest.TestCase):
         before = self.thread(store)
         store.write("again", [Entry("chat/1", "which gateway port")])  # Same key, same text.
         self.assertEqual(self.thread(store), before)
+
+    def test_gaps_padding_and_names(self):
+        store = self.open()
+        self.fillers(store)
+        store.write("a", [Entry("a:009", "which gateway port"), Entry("a:010", "deploy port"),
+                          Entry("b:1", "which gateway port"), Entry("b:9", "deploy port"),
+                          Entry("c:1", "which gateway port"), Entry("c:10", "deploy port"),
+                          Entry("d:x", "which gateway port"), Entry("d:y", "deploy port")])
+        scores = {h.key: h.score for h in store.recall("gateway port", k=100)}
+        self.assertGreater(scores["a:010"], scores["b:9"] - 1e-9)
+        self.assertGreater(scores["b:9"], scores["c:10"])
+        self.assertEqual(scores["c:10"], scores["d:y"])
 
     # Subtracting the background leaves nothing when every vector is equally close.
 

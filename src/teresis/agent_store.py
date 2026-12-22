@@ -77,8 +77,8 @@ class AgentStore:
 
     def recall(self, query: str, *, k: int = 5, at: int = 0) -> list[Record]:
         """Rank by words, plus meaning with an embedder, plus a close read of the best 20 with a reader.
-        Keys such as chat/7:12 and chat/7:13 form a thread, ordered by key with numbers
-        by value, and live neighbors inform each other."""
+        Keys that differ only in a final number, such as chat/7:12 and chat/7:13, form a thread.
+        Live neighbors in it inform each other."""
         if not query.strip():
             raise ValueError("empty recall query")
         query.encode()  # A lone surrogate raises a ValueError here, not a TypeError in the binding.

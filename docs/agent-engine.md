@@ -241,12 +241,11 @@ writer. With neither an embedder nor a reader, `recall` is the same as
 `search(text, expanded=True)`. With a reader alone it ranks by words and then
 rereads. `search` results are unchanged.
 
-A thread is the set of keys that share everything up to the last `:`, `/` or
-`#`. `chat/7:12` and `chat/7:13` are in one thread. A key with none of these
-marks has no thread. Neighbors follow the order in which keys were first
-written, not the numbers in them. Only nearby records are checked. Erased or
-invalidated neighbors stop counting at once. A read with `at=` uses the
-neighbors as they stood then.
+A thread is a run of keys that differ only in a final number after `:`, `/` or
+`#`, such as `chat/7:12` and `chat/7:13`. Other keys have no thread. Neighbors
+follow the numbers, so edits and other writers never separate them. Gaps of up
+to seven numbers are skipped. Erased or invalidated neighbors stop counting at
+once. A read with `at=` uses the neighbors as they stood then.
 
 The reader adds time to each query. It did not help on SciFact and NFCorpus,
 which are sets of separate documents. To go without it, pass only

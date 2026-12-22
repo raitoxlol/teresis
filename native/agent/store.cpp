@@ -354,64 +354,32 @@ struct Store::Impl {
         batch(query.data.data(), &row, &v.inverse, 1, dimension, 1 / query.norm, &out);
         return out;
     }
-    // Keys that share everything up to the last separator form a thread, such
-    // as chat/7:12 and chat/7:13. Its lines are ordered by key, numbers by
-    // value, so storage order, edits and other branches never change them.
-    static Bytes thread_of(Bytes k) {
-        const auto at = k.find_last_of(":/#");
-        return at == k.npos ? Bytes{} : k.substr(0, at + 1);
-    }
-    static bool key_before(Bytes a, Bytes b) {
-        const auto digit = [](char c) { return c >= '0' && c <= '9'; };
-        std::size_t i = 0, j = 0;
-        while (i < a.size() && j < b.size()) {
-            if (!digit(a[i]) || !digit(b[j])) {
-                if (a[i] != b[j]) return static_cast<unsigned char>(a[i]) < static_cast<unsigned char>(b[j]);
-                ++i, ++j;
-                continue;
-            }
-            auto number = [&](Bytes s, std::size_t& at) {
-                while (at < s.size() && s[at] == '0') ++at;
-                const auto first = at;
-                while (at < s.size() && digit(s[at])) ++at;
-                return s.substr(first, at - first);
-            };
-            const auto x = number(a, i), y = number(b, j);
-            if (x.size() != y.size()) return x.size() < y.size();
-            if (x != y) return x < y;
+    // Keys that differ only in a final number form a thread, such as chat/7:12
+    // and chat/7:13. Neighbors are looked up by number, so the cost does not
+    // grow with the store, and edits or other writers never separate them.
+    template<class F> void beside(const Branch& branch, Revision rev, const View& view, Id local, int each, F visit) const {
+        const auto own = key(local);
+        const auto cut = own.find_last_of(":/#");
+        if (cut == own.npos) return;
+        const auto home = own.substr(0, cut + 1), digits = own.substr(cut + 1);
+        std::int64_t number = 0;
+        if (digits.empty() || digits.size() > 15) return;
+        for (char c : digits) {
+            if (c < '0' || c > '9') return;
+            number = number * 10 + (c - '0');
         }
-        if ((i < a.size()) != (j < b.size())) return j < b.size();
-        return a < b; // Equal values spelled differently, such as 01 and 1.
-    }
-    // The live lines of the threads that `of` belong to, each in key order.
-    using Threads = std::unordered_map<Bytes, std::vector<Id>>;
-    Threads threads_of(const View& view, const std::vector<Index::Hit>& of) const {
-        Threads out;
-        for (const auto& hit : of)
-            if (const auto home = thread_of(key(hit.first)); !home.empty()) out[home];
-        if (out.empty()) return out;
-        for (std::size_t at = 1; at <= size(); ++at) {
-            const auto id = static_cast<Id>(at);
-            if (!view.contains(id)) continue;
-            if (auto it = out.find(thread_of(key(id))); it != out.end()) it->second.push_back(id);
-        }
-        for (auto& [home, lines] : out)
-            std::sort(lines.begin(), lines.end(), [&](Id a, Id b) { return key_before(key(a), key(b)); });
-        return out;
-    }
-    // Visits up to `each` neighbors of one line on each side.
-    template<class F> void beside(const Threads& threads, Id local, int each, F visit) const {
-        const auto it = threads.find(thread_of(key(local)));
-        if (it == threads.end()) return;
-        const auto& lines = it->second;
-        const auto home = std::lower_bound(lines.begin(), lines.end(), local,
-                                           [&](Id a, Id b) { return key_before(key(a), key(b)); });
-        const auto at = home - lines.begin(), count = static_cast<std::ptrdiff_t>(lines.size());
+        const bool padded = digits.size() > 1 && digits.front() == '0';
+        std::string other;
         for (int side : {-1, 1})
-            for (int step = 1; step <= each; ++step) {
-                const auto next = at + side * step;
-                if (next < 0 || next >= count) break;
-                visit(lines[static_cast<std::size_t>(next)], step, side);
+            for (int step = 1, found = 0; step <= 8 && found < each; ++step) {
+                const auto next = number + side * step;
+                if (next < 0) break;
+                const auto spelled = std::to_string(next);
+                other.assign(home);
+                if (padded && spelled.size() < digits.size()) other.append(digits.size() - spelled.size(), '0');
+                other += spelled;
+                const auto id = ordinal(raw(branch, other, rev));
+                if (id && view.contains(id)) visit(id, ++found, side);
             }
     }
     Id checkpointed = 0;
@@ -1624,7 +1592,9 @@ std::vector<Record> Store::recall(const std::string& branch, const std::string& 
     s.reading([&] {
         records.clear();
         passages.clear();
-        const Pinned pinned(s.branches.at(branch), s.horizon(rev), s.index);
+        const auto& source = s.branches.at(branch);
+        const auto at = s.horizon(rev);
+        const Pinned pinned(source, at, s.index);
         const View& view = pinned;
         const bool semantic = !query.data.empty() && s.dimension;
         require(!semantic || model == s.model, "embedding model mismatch");
@@ -1661,9 +1631,8 @@ std::vector<Record> Store::recall(const std::string& branch, const std::string& 
         // how well each of them matches the question by itself.
         if (share > 0) {
             std::unordered_map<Id, double> vouched;
-            const auto threads = s.threads_of(view, {scores.begin(), scores.end()});
             for (const auto& [id, score] : scores)
-                s.beside(threads, id, 2, [&, from = score](Id other, int distance, int) {
+                s.beside(source, at, view, id, 2, [&, from = score](Id other, int distance, int) {
                     auto& best = vouched[other];
                     best = std::max(best, from / distance);
                 });
@@ -1673,7 +1642,6 @@ std::vector<Record> Store::recall(const std::string& branch, const std::string& 
         std::vector<Index::Hit> hits(scores.begin(), scores.end());
         std::sort(hits.begin(), hits.end(), Impl::better);
         if (hits.size() > std::max(k, reader ? head : 0)) hits.resize(std::max(k, reader ? head : 0));
-        const auto before = reader ? s.threads_of(view, hits) : Impl::Threads{};
         for (const auto& [local, score] : hits) {
             records.push_back(s.record(s.id_at(local)));
             records.back().score = score;
@@ -1681,7 +1649,7 @@ std::vector<Record> Store::recall(const std::string& branch, const std::string& 
             // A reply often makes sense only after the line it answers. Read
             // that line as it stands now, so edits and erasures always apply.
             auto passage = records.back().text;
-            s.beside(before, local, 1, [&](Id other, int, int side) {
+            s.beside(source, at, view, local, 1, [&](Id other, int, int side) {
                 if (side < 0) passage.append("\n").append(clip(s.text(other), 240));
             });
             passages.push_back(std::move(passage));
