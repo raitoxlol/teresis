@@ -1280,6 +1280,55 @@ void scan_words(std::string_view text, bool query, Emit&& emit_word) {
     if (!word.empty()) emit();
 }
 
+// Chinese and Japanese put no spaces between words, so a scanned word can be a
+// whole sentence. Emit such runs as overlapping pairs of characters, and the
+// rest of the word as it is. Splitting a piece again returns the same piece.
+constexpr bool unspaced(std::uint32_t cp) {
+    return (cp >= 0x3005 && cp <= 0x3007) || (cp >= 0x3040 && cp <= 0x30ff) || (cp >= 0x3400 && cp <= 0x4dbf) ||
+           (cp >= 0x4e00 && cp <= 0x9fff) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xff66 && cp <= 0xff9f) ||
+           (cp >= 0x20000 && cp <= 0x323af);
+}
+
+bool lead_unspaced(std::string_view s) {
+    const auto lead = static_cast<unsigned char>(s.empty() ? 0 : s[0]);
+    const std::size_t n = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : 0;
+    if (!n || s.size() < n) return false;
+    std::uint32_t cp = lead & (n == 4 ? 0x07u : 0x0fu);
+    for (std::size_t i = 1; i < n; ++i) cp = (cp << 6) | (static_cast<unsigned char>(s[i]) & 0x3fu);
+    return unspaced(cp);
+}
+
+template <typename Emit>
+void split_unspaced(std::string&& word, Emit&& emit) {
+    // Every character above starts with one of these bytes.
+    if (std::none_of(word.begin(), word.end(), [](char c) { return static_cast<unsigned char>(c) >= 0xe3; })) {
+        emit(std::move(word));
+        return;
+    }
+    const auto next = [&](std::size_t at) {
+        do ++at; while (at < word.size() && (static_cast<unsigned char>(word[at]) & 0xc0) == 0x80);
+        return at;
+    };
+    const auto inside = [&](std::size_t at, std::size_t end) {
+        return lead_unspaced(std::string_view(word).substr(at, end - at));
+    };
+    for (std::size_t at = 0; at < word.size();) {
+        const auto start = at;
+        auto end = next(at);
+        const bool run = inside(at, end);
+        std::size_t previous = start;
+        bool paired = false;
+        for (at = end; at < word.size(); at = end) {
+            end = next(at);
+            if (inside(at, end) != run) break;
+            if (run) emit(word.substr(previous, end - previous));
+            paired = run;
+            previous = at;
+        }
+        if (!paired) emit(word.substr(start, at - start));
+    }
+}
+
 std::vector<std::string> words(std::string_view text, bool query = false) {
     std::vector<std::string> result;
     result.reserve(std::min<std::size_t>(64, text.size() / 4 + 1));
@@ -1610,13 +1659,22 @@ const auto lexical_order = [](const Hit& a, const Hit& b) {
 
 // Shared ranker. The storage adapters supply only statistics, postings and
 // visible source text. Query parsing, feedback and tie breaking stay identical.
-template<class PostingList, class Lookup, class Frequency, class Accumulate,
+// `Pairs` also splits Chinese and Japanese, for indexes that store pairs.
+template<class PostingList, bool Pairs = false, class Lookup, class Frequency, class Accumulate,
          class Content, class Neighbor, class Visible>
 std::vector<Hit> lexical_rank(std::string_view text, std::size_t k, bool stale, bool expand,
                               std::size_t total, std::size_t size, std::size_t sparse_cap,
                               Lookup posting_list, Frequency df_of, Accumulate accumulate,
                               Content content, Neighbor neighbor, Visible visible) {
-    const auto tokens = query_words(text);
+    const auto split = [](std::vector<std::string> list) {
+        if constexpr (Pairs) {
+            std::vector<std::string> out;
+            out.reserve(list.size());
+            for (auto& word : list) split_unspaced(std::move(word), [&](std::string&& w) { out.push_back(std::move(w)); });
+            return out;
+        } else return list;
+    };
+    const auto tokens = split(query_words(text));
     if (tokens.empty()) return {};
     std::unordered_map<std::string, unsigned, StringHash, std::equal_to<>> terms;
     for (const auto& token : tokens)
@@ -1728,11 +1786,14 @@ std::vector<Hit> lexical_rank(std::string_view text, std::size_t k, bool stale, 
         const auto id = ranked[i].id;
         const auto doc_text = content(id);
         sequence.clear();
-        scan_words(doc_text, false, [&](std::string&& w) { sequence.push_back(porter(std::move(w))); });
+        scan_words(doc_text, false, [&](std::string&& w) {
+            if constexpr (Pairs) split_unspaced(std::move(w), [&](std::string&& p) { sequence.push_back(porter(std::move(p))); });
+            else sequence.push_back(porter(std::move(w)));
+        });
         if (i < feedback && total >= 20 && feedback >= 2) {
             const auto weight = std::exp((ranked[i].score - peak) / std::max(1.0f, peak * 0.25f)) /
                                 std::max<std::size_t>(1, sequence.size());
-            for (const auto& term : query_words(doc_text, false)) {
+            for (const auto& term : split(query_words(doc_text, false))) {
                 scan_words(term, false, [&](std::string&& word) {
                     const auto stem = porter(std::move(word));
                     if (stem.size() >= 3 && !terms.contains(stem) && !is_framing_term(stem) &&
@@ -5007,7 +5068,24 @@ std::vector<Hit> EpisodicEngine::search(const std::string& query, std::size_t k,
 
 namespace teresis::agent {
 std::string stem(const std::string& word) { return porter(word); }
-std::vector<std::string> tokenize(std::string_view text) { return words(text); }
+void pieces(std::string word, const std::function<void(std::string&&)>& emit) { split_unspaced(std::move(word), emit); }
+std::size_t unspaced_pieces(std::string_view text) {
+    std::size_t n = 0;
+    scan_words(text, false, [&](std::string&& word) {
+        split_unspaced(std::move(word), [&](std::string&& w) {
+            // A run of n characters gives n - 1 pairs, and a lone one itself.
+            n += lead_unspaced(w);
+        });
+    });
+    return n;
+}
+std::vector<std::string> tokenize(std::string_view text) {
+    std::vector<std::string> out;
+    scan_words(text, false, [&](std::string&& word) {
+        split_unspaced(std::move(word), [&](std::string&& w) { out.push_back(std::move(w)); });
+    });
+    return out;
+}
 
 std::vector<Hit> rank(const Index& index, const View& view,
                       const std::function<std::string_view(teresis::Id)>& content,
@@ -5052,7 +5130,7 @@ std::vector<Hit> rank(const Index& index, const View& view,
         }
         for (auto id : combined) score(id, std::exchange(sums[id], 0));
     };
-    auto result = lexical_rank<List>(text, std::max<std::size_t>(50, k), false, true, total, size, cap,
+    auto result = lexical_rank<List, true>(text, std::max<std::size_t>(50, k), false, true, total, size, cap,
         lookup, frequency,
         accumulate, content, [](auto, int) { return teresis::Id{0}; }, [](auto, bool) { return false; });
     if (result.size() > k) result.resize(k);

@@ -41,6 +41,10 @@ class LocalEncoder:
         self._prefix, self._threads = query_prefix, threads
         self.name = self._model.name
 
+    def understands(self, text: str) -> bool:
+        """False for a mostly Chinese or Japanese text if the vocabulary has few of those characters."""
+        return self._model.understands(text)
+
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         return self._model.encode(list(texts), self._threads)
 

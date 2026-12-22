@@ -27,6 +27,12 @@
 #endif
 
 namespace teresis::agent {
+// From the word index.
+std::vector<std::string> tokenize(std::string_view text);
+std::size_t unspaced_pieces(std::string_view text);
+}
+
+namespace teresis::agent {
 namespace {
 [[noreturn]] void bad(const std::string& why) { throw std::invalid_argument("unsupported model: " + why); }
 
@@ -519,6 +525,7 @@ class Vocabulary {
     }
 public:
     int open = 0, close = 0;
+    std::size_t unspaced = 0;  // Entries in Chinese or Japanese.
     // A token's id is its line number, so the file holds each of `count` ids once.
     // Appends the words to `sample`: moving one to another row changes every vector.
     void load(const std::string& path, std::uint64_t count, std::string& sample) {
@@ -528,6 +535,7 @@ public:
         while (std::getline(in, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             sample.append(line).push_back('\n');
+            unspaced += unspaced_pieces(line) > 0;
             if (!ids_.emplace(line, id++).second) bad("duplicate word in the vocabulary");
         }
         if (ids_.size() != count) bad("vocabulary size");
@@ -816,6 +824,12 @@ Model::~Model() = default;
 const std::string& Model::name() const { return impl_->name; }
 std::size_t Model::dimension() const { return impl_->hidden; }
 bool Model::reads() const { return impl_->head.out == 1; }
+bool Model::understands(std::string_view text) const {
+    // English BERT vocabularies hold under 1,000 of these, Chinese ones over 7,000.
+    if (impl_->words.unspaced >= 3000) return true;
+    const auto total = tokenize(text).size();
+    return unspaced_pieces(text) * 2 <= total;
+}
 std::vector<int> Model::tokens(std::string_view text) const { return impl_->words.split(text, SIZE_MAX); }
 
 std::vector<std::vector<float>> Model::encode(const std::vector<std::string>& texts, std::size_t threads) const {

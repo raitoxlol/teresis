@@ -268,6 +268,11 @@ follow the numbers, so edits and other writers never separate them. Gaps of up
 to seven numbers are skipped. Erased or invalidated neighbors stop counting at
 once. A read with `at=` uses the neighbors as they stood then.
 
+Chinese and Japanese have no spaces, so they are indexed as pairs of
+characters. The built-in models are English and sit out a question that is
+mostly in those languages. Words alone rank it.
+[Measurements](../bench/agent_chinese_japanese.md).
+
 The reader adds time to each query. It did not help on SciFact and NFCorpus,
 which are sets of separate documents. To go without it, pass only
 `embedder=`. See the [method and measurements](../bench/agent_recall.md).

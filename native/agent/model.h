@@ -17,6 +17,10 @@ public:
     std::size_t dimension() const;
     // True for a cross-encoder, which scores a passage against a question.
     bool reads() const;
+    // False when the text is mostly Chinese or Japanese and the vocabulary is
+    // not: the built-in English models know a few hundred of those characters,
+    // while a model for these languages knows thousands.
+    bool understands(std::string_view text) const;
     std::vector<std::vector<float>> encode(const std::vector<std::string>& texts, std::size_t threads = 0) const;
     std::vector<float> score(std::string_view query, const std::vector<std::string>& passages,
                              std::size_t threads = 0) const;

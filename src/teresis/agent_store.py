@@ -92,8 +92,11 @@ class AgentStore:
         db = self._open()
         if self._embedder is None and self._reader is None:
             return self.search(query, k=k, at=at, expanded=True)
+        # A model that cannot read the question would shuffle good word matches.
+        understands = getattr(self._embedder, "understands", None)
+        reader = self._reader if self._reader is not None and self._reader.understands(query) else None
         vector = ()
-        if self._embedder is not None:
+        if self._embedder is not None and (understands is None or understands(query)):
             encode = getattr(self._embedder, "embed_query", self._embedder.embed)
             vectors = encode([query])
             try:
@@ -102,7 +105,7 @@ class AgentStore:
                 vector = [float(n) for n in vectors[0]]
             except (TypeError, OverflowError, LookupError):
                 raise ValueError("invalid query embedding") from None
-        return db.recall(self.branch, query, vector, k, at, self._model, self._reader)
+        return db.recall(self.branch, query, vector, k, at, self._model, reader)
 
     def _save(self, op, request, session, receipt, entries):
         db = self._open()

@@ -75,6 +75,7 @@ void bind_agent(py::module_& m) {
         .def_property_readonly("name", &Model::name)
         .def_property_readonly("dimension", &Model::dimension)
         .def_property_readonly("reads", &Model::reads)
+        .def("understands", [](const Model& model, const py::object& text) { return model.understands(utf8(text)); })
         .def("tokens", [](const Model& model, const py::object& text) {
             const auto given = utf8(text);
             py::gil_scoped_release release;

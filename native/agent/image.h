@@ -45,7 +45,8 @@ enum class Part : unsigned {
     count
 };
 constexpr auto parts = static_cast<unsigned>(Part::count);
-constexpr Bytes image_magic = "TRIX0001";
+// 0002: Chinese and Japanese are stored as pairs of characters.
+constexpr Bytes image_magic = "TRIX0002";
 constexpr std::size_t image_chunk = 1u << 20;
 
 struct ImageHeader {
