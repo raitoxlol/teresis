@@ -6,7 +6,7 @@
 
 - [Teresis overview and installation](https://www.raitox.tech/teresis) shows the Hermes Agent setup on macOS and Linux.
 - [Full text reference](https://www.raitox.tech/teresis/llms-full.txt) covers setup, scope rules, MCP tools, costs and tests.
-- [Teresis 0.8.0 on PyPI](https://pypi.org/project/teresis/0.8.0/) (2026-12-20): run `pip install teresis` in a Python virtual environment. See the [GitHub release](https://github.com/raitoxlol/teresis/releases/tag/v0.8.0).
+- [Teresis 0.8.3 on PyPI](https://pypi.org/project/teresis/0.8.3/) (2026-12-23): run `pip install teresis` in a Python virtual environment. See the [GitHub release](https://github.com/raitoxlol/teresis/releases/tag/v0.8.3).
 - [Hermes marketplace](https://hermesagent.com/marketplace/teresis) lists the community plugin at its own reviewed version.
 - [Teresis on GitHub](https://github.com/raitoxlol/teresis) has the source, license and quickstart.
 
@@ -43,7 +43,7 @@
 
 ## Single-file SQLite architecture
 
-SQLite remains the default in 0.8.0 and on `main`. LoCoMo10 recall_any@5 counts questions with at least one exact gold turn in the top five; compare only within the linked run.
+SQLite remains the default in 0.8.3 and on `main`. LoCoMo10 recall_any@5 counts questions with at least one exact gold turn in the top five; compare only within the linked run.
 
 - Offline hybrid retrieval: SQLite lexical search plus an optional local BGE-small ONNX encoder (`TERESIS_EMBED=fastembed`, CPU, no network). Dense hits later than `vector_deadline_ms` (50 ms) are dropped and the lexical order stands. Benchmark prototype: 1,078 → 1,181 of 1,536 (70.18% → 76.89%); held-out 532 → 587 of 776; median query 9.80 → 10.80 ms; 3 of 1,536 queries fell back. [locomo_hybrid.md](https://github.com/raitoxlol/teresis/blob/main/bench/locomo_hybrid.md)
 - Calibrated production hybrid on `main` and in 0.8.0: 1,125/1,536 (73.24%) → 1,160/1,536 (75.52%) with local BGE-small and cosine background subtraction. This is a separate paired run, not the prototype or a provider comparison. [locomo_hybrid_gap.md](https://github.com/raitoxlol/teresis/blob/main/bench/locomo_hybrid_gap.md)

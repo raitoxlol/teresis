@@ -253,7 +253,7 @@ export const BENCH_FAQ: QA[] = [
     a: 'In the paired production run with local BGE-small, calibrating the SQLite hybrid scores lifted LoCoMo10 recall_any@5 from 73.24% to 75.52% (1,160 of 1,536 questions). The separate 76.89% result is from the benchmark prototype, not the production store.',
   },
   {
-    q: 'Does Teresis 0.8.0 include the mmap engine?',
+    q: 'Does Teresis 0.8.3 include the mmap engine?',
     a: 'Yes. Compatible Linux and Apple Silicon wheels include the opt-in C++20 engine. SQLite remains the default for the CLI, MCP, Hermes and MemoryStore.',
   },
   {

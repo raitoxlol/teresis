@@ -51,7 +51,7 @@ export const FAQ: {q: string; a: string; link?: {label: string; href: string}}[]
   },
   {
     q: 'How do I install Teresis, and is it on PyPI?',
-    a: 'Teresis 0.8.0 is on PyPI. Run `pip install teresis` in a Python virtual environment or `uv tool install teresis` for the CLI. Homebrew and the Hermes catalog can ship different versions.',
+    a: 'Teresis 0.8.3 is on PyPI. Run `pip install teresis` in a Python virtual environment or `uv tool install teresis` for the CLI. Homebrew and the Hermes catalog can ship different versions.',
     link: {label: 'Install the Python library and try a correction', href: `${GUIDE}#python`},
   },
   {
