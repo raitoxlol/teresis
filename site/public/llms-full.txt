@@ -9,6 +9,10 @@ Teresis (AI agent memory) is a free, open-source memory provider for Hermes Agen
 - Latest CLI release https://github.com/raitoxlol/teresis/releases/latest
 - Documentation https://github.com/raitoxlol/teresis/blob/main/docs/guide.md
 
+## What is an alternative to claude-mem?
+
+Teresis keeps the facts your agent chooses to save in one local SQLite database, with no model call on save. claude-mem records sessions by itself and has a model write observations; choose it if you want that. We have not benchmarked the two. https://www.raitox.tech/teresis/claude-mem-alternative
+
 ## What does Teresis cost?
 
 Teresis costs $0 under Apache 2.0, including the Hermes Agent plugin, MCP server, CLI, Python library and Studio UI. It has no paid plan, managed hosting or managed sync. The default configuration needs no API key, model download, GPU or separate database server. Recalled text uses context in the agent's model. Model providers and optional hosted embeddings can charge for their own services.

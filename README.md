@@ -253,6 +253,7 @@ write one SQLite file on your machine, set up with `teresis setup --only claude-
 write observations from them. With Teresis, MCP clients such as Claude Code choose what to save, and
 saving calls no model. Choose claude-mem if you want capture without asking. Choose Teresis if you
 want exact facts you can correct.
+[More on the difference](https://www.raitox.tech/teresis/claude-mem-alternative).
 
 **Is there free agent memory with no account or API key?** Yes. Teresis is Apache 2.0, has no hosted
 tier, and its default search needs no key or model download. Your agent's own model still costs what
@@ -281,6 +282,12 @@ moves encrypted bundles over SSH or as files you copy yourself.
   `fast` extra for NumPy acceleration. Only vector searches load NumPy.
 - No LLM in the loop, so no automatic summarization. The agent decides what is worth keeping, which
   keeps writes deterministic and fast.
+
+## Listing
+
+[![Teresis on Glama](https://glama.ai/mcp/servers/raitoxlol/teresis/badges/score.svg)](https://glama.ai/mcp/servers/raitoxlol/teresis)
+
+Browse the server's tools and checks on [its Glama page](https://glama.ai/mcp/servers/raitoxlol/teresis).
 
 ## Development
 

@@ -138,6 +138,50 @@ export const ANSWERS: AnswerPageData[] = [
     ],
   },
   {
+    slug: 'claude-mem-alternative',
+    label: 'claude-mem alternative',
+    title: 'A claude-mem alternative with no model call on save | Teresis',
+    description: 'Teresis and claude-mem both keep memory on your machine. claude-mem records sessions by itself; Teresis saves the facts your agent chooses and calls no model to do it.',
+    question: 'What is an alternative to claude-mem?',
+    answer: [
+      'Teresis is a free, open-source alternative that keeps the facts your agent chooses to save in one local SQLite database, with no model call on save. If you want every session recorded and summarized without asking, claude-mem is built for that and Teresis is not.',
+      'Teresis costs $0 and works with Claude Code, Codex, Cursor and Hermes Agent. Your assistants still have their own model costs.',
+    ],
+    command: {
+      label: 'Try it beside what you use now',
+      code: `${INSTALL}\n${SETUP_MCP}\nteresis doctor --proof`,
+      note: 'Add \`--dry-run\` to the setup command to preview changes to your client settings. Restart the clients afterwards. Setup does not import claude-mem data.',
+    },
+    how: [
+      {
+        title: 'What gets saved',
+        body: 'claude-mem uses hooks to pass tool activity to a local worker, where a second agent writes observations and a session summary. Over MCP, Teresis saves when the agent calls a memory tool.',
+      },
+      {
+        title: 'When a fact changes',
+        body: 'Give a fact a key, such as \`atlas.port\`. Saving a new value replaces the old one in recall and keeps both in history.',
+      },
+      {
+        title: 'What you need',
+        body: 'claude-mem runs on Node.js and Bun. Teresis needs Python 3.10 or later, and its default search needs no model or API key.',
+      },
+      {
+        title: 'Which to choose',
+        body: 'Choose claude-mem for a running record of your sessions. Choose Teresis for exact decisions you can correct and share between agents.',
+      },
+    ],
+    limits: [
+      'claude-mem details come from its README as read on 2026-12-22. Check the project for current behaviour.',
+      'Teresis cannot remember a fact the agent never saves, and without optional embeddings it can miss a question worded very differently.',
+      'We have not benchmarked Teresis against claude-mem.',
+    ],
+    related: [
+      {label: 'claude-mem on GitHub', href: 'https://github.com/thedotmack/claude-mem'},
+      {label: 'Share memory between Claude Code and Codex', href: 'claude-code-codex-shared-memory'},
+      {label: 'Compare other memory options', href: 'compare'},
+    ],
+  },
+  {
     slug: 'stop-stale-facts',
     label: 'Correct a saved fact',
     title: 'Correct an AI agent’s memory and keep the history | Teresis',
