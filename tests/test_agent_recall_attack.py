@@ -65,8 +65,8 @@ class RecallAttackTests(unittest.TestCase):
         store = self.open()
         self.seed(store)
         store.write("second", [Entry("chat/2", "deploy port")])
+        self.fillers(store)  # Puts chat/2 far from a rewritten chat/1, and counts toward every score.
         before = self.thread(store)
-        self.fillers(store)
         store.write("again", [Entry("chat/1", "which gateway port")])  # Same key, same text.
         self.assertEqual(self.thread(store), before)
 
