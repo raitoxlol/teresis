@@ -252,7 +252,8 @@ with AgentStore("recall.agent", embedder=encoder, reader=reader) as store:
    previous live line of its thread.
 5. It spreads the best 20 over threads. Each result costs the lines within 16
    numbers of it some score. Long texts pay more than short ones, because a
-   short line often needs its neighbors to make sense.
+   short line often needs its neighbors to make sense. However many results are
+   near a line, it loses at most 0.3, so an answer can follow its question.
 6. If the line after a top-3 result is short and already in the best 20, it
    gets fifth place.
 

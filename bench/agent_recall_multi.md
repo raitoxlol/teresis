@@ -68,6 +68,41 @@ Each question has its own store of about 50 sessions, one record per turn, and t
 
 `search` was asked for 20 records here and judged on its first five, like the others.
 
+### An answer next to its question
+
+The spreading rule had a fault. A line paid again for every result near it, so finding a question, and a
+line or two around it, pushed the answer out. In assistant chats and agent sessions the answer is
+usually the next message. The total a line can lose is now at most 0.3, the weight of neighbor support.
+
+An answer to find within eight records, with the default reader (`any@8`, %):
+
+| Questions | BM25 | before | now |
+|---|---:|---:|---:|
+| ShareGPT, long assistant answers (100) | 94.0 | 79.0 | 95.0 |
+| Funes, coding-agent sessions (240) | 46.7 | 51.2 | 51.7 |
+| Pi, coding-agent sessions (100) | – | 57.0 | 57.0 |
+| REALTALK, short chat messages (664) | 55.4 | 73.9 | 74.1 |
+| Coding sessions in Portuguese (36) | 77.8 | 75.0 | 75.0 |
+| Coding sessions in Chinese (100) | 67.0 | 27.0 | 27.0 |
+
+Only the ShareGPT gain is larger than chance (+16, 95% range 10 to 24). The rest did not move. On 320
+LongMemEval questions, the case the spreading rule was made for, every needed session in the top five
+stays at 89.7% with the reader and goes from 84.7% to 84.4% without it. On a separate 100 it goes from 86
+to 85 with the reader.
+
+Read these with care:
+
+- ShareGPT showed the fault, so it is not an unseen test. The two unseen sets, Portuguese and Chinese,
+  neither gained nor lost.
+- We had set out to ship only a gain beyond chance on two agent sets. This has one. It is here as a fix
+  for a fault, not as a general gain in accuracy.
+- A limit of 0.2 scored about the same but let one thread fill every place in an existing test. The
+  test passes at 0.3 and above.
+- Recall in Chinese is poor, far behind BM25. The built-in models are English.
+
+The sets are ShareGPT, Funes, Pi and swe-chat from `huggingface/recall-eval` at `d2ae06c`, and REALTALK,
+with the 664 of 728 questions whose evidence could be matched to messages.
+
 ## The rule, exactly
 
 This is the next-line rule as first added, before the 600-byte limit.
