@@ -2,9 +2,15 @@ import hashlib
 import io
 import json
 import math
+import os
 import random
+import shutil
 import struct
+import subprocess
+import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -220,6 +226,365 @@ class ModelTests(unittest.TestCase):
             agent_models.load(self.root / "absent")
 
 
+# Loads each folder it is given, in a process of its own, so a crash, a hang or a
+# runaway allocation fails one test and not the whole run.
+CHILD = """
+import json, sys
+try:
+    import resource
+    resource.setrlimit(resource.RLIMIT_AS, (1 << 31, 1 << 31))
+except (ImportError, ValueError, OSError):
+    pass
+from teresis._mmap_native import AgentModel
+for line in sys.stdin:
+    folder, use = json.loads(line)
+    try:
+        model = AgentModel(folder)
+        if use:
+            if model.reads:
+                model.score("what port?", ["the port is 80", "red"])
+            else:
+                model.encode(["the red port", ""])
+        outcome = "loaded"
+    except ValueError as error:
+        outcome = "ValueError: " + str(error)
+    except BaseException as error:
+        outcome = "other error: " + type(error).__name__ + ": " + str(error)
+    print(json.dumps(outcome), flush=True)
+"""
+REFUSED = "ValueError: unsupported model"
+QUERY = "bert.encoder.layer.0.attention.self.query.weight"
+
+
+class HostileModelTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.count = 0
+        self.tensors = {}
+        for role in ("reader", "encoder"):
+            write_model(self.root / role, scoring=role == "reader")
+
+    def copy(self, role="reader"):
+        self.count += 1
+        folder = self.root / f"case{self.count}"
+        shutil.copytree(self.root / role, folder)
+        return folder
+
+    def having(self, name, content, role="reader"):
+        """A good folder with one file replaced."""
+        folder = self.copy(role)
+        (folder / name).parent.mkdir(exist_ok=True)
+        (folder / name).write_bytes(content.encode() if isinstance(content, str) else content)
+        return folder
+
+    def parts(self, role="reader"):
+        raw = (self.root / role / "model.safetensors").read_bytes()
+        end = 8 + struct.unpack("<Q", raw[:8])[0]
+        return raw[8:end].decode().rstrip(), raw[end:]
+
+    def weights(self, header, body, role="reader"):
+        text = (header if isinstance(header, str) else json.dumps(header)).encode()
+        text += b" " * (-len(text) % 8)
+        return self.having("model.safetensors", struct.pack("<Q", len(text)) + text + body, role)
+
+    def edited(self, change, role="reader"):
+        """change(header, body) edits the header in place and may return a new body."""
+        text, body = self.parts(role)
+        header = json.loads(text)
+        changed = change(header, body)
+        return self.weights(header, body if changed is None else changed, role)
+
+    def filled(self, values, role="reader"):
+        """values maps a tensor name to {position: number}, or to one number for all of it."""
+        def change(header, body):
+            body = bytearray(body)
+            for name, new in values.items():
+                first, last = header[name]["data_offsets"]
+                if not isinstance(new, dict):
+                    new = dict.fromkeys(range((last - first) // 4), new)
+                for i, value in new.items():
+                    struct.pack_into("<f", body, first + i % ((last - first) // 4) * 4, value)
+            return bytes(body)
+        return self.edited(change, role)
+
+    def config(self, key, raw, role="reader"):
+        """config.json with one value written exactly as given. None removes the key."""
+        values = json.loads((self.root / role / "config.json").read_text())
+        values.pop(key, None)
+        items = [f"{json.dumps(k)}: {json.dumps(v)}" for k, v in values.items()]
+        if raw is not None:
+            items.append(f"{json.dumps(key)}: {raw}")
+        return self.having("config.json", "{" + ", ".join(items) + "}", role)
+
+    def outcomes(self, folders, use=False):
+        jobs = "".join(json.dumps([str(f), use]) + "\n" for f in folders)
+        source = str(Path(agent_models.__file__).resolve().parent.parent)
+        try:
+            done = subprocess.run([sys.executable, "-c", CHILD], input=jobs.encode(), capture_output=True,
+                                  timeout=30, env={**os.environ, "PYTHONPATH": source})
+            printed, ending = done.stdout, f"the process died with code {done.returncode}: {done.stderr[-300:]!r}"
+        except subprocess.TimeoutExpired as expired:
+            printed, ending = expired.stdout or b"", "the process hung"
+        out = [json.loads(line) for line in printed.splitlines()]
+        if len(out) < len(folders):
+            out += [ending] + ["not run"] * (len(folders) - len(out) - 1)
+        return out
+
+    def assert_outcomes(self, cases, expected=REFUSED, use=False):
+        """cases is a list of (label, folder)."""
+        for (label, _), outcome in zip(cases, self.outcomes([f for _, f in cases], use), strict=True):
+            with self.subTest(label):
+                self.assertTrue(outcome.startswith(expected), outcome[:400])
+
+    def test_vocabulary_has_one_line_per_id_and_no_duplicates(self):
+        def lines(words):
+            return "".join(w + "\n" for w in words)
+
+        bad = {
+            "duplicates appended": lines(WORDS + ["the"] * 50),
+            "one duplicate appended": lines(WORDS + ["ss"]),
+            "word replaced by a duplicate": lines(WORDS[:-1] + ["the"]),
+            "special token twice": lines(WORDS[:-1] + ["[CLS]"]),
+            "one line short": lines(WORDS[:-1]),
+            "one line long": lines(WORDS + ["extra"]),
+            "only the special tokens": lines(WORDS[:4]),
+            "empty": "",
+        }
+        for token in ("[UNK]", "[CLS]", "[SEP]"):
+            bad["no " + token] = lines(["other" if w == token else w for w in WORDS])
+        for end in range(0, len(lines(WORDS[:-1])), 5):
+            bad[f"cut at byte {end}"] = lines(WORDS)[:end]
+        self.assert_outcomes([(label, self.having("vocab.txt", text)) for label, text in bad.items()])
+        self.assert_outcomes([(label, self.having("vocab.txt", text)) for label, text in (
+            ("windows line ends", lines(WORDS).replace("\n", "\r\n")),
+            ("no final newline", lines(WORDS)[:-1]))], "loaded", use=True)
+
+    def test_layer_norm_eps_is_a_whole_finite_positive_number(self):
+        bad = ["1e999", "1e39", "1e-999", "0", "-0.0", "-1e-12", "-1", "NaN", "nan", "Infinity", "inf", "-inf",
+               "1e-12x", "1e-12.5", "1e", "0x1p-3", "abc", '"abc"', '"1e-12"', "true", "null", "[1e-12]",
+               '{"a": 1}', ""]
+        self.assert_outcomes([(raw, self.config("layer_norm_eps", raw)) for raw in bad])
+        self.assert_outcomes([(raw, self.config("layer_norm_eps", raw))
+                              for raw in (None, "1e-12", "1e-05", "0.00001", "1E-6")], "loaded", use=True)
+
+    def test_absurd_dimensions(self):
+        keys = ("hidden_size", "num_attention_heads", "intermediate_size", "num_hidden_layers", "vocab_size",
+                "max_position_embeddings")
+        values = ("0", "-1", "-8", "1000000000", "100000000000000", str(2 ** 32 + 8), str(2 ** 64 + 8),
+                  "1" + "0" * 400, "8.5", "1e3", '"8"', "[8]", "true", "null", "", None)
+        cases = [(f"{key} = {str(raw)[:30]}", self.config(key, raw)) for key in keys for raw in values]
+        cases += [(f"layers = {n}", self.config("num_hidden_layers", str(n))) for n in (3, 48, 49)]
+        self.assert_outcomes(cases)
+
+    def test_json_that_is_not_json(self):
+        good = (self.root / "reader" / "config.json").read_text()
+        body = good[:-1]
+        deep = 100_000
+        bad = {f"cut at byte {end}": good[:end] for end in range(len(good))}
+        bad.update({
+            "not an object": "[1]",
+            "text after": good + "x",
+            "brace after": good + "}",
+            "second object": good + "{}",
+            "nul after": good + "\0",
+            "trailing comma": body + ",}",
+            "duplicate key": body + ', "hidden_size": 8}',
+            "duplicate unused key": body + ', "a": 1, "a": 2}',
+            "unknown escape": body + r', "a": "\q"}',
+            "short unicode escape": body + r', "a": "\u12"}',
+            "bad unicode escape": body + r', "a": "\u12G4"}',
+            "escape at the end": body + ', "a": "\\',
+            "bare word": body + ', "a": bogus}',
+            "square closed by brace": body + ', "a": [1}}',
+            "brace closed by square": body + ', "a": {"b": 1]}',
+            "deep arrays": body + ', "a": ' + "[" * deep + "]" * deep + "}",
+            "deep objects": body + ', "a": ' + '{"a":' * deep + "1" + "}" * deep + "}",
+            "deep and never closed": body + ', "a": ' + "[" * 2_000_000,
+            "deep from the start": "[" * 2_000_000,
+        })
+        self.assert_outcomes([(label, self.having("config.json", text)) for label, text in bad.items()])
+        nested = body + r', "id2label": {"0": "A\n\"\\\/\u00e9"}, "a": [[1, -2.5e-3], {"b": null}, false]}'
+        self.assert_outcomes([("ordinary nesting and escapes", self.having("config.json", nested))],
+                             "loaded", use=True)
+
+    def test_optional_files_are_checked_too(self):
+        deep = "[" * 100_000 + "]" * 100_000
+        for name, good in (("tokenizer_config.json", '{"do_lower_case": true, "a": {"b": [1]}}'),
+                           ("1_Pooling/config.json", '{"word_embedding_dimension": 8, "pooling_mode_mean_tokens": true}')):
+            with self.subTest(name):
+                bad = {f"cut at byte {end}": good[:end] for end in range(1, len(good))}
+                bad.update({"text after": good + "x", "not an object": "[1]", "duplicate key": good[:-1] + ', "z": 1, "z": 2}',
+                            "deep": good[:-1] + ', "z": ' + deep + "}"})
+                self.assert_outcomes([(label, self.having(name, text, "encoder")) for label, text in bad.items()])
+                self.assert_outcomes([("good", self.having(name, good, "encoder"))], "loaded", use=True)
+
+    def test_damaged_weight_files(self):
+        raw = (self.root / "reader" / "model.safetensors").read_bytes()
+        end = 8 + struct.unpack("<Q", raw[:8])[0]
+        cuts = [0, 1, 7, 8, 9, 10, end // 4, end // 2, end - 9, end - 1, end, end + 1, end + 3,
+                (end + len(raw)) // 2, len(raw) - 4, len(raw) - 1]
+        cases = [(f"cut at byte {n}", self.having("model.safetensors", raw[:n])) for n in cuts]
+        cases += [(f"header length {n}", self.having("model.safetensors", struct.pack("<Q", n) + raw[8:]))
+                  for n in (0, 1, len(raw) - 7, 1 << 32, (1 << 64) - 1, (1 << 64) - 8)]
+        text, body = self.parts()
+        metadata = '{"__metadata__": {"format": "pt"}, '
+        cases += [(label, self.weights(header, body)) for label, header in (
+            ("text after the header", text + "x"),
+            ("second object after the header", text + "{}"),
+            ("duplicate tensor", text[:-1] + f', "{QUERY}": {json.dumps(json.loads(text)[QUERY])}}}'),
+            ("duplicate field", text.replace('"dtype": "F32"', '"dtype": "F32", "dtype": "F32"', 1)),
+            ("unknown escape", metadata.replace('"pt"', r'"\q"') + text[1:]),
+            ("deep metadata", '{"__metadata__": ' + "[" * 100_000 + "]" * 100_000 + ", " + text[1:]),
+            ("entry that is not an object", text[:-1] + ', "extra": 5}'),
+        )]
+        self.assert_outcomes(cases)
+        self.assert_outcomes([("metadata", self.weights(metadata + text[1:], body))], "loaded", use=True)
+
+    def test_tensor_shapes_and_offsets(self):
+        def field(name, key, value):
+            def change(header, body):
+                header[name][key] = value(header[name][key]) if callable(value) else value
+            return self.edited(change)
+
+        cases = []
+        for label, value in (
+                ("negative", lambda s: [-s[0], s[1]]), ("both negative", lambda s: [-n for n in s]),
+                ("a string", "8, 8"), ("strings", ["8", "8"]), ("an object", {"8": 8}), ("a number", 8),
+                ("nested", [[8, 8]]), ("floats", [8.5, 8]), ("empty", []), ("zero", [0, 8]),
+                ("huge", [1 << 28, 1 << 28]), ("overflowing", [1 << 32, 1 << 32]), ("enormous", [10 ** 30, 8]),
+                ("wrapping", [(1 << 64) + 8, 8]), ("many", [1 << 14] * 20), ("extra rank", [8, 8, 1])):
+            cases.append(("shape " + label, field(QUERY, "shape", value)))
+        for label, value in (
+                ("negative", lambda o: [-o[0], o[1]]), ("negative end", lambda o: [o[0], -o[1]]),
+                ("a string", lambda o: f"{o[0]}, {o[1]}"), ("strings", lambda o: [str(n) for n in o]),
+                ("an object", lambda o: {str(o[0]): o[1]}), ("floats", lambda o: [o[0] + 0.5, o[1]]),
+                ("reversed", lambda o: o[::-1]), ("one", lambda o: o[:1]), ("three", lambda o: o + [o[1]]),
+                ("past the data", lambda o: [1 << 40, (1 << 40) + o[1] - o[0]]),
+                ("overflowing", lambda o: [(1 << 64) + o[0], (1 << 64) + o[1]]), ("missing", None)):
+            cases.append(("offsets " + label, field(QUERY, "data_offsets", value)))
+
+        def add(offsets, data=8, dtype="I64"):
+            def change(header, body):
+                header["extra"] = dict(dtype=dtype, shape=[1], data_offsets=[
+                    n + len(body) if n >= 0 else header[QUERY]["data_offsets"][0] - n - 1 for n in offsets])
+                return body + bytes(data)
+            return self.edited(change)
+
+        def raw_extra(offsets):
+            def change(header, body):
+                header["extra"] = dict(dtype="I64", shape=[1], data_offsets=offsets)
+            return self.edited(change)
+
+        def share_between_layers(header, body):
+            header[QUERY.replace("layer.0", "layer.1")]["data_offsets"] = header[QUERY]["data_offsets"]
+
+        def overlap_by_one_value(header, body):
+            first, last = header["classifier.weight"]["data_offsets"]
+            header["classifier.weight"]["data_offsets"] = [first - 4, last - 4]
+
+        def two_unused(header, body):
+            for name, first in (("extra", 0), ("other", 4)):
+                header[name] = dict(dtype="I64", shape=[1], data_offsets=[len(body) + first, len(body) + first + 8])
+            return body + bytes(16)
+
+        cases += [
+            ("two layers on the same data", self.edited(share_between_layers)),
+            ("overlap by one value", self.edited(overlap_by_one_value)),
+            ("two unused tensors overlap", self.edited(two_unused)),
+            ("unused tensor inside a used one", add([-1, -9])),
+            ("unused tensor ends past the data", add([0, 16])),
+            ("unused tensor far outside", raw_extra([1 << 40, (1 << 40) + 8])),
+            ("unused tensor overflowing", raw_extra([0, 10 ** 30])),
+            ("unused tensor negative", raw_extra([-8, 0])),
+            ("unused tensor offsets not an array", raw_extra("0, 8")),
+        ]
+        self.assert_outcomes(cases)
+        self.assert_outcomes([("unused tensor of another type", add([0, 8]))], "loaded", use=True)
+
+    def test_weights_that_are_not_finite(self):
+        cases = []
+        for name in ("bert.embeddings.word_embeddings.weight", "bert.embeddings.position_embeddings.weight",
+                     "bert.embeddings.token_type_embeddings.weight", "bert.embeddings.LayerNorm.weight",
+                     QUERY, "bert.encoder.layer.1.output.dense.bias", "bert.pooler.dense.weight",
+                     "classifier.weight", "classifier.bias"):
+            for position, value in ((0, math.nan), (-1, math.inf), (-1, -math.inf)):
+                cases.append((f"{name} {value}", self.filled({name: {position: value}})))
+        self.assert_outcomes(cases)
+
+    def test_huge_finite_weights_never_give_a_non_finite_answer(self):
+        last = f"encoder.layer.{LAYERS - 1}.output.LayerNorm"
+        cases = [
+            ("score", self.filled({"bert.pooler.dense.bias": 3e38, "classifier.weight": 3e38})),
+            ("encode", self.filled({last + ".weight": 3e38, last + ".bias": 3e38}, "encoder")),
+        ]
+        self.assert_outcomes(cases, "ValueError", use=True)
+
+    def test_only_regular_files_are_read(self):
+        def replace(name, make):
+            folder = self.copy("encoder")
+            path = folder / name
+            path.parent.mkdir(exist_ok=True)
+            path.unlink(missing_ok=True)
+            make(path)
+            return folder
+
+        kinds = {"directory": Path.mkdir, "endless device": lambda p: p.symlink_to("/dev/zero"),
+                 "empty device": lambda p: p.symlink_to("/dev/null")}
+        if hasattr(os, "mkfifo"):
+            kinds["pipe"] = os.mkfifo
+        for name in ("config.json", "vocab.txt", "model.safetensors", "tokenizer_config.json",
+                     "1_Pooling/config.json"):
+            for kind, make in kinds.items():
+                # One process each: a hang on one must not hide the next.
+                self.assert_outcomes([(f"{kind} as {name}", replace(name, make))])
+
+    def test_links_to_regular_files_are_followed(self):
+        folder = self.root / "linked"
+        folder.mkdir()
+        for name in ("config.json", "vocab.txt", "model.safetensors"):
+            (folder / name).symlink_to(self.root / "reader" / name)
+        self.assert_outcomes([("links", folder)], "loaded", use=True)
+
+    def test_text_files_have_a_size_limit(self):
+        padding = " " * (64 << 20)
+        good = (self.root / "encoder" / "config.json").read_text()
+        cases = [
+            ("config.json", self.having("config.json", good + padding, "encoder")),
+            ("vocab.txt", self.having("vocab.txt", "\n".join(WORDS[:-1] + ["x" * (64 << 20)]) + "\n", "encoder")),
+            ("tokenizer_config.json", self.having("tokenizer_config.json", "{" + padding + "}", "encoder")),
+            ("1_Pooling/config.json", self.having("1_Pooling/config.json", "{" + padding + "}", "encoder")),
+        ]
+        for case in cases:
+            self.assert_outcomes([case])
+
+    def test_empty_and_enormous_text(self):
+        reader = AgentModel(str(self.root / "reader"))
+        encoder = AgentModel(str(self.root / "encoder"))
+        texts = ["", " \t\r\n", "\0", "?" * 100_000, "red " * 500_000, "x" * 4_000_000,
+                 "\u0301\u200b\ufffd\U0010ffff\U0001f600 中" * 1000]
+        self.assertEqual(reader.tokens(""), [])
+        self.assertEqual(len(reader.tokens("red " * 500_000)), 500_000)
+        for token in (t for text in texts for t in reader.tokens(text)):
+            self.assertIn(token, range(len(WORDS)))
+        self.assertEqual(reader.score("port", []), [])
+        self.assertEqual(encoder.encode([]), [])
+        for query in ("", "red " * 500_000):
+            scores = reader.score(query, texts)
+            self.assertEqual(len(scores), len(texts))
+            self.assertTrue(all(map(math.isfinite, scores)))
+        for vector in encoder.encode(texts):
+            self.assertAlmostEqual(sum(v * v for v in vector), 1, places=4)
+
+    def test_names_of_stored_vectors_do_not_change(self):
+        # Journals keep this name. Fixed weights, so it is the same on every machine.
+        def change(header, body):
+            return struct.pack(f"<{len(body) // 4}f", *((i % 97 - 48) / 64 for i in range(len(body) // 4)))
+
+        self.assertEqual(AgentModel(str(self.edited(change))).name, "native:bert-2x8:946cd68ca6e9306c")
+
+
 class Words:
     """Places a text by which of a few topics it mentions."""
     name = "test:topics"
@@ -295,6 +660,409 @@ class RecallTests(unittest.TestCase):
                 s.recall("  ")
         with AgentStore(self.path, reader=self.reader) as again:
             self.assertEqual([(h.key, h.score) for h in again.recall("port", k=60)], [(h.key, h.score) for h in hits])
+
+
+class Fixed(Words):
+    """Stores ordinary vectors and answers queries with whatever it was given."""
+
+    def __init__(self, answer):
+        self.answer = answer
+
+    def embed_query(self, texts):
+        return [self.answer]
+
+
+class HostileRecallTests(unittest.TestCase):
+    MODES = ("words", "embedder", "reader", "both")
+    KS = (0, 1, 19, 20, 21, 50, 51, 10000)
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        write_model(self.root / "reader", scoring=True)
+        self.reader = AgentModel(str(self.root / "reader"))
+
+    def open(self, name, mode, **options):
+        if mode in ("embedder", "both"):
+            options.setdefault("embedder", Words())
+        if mode in ("reader", "both"):
+            options.setdefault("reader", self.reader)
+        store = AgentStore(self.root / f"{name}.agent", **options)
+        self.addCleanup(store.close)
+        return store
+
+    def check(self, hits, k):
+        self.assertLessEqual(len(hits), k)
+        keys = [h.key for h in hits]
+        self.assertEqual(len(set(keys)), len(keys))
+        scores = [h.score for h in hits]
+        self.assertTrue(all(map(math.isfinite, scores)), scores)
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        return [(h.key, h.text, h.score) for h in hits]
+
+    def recall(self, store, query="port", k=5, **options):
+        return self.check(store.recall(query, k=k, **options), k)
+
+    def assertSame(self, left, right):
+        self.assertEqual([r[:2] for r in left], [r[:2] for r in right])
+        for a, b in zip(left, right):
+            self.assertAlmostEqual(a[2], b[2], places=6)
+
+    def test_every_k_with_equal_scores(self):
+        for mode in self.MODES:
+            with self.subTest(mode=mode):
+                store = self.open(mode, mode)
+                for k in self.KS:
+                    self.assertEqual(store.recall("port", k=k), [])
+                # Sixty records that cannot be told apart, then a few that can.
+                store.write("a", [Entry(f"same{i}", "port") for i in range(60)])
+                store.write("b", [Entry(f"other{i}", "port " + "blue " * i) for i in range(1, 6)])
+                first = {}
+                for k in self.KS:
+                    first[k] = self.recall(store, k=k)
+                    self.assertEqual(len(first[k]), min(k, 65))
+                    self.assertEqual(self.recall(store, k=k), first[k])
+                store.checkpoint()
+                store.index()
+                store.close()
+                again = self.open(mode, mode)
+                for k in self.KS:
+                    self.assertEqual(self.recall(again, k=k), first[k])
+                again.compact(keep_revisions=1)
+                for k in self.KS:
+                    self.assertSame(self.recall(again, k=k), first[k])
+
+    def test_k_zero_fails_like_any_other_k(self):
+        class Renamed(Words):
+            name = "test:other"
+
+        seeded = self.open("x", "both")
+        seeded.write("a", [Entry("k", "port")])
+        seeded.write("b", [Entry("k2", "port")])
+        seeded.compact(keep_revisions=1)
+        cases = [("branch", mode, dict(branch="nowhere"), {}) for mode in self.MODES]
+        cases += [("future", mode, {}, dict(at=1000)) for mode in self.MODES]
+        cases += [("expired", mode, {}, dict(at=1)) for mode in self.MODES]
+        cases += [("model", "embedder", dict(embedder=Renamed()), {}),
+                  ("short", "embedder", dict(embedder=Fixed([1.0, 0.0])), {}),
+                  ("nan", "both", dict(embedder=Fixed([math.nan] * 5)), {}),
+                  ("empty", "embedder", dict(embedder=Fixed([])), {})]
+        for name, mode, opening, options in cases:
+            with self.subTest(case=name, mode=mode):
+                store = self.open("x", mode, **opening)
+                raised = []
+                for k in (5, 0):
+                    with self.assertRaises((ValueError, IndexError)) as caught:
+                        store.recall("port", k=k, **options)
+                    raised.append(type(caught.exception))
+                self.assertEqual(raised[1], raised[0])
+                if name != "branch":
+                    self.assertIs(raised[0], ValueError)
+        for mode in self.MODES:
+            store = self.open("x", mode)
+            self.assertEqual(store.recall("port", k=0), [])
+            store.close()
+            for k in (0, 5):
+                with self.subTest(closed=mode, k=k), self.assertRaisesRegex(RuntimeError, "closed"):
+                    store.recall("port", k=k)
+
+    def test_bad_query_text(self):
+        for mode in self.MODES:
+            store = self.open(mode, mode)
+            store.write("a", [Entry("k", "port"), Entry("k2", "the port")])
+            for query in ("", " ", "\t\r\n", "\u3000\u00a0\u2028", "\ud800", "port \udfff", "\udc80port",
+                          "\ud83d\ude00"):
+                for k in (0, 5):
+                    with self.subTest(mode=mode, query=ascii(query), k=k), self.assertRaises(ValueError):
+                        store.recall(query, k=k)
+            self.assertEqual(len(self.recall(store)), 2)
+
+    def test_hostile_query_vectors(self):
+        seeded = self.open("x", "embedder")
+        seeded.write("a", [Entry("p", "port"), Entry("d", "deploy port"), Entry("l", "lunch port"),
+                           Entry("c", "color port")])
+
+        def ask(vector, mode):
+            return self.recall(self.open("x", mode, embedder=Fixed(vector)), k=10)
+
+        unit = [0.0, 1.0, 1.0, 0.0, 0.0]
+        for mode in ("embedder", "both"):
+            expected = ask(unit, mode)
+            # The same direction is the same question, from denormal to nearly the largest float.
+            for scale in (2.0 ** -140, 2.0 ** -100, 2.0 ** 100, 2.0 ** 127):
+                with self.subTest(mode=mode, scale=scale):
+                    self.assertEqual(ask([v * scale for v in unit], mode), expected)
+            bad = {"nan": [math.nan] * 5, "one nan": [1.0, math.nan, 0, 0, 0], "inf": [math.inf, 0, 0, 0, 0],
+                   "-inf": [1.0, -math.inf, 0, 0, 0], "zero": [0.0] * 5, "negative zero": [-0.0] * 5,
+                   "empty": [], "short": [1.0] * 4, "long": [1.0] * 6, "enormous": [1.0] * 20000}
+            for name, vector in bad.items():
+                with self.subTest(mode=mode, vector=name), self.assertRaises(ValueError):
+                    ask(vector, mode)
+            for name, vector in (("1e300", [1e300, 0, 0, 0, 0]), ("1e39", [1e39] * 5),
+                                 ("big int", [10 ** 400, 0, 0, 0, 0]), ("1e-320", [1e-320] * 5),
+                                 ("mixed", [3e38, 1e-45, -3e38, 0, 0])):
+                with self.subTest(mode=mode, vector=name):
+                    try:
+                        ask(vector, mode)
+                    except ValueError:
+                        pass
+        for count in (0, 2):
+            class Many(Words):
+                def embed_query(self, texts):
+                    return [unit] * count
+
+            with self.subTest(vectors=count), self.assertRaises(ValueError):
+                self.open("x", "embedder", embedder=Many()).recall("port")
+
+    def test_reader_with_impossible_weights_never_leaks_them(self):
+        for name, value in (("nan", math.nan), ("inf", math.inf), ("overflow", 3e38)):
+            folder = self.root / name
+            write_model(folder, scoring=True)
+            weights = folder / "model.safetensors"
+            data = bytearray(weights.read_bytes())
+            start = 8 + struct.unpack_from("<Q", data)[0]
+            header = json.loads(data[8:start])
+            for tensor in ("classifier.weight", "classifier.bias"):
+                low, high = header[tensor]["data_offsets"]
+                data[start + low:start + high] = struct.pack("<f", value) * ((high - low) // 4)
+            weights.write_bytes(data)
+            for mode in ("reader", "both"):
+                with self.subTest(weights=name, mode=mode):
+                    try:
+                        store = self.open(f"{name}-{mode}", mode, reader=AgentModel(str(folder)))
+                        store.write("a", [Entry(f"k{i}", f"port {i}") for i in range(25)])
+                        hits = store.recall("port", k=25)
+                    except Exception:
+                        continue  # Refusing the model is right. Which error is the loader's business.
+                    self.assertEqual(len(self.check(hits, 25)), 25)
+
+    def test_enormous_texts_finish_quickly(self):
+        size = 1 << 20
+        texts = {"spaced": "port " * (size // 5), "solid": "x" * size, "wide": "中" * (size // 3),
+                 "marks": "e" + "\u0301" * (size // 2), "punctuation": "?" * size,
+                 "many": " ".join(f"w{i}" for i in range(150000))}
+        for mode in self.MODES:
+            with self.subTest(mode=mode):
+                store = self.open(mode, mode)
+                store.write("a", [Entry(f"t/{name}", text) for name, text in texts.items()])
+                started = time.monotonic()
+                hits = self.recall(store, "port", k=10)
+                self.assertIn("t/spaced", [h[0] for h in hits])
+                for name, text in texts.items():
+                    with self.subTest(query=name):
+                        for key, found, _ in self.recall(store, text, k=10):
+                            self.assertEqual(found, texts[key[2:]])
+                self.assertLess(time.monotonic() - started, 30)
+
+    def test_odd_unicode_comes_back_unchanged(self):
+        texts = {"nul": "port\0red", "marks": "cafe\u0301 port z\u0351\u0352\u0353", "cjk": "中文 port 港口",
+                 "emoji": "port 👩‍👩‍👧 🇳🇿", "rtl": "port \u202eמערכת مرحبا\u202c", "odd": "port \ufffd\uffff\U0010ffff"}
+        keys = {name: f"{text.replace(chr(0), '')}/{name}" for name, text in texts.items()}
+        for mode in self.MODES:
+            with self.subTest(mode=mode):
+                store = self.open(mode, mode)
+                store.write("a", [Entry(keys[n], t) for n, t in texts.items()])
+                written = {keys[n]: t for n, t in texts.items()}
+                for query in ["port", *texts.values(), "\0", "port\0", "\u0301", "👩", "\u202e", "中"]:
+                    with self.subTest(query=ascii(query)):
+                        try:
+                            hits = self.recall(store, query, k=10)
+                        except ValueError:
+                            self.assertIn("\0", query)
+                            continue
+                        for key, text, _ in hits:
+                            self.assertEqual(text, written[key])
+                self.assertEqual({h[0] for h in self.recall(store, "port", k=10)} - {keys["nul"]},
+                                 set(written) - {keys["nul"]})
+                for request, key, text in (("key", "\ud800", "port"), ("text", "s", "port \ud800")):
+                    with self.subTest(surrogate=request), self.assertRaises((ValueError, TypeError)):
+                        store.write(request, [Entry(key, text)])
+                with self.assertRaises(ValueError):
+                    store.write("nul-key", [Entry("a\0b", "port")])
+                self.assertEqual(len(self.recall(store, "port", k=100)), len(texts))
+
+    def test_separator_keys_do_not_join_unrelated_groups(self):
+        lone = [":", "::", "/", "///", "#", "a/", "b/", "a#b:", "x" * 4096, "y" * 4095 + "/", "plain"]
+        for mode in self.MODES:
+            with self.subTest(mode=mode):
+                store = self.open(mode, mode)
+                store.write("a", [Entry(f"old/{i}", "lunch") for i in range(20)])
+                entries = []
+                for i, key in enumerate(lone):
+                    # A strong match of another group sits right beside each one.
+                    entries += [Entry(f"strong{i}:1", "which gateway port"), Entry(key, "deploy port")]
+                store.write("b", entries + [Entry("chat/1", "which gateway port"), Entry("chat/2", "deploy port")])
+                hits = self.recall(store, "gateway port", k=100)
+                scores = {key: score for key, _, score in hits}
+                self.assertLessEqual(set(lone), set(scores))
+                if mode == "embedder":
+                    for key in lone:
+                        self.assertAlmostEqual(scores[key], scores["plain"], places=6, msg=key[:20])
+                    self.assertGreater(scores["chat/2"], scores["plain"])
+
+    def test_old_revisions_forks_merge_and_compaction(self):
+        for mode in self.MODES:
+            with self.subTest(mode=mode):
+                main = self.open(mode, mode)
+                first = main.write("a", [Entry("chat/1", "red port"), Entry("chat/2", "the port is 80"),
+                                         Entry("solo", "blue port")])
+                then = self.recall(main)
+                main.fork("f", "child")
+                main.fork("g", "sibling")
+                child = self.open(mode, mode, branch="child")
+                sibling = self.open(mode, mode, branch="sibling")
+                sibling.write("s", [Entry("sibling", "port port")])
+                main.write("b", [Entry("chat/1", erase=True), Entry("late", "port")])
+                self.assertSame(self.recall(main, at=first.revision), then)
+                self.assertSame(self.recall(child), then)
+                self.assertEqual({h[0] for h in self.recall(main)}, {"chat/2", "solo", "late"})
+                self.assertEqual({h[0] for h in self.recall(sibling)}, {"chat/1", "chat/2", "solo", "sibling"})
+                child.write("c", [Entry("mine", "port what")])
+                self.assertEqual({h[0] for h in self.recall(child)}, {"chat/1", "chat/2", "solo", "mine"})
+                merged = main.merge("m", "child")
+                live = self.recall(main)
+                self.assertEqual({h[0] for h in live}, {"chat/2", "solo", "late", "mine"})
+
+                main.compact(keep_revisions=1)
+                self.assertSame(self.recall(main), live)
+                self.assertSame(self.recall(main, at=merged.revision), live)
+                for handle in (main, self.open(mode, mode)):
+                    for k in (0, 5):
+                        with self.subTest(k=k), self.assertRaisesRegex(ValueError, "expired"):
+                            handle.recall("port", k=k, at=first.revision)
+
+    def test_a_handle_left_stale_by_compaction_never_returns_erased_text(self):
+        for mode in self.MODES:
+            with self.subTest(mode=mode):
+                stale = self.open(mode, mode)
+                stale.write("a", [Entry("secret/1", "port secret"), Entry("secret/2", "port")])
+                self.assertEqual(len(self.recall(stale)), 2)
+                other = self.open(mode, mode)
+                other.write("b", [Entry("secret/1", erase=True)])
+                other.compact(keep_revisions=1)
+                for attempt in range(2):
+                    try:
+                        hits = self.recall(stale)
+                    except (ValueError, RuntimeError, OSError):
+                        continue
+                    self.assertEqual([h[:2] for h in hits], [("secret/2", "port")])
+
+    def run_threads(self, jobs, timeout=90):
+        """Run every job, fail on its first error, and fail instead of hanging."""
+        failures = []
+
+        def guard(job):
+            try:
+                job()
+            except BaseException as exc:
+                failures.append(exc)
+
+        threads = [threading.Thread(target=guard, args=(job,), daemon=True) for job in jobs]
+        for thread in threads:
+            thread.start()
+        deadline = time.monotonic() + timeout
+        for thread in threads:
+            thread.join(max(0, deadline - time.monotonic()))
+        self.assertFalse(any(thread.is_alive() for thread in threads), f"deadlock or too slow: {failures}")
+        if failures:
+            raise failures[0]
+
+    def rounds(self, i):
+        erase = [Entry(f"gen{i - 1}", erase=True)] if i else []
+        return [Entry("pair/left", f"port {i}"), Entry(f"gen{i}", f"port {i}"),
+                Entry("pair/right", f"port {i}"), *erase]
+
+    def one_revision(self, hits):
+        found = {key: text for key, text, _ in hits}
+        number = found.get("pair/left", "port ?").split()[1]
+        self.assertEqual(found, {key: f"port {number}" for key in ("pair/left", "pair/right", f"gen{number}")})
+
+    def test_recall_while_others_write(self):
+        for mode in self.MODES:
+            for shared in (True, False):
+                with self.subTest(mode=mode, one_handle=shared):
+                    name = f"{mode}{shared}"
+                    writer = self.open(name, mode)
+                    writer.write("r0", self.rounds(0))
+                    readers = [writer if shared else self.open(name, mode) for _ in range(3)]
+                    done = threading.Event()
+
+                    def write():
+                        try:
+                            for i in range(1, 41):
+                                writer.write(f"r{i}", self.rounds(i))
+                                if not i % 8:
+                                    writer.fork(f"f{i}", f"branch{i}")
+                                    writer.checkpoint()
+                        finally:
+                            done.set()
+
+                    def read(store):
+                        while True:
+                            last = done.is_set()
+                            self.one_revision(self.recall(store, k=10))
+                            if last:
+                                return
+
+                    self.run_threads([write] + [lambda store=store: read(store) for store in readers])
+                    self.assertEqual(dict((r[0], r[1]) for r in self.recall(writer))["gen40"], "port 40")
+
+    def test_recall_while_another_thread_compacts(self):
+        for mode in ("words", "both"):
+            for shared in (True, False):
+                with self.subTest(mode=mode, one_handle=shared):
+                    name = f"{mode}{shared}"
+                    writer = self.open(name, mode)
+                    writer.write("r0", self.rounds(0))
+                    readers = [writer if shared else self.open(name, mode) for _ in range(2)]
+                    done = threading.Event()
+
+                    def write():
+                        try:
+                            for i in range(1, 21):
+                                writer.write(f"r{i}", self.rounds(i))
+                                if not i % 4:
+                                    writer.compact(keep_revisions=2)
+                        finally:
+                            done.set()
+
+                    def read(store):
+                        while not done.is_set():
+                            try:
+                                hits = self.recall(store, k=10)
+                            except (ValueError, RuntimeError, OSError):
+                                if not shared:
+                                    store.close()
+                                    store = self.open(name, mode)
+                                continue
+                            self.one_revision(hits)
+
+                    self.run_threads([write] + [lambda store=store: read(store) for store in readers])
+                    self.one_revision(self.recall(self.open(name, mode), k=10))
+
+    def test_close_during_recall(self):
+        for mode in self.MODES:
+            with self.subTest(mode=mode):
+                seeded = self.open(mode, mode)
+                seeded.write("r0", self.rounds(0))
+                seeded.close()
+                for _ in range(10):
+                    store = self.open(mode, mode)
+                    started = threading.Barrier(4, timeout=30)
+
+                    def read():
+                        started.wait()
+                        with self.assertRaisesRegex(RuntimeError, "closed"):
+                            while True:
+                                self.one_revision(self.recall(store, k=10))
+
+                    def close():
+                        started.wait()
+                        time.sleep(0.002)
+                        store.close()
+
+                    self.run_threads([read, read, read, close], timeout=60)
 
 
 if __name__ == "__main__":

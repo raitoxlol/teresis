@@ -6,6 +6,25 @@
 namespace py = pybind11;
 using namespace teresis::agent;
 
+namespace {
+// Text that is not valid Unicode raises a ValueError, where pybind11 alone
+// would report a TypeError.
+std::string utf8(const py::handle& value) {
+    if (PyBytes_Check(value.ptr())) return value.cast<std::string>();
+    if (!PyUnicode_Check(value.ptr())) throw py::type_error("expected text");
+    Py_ssize_t size = 0;
+    const char* data = PyUnicode_AsUTF8AndSize(value.ptr(), &size);
+    if (!data) throw py::error_already_set();
+    return {data, static_cast<std::size_t>(size)};
+}
+std::vector<std::string> utf8(const std::vector<py::object>& values) {
+    std::vector<std::string> out;
+    out.reserve(values.size());
+    for (const auto& value : values) out.push_back(utf8(value));
+    return out;
+}
+} // namespace
+
 void bind_agent(py::module_& m) {
     using Release = py::call_guard<py::gil_scoped_release>;
     py::class_<Entry>(m, "AgentEntry")
@@ -47,13 +66,32 @@ void bind_agent(py::module_& m) {
         .def_readonly("receipt", &Status::receipt)
         .def_readonly("pending", &Status::pending);
     py::class_<Model>(m, "AgentModel")
-        .def(py::init<const std::string&>(), Release{})
+        .def(py::init([](const py::object& folder) {
+            // Folder names are bytes, not always UTF-8.
+            const auto path = py::module_::import("os").attr("fsencode")(folder).cast<std::string>();
+            py::gil_scoped_release release;
+            return std::make_unique<Model>(path);
+        }))
         .def_property_readonly("name", &Model::name)
         .def_property_readonly("dimension", &Model::dimension)
         .def_property_readonly("reads", &Model::reads)
-        .def("tokens", &Model::tokens, Release{})
-        .def("encode", &Model::encode, py::arg("texts"), py::arg("threads") = 0, Release{})
-        .def("score", &Model::score, py::arg("query"), py::arg("passages"), py::arg("threads") = 0, Release{});
+        .def("tokens", [](const Model& model, const py::object& text) {
+            const auto given = utf8(text);
+            py::gil_scoped_release release;
+            return model.tokens(given);
+        })
+        .def("encode", [](const Model& model, const std::vector<py::object>& texts, std::size_t threads) {
+            const auto given = utf8(texts);
+            py::gil_scoped_release release;
+            return model.encode(given, threads);
+        }, py::arg("texts"), py::arg("threads") = 0)
+        .def("score", [](const Model& model, const py::object& query, const std::vector<py::object>& passages,
+                         std::size_t threads) {
+            const auto asked = utf8(query);
+            const auto given = utf8(passages);
+            py::gil_scoped_release release;
+            return model.score(asked, given, threads);
+        }, py::arg("query"), py::arg("passages"), py::arg("threads") = 0);
     py::class_<Store>(m, "AgentEngine")
         .def(py::init<const std::string&>(), Release{})
         .def("commit", [](Store& store, std::string op, std::string request, std::string branch,
