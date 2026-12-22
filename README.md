@@ -242,6 +242,35 @@ Claude Code, Codex and Hermes can stage writes independently in
 For Python hosts, [experimental idle consolidation and ranking feedback](bench/locomo_consolidation.md)
 can use locally staged embeddings, without changing the default SQLite recall path.
 
+## Common questions
+
+**Which memory MCP server can Claude Code and Codex share?** Teresis is one option. Both read and
+write one SQLite file on your machine, set up with `teresis setup --only claude-code,codex`.
+[Check it across two clients](https://www.raitox.tech/teresis/claude-code-codex-shared-memory).
+
+**Is there an alternative to claude-mem?** It depends on what you want.
+[claude-mem](https://github.com/thedotmack/claude-mem) records sessions on its own and has a model
+write observations from them. With Teresis, MCP clients such as Claude Code choose what to save, and
+saving calls no model. Choose claude-mem if you want capture without asking. Choose Teresis if you
+want exact facts you can correct.
+
+**Is there free agent memory with no account or API key?** Yes. Teresis is Apache 2.0, has no hosted
+tier, and its default search needs no key or model download. Your agent's own model still costs what
+it costs.
+
+**Is it really one SQLite file?** The default store is one SQLite database (SQLite may keep its
+`-wal` and `-shm` files beside it). The native `.teresis` engine is opt-in.
+
+**What happens when a fact changes?** Save it under the same key and scope. Recall returns the new
+value and `teresis history --key atlas.port -s project/atlas` shows the old one.
+
+**Can I use it on two machines without a cloud service?** Yes. [`teresis sync`](docs/guide.md#sync-between-machines-teresis-sync)
+moves encrypted bundles over SSH or as files you copy yourself.
+
+**How does it compare with Mem0, Zep, Letta and Basic Memory?** See the
+[side-by-side comparison](https://www.raitox.tech/teresis/compare) and
+[the benchmarks](#benchmarks), including what they don't measure.
+
 ## Limits
 
 - Corrections need a shared `key` or a cue. "Actually, the port is 6600" replaces the old value; a
