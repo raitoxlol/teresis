@@ -87,6 +87,7 @@ the same picture.
 | `backdrop-dusk.webp` (1200×1200) | `site/public/art/` | The same, warmer. Second card in a row. |
 | `backdrop-night.webp` (1200×1200) | `site/public/art/` | The same, dark. A single big number. |
 | `still-faq.webp` | `site/public/art/` | A quiet picture beside text. |
+| `studio.webp`, `studio-phone.webp` | `site/public/studio/` | The real Studio, cropped from `docs/img/memory-studio.png`. |
 | `og-card.png` (1200×630) | `site/public/` | The link preview. |
 
 On a web page, a backdrop fills a panel with `object-fit: cover; object-position: 50% 100%`, so the
@@ -119,6 +120,13 @@ Styles live in [`site/src/styles.css`](site/src/styles.css).
 - **Panel:** 24px corners, a backdrop inside, cards on top.
 - **Card:** white or surface, 16px corners, the card shadow.
 - **Buttons:** pills. One main action per screen (`Install Teresis`); the other is outlined.
+- **Section opening:** a large heading on the left and one short paragraph on the right (`.head-row`).
+- **Rhythm:** sections are as tall as their content. Change the scale from one to the next, and don't
+  put the same picture-with-a-card layout in two neighbouring sections.
+- **Note as headline:** in the demo the current fact is set in Cormorant at heading size, with the old
+  one struck through above it.
+- **Ink panel:** one per page, inside the container, for the change of pace in the middle.
+- **Bars:** Teresis in ochre, everything else in sage, each with its number. They don't animate.
 - **Memory rows:** a fact and a small round label. `current` is ochre; a replaced fact is struck through.
 - **Chat bubbles:** the person speaks in ink, the agent in white.
 - **Terminal:** ink background, cream text, ochre `$`.

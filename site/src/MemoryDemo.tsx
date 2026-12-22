@@ -53,9 +53,9 @@ export function MemoryDemo({winter}: {winter: boolean}) {
   return (
     <section className="section share" id="how" aria-labelledby="how-title">
       <div className="wrap">
-        <div className="share__head grid">
-          <h2 className="span-5" id="how-title">Change your <em>mind.</em></h2>
-          <p className="span-7">Try a correction. This demo keeps your latest note in this browser.</p>
+        <div className="head-row">
+          <h2 id="how-title">Change your <em>mind.</em></h2>
+          <p>Write a new note. Hermes gets the latest one, and the old one stays in history. This demo runs in your browser.</p>
         </div>
         <div className="stage ui" data-visual>
           <picture className="stage__art">
@@ -69,16 +69,16 @@ export function MemoryDemo({winter}: {winter: boolean}) {
                 <h3>Teresis memory</h3>
                 <button className="reset-note" type="button" onClick={() => update('')}>Reset demo</button>
               </div>
-              <ul className="facts">
-                <li><span>{fact}</span><b>current</b></li>
-                <li className="is-old"><span>{previous}</span><b>replaced</b></li>
-              </ul>
+              <dl className="ledger">
+                <div className="ledger__old" key={`old ${previous}`}><dt>replaced</dt><dd><span>{previous}</span></dd></div>
+                <div className="ledger__now" key={`now ${fact}`}><dt>current</dt><dd>{fact}</dd></div>
+              </dl>
               <form className="share__form" onSubmit={tell}>
                 <label htmlFor="share-fact">Your new note</label>
                 <div>
                   <input id="share-fact" value={draft} onChange={(event) => {setDraft(event.target.value); setError('');}}
                     placeholder="Coffee, please." maxLength={60} autoComplete="off" aria-invalid={!!error} aria-describedby="note-error" />
-                  <button className="btn btn--secondary" type="submit">Save note</button>
+                  <button className="btn btn--primary" type="submit">Save note</button>
                 </div>
                 <p id="note-error" role="alert">{error}</p>
                 <p className="sr-only" role="status">Current note: {fact}</p>

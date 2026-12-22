@@ -1,23 +1,23 @@
-import {useEffect, useState, type CSSProperties} from 'react';
+import {Fragment, useEffect, useRef, useState, type CSSProperties} from 'react';
 import {FAQ, HOME_FAQ, WHAT_IS} from './content';
-import {INSTALL, PIP_INSTALL, RELEASE, SETUP_MCP, UVX} from './data';
+import {INSTALL, LOCOMO_ROWS, PIP_INSTALL, RELEASE, SETUP_MCP, UVX} from './data';
 import {MemoryDemo} from './MemoryDemo';
 import {useMeadow} from './MeadowArt';
 import {Ornament} from './Ornament';
 import {artBase, BASE, CopyButton, FooterLinks, Inline, seasonal, seasonKey, SiteNav} from './Shell';
 
-const screens = (h: number, hm = h) => ({'--h': h, '--hm': hm}) as CSSProperties;
+const oneScreen = {'--h': 1, '--hm': 1} as CSSProperties;
 
 function Hero({winter, switchSeason}: {winter: boolean; switchSeason: () => void}) {
   const meadow = useMeadow('hero', winter);
   return (
-    <section className="hero hero--centred" id="hero" aria-labelledby="hero-title" data-winter={winter || undefined} data-enter style={screens(1)}>
+    <section className="hero hero--centred" id="hero" aria-labelledby="hero-title" data-winter={winter || undefined} data-enter style={oneScreen}>
       {meadow.layer}
       <div className="wrap">
         <div className="hero-text">
           <div className="hero__c">
             <h1 id="hero-title" data-enter-whole>Hermes Agent <em>remembers.</em>{!winter && meadow.butterfly}</h1>
-            <p className="hero__lead">Teresis learns your preferences, remembers corrections and elaborates on past decisions. It cites notes saved locally in SQLite.</p>
+            <p className="hero__lead">Teresis keeps your preferences, corrections and decisions in a SQLite file on your machine.</p>
             <div className="btn-row">
               <a className="btn btn--primary" href="#install">Install Teresis</a>
               <a className="btn btn--secondary" href="#release">New in {RELEASE.version.slice(1)}</a>
@@ -36,46 +36,150 @@ function Hero({winter, switchSeason}: {winter: boolean; switchSeason: () => void
   );
 }
 
-function Release({winter}: {winter: boolean}) {
+function WhatIs() {
+  const [first, ...rest] = WHAT_IS.a.split(/(?<=\.) /);
   return (
-    <section id="release" className="section" aria-labelledby="release-title">
+    <section className="section what" id="what-is" aria-labelledby="what-is-title">
       <div className="wrap">
-        <div className="grid">
-          <div className="span-5 release-copy">
-            <a className="link release-label" href={RELEASE.url}>Release notes · {RELEASE.version}</a>
-            <h2 id="release-title">Checkpoints for <em>project memory.</em></h2>
-            <p>Save a checkpoint before you step away. When you return, see what changed, check the source and review another agent’s draft.</p>
-            <p>Teresis {RELEASE.version.slice(1)} lets you try changes on a separate memory branch. Review the differences before you merge. <a className="link" href={RELEASE.pypi}>View on PyPI</a></p>
-          </div>
-          <div className="span-7 release-film">
-            <video controls playsInline preload="none" width="1920" height="1080" aria-label="Teresis 0.7 in 33 seconds" poster={`${BASE}release/${winter ? 'winter-' : ''}north-pier.webp`} src={`${BASE}release/teresis-0.7.0.mp4`}>
-              <track kind="captions" srcLang="en" label="English" src={`${BASE}release/teresis-0.7.0.vtt`} />
-            </video>
-            <div className="release-tools">
-              <details>
-                <summary>Video transcript · 33 seconds</summary>
-                <p>Friday or Saturday? In Studio, compare the Atlas project with its saved checkpoint. One meeting changed. Ask “Where do we meet?” and open the cited record. Friday at 9 am was replaced by Saturday at 10 am at North Pier.</p>
-                <p>On 20,000 synthetic records, the same seven timeline results took 38.10 ms in 0.6.5 and 0.41 ms in 0.7.0. These are medians of seven runs. Try the practice project with <code>teresis ui --demo</code>.</p>
-              </details>
-              <a className="link" href={`${BASE}release/teresis-0.7.0.mp4`} download>Download MP4</a>
-            </div>
-          </div>
+        <h2 id="what-is-title">What is <em>Teresis?</em></h2>
+        <div className="what__answer">
+          <p className="what__first">{first.split(/(open-source)/).map((part) => part === 'open-source' ? <span className="nowrap" key={part}>{part}</span> : part)}</p>
+          <p>{rest.join(' ')}</p>
         </div>
-        <WhatIs />
       </div>
     </section>
   );
 }
 
-function WhatIs() {
+function Shared() {
   return (
-    <div id="what-is" className="grid">
-      <h3 className="span-5" id="what-is-title">{WHAT_IS.q}</h3>
-      <div className="span-7 measure t-lead">
-        <p>{WHAT_IS.a}</p>
-        <p className="what-is__install"><code>teresis ui --demo</code> Try a practice project.</p>
+    <section className="section shared" id="shared" aria-labelledby="shared-title">
+      <div className="wrap">
+        <div className="shared__panel">
+          <div className="shared__text">
+            <h2 id="shared-title">Tell Claude Code. <em>Ask Codex.</em></h2>
+            <p>Claude Code, Codex and Cursor can read and write the same local file over MCP. Hermes keeps a file for each profile unless you choose to share one.</p>
+            <a className="link" href={`${BASE}claude-code-codex-shared-memory`}>Share memory between agents</a>
+          </div>
+          <ol className="relay" aria-label="Example of a fact shared between two agents">
+            <li>
+              <p className="relay__who"><img src={`${BASE}assets/icons/claude-code.svg`} alt="" width="22" height="22" loading="lazy" />Claude Code</p>
+              <p className="bubble bubble--you">Atlas moved to PostgreSQL 16.</p>
+            </li>
+            <li className="relay__file">
+              <img src={`${BASE}logos/teresis-mark.svg`} alt="" width="22" height="22" loading="lazy" />
+              <code>memory.db</code>
+              <span>atlas.database</span>
+            </li>
+            <li>
+              <p className="relay__who"><img src={`${BASE}assets/icons/codex.svg`} alt="" width="22" height="22" loading="lazy" />Codex</p>
+              <p className="bubble bubble--you">What database does Atlas use?</p>
+              <p className="bubble">PostgreSQL 16.</p>
+            </li>
+          </ol>
+        </div>
       </div>
-    </div>
+    </section>
+  );
+}
+
+function Studio({winter}: {winter: boolean}) {
+  return (
+    <section className="section studio" id="studio" aria-labelledby="studio-title">
+      <div className="wrap">
+        <div className="head-row">
+          <h2 id="studio-title">Read what your agents <em>wrote down.</em></h2>
+          <p>Teresis Studio runs in your browser, on your machine. Search a project, open the source of a note and fix what’s wrong. Try it on a practice project with <code className="nowrap">teresis ui --demo</code>.</p>
+        </div>
+        <div className="studio__scene">
+          <picture className="stage__art">
+            <source media="(max-width: 700px)" srcSet={`${artBase(winter)}backdrop-meadow-portrait.webp`} width="720" height="900" />
+            <img className="stage__ground" src={`${artBase(winter)}backdrop-meadow.webp`} alt="" width="2000" height="900" loading="lazy" />
+          </picture>
+          <picture className="studio__shot">
+            <source media="(max-width: 700px)" srcSet={`${BASE}studio/studio-phone.webp`} width="960" height="731" />
+            <img src={`${BASE}studio/studio.webp`} width="2000" height="1112" loading="lazy"
+              alt="Teresis Studio showing the Atlas practice project: pinned and recent notes with their dates, and a saved checkpoint called before-fieldwork." />
+          </picture>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Release({winter}: {winter: boolean}) {
+  const film = useRef<HTMLVideoElement>(null);
+  const [started, setStarted] = useState(false);
+  const [interactive, setInteractive] = useState(false);
+  useEffect(() => setInteractive(true), []);
+  return (
+    <section id="release" className="section" aria-labelledby="release-title">
+      <div className="wrap">
+        <div className="release-film">
+          <video ref={film} controls={!interactive || started} playsInline preload="none" width="1920" height="1080" aria-label="Teresis 0.7 in 33 seconds" onPlay={() => setStarted(true)}
+            poster={`${BASE}release/${winter ? 'winter-' : ''}north-pier.webp`} src={`${BASE}release/teresis-0.7.0.mp4`}>
+            <track kind="captions" srcLang="en" label="English" src={`${BASE}release/teresis-0.7.0.vtt`} />
+          </video>
+          {interactive && !started && (
+            <button className="btn btn--primary film-play" type="button" onClick={() => {
+              setStarted(true);
+              film.current?.focus();
+              film.current?.play().catch(() => {/* The native controls are visible now. */});
+            }}>
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1.5l9 5.5-9 5.5z" fill="currentColor" /></svg>
+              Play the 0.7 film
+            </button>
+          )}
+        </div>
+        <div className="release-copy">
+          <h2 id="release-title">Checkpoints for <em>project memory.</em></h2>
+          <div>
+            <p>Save a checkpoint before you step away. When you return, see what changed, check the source and review another agent’s draft.</p>
+            <p>Teresis {RELEASE.version.slice(1)} lets you try changes on a separate memory branch. Review the differences before you merge.</p>
+            <div className="release-tools">
+              <a className="link" href={RELEASE.url}>Release notes for {RELEASE.version.slice(1)}</a>
+              <a className="link" href={`${BASE}release/teresis-0.7.0.mp4`} download>Download the film</a>
+            </div>
+            <details className="fold">
+              <summary>Film transcript</summary>
+              <p>Friday or Saturday? In Studio, compare the Atlas project with its saved checkpoint. One meeting changed. Ask “Where do we meet?” and open the cited record. Friday at 9 am was replaced by Saturday at 10 am at North Pier.</p>
+              <p>On 20,000 synthetic records, the same seven timeline results took 38.10 ms in 0.6.5 and 0.41 ms in 0.7.0. These are medians of seven runs.</p>
+            </details>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+// A selection of the LoCoMo table on the benchmarks page, at the metric its headline uses.
+const PROOF = ['Teresis, no model', 'total-agent-memory (no reranker)', 'SQLite FTS5 (BM25)', 'LanceDB hybrid', 'mem0 OSS hybrid (infer=False)', 'ChromaDB']
+  .map((label) => LOCOMO_ROWS.find((row) => row.label === label)!);
+const percent = (score: number) => `${(score * 100).toFixed(1)}%`;
+
+function Proof() {
+  return (
+    <section className="section proof" id="benchmarks" aria-labelledby="proof-title">
+      <div className="wrap">
+        <div className="proof__say">
+          <h2 id="proof-title">Finds the note <em>without a model.</em></h2>
+          <p>Teresis found a supporting passage in its top five results for 69.3% of 1,536 LoCoMo questions, using no model.</p>
+          <a className="link" href={`${BASE}benchmarks`}>See every result</a>
+        </div>
+        <div className="proof__chart">
+          <h3>Supporting passage in the top five</h3>
+          <dl>
+            {PROOF.map((row) => (
+              <div key={row.label} className={row.teresis ? 'is-teresis' : undefined}>
+                <dt>{row.label.replace(/ \((?!BM25).*\)/, '')}</dt>
+                <dd><i style={{width: percent(row.scores.any5)}} aria-hidden="true" /><span>{percent(row.scores.any5)}</span></dd>
+              </div>
+            ))}
+          </dl>
+          <p>Six of 14 setups. This measures search, not answer accuracy. The Teresis score comes from a later run than the others.</p>
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -84,17 +188,15 @@ function sources(winter: boolean, name: string, sizes: string) {
   return {src: `${src}.webp`, srcSet: `${src}-640.webp 640w, ${src}.webp ${name === 'still-faq' ? 753 : 1200}w`, sizes};
 }
 
-const CARD_SIZE = '(max-width: 639px) 90vw, (max-width: 1023px) 44vw, 411px';
-
 function Keeps({winter}: {winter: boolean}) {
   return (
-    <section className="section keeps" id="local" data-moment="letters-assemble" aria-labelledby="keeps-title" style={screens(1, 2)}>
+    <section className="section keeps" id="local" data-moment="letters-assemble" aria-labelledby="keeps-title">
       <div className="wrap">
         <h2 className="mo-la__type" id="keeps-title">Tell Hermes once.</h2>
-        <div className="grid">
-          <article className="keep span-4">
+        <div className="keeps__grid">
+          <article className="keep keep--lead">
             <div className="keep__art" aria-hidden="true">
-              <img className="keep__ground" {...sources(winter, 'backdrop-day', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
+              <img className="keep__ground" {...sources(winter, 'backdrop-day', '(max-width: 1023px) 90vw, 735px')} alt="" width="1200" height="1200" loading="lazy" />
               <Ornament kind="ball" />
               <div className="recall">
                 <p className="bubble bubble--you">Open my config</p>
@@ -106,9 +208,9 @@ function Keeps({winter}: {winter: boolean}) {
             <h3>What Hermes recalls</h3>
             <p>Teresis finds relevant facts from earlier sessions before Hermes answers your message.</p>
           </article>
-          <article className="keep span-4">
+          <article className="keep">
             <div className="keep__art" aria-hidden="true">
-              <img className="keep__ground" {...sources(winter, 'backdrop-dusk', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
+              <img className="keep__ground" {...sources(winter, 'backdrop-dusk', '(max-width: 1023px) 90vw, 520px')} alt="" width="1200" height="1200" loading="lazy" />
               <Ornament kind="star" />
               <ul className="scopes">
                 <li><code>MEMORY.md</code><b>imported</b></li>
@@ -116,11 +218,11 @@ function Keeps({winter}: {winter: boolean}) {
               </ul>
             </div>
             <h3>Keep your Hermes notes</h3>
-            <p>A fresh CLI install copies MEMORY.md and USER.md on activation. Both originals stay in place. <a className="link" href={`${BASE}hermes-agent-memory`}>Control what gets saved</a></p>
+            <p>A fresh CLI install copies both files when you activate it. The originals stay in place. <a className="link" href={`${BASE}hermes-agent-memory`}>Control what gets saved</a></p>
           </article>
-          <article className="keep span-4">
+          <article className="keep">
             <div className="keep__art" aria-hidden="true">
-              <img className="keep__ground" {...sources(winter, 'backdrop-night', CARD_SIZE)} alt="" width="1200" height="1200" loading="lazy" />
+              <img className="keep__ground" {...sources(winter, 'backdrop-night', '(max-width: 1023px) 90vw, 520px')} alt="" width="1200" height="1200" loading="lazy" />
               <Ornament kind="drop" />
               <div className="zero"><b>0</b><span>LLM calls to save a fact</span></div>
             </div>
@@ -128,10 +230,6 @@ function Keeps({winter}: {winter: boolean}) {
             <p>By default, saving a fact needs no model. Your agent uses tokens when it reads the fact.</p>
           </article>
         </div>
-        <p className="keeps__proof" id="benchmarks">
-          Teresis found a supporting passage in the top five results for 69.3% of 1,536 LoCoMo questions with no model.
-          {' '}<a className="link" href={`${BASE}benchmarks`}>See the benchmarks</a>
-        </p>
       </div>
     </section>
   );
@@ -153,47 +251,43 @@ function Install({winter}: {winter: boolean}) {
   return (
     <section className="section install" id="install" aria-labelledby="install-title">
       <div className="wrap">
-        <div className="grid">
-          <div className="install__text span-5">
-            <h2 id="install-title">Install <em>Teresis.</em></h2>
-            <p>Teresis costs $0 on macOS and Linux. Your agent’s model may cost extra.</p>
-            <div className="methods" role="group" aria-label="Installation method">
-              {METHODS.map((name) => (
-                <button key={name} type="button" onClick={() => setMethod(name)} aria-pressed={name === method}>{name}</button>
-              ))}
-            </div>
-            {method === 'Hermes Agent' ? (
-              <>
-                <p>Install with <a className="link" href="https://docs.astral.sh/uv/">uv</a> and put its tools directory on your PATH. Look for <code className="nowrap">Provider: teresis</code>, then start a new session.</p>
-                <p>A fresh install saves conversations locally by default.</p>
-                {interactive ? (
-                  <label className="capture">
-                    <input type="checkbox" checked={skipTurns} onChange={(event) => setSkipTurns(event.target.checked)} />
-                    Turn off conversation capture
-                  </label>
-                ) : (
-                  <p>To stop future capture, add <code>--no-capture-turns</code> to the second command.</p>
-                )}
-              </>
-            ) : method === 'MCP clients' ? (
-              <p>Use uv to install the CLI and connect Claude Code, Codex and Cursor on this machine. Restart the clients, then <a className="link" href={`${BASE}claude-code-codex-shared-memory`}>test a shared fact</a>.</p>
-            ) : (
-              <p>Run Studio with uv in a temporary practice project. Your own database stays closed.</p>
-            )}
-            <p><a className="link" href={RELEASE.pypi}>Teresis {RELEASE.version.slice(1)} on PyPI</a> · <a className="link" href={RELEASE.url}>Release notes</a></p>
-            <p>Using a Python virtual environment? Run <code>{PIP_INSTALL}</code>.</p>
-          </div>
-          <div className="plot span-7">
-            <span className="lights" aria-hidden="true" />
-            <img className="plot__ground" {...sources(winter, 'backdrop-dusk', '(max-width: 1023px) 90vw, 736px')} alt="" width="1200" height="1200" loading="lazy" />
-            <div className="terminal">
-              <div className="terminal__bar">
-                <span>Terminal</span>
-                <CopyButton key={commands.join()} text={commands.join('\n')} label="Copy the install commands" />
+        <div className="head-row">
+          <h2 id="install-title">Install <em>Teresis.</em></h2>
+          <p>Teresis costs $0 on macOS and Linux. Your agent’s model may cost extra.</p>
+        </div>
+        <div className="plot">
+          <span className="lights" aria-hidden="true" />
+          <img className="plot__ground" {...sources(winter, 'backdrop-dusk', '(max-width: 1360px) 92vw, 1280px')} alt="" width="1200" height="1200" loading="lazy" />
+          <div className="terminal">
+            <div className="terminal__bar">
+              <div className="methods" role="group" aria-label="Installation method">
+                {METHODS.map((name) => (
+                  <button key={name} type="button" onClick={() => setMethod(name)} aria-pressed={name === method}>{name}</button>
+                ))}
               </div>
-              <pre aria-live="polite"><code>{commands.map((line) => <span key={line}>{line}</span>)}</code></pre>
+              <CopyButton key={commands.join()} text={commands.join('\n')} label="Copy the install commands" />
             </div>
+            <pre aria-live="polite"><code>{commands.map((line) => <span key={line}>{line.split(' ').map((word, index) => <Fragment key={index}>{index > 0 && ' '}<span>{word}</span></Fragment>)}</span>)}</code></pre>
+            {method === 'Hermes Agent' && interactive && (
+              <label className="capture">
+                <input type="checkbox" checked={skipTurns} onChange={(event) => setSkipTurns(event.target.checked)} />
+                Turn off conversation capture
+              </label>
+            )}
           </div>
+        </div>
+        <div className="install__notes">
+          {method === 'Hermes Agent' ? (
+            <>
+              <p>Install with <a className="link" href="https://docs.astral.sh/uv/">uv</a> and put its tools directory on your PATH. Look for <code className="nowrap">Provider: teresis</code>, then start a new session.</p>
+              <p>A fresh install saves conversations locally by default.{!interactive && <> To stop future capture, add <code>--no-capture-turns</code> to the second command.</>}</p>
+            </>
+          ) : method === 'MCP clients' ? (
+            <p>Use uv to install the CLI and connect Claude Code, Codex and Cursor on this machine. Restart the clients, then <a className="link" href={`${BASE}claude-code-codex-shared-memory`}>test a shared fact</a>.</p>
+          ) : (
+            <p>Run Studio with uv in a temporary practice project. Your own database stays closed.</p>
+          )}
+          <p>Using a Python virtual environment? Run <code className="nowrap">{PIP_INSTALL}</code>. <a className="link" href={RELEASE.pypi}>View Teresis on PyPI</a></p>
         </div>
       </div>
     </section>
@@ -202,7 +296,7 @@ function Install({winter}: {winter: boolean}) {
 
 function Questions({winter}: {winter: boolean}) {
   return (
-    <section className="section questions" id="questions" aria-labelledby="questions-title" style={screens(1, 2)}>
+    <section className="section questions" id="questions" aria-labelledby="questions-title" >
       <div className="wrap">
         <div className="grid">
           <div className="questions__head span-5">
@@ -210,8 +304,13 @@ function Questions({winter}: {winter: boolean}) {
             <a className="link" href={`${BASE}questions`}>Read all {FAQ.length} questions</a>
             <img {...sources(winter, 'still-faq', '(max-width: 1023px) 90vw, 519px')} alt="" width="753" height="595" loading="lazy" />
           </div>
-          <div className="faq span-7">
-            {HOME_FAQ.map((item) => <div className="faq__item" key={item.q}><h3>{item.q}</h3><p><Inline text={item.a} /></p></div>)}
+          <div className="folds span-7">
+            {HOME_FAQ.map((item, index) => (
+              <details className="fold" key={item.q} open={index === 0}>
+                <summary><h3>{item.q}</h3></summary>
+                <p><Inline text={item.a} /></p>
+              </details>
+            ))}
           </div>
         </div>
       </div>
@@ -270,9 +369,13 @@ export function App() {
       <SiteNav home />
       <main id="top">
         <Hero winter={winter} switchSeason={switchSeason} />
-        <Release winter={winter} />
         <MemoryDemo winter={winter} />
+        <WhatIs />
         <Keeps winter={winter} />
+        <Shared />
+        <Studio winter={winter} />
+        <Release winter={winter} />
+        <Proof />
         <Install winter={winter} />
         <Questions winter={winter} />
       </main>
