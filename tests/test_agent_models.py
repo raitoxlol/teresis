@@ -5,6 +5,8 @@ import math
 import random
 import struct
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -295,6 +297,409 @@ class RecallTests(unittest.TestCase):
                 s.recall("  ")
         with AgentStore(self.path, reader=self.reader) as again:
             self.assertEqual([(h.key, h.score) for h in again.recall("port", k=60)], [(h.key, h.score) for h in hits])
+
+
+class Fixed(Words):
+    """Stores ordinary vectors and answers queries with whatever it was given."""
+
+    def __init__(self, answer):
+        self.answer = answer
+
+    def embed_query(self, texts):
+        return [self.answer]
+
+
+class HostileRecallTests(unittest.TestCase):
+    MODES = ("words", "embedder", "reader", "both")
+    KS = (0, 1, 19, 20, 21, 50, 51, 10000)
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        write_model(self.root / "reader", scoring=True)
+        self.reader = AgentModel(str(self.root / "reader"))
+
+    def open(self, name, mode, **options):
+        if mode in ("embedder", "both"):
+            options.setdefault("embedder", Words())
+        if mode in ("reader", "both"):
+            options.setdefault("reader", self.reader)
+        store = AgentStore(self.root / f"{name}.agent", **options)
+        self.addCleanup(store.close)
+        return store
+
+    def check(self, hits, k):
+        self.assertLessEqual(len(hits), k)
+        keys = [h.key for h in hits]
+        self.assertEqual(len(set(keys)), len(keys))
+        scores = [h.score for h in hits]
+        self.assertTrue(all(map(math.isfinite, scores)), scores)
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        return [(h.key, h.text, h.score) for h in hits]
+
+    def recall(self, store, query="port", k=5, **options):
+        return self.check(store.recall(query, k=k, **options), k)
+
+    def assertSame(self, left, right):
+        self.assertEqual([r[:2] for r in left], [r[:2] for r in right])
+        for a, b in zip(left, right):
+            self.assertAlmostEqual(a[2], b[2], places=6)
+
+    def test_every_k_with_equal_scores(self):
+        for mode in self.MODES:
+            with self.subTest(mode=mode):
+                store = self.open(mode, mode)
+                for k in self.KS:
+                    self.assertEqual(store.recall("port", k=k), [])
+                # Sixty records that cannot be told apart, then a few that can.
+                store.write("a", [Entry(f"same{i}", "port") for i in range(60)])
+                store.write("b", [Entry(f"other{i}", "port " + "blue " * i) for i in range(1, 6)])
+                first = {}
+                for k in self.KS:
+                    first[k] = self.recall(store, k=k)
+                    self.assertEqual(len(first[k]), min(k, 65))
+                    self.assertEqual(self.recall(store, k=k), first[k])
+                store.checkpoint()
+                store.index()
+                store.close()
+                again = self.open(mode, mode)
+                for k in self.KS:
+                    self.assertEqual(self.recall(again, k=k), first[k])
+                again.compact(keep_revisions=1)
+                for k in self.KS:
+                    self.assertSame(self.recall(again, k=k), first[k])
+
+    def test_k_zero_fails_like_any_other_k(self):
+        class Renamed(Words):
+            name = "test:other"
+
+        seeded = self.open("x", "both")
+        seeded.write("a", [Entry("k", "port")])
+        seeded.write("b", [Entry("k2", "port")])
+        seeded.compact(keep_revisions=1)
+        cases = [("branch", mode, dict(branch="nowhere"), {}) for mode in self.MODES]
+        cases += [("future", mode, {}, dict(at=1000)) for mode in self.MODES]
+        cases += [("expired", mode, {}, dict(at=1)) for mode in self.MODES]
+        cases += [("model", "embedder", dict(embedder=Renamed()), {}),
+                  ("short", "embedder", dict(embedder=Fixed([1.0, 0.0])), {}),
+                  ("nan", "both", dict(embedder=Fixed([math.nan] * 5)), {}),
+                  ("empty", "embedder", dict(embedder=Fixed([])), {})]
+        for name, mode, opening, options in cases:
+            with self.subTest(case=name, mode=mode):
+                store = self.open("x", mode, **opening)
+                raised = []
+                for k in (5, 0):
+                    with self.assertRaises((ValueError, IndexError)) as caught:
+                        store.recall("port", k=k, **options)
+                    raised.append(type(caught.exception))
+                self.assertEqual(raised[1], raised[0])
+                if name != "branch":
+                    self.assertIs(raised[0], ValueError)
+        for mode in self.MODES:
+            store = self.open("x", mode)
+            self.assertEqual(store.recall("port", k=0), [])
+            store.close()
+            for k in (0, 5):
+                with self.subTest(closed=mode, k=k), self.assertRaisesRegex(RuntimeError, "closed"):
+                    store.recall("port", k=k)
+
+    def test_bad_query_text(self):
+        for mode in self.MODES:
+            store = self.open(mode, mode)
+            store.write("a", [Entry("k", "port"), Entry("k2", "the port")])
+            for query in ("", " ", "\t\r\n", "\u3000\u00a0\u2028", "\ud800", "port \udfff", "\udc80port",
+                          "\ud83d\ude00"):
+                for k in (0, 5):
+                    with self.subTest(mode=mode, query=ascii(query), k=k), self.assertRaises(ValueError):
+                        store.recall(query, k=k)
+            self.assertEqual(len(self.recall(store)), 2)
+
+    def test_hostile_query_vectors(self):
+        seeded = self.open("x", "embedder")
+        seeded.write("a", [Entry("p", "port"), Entry("d", "deploy port"), Entry("l", "lunch port"),
+                           Entry("c", "color port")])
+
+        def ask(vector, mode):
+            return self.recall(self.open("x", mode, embedder=Fixed(vector)), k=10)
+
+        unit = [0.0, 1.0, 1.0, 0.0, 0.0]
+        for mode in ("embedder", "both"):
+            expected = ask(unit, mode)
+            # The same direction is the same question, from denormal to nearly the largest float.
+            for scale in (2.0 ** -140, 2.0 ** -100, 2.0 ** 100, 2.0 ** 127):
+                with self.subTest(mode=mode, scale=scale):
+                    self.assertEqual(ask([v * scale for v in unit], mode), expected)
+            bad = {"nan": [math.nan] * 5, "one nan": [1.0, math.nan, 0, 0, 0], "inf": [math.inf, 0, 0, 0, 0],
+                   "-inf": [1.0, -math.inf, 0, 0, 0], "zero": [0.0] * 5, "negative zero": [-0.0] * 5,
+                   "empty": [], "short": [1.0] * 4, "long": [1.0] * 6, "enormous": [1.0] * 20000}
+            for name, vector in bad.items():
+                with self.subTest(mode=mode, vector=name), self.assertRaises(ValueError):
+                    ask(vector, mode)
+            for name, vector in (("1e300", [1e300, 0, 0, 0, 0]), ("1e39", [1e39] * 5),
+                                 ("big int", [10 ** 400, 0, 0, 0, 0]), ("1e-320", [1e-320] * 5),
+                                 ("mixed", [3e38, 1e-45, -3e38, 0, 0])):
+                with self.subTest(mode=mode, vector=name):
+                    try:
+                        ask(vector, mode)
+                    except ValueError:
+                        pass
+        for count in (0, 2):
+            class Many(Words):
+                def embed_query(self, texts):
+                    return [unit] * count
+
+            with self.subTest(vectors=count), self.assertRaises(ValueError):
+                self.open("x", "embedder", embedder=Many()).recall("port")
+
+    def test_reader_with_impossible_weights_never_leaks_them(self):
+        for name, value in (("nan", math.nan), ("inf", math.inf), ("overflow", 3e38)):
+            folder = self.root / name
+            write_model(folder, scoring=True)
+            weights = folder / "model.safetensors"
+            data = bytearray(weights.read_bytes())
+            start = 8 + struct.unpack_from("<Q", data)[0]
+            header = json.loads(data[8:start])
+            for tensor in ("classifier.weight", "classifier.bias"):
+                low, high = header[tensor]["data_offsets"]
+                data[start + low:start + high] = struct.pack("<f", value) * ((high - low) // 4)
+            weights.write_bytes(data)
+            for mode in ("reader", "both"):
+                with self.subTest(weights=name, mode=mode):
+                    try:
+                        store = self.open(f"{name}-{mode}", mode, reader=AgentModel(str(folder)))
+                        store.write("a", [Entry(f"k{i}", f"port {i}") for i in range(25)])
+                        hits = store.recall("port", k=25)
+                    except Exception:
+                        continue  # Refusing the model is right. Which error is the loader's business.
+                    self.assertEqual(len(self.check(hits, 25)), 25)
+
+    def test_enormous_texts_finish_quickly(self):
+        size = 1 << 20
+        texts = {"spaced": "port " * (size // 5), "solid": "x" * size, "wide": "中" * (size // 3),
+                 "marks": "e" + "\u0301" * (size // 2), "punctuation": "?" * size,
+                 "many": " ".join(f"w{i}" for i in range(150000))}
+        for mode in self.MODES:
+            with self.subTest(mode=mode):
+                store = self.open(mode, mode)
+                store.write("a", [Entry(f"t/{name}", text) for name, text in texts.items()])
+                started = time.monotonic()
+                hits = self.recall(store, "port", k=10)
+                self.assertIn("t/spaced", [h[0] for h in hits])
+                for name, text in texts.items():
+                    with self.subTest(query=name):
+                        for key, found, _ in self.recall(store, text, k=10):
+                            self.assertEqual(found, texts[key[2:]])
+                self.assertLess(time.monotonic() - started, 30)
+
+    def test_odd_unicode_comes_back_unchanged(self):
+        texts = {"nul": "port\0red", "marks": "cafe\u0301 port z\u0351\u0352\u0353", "cjk": "中文 port 港口",
+                 "emoji": "port 👩‍👩‍👧 🇳🇿", "rtl": "port \u202eמערכת مرحبا\u202c", "odd": "port \ufffd\uffff\U0010ffff"}
+        keys = {name: f"{text.replace(chr(0), '')}/{name}" for name, text in texts.items()}
+        for mode in self.MODES:
+            with self.subTest(mode=mode):
+                store = self.open(mode, mode)
+                store.write("a", [Entry(keys[n], t) for n, t in texts.items()])
+                written = {keys[n]: t for n, t in texts.items()}
+                for query in ["port", *texts.values(), "\0", "port\0", "\u0301", "👩", "\u202e", "中"]:
+                    with self.subTest(query=ascii(query)):
+                        try:
+                            hits = self.recall(store, query, k=10)
+                        except ValueError:
+                            self.assertIn("\0", query)
+                            continue
+                        for key, text, _ in hits:
+                            self.assertEqual(text, written[key])
+                self.assertEqual({h[0] for h in self.recall(store, "port", k=10)} - {keys["nul"]},
+                                 set(written) - {keys["nul"]})
+                for request, key, text in (("key", "\ud800", "port"), ("text", "s", "port \ud800")):
+                    with self.subTest(surrogate=request), self.assertRaises((ValueError, TypeError)):
+                        store.write(request, [Entry(key, text)])
+                with self.assertRaises(ValueError):
+                    store.write("nul-key", [Entry("a\0b", "port")])
+                self.assertEqual(len(self.recall(store, "port", k=100)), len(texts))
+
+    def test_separator_keys_do_not_join_unrelated_groups(self):
+        lone = [":", "::", "/", "///", "#", "a/", "b/", "a#b:", "x" * 4096, "y" * 4095 + "/", "plain"]
+        for mode in self.MODES:
+            with self.subTest(mode=mode):
+                store = self.open(mode, mode)
+                store.write("a", [Entry(f"old/{i}", "lunch") for i in range(20)])
+                entries = []
+                for i, key in enumerate(lone):
+                    # A strong match of another group sits right beside each one.
+                    entries += [Entry(f"strong{i}:1", "which gateway port"), Entry(key, "deploy port")]
+                store.write("b", entries + [Entry("chat/1", "which gateway port"), Entry("chat/2", "deploy port")])
+                hits = self.recall(store, "gateway port", k=100)
+                scores = {key: score for key, _, score in hits}
+                self.assertLessEqual(set(lone), set(scores))
+                if mode == "embedder":
+                    for key in lone:
+                        self.assertAlmostEqual(scores[key], scores["plain"], places=6, msg=key[:20])
+                    self.assertGreater(scores["chat/2"], scores["plain"])
+
+    def test_old_revisions_forks_merge_and_compaction(self):
+        for mode in self.MODES:
+            with self.subTest(mode=mode):
+                main = self.open(mode, mode)
+                first = main.write("a", [Entry("chat/1", "red port"), Entry("chat/2", "the port is 80"),
+                                         Entry("solo", "blue port")])
+                then = self.recall(main)
+                main.fork("f", "child")
+                main.fork("g", "sibling")
+                child = self.open(mode, mode, branch="child")
+                sibling = self.open(mode, mode, branch="sibling")
+                sibling.write("s", [Entry("sibling", "port port")])
+                main.write("b", [Entry("chat/1", erase=True), Entry("late", "port")])
+                self.assertSame(self.recall(main, at=first.revision), then)
+                self.assertSame(self.recall(child), then)
+                self.assertEqual({h[0] for h in self.recall(main)}, {"chat/2", "solo", "late"})
+                self.assertEqual({h[0] for h in self.recall(sibling)}, {"chat/1", "chat/2", "solo", "sibling"})
+                child.write("c", [Entry("mine", "port what")])
+                self.assertEqual({h[0] for h in self.recall(child)}, {"chat/1", "chat/2", "solo", "mine"})
+                merged = main.merge("m", "child")
+                live = self.recall(main)
+                self.assertEqual({h[0] for h in live}, {"chat/2", "solo", "late", "mine"})
+
+                main.compact(keep_revisions=1)
+                self.assertSame(self.recall(main), live)
+                self.assertSame(self.recall(main, at=merged.revision), live)
+                for handle in (main, self.open(mode, mode)):
+                    for k in (0, 5):
+                        with self.subTest(k=k), self.assertRaisesRegex(ValueError, "expired"):
+                            handle.recall("port", k=k, at=first.revision)
+
+    def test_a_handle_left_stale_by_compaction_never_returns_erased_text(self):
+        for mode in self.MODES:
+            with self.subTest(mode=mode):
+                stale = self.open(mode, mode)
+                stale.write("a", [Entry("secret/1", "port secret"), Entry("secret/2", "port")])
+                self.assertEqual(len(self.recall(stale)), 2)
+                other = self.open(mode, mode)
+                other.write("b", [Entry("secret/1", erase=True)])
+                other.compact(keep_revisions=1)
+                for attempt in range(2):
+                    try:
+                        hits = self.recall(stale)
+                    except (ValueError, RuntimeError, OSError):
+                        continue
+                    self.assertEqual([h[:2] for h in hits], [("secret/2", "port")])
+
+    def run_threads(self, jobs, timeout=90):
+        """Run every job, fail on its first error, and fail instead of hanging."""
+        failures = []
+
+        def guard(job):
+            try:
+                job()
+            except BaseException as exc:
+                failures.append(exc)
+
+        threads = [threading.Thread(target=guard, args=(job,), daemon=True) for job in jobs]
+        for thread in threads:
+            thread.start()
+        deadline = time.monotonic() + timeout
+        for thread in threads:
+            thread.join(max(0, deadline - time.monotonic()))
+        self.assertFalse(any(thread.is_alive() for thread in threads), f"deadlock or too slow: {failures}")
+        if failures:
+            raise failures[0]
+
+    def rounds(self, i):
+        erase = [Entry(f"gen{i - 1}", erase=True)] if i else []
+        return [Entry("pair/left", f"port {i}"), Entry(f"gen{i}", f"port {i}"),
+                Entry("pair/right", f"port {i}"), *erase]
+
+    def one_revision(self, hits):
+        found = {key: text for key, text, _ in hits}
+        number = found.get("pair/left", "port ?").split()[1]
+        self.assertEqual(found, {key: f"port {number}" for key in ("pair/left", "pair/right", f"gen{number}")})
+
+    def test_recall_while_others_write(self):
+        for mode in self.MODES:
+            for shared in (True, False):
+                with self.subTest(mode=mode, one_handle=shared):
+                    name = f"{mode}{shared}"
+                    writer = self.open(name, mode)
+                    writer.write("r0", self.rounds(0))
+                    readers = [writer if shared else self.open(name, mode) for _ in range(3)]
+                    done = threading.Event()
+
+                    def write():
+                        try:
+                            for i in range(1, 41):
+                                writer.write(f"r{i}", self.rounds(i))
+                                if not i % 8:
+                                    writer.fork(f"f{i}", f"branch{i}")
+                                    writer.checkpoint()
+                        finally:
+                            done.set()
+
+                    def read(store):
+                        while True:
+                            last = done.is_set()
+                            self.one_revision(self.recall(store, k=10))
+                            if last:
+                                return
+
+                    self.run_threads([write] + [lambda store=store: read(store) for store in readers])
+                    self.assertEqual(dict((r[0], r[1]) for r in self.recall(writer))["gen40"], "port 40")
+
+    def test_recall_while_another_thread_compacts(self):
+        for mode in ("words", "both"):
+            for shared in (True, False):
+                with self.subTest(mode=mode, one_handle=shared):
+                    name = f"{mode}{shared}"
+                    writer = self.open(name, mode)
+                    writer.write("r0", self.rounds(0))
+                    readers = [writer if shared else self.open(name, mode) for _ in range(2)]
+                    done = threading.Event()
+
+                    def write():
+                        try:
+                            for i in range(1, 21):
+                                writer.write(f"r{i}", self.rounds(i))
+                                if not i % 4:
+                                    writer.compact(keep_revisions=2)
+                        finally:
+                            done.set()
+
+                    def read(store):
+                        while not done.is_set():
+                            try:
+                                hits = self.recall(store, k=10)
+                            except (ValueError, RuntimeError, OSError):
+                                if not shared:
+                                    store.close()
+                                    store = self.open(name, mode)
+                                continue
+                            self.one_revision(hits)
+
+                    self.run_threads([write] + [lambda store=store: read(store) for store in readers])
+                    self.one_revision(self.recall(self.open(name, mode), k=10))
+
+    def test_close_during_recall(self):
+        for mode in self.MODES:
+            with self.subTest(mode=mode):
+                seeded = self.open(mode, mode)
+                seeded.write("r0", self.rounds(0))
+                seeded.close()
+                for _ in range(10):
+                    store = self.open(mode, mode)
+                    started = threading.Barrier(4, timeout=30)
+
+                    def read():
+                        started.wait()
+                        with self.assertRaisesRegex(RuntimeError, "closed"):
+                            while True:
+                                self.one_revision(self.recall(store, k=10))
+
+                    def close():
+                        started.wait()
+                        time.sleep(0.002)
+                        store.close()
+
+                    self.run_threads([read, read, read, close], timeout=60)
 
 
 if __name__ == "__main__":
