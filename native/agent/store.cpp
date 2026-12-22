@@ -1701,9 +1701,9 @@ std::vector<Record> Store::recall(const std::string& branch, const std::string& 
     }
     // One conversation should not fill every place. Each result costs the lines
     // near it in its thread some score. Long texts pay in full, since they stand
-    // on their own. Short lines pay little, since they need their neighbors. No
-    // line pays more than one full cost, however many results are near it. An
-    // answer often follows its question, and both can be what the caller needs.
+    // on their own. Short lines pay little, since they need their neighbors. However
+    // many results are near a line, it pays no more than the support neighbors can
+    // give it. Otherwise finding a question would push out the answer after it.
     const auto window = std::min(records.size(), head);
     if (window > 1) {
         const double floor = records[window - 1].score, range = records.front().score - floor;
@@ -1713,7 +1713,7 @@ std::vector<Record> Store::recall(const std::string& branch, const std::string& 
             const auto length = static_cast<double>(std::min(records[i].text.size(), standalone));
             worth.push_back(range > 0 ? (records[i].score - floor) / range : 0);
             cost.push_back(crowding * length / static_cast<double>(standalone));
-            owed.push_back(crowding);
+            owed.push_back(support);
             left.push_back(std::move(records[i]));
         }
         while (!left.empty()) {
