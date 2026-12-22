@@ -678,6 +678,14 @@ class RecallTests(unittest.TestCase):
         # Short lines need each other, so they stay together.
         self.assertEqual(homes(1)[:6], ["one"] * 6)
 
+    def test_a_long_answer_near_several_results_is_marked_down_only_once(self):
+        long = "x" * 2000
+        with AgentStore(self.path, embedder=Words()) as s:
+            s.write("a", [Entry(f"n{i}", "lunch " * 9) for i in range(20)])
+            s.write("b", [Entry(f"chat:{i}", "gateway deploy port " + long) for i in (1, 3, 5)]
+                    + [Entry("chat:6", "deploy port " + long)] + [Entry(f"other{i}", "port " + long) for i in range(6)])
+            self.assertIn("chat:6", [h.key for h in s.recall("gateway deploy port", k=5)])
+
     def test_numbered_notes_far_apart_are_not_a_conversation(self):
         with AgentStore(self.path, embedder=Words()) as s:
             s.write("a", [Entry(f"note/{i * 100}", "deploy port " + "x" * (2000 if i % 2 else 1)) for i in range(1, 8)])
