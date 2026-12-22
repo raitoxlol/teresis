@@ -9,6 +9,8 @@ export type AnswerPageData = {
   slug: string;
   /** <title>, kept under ~70 characters */
   title: string;
+  /** Short name for footer links. */
+  label: string;
   /** meta description */
   description: string;
   question: string;
@@ -25,6 +27,7 @@ export type AnswerPageData = {
 export const ANSWERS: AnswerPageData[] = [
   {
     slug: 'hermes-agent-memory',
+    label: 'Hermes Agent memory',
     title: 'Hermes Agent memory without saving every chat | Teresis',
     description: 'Use Teresis with Hermes Agent to recall local facts, keep MEMORY.md and USER.md, and turn off conversation capture. No extra model or API key required.',
     question: 'Can Hermes Agent remember facts without saving every chat?',
@@ -80,6 +83,7 @@ export const ANSWERS: AnswerPageData[] = [
   },
   {
     slug: 'claude-code-codex-shared-memory',
+    label: 'Shared memory over MCP',
     title: 'Shared MCP memory for Claude Code, Codex and Cursor | Teresis',
     description: 'Set up one local Teresis database for Claude Code, Codex and Cursor. Save a test fact, recall it from another client and check that the same ID comes back.',
     question: 'How can Claude Code, Codex and Cursor share project decisions?',
@@ -135,6 +139,7 @@ export const ANSWERS: AnswerPageData[] = [
   },
   {
     slug: 'stop-stale-facts',
+    label: 'Correct a saved fact',
     title: 'Correct an AI agent’s memory and keep the history | Teresis',
     description: 'Give a decision a stable key in Teresis. Save the new value, verify what your agent recalls and inspect earlier versions in the same project scope.',
     question: 'How do I stop my agent using a fact I already changed?',
@@ -206,6 +211,7 @@ teresis history --db "$db" -s project/atlas --key atlas.deploy_day`,
   },
   {
     slug: 'memory-without-llm',
+    label: 'Memory without an LLM',
     title: 'Offline agent memory in Python with SQLite and no LLM | Teresis',
     description: 'Save, correct and reload a project fact in Python with Teresis. The default SQLite store works offline without a GPU, API key or embedding model.',
     question: 'How do I add offline memory to a Python agent without another model?',
