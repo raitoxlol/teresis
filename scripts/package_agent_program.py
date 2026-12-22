@@ -7,7 +7,7 @@ Writes ``teresis-agent-VERSION-SYSTEM-ARCH.tar.gz`` and a ``.sha256`` file besid
 unless the program needs only system libraries, runs on the oldest supported system, and saves and finds
 a memory with no Python in reach. For a Linux program that also runs on older systems, build in
 manylinux_2_28, as .github/workflows/agent-program.yml does. Needs only the standard library, a C++20
-compiler, and ``objdump`` (Linux) or ``otool`` (macOS).
+compiler, and ``objdump`` (Linux) or Xcode's command line tools (macOS).
 """
 
 from __future__ import annotations
@@ -71,6 +71,8 @@ def build(out: Path) -> None:
     subprocess.run([compiler, *flags, *objects, "-o", str(out)], env=env, check=True)
     if platform.system() == "Darwin":
         subprocess.run(["strip", "-x", str(out)], check=True)
+        # Apple Silicon kills a program whose signature does not match, and strip changes the file.
+        subprocess.run(["codesign", "--force", "--sign", "-", str(out)], check=True)
 
 
 def linux_problems(dump: str, newest: str) -> list[str]:

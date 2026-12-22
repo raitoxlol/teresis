@@ -5,6 +5,11 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/agent-program.yml"
+      - "scripts/package_agent_program.py"
+      - "tests/test_agent_package.py"
 
 permissions:
   contents: read
@@ -26,6 +31,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Verify tag matches source version
+        if: github.ref_type == 'tag'
+        run: grep -qxF "__version__ = \"${GITHUB_REF_NAME#v}\"" src/teresis/__init__.py
       - name: Build on an old Linux, so it runs on old and new ones
         if: runner.os == 'Linux'
         run: |
@@ -40,6 +48,10 @@ jobs:
         run: |
           mkdir unpacked
           tar xzf dist/teresis-agent-*.tar.gz -C unpacked --strip-components 1
+          if [ "$RUNNER_OS" = macOS ]; then
+            # setup-python uses a universal2 interpreter, but the engine is built for arm64 only.
+            export ARCHFLAGS="-arch arm64" MACOSX_DEPLOYMENT_TARGET=11.0 _PYTHON_HOST_PLATFORM=macosx-11.0-arm64
+          fi
           python -m pip install .
           TERESIS_AGENT_PROGRAM="$PWD/unpacked/teresis-agent" \
             python -W error::ResourceWarning -m unittest discover -s tests -p 'test_agent_program.py' -v
