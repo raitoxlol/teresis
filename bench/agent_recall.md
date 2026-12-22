@@ -68,71 +68,73 @@ row returns only five records, so its all@10 and nDCG@10 see five.
 
 | Row | any@5 | all@5 | all@10 | nDCG@10 | p50 ms | p95 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| today | 67.76 | 56.45 | 56.45 | 50.50 | 0.70 | 1.24 |
-| today k10 | 69.08 | 56.97 | 65.53 | 53.54 | 0.63 | 1.14 |
-| words | 65.92 | 54.47 | 59.87 | 52.07 | 0.57 | 1.06 |
-| new | 73.03 | 60.53 | 68.16 | 58.21 | 0.77 | 1.32 |
-| new+reader | 76.05 | 62.11 | 69.21 | 59.51 | 31.81 | 58.41 |
-| words+reader | 67.89 | 56.84 | 62.24 | 54.74 | 31.69 | 58.89 |
+| today | 67.76 | 56.45 | 56.45 | 50.50 | 0.63 | 0.81 |
+| today k10 | 69.08 | 56.97 | 65.53 | 53.54 | 0.49 | 0.68 |
+| words | 65.92 | 54.47 | 59.87 | 52.07 | 0.38 | 0.56 |
+| new | 75.00 | 62.37 | 69.21 | 58.70 | 0.60 | 0.82 |
+| new+reader | 77.63 | 64.21 | 69.87 | 59.78 | 44.77 | 56.73 |
+| words+reader | 69.74 | 57.89 | 62.50 | 54.86 | 45.70 | 59.49 |
 
 ### LoCoMo, conversations 5-9 (held out), 776 questions
 
 | Row | any@5 | all@5 | all@10 | nDCG@10 | p50 ms | p95 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| today | 67.53 | 54.38 | 54.38 | 48.28 | 0.72 | 1.30 |
-| today k10 | 67.14 | 53.22 | 61.08 | 50.82 | 0.66 | 1.24 |
-| words | 63.92 | 52.06 | 56.83 | 50.03 | 0.59 | 1.07 |
-| new | 71.91 | 57.47 | 63.92 | 55.26 | 0.79 | 1.37 |
-| new+reader | 74.10 | 58.63 | 64.82 | 56.93 | 31.28 | 56.79 |
-| words+reader | 67.78 | 54.38 | 59.54 | 52.41 | 31.88 | 57.81 |
+| today | 67.53 | 54.38 | 54.38 | 48.28 | 0.65 | 0.87 |
+| today k10 | 67.14 | 53.22 | 61.08 | 50.82 | 0.50 | 0.68 |
+| words | 63.92 | 52.06 | 56.83 | 50.03 | 0.39 | 0.57 |
+| new | 72.29 | 58.25 | 64.56 | 55.53 | 0.61 | 0.82 |
+| new+reader | 74.48 | 59.66 | 65.08 | 57.04 | 44.06 | 56.59 |
+| words+reader | 68.94 | 55.41 | 60.18 | 52.74 | 45.66 | 59.42 |
 
 ### LongMemEval, 100 questions
 
 | Row | any@5 | all@5 | all@10 | nDCG@10 | p50 ms | p95 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| today | 97.00 | 72.00 | 72.00 | 84.72 | 3.77 | 6.09 |
-| today k10 | 98.00 | 80.00 | 86.00 | 89.92 | 3.69 | 6.20 |
-| words | 95.00 | 81.00 | 84.00 | 87.53 | 3.71 | 5.87 |
-| new | 97.00 | 85.00 | 87.00 | 90.15 | 3.74 | 5.71 |
-| new+reader | 98.00 | 88.00 | 91.00 | 92.54 | 33.58 | 47.12 |
-| words+reader | 98.00 | 85.00 | 86.00 | 89.38 | 33.27 | 47.23 |
+| today | 97.00 | 72.00 | 72.00 | 84.72 | 2.96 | 3.65 |
+| today k10 | 98.00 | 80.00 | 86.00 | 89.92 | 2.90 | 3.64 |
+| words | 95.00 | 81.00 | 84.00 | 87.53 | 2.88 | 3.60 |
+| new | 97.00 | 85.00 | 87.00 | 90.15 | 3.09 | 3.84 |
+| new+reader | 98.00 | 88.00 | 90.00 | 92.33 | 56.55 | 69.24 |
+| words+reader | 97.00 | 85.00 | 86.00 | 89.05 | 56.97 | 70.27 |
 
 ### SciFact, 300 questions
 
 | Row | any@5 | all@5 | all@10 | nDCG@10 | p50 ms | p95 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| today | 79.00 | 75.00 | 75.00 | 69.13 | 4.97 | 7.29 |
-| today k10 | 80.67 | 77.00 | 84.67 | 71.93 | 4.77 | 7.19 |
-| words | 78.33 | 73.67 | 82.33 | 69.25 | 4.50 | 6.80 |
-| new | 81.67 | 78.00 | 82.33 | 71.28 | 5.02 | 7.32 |
-| new+reader | 79.67 | 75.33 | 82.67 | 71.14 | 47.01 | 50.12 |
-| words+reader | 77.33 | 73.00 | 82.00 | 69.30 | 46.96 | 49.85 |
+| today | 79.00 | 75.00 | 75.00 | 69.13 | 4.11 | 5.01 |
+| today k10 | 80.67 | 77.00 | 84.67 | 71.93 | 3.61 | 4.51 |
+| words | 78.33 | 73.67 | 82.33 | 69.25 | 3.29 | 4.19 |
+| new | 81.67 | 78.00 | 82.33 | 71.32 | 3.83 | 4.73 |
+| new+reader | 79.00 | 74.67 | 82.67 | 70.92 | 52.12 | 59.16 |
+| words+reader | 77.33 | 73.00 | 81.67 | 69.21 | 52.85 | 58.94 |
 
 ### NFCorpus, 300 questions
 
 | Row | any@5 | all@5 | all@10 | nDCG@10 | p50 ms | p95 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| today | 66.00 | 3.67 | 3.67 | 27.41 | 3.45 | 5.46 |
-| today k10 | 66.67 | 4.00 | 5.00 | 34.49 | 3.26 | 4.88 |
-| words | 64.33 | 3.33 | 5.33 | 33.29 | 3.07 | 4.66 |
-| new | 67.67 | 4.00 | 5.00 | 36.89 | 3.42 | 5.23 |
-| new+reader | 68.00 | 3.67 | 4.67 | 36.05 | 31.75 | 49.82 |
-| words+reader | 65.33 | 3.33 | 5.00 | 33.76 | 31.20 | 49.41 |
+| today | 66.00 | 3.67 | 3.67 | 27.41 | 3.64 | 4.67 |
+| today k10 | 66.67 | 4.00 | 5.00 | 34.49 | 3.18 | 4.19 |
+| words | 64.33 | 3.33 | 5.33 | 33.29 | 3.00 | 3.83 |
+| new | 69.00 | 4.00 | 5.00 | 35.69 | 3.01 | 4.07 |
+| new+reader | 68.33 | 3.67 | 4.33 | 34.99 | 54.51 | 68.58 |
+| words+reader | 65.33 | 3.33 | 5.00 | 33.77 | 55.14 | 68.35 |
 
 ## Where the reader does not help
 
 The reader does not help on SciFact or NFCorpus. These are sets of separate documents, not
 conversations.
 
-- SciFact: with the reader, any@5 fell from 81.67 to 79.67, all@5 from 78.00 to 75.33 and nDCG@10
-  from 71.28 to 71.14. Only all@10 was slightly higher, 82.67 against 82.33.
-- NFCorpus: all@5 fell from 4.00 to 3.67, all@10 from 5.00 to 4.67 and nDCG@10 from 36.89 to 36.05.
-  Only any@5 was slightly higher, 68.00 against 67.67.
+- SciFact: with the reader, any@5 fell from 81.67 to 79.00, all@5 from 78.00 to 74.67 and nDCG@10
+  from 71.32 to 70.92. Only all@10 was slightly higher, 82.67 against 82.33.
+- NFCorpus: every measure fell. any@5 went from 69.00 to 68.33, all@5 from 4.00 to 3.67, all@10 from
+  5.00 to 4.33 and nDCG@10 from 35.69 to 34.99.
 
-The reader costs about 30 to 50 ms per query. Leave it out for data like this.
+The reader costs about 45 to 55 ms per query here. Leave it out for data like this.
 
 ## Limits
 
 - For LoCoMo, constants were tuned on conversations 0-4 only. Conversations 5-9 were held out.
 - Do not read LongMemEval, SciFact or NFCorpus as held out.
-- The latencies are from one shared machine.
+- The latencies are from one 4-vCPU cloud machine, with two datasets running at a time.
+- The recorded numbers include the [next-line rule](agent_recall_multi.md). It was chosen on
+  conversations 0-4 before it was run on 5-9.

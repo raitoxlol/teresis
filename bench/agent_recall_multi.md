@@ -104,7 +104,9 @@ So most of what is missing is not just below the cut, and re-ordering alone cann
 ## Limits
 
 - 126 variants were run, in four rounds, each round chosen after seeing the last. locdev is the tuning
-  half, so its gain is likely optimistic. The held-out half was not read or run.
+  half, so its gain is likely optimistic. The held-out half was not read or run while choosing. It was
+  run once afterwards: with the reader, any5 74.10 → 74.48 and all5 58.63 → 59.66, about half the tuning
+  gain. The first number of each pair predates the current neighbor lookup.
 - The gain is on chat-like threads. In SciFact every key is `scifact/` plus a number, so the whole set is
   one thread; requiring the next line to be already ranked keeps that harmless.
 - Slightly worse in places: `lme` all10 91 → 90 with the reader, and `lme` words+reader any5 98 → 97.
