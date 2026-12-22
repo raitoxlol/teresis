@@ -158,6 +158,18 @@ class ModelTests(unittest.TestCase):
             for a, b in zip(vector, reference(tensors, ids, len(ids), scoring=False), strict=True):
                 self.assertAlmostEqual(a, b, places=5)
 
+    def test_every_length_matches_a_plain_implementation(self):
+        # Rows are worked out in groups of 12, 6, 4 and 1.
+        tensors = write_model(self.root, scoring=True)
+        reader = AgentModel(str(self.root))
+        question = [2, *reader.tokens("what port?"), 3]
+        for size in range(1, 28):
+            text = " ".join(("red", "blue", "the", "port", "80")[i % 5] for i in range(size))
+            with self.subTest(size=size):
+                ids = question + reader.tokens(text) + [3]
+                self.assertAlmostEqual(reader.score("what port?", [text])[0],
+                                       reference(tensors, ids, len(question), scoring=True), places=4)
+
     def test_long_input_is_cut_to_the_position_table(self):
         tensors = write_model(self.root, scoring=True)
         reader = AgentModel(str(self.root))
@@ -240,27 +252,16 @@ class ModelTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "teresis agent-models"):
             agent_models.load(self.root / "absent")
 
-    def test_the_careful_reader_is_only_fetched_and_loaded_when_asked(self):
-        content = {"config.json": b"{}"}
-        files = {"config.json": hashlib.sha256(b"{}").hexdigest()}
-        parts = {part: (f"org/{part}", "abc", files) for part in ("embed", "reader", "careful")}
+    def test_load_picks_the_reader_asked_for(self):
         root = self.root / "models"
-        with mock.patch.object(agent_models, "_FILES", parts), \
-                mock.patch("urllib.request.urlopen", lambda url, timeout: io.BytesIO(content["config.json"])):
-            agent_models.fetch(root)
-            self.assertEqual(sorted(p.name for p in root.iterdir()), ["embed", "reader"])
-            agent_models.fetch(root, careful=True)
-            self.assertEqual(sorted(p.name for p in root.iterdir()), ["careful", "embed", "reader"])
-        for part in ("embed", "reader", "careful"):
-            (root / part / "config.json").unlink()
-            (root / part).rmdir()
-        write_model(root / "embed", scoring=False)
-        write_model(root / "reader", scoring=True)
-        self.assertTrue(agent_models.load(root)[1].reads)
-        with self.assertRaisesRegex(ValueError, "--careful"):
-            agent_models.load(root, careful=True)
-        write_model(root / "careful", scoring=True)
-        self.assertTrue(agent_models.load(root, careful=True)[1].reads)
+        for part, seed in (("embed", 1), ("reader", 1), ("fast", 2)):
+            write_model(root / part, scoring=part != "embed", seed=seed)
+        reader, fast = agent_models.load(root)[1], agent_models.load(root, fast=True)[1]
+        self.assertTrue(reader.reads and fast.reads)
+        self.assertNotEqual(reader.name, fast.name)
+        (root / "fast").rename(root / "gone")
+        with self.assertRaisesRegex(ValueError, "teresis agent-models"):
+            agent_models.load(root, fast=True)
 
 
 # Loads each folder it is given, in a process of its own, so a crash, a hang or a

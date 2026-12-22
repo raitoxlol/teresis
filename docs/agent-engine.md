@@ -198,7 +198,7 @@ are never sent to a provider for automatic backfill.
 
 ## Use the built-in models
 
-The engine can also run two small models itself, with no other package. Get
+The engine can also run small models itself, with no other package. Get
 them once.
 
 ```sh
@@ -206,35 +206,31 @@ teresis agent-models
 teresis agent --db recall.agent --session planner --models
 ```
 
-`agent-models` downloads about 150 MB. Both models are pinned to one revision
+`agent-models` downloads about 240 MB. Each model is pinned to one revision
 and every file is checked against its checksum. The encoder is
 `BAAI/bge-small-en-v1.5`. The reader is
-`cross-encoder/ms-marco-TinyBERT-L2-v2`. They are kept in
+`cross-encoder/ms-marco-MiniLM-L6-v2`. They are kept in
 `~/.cache/teresis/agent-models`, or in `teresis/agent-models` under
 `XDG_CACHE_HOME`. Only this command downloads them. Loading and running them
 never uses the network.
 
-There is also a larger reader, `cross-encoder/ms-marco-MiniLM-L6-v2`. It finds
-more, and takes about 0.7 s per query on four cores instead of about 0.05 s. It is another 91 MB.
-
-```sh
-teresis agent-models --careful
-teresis agent --db recall.agent --session planner --models --careful
-```
+There is a second, smaller reader, `cross-encoder/ms-marco-TinyBERT-L2-v2`.
+It takes a few milliseconds and finds a little less. Use `--models --fast` for
+it, or `load(fast=True)`.
 
 To keep them elsewhere, use `teresis agent-models --dir DIR` and then
 `--models DIR`. `--models` cannot be combined with `--embed-model`. A file
 binds to its first embedding model, as described above, so start a new
 journal when you change encoders. Old text-only records get no vectors.
 
-In Python, `load` returns both. Give them to the store as `embedder=` and
+In Python, `load` returns the encoder and one reader. Give them to the store as `embedder=` and
 `reader=`.
 
 ```python
 from teresis.agent_models import load
 from teresis.agent_store import AgentStore, Entry
 
-encoder, reader = load()  # or load("DIR"), load(careful=True)
+encoder, reader = load()  # or load("DIR"), load(fast=True)
 with AgentStore("recall.agent", embedder=encoder, reader=reader) as store:
     store.write("import", [Entry("chat/7:12", "When is the car due for service?"),
                            Entry("chat/7:13", "Friday at nine.")])

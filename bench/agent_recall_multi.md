@@ -25,6 +25,8 @@ without the rule.
 It passes the bar: locdev all5 +2.10, any5 up, lme and SciFact all5 unchanged. The plain `search` arms gave
 the same numbers in both builds.
 
+**The reader on this page is TinyBERT-L2, now `--fast`, unless a row says otherwise.**
+
 **The `lme` column on this page is lenient.** It collapses up to ten turns into sessions and then takes five
 sessions. The next section counts five turns, which is what a caller gets.
 
@@ -61,8 +63,8 @@ Each question has its own store of about 50 sessions, one record per turn, and t
 |---|---:|---:|
 | `search` | 97.6 | 78.8 |
 | `recall` | 98.2 | 82.9 |
-| `recall` + reader | 99.4 | 86.5 |
-| `recall` + `--careful` reader | 98.8 | 88.2 |
+| `recall` + `--fast` reader | 99.4 | 86.5 |
+| `recall` + default reader (MiniLM-L6) | 98.8 | 88.2 |
 
 `search` was asked for 20 records here and judged on its first five, like the others.
 

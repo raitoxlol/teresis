@@ -19,6 +19,12 @@
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
+#include <utility>
+#if defined(__x86_64__)
+#include <immintrin.h>
+#elif defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 namespace teresis::agent {
 namespace {
@@ -233,6 +239,7 @@ bool wide() { static const bool ok = __builtin_cpu_supports("avx2") && __builtin
 #define LOAD(V, P) std::memcpy(&(V), (P), sizeof(Vec))
 #define STORE(P, V) std::memcpy((P), &(V), sizeof(Vec))
 
+#if !defined(__aarch64__)
 template<std::size_t rows>
 TERESIS_INLINE void block(const float* x, std::size_t stride, const float* w, std::size_t n, float* y, std::size_t out,
                           std::size_t width) {
@@ -265,8 +272,89 @@ TERESIS_INLINE void multiply_body(const float* x, std::size_t t, std::size_t n, 
         for (; r < t; ++r) block<1>(x + r * stride, stride, w, n, y + r * out + c, out, width);
     }
 }
-TERESIS_CLONE(multiply, (const float* x, std::size_t t, std::size_t n, std::size_t stride,
-                         const float* w, std::size_t m, float* y, std::size_t out), (x, t, n, stride, w, m, y, out))
+#endif
+#if defined(__x86_64__)
+// The same sums, more at once. Each output adds its n products in order with
+// one rounding, whatever the block or vector width, so both give the same bits.
+// The intrinsics matter: left alone, GCC may split a fused step in two.
+template<std::size_t... R>
+TERESIS_WIDE TERESIS_INLINE void tile(std::index_sequence<R...>, const float* x, std::size_t stride, const float* w,
+                                      std::size_t n, float* y, std::size_t out, std::size_t width) {
+    __m256 low[] = {(static_cast<void>(R), _mm256_setzero_ps())...}, high[] = {(static_cast<void>(R), _mm256_setzero_ps())...};
+    for (std::size_t k = 0; k < n; ++k, w += panel) {
+        const __m256 a = _mm256_loadu_ps(w), b = _mm256_loadu_ps(w + lane);
+        __m256 v;
+        ((v = _mm256_broadcast_ss(x + R * stride + k), low[R] = _mm256_fmadd_ps(a, v, low[R]),
+          high[R] = _mm256_fmadd_ps(b, v, high[R])), ...);
+    }
+    float line[panel];
+    ((_mm256_storeu_ps(line, low[R]), _mm256_storeu_ps(line + lane, high[R]),
+      std::memcpy(y + R * out, line, width * sizeof(float))), ...);
+}
+#define TERESIS_VAST __attribute__((target("avx512f,avx2,fma")))
+template<std::size_t... R>
+TERESIS_VAST TERESIS_INLINE void slab(std::index_sequence<R...>, const float* x, std::size_t stride, const float* w,
+                                      std::size_t n, float* y, std::size_t out, std::size_t width) {
+    __m512 sum[] = {(static_cast<void>(R), _mm512_setzero_ps())...};
+    for (std::size_t k = 0; k < n; ++k, w += panel) {
+        const __m512 a = _mm512_loadu_ps(w);
+        ((sum[R] = _mm512_fmadd_ps(a, _mm512_set1_ps(x[R * stride + k]), sum[R])), ...);
+    }
+    const auto kept = static_cast<__mmask16>((1u << width) - 1);
+    (_mm512_mask_storeu_ps(y + R * out, kept, sum[R]), ...);
+}
+#elif defined(__aarch64__)
+// Clang's store is a macro, which a fold expression cannot expand.
+TERESIS_INLINE void keep(float* to, float32x4_t v) { vst1q_f32(to, v); }
+template<std::size_t... R>
+TERESIS_INLINE void tile(std::index_sequence<R...>, const float* x, std::size_t stride, const float* w,
+                         std::size_t n, float* y, std::size_t out, std::size_t width) {
+    float32x4_t s0[] = {(static_cast<void>(R), vdupq_n_f32(0))...}, s1[] = {(static_cast<void>(R), vdupq_n_f32(0))...},
+                s2[] = {(static_cast<void>(R), vdupq_n_f32(0))...}, s3[] = {(static_cast<void>(R), vdupq_n_f32(0))...};
+    for (std::size_t k = 0; k < n; ++k, w += panel) {
+        const auto a = vld1q_f32(w), b = vld1q_f32(w + 4), c = vld1q_f32(w + 8), d = vld1q_f32(w + 12);
+        float32x4_t v;
+        ((v = vdupq_n_f32(x[R * stride + k]), s0[R] = vfmaq_f32(s0[R], a, v), s1[R] = vfmaq_f32(s1[R], b, v),
+          s2[R] = vfmaq_f32(s2[R], c, v), s3[R] = vfmaq_f32(s3[R], d, v)), ...);
+    }
+    float line[panel];
+    ((keep(line, s0[R]), keep(line + 4, s1[R]), keep(line + 8, s2[R]), keep(line + 12, s3[R]),
+      std::memcpy(y + R * out, line, width * sizeof(float))), ...);
+}
+#endif
+#define TERESIS_TILES(NAME, TARGET, STEP, TALL)                                                                      \
+    TARGET void NAME(const float* x, std::size_t t, std::size_t n, std::size_t stride, const float* w,              \
+                     std::size_t m, float* y, std::size_t out) {                                                    \
+        for (std::size_t c = 0; c < m; c += panel, w += n * panel) {                                                \
+            const auto width = std::min(panel, m - c);                                                              \
+            std::size_t r = 0;                                                                                      \
+            for (; r + TALL <= t; r += TALL)                                                                        \
+                STEP(std::make_index_sequence<TALL>{}, x + r * stride, stride, w, n, y + r * out + c, out, width);  \
+            for (; r + 4 <= t; r += 4)                                                                              \
+                STEP(std::make_index_sequence<4>{}, x + r * stride, stride, w, n, y + r * out + c, out, width);     \
+            for (; r < t; ++r)                                                                                      \
+                STEP(std::make_index_sequence<1>{}, x + r * stride, stride, w, n, y + r * out + c, out, width);     \
+        }                                                                                                           \
+    }
+#if defined(__x86_64__)
+TERESIS_TILES(multiply_wide, TERESIS_WIDE, tile, 6)
+TERESIS_TILES(multiply_vast, TERESIS_VAST, slab, 12)
+bool vast() { static const bool ok = wide() && __builtin_cpu_supports("avx512f"); return ok; }
+#elif defined(__aarch64__)
+TERESIS_TILES(multiply_tiled, , tile, 6)
+#endif
+void multiply(const float* x, std::size_t t, std::size_t n, std::size_t stride, const float* w, std::size_t m,
+              float* y, std::size_t out) {
+#if defined(__x86_64__)
+    if (vast()) return multiply_vast(x, t, n, stride, w, m, y, out);
+    if (wide()) return multiply_wide(x, t, n, stride, w, m, y, out);
+#endif
+#if defined(__aarch64__)
+    multiply_tiled(x, t, n, stride, w, m, y, out);
+#else
+    multiply_body(x, t, n, stride, w, m, y, out);
+#endif
+}
 
 // exp for x <= 0 and x >= 0 alike, clamped to the float range.
 #define EXP(OUT, IN) do {                                                           \
@@ -680,8 +768,9 @@ struct Model::Impl {
         file.reset();
     }
 
-    // Returns the final hidden states, one row per token.
-    std::vector<float> run(const std::vector<int>& ids, std::size_t question) const {
+    // Returns the final hidden states, one row per token. With `first`, only the
+    // first token's row, so the last layer works out nothing else.
+    std::vector<float> run(const std::vector<int>& ids, std::size_t question, bool first) const {
         const auto t = ids.size(), h = hidden, size = h / heads;
         std::vector<float> x(t * h), q(t * h), k(t * h), v(t * h), y(t * std::max(h, inner));
         for (std::size_t r = 0; r < t; ++r) {
@@ -695,7 +784,8 @@ struct Model::Impl {
         std::vector<float> keys(wide * size), weights(t * t), packed((size + panel - 1) / panel * panel * t);
         const float scale = 1 / std::sqrt(static_cast<float>(size));
         for (const auto& layer : layers) {
-            layer.query.apply(x.data(), t, q.data());
+            const auto rows = first && &layer == &layers.back() ? 1 : t;
+            layer.query.apply(x.data(), rows, q.data());
             layer.key.apply(x.data(), t, k.data());
             layer.value.apply(x.data(), t, v.data());
             for (std::size_t n = 0; n < heads; ++n) {
@@ -704,18 +794,18 @@ struct Model::Impl {
                     keys[r / panel * panel * size + c * panel + r % panel] = k[r * h + at + c] * scale;
                     packed[c / panel * panel * t + r * panel + c % panel] = v[r * h + at + c];
                 }
-                multiply(q.data() + at, t, size, h, keys.data(), t, weights.data(), t);
-                for (std::size_t r = 0; r < t; ++r) softmax(weights.data() + r * t, t);
-                multiply(weights.data(), t, t, t, packed.data(), size, y.data() + at, h);
+                multiply(q.data() + at, rows, size, h, keys.data(), t, weights.data(), t);
+                for (std::size_t r = 0; r < rows; ++r) softmax(weights.data() + r * t, t);
+                multiply(weights.data(), rows, t, t, packed.data(), size, y.data() + at, h);
             }
-            layer.output.apply(y.data(), t, q.data());
-            for (std::size_t i = 0; i < t * h; ++i) x[i] += q[i];
-            normalize(x.data(), t, h, layer.attended.weight, layer.attended.bias, epsilon);
-            layer.up.apply(x.data(), t, y.data());
-            gelu(y.data(), t * inner);
-            layer.down.apply(y.data(), t, q.data());
-            for (std::size_t i = 0; i < t * h; ++i) x[i] += q[i];
-            normalize(x.data(), t, h, layer.fed.weight, layer.fed.bias, epsilon);
+            layer.output.apply(y.data(), rows, q.data());
+            for (std::size_t i = 0; i < rows * h; ++i) x[i] += q[i];
+            normalize(x.data(), rows, h, layer.attended.weight, layer.attended.bias, epsilon);
+            layer.up.apply(x.data(), rows, y.data());
+            gelu(y.data(), rows * inner);
+            layer.down.apply(y.data(), rows, q.data());
+            for (std::size_t i = 0; i < rows * h; ++i) x[i] += q[i];
+            normalize(x.data(), rows, h, layer.fed.weight, layer.fed.bias, epsilon);
         }
         return x;
     }
@@ -736,7 +826,7 @@ std::vector<std::vector<float>> Model::encode(const std::vector<std::string>& te
         auto ids = s.words.split(texts[i], std::min(Impl::embedded, s.positions) - 2);
         ids.insert(ids.begin(), s.words.open);
         ids.push_back(s.words.close);
-        const auto x = s.run(ids, ids.size());
+        const auto x = s.run(ids, ids.size(), !s.mean);
         std::vector<float> v(x.begin(), x.begin() + static_cast<std::ptrdiff_t>(s.hidden));
         if (s.mean) for (std::size_t r = 1; r < ids.size(); ++r) for (std::size_t c = 0; c < s.hidden; ++c) v[c] += x[r * s.hidden + c];
         double norm = 0;
@@ -768,7 +858,7 @@ std::vector<float> Model::score(std::string_view query, const std::vector<std::s
         const auto split = ids.size();
         ids.insert(ids.end(), passage.begin(), passage.begin() + static_cast<std::ptrdiff_t>(second));
         ids.push_back(s.words.close);
-        const auto x = s.run(ids, split);
+        const auto x = s.run(ids, split, true);
         std::vector<float> pooled(s.hidden);
         s.pooler.apply(x.data(), 1, pooled.data());
         for (float& n : pooled) n = std::tanh(n);
