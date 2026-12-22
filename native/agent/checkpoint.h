@@ -1,6 +1,5 @@
 #pragma once
-#include "journal.h"
-#include "../experimental/snapshots.h"
+#include "index.h"
 
 namespace teresis::agent {
 // Reserved prefix cannot be a valid command field length. Every segment
@@ -35,7 +34,7 @@ inline VectorView unpack_view(Decoder& in) {
 }
 
 template<class Read>
-inline std::string segment(const experimental::Index& index, Id after, Id through, Read vector) {
+inline std::string segment(const Index& index, Id after, Id through, Read vector) {
     Encoder out;
     out.bytes = packed_magic;
     out.small(after);
@@ -44,24 +43,23 @@ inline std::string segment(const experimental::Index& index, Id after, Id throug
         pack_view(out, vector(i + 1));
         if (out.bytes.size() > max_frame) throw std::length_error("checkpoint segment too large");
     }
-    const std::string* previous = nullptr;
-    index.postings(after, through, [&](const std::string& word, Id id, Id tf) {
-        if (previous != &word) {
-            if (previous) out.small(0);
-            out.text(word);
-            previous = &word;
-        }
-        out.small(id);
-        out.small(tf);
+    index.each([&](const std::string& word, const Index::Term& term) {
+        bool open = false;
+        Index::all(term, [&](Id id, Id tf) {
+            if (id <= after || id > through) return;
+            if (!open) out.text(word);
+            open = true;
+            out.small(id);
+            out.small(tf);
+        });
+        if (open) out.small(0);
         if (out.bytes.size() > max_frame) throw std::length_error("checkpoint segment too large");
     });
-    if (previous) out.small(0);
-    if (out.bytes.size() > max_frame) throw std::length_error("checkpoint segment too large");
     return std::move(out.bytes);
 }
 
 constexpr Id max_segment_docs = 65536;
-inline Id restore_segment(Bytes body, Id after, experimental::Index* index,
+inline Id restore_segment(Bytes body, Id after, Index* index,
                           std::vector<VectorView>* packed = nullptr) {
     Decoder input{body.substr(checkpoint_magic.size())};
     if (input.small() != after) corrupt();

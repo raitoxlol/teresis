@@ -1,7 +1,12 @@
+import fcntl
 import multiprocessing
+import os
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 import random
 import tempfile
+import time
 import unittest
 
 try:
@@ -619,3 +624,174 @@ class StoreTests(unittest.TestCase):
                     replay = self.store.write(f"edit-{i}", [Entry("counter", str(i))])
                     self.assertEqual(replay.revision, i + 1)
                     self.assertEqual(self.store.get("counter").text, str(i))
+
+
+class ImageTests(unittest.TestCase):
+    """The -index file is derived. It may make opening faster, never different."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "test.agent"
+        self.image = Path(folder.name) / "test.agent-index"
+
+    def populate(self, count=60):
+        with AgentStore(self.path) as db:
+            for i in range(count):
+                db.write(f"w{i}", [Entry(f"area/{i % 40}", f"build number {i} in region {i % 7}", vector=[i + 1, 5])])
+            db.fork("fork", "side")
+            db.work("work", "planner", ["area/1", "area/2"], version=db.sync("planner").head)
+            self.assertTrue(db.index())
+
+    @contextmanager
+    def queued(self):
+        """Hold the journal while callers pile up, so they must share a flush."""
+        with self.path.open("rb") as file:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            yield
+            time.sleep(0.2)
+
+    def facts(self, db):
+        found = db.search("builds region 3", vector=[1, 2], k=20, expanded=True)
+        old = db.search("number", vector=[2, 1], k=20, at=30)
+        return ([(r.id, r.text, r.score) for r in found], [(r.id, r.text, r.score) for r in old],
+                [db.get(f"area/{i}").text for i in range(40)], [(h.key, h.weight) for h in db.suggest("area/1")])
+
+    def test_opening_builds_and_refreshes_an_index(self):
+        with AgentStore(self.path) as db:
+            for i in range(300):
+                db.write(f"w{i}", [Entry(f"k{i}", f"fact {i}")])
+            before = [(r.id, r.score) for r in db.search("fact 7", k=50)]
+        self.assertFalse(self.image.exists())
+        with AgentStore(self.path) as db:
+            self.assertTrue(self.image.exists())
+            self.assertEqual(self.image.stat().st_mode & 0o777, 0o600)
+            self.assertEqual([(r.id, r.score) for r in db.search("fact 7", k=50)], before)
+        # Bodies stay in the journal. The index holds keys, words and offsets.
+        self.assertNotIn(b"fact 123", self.image.read_bytes())
+
+    def test_every_damaged_index_is_refused_or_harmless(self):
+        self.populate()
+        good = self.image.read_bytes()
+        with AgentStore(self.path) as db:
+            expected = self.facts(db)
+        step = max(1, len(good) // 400)
+        for at in [*range(0, 4096, 37), *range(4096, len(good), step)]:
+            for data in (good[:at] + bytes([good[at] ^ 0x41]) + good[at + 1:], good[:at]):
+                self.image.write_bytes(data)
+                try:
+                    with AgentStore(self.path) as db:
+                        self.assertEqual(self.facts(db), expected)
+                except RuntimeError as error:
+                    self.assertIn("damaged agent index", str(error))
+                    # It removes itself, so the next open recovers.
+                    with AgentStore(self.path) as db:
+                        self.assertEqual(self.facts(db), expected)
+
+    def test_index_from_another_journal_is_ignored(self):
+        self.populate()
+        foreign = self.image.read_bytes()
+        self.path.unlink()
+        with AgentStore(self.path) as db:
+            for i in range(80):
+                db.write(f"other{i}", [Entry(f"area/{i}", f"unrelated {i}", vector=[1, i + 1])])
+        self.image.write_bytes(foreign)
+        with AgentStore(self.path) as db:
+            self.assertEqual(db.get("area/3").text, "unrelated 3")
+            self.assertEqual(db.search("region"), [])
+
+    def test_covered_record_damage_fails_closed(self):
+        self.populate()
+        data = bytearray(self.path.read_bytes())
+        data[data.index(b"build number 59")] ^= 1
+        self.path.write_bytes(data)
+        with AgentStore(self.path) as db:
+            self.assertEqual(db.get("area/18").text, "build number 58 in region 2")
+            with self.assertRaisesRegex(RuntimeError, "damaged"):
+                db.get("area/19")
+            with self.assertRaisesRegex(RuntimeError, "damaged"):
+                db.verify()
+
+    def test_unwritable_folder_only_costs_speed(self):
+        if os.geteuid() == 0:
+            self.skipTest("root ignores folder permissions")
+        self.populate()
+        self.image.unlink()
+        os.chmod(self.path.parent, 0o500)
+        try:
+            with AgentStore(self.path) as db:
+                self.assertFalse(db.index())
+                db.write("more", [Entry("late", "still writes")])
+                self.assertEqual(db.get("late").text, "still writes")
+        finally:
+            os.chmod(self.path.parent, 0o700)
+
+    def test_compaction_removes_retired_words(self):
+        with AgentStore(self.path) as db:
+            db.write("old", [Entry("retired-key", "zanzibar")])
+            db.write("gone", [Entry("retired-key", erase=True)])
+            for i in range(5):
+                db.write(f"w{i}", [Entry("k", f"value {i}")])
+            db.index()
+            self.assertIn(b"zanzibar", self.image.read_bytes())
+            db.compact(keep_revisions=1)
+        self.assertFalse(self.image.exists())
+        with AgentStore(self.path) as db:
+            db.index()
+        self.assertNotIn(b"zanzibar", self.image.read_bytes())
+
+    def test_group_commit_keeps_each_result_and_error(self):
+        def write(i):
+            for j in range(10):
+                if i % 5 == 0:
+                    with self.assertRaises(ValueError):
+                        self.db.write(f"bad{i}-{j}", [Entry("k", "x", inputs=[9999999])])
+                    continue
+                first = self.db.write(f"{i}-{j}", [Entry(f"agent{i}", f"step {j}")])
+                self.assertEqual(self.db.get(f"agent{i}").text, f"step {j}")
+                self.assertEqual(self.db.get(f"agent{i}", at=first.revision).id, first.ids[0])
+                again = self.db.write(f"{i}-{j}", [Entry(f"agent{i}", f"step {j}")])
+                self.assertEqual((again.revision, again.ids), (first.revision, first.ids))
+                revisions.append(first.revision)
+
+        revisions = []
+        with AgentStore(self.path) as self.db, ThreadPoolExecutor(20) as pool:
+            with self.queued():
+                jobs = [pool.submit(write, i) for i in range(20)]
+            for job in jobs:
+                job.result()
+            head = self.db.sync("x").head
+        self.assertEqual(sorted(revisions), list(range(1, 161)))
+        self.assertIn(b"GRUP0001", self.path.read_bytes())
+        with AgentStore(self.path) as db:
+            self.assertEqual(db.sync("x").head, head)
+            self.assertEqual({db.get(f"agent{i}").text for i in range(20) if i % 5}, {"step 9"})
+            again = db.write("7-3", [Entry("agent7", "step 3")])
+            self.assertIn(again.revision, revisions)
+
+    def test_torn_group_is_all_or_nothing(self):
+        with AgentStore(self.path) as db:
+            db.write("base", [Entry("base", "kept")])
+            start = self.path.stat().st_size
+            with ThreadPoolExecutor(8) as pool:
+                with self.queued():
+                    for i in range(8):
+                        pool.submit(db.write, f"w{i}", [Entry(f"g{i}", "grouped")])
+            data = self.path.read_bytes()
+        at = data.index(b"GRUP0001", start)
+        frame = at - 32
+        length = int.from_bytes(data[frame + 8:frame + 16], "little")
+        end = at + length + 8
+        first = int.from_bytes(data[frame:frame + 8], "little")
+        for cut in range(frame, end):
+            self.path.write_bytes(data[:cut])
+            with AgentStore(self.path) as db:
+                self.assertEqual(db.sync("x").head, first - 1)
+                self.assertEqual(db.get("base").text, "kept")
+        self.path.write_bytes(data[:end])
+        with AgentStore(self.path) as db:
+            self.assertGreater(db.sync("x").head, first)
+        for at in range(frame, end, 5):
+            self.path.write_bytes(data[:at] + bytes([data[at] ^ 1]) + data[at + 1:end])
+            with self.assertRaises(RuntimeError):
+                AgentStore(self.path)

@@ -13,7 +13,8 @@ if build_mmap():
         depends=[
             "native/engine.h", "native/kernels.h", "native/experimental/snapshots.h",
             "native/agent/store.h", "native/agent/ranking.h", "native/agent/journal.h",
-            "native/agent/checkpoint.h", "native/agent/work.h",
+            "native/agent/checkpoint.h", "native/agent/work.h", "native/agent/image.h",
+            "native/agent/index.h",
         ],
         cxx_std=20,
     ))

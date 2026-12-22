@@ -58,6 +58,11 @@ public:
     ~Store();
     std::size_t checkpoint();
     Revision compact(Revision keep);
+    // Write the derived image now, so the next open maps it. False if the
+    // folder refuses the file. Opening does this when enough has changed.
+    bool index();
+    // Replay and check the whole journal, ignoring any image. Throws on damage.
+    void verify();
     std::optional<Result> prior(const Command& command);
     Result commit(const Command& command);
     Status status(const std::string& branch, const std::string& session);

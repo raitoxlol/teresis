@@ -5006,36 +5006,32 @@ std::vector<Hit> EpisodicEngine::search(const std::string& query, std::size_t k,
 }  // namespace teresis
 
 namespace teresis::agent {
-void register_form(Forms& forms, const std::string& word) {
-    forms[porter(word)].push_back(word);
-}
+std::string stem(const std::string& word) { return porter(word); }
 std::vector<std::string> tokenize(std::string_view text) { return words(text); }
 
-std::vector<Hit> rank(const experimental::Index& index, std::size_t view, const Forms& forms,
+std::vector<Hit> rank(const Index& index, const View& view,
                       const std::function<std::string_view(teresis::Id)>& content,
                       std::string_view text, std::size_t k) {
-    const auto [total, length] = index.statistics(view);
+    const std::size_t total = view.count;
+    const auto length = view.length;
     if (!total || !k) return {};
     const double avg = length ? static_cast<double>(length) / total : 1;
     const double b = std::clamp(0.35 + 0.35 * (avg - 50) / 100, 0.35, 0.70);
     const double c0 = 1.2 * (1.0 - b), c1 = 1.2 * b / avg;
-    using List = std::span<const std::string>;
+    using List = Index::Terms;
     const auto size = index.size() + 1;
     const auto cap = std::max<std::size_t>(256, size / 8);
     std::vector<std::uint64_t> masks;
     std::vector<std::uint32_t> sums, combined;
-    auto lookup = [&](const std::string& stem) {
-        auto it = forms.find(stem);
-        return it == forms.end() ? List{} : List(it->second);
-    };
-    auto frequency = [&](auto&, List list) {
+    auto lookup = [&](const std::string& stem) { return index.spellings(stem); };
+    auto frequency = [&](auto&, const List& list) {
         return static_cast<double>(index.document_count(view, list, masks));
     };
-    auto accumulate = [&](List list, double idf, float* dest, std::vector<std::uint32_t>& touched,
+    auto accumulate = [&](const List& list, double idf, float* dest, std::vector<std::uint32_t>& touched,
                           bool& dense, bool& dirty) {
         dirty = true;
         auto score = [&](std::uint32_t id, std::uint32_t tf) {
-            const auto delta = static_cast<float>(idf * 2.2 * tf / (tf + (c0 + c1 * index.length(id))));
+            const auto delta = static_cast<float>(idf * 2.2 * tf / (tf + (c0 + c1 * index.lengths[id])));
             if (!dest[id] && delta > 0 && !dense) {
                 if (touched.size() < cap) touched.push_back(id);
                 else dense = true;
@@ -5043,13 +5039,13 @@ std::vector<Hit> rank(const experimental::Index& index, std::size_t view, const 
             dest[id] += delta;
         };
         if (list.size() == 1) {
-            index.matching(view, list.front(), score);
+            index.visit(view, list.front(), score);
             return;
         }
         sums.resize(size);
         combined.clear();
         for (const auto& spelling : list) {
-            index.matching(view, spelling, [&](auto id, auto tf) {
+            index.visit(view, spelling, [&](auto id, auto tf) {
                 if (!sums[id]) combined.push_back(id);
                 sums[id] += tf;
             });
