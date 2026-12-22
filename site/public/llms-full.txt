@@ -4,8 +4,8 @@ Teresis (AI agent memory) is a free, open-source memory provider for Hermes Agen
 
 - Product https://www.raitox.tech/teresis
 - Source https://github.com/raitoxlol/teresis
-- Teresis 0.8.0 on PyPI (2026-12-20) https://pypi.org/project/teresis/0.8.0/
-- GitHub release v0.8.0 https://github.com/raitoxlol/teresis/releases/tag/v0.8.0
+- Teresis 0.8.3 on PyPI (2026-12-23) https://pypi.org/project/teresis/0.8.3/
+- GitHub release v0.8.3 https://github.com/raitoxlol/teresis/releases/tag/v0.8.3
 - Latest CLI release https://github.com/raitoxlol/teresis/releases/latest
 - Documentation https://github.com/raitoxlol/teresis/blob/main/docs/guide.md
 
@@ -88,7 +88,7 @@ In the project's LoCoMo retrieval test on 1,536 questions, no-model Teresis foun
 
 ## Single-file SQLite architecture
 
-SQLite is the default in 0.8.0 and on `main`. One SQLite file holds memories, the FTS5 index, optional vectors, evidence edges, branches and consolidation links. The optional encoder is a separate local ONNX file. LoCoMo10 recall_any@5 counts questions with an exact gold turn in the top five. Different write-ups use different harnesses; compare numbers only within one.
+SQLite is the default in 0.8.3 and on `main`. One SQLite file holds memories, the FTS5 index, optional vectors, evidence edges, branches and consolidation links. The optional encoder is a separate local ONNX file. LoCoMo10 recall_any@5 counts questions with an exact gold turn in the top five. Different write-ups use different harnesses; compare numbers only within one.
 
 - Offline hybrid retrieval. Lexical SQLite search always runs. With `TERESIS_EMBED=fastembed` and BGE-small ONNX files staged locally, a worker thread embeds the query on CPU. The top 50 lexical and top 50 dense hits are blended 0.6/0.4. Dense results later than `vector_deadline_ms` (50 ms), or a missing model, busy encoder or failed index, leave the lexical order unchanged. Benchmark prototype at 3aa40d42: 1,078 → 1,181 of 1,536 (70.18% → 76.89%); held-out 532 → 587 of 776 (68.56% → 75.64%); p50/p95 9.80/13.42 → 10.80/15.57 ms; peak RSS 51.06 → 302.02 MiB; 3 of 1,536 queries fell back. https://github.com/raitoxlol/teresis/blob/main/bench/locomo_hybrid.md
 - Calibrated production hybrid on `main` and in 0.8.0. In the paired offline run with the same snapshots and local BGE-small, cosine background subtraction lifted LoCoMo10 recall from 1,125/1,536 (73.24%) to 1,160/1,536 (75.52%). Held-out conversations 5–9 improved from 565/776 to 577/776. Calibrated median query time was 21.10 ms. This is not the prototype or a provider comparison. https://github.com/raitoxlol/teresis/blob/main/bench/locomo_hybrid_gap.md

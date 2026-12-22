@@ -1,4 +1,4 @@
-# Teresis 0.8.0 Tester Guide
+# Teresis 0.8.3 Tester Guide
 
 Teresis is a local, zero-dependency SQLite memory store for AI agents (Hermes Agent, Claude Code, Codex, Cursor, HTTP API, CLI, and two-way Obsidian vault sync). No cloud service or LLM calls on write are required.
 
