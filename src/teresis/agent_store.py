@@ -1,11 +1,12 @@
 """Opt-in C++ journal for branching agent work. One trusted project per file."""
 from __future__ import annotations
 
+from operator import index as whole
 from os import PathLike, fsdecode
 from os.path import abspath
 from typing import Sequence
 
-from ._mmap_native import AgentEngine, AgentEntry as Entry, AgentRecord as Record
+from ._mmap_native import AgentEngine, AgentEntry as Entry, AgentModel, AgentRecord as Record
 from ._mmap_native import AgentResult as Result, AgentStatus as Status, AgentSuggestion as Suggestion
 from .embed import Embedder
 
@@ -15,7 +16,8 @@ __all__ = ["AgentStore", "Entry", "Record", "Result", "Status", "Suggestion"]
 class AgentStore:
     """Request IDs are unique across this file. Retry with exactly the same arguments."""
 
-    def __init__(self, path: str | PathLike[str], *, branch: str = "main", embedder: Embedder | None = None):
+    def __init__(self, path: str | PathLike[str], *, branch: str = "main", embedder: Embedder | None = None,
+                 reader: AgentModel | None = None):
         path = fsdecode(path)
         if not path.endswith(".agent") or "\0" in path:
             raise ValueError("use a separate .agent journal")
@@ -24,6 +26,9 @@ class AgentStore:
         self._model = embedder.name if embedder is not None else ""
         if embedder is not None and not self._model:
             raise ValueError("a named embedding model is required")
+        if reader is not None and not reader.reads:
+            raise ValueError("the reader must be a model that scores passages")
+        self._reader = reader
         self.branch = branch
         self._engine = AgentEngine(self._path)
 
@@ -72,17 +77,32 @@ class AgentStore:
         return self._open().search(self.branch, text, vector, k, at, expanded, "")
 
     def recall(self, query: str, *, k: int = 5, at: int = 0) -> list[Record]:
-        """Expanded lexical retrieval, fused with semantic matches when configured."""
-        if not query.strip():
-            raise ValueError("empty recall query")
+        """Rank by words, plus meaning with an embedder, plus a close read of the best 20 with a reader.
+        Keys that differ only in a final number, such as chat/7:12 and chat/7:13, form a thread.
+        Live neighbors in it inform each other."""
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("recall needs a non-empty text query")
+        try:
+            k, at = whole(k), whole(at)
+        except TypeError:
+            raise ValueError("k and at must be whole numbers") from None
+        query.encode()  # A lone surrogate raises a ValueError here, not a TypeError in the binding.
+        if not 0 <= k < 2**64 or not 0 <= at < 2**64:
+            raise ValueError("k and at must not be negative or oversized")
         db = self._open()
-        if self._embedder is None:
+        if self._embedder is None and self._reader is None:
             return self.search(query, k=k, at=at, expanded=True)
-        encode = getattr(self._embedder, "embed_query", self._embedder.embed)
-        vectors = encode([query])
-        if len(vectors) != 1 or not len(vectors[0]):
-            raise ValueError("invalid query embedding")
-        return db.search(self.branch, query, vectors[0], k, at, True, self._model)
+        vector = ()
+        if self._embedder is not None:
+            encode = getattr(self._embedder, "embed_query", self._embedder.embed)
+            vectors = encode([query])
+            try:
+                if len(vectors) != 1 or not len(vectors[0]):
+                    raise ValueError("invalid query embedding")
+                vector = [float(n) for n in vectors[0]]
+            except (TypeError, OverflowError, LookupError):
+                raise ValueError("invalid query embedding") from None
+        return db.recall(self.branch, query, vector, k, at, self._model, self._reader)
 
     def _save(self, op, request, session, receipt, entries):
         db = self._open()

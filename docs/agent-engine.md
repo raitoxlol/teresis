@@ -159,8 +159,9 @@ teresis agent --db search.agent --session planner --embed-model all-minilm
 
 This sends new published text and search queries to the Ollama service on
 127.0.0.1, port 11434. Use an installed local model and a service you trust.
-The client bypasses proxies and rejects redirects. Without the flag the
-server uses expanded text alone. An unavailable encoder fails the operation.
+The client bypasses proxies and rejects redirects. Without this flag or
+`--models` the server uses expanded text alone. An unavailable encoder fails
+the operation.
 Retried publications with retained results work even when the encoder is down.
 
 In Python, pass a named embedder to have the store encode writes and queries.
@@ -175,11 +176,18 @@ with AgentStore("example.agent", embedder=encoder) as store:
     print([r.key for r in store.recall("car repair")])
 ```
 
-`recall` runs expanded text retrieval and vector search over the same view.
-Each ranking contributes 1 / (60 + rank) for each of its first k results.
-A hit on both lists gets both contributions. Equal scores favor the earlier
-record ID. This can demote a good exact match. Use `search(text, expanded=True)`
-for the text-only control. The MCP server uses `recall` for `memory_find`.
+The MCP server uses `recall` for `memory_find`.
+
+With an embedder or a reader, `recall` then moves at most one result. An
+answer is often the line after the one that matches the question. Keys that
+differ only in a final number after `:`, `/` or `#` form a thread. For each
+of the top three results in turn, `recall` takes the next live line of its
+thread by number, skipping up to seven missing numbers. The first such line
+that already ranks 5th to 20th moves to 5th place and takes that place's
+score. The top four results never change. Without an embedder or a reader,
+`recall` is plain expanded search. On the tuning half of LoCoMo this raised the share of
+questions with every needed line in the top five from 62.11% to 64.21%.
+[Numbers and limits](../bench/agent_recall_multi.md).
 
 The first vector binds a file to its dimension and model name. Keep the
 model weights fixed. Model names alone cannot detect a tag changing upstream.
@@ -188,12 +196,91 @@ automatically generated vectors. Old text-only records remain searchable
 by words. Enabling embeddings only encodes future writes. Existing histories
 are never sent to a provider for automatic backfill.
 
+## Use the built-in models
+
+The engine can also run two small models itself, with no other package. Get
+them once.
+
+```sh
+teresis agent-models
+teresis agent --db recall.agent --session planner --models
+```
+
+`agent-models` downloads about 150 MB. Both models are pinned to one revision
+and every file is checked against its checksum. The encoder is
+`BAAI/bge-small-en-v1.5`. The reader is
+`cross-encoder/ms-marco-TinyBERT-L2-v2`. They are kept in
+`~/.cache/teresis/agent-models`, or in `teresis/agent-models` under
+`XDG_CACHE_HOME`. Only this command downloads them. Loading and running them
+never uses the network.
+
+There is also a larger reader, `cross-encoder/ms-marco-MiniLM-L6-v2`. It finds
+more, and takes about 0.7 s per query on four cores instead of about 0.05 s. It is another 91 MB.
+
+```sh
+teresis agent-models --careful
+teresis agent --db recall.agent --session planner --models --careful
+```
+
+To keep them elsewhere, use `teresis agent-models --dir DIR` and then
+`--models DIR`. `--models` cannot be combined with `--embed-model`. A file
+binds to its first embedding model, as described above, so start a new
+journal when you change encoders. Old text-only records get no vectors.
+
+In Python, `load` returns both. Give them to the store as `embedder=` and
+`reader=`.
+
+```python
+from teresis.agent_models import load
+from teresis.agent_store import AgentStore, Entry
+
+encoder, reader = load()  # or load("DIR"), load(careful=True)
+with AgentStore("recall.agent", embedder=encoder, reader=reader) as store:
+    store.write("import", [Entry("chat/7:12", "When is the car due for service?"),
+                           Entry("chat/7:13", "Friday at nine.")])
+    print([r.key for r in store.recall("automobile maintenance")])
+```
+
+## How recall ranks
+
+`recall` works on one view of the branch.
+
+1. It takes up to 50 candidates by words and 50 by meaning, or `k` of each if
+   `k` is larger.
+2. It subtracts the average similarity to the query. Every record is a little
+   like any question, and this removes that part.
+3. A strong match supports the live records around it in the same thread. A
+   neighbor gains only as far as it matches the query itself. This step needs
+   vectors.
+4. The reader, if there is one, rereads the best 20. It sees each one with the
+   previous live line of its thread.
+5. It spreads the best 20 over threads. Each result costs the lines within 16
+   numbers of it some score. Long texts pay more than short ones, because a
+   short line often needs its neighbors to make sense.
+6. If the line after a top-3 result is short and already in the best 20, it
+   gets fifth place.
+
+The reader works after the store releases its lock, so it never delays a
+writer. With neither an embedder nor a reader, `recall` is the same as
+`search(text, expanded=True)`. With a reader alone it ranks by words and then
+rereads. `search` results are unchanged.
+
+A thread is a run of keys that differ only in a final number after `:`, `/` or
+`#`, such as `chat/7:12` and `chat/7:13`. Other keys have no thread. Neighbors
+follow the numbers, so edits and other writers never separate them. Gaps of up
+to seven numbers are skipped. Erased or invalidated neighbors stop counting at
+once. A read with `at=` uses the neighbors as they stood then.
+
+The reader adds time to each query. It did not help on SciFact and NFCorpus,
+which are sets of separate documents. To go without it, pass only
+`embedder=`. See the [method and measurements](../bench/agent_recall.md).
+
 ## Retrieval and storage
 
 * `search(text)` uses BM25. `expanded=True` applies Teresis's native query
   parsing, stemming, phrase and relevance feedback to visible text. The
-  agent engine indexes text only. Use `get` for exact keys. Agent records
-  have no implicit conversation-neighbor boost.
+  agent engine indexes text only. Use `get` for exact keys. `search` gives no
+  boost to conversation neighbors. `recall` does, within a thread.
 * `Entry(key, text, vector=...)` accepts one nonzero finite vector. Use the
   same encoder and dimension for the file. `search(vector=...)` scans visible
   int8 vectors with SIMD where available. Giving both text and vector fuses

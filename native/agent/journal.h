@@ -28,6 +28,10 @@ inline std::uint32_t crc(Bytes s) {
     static auto checksum = kernels::select_crc32c();
     return checksum(s);
 }
+// Compaction put a new file at this path. Opening the path again finds it.
+struct Replaced : std::runtime_error {
+    Replaced() : std::runtime_error("journal replaced, reopen store") {}
+};
 [[noreturn]] inline void corrupt() { throw std::runtime_error("damaged agent journal"); }
 
 struct Encoder {
@@ -209,7 +213,7 @@ class Journal {
         struct stat st{};
         syscheck(fstat(file_.fd, &st));
         if (!S_ISREG(st.st_mode)) throw std::runtime_error("expected regular journal file");
-        if (!st.st_nlink) throw std::runtime_error("journal replaced, reopen store");
+        if (!st.st_nlink) throw Replaced();
         return st.st_size;
     }
 

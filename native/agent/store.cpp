@@ -1,9 +1,12 @@
 #include "checkpoint.h"
+#include "model.h"
 #include "ranking.h"
 #include "work.h"
 #include <condition_variable>
+#include <cstdlib>
 #include <deque>
 #include <exception>
+#include <future>
 #include <shared_mutex>
 #ifdef __GLIBC__
 #include <malloc.h>
@@ -99,6 +102,12 @@ struct Packed {
         norm = std::sqrt(norm);
     }
 };
+// At most `limit` bytes, ending on a whole UTF-8 character.
+Bytes clip(Bytes text, std::size_t limit) {
+    if (text.size() <= limit) return text;
+    while (limit && (static_cast<unsigned char>(text[limit]) & 0xC0) == 0x80) --limit;
+    return text.substr(0, limit);
+}
 struct Document {
     Record record;
     Id identity; // Stable across edits, fresh after deletion or invalidation.
@@ -290,6 +299,97 @@ struct Store::Impl {
             adopted[input].push_back(id);
         }
         tail.push_back({std::move(record), identity ? identity : id, text});
+    }
+    struct Nearest {
+        std::vector<Index::Hit> hits;
+        double mean = 0; // Over every visible vector.
+    };
+    static bool better(const Index::Hit& a, const Index::Hit& b) {
+        return a.second != b.second ? a.second > b.second : a.first < b.first;
+    }
+    Nearest nearest(const View& view, const Packed& query, std::size_t k) const {
+        Nearest out;
+        auto& best = out.hits;
+        if (image) image->check({Part::vectors});
+        static const auto batch = kernels::select_dot_batch_q127();
+        constexpr std::size_t chunk = 64;
+        const std::int8_t* pointers[chunk];
+        float norms[chunk], scores[chunk];
+        Id ids[chunk];
+        std::size_t used = 0, seen = 0;
+        auto flush = [&] {
+            batch(query.data.data(), pointers, norms, used, dimension, 1 / query.norm, scores);
+            seen += used;
+            for (std::size_t i = 0; i < used; ++i) {
+                out.mean += scores[i];
+                Index::Hit hit{ids[i], scores[i]};
+                if (best.size() == k) {
+                    if (!better(hit, best.front())) continue;
+                    std::pop_heap(best.begin(), best.end(), better);
+                    best.pop_back();
+                }
+                best.push_back(hit);
+                std::push_heap(best.begin(), best.end(), better);
+            }
+            used = 0;
+        };
+        for (std::size_t row = 0; row < ordinals.size(); ++row) {
+            const auto id = ordinals[row];
+            if (!view.contains(id)) continue;
+            pointers[used] = vector_row(row);
+            norms[used] = inverses[row];
+            ids[used++] = id;
+            if (used == chunk) flush();
+        }
+        if (used) flush();
+        std::sort_heap(best.begin(), best.end(), better);
+        if (seen) out.mean /= static_cast<double>(seen);
+        return out;
+    }
+    double similarity(const Packed& query, Id local) const {
+        const auto v = vector_at(local);
+        if (v.data.empty()) return -1;
+        static const auto batch = kernels::select_dot_batch_q127();
+        const auto* row = reinterpret_cast<const std::int8_t*>(v.data.data());
+        float out = 0;
+        batch(query.data.data(), &row, &v.inverse, 1, dimension, 1 / query.norm, &out);
+        return out;
+    }
+    // Keys that differ only in a final number form a thread, such as chat/7:12
+    // and chat/7:13. The home is the shared part. Other keys have none.
+    struct Line { std::string_view home; std::int64_t number = 0; };
+    static Line line(std::string_view key) {
+        const auto cut = key.find_last_of(":/#");
+        if (cut == key.npos) return {};
+        const auto digits = key.substr(cut + 1);
+        std::int64_t number = 0;
+        if (digits.empty() || digits.size() > 15) return {};
+        for (char c : digits) {
+            if (c < '0' || c > '9') return {};
+            number = number * 10 + (c - '0');
+        }
+        return {key.substr(0, cut + 1), number};
+    }
+    // Neighbors are looked up by number, so the cost does not grow with the
+    // store, and edits or other writers never separate them.
+    template<class F> void beside(const Branch& branch, Revision rev, const View& view, Id local, int each, F visit) const {
+        const auto own = key(local);
+        const auto [home, number] = line(own);
+        if (home.empty()) return;
+        const auto digits = own.substr(home.size());
+        const bool padded = digits.size() > 1 && digits.front() == '0';
+        std::string other;
+        for (int side : {-1, 1})
+            for (int step = 1, found = 0; step <= 8 && found < each; ++step) {
+                const auto next = number + side * step;
+                if (next < 0) break;
+                const auto spelled = std::to_string(next);
+                other.assign(home);
+                if (padded && spelled.size() < digits.size()) other.append(digits.size() - spelled.size(), '0');
+                other += spelled;
+                const auto id = ordinal(raw(branch, other, rev));
+                if (id && view.contains(id)) visit(id, ++found, side);
+            }
     }
     Id checkpointed = 0;
     std::size_t dimension = 0;
@@ -1282,22 +1382,34 @@ Revision Store::compact(Revision keep) {
 }
 
 Store::Store(const std::string& path) {
-    try {
-        impl_ = std::make_unique<Impl>(path);
-    } catch (const std::exception&) {
-        // Replay everything. This also reports real damage in the journal.
-        impl_ = std::make_unique<Impl>(path, false);
-    }
+    const auto open = [&] {
+        try {
+            return std::make_unique<Impl>(path);
+        } catch (const Replaced&) {
+            throw;
+        } catch (const std::exception&) {
+            // Replay everything. This also reports real damage in the journal.
+            return std::make_unique<Impl>(path, false);
+        }
+    };
+    // Another process may compact between finding the file and locking it.
+    // Each retry needs one more finished compaction, so this does not spin.
+    const auto settle = [&] {
+        for (int left = 100;; --left) {
+            try {
+                return open();
+            } catch (const Replaced&) {
+                if (!left) throw;
+            }
+        }
+    };
+    impl_ = settle();
     // Pay for a new image only when the next session would replay enough to
     // notice. Then drop the replayed copy and share the mapped one.
     const auto covered = impl_->durable - impl_->replayed;
     const auto limit = std::clamp<Revision>(covered / 16, 256, 2048);
     if (impl_->replayed < limit || !impl_->save_image()) return;
-    try {
-        impl_ = std::make_unique<Impl>(path);
-    } catch (const std::exception&) {
-        impl_ = std::make_unique<Impl>(path, false);
-    }
+    impl_ = settle();
 #ifdef __GLIBC__
     malloc_trim(0);
 #endif
@@ -1466,41 +1578,7 @@ std::vector<Record> Store::search(const std::string& branch, const std::string& 
             for (auto h : rank(s.index, view, content, text, k)) hits.emplace_back(h.id, h.score);
         } else hits = s.index.search(view, text, k);
         if (!query.data.empty() && k) {
-            if (s.image) s.image->check({Part::vectors});
-            static auto batch = kernels::select_dot_batch_q127();
-            const auto better = [](auto a, auto b) {
-                return a.second != b.second ? a.second > b.second : a.first < b.first;
-            };
-            std::vector<Index::Hit> dense;
-            constexpr std::size_t chunk = 64;
-            const std::int8_t* pointers[chunk];
-            float norms[chunk], scores[chunk];
-            Id ids[chunk];
-            std::size_t used = 0;
-            auto flush = [&] {
-                batch(query.data.data(), pointers, norms, used, s.dimension, 1 / query.norm, scores);
-                for (std::size_t i = 0; i < used; ++i) {
-                    Index::Hit hit{ids[i], scores[i]};
-                    if (dense.size() == k) {
-                        if (!better(hit, dense.front())) continue;
-                        std::pop_heap(dense.begin(), dense.end(), better);
-                        dense.pop_back();
-                    }
-                    dense.push_back(hit);
-                    std::push_heap(dense.begin(), dense.end(), better);
-                }
-                used = 0;
-            };
-            for (std::size_t row = 0; row < s.ordinals.size(); ++row) {
-                const auto id = s.ordinals[row];
-                if (!view.contains(id)) continue;
-                pointers[used] = s.vector_row(row);
-                norms[used] = s.inverses[row];
-                ids[used++] = id;
-                if (used == chunk) flush();
-            }
-            if (used) flush();
-            std::sort_heap(dense.begin(), dense.end(), better);
+            auto dense = s.nearest(view, query, k).hits;
             if (text.empty()) hits = std::move(dense);
             else {
                 std::unordered_map<Id, double> fusion;
@@ -1508,7 +1586,7 @@ std::vector<Record> Store::search(const std::string& branch, const std::string& 
                     for (std::size_t i = 0; i < list->size(); ++i)
                         fusion[(*list)[i].first] += 1.0 / (61.0 + i);
                 hits.assign(fusion.begin(), fusion.end());
-                std::sort(hits.begin(), hits.end(), better);
+                std::sort(hits.begin(), hits.end(), Impl::better);
                 if (hits.size() > k) hits.resize(k);
             }
         }
@@ -1519,5 +1597,152 @@ std::vector<Record> Store::search(const std::string& branch, const std::string& 
         }
         return records;
     });
+}
+
+std::vector<Record> Store::recall(const std::string& branch, const std::string& text,
+                                  const std::vector<float>& vector, std::size_t k, Revision rev,
+                                  const std::string& model, const Model* reader, std::size_t threads) {
+    require(!text.empty(), "empty recall query");
+    auto& s = *impl_;
+    const Packed query(vector);
+    constexpr std::size_t head = 20, anchors = 3, place = 4;
+    constexpr double meaning = 0.4, support = 0.3, reading = 0.4, crowding = 0.2;
+    constexpr std::size_t standalone = 1600, brief = 600; // Bytes of text.
+    constexpr std::int64_t nearby = 16;
+    const auto pool = std::max<std::size_t>(k, 50);
+    std::vector<Record> records;
+    std::vector<std::string> passages;
+    std::unordered_map<Id, Id> follows;  // record id -> id of the next line in its thread
+    s.reading([&] {
+        records.clear();
+        passages.clear();
+        follows.clear();
+        const auto& source = s.branches.at(branch);
+        const auto at = s.horizon(rev);
+        const Pinned pinned(source, at, s.index);
+        const View& view = pinned;
+        const bool semantic = !query.data.empty() && s.dimension;
+        require(!semantic || model == s.model, "embedding model mismatch");
+        require(!semantic || query.data.size() == s.dimension, "vector dimension mismatch");
+        if (!k) return; // Only after the branch, revision and model checks.
+        s.index.ready();
+
+        // Words and meaning search the same snapshot. A second thread pays
+        // for itself once the vectors outgrow the cache.
+        std::future<Impl::Nearest> scan;
+        const auto scanning = [&] { return s.nearest(view, query, pool); };
+        if (semantic && s.ordinals.size() >= 16384) {
+            try { scan = std::async(std::launch::async, scanning); } catch (const std::system_error&) {}
+        }
+        const auto content = [&](teresis::Id id) { return s.text(static_cast<Id>(id)); };
+        const auto words = rank(s.index, view, content, text, pool);
+        const auto near = scan.valid() ? scan.get() : semantic ? scanning() : Impl::Nearest{};
+
+        // Subtract the background: every record is a little like any question.
+        // With one record, or all equally close, there is no background to
+        // subtract, so similarity counts as it is.
+        std::unordered_map<Id, double> scores;
+        const double top = near.hits.empty() ? 0 : near.hits.front().second;
+        const double peak = near.hits.empty() ? 0 : top - near.mean;
+        const bool flat = peak <= 1e-6;
+        const auto relative = [&](double similarity) {
+            return std::clamp(flat ? similarity : (similarity - near.mean) / peak, 0.0, 1.0);
+        };
+        const double share = !flat || top > 0 ? meaning : 0;
+        for (const auto& h : words) scores[static_cast<Id>(h.id)] += (1 - share) * h.score / words.front().score;
+        for (const auto& [id, similarity] : near.hits) if (relative(similarity) > 0) scores[id] += share * relative(similarity);
+
+        // A strong match vouches for the lines around it, in proportion to
+        // how well each of them matches the question by itself.
+        if (share > 0) {
+            std::unordered_map<Id, double> vouched;
+            for (const auto& [id, score] : scores)
+                s.beside(source, at, view, id, 2, [&, from = score](Id other, int distance, int) {
+                    auto& best = vouched[other];
+                    best = std::max(best, from / distance);
+                });
+            for (const auto& [id, score] : vouched)
+                if (const auto own = relative(s.similarity(query, id)); own > 0) scores[id] += support * own * score;
+        }
+        std::vector<Index::Hit> hits(scores.begin(), scores.end());
+        std::sort(hits.begin(), hits.end(), Impl::better);
+        if (hits.size() > std::max(k, head)) hits.resize(std::max(k, head));
+        for (const auto& [local, score] : hits) {
+            records.push_back(s.record(s.id_at(local)));
+            records.back().score = score;
+            if (records.size() > head) continue;
+            // A reply often makes sense only after the line it answers. Read
+            // that line as it stands now, so edits and erasures always apply.
+            auto passage = records.back().text;
+            s.beside(source, at, view, local, 1, [&](Id other, int, int side) {
+                if (side > 0) follows.emplace(records.back().id, s.id_at(other));
+                else if (reader) passage.append("\n").append(clip(s.text(other), 240));
+            });
+            if (reader) passages.push_back(std::move(passage));
+        }
+    });
+    // The lock is gone. Reading never delays a writer.
+    if (passages.size() > 1) {
+        const auto read = reader->score(text, passages, threads);
+        // NaN would break the ordering below.
+        require(std::all_of(read.begin(), read.end(), [](auto n) { return std::isfinite(n); }),
+                "unsupported model: non-finite score");
+        const auto [low, high] = std::minmax_element(read.begin(), read.end());
+        const double floor = records[passages.size() - 1].score, range = records.front().score - floor;
+        const double lowest = *low, spread = static_cast<double>(*high) - lowest;
+        for (std::size_t i = 0; i < passages.size(); ++i) {
+            const double found = range > 0 ? (records[i].score - floor) / range : 0;
+            const double judged = spread > 0 ? (read[i] - lowest) / spread : 0;
+            // Read records stay above unread ones.
+            records[i].score = floor + (1 - reading) * found + reading * judged;
+        }
+        std::stable_sort(records.begin(), records.begin() + static_cast<std::ptrdiff_t>(passages.size()),
+                         [](const auto& a, const auto& b) { return a.score > b.score; });
+    }
+    // One conversation should not fill every place. Each result costs the lines
+    // near it in its thread some score. Long texts pay in full, since they stand
+    // on their own. Short lines pay little, since they need their neighbors.
+    const auto window = std::min(records.size(), head);
+    if (window > 1) {
+        const double floor = records[window - 1].score, range = records.front().score - floor;
+        std::vector<double> worth, cost;
+        std::vector<Record> left, spread;
+        for (std::size_t i = 0; i < window; ++i) {
+            const auto length = static_cast<double>(std::min(records[i].text.size(), standalone));
+            worth.push_back(range > 0 ? (records[i].score - floor) / range : 0);
+            cost.push_back(crowding * length / static_cast<double>(standalone));
+            left.push_back(std::move(records[i]));
+        }
+        while (!left.empty()) {
+            const auto best = std::max_element(worth.begin(), worth.end()) - worth.begin();
+            auto taken = std::move(left[static_cast<std::size_t>(best)]);
+            left.erase(left.begin() + best);
+            worth.erase(worth.begin() + best);
+            cost.erase(cost.begin() + best);
+            const auto from = Impl::line(taken.key);
+            for (std::size_t i = 0; i < left.size() && !from.home.empty(); ++i) {
+                const auto other = Impl::line(left[i].key);
+                if (other.home == from.home && std::abs(other.number - from.number) <= nearby) worth[i] -= cost[i];
+            }
+            if (!spread.empty()) taken.score = std::min(taken.score, spread.back().score);
+            spread.push_back(std::move(taken));
+        }
+        std::move(spread.begin(), spread.end(), records.begin());
+    }
+    // The answer to a question is often the next line. If a short line after a
+    // top result already ranks in the best 20, give it fifth place. One line moves.
+    for (std::size_t a = 0; a < anchors && window > place; ++a) {
+        const auto next = follows.find(records[a].id);
+        if (next == follows.end()) continue;
+        const auto first = records.begin() + static_cast<std::ptrdiff_t>(place);
+        const auto last = records.begin() + static_cast<std::ptrdiff_t>(window);
+        const auto found = std::find_if(first, last, [&](const auto& r) { return r.id == next->second; });
+        if (found == last || found->text.size() > brief) continue;
+        found->score = first->score;
+        std::rotate(first, found, found + 1);
+        break;
+    }
+    if (records.size() > k) records.resize(k);
+    return records;
 }
 } // namespace teresis::agent

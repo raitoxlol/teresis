@@ -45,7 +45,8 @@ jobs:
         run: |
           c++ -std=c++20 -O3 -Wall -Wextra -Werror native/experimental/test_snapshots.cpp -o "$RUNNER_TEMP/test_snapshots"
           "$RUNNER_TEMP/test_snapshots"
-          c++ -std=c++20 -O3 -Wall -Wextra -Werror native/agent/test_store.cpp native/agent/store.cpp "$RUNNER_TEMP/engine.o" -o "$RUNNER_TEMP/test_agent"
+          c++ -std=c++20 -O3 -Wall -Wextra -Werror native/agent/test_store.cpp native/agent/store.cpp native/agent/model.cpp \
+            "$RUNNER_TEMP/engine.o" -o "$RUNNER_TEMP/test_agent"
           "$RUNNER_TEMP/test_agent"
       - name: Check native recovery under write and sync faults
         if: runner.os == 'Linux'
@@ -83,7 +84,7 @@ jobs:
           fi
           python -W error::ResourceWarning -m unittest discover -s tests -p 'test_mmap*.py' -v
           python -W error::ResourceWarning -m unittest discover -s tests -p 'test_episodic_store.py' -v
-          python -W error::ResourceWarning -m unittest discover -s tests -p 'test_agent_store.py' -v
+          python -W error::ResourceWarning -m unittest discover -s tests -p 'test_agent*.py' -v
 
   package:
     runs-on: ubuntu-latest
