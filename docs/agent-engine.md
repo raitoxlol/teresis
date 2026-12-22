@@ -214,6 +214,14 @@ and every file is checked against its checksum. The encoder is
 `XDG_CACHE_HOME`. Only this command downloads them. Loading and running them
 never uses the network.
 
+There is also a larger reader, `cross-encoder/ms-marco-MiniLM-L6-v2`. It finds
+more, and takes about 0.7 s per query on four cores instead of about 0.05 s. It is another 91 MB.
+
+```sh
+teresis agent-models --careful
+teresis agent --db recall.agent --session planner --models --careful
+```
+
 To keep them elsewhere, use `teresis agent-models --dir DIR` and then
 `--models DIR`. `--models` cannot be combined with `--embed-model`. A file
 binds to its first embedding model, as described above, so start a new
@@ -226,7 +234,7 @@ In Python, `load` returns both. Give them to the store as `embedder=` and
 from teresis.agent_models import load
 from teresis.agent_store import AgentStore, Entry
 
-encoder, reader = load()  # or load("DIR")
+encoder, reader = load()  # or load("DIR"), load(careful=True)
 with AgentStore("recall.agent", embedder=encoder, reader=reader) as store:
     store.write("import", [Entry("chat/7:12", "When is the car due for service?"),
                            Entry("chat/7:13", "Friday at nine.")])
@@ -246,6 +254,11 @@ with AgentStore("recall.agent", embedder=encoder, reader=reader) as store:
    vectors.
 4. The reader, if there is one, rereads the best 20. It sees each one with the
    previous live line of its thread.
+5. It spreads the best 20 over threads. Each result costs the lines within 16
+   numbers of it some score. Long texts pay more than short ones, because a
+   short line often needs its neighbors to make sense.
+6. If the line after a top-3 result is short and already in the best 20, it
+   gets fifth place.
 
 The reader works after the store releases its lock, so it never delays a
 writer. With neither an embedder nor a reader, `recall` is the same as

@@ -46,12 +46,13 @@ def main(sets, models, name):
                     found = store.recall("main", query, qv.tolist() if dense else [], 50, 0,
                                          "m" if dense else "", *extra)
                     top = [h.key for h in found][:10]
-                    if name == "lme":  # scored per session
+                    five, ten = set(top[:5]), set(top)
+                    if name == "lme":  # scored per session, but five places hold five turns, not five sessions
+                        five, ten = ({k.rsplit(":", 1)[0] for k in part} for part in (five, ten))
                         top = list(dict.fromkeys(k.rsplit(":", 1)[0] for k in top))
                     ideal = sum(1 / np.log2(i + 2) for i in range(min(10, len(gold))))
                     ndcg = sum(1 / np.log2(i + 2) for i, k in enumerate(top[:10]) if k in gold) / ideal
-                    rows[arm].append((bool(set(top[:5]) & gold), gold <= set(top[:5]),
-                                      gold <= set(top[:10]), ndcg))
+                    rows[arm].append((bool(five & gold), gold <= five, gold <= ten, ndcg))
             del store
     print(name, len(rows["new"]), "questions: any5 all5 all10 ndcg10")
     for arm, table in rows.items():

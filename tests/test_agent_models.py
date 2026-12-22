@@ -240,6 +240,28 @@ class ModelTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "teresis agent-models"):
             agent_models.load(self.root / "absent")
 
+    def test_the_careful_reader_is_only_fetched_and_loaded_when_asked(self):
+        content = {"config.json": b"{}"}
+        files = {"config.json": hashlib.sha256(b"{}").hexdigest()}
+        parts = {part: (f"org/{part}", "abc", files) for part in ("embed", "reader", "careful")}
+        root = self.root / "models"
+        with mock.patch.object(agent_models, "_FILES", parts), \
+                mock.patch("urllib.request.urlopen", lambda url, timeout: io.BytesIO(content["config.json"])):
+            agent_models.fetch(root)
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["embed", "reader"])
+            agent_models.fetch(root, careful=True)
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["careful", "embed", "reader"])
+        for part in ("embed", "reader", "careful"):
+            (root / part / "config.json").unlink()
+            (root / part).rmdir()
+        write_model(root / "embed", scoring=False)
+        write_model(root / "reader", scoring=True)
+        self.assertTrue(agent_models.load(root)[1].reads)
+        with self.assertRaisesRegex(ValueError, "--careful"):
+            agent_models.load(root, careful=True)
+        write_model(root / "careful", scoring=True)
+        self.assertTrue(agent_models.load(root, careful=True)[1].reads)
+
 
 # Loads each folder it is given, in a process of its own, so a crash, a hang or a
 # runaway allocation fails one test and not the whole run.
@@ -638,6 +660,45 @@ class RecallTests(unittest.TestCase):
             scores = {h.key: h.score for h in s.recall("gateway port", k=30)}
             self.assertNotIn("chat/1", scores)
             self.assertEqual(scores["chat/2"], scores["other/1"])
+
+    def test_long_messages_from_one_thread_do_not_fill_every_place(self):
+        def homes(size, step=1):
+            with AgentStore(self.root / f"{size}-{step}.agent", embedder=Words()) as s:
+                text = "deploy port " + "x" * size
+                s.write("a", [Entry(f"n{i}", "port " + "lunch " * 9) for i in range(12)])
+                s.write("b", [Entry(f"one:{i * step}", text) for i in range(1, 7)] + [Entry("two:1", text)])
+                hits = s.recall("deploy port", k=19)
+                scores = [h.score for h in hits]
+                self.assertEqual(scores, sorted(scores, reverse=True))
+                self.assertEqual(len({h.key for h in hits}), 19)
+                return [h.key.split(":")[0] for h in hits]
+
+        self.assertIn("two", homes(2000)[:4])
+        # Short lines need each other, so they stay together.
+        self.assertEqual(homes(1)[:6], ["one"] * 6)
+
+    def test_numbered_notes_far_apart_are_not_a_conversation(self):
+        with AgentStore(self.path, embedder=Words()) as s:
+            s.write("a", [Entry(f"note/{i * 100}", "deploy port " + "x" * (2000 if i % 2 else 1)) for i in range(1, 8)])
+            s.write("b", [Entry(f"n{i}", "port " + "lunch " * 9) for i in range(12)])
+            numbered = [h.key.split("/")[-1] for h in s.recall("deploy port", k=19)][:7]
+        with AgentStore(self.root / "y.agent", embedder=Words()) as s:
+            s.write("a", [Entry(f"note-{i * 100}", "deploy port " + "x" * (2000 if i % 2 else 1)) for i in range(1, 8)])
+            s.write("b", [Entry(f"n{i}", "port " + "lunch " * 9) for i in range(12)])
+            self.assertEqual([h.key.split("-")[-1] for h in s.recall("deploy port", k=19)][:7], numbered)
+
+    def test_only_a_short_next_line_takes_fifth_place(self):
+        def fifth(size):
+            with AgentStore(self.root / f"n{size}.agent", embedder=Words()) as s:
+                s.write("a", [Entry(f"n{i}", "lunch") for i in range(20)])
+                s.write("b", [Entry("top:1", "gateway deploy port")] + [Entry(f"mid{i}", "deploy port") for i in range(6)]
+                        + [Entry("top:2", "port color " + "x" * size)])
+                keys = [h.key for h in s.recall("gateway deploy port", k=8)]
+                self.assertEqual(keys[0], "top:1")
+                return keys[4]
+
+        self.assertEqual(fifth(10), "top:2")
+        self.assertNotEqual(fifth(700), "top:2")
 
     def test_reader_sees_the_live_line_before(self):
         def read(store, **options):

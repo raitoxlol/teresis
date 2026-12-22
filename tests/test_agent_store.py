@@ -883,6 +883,24 @@ class RecallNextLineTests(unittest.TestCase):
             at = max(key.rfind(c) for c in ":/#")
             return key[:at + 1] if at >= 0 else None
 
+        def spread(hits, live):
+            """Each pick costs lines within 16 of it, by text length, up to 0.2."""
+            top, rest = hits[:20], [h.id for h in hits[20:]]
+            low, high = top[-1].score, top[0].score
+            worth = {h.id: (h.score - low) / (high - low) for h in top}
+            size = {h.id: len(h.text.encode()) for h in top}
+            out = []
+            while worth:
+                best = max(worth, key=worth.get)
+                out.append(best)
+                del worth[best]
+                home = thread(live[best])
+                for n in worth:
+                    if home and thread(live[n]) == home:
+                        if abs(int(live[n][len(home):]) - int(live[best][len(home):])) <= 16:
+                            worth[n] -= 0.2 * min(size[n], 1600) / 1600
+            return out + rest
+
         rng = random.Random(7)
         promoted = 0
         for trial in range(25):
@@ -894,7 +912,7 @@ class RecallNextLineTests(unittest.TestCase):
                 db.write(f"erase{i}", [Entry(key, erase=True)])
                 live = {n: k for n, k in live.items() if k != key}
             base = db.search("zebra", k=100, expanded=True)
-            order = [h.id for h in base]
+            order = spread(base, live)
             expected = list(order)
             ids = {key: n for n, key in live.items()}
             for anchor in order[:3]:

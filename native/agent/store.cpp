@@ -3,6 +3,7 @@
 #include "ranking.h"
 #include "work.h"
 #include <condition_variable>
+#include <cstdlib>
 #include <deque>
 #include <exception>
 #include <future>
@@ -355,19 +356,27 @@ struct Store::Impl {
         return out;
     }
     // Keys that differ only in a final number form a thread, such as chat/7:12
-    // and chat/7:13. Neighbors are looked up by number, so the cost does not
-    // grow with the store, and edits or other writers never separate them.
-    template<class F> void beside(const Branch& branch, Revision rev, const View& view, Id local, int each, F visit) const {
-        const auto own = key(local);
-        const auto cut = own.find_last_of(":/#");
-        if (cut == own.npos) return;
-        const auto home = own.substr(0, cut + 1), digits = own.substr(cut + 1);
+    // and chat/7:13. The home is the shared part. Other keys have none.
+    struct Line { std::string_view home; std::int64_t number = 0; };
+    static Line line(std::string_view key) {
+        const auto cut = key.find_last_of(":/#");
+        if (cut == key.npos) return {};
+        const auto digits = key.substr(cut + 1);
         std::int64_t number = 0;
-        if (digits.empty() || digits.size() > 15) return;
+        if (digits.empty() || digits.size() > 15) return {};
         for (char c : digits) {
-            if (c < '0' || c > '9') return;
+            if (c < '0' || c > '9') return {};
             number = number * 10 + (c - '0');
         }
+        return {key.substr(0, cut + 1), number};
+    }
+    // Neighbors are looked up by number, so the cost does not grow with the
+    // store, and edits or other writers never separate them.
+    template<class F> void beside(const Branch& branch, Revision rev, const View& view, Id local, int each, F visit) const {
+        const auto own = key(local);
+        const auto [home, number] = line(own);
+        if (home.empty()) return;
+        const auto digits = own.substr(home.size());
         const bool padded = digits.size() > 1 && digits.front() == '0';
         std::string other;
         for (int side : {-1, 1})
@@ -1597,7 +1606,9 @@ std::vector<Record> Store::recall(const std::string& branch, const std::string& 
     auto& s = *impl_;
     const Packed query(vector);
     constexpr std::size_t head = 20, anchors = 3, place = 4;
-    constexpr double meaning = 0.4, support = 0.3, reading = 0.4;
+    constexpr double meaning = 0.4, support = 0.3, reading = 0.4, crowding = 0.2;
+    constexpr std::size_t standalone = 1600, brief = 600; // Bytes of text.
+    constexpr std::int64_t nearby = 16;
     const auto pool = std::max<std::size_t>(k, 50);
     std::vector<Record> records;
     std::vector<std::string> passages;
@@ -1688,16 +1699,45 @@ std::vector<Record> Store::recall(const std::string& branch, const std::string& 
         std::stable_sort(records.begin(), records.begin() + static_cast<std::ptrdiff_t>(passages.size()),
                          [](const auto& a, const auto& b) { return a.score > b.score; });
     }
-    // The answer to a question is often the next line. If the line after a top
-    // result already ranks in the best 20, give it fifth place. One line moves.
+    // One conversation should not fill every place. Each result costs the lines
+    // near it in its thread some score. Long texts pay in full, since they stand
+    // on their own. Short lines pay little, since they need their neighbors.
     const auto window = std::min(records.size(), head);
+    if (window > 1) {
+        const double floor = records[window - 1].score, range = records.front().score - floor;
+        std::vector<double> worth, cost;
+        std::vector<Record> left, spread;
+        for (std::size_t i = 0; i < window; ++i) {
+            const auto length = static_cast<double>(std::min(records[i].text.size(), standalone));
+            worth.push_back(range > 0 ? (records[i].score - floor) / range : 0);
+            cost.push_back(crowding * length / static_cast<double>(standalone));
+            left.push_back(std::move(records[i]));
+        }
+        while (!left.empty()) {
+            const auto best = std::max_element(worth.begin(), worth.end()) - worth.begin();
+            auto taken = std::move(left[static_cast<std::size_t>(best)]);
+            left.erase(left.begin() + best);
+            worth.erase(worth.begin() + best);
+            cost.erase(cost.begin() + best);
+            const auto from = Impl::line(taken.key);
+            for (std::size_t i = 0; i < left.size() && !from.home.empty(); ++i) {
+                const auto other = Impl::line(left[i].key);
+                if (other.home == from.home && std::abs(other.number - from.number) <= nearby) worth[i] -= cost[i];
+            }
+            if (!spread.empty()) taken.score = std::min(taken.score, spread.back().score);
+            spread.push_back(std::move(taken));
+        }
+        std::move(spread.begin(), spread.end(), records.begin());
+    }
+    // The answer to a question is often the next line. If a short line after a
+    // top result already ranks in the best 20, give it fifth place. One line moves.
     for (std::size_t a = 0; a < anchors && window > place; ++a) {
         const auto next = follows.find(records[a].id);
         if (next == follows.end()) continue;
         const auto first = records.begin() + static_cast<std::ptrdiff_t>(place);
         const auto last = records.begin() + static_cast<std::ptrdiff_t>(window);
         const auto found = std::find_if(first, last, [&](const auto& r) { return r.id == next->second; });
-        if (found == last) continue;
+        if (found == last || found->text.size() > brief) continue;
         found->score = first->score;
         std::rotate(first, found, found + 1);
         break;

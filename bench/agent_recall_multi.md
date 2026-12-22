@@ -25,7 +25,50 @@ without the rule.
 It passes the bar: locdev all5 +2.10, any5 up, lme and SciFact all5 unchanged. The plain `search` arms gave
 the same numbers in both builds.
 
+**The `lme` column on this page is lenient.** It collapses up to ten turns into sessions and then takes five
+sessions. The next section counts five turns, which is what a caller gets.
+
+## One conversation must not fill every place
+
+On 150 LongMemEval questions that no tuning had seen, scored on five turns, `recall` without the reader
+found every needed session for 72.0% and `search` for 80.7%. Neighbor support and the next-line rule had
+filled the places with turns of one session. The lenient count above hid it.
+
+Two changes, applied to the best 20 after the reader:
+
+- **Spreading.** Pick results one at a time. Each pick lowers the lines within 16 numbers of it in the same
+  thread by `0.2 × min(bytes, 1600) / 1600`, on a scale where the best 20 span 0 to 1. Long messages stand
+  on their own and pay in full. Short lines need their neighbors and pay little.
+- **Short next lines only.** The next line takes fifth place only when it has at most 600 bytes.
+
+The limit of 16 numbers matters. SciFact keys look like `scifact/4983`, one thread by name but not a
+conversation. Without the limit its all@10 fell from 82.33 to 80.67. With it, SciFact is unchanged.
+
+| any@5 / all@5, five records | LongMemEval (100, tuning) | LoCoMo 0-4 (760, tuning) | LoCoMo 5-9 (776) |
+|---|---|---|---|
+| `recall` before | 96 / 69 | 75.00 / 62.37 | 72.29 / 58.25 |
+| `recall` now | 96 / 83 | 73.82 / 61.32 | 71.65 / 57.47 |
+| `recall` + reader before | 97 / 76 | 77.63 / 64.21 | 74.48 / 59.66 |
+| `recall` + reader now | 98 / 84 | 76.71 / 63.68 | 73.84 / 59.28 |
+
+So it costs about one point on short chat lines and gains 8 to 14 on long messages. The constants were
+chosen on the two tuning columns, from a plateau and not at the best cell.
+
+Then the engine was frozen and run once on the last 170 LongMemEval questions, which nothing had used.
+Each question has its own store of about 50 sessions, one record per turn, and the BGE-small vectors.
+
+| 170 unseen questions, five records | any@5 | all@5 |
+|---|---:|---:|
+| `search` | 97.6 | 78.8 |
+| `recall` | 98.2 | 82.9 |
+| `recall` + reader | 99.4 | 86.5 |
+| `recall` + `--careful` reader | 98.8 | 88.2 |
+
+`search` was asked for 20 records here and judged on its first five, like the others.
+
 ## The rule, exactly
+
+This is the next-line rule as first added, before the 600-byte limit.
 
 No tokenisation, stemming, word weights, extra search, encoding or reader call. Three constants:
 anchors = 3, window = 20, place = 5 (index 4).

@@ -46,78 +46,86 @@ up to 4. The recorded runs used 2.
 
 The stored text of a LoCoMo turn kept its date in these runs. Only the vector was made without it.
 
-LongMemEval is scored by session. The returned turns are collapsed to their sessions, in order.
+Every row but one returns 20 records and is judged on the first five or ten **records**. `search`
+merges two lists as long as `k`, so its first five depend on `k`. The row `search, k=5` asks for five.
+`recall` does not depend on `k` this way. LongMemEval is
+scored by session: a session counts as found when one of its turns is among those records.
+
+An earlier version of this page was unfair on LongMemEval. It gave `recall` ten turns, collapsed
+them to sessions, and compared that with five turns from `search`. It reported all@5 of 72, 85 and
+88. With five turns each, that engine scored 72, 69 and 76: `recall` without the reader was worse. The
+[rule that spreads results](agent_recall_multi.md#one-conversation-must-not-fill-every-place) fixed
+the drop. The tables below include it.
 
 ### Rows
 
 | Row | What ran |
 | --- | --- |
-| today | expanded `search`, words and vector, k=5 |
-| today k10 | the same, k=10 |
-| words | expanded `search` by words only, no vector, k=10 |
-| new | `recall`, words and vector, k=10 |
-| new+reader | `recall` with the reader, k=10 |
-| words+reader | `recall` with the reader and no vector, k=10 |
+| words | expanded `search` by words only, no vector |
+| search, k=5 | expanded `search`, words and vector, asking for five |
+| search | the same, asking for 20 |
+| recall | `recall`, words and vector |
+| recall+reader | `recall` with the reader |
+| words+reader | `recall` with the reader and no vector |
 
 The reader is ms-marco-TinyBERT-L2-v2 with 2 threads.
 
-The columns are percentages: any@5, all@5 and all@10 of the evidence found, and nDCG@10. The `today`
-row returns only five records, so its all@10 and nDCG@10 see five.
+The columns are percentages: any@5, all@5 and all@10 of the evidence found, and nDCG@10.
 
 ### LoCoMo, conversations 0-4 (used for tuning), 760 questions
 
 | Row | any@5 | all@5 | all@10 | nDCG@10 | p50 ms | p95 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| today | 67.76 | 56.45 | 56.45 | 50.50 | 0.63 | 0.81 |
-| today k10 | 69.08 | 56.97 | 65.53 | 53.54 | 0.49 | 0.68 |
-| words | 65.92 | 54.47 | 59.87 | 52.07 | 0.38 | 0.56 |
-| new | 75.00 | 62.37 | 69.21 | 58.70 | 0.60 | 0.82 |
-| new+reader | 77.63 | 64.21 | 69.87 | 59.78 | 44.77 | 56.73 |
-| words+reader | 69.74 | 57.89 | 62.50 | 54.86 | 45.70 | 59.49 |
+| words | 65.92 | 54.47 | 59.87 | 52.07 | 0.62 | 0.80 |
+| search, k=5 | 67.76 | 56.45 | | | | |
+| search | 67.63 | 55.13 | 66.05 | 53.71 | 0.49 | 0.66 |
+| recall | 73.82 | 61.32 | 68.42 | 58.07 | 0.64 | 0.85 |
+| recall+reader | 76.71 | 63.68 | 69.61 | 59.56 | 44.49 | 60.63 |
+| words+reader | 69.21 | 57.50 | 62.63 | 54.74 | 45.73 | 61.72 |
 
 ### LoCoMo, conversations 5-9 (held out), 776 questions
 
 | Row | any@5 | all@5 | all@10 | nDCG@10 | p50 ms | p95 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| today | 67.53 | 54.38 | 54.38 | 48.28 | 0.65 | 0.87 |
-| today k10 | 67.14 | 53.22 | 61.08 | 50.82 | 0.50 | 0.68 |
-| words | 63.92 | 52.06 | 56.83 | 50.03 | 0.39 | 0.57 |
-| new | 72.29 | 58.25 | 64.56 | 55.53 | 0.61 | 0.82 |
-| new+reader | 74.48 | 59.66 | 65.08 | 57.04 | 44.06 | 56.59 |
-| words+reader | 68.94 | 55.41 | 60.18 | 52.74 | 45.66 | 59.42 |
+| words | 63.92 | 52.06 | 56.83 | 50.03 | 0.60 | 0.81 |
+| search, k=5 | 67.53 | 54.38 | | | | |
+| search | 63.53 | 50.90 | 61.47 | 50.52 | 0.49 | 0.69 |
+| recall | 71.65 | 57.47 | 63.92 | 55.30 | 0.64 | 0.87 |
+| recall+reader | 73.84 | 59.28 | 64.69 | 56.67 | 44.21 | 59.97 |
+| words+reader | 68.56 | 55.41 | 59.54 | 52.31 | 45.42 | 61.85 |
 
 ### LongMemEval, 100 questions
 
 | Row | any@5 | all@5 | all@10 | nDCG@10 | p50 ms | p95 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| today | 97.00 | 72.00 | 72.00 | 84.72 | 2.96 | 3.65 |
-| today k10 | 98.00 | 80.00 | 86.00 | 89.92 | 2.90 | 3.64 |
-| words | 95.00 | 81.00 | 84.00 | 87.53 | 2.88 | 3.60 |
-| new | 97.00 | 85.00 | 87.00 | 90.15 | 3.09 | 3.84 |
-| new+reader | 98.00 | 88.00 | 90.00 | 92.33 | 56.55 | 69.24 |
-| words+reader | 97.00 | 85.00 | 86.00 | 89.05 | 56.97 | 70.27 |
+| words | 94.00 | 75.00 | 84.00 | 87.53 | 3.18 | 3.94 |
+| search, k=5 | 97.00 | 72.00 | | | | |
+| search | 95.00 | 75.00 | 88.00 | 90.79 | 3.09 | 4.37 |
+| recall | 96.00 | 83.00 | 92.00 | 91.81 | 3.21 | 4.37 |
+| recall+reader | 98.00 | 84.00 | 93.00 | 93.53 | 60.51 | 72.72 |
+| words+reader | 98.00 | 81.00 | 89.00 | 90.22 | 60.45 | 74.11 |
 
 ### SciFact, 300 questions
 
 | Row | any@5 | all@5 | all@10 | nDCG@10 | p50 ms | p95 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| today | 79.00 | 75.00 | 75.00 | 69.13 | 4.11 | 5.01 |
-| today k10 | 80.67 | 77.00 | 84.67 | 71.93 | 3.61 | 4.51 |
-| words | 78.33 | 73.67 | 82.33 | 69.25 | 3.29 | 4.19 |
-| new | 81.67 | 78.00 | 82.33 | 71.32 | 3.83 | 4.73 |
-| new+reader | 79.00 | 74.67 | 82.67 | 70.92 | 52.12 | 59.16 |
-| words+reader | 77.33 | 73.00 | 81.67 | 69.21 | 52.85 | 58.94 |
+| words | 78.33 | 73.67 | 82.33 | 69.25 | 4.36 | 5.35 |
+| search, k=5 | 79.00 | 75.00 | | | | |
+| search | 81.33 | 76.67 | 84.00 | 71.66 | 4.10 | 5.03 |
+| recall | 81.67 | 78.00 | 82.33 | 71.32 | 4.52 | 5.54 |
+| recall+reader | 79.00 | 74.67 | 82.67 | 70.92 | 59.75 | 72.70 |
+| words+reader | 77.33 | 73.00 | 81.67 | 69.21 | 58.85 | 73.23 |
 
 ### NFCorpus, 300 questions
 
 | Row | any@5 | all@5 | all@10 | nDCG@10 | p50 ms | p95 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| today | 66.00 | 3.67 | 3.67 | 27.41 | 3.64 | 4.67 |
-| today k10 | 66.67 | 4.00 | 5.00 | 34.49 | 3.18 | 4.19 |
-| words | 64.33 | 3.33 | 5.33 | 33.29 | 3.00 | 3.83 |
-| new | 69.00 | 4.00 | 5.00 | 35.69 | 3.01 | 4.07 |
-| new+reader | 68.33 | 3.67 | 4.33 | 34.99 | 54.51 | 68.58 |
-| words+reader | 65.33 | 3.33 | 5.00 | 33.77 | 55.14 | 68.35 |
+| words | 64.33 | 3.33 | 5.33 | 33.29 | 3.61 | 5.04 |
+| search, k=5 | 66.00 | 3.67 | | | | |
+| search | 66.67 | 4.00 | 5.00 | 34.44 | 3.32 | 4.43 |
+| recall | 69.00 | 4.00 | 5.00 | 35.69 | 3.27 | 4.40 |
+| recall+reader | 68.33 | 3.67 | 4.33 | 34.99 | 57.08 | 69.89 |
+| words+reader | 65.33 | 3.33 | 5.00 | 33.77 | 57.89 | 70.60 |
 
 ## Where the reader does not help
 
