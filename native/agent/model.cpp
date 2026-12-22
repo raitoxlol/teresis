@@ -16,7 +16,6 @@
 #include <optional>
 #include <sstream>
 #include <stdexcept>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
@@ -28,8 +27,14 @@ namespace {
 
 // ---- Files
 
+// Paths can hold any bytes. A message must stay readable as UTF-8.
+std::string printable(std::string path) {
+    for (char& c : path) if (static_cast<unsigned char>(c) >= 0x80) c = '?';
+    return path;
+}
 // A model folder may hold anything. Only regular files of a sane size are read,
-// and opening a pipe does not wait for a writer.
+// and opening a pipe does not wait for a writer. Everything is copied while
+// loading, never mapped, so a file rewritten later cannot end the process.
 constexpr std::uint64_t text_cap = 8u << 20, weight_cap = std::uint64_t{4} << 30;
 struct Descriptor {
     int fd = -1;
@@ -41,44 +46,30 @@ struct Descriptor {
             // A link to nothing is a broken file, not an absent one.
             struct stat link;
             if (!required && errno == ENOENT && ::lstat(path.c_str(), &link) != 0) return;
-            bad("cannot open " + path);
+            bad("cannot open " + printable(path));
         }
         struct stat info;
         const bool fits = ::fstat(fd, &info) == 0 && S_ISREG(info.st_mode) &&
                           static_cast<std::uint64_t>(info.st_size) <= cap;
-        if (!fits) { ::close(fd); bad("not a regular file, or too large: " + path); }
+        if (!fits) { ::close(fd); bad("not a regular file, or too large: " + printable(path)); }
         size = static_cast<std::size_t>(info.st_size);
+    }
+    void read(char* out, std::size_t n, std::size_t at) const {
+        for (std::size_t done = 0; done < n;) {
+            const auto got = ::pread(fd, out + done, n - done, static_cast<off_t>(at + done));
+            if (got <= 0) bad("cannot read a file that may have changed while loading");
+            done += static_cast<std::size_t>(got);
+        }
     }
     ~Descriptor() { if (fd >= 0) ::close(fd); }
     Descriptor(const Descriptor&) = delete;
     Descriptor& operator=(const Descriptor&) = delete;
 };
-struct File {
-    const char* data = nullptr;
-    std::size_t size = 0;
-    explicit File(const std::string& path) {
-        const Descriptor file(path, weight_cap);
-        size = file.size;
-        if (size) {
-            void* at = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, file.fd, 0);
-            if (at != MAP_FAILED) data = static_cast<const char*>(at);
-        }
-        if (!data) bad("cannot read " + path);
-    }
-    ~File() { if (data) ::munmap(const_cast<char*>(data), size); }
-    File(const File&) = delete;
-    File& operator=(const File&) = delete;
-    std::string_view bytes() const { return {data, size}; }
-};
 std::optional<std::string> slurp(const std::string& path, bool required = true) {
     const Descriptor file(path, text_cap, required);
     if (file.fd < 0) return std::nullopt;
     std::string out(file.size, '\0');
-    for (std::size_t done = 0; done < out.size();) {
-        const auto got = ::read(file.fd, out.data() + done, out.size() - done);
-        if (got <= 0) bad("cannot read " + path);
-        done += static_cast<std::size_t>(got);
-    }
+    file.read(out.data(), out.size(), 0);
     return out;
 }
 
@@ -539,12 +530,13 @@ template<class F> void share(std::size_t jobs, std::size_t threads, F run) {
 struct Model::Impl {
     // Judging reads less than embedding: 128 tokens kept the same recall for half the time.
     static constexpr std::size_t embedded = 256, judged = 128;
-    File file;
-    std::string_view data;
+    // Used only while loading.
+    std::optional<Descriptor> file;
     std::map<std::string, std::string_view> header;
+    std::size_t start = 0, body = 0; // Where the tensor data begins in the file, and its length.
     std::string prefix, name;
     Vocabulary words;
-    mutable std::vector<std::unique_ptr<float[]>> moved;
+    std::vector<std::vector<float>> kept; // Tensors used as they are stored.
     std::size_t hidden = 0, heads = 0, inner = 0, positions = 0;
     float epsilon = 1e-12f;
     bool mean = false;
@@ -553,26 +545,21 @@ struct Model::Impl {
     std::vector<Layer> layers;
     Dense pooler, head;
 
-    const float* tensor(const std::string& key, std::vector<std::uint64_t>& shape) const {
+    std::vector<float> load(const std::string& key, std::size_t rows, std::size_t columns) const {
         const auto it = header.find(key);
         if (it == header.end()) bad("missing " + key);
         auto field = Json(it->second).object();
         if (field["dtype"] != "\"F32\"") bad("weights must be float32");
-        shape = Json::numbers(field["shape"]);
+        const auto shape = Json::numbers(field["shape"]);
         const auto span = Json::numbers(field["data_offsets"]);
         std::uint64_t count = 1;
         for (auto n : shape) { if (!n || n > 1u << 28 || (count *= n) > 1u << 30) bad("tensor shape"); }
-        if (span.size() != 2 || span[1] > data.size() || span[0] > span[1] || span[1] - span[0] != count * sizeof(float))
+        if (span.size() != 2 || span[1] > body || span[0] > span[1] || span[1] - span[0] != count * sizeof(float))
             bad("tensor bounds");
-        const auto* at = data.data() + span[0];
-        const float* values = reinterpret_cast<const float*>(at);
-        if (reinterpret_cast<std::uintptr_t>(at) % alignof(float) != 0) {
-            // Some exporters leave an odd header length.
-            moved.push_back(std::make_unique<float[]>(count));
-            std::memcpy(moved.back().get(), at, count * sizeof(float));
-            values = moved.back().get();
-        }
-        if (!std::all_of(values, values + count, [](float v) { return std::isfinite(v); }))
+        if (shape.size() != (columns ? 2u : 1u) || shape[0] != rows || (columns && shape[1] != columns)) bad("shape of " + key);
+        std::vector<float> values(count);
+        file->read(reinterpret_cast<char*>(values.data()), count * sizeof(float), start + span[0]);
+        if (!std::all_of(values.begin(), values.end(), [](float v) { return std::isfinite(v); }))
             bad("weights that are not finite in " + key);
         return values;
     }
@@ -585,21 +572,19 @@ struct Model::Impl {
             const auto it = field.find("data_offsets");
             if (it == field.end()) continue;
             const auto span = Json::numbers(it->second);
-            if (span.size() != 2 || span[0] > span[1] || span[1] > data.size()) bad("tensor bounds");
+            if (span.size() != 2 || span[0] > span[1] || span[1] > body) bad("tensor bounds");
             if (span[0] < span[1]) spans.emplace_back(span[0], span[1]);
         }
         std::sort(spans.begin(), spans.end());
         for (std::size_t i = 1; i < spans.size(); ++i)
             if (spans[i].first < spans[i - 1].second) bad("tensors overlap");
     }
-    const float* tensor(const std::string& key, std::size_t rows, std::size_t columns = 0) const {
-        std::vector<std::uint64_t> shape;
-        const auto* at = tensor(key, shape);
-        if (shape.size() != (columns ? 2u : 1u) || shape[0] != rows || (columns && shape[1] != columns)) bad("shape of " + key);
-        return at;
+    const float* tensor(const std::string& key, std::size_t rows, std::size_t columns = 0) {
+        kept.push_back(load(key, rows, columns));
+        return kept.back().data();
     }
-    Dense dense(const std::string& key, std::size_t in, std::size_t out) const {
-        const auto* w = tensor(key + ".weight", out, in);
+    Dense dense(const std::string& key, std::size_t in, std::size_t out) {
+        const auto w = load(key + ".weight", out, in);
         Dense d;
         d.in = in;
         d.out = out;
@@ -609,17 +594,20 @@ struct Model::Impl {
             for (std::size_t i = 0; i < in; ++i) d.weight[o / panel * panel * in + i * panel + o % panel] = w[o * in + i];
         return d;
     }
-    Norm norm(const std::string& key) const { return {tensor(key + ".weight", hidden), tensor(key + ".bias", hidden)}; }
+    Norm norm(const std::string& key) { return {tensor(key + ".weight", hidden), tensor(key + ".bias", hidden)}; }
 
-    explicit Impl(const std::string& folder) : file(folder + "/model.safetensors") {
+    explicit Impl(const std::string& folder) {
         static_assert(std::endian::native == std::endian::little);
-        const auto all = file.bytes();
+        file.emplace(folder + "/model.safetensors", weight_cap);
         std::uint64_t length = 0;
-        if (all.size() < 8) bad("truncated weights");
-        std::memcpy(&length, all.data(), 8);
-        if (length > all.size() - 8 || length > 16u << 20) bad("truncated weights");
-        header = Json(all.substr(8, length)).object();
-        data = all.substr(8 + length);
+        if (file->size < 8) bad("truncated weights");
+        file->read(reinterpret_cast<char*>(&length), 8, 0);
+        if (length > file->size - 8 || length > 16u << 20) bad("truncated weights");
+        start = 8 + static_cast<std::size_t>(length);
+        body = file->size - start;
+        std::string front(start, '\0');
+        file->read(front.data(), start, 0);
+        header = Json(std::string_view(front).substr(8)).object();
         separate();
 
         const auto text = *slurp(folder + "/config.json");
@@ -667,18 +655,30 @@ struct Model::Impl {
             pooler = dense(prefix + "pooler.dense", hidden, hidden);
             head = dense("classifier", hidden, 1);
         }
-        const auto pooled = slurp(folder + "/1_Pooling/config.json", false);
+        // A folder linked to nothing is broken too, not absent.
+        struct stat linked, target;
+        const auto pooling_folder = folder + "/1_Pooling";
+        if (::lstat(pooling_folder.c_str(), &linked) == 0 && ::stat(pooling_folder.c_str(), &target) != 0)
+            bad("cannot open " + printable(pooling_folder));
+        const auto pooled = slurp(pooling_folder + "/config.json", false);
         if (pooled) mean = Json(*pooled).object()["pooling_mode_mean_tokens"] == "true";
         const auto pooling = pooled.value_or("");
 
         // The header fixes every tensor. Samples across the data tell two trainings apart.
-        std::string sample = text + pooling + std::string(all.substr(0, 8 + length));
-        for (std::size_t i = 0; i < 64; ++i) sample += data.substr(data.size() / 64 * i, 4096);
+        std::string sample = text + pooling + front;
+        for (std::size_t i = 0; i < 64; ++i) {
+            const auto at = body / 64 * i;
+            std::string part(std::min<std::size_t>(4096, body - at), '\0');
+            file->read(part.data(), part.size(), start + at);
+            sample += part;
+        }
         const auto sum = [&](std::string_view s) { return kernels::select_crc32c()(s); };
         char tag[64];
         std::snprintf(tag, sizeof tag, "native:bert-%zux%zu:%08x%08x", layers.size(), hidden,
                       sum(sample), sum(sample + "teresis"));
         name = tag;
+        header.clear();
+        file.reset();
     }
 
     // Returns the final hidden states, one row per token.
