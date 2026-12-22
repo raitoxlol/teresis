@@ -5,19 +5,20 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
-#include <fstream>
+#include <locale>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
-#include <unordered_map>
 
 namespace teresis::agent {
 namespace {
@@ -25,83 +26,172 @@ namespace {
 
 // ---- Files
 
-struct File {
-    const char* data = nullptr;
+// Paths can hold any bytes. A message must stay readable as UTF-8.
+std::string printable(std::string path) {
+    for (char& c : path) if (static_cast<unsigned char>(c) >= 0x80) c = '?';
+    return path;
+}
+// A model folder may hold anything. Only regular files of a sane size are read,
+// and opening a pipe does not wait for a writer. Everything is copied while
+// loading, never mapped, so a file rewritten later cannot end the process.
+constexpr std::uint64_t text_cap = 8u << 20, weight_cap = std::uint64_t{4} << 30;
+struct Descriptor {
+    int fd = -1;
     std::size_t size = 0;
-    explicit File(const std::string& path) {
-        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-        if (fd < 0) bad("cannot open " + path);
-        struct stat info;
-        if (::fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0) {
-            size = static_cast<std::size_t>(info.st_size);
-            void* at = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
-            if (at != MAP_FAILED) data = static_cast<const char*>(at);
+    // An absent optional file leaves fd at -1.
+    Descriptor(const std::string& path, std::uint64_t cap, bool required = true) {
+        fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+        if (fd < 0) {
+            // A link to nothing is a broken file, not an absent one.
+            struct stat link;
+            if (!required && errno == ENOENT && ::lstat(path.c_str(), &link) != 0) return;
+            bad("cannot open " + printable(path));
         }
-        ::close(fd);
-        if (!data) bad("cannot read " + path);
+        struct stat info;
+        const bool fits = ::fstat(fd, &info) == 0 && S_ISREG(info.st_mode) &&
+                          static_cast<std::uint64_t>(info.st_size) <= cap;
+        if (!fits) { ::close(fd); bad("not a regular file, or too large: " + printable(path)); }
+        size = static_cast<std::size_t>(info.st_size);
     }
-    ~File() { if (data) ::munmap(const_cast<char*>(data), size); }
-    File(const File&) = delete;
-    File& operator=(const File&) = delete;
-    std::string_view bytes() const { return {data, size}; }
+    void read(char* out, std::size_t n, std::size_t at) const {
+        for (std::size_t done = 0; done < n;) {
+            const auto got = ::pread(fd, out + done, n - done, static_cast<off_t>(at + done));
+            if (got <= 0) bad("cannot read a file that may have changed while loading");
+            done += static_cast<std::size_t>(got);
+        }
+    }
+    ~Descriptor() { if (fd >= 0) ::close(fd); }
+    Descriptor(const Descriptor&) = delete;
+    Descriptor& operator=(const Descriptor&) = delete;
 };
-std::string slurp(const std::string& path, bool required = true) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) { if (required) bad("cannot open " + path); return {}; }
-    std::ostringstream out;
-    out << in.rdbuf();
-    return out.str();
+std::optional<std::string> slurp(const std::string& path, bool required = true) {
+    const Descriptor file(path, text_cap, required);
+    if (file.fd < 0) return std::nullopt;
+    std::string out(file.size, '\0');
+    file.read(out.data(), out.size(), 0);
+    return out;
 }
 
-// Reads the flat JSON these files use. Values are kept as source text.
+void append(std::string& out, char32_t c) {
+    if (c < 0x80) out += static_cast<char>(c);
+    else if (c < 0x800) { out += static_cast<char>(0xC0 | c >> 6); out += static_cast<char>(0x80 | (c & 63)); }
+    else if (c < 0x10000) {
+        out += static_cast<char>(0xE0 | c >> 12);
+        out += static_cast<char>(0x80 | (c >> 6 & 63));
+        out += static_cast<char>(0x80 | (c & 63));
+    } else {
+        out += static_cast<char>(0xF0 | c >> 18);
+        out += static_cast<char>(0x80 | (c >> 12 & 63));
+        out += static_cast<char>(0x80 | (c >> 6 & 63));
+        out += static_cast<char>(0x80 | (c & 63));
+    }
+}
+
+// Strict JSON. Values are kept as source text. Duplicate keys, trailing text and
+// deep nesting are refused.
 class Json {
+    static constexpr int deepest = 64;
     std::string_view s_;
     std::size_t at_ = 0;
-    void space() { while (at_ < s_.size() && std::strchr(" \t\r\n", s_[at_])) ++at_; }
+    void space() { while (at_ < s_.size() && (s_[at_] == ' ' || s_[at_] == '\t' || s_[at_] == '\r' || s_[at_] == '\n')) ++at_; }
     char peek() { space(); if (at_ >= s_.size()) bad("truncated JSON"); return s_[at_]; }
+    char next() { if (at_ >= s_.size()) bad("truncated JSON"); return s_[at_++]; }
+    char32_t unit() {
+        char32_t out = 0;
+        for (int i = 0; i < 4; ++i) {
+            const char c = next();
+            if (!std::isxdigit(static_cast<unsigned char>(c))) bad("invalid JSON escape");
+            out = out * 16 + static_cast<char32_t>(c <= '9' ? c - '0' : (c | 32) - 'a' + 10);
+        }
+        return out;
+    }
+    // Returns the text with escapes resolved, so one key has one spelling.
     std::string string() {
         if (peek() != '"') bad("invalid JSON");
-        const auto from = ++at_;
-        while (at_ < s_.size() && s_[at_] != '"') at_ += s_[at_] == '\\' ? 2 : 1;
-        if (at_ >= s_.size()) bad("truncated JSON");
-        return std::string(s_.substr(from, at_++ - from));
+        ++at_;
+        std::string out;
+        for (char c; (c = next()) != '"';) {
+            if (static_cast<unsigned char>(c) < 0x20) bad("invalid JSON");
+            if (c != '\\') { out += c; continue; }
+            const char escape = next();
+            if (escape == 'u') {
+                char32_t code = unit();
+                if (code >= 0xD800 && code < 0xDC00 && s_.substr(at_, 2) == "\\u") {
+                    const auto back = at_;
+                    at_ += 2;
+                    const char32_t low = unit();
+                    if (low >= 0xDC00 && low < 0xE000) code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                    else at_ = back;
+                }
+                append(out, code);
+            } else {
+                const auto which = std::string_view("\"\\/bfnrt").find(escape);
+                if (which == std::string_view::npos) bad("invalid JSON escape");
+                out += "\"\\/\b\f\n\r\t"[which];
+            }
+        }
+        return out;
     }
-    std::string_view value() {
+    bool take(std::string_view word) {
+        if (s_.substr(at_, word.size()) != word) return false;
+        at_ += word.size();
+        return true;
+    }
+    void digits() {
+        const auto from = at_;
+        while (at_ < s_.size() && s_[at_] >= '0' && s_[at_] <= '9') ++at_;
+        if (at_ == from) bad("invalid JSON");
+    }
+    std::string_view value(int depth) {
         const char c = peek();
         const auto from = at_;
-        if (c == '"') { string(); return s_.substr(from, at_ - from); }
-        if (c == '{' || c == '[') {
-            int depth = 0;
-            do {
-                const char n = peek();
-                if (n == '"') { string(); continue; }
-                if (n == '{' || n == '[') ++depth;
-                if (n == '}' || n == ']') --depth;
-                ++at_;
-            } while (depth);
-            return s_.substr(from, at_ - from);
+        if (c == '"') string();
+        else if (c == '{') members(depth + 1);
+        else if (c == '[') elements(depth + 1);
+        else if (!take("true") && !take("false") && !take("null")) {
+            take("-");
+            if (!take("0")) digits();
+            if (take(".")) digits();
+            if (take("e") || take("E")) { if (!take("+")) take("-"); digits(); }
         }
-        while (at_ < s_.size() && !std::strchr(",}] \t\r\n", s_[at_])) ++at_;
-        if (at_ == from) bad("invalid JSON");
         return s_.substr(from, at_ - from);
     }
-public:
-    explicit Json(std::string_view s) : s_(s) {}
-    std::map<std::string, std::string_view> object() {
-        std::map<std::string, std::string_view> out;
-        if (peek() != '{') bad("invalid JSON");
+    // Reads "open item, item close", calling item for each.
+    template<class F> void list(char open, char close, int depth, F item) {
+        if (depth > deepest) bad("JSON nested too deeply");
+        if (peek() != open) bad("invalid JSON");
         ++at_;
-        if (peek() == '}') return out;
+        if (peek() == close) { ++at_; return; }
         for (;;) {
+            item();
+            const char c = peek();
+            ++at_;
+            if (c == close) return;
+            if (c != ',') bad("invalid JSON");
+        }
+    }
+    std::map<std::string, std::string_view> members(int depth) {
+        std::map<std::string, std::string_view> out;
+        list('{', '}', depth, [&] {
             auto key = string();
             if (peek() != ':') bad("invalid JSON");
             ++at_;
-            out.emplace(std::move(key), value());
-            const char c = peek();
-            ++at_;
-            if (c == '}') return out;
-            if (c != ',') bad("invalid JSON");
-        }
+            if (!out.emplace(std::move(key), value(depth)).second) bad("duplicate JSON key");
+        });
+        return out;
+    }
+    std::vector<std::string_view> elements(int depth) {
+        std::vector<std::string_view> out;
+        list('[', ']', depth, [&] { out.push_back(value(depth)); });
+        return out;
+    }
+    void end() { space(); if (at_ != s_.size()) bad("text after JSON"); }
+public:
+    explicit Json(std::string_view s) : s_(s) {}
+    std::map<std::string, std::string_view> object() {
+        auto out = members(0);
+        end();
+        return out;
     }
     static std::uint64_t number(std::string_view v) {
         std::uint64_t out = 0;
@@ -109,14 +199,14 @@ public:
         for (char c : v) { if (c < '0' || c > '9') bad("invalid number"); out = out * 10 + (c - '0'); }
         return out;
     }
+    // An array of whole numbers, none negative.
     static std::vector<std::uint64_t> numbers(std::string_view v) {
+        Json json(v);
+        const auto items = json.elements(0);
+        json.end();
         std::vector<std::uint64_t> out;
-        for (std::size_t i = 0; i < v.size();) {
-            if (v[i] < '0' || v[i] > '9') { ++i; continue; }
-            const auto from = i;
-            while (i < v.size() && v[i] >= '0' && v[i] <= '9') ++i;
-            out.push_back(number(v.substr(from, i - from)));
-        }
+        out.reserve(items.size());
+        for (auto item : items) out.push_back(number(item));
         return out;
     }
 };
@@ -301,20 +391,6 @@ template<class F> void fold(char32_t c, F emit) {
     }
     emit(c);
 }
-void append(std::string& out, char32_t c) {
-    if (c < 0x80) out += static_cast<char>(c);
-    else if (c < 0x800) { out += static_cast<char>(0xC0 | c >> 6); out += static_cast<char>(0x80 | (c & 63)); }
-    else if (c < 0x10000) {
-        out += static_cast<char>(0xE0 | c >> 12);
-        out += static_cast<char>(0x80 | (c >> 6 & 63));
-        out += static_cast<char>(0x80 | (c & 63));
-    } else {
-        out += static_cast<char>(0xF0 | c >> 18);
-        out += static_cast<char>(0x80 | (c >> 12 & 63));
-        out += static_cast<char>(0x80 | (c >> 6 & 63));
-        out += static_cast<char>(0x80 | (c & 63));
-    }
-}
 char32_t decode(std::string_view s, std::size_t& i) {
     const auto lead = static_cast<unsigned char>(s[i++]);
     if (lead < 0x80) return lead;
@@ -329,11 +405,8 @@ char32_t decode(std::string_view s, std::size_t& i) {
 }
 
 class Vocabulary {
-    struct Hash {
-        using is_transparent = void;
-        std::size_t operator()(std::string_view s) const { return std::hash<std::string_view>{}(s); }
-    };
-    std::unordered_map<std::string, int, Hash, std::equal_to<>> ids_;
+    // Ordered, not hashed: a crafted file cannot make lines collide and stall loading.
+    std::map<std::string, int, std::less<>> ids_;
     int unknown_ = 0;
 
     void word(const std::string& w, std::size_t characters, std::vector<int>& out) const {
@@ -358,14 +431,16 @@ class Vocabulary {
     }
 public:
     int open = 0, close = 0;
-    void load(const std::string& path) {
-        std::istringstream in(slurp(path));
+    // A token's id is its line number, so the file holds each of `count` ids once.
+    void load(const std::string& path, std::uint64_t count) {
+        std::istringstream in(*slurp(path));
         std::string line;
         int id = 0;
         while (std::getline(in, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
-            ids_.emplace(line, id++);
+            if (!ids_.emplace(line, id++).second) bad("duplicate word in the vocabulary");
         }
+        if (ids_.size() != count) bad("vocabulary size");
         auto need = [&](const char* w) {
             auto it = ids_.find(w);
             if (it == ids_.end()) bad("vocabulary lacks " + std::string(w));
@@ -375,7 +450,6 @@ public:
         open = need("[CLS]");
         close = need("[SEP]");
     }
-    std::size_t size() const { return ids_.size(); }
     // Stop once `limit` pieces are known. Later text cannot change them.
     std::vector<int> split(std::string_view text, std::size_t limit) const {
         std::vector<int> out;
@@ -452,12 +526,13 @@ template<class F> void share(std::size_t jobs, std::size_t threads, F run) {
 struct Model::Impl {
     // Judging reads less than embedding: 128 tokens kept the same recall for half the time.
     static constexpr std::size_t embedded = 256, judged = 128;
-    File file;
-    std::string_view data;
+    // Used only while loading.
+    std::optional<Descriptor> file;
     std::map<std::string, std::string_view> header;
+    std::size_t start = 0, body = 0; // Where the tensor data begins in the file, and its length.
     std::string prefix, name;
     Vocabulary words;
-    mutable std::vector<std::unique_ptr<float[]>> moved;
+    std::vector<std::vector<float>> kept; // Tensors used as they are stored.
     std::size_t hidden = 0, heads = 0, inner = 0, positions = 0;
     float epsilon = 1e-12f;
     bool mean = false;
@@ -466,32 +541,46 @@ struct Model::Impl {
     std::vector<Layer> layers;
     Dense pooler, head;
 
-    const float* tensor(const std::string& key, std::vector<std::uint64_t>& shape) const {
+    std::vector<float> load(const std::string& key, std::size_t rows, std::size_t columns) const {
         const auto it = header.find(key);
         if (it == header.end()) bad("missing " + key);
         auto field = Json(it->second).object();
         if (field["dtype"] != "\"F32\"") bad("weights must be float32");
-        shape = Json::numbers(field["shape"]);
+        const auto shape = Json::numbers(field["shape"]);
         const auto span = Json::numbers(field["data_offsets"]);
         std::uint64_t count = 1;
         for (auto n : shape) { if (!n || n > 1u << 28 || (count *= n) > 1u << 30) bad("tensor shape"); }
-        if (span.size() != 2 || span[1] > data.size() || span[0] > span[1] || span[1] - span[0] != count * sizeof(float))
+        if (span.size() != 2 || span[1] > body || span[0] > span[1] || span[1] - span[0] != count * sizeof(float))
             bad("tensor bounds");
-        const auto* at = data.data() + span[0];
-        if (reinterpret_cast<std::uintptr_t>(at) % alignof(float) == 0) return reinterpret_cast<const float*>(at);
-        // Some exporters leave an odd header length.
-        moved.push_back(std::make_unique<float[]>(count));
-        std::memcpy(moved.back().get(), at, count * sizeof(float));
-        return moved.back().get();
-    }
-    const float* tensor(const std::string& key, std::size_t rows, std::size_t columns = 0) const {
-        std::vector<std::uint64_t> shape;
-        const auto* at = tensor(key, shape);
         if (shape.size() != (columns ? 2u : 1u) || shape[0] != rows || (columns && shape[1] != columns)) bad("shape of " + key);
-        return at;
+        std::vector<float> values(count);
+        file->read(reinterpret_cast<char*>(values.data()), count * sizeof(float), start + span[0]);
+        if (!std::all_of(values.begin(), values.end(), [](float v) { return std::isfinite(v); }))
+            bad("weights that are not finite in " + key);
+        return values;
     }
-    Dense dense(const std::string& key, std::size_t in, std::size_t out) const {
-        const auto* w = tensor(key + ".weight", out, in);
+    // No two tensors, used or not, may claim the same bytes.
+    void separate() const {
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> spans;
+        for (const auto& [key, described] : header) {
+            if (key == "__metadata__") continue;
+            auto field = Json(described).object();
+            const auto it = field.find("data_offsets");
+            if (it == field.end()) continue;
+            const auto span = Json::numbers(it->second);
+            if (span.size() != 2 || span[0] > span[1] || span[1] > body) bad("tensor bounds");
+            if (span[0] < span[1]) spans.emplace_back(span[0], span[1]);
+        }
+        std::sort(spans.begin(), spans.end());
+        for (std::size_t i = 1; i < spans.size(); ++i)
+            if (spans[i].first < spans[i - 1].second) bad("tensors overlap");
+    }
+    const float* tensor(const std::string& key, std::size_t rows, std::size_t columns = 0) {
+        kept.push_back(load(key, rows, columns));
+        return kept.back().data();
+    }
+    Dense dense(const std::string& key, std::size_t in, std::size_t out) {
+        const auto w = load(key + ".weight", out, in);
         Dense d;
         d.in = in;
         d.out = out;
@@ -501,19 +590,23 @@ struct Model::Impl {
             for (std::size_t i = 0; i < in; ++i) d.weight[o / panel * panel * in + i * panel + o % panel] = w[o * in + i];
         return d;
     }
-    Norm norm(const std::string& key) const { return {tensor(key + ".weight", hidden), tensor(key + ".bias", hidden)}; }
+    Norm norm(const std::string& key) { return {tensor(key + ".weight", hidden), tensor(key + ".bias", hidden)}; }
 
-    explicit Impl(const std::string& folder) : file(folder + "/model.safetensors") {
+    explicit Impl(const std::string& folder) {
         static_assert(std::endian::native == std::endian::little);
-        const auto all = file.bytes();
+        file.emplace(folder + "/model.safetensors", weight_cap);
         std::uint64_t length = 0;
-        if (all.size() < 8) bad("truncated weights");
-        std::memcpy(&length, all.data(), 8);
-        if (length > all.size() - 8 || length > 16u << 20) bad("truncated weights");
-        header = Json(all.substr(8, length)).object();
-        data = all.substr(8 + length);
+        if (file->size < 8) bad("truncated weights");
+        file->read(reinterpret_cast<char*>(&length), 8, 0);
+        if (length > file->size - 8 || length > 16u << 20) bad("truncated weights");
+        start = 8 + static_cast<std::size_t>(length);
+        body = file->size - start;
+        std::string front(start, '\0');
+        file->read(front.data(), start, 0);
+        header = Json(std::string_view(front).substr(8)).object();
+        separate();
 
-        const auto text = slurp(folder + "/config.json");
+        const auto text = *slurp(folder + "/config.json");
         auto config = Json(text).object();
         if (config["model_type"] != "\"bert\"") bad("only BERT encoders");
         if (config["hidden_act"] != "\"gelu\"") bad("activation");
@@ -527,11 +620,16 @@ struct Model::Impl {
         const auto vocabulary = Json::number(config["vocab_size"]);
         if (!heads || !hidden || hidden > 4096 || hidden % heads || hidden % lane || !depth || depth > 48 ||
             !inner || inner > 16384 || positions < 8) bad("dimensions");
-        if (auto it = config.find("layer_norm_eps"); it != config.end()) epsilon = std::stof(std::string(it->second));
-        const auto settings = slurp(folder + "/tokenizer_config.json", false);
-        if (settings.find("\"do_lower_case\": false") != settings.npos) bad("cased vocabulary");
-        words.load(folder + "/vocab.txt");
-        if (words.size() > vocabulary) bad("vocabulary size");
+        if (auto it = config.find("layer_norm_eps"); it != config.end()) {
+            // The value is valid JSON, so only a number can be read whole.
+            std::istringstream in{std::string(it->second)};
+            in.imbue(std::locale::classic());
+            if (!(in >> epsilon) || in.peek() != std::char_traits<char>::eof() || !std::isfinite(epsilon) || epsilon <= 0)
+                bad("layer_norm_eps");
+        }
+        if (const auto settings = slurp(folder + "/tokenizer_config.json", false))
+            if (Json(*settings).object()["do_lower_case"] == "false") bad("cased vocabulary");
+        words.load(folder + "/vocab.txt", vocabulary);
 
         prefix = header.contains("bert.embeddings.word_embeddings.weight") ? "bert." : "";
         const auto e = prefix + "embeddings.";
@@ -553,17 +651,30 @@ struct Model::Impl {
             pooler = dense(prefix + "pooler.dense", hidden, hidden);
             head = dense("classifier", hidden, 1);
         }
-        const auto pooling = slurp(folder + "/1_Pooling/config.json", false);
-        if (!pooling.empty()) mean = Json(pooling).object()["pooling_mode_mean_tokens"] == "true";
+        // A folder linked to nothing is broken too, not absent.
+        struct stat linked, target;
+        const auto pooling_folder = folder + "/1_Pooling";
+        if (::lstat(pooling_folder.c_str(), &linked) == 0 && ::stat(pooling_folder.c_str(), &target) != 0)
+            bad("cannot open " + printable(pooling_folder));
+        const auto pooled = slurp(pooling_folder + "/config.json", false);
+        if (pooled) mean = Json(*pooled).object()["pooling_mode_mean_tokens"] == "true";
+        const auto pooling = pooled.value_or("");
 
         // The header fixes every tensor. Samples across the data tell two trainings apart.
-        std::string sample = text + pooling + std::string(all.substr(0, 8 + length));
-        for (std::size_t i = 0; i < 64; ++i) sample += data.substr(data.size() / 64 * i, 4096);
+        std::string sample = text + pooling + front;
+        for (std::size_t i = 0; i < 64; ++i) {
+            const auto at = body / 64 * i;
+            std::string part(std::min<std::size_t>(4096, body - at), '\0');
+            file->read(part.data(), part.size(), start + at);
+            sample += part;
+        }
         const auto sum = [&](std::string_view s) { return kernels::select_crc32c()(s); };
         char tag[64];
         std::snprintf(tag, sizeof tag, "native:bert-%zux%zu:%08x%08x", layers.size(), hidden,
                       sum(sample), sum(sample + "teresis"));
         name = tag;
+        header.clear();
+        file.reset();
     }
 
     // Returns the final hidden states, one row per token.
@@ -627,6 +738,7 @@ std::vector<std::vector<float>> Model::encode(const std::vector<std::string>& te
         if (s.mean) for (std::size_t r = 1; r < ids.size(); ++r) for (std::size_t c = 0; c < s.hidden; ++c) v[c] += x[r * s.hidden + c];
         double norm = 0;
         for (float n : v) norm += static_cast<double>(n) * n;
+        if (!std::isfinite(norm)) bad("it produced a non-finite vector");
         norm = 1 / std::max(std::sqrt(norm), 1e-12);
         for (float& n : v) n = static_cast<float>(n * norm);
         out[i] = std::move(v);
@@ -658,7 +770,7 @@ std::vector<float> Model::score(std::string_view query, const std::vector<std::s
         s.pooler.apply(x.data(), 1, pooled.data());
         for (float& n : pooled) n = std::tanh(n);
         s.head.apply(pooled.data(), 1, &out[i]);
-        if (!std::isfinite(out[i])) throw std::runtime_error("model produced a non-finite score");
+        if (!std::isfinite(out[i])) bad("it produced a non-finite score");
     });
     return out;
 }
