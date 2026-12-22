@@ -4,23 +4,26 @@ Result: PASS next-line promotion (the line right after a top-3 result moves to p
 
 Can a change that needs no language model put every memory a question needs in the top 5? One small one
 helps: on the tuning half of LoCoMo, with the reader, all-needed-in-top-5 goes from 62.11% to 64.21%
-(23 questions gained, 7 lost, of 760). `any5` does not fall. It does nothing for LongMemEval or SciFact.
-`Store::recall` in `native/agent/store.cpp` now does this. The prototype re-ordered the results of the engine
-before the change; the C++ port gives the same averages (below).
+(a net 16 questions of 760). `any5` does not fall. It does nothing for LongMemEval or SciFact.
+`Store::recall` in `native/agent/store.cpp` now does this.
 
 ## The C++ result
 
-The built C++, measured with a private copy of the lab's `native.py` (any5 / all5 / all10 / ndcg10, percent):
+The built C++, measured with a private copy of the lab's `native.py` (any5 / all5 / all10 / ndcg10, percent).
+Both rows of each pair use the engine that finds thread neighbors by key number. "Before" is that engine
+without the rule.
 
 | arm | locdev (760) | lme (100) | scifact (300) |
 |---|---|---|---|
-| `new+reader` before | 76.05 / 62.11 / 69.21 / 59.51 | 98.00 / 88.00 / 91.00 / 92.54 | 79.67 / 75.33 / 82.67 / 71.14 |
-| `new+reader` now | 77.63 / 64.21 / 69.87 / 59.78 | 98.00 / 88.00 / 90.00 / 92.33 | 79.67 / 75.33 / 82.67 / 71.13 |
-| `new` now | 75.00 / 62.37 / 69.21 / 58.70 | 97.00 / 85.00 / 87.00 / 90.15 | 81.33 / 77.67 / 82.33 / 71.27 |
-| `words+reader` now | 69.74 / 57.89 / 62.50 / 54.86 | 97.00 / 85.00 / 86.00 / 89.05 | 77.33 / 73.00 / 82.00 / 69.30 |
+| `new+reader` before | 76.05 / 62.11 / 69.21 / 59.51 | 98.00 / 88.00 / 91.00 / 92.54 | 79.00 / 74.67 / 82.67 / 70.92 |
+| `new+reader` with the rule | 77.63 / 64.21 / 69.87 / 59.78 | 98.00 / 88.00 / 90.00 / 92.33 | 79.00 / 74.67 / 82.67 / 70.92 |
+| `new` before | 73.03 / 60.53 / 68.16 / 58.21 | 97.00 / 85.00 / 87.00 / 90.15 | 81.67 / 78.00 / 82.33 / 71.32 |
+| `new` with the rule | 75.00 / 62.37 / 69.21 / 58.70 | 97.00 / 85.00 / 87.00 / 90.15 | 81.67 / 78.00 / 82.33 / 71.32 |
+| `words+reader` before | 67.89 / 56.84 / 62.24 / 54.74 | 98.00 / 85.00 / 86.00 / 89.38 | 77.33 / 73.00 / 81.67 / 69.21 |
+| `words+reader` with the rule | 69.74 / 57.89 / 62.50 / 54.86 | 97.00 / 85.00 / 86.00 / 89.05 | 77.33 / 73.00 / 81.67 / 69.21 |
 
-It passes the bar: locdev all5 +2.10, any5 up, lme and SciFact all5 unchanged. The "before" row is the recorded
-baseline; it was not re-run.
+It passes the bar: locdev all5 +2.10, any5 up, lme and SciFact all5 unchanged. The plain `search` arms gave
+the same numbers in both builds.
 
 ## The rule, exactly
 
@@ -30,10 +33,12 @@ anchors = 3, window = 20, place = 5 (index 4).
 1. Rank as `Store::recall` does today, including the reader's blend and its stable sort, but keep at least
    the best 20 candidates: `max(k, 20)` with or without a reader (today, without a reader, it keeps `k`).
    The reader still reads the best 20 and nothing else changes about scores.
-2. The *next line* of a record is what `Impl::beside(view, id, 1, …)` returns on the after side: the first
-   live record later in the store with the same thread (key up to the last `:`, `/` or `#`), looking at
-   most 16 entries ahead. A key with no such separator has none. Find it under the same lock and snapshot
-   as the search, so erased records never appear and edits read as they stand in that snapshot.
+2. The *next line* of a record is what `Impl::beside(source, at, view, id, 1, …)` returns on the after
+   side: the live record with the same thread and the next number. A thread is a run of keys that differ
+   only in a final number after `:`, `/` or `#`. Up to seven missing numbers are skipped. The order the
+   records were stored in does not matter. Other keys have no next line. It is found by key, without a
+   scan, under the same lock and snapshot as the search, so erased records never appear and edits read as
+   they stand in that snapshot.
 3. For the records at index 0, 1, 2 of the final ranking, in that order: take the next line. If it sits
    at an index from 4 to 19 in the same ranking, move it to index 4, shift the records in between down
    one, and stop. Otherwise try the next anchor. At most one record moves.
@@ -49,7 +54,8 @@ anchors = 3, window = 20, place = 5 (index 4).
 
 ## Numbers
 
-Each cell is any5 / all5 / all10 / ndcg10, in percent, with the reader (`new+reader`).
+These are prototype numbers from before the neighbor lookup changed: the next line was then the next
+record in storage order. The C++ result above is the current one. Each cell is any5 / all5 / all10 / ndcg10, in percent, with the reader (`new+reader`).
 LongMemEval (`lme`, 100 questions) is scored per session.
 
 | variant | locdev | lme | scifact | no reader all5 (locdev / lme / scifact) | passes |
@@ -65,7 +71,7 @@ LongMemEval (`lme`, 100 questions) is scored per session.
 | (extra) boost a thread with two good hits | 76.58 / 63.42 / 70.79 / 60.30 | 98.00 / 89.00 / 89.00 / 92.24 | 79.67 / 75.33 / 82.67 / 71.14 | 61.84 / 85.00 / 78.00 | no |
 | (extra) thread boost, then next line | 77.24 / 64.61 / 71.05 / 60.43 | 98.00 / 89.00 / 89.00 / 92.24 | 79.67 / 75.33 / 82.67 / 71.14 | 63.29 / 85.00 / 77.67 | yes |
 
-The chosen rule in the other arms (baseline → rule, any5 / all5 / all10 / ndcg10), from the prototype:
+The chosen rule in the other arms (baseline → rule, any5 / all5 / all10 / ndcg10), from the same prototype:
 
 | arm | locdev | lme | scifact |
 |---|---|---|---|
@@ -99,13 +105,14 @@ So most of what is missing is not just below the cut, and re-ordering alone cann
 
 - 126 variants were run, in four rounds, each round chosen after seeing the last. locdev is the tuning
   half, so its gain is likely optimistic. The held-out half was not read or run.
-- The gain is on chat-like threads. In SciFact every key starts `scifact/`, so the whole set is one thread;
-  requiring the next line to be already ranked keeps that harmless (one question lost without the reader).
-- Slightly worse in places: `lme` all10 91 → 90 with the reader, `lme` words+reader any5 98 → 97,
-  SciFact no-reader all5 78.00 → 77.67.
-- Speed was not compared before and after. The built C++ took a median of 0.68 ms per locdev question without
-  the reader and 27 ms with it, on a busy machine. The rule adds no search or model call. It looks up the next
-  line for up to 20 results and, without a reader, copies up to 20 records where it used to copy `k`.
+- The gain is on chat-like threads. In SciFact every key is `scifact/` plus a number, so the whole set is
+  one thread; requiring the next line to be already ranked keeps that harmless.
+- Slightly worse in places: `lme` all10 91 → 90 with the reader, and `lme` words+reader any5 98 → 97.
+- The nearby constants and the variant tables were not re-run on the current neighbor lookup.
+- Speed was not properly compared. The rule adds no search or model call. It looks up the next line for up
+  to 20 results by key and, without a reader, copies up to 20 records where it used to copy `k`. On a busy
+  machine the median locdev `new` query was 0.82 ms before and 1.20 ms with the rule, while plain `search`,
+  which did not change, also went from 0.69 to 0.98 ms.
 - `recall(k=10)` equalled `recall(k=50)[:10]` for all 2320 question and arm pairs, so re-ordering `recall(k=50)`
   is a faithful prototype.
 

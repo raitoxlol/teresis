@@ -180,12 +180,12 @@ The MCP server uses `recall` for `memory_find`.
 
 With an embedder or a reader, `recall` then moves at most one result. An
 answer is often the line after the one that matches the question. Keys that
-share everything up to the last `:`, `/` or `#` form a thread. For each of
-the top three results in turn, `recall` takes the next live line of its
-thread, up to 16 records ahead. The first such line that already ranks 5th
-to 20th moves to 5th place and takes that place's score. The top four
-results never change. Without an embedder or a reader, `recall` is plain
-expanded search. On the tuning half of LoCoMo this raised the share of
+differ only in a final number after `:`, `/` or `#` form a thread. For each
+of the top three results in turn, `recall` takes the next live line of its
+thread by number, skipping up to seven missing numbers. The first such line
+that already ranks 5th to 20th moves to 5th place and takes that place's
+score. The top four results never change. Without an embedder or a reader,
+`recall` is plain expanded search. On the tuning half of LoCoMo this raised the share of
 questions with every needed line in the top five from 62.11% to 64.21%.
 [Numbers and limits](../bench/agent_recall_multi.md).
 

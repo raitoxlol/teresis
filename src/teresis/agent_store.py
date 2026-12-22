@@ -1,6 +1,7 @@
 """Opt-in C++ journal for branching agent work. One trusted project per file."""
 from __future__ import annotations
 
+from operator import index as whole
 from os import PathLike, fsdecode
 from os.path import abspath
 from typing import Sequence
@@ -79,8 +80,12 @@ class AgentStore:
         """Rank by words, plus meaning with an embedder, plus a close read of the best 20 with a reader.
         Keys that differ only in a final number, such as chat/7:12 and chat/7:13, form a thread.
         Live neighbors in it inform each other."""
-        if not query.strip():
-            raise ValueError("empty recall query")
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("recall needs a non-empty text query")
+        try:
+            k, at = whole(k), whole(at)
+        except TypeError:
+            raise ValueError("k and at must be whole numbers") from None
         query.encode()  # A lone surrogate raises a ValueError here, not a TypeError in the binding.
         if not 0 <= k < 2**64 or not 0 <= at < 2**64:
             raise ValueError("k and at must not be negative or oversized")
@@ -95,7 +100,7 @@ class AgentStore:
                 if len(vectors) != 1 or not len(vectors[0]):
                     raise ValueError("invalid query embedding")
                 vector = [float(n) for n in vectors[0]]
-            except (TypeError, OverflowError):
+            except (TypeError, OverflowError, LookupError):
                 raise ValueError("invalid query embedding") from None
         return db.recall(self.branch, query, vector, k, at, self._model, self._reader)
 

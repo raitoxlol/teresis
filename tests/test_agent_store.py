@@ -628,11 +628,14 @@ class StoreTests(unittest.TestCase):
 
 
 class Flat:
-    """Every memory is equally close in meaning, so recall ranks by words alone."""
+    """No memory is close to any question in meaning, so recall ranks by words alone."""
     name = "local:flat"
 
     def embed(self, texts):
         return [[1.0, 0.0] for _ in texts]
+
+    def embed_query(self, texts):
+        return [[0.0, 1.0] for _ in texts]
 
 
 def ranked(place):
@@ -739,25 +742,21 @@ class RecallNextLineTests(unittest.TestCase):
         db, order = self.layout({"a": [0, 12]})
         self.assertEqual(self.keys(db)[4], "a:1")
 
-    def test_next_line_means_same_thread_within_sixteen_entries(self):
-        for separator in (":", "/", "#"):
-            for gap, moves in ((1, True), (16, True), (17, False)):
-                with self.subTest(separator=separator, gap=gap):
-                    db = self.open()
-                    head, tail = f"t{separator}1", f"t{separator}2"
-                    # The lines in between are another thread and unthreaded notes.
-                    between = [Entry(f"u:{i}" if i % 2 else f"g{i}", "unrelated") for i in range(gap - 1)]
-                    db.write("seed", [Entry(head, ranked(0)), *between, Entry(tail, ranked(10))]
-                             + [Entry(f"f{i}", ranked(i)) for i in range(1, 20) if i != 10])
-                    order = self.words(db)
-                    self.assertEqual(order.index(tail), 10)
-                    self.assertEqual(self.keys(db), self.moved(order, tail) if moves else order)
-        # Keys with no separator form no thread, and different prefixes are different threads.
-        for head, tail in (("alpha", "alphb"), ("a:1", "b:2")):
-            db = self.open()
-            db.write("seed", [Entry(head, ranked(0)), Entry(tail, ranked(10))]
-                     + [Entry(f"f{i}", ranked(i)) for i in range(1, 20) if i != 10])
-            self.assertEqual(self.keys(db), self.words(db))
+    def test_next_line_means_the_next_number_in_the_same_thread(self):
+        fillers = [Entry(f"f{i}", ranked(i)) for i in range(1, 20) if i != 10]
+        cases = [(f"t{mark}1", f"t{mark}2", True) for mark in ":/#"]
+        # Up to seven missing numbers are skipped. Padding is part of the spelling.
+        cases += [("t:1", "t:9", True), ("t:1", "t:10", False), ("t:009", "t:010", True)]
+        # No final number means no thread, and different prefixes are different threads.
+        cases += [("alpha", "alphb", False), ("t:a", "t:b", False), ("a:1", "b:2", False)]
+        for head, tail, moves in cases:
+            with self.subTest(head=head, tail=tail):
+                db = self.open()
+                # Stored first and far apart: storage order plays no part.
+                db.write("seed", [Entry(tail, ranked(10)), *fillers, Entry(head, ranked(0))])
+                order = self.words(db)
+                self.assertEqual(order.index(tail), 10)
+                self.assertEqual(self.keys(db), self.moved(order, tail) if moves else order)
 
     def test_erased_and_edited_lines_follow_the_snapshot(self):
         db, order = self.layout({"chat": [0, 10, 15]})
@@ -784,23 +783,18 @@ class RecallNextLineTests(unittest.TestCase):
         hits = branch.recall("zebra", k=30)
         self.assertNotIn(first.id, [h.id for h in hits])
         self.assertNotIn("chat:1", [h.key for h in hits])
-        self.assertEqual([h.key for h in hits], self.moved(now, "chat:2"))
+        # It is still the next line, so the one after it does not take its turn.
+        self.assertEqual([h.key for h in hits], now)
         old = branch.recall("zebra", k=5, at=child.revision)
         self.assertEqual((old[4].id, old[4].text), (first.id, first.text))
 
     def test_an_edited_line_is_returned_as_it_reads_now(self):
         db, _ = self.layout({"chat": [0, 10]})
         first = db.get("chat:1")
-        edit = db.write("edit", [Entry("chat:1", ranked(12) + " revised")])
-        self.assertGreater(edit.ids[0] - db.get("chat:0").id, 16)
-        # The edit is now stored far past the anchor, so it is no longer the next line.
-        self.assertEqual(self.keys(db), self.words(db))
-        short, _ = self.layout({"chat": [0, 10]}, size=12)
-        short.write("edit", [Entry("chat:1", ranked(10) + " revised")])
-        order = self.words(short)
+        db.write("edit", [Entry("chat:1", ranked(10) + " revised")])
+        order = self.words(db)
         self.assertGreaterEqual(order.index("chat:1"), 5)
-        # Still within sixteen entries of the anchor: promoted, with the new text.
-        hit = short.recall("zebra", k=5)[4]
+        hit = db.recall("zebra", k=5)[4]
         self.assertEqual((hit.key, hit.text), ("chat:1", ranked(10) + " revised"))
         self.assertNotEqual(hit.id, first.id)
 
@@ -878,10 +872,12 @@ class RecallNextLineTests(unittest.TestCase):
             base = db.search("zebra", k=100, expanded=True)
             order = [h.id for h in base]
             expected = list(order)
+            ids = {key: n for n, key in live.items()}
             for anchor in order[:3]:
                 home = thread(live[anchor])
-                after = next((n for n in range(anchor + 1, anchor + 17)
-                              if n in live and home and thread(live[n]) == home), None)
+                number = int(live[anchor][len(home):]) if home else 0
+                after = next((ids[f"{home}{n}"] for n in range(number + 1, number + 9)
+                              if home and f"{home}{n}" in ids), None)
                 if after in order[4:20]:
                     expected = self.moved(order, after)
                     break
