@@ -1573,7 +1573,6 @@ std::vector<Record> Store::recall(const std::string& branch, const std::string& 
                                   const std::vector<float>& vector, std::size_t k, Revision rev,
                                   const std::string& model, const Model* reader, std::size_t threads) {
     require(!text.empty(), "empty recall query");
-    if (!k) return {};
     auto& s = *impl_;
     const Packed query(vector);
     constexpr std::size_t head = 20;
@@ -1589,6 +1588,7 @@ std::vector<Record> Store::recall(const std::string& branch, const std::string& 
         const bool semantic = !query.data.empty() && s.dimension;
         require(!semantic || model == s.model, "embedding model mismatch");
         require(!semantic || query.data.size() == s.dimension, "vector dimension mismatch");
+        if (!k) return; // Only after the branch, revision and model checks.
         s.index.ready();
 
         // Words and meaning search the same snapshot. A second thread pays
@@ -1643,6 +1643,9 @@ std::vector<Record> Store::recall(const std::string& branch, const std::string& 
     // The lock is gone. Reading never delays a writer.
     if (passages.size() > 1) {
         const auto read = reader->score(text, passages, threads);
+        // NaN would break the ordering below.
+        require(std::all_of(read.begin(), read.end(), [](auto n) { return std::isfinite(n); }),
+                "unsupported model: non-finite score");
         const auto [low, high] = std::minmax_element(read.begin(), read.end());
         const double floor = records[passages.size() - 1].score, range = records.front().score - floor;
         const double lowest = *low, spread = static_cast<double>(*high) - lowest;
