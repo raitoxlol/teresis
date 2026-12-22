@@ -1,9 +1,13 @@
 # Changelog
 
-## [v0.8.3](https://github.com/raitoxlol/teresis/releases/tag/v0.8.3) (2026-12-23)
+## Unreleased
 
 ### Added
 - **Agent memory without Python.** `teresis-agent` is the `teresis agent` MCP server as one small program. It gives the same replies, applies the same safety checks and shares the same files. Build it from source for now. [Guide](docs/agent-engine.md#run-it-without-python).
+
+## [v0.8.3](https://github.com/raitoxlol/teresis/releases/tag/v0.8.3) (2026-12-23)
+
+### Added
 - **Models for agent recall.** `teresis agent-models` downloads small, checksummed models, about 240 MB. The engine runs them itself. Use them with `teresis agent --models`, or pass `embedder=` and `reader=` to `AgentStore`. [Guide](docs/agent-engine.md#use-the-built-in-models).
 
 ### Changed
