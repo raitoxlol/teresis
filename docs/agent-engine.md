@@ -178,6 +178,17 @@ with AgentStore("example.agent", embedder=encoder) as store:
 
 The MCP server uses `recall` for `memory_find`.
 
+With an embedder or a reader, `recall` then moves at most one result. An
+answer is often the line after the one that matches the question. Keys that
+share everything up to the last `:`, `/` or `#` form a thread. For each of
+the top three results in turn, `recall` takes the next live line of its
+thread, up to 16 records ahead. The first such line that already ranks 5th
+to 20th moves to 5th place and takes that place's score. The top four
+results never change. Without an embedder or a reader, `recall` is plain
+expanded search. On the tuning half of LoCoMo this raised the share of
+questions with every needed line in the top five from 62.11% to 64.21%.
+[Numbers and limits](../bench/agent_recall_multi.md).
+
 The first vector binds a file to its dimension and model name. Keep the
 model weights fixed. Model names alone cannot detect a tag changing upstream.
 Hand-supplied vectors use a separate unnamed space. Do not mix them with

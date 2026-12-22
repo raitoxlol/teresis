@@ -10,6 +10,7 @@ import time
 import unittest
 
 try:
+    from teresis._mmap_native import AgentModel
     from teresis.agent_store import AgentStore, Entry
 except ModuleNotFoundError as exc:
     if exc.name != "teresis._mmap_native":
@@ -624,6 +625,271 @@ class StoreTests(unittest.TestCase):
                     replay = self.store.write(f"edit-{i}", [Entry("counter", str(i))])
                     self.assertEqual(replay.revision, i + 1)
                     self.assertEqual(self.store.get("counter").text, str(i))
+
+
+class Flat:
+    """Every memory is equally close in meaning, so recall ranks by words alone."""
+    name = "local:flat"
+
+    def embed(self, texts):
+        return [[1.0, 0.0] for _ in texts]
+
+
+def ranked(place):
+    # One query word each: the shorter the line, the higher it ranks.
+    return "zebra" + " pad" * place
+
+
+class RecallNextLineTests(unittest.TestCase):
+    """The line right after a top-3 result moves to place 5, if it is already in the top 20."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.stores = 0
+
+    def open(self, path=None, **options):
+        if path is None:
+            self.stores += 1
+            path = self.root / f"{self.stores}.agent"
+        options.setdefault("embedder", Flat())
+        store = AgentStore(path, **options)
+        self.addCleanup(store.close)
+        return store
+
+    def layout(self, threads, size=30, **options):
+        """Store `size` lines. threads maps a name to the word-ranking places of its consecutive
+        lines; every other place is taken by a line that belongs to no thread."""
+        rows = [(f"{name}:{n}", place) for name, places in threads.items() for n, place in enumerate(places)]
+        taken = {place for _, place in rows}
+        rows += [(f"f{place}", place) for place in range(size) if place not in taken]
+        db = self.open(**options)
+        db.write("seed", [Entry(key, ranked(place)) for key, place in rows])
+        order = [key for key, _ in sorted(rows, key=lambda row: row[1])]
+        self.assertEqual(self.words(db), order, "fixture: word ranking")
+        return db, order
+
+    def words(self, db, query="zebra", **options):
+        return [h.key for h in db.search(query, k=100, expanded=True, **options)]
+
+    def keys(self, db, query="zebra", k=30, **options):
+        return [h.key for h in db.recall(query, k=k, **options)]
+
+    @staticmethod
+    def moved(order, key):
+        rest = [other for other in order if other != key]
+        return rest[:4] + [key] + rest[4:]
+
+    def test_two_part_question_returns_both_memories(self):
+        db = self.open()
+        query = "who adopted the puppy and what is its name"
+        db.write("seed", [Entry("chat/1:1", "Ana adopted the puppy"),
+                          Entry("chat/1:2", "we settled on Biscuit as a name after a very long week of arguing")]
+                 + [Entry(f"note{i}", "the puppy name" + " filler" * i) for i in range(8)])
+        order = self.words(db, query)
+        self.assertLess(order.index("chat/1:1"), 3)
+        self.assertGreaterEqual(order.index("chat/1:2"), 5)
+        self.assertLess(order.index("chat/1:2"), 20)
+        hits = db.recall(query, k=5)
+        self.assertEqual([h.key for h in hits], self.moved(order, "chat/1:2")[:5])
+        self.assertEqual(hits[4].text, db.get("chat/1:2").text)
+        self.assertEqual(hits[4].id, db.get("chat/1:2").id)
+
+    def test_every_k_keeps_the_top_and_scores_in_order(self):
+        db, order = self.layout({"chat": [0, 10]})
+        expected = self.moved(order, "chat:1")
+        self.assertEqual(db.recall("zebra", k=0), [])
+        for k in (1, 2, 3, 4):
+            self.assertEqual(self.keys(db, k=k), order[:k])
+        for k in (5, 6, 10, 11, 19, 20, 21, 30, 100):
+            with self.subTest(k=k):
+                self.assertEqual(self.keys(db, k=k), expected[:k])
+        hits = db.recall("zebra", k=30)
+        scores = [h.score for h in hits]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        # The moved line takes the score of the line it pushed down.
+        self.assertEqual(scores[4], scores[5])
+        self.assertEqual(len({h.id for h in hits}), len(hits))
+
+    def test_only_places_five_to_twenty_are_promoted(self):
+        for place, moves in ((3, False), (4, False), (5, True), (19, True), (20, False), (25, False)):
+            with self.subTest(place=place):
+                anchor = 0
+                db, order = self.layout({"chat": [anchor, place]})
+                expected = self.moved(order, "chat:1") if moves else order
+                self.assertEqual(self.keys(db), expected)
+                self.assertEqual(self.keys(db, k=5), expected[:5])
+                if place == 19:
+                    self.assertEqual(self.keys(db, k=5)[4], "chat:1")
+
+    def test_anchors_are_the_top_three_and_only_one_line_moves(self):
+        cases = [
+            ("third result anchors", {"a": [2, 9]}, "a:1"),
+            ("fourth result does not", {"a": [3, 9]}, None),
+            ("best anchor wins", {"b": [1, 7], "a": [0, 12]}, "a:1"),
+            ("follower already high", {"a": [0, 3], "b": [1, 9]}, "b:1"),
+            ("follower too low", {"a": [0, 24], "b": [2, 9]}, "b:1"),
+            ("the line before is not promoted", {"a": [9, 0]}, None),
+        ]
+        for label, threads, key in cases:
+            with self.subTest(label):
+                db, order = self.layout(threads)
+                self.assertEqual(self.keys(db), self.moved(order, key) if key else order)
+        db, order = self.layout({"a": [0, 12]})
+        self.assertEqual(self.keys(db)[4], "a:1")
+
+    def test_next_line_means_same_thread_within_sixteen_entries(self):
+        for separator in (":", "/", "#"):
+            for gap, moves in ((1, True), (16, True), (17, False)):
+                with self.subTest(separator=separator, gap=gap):
+                    db = self.open()
+                    head, tail = f"t{separator}1", f"t{separator}2"
+                    # The lines in between are another thread and unthreaded notes.
+                    between = [Entry(f"u:{i}" if i % 2 else f"g{i}", "unrelated") for i in range(gap - 1)]
+                    db.write("seed", [Entry(head, ranked(0)), *between, Entry(tail, ranked(10))]
+                             + [Entry(f"f{i}", ranked(i)) for i in range(1, 20) if i != 10])
+                    order = self.words(db)
+                    self.assertEqual(order.index(tail), 10)
+                    self.assertEqual(self.keys(db), self.moved(order, tail) if moves else order)
+        # Keys with no separator form no thread, and different prefixes are different threads.
+        for head, tail in (("alpha", "alphb"), ("a:1", "b:2")):
+            db = self.open()
+            db.write("seed", [Entry(head, ranked(0)), Entry(tail, ranked(10))]
+                     + [Entry(f"f{i}", ranked(i)) for i in range(1, 20) if i != 10])
+            self.assertEqual(self.keys(db), self.words(db))
+
+    def test_erased_and_edited_lines_follow_the_snapshot(self):
+        db, order = self.layout({"chat": [0, 10, 15]})
+        first = db.get("chat:1")
+        start = db.write("noop", [Entry("unrelated", "unrelated")]).revision
+        promoted = self.moved(order, "chat:1")
+        self.assertEqual(self.keys(db), promoted)
+        child = db.fork("fork", "child")
+        branch = self.open(self.root / "1.agent", branch="child")
+
+        erased = db.write("erase", [Entry("chat:1", erase=True)]).revision
+        # The erased line is gone, so the thread's next live line is the next line.
+        now = [key for key in order if key != "chat:1"]
+        self.assertEqual(self.words(db), now)
+        self.assertEqual(self.keys(db), self.moved(now, "chat:2"))
+        self.assertNotIn(first.id, [h.id for h in db.recall("zebra", k=30)])
+        self.assertEqual(self.keys(db, at=start), promoted)
+        self.assertEqual(self.keys(branch), promoted)
+        self.assertEqual(self.keys(db, at=erased), self.moved(now, "chat:2"))
+
+        # An edit that no longer matches the question is not pulled back in.
+        branch.write("edit", [Entry("chat:1", "nothing relevant now")])
+        self.assertEqual(self.words(branch), now)
+        hits = branch.recall("zebra", k=30)
+        self.assertNotIn(first.id, [h.id for h in hits])
+        self.assertNotIn("chat:1", [h.key for h in hits])
+        self.assertEqual([h.key for h in hits], self.moved(now, "chat:2"))
+        old = branch.recall("zebra", k=5, at=child.revision)
+        self.assertEqual((old[4].id, old[4].text), (first.id, first.text))
+
+    def test_an_edited_line_is_returned_as_it_reads_now(self):
+        db, _ = self.layout({"chat": [0, 10]})
+        first = db.get("chat:1")
+        edit = db.write("edit", [Entry("chat:1", ranked(12) + " revised")])
+        self.assertGreater(edit.ids[0] - db.get("chat:0").id, 16)
+        # The edit is now stored far past the anchor, so it is no longer the next line.
+        self.assertEqual(self.keys(db), self.words(db))
+        short, _ = self.layout({"chat": [0, 10]}, size=12)
+        short.write("edit", [Entry("chat:1", ranked(10) + " revised")])
+        order = self.words(short)
+        self.assertGreaterEqual(order.index("chat:1"), 5)
+        # Still within sixteen entries of the anchor: promoted, with the new text.
+        hit = short.recall("zebra", k=5)[4]
+        self.assertEqual((hit.key, hit.text), ("chat:1", ranked(10) + " revised"))
+        self.assertNotEqual(hit.id, first.id)
+
+    def test_repeat_calls_and_ties_keep_one_order(self):
+        db = self.open()
+        db.write("seed", [Entry("chat:1", ranked(0)), Entry("chat:2", ranked(5))]
+                 + [Entry(f"f{i}", ranked(2)) for i in range(12)])
+        order = self.words(db)
+        self.assertGreaterEqual(order.index("chat:2"), 5)
+        expected = self.moved(order, "chat:2")
+        first = [(h.id, h.score) for h in db.recall("zebra", k=20)]
+        self.assertEqual(self.keys(db, k=20), expected)
+        for _ in range(5):
+            self.assertEqual([(h.id, h.score) for h in db.recall("zebra", k=20)], first)
+        db.checkpoint()
+        db.index()
+        self.assertEqual(self.keys(self.open(self.root / "1.agent"), k=20), expected)
+        # Recall leaves plain search as it was.
+        self.assertEqual(self.words(db), order)
+
+    def test_long_and_non_ascii_text(self):
+        db = self.open()
+        db.write("seed", [Entry("caf\u00e9/\u4e2d:1", ranked(0)), Entry("caf\u00e9/\u4e2d:2", ranked(10) + " \u00df\U0001f993")]
+                 + [Entry(f"f{i}", ranked(i)) for i in range(1, 20) if i != 10])
+        for query in ("zebra", "zebra \u00df\u4e2d\U0001f993 " + "n\u00f6thing " * 5000):
+            with self.subTest(length=len(query)):
+                hits = db.recall(query, k=5)
+                self.assertEqual(len(hits), 5)
+                self.assertIn("caf\u00e9/\u4e2d:2", [h.key for h in hits])
+
+    def test_reader_without_vectors(self):
+        from test_agent_models import write_model
+
+        model = self.root / "reader"
+        write_model(model, scoring=True)
+        weights = model / "model.safetensors"
+        raw = weights.read_bytes()
+        body = 8 + int.from_bytes(raw[:8], "little")
+        # All-zero weights score every passage alike, so the reader keeps the word order.
+        weights.write_bytes(raw[:body] + bytes(len(raw) - body))
+        reader = AgentModel(str(model))
+        for place, moves in ((10, True), (19, True), (22, False)):
+            with self.subTest(place=place):
+                db, order = self.layout({"chat": [0, place]}, embedder=None, reader=reader)
+                expected = self.moved(order, "chat:1") if moves else order
+                self.assertEqual(db.recall("zebra", k=0), [])
+                for k in (1, 4, 5, 20, 30):
+                    self.assertEqual(self.keys(db, k=k), expected[:k])
+                scores = [h.score for h in db.recall("zebra", k=30)]
+                self.assertEqual(scores, sorted(scores, reverse=True))
+
+    def test_without_embedder_or_reader_recall_is_still_search(self):
+        db, order = self.layout({"chat": [0, 10]}, embedder=None)
+        self.assertEqual(self.keys(db), order)
+        with_vectors = self.open(self.root / "1.agent", embedder=None)
+        self.assertEqual(self.keys(with_vectors, k=5), order[:5])
+        other, order = self.layout({"chat": [0, 10]})
+        self.assertEqual(self.keys(other), self.moved(order, "chat:1"))
+
+    def test_random_threads_match_the_written_rule(self):
+        def thread(key):
+            at = max(key.rfind(c) for c in ":/#")
+            return key[:at + 1] if at >= 0 else None
+
+        rng = random.Random(7)
+        promoted = 0
+        for trial in range(25):
+            db = self.open()
+            keys = [rng.choice(("a:", "b/", "c#", "n")) + str(i) for i in range(45)]
+            written = db.write("seed", [Entry(k, ranked(rng.randrange(40))) for k in keys])
+            live = dict(zip(written.ids, keys))
+            for i, key in enumerate(rng.sample(keys, 6)):
+                db.write(f"erase{i}", [Entry(key, erase=True)])
+                live = {n: k for n, k in live.items() if k != key}
+            base = db.search("zebra", k=100, expanded=True)
+            order = [h.id for h in base]
+            expected = list(order)
+            for anchor in order[:3]:
+                home = thread(live[anchor])
+                after = next((n for n in range(anchor + 1, anchor + 17)
+                              if n in live and home and thread(live[n]) == home), None)
+                if after in order[4:20]:
+                    expected = self.moved(order, after)
+                    break
+            promoted += expected != order
+            for k in (3, 5, 12, 50):
+                with self.subTest(trial=trial, k=k):
+                    self.assertEqual([h.id for h in db.recall("zebra", k=k)], expected[:k])
+        self.assertGreater(promoted, 3, "fixture: the rule should have applied")
 
 
 class ImageTests(unittest.TestCase):

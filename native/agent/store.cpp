@@ -1584,14 +1584,16 @@ std::vector<Record> Store::recall(const std::string& branch, const std::string& 
     require(!text.empty(), "empty recall query");
     auto& s = *impl_;
     const Packed query(vector);
-    constexpr std::size_t head = 20;
+    constexpr std::size_t head = 20, anchors = 3, place = 4;
     constexpr double meaning = 0.4, support = 0.3, reading = 0.4;
     const auto pool = std::max<std::size_t>(k, 50);
     std::vector<Record> records;
     std::vector<std::string> passages;
+    std::unordered_map<Id, Id> follows;  // record id -> id of the next line in its thread
     s.reading([&] {
         records.clear();
         passages.clear();
+        follows.clear();
         const auto& source = s.branches.at(branch);
         const auto at = s.horizon(rev);
         const Pinned pinned(source, at, s.index);
@@ -1641,18 +1643,19 @@ std::vector<Record> Store::recall(const std::string& branch, const std::string& 
         }
         std::vector<Index::Hit> hits(scores.begin(), scores.end());
         std::sort(hits.begin(), hits.end(), Impl::better);
-        if (hits.size() > std::max(k, reader ? head : 0)) hits.resize(std::max(k, reader ? head : 0));
+        if (hits.size() > std::max(k, head)) hits.resize(std::max(k, head));
         for (const auto& [local, score] : hits) {
             records.push_back(s.record(s.id_at(local)));
             records.back().score = score;
-            if (!reader || passages.size() == head) continue;
+            if (records.size() > head) continue;
             // A reply often makes sense only after the line it answers. Read
             // that line as it stands now, so edits and erasures always apply.
             auto passage = records.back().text;
             s.beside(source, at, view, local, 1, [&](Id other, int, int side) {
-                if (side < 0) passage.append("\n").append(clip(s.text(other), 240));
+                if (side > 0) follows.emplace(records.back().id, s.id_at(other));
+                else if (reader) passage.append("\n").append(clip(s.text(other), 240));
             });
-            passages.push_back(std::move(passage));
+            if (reader) passages.push_back(std::move(passage));
         }
     });
     // The lock is gone. Reading never delays a writer.
@@ -1672,6 +1675,20 @@ std::vector<Record> Store::recall(const std::string& branch, const std::string& 
         }
         std::stable_sort(records.begin(), records.begin() + static_cast<std::ptrdiff_t>(passages.size()),
                          [](const auto& a, const auto& b) { return a.score > b.score; });
+    }
+    // The answer to a question is often the next line. If the line after a top
+    // result already ranks in the best 20, give it fifth place. One line moves.
+    const auto window = std::min(records.size(), head);
+    for (std::size_t a = 0; a < anchors && window > place; ++a) {
+        const auto next = follows.find(records[a].id);
+        if (next == follows.end()) continue;
+        const auto first = records.begin() + static_cast<std::ptrdiff_t>(place);
+        const auto last = records.begin() + static_cast<std::ptrdiff_t>(window);
+        const auto found = std::find_if(first, last, [&](const auto& r) { return r.id == next->second; });
+        if (found == last) continue;
+        found->score = first->score;
+        std::rotate(first, found, found + 1);
+        break;
     }
     if (records.size() > k) records.resize(k);
     return records;
