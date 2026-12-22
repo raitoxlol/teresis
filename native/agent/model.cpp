@@ -19,7 +19,6 @@
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
-#include <unordered_map>
 
 namespace teresis::agent {
 namespace {
@@ -406,11 +405,8 @@ char32_t decode(std::string_view s, std::size_t& i) {
 }
 
 class Vocabulary {
-    struct Hash {
-        using is_transparent = void;
-        std::size_t operator()(std::string_view s) const { return std::hash<std::string_view>{}(s); }
-    };
-    std::unordered_map<std::string, int, Hash, std::equal_to<>> ids_;
+    // Ordered, not hashed: a crafted file cannot make lines collide and stall loading.
+    std::map<std::string, int, std::less<>> ids_;
     int unknown_ = 0;
 
     void word(const std::string& w, std::size_t characters, std::vector<int>& out) const {
