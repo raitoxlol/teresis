@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [v0.8.4](https://github.com/raitoxlol/teresis/releases/tag/v0.8.4) (2026-12-23)
 
 ### Added
 - **Agent memory without Python.** `teresis-agent` is the `teresis agent` MCP server as one small program. It gives the same replies, applies the same safety checks and shares the same files. Build it from source for now. [Guide](docs/agent-engine.md#run-it-without-python).
