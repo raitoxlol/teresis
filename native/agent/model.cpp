@@ -38,7 +38,9 @@ struct Descriptor {
     Descriptor(const std::string& path, std::uint64_t cap, bool required = true) {
         fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
         if (fd < 0) {
-            if (!required && errno == ENOENT) return;
+            // A link to nothing is a broken file, not an absent one.
+            struct stat link;
+            if (!required && errno == ENOENT && ::lstat(path.c_str(), &link) != 0) return;
             bad("cannot open " + path);
         }
         struct stat info;
@@ -80,6 +82,21 @@ std::optional<std::string> slurp(const std::string& path, bool required = true) 
     return out;
 }
 
+void append(std::string& out, char32_t c) {
+    if (c < 0x80) out += static_cast<char>(c);
+    else if (c < 0x800) { out += static_cast<char>(0xC0 | c >> 6); out += static_cast<char>(0x80 | (c & 63)); }
+    else if (c < 0x10000) {
+        out += static_cast<char>(0xE0 | c >> 12);
+        out += static_cast<char>(0x80 | (c >> 6 & 63));
+        out += static_cast<char>(0x80 | (c & 63));
+    } else {
+        out += static_cast<char>(0xF0 | c >> 18);
+        out += static_cast<char>(0x80 | (c >> 12 & 63));
+        out += static_cast<char>(0x80 | (c >> 6 & 63));
+        out += static_cast<char>(0x80 | (c & 63));
+    }
+}
+
 // Strict JSON. Values are kept as source text. Duplicate keys, trailing text and
 // deep nesting are refused.
 class Json {
@@ -89,21 +106,41 @@ class Json {
     void space() { while (at_ < s_.size() && (s_[at_] == ' ' || s_[at_] == '\t' || s_[at_] == '\r' || s_[at_] == '\n')) ++at_; }
     char peek() { space(); if (at_ >= s_.size()) bad("truncated JSON"); return s_[at_]; }
     char next() { if (at_ >= s_.size()) bad("truncated JSON"); return s_[at_++]; }
+    char32_t unit() {
+        char32_t out = 0;
+        for (int i = 0; i < 4; ++i) {
+            const char c = next();
+            if (!std::isxdigit(static_cast<unsigned char>(c))) bad("invalid JSON escape");
+            out = out * 16 + static_cast<char32_t>(c <= '9' ? c - '0' : (c | 32) - 'a' + 10);
+        }
+        return out;
+    }
+    // Returns the text with escapes resolved, so one key has one spelling.
     std::string string() {
         if (peek() != '"') bad("invalid JSON");
-        const auto from = ++at_;
+        ++at_;
+        std::string out;
         for (char c; (c = next()) != '"';) {
             if (static_cast<unsigned char>(c) < 0x20) bad("invalid JSON");
-            if (c != '\\') continue;
+            if (c != '\\') { out += c; continue; }
             const char escape = next();
             if (escape == 'u') {
-                for (int i = 0; i < 4; ++i)
-                    if (!std::isxdigit(static_cast<unsigned char>(next()))) bad("invalid JSON escape");
-            } else if (std::string_view("\"\\/bfnrt").find(escape) == std::string_view::npos) {
-                bad("invalid JSON escape");
+                char32_t code = unit();
+                if (code >= 0xD800 && code < 0xDC00 && s_.substr(at_, 2) == "\\u") {
+                    const auto back = at_;
+                    at_ += 2;
+                    const char32_t low = unit();
+                    if (low >= 0xDC00 && low < 0xE000) code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                    else at_ = back;
+                }
+                append(out, code);
+            } else {
+                const auto which = std::string_view("\"\\/bfnrt").find(escape);
+                if (which == std::string_view::npos) bad("invalid JSON escape");
+                out += "\"\\/\b\f\n\r\t"[which];
             }
         }
-        return std::string(s_.substr(from, at_ - 1 - from));
+        return out;
     }
     bool take(std::string_view word) {
         if (s_.substr(at_, word.size()) != word) return false;
@@ -363,20 +400,6 @@ template<class F> void fold(char32_t c, F emit) {
         return;
     }
     emit(c);
-}
-void append(std::string& out, char32_t c) {
-    if (c < 0x80) out += static_cast<char>(c);
-    else if (c < 0x800) { out += static_cast<char>(0xC0 | c >> 6); out += static_cast<char>(0x80 | (c & 63)); }
-    else if (c < 0x10000) {
-        out += static_cast<char>(0xE0 | c >> 12);
-        out += static_cast<char>(0x80 | (c >> 6 & 63));
-        out += static_cast<char>(0x80 | (c & 63));
-    } else {
-        out += static_cast<char>(0xF0 | c >> 18);
-        out += static_cast<char>(0x80 | (c >> 12 & 63));
-        out += static_cast<char>(0x80 | (c >> 6 & 63));
-        out += static_cast<char>(0x80 | (c & 63));
-    }
 }
 char32_t decode(std::string_view s, std::size_t& i) {
     const auto lead = static_cast<unsigned char>(s[i++]);
