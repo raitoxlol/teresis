@@ -5,8 +5,22 @@ Result: PASS next-line promotion (the line right after a top-3 result moves to p
 Can a change that needs no language model put every memory a question needs in the top 5? One small one
 helps: on the tuning half of LoCoMo, with the reader, all-needed-in-top-5 goes from 62.11% to 64.21%
 (23 questions gained, 7 lost, of 760). `any5` does not fall. It does nothing for LongMemEval or SciFact.
-No code under `native/` or `src/` was changed here; this is a prototype that re-orders the results of the
-built engine.
+`Store::recall` in `native/agent/store.cpp` now does this. The prototype re-ordered the results of the engine
+before the change; the C++ port gives the same averages (below).
+
+## The C++ result
+
+The built C++, measured with a private copy of the lab's `native.py` (any5 / all5 / all10 / ndcg10, percent):
+
+| arm | locdev (760) | lme (100) | scifact (300) |
+|---|---|---|---|
+| `new+reader` before | 76.05 / 62.11 / 69.21 / 59.51 | 98.00 / 88.00 / 91.00 / 92.54 | 79.67 / 75.33 / 82.67 / 71.14 |
+| `new+reader` now | 77.63 / 64.21 / 69.87 / 59.78 | 98.00 / 88.00 / 90.00 / 92.33 | 79.67 / 75.33 / 82.67 / 71.13 |
+| `new` now | 75.00 / 62.37 / 69.21 / 58.70 | 97.00 / 85.00 / 87.00 / 90.15 | 81.33 / 77.67 / 82.33 / 71.27 |
+| `words+reader` now | 69.74 / 57.89 / 62.50 / 54.86 | 97.00 / 85.00 / 86.00 / 89.05 | 77.33 / 73.00 / 82.00 / 69.30 |
+
+It passes the bar: locdev all5 +2.10, any5 up, lme and SciFact all5 unchanged. The "before" row is the recorded
+baseline; it was not re-run.
 
 ## The rule, exactly
 
@@ -51,8 +65,7 @@ LongMemEval (`lme`, 100 questions) is scored per session.
 | (extra) boost a thread with two good hits | 76.58 / 63.42 / 70.79 / 60.30 | 98.00 / 89.00 / 89.00 / 92.24 | 79.67 / 75.33 / 82.67 / 71.14 | 61.84 / 85.00 / 78.00 | no |
 | (extra) thread boost, then next line | 77.24 / 64.61 / 71.05 / 60.43 | 98.00 / 89.00 / 89.00 / 92.24 | 79.67 / 75.33 / 82.67 / 71.14 | 63.29 / 85.00 / 77.67 | yes |
 
-The chosen rule in the other arms (baseline → rule, any5 / all5 / all10 / ndcg10), run on the built C++
-with `bench/agent_recall_multi.py`:
+The chosen rule in the other arms (baseline → rule, any5 / all5 / all10 / ndcg10), from the prototype:
 
 | arm | locdev | lme | scifact |
 |---|---|---|---|
@@ -90,8 +103,9 @@ So most of what is missing is not just below the cut, and re-ordering alone cann
   requiring the next line to be already ranked keeps that harmless (one question lost without the reader).
 - Slightly worse in places: `lme` all10 91 → 90 with the reader, `lme` words+reader any5 98 → 97,
   SciFact no-reader all5 78.00 → 77.67.
-- Time was not measured. The rule adds at most three short neighbor lookups and no search or model call; without
-  a reader it also copies up to 20 records where today it copies `k`. Check p50 after porting.
+- Speed was not compared before and after. The built C++ took a median of 0.68 ms per locdev question without
+  the reader and 27 ms with it, on a busy machine. The rule adds no search or model call. It looks up the next
+  line for up to 20 results and, without a reader, copies up to 20 records where it used to copy `k`.
 - `recall(k=10)` equalled `recall(k=50)[:10]` for all 2320 question and arm pairs, so re-ordering `recall(k=50)`
   is a faithful prototype.
 
@@ -100,6 +114,8 @@ So most of what is missing is not just below the cut, and re-ordering alone cann
 ```sh
 OPENBLAS_NUM_THREADS=1 python bench/agent_recall_multi.py SETS MODELS locdev   # also lme, scifact
 ```
+
+This scores the engine you built. For the baseline, build the commit before the rule.
 
 ## What was tried
 
