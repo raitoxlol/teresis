@@ -409,7 +409,7 @@ def _index_file(conn, home: Path, harness: str, path: Path, size: int, mtime: fl
                        " ORDER BY size DESC LIMIT 1", (harness, str(path))).fetchone()
     offset = 0
     if row:
-        if row["size"] == size and row["mtime"] == mtime:
+        if row["stamp"] is not None and row["size"] == size and row["mtime"] == mtime:
             stat["sessions"] = 1
             return stat
         if (size > row["size"] >= row["offset"] > 0 and row["stamp"] is not None
@@ -773,8 +773,8 @@ def sync(store, *, home=None, only=None, _refresh=False) -> dict:
         seen = {}
         if harness != "hermes":
             with store._snapshot() as conn:
-                seen = {Path(r["path"]): (r["size"], r["mtime"]) for r in conn.execute(
-                    "SELECT path, size, mtime FROM past_sessions WHERE harness=? AND offset!=0",
+                seen = {Path(r["path"]): (r["size"], r["mtime"]) if r["stamped"] else None for r in conn.execute(
+                    "SELECT path, size, mtime, stamp IS NOT NULL AS stamped FROM past_sessions WHERE harness=? AND offset!=0",
                     (harness,))}
         paths = []
         try:

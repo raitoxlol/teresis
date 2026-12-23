@@ -108,6 +108,18 @@ class Base(unittest.TestCase):
 
 
 class SyncTests(Base):
+    def test_first_sync_after_upgrade_recognizes_a_later_replacement(self):
+        self.sync()
+        old = sessions.search(self.s, "tide", harness="claude-code")[0]["ref"]
+        with self.s.transaction() as conn:
+            conn.execute("UPDATE past_sessions SET stamp=NULL WHERE harness='claude-code'")
+        self.sync()
+        self.claude_path.write_text(claude_line(type="user", message={"content": "Use lavender instead."}) + "\n")
+        self.sync()
+        self.assertFalse(sessions.search(self.s, "tide", harness="claude-code"))
+        (new,) = sessions.search(self.s, "lavender")
+        self.assertNotEqual(new["ref"], old)
+
     def test_indexes_both_harnesses_and_drops_noise(self):
         res = self.sync()
         self.assertEqual(res["harnesses"]["claude-code"]["messages_added"], 4)
