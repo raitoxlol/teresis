@@ -131,6 +131,7 @@ export const ANSWERS: AnswerPageData[] = [
       'Editing an existing Codex TOML configuration needs Python 3.11 or later, or \`tomli\` on Python 3.10. For separate laptops, use \`teresis sync\` with storage you control.',
     ],
     related: [
+      {label: 'Sync memory between two computers', href: 'sync-agent-memory-between-computers'},
       {label: 'Hermes memory and privacy settings', href: 'hermes-agent-memory'},
       {label: 'Correct an old decision without losing it', href: 'stop-stale-facts'},
       {label: 'Compare MCP memory options', href: 'compare#local'},
@@ -331,6 +332,85 @@ PY
       {label: 'Stop an agent using a fact you already changed', href: 'stop-stale-facts'},
       {label: 'Python install and API guide', href: `${GUIDE}#python`},
       {label: 'Compare Teresis with Mem0, Zep, Letta and others', href: 'compare'},
+    ],
+  },
+  {
+    slug: 'sync-agent-memory-between-computers',
+    label: 'Sync between computers',
+    title: 'Sync AI agent memory between two computers, no cloud | Teresis',
+    description: 'Move what your AI agents remember between a laptop and a desktop as an encrypted file. Teresis merges both copies, keeps the newer value and its history.',
+    question: 'How do I sync what my AI assistant remembers between my laptop and desktop without a cloud service?',
+    answer: [
+      'Keep a Teresis database on each computer and exchange encrypted bundles with \`teresis sync\`. Importing a bundle merges it, so facts saved on either computer survive.',
+      'Teresis costs $0 and has no hosted service. If your assistant only uses Markdown notes, syncing that folder with Syncthing or Git is simpler.',
+    ],
+    command: {
+      label: 'Export on the laptop, import on the desktop',
+      code: `# Both computers: set the same secret, 32 random bytes or more
+export TERESIS_SYNC_KEY="paste-your-shared-secret"
+
+# Laptop
+teresis sync export --out teresis.bundle.json
+
+# Copy the file across, then on the desktop
+teresis sync import --in teresis.bundle.json --dry-run
+teresis sync import --in teresis.bundle.json`,
+      note: 'Create the secret once with \`openssl rand -hex 32\` and keep it in a password manager. Carry the bundle on a USB stick, in a synced folder or over SSH. \`--dry-run\` shows the counts without changing the database.',
+    },
+    output: {
+      label: 'A port saved on the laptop, corrected on the desktop, then synced back',
+      lines: [
+        '$ teresis sync import --in desktop.bundle.json',
+        '{"inserted": 1, "updated": 1, "skipped": 0, "superseded": 0, "forgotten": 0, "kept_newer": 0}',
+        '$ teresis recall "Atlas port" -s project/atlas',
+        '128fa8a4ccfa4e0f  [fact · project/atlas · key=atlas.port · 1.000]',
+        '    Atlas uses port 6600',
+        '$ teresis history -s project/atlas --key atlas.port',
+        '9073c6e689ea459f  [fact · project/atlas · key=atlas.port · SUPERSEDED]',
+        '    Atlas uses port 4400',
+        '128fa8a4ccfa4e0f  [fact · project/atlas · key=atlas.port]',
+        '    Atlas uses port 6600',
+        '    diff: -4400 +6600',
+      ],
+    },
+    how: [
+      {
+        title: 'Do not sync the live database file',
+        body: 'Syncthing, Dropbox and similar tools can copy a SQLite file halfway through a write. Sync the exported bundle instead and let each computer keep its own database.',
+      },
+      {
+        title: 'Use SSH if one computer can reach the other',
+        body: 'Run \`teresis sync push --to desktop:/path/teresis.bundle.json\` to send a bundle, and \`teresis sync pull --from desktop:/path/teresis.bundle.json\` to fetch and merge one.',
+      },
+      {
+        title: 'Changed facts keep the newer value',
+        body: 'When both computers changed the same key, the later edit wins and history keeps the other value. Keep both clocks set automatically, because the edit time decides.',
+      },
+      {
+        title: 'Share one project only',
+        body: 'Add \`--scope project/atlas\` to the export to leave everything else out. Repeat \`--scope\` for more projects.',
+      },
+    ],
+    evidence: {
+      title: 'What we checked with two databases',
+      note: 'We ran Teresis 0.8.5 from PyPI with two separate database files on one Linux computer. This checks export, import and merging. It does not test an SSH transfer between two computers.',
+      rows: [
+        {label: 'Port on the second database after the first import', value: '4400'},
+        {label: 'Port on the first database after the correction came back', value: '6600'},
+        {label: 'Changes when the same bundle was imported again', value: '0'},
+        {label: 'Import with the wrong secret', value: 'Refused'},
+      ],
+      source: {label: 'Sync commands and bundle format', href: `${GUIDE}#sync-between-machines-teresis-sync`},
+    },
+    limits: [
+      'Sync is manual. Schedule the commands yourself if you want it to run on its own.',
+      'Teresis syncs its own database. It cannot reach memory stored inside ChatGPT, Claude.ai or another hosted app.',
+      'Anyone with both the bundle and the secret can read it. If you lose the secret, export a new bundle from a computer that still has the database.',
+    ],
+    related: [
+      {label: 'Make Claude Code and Codex remember the same facts', href: 'claude-code-codex-shared-memory'},
+      {label: 'Correct a fact and keep its history', href: 'stop-stale-facts'},
+      {label: 'Compare local memory tools', href: 'alternatives'},
     ],
   },
 ];
