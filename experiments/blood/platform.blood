@@ -1,0 +1,92 @@
+namespace inspect
+
+extern service DarwinArgs {
+    @target(os: "macos") fn argv() -> u64 = "_NSGetArgv";
+    @target(os: "macos") fn copy_word(mut out: u64, source: u64, size: u64) -> u64 = "memcpy";
+    @target(os: "macos") fn copy_bytes(@ptr mut out: [u8], source: u64, size: u64) -> u64 = "memcpy";
+    @target(os: "macos") fn length(source: u64) -> u64 = "strlen";
+}
+
+// Alternate Blood 0.0.19 entries cannot use std.sys.Env. Keep raw bytes
+// (including empty arguments and non-UTF-8 paths), skipping the program name.
+pub fn platform_arguments() -> Vec<Vec<u8>> needs { std.os.Libc, DarwinArgs } fails { std.os.Errno } {
+    let args: Vec<Vec<u8>> = []
+    if std.os.target() is .MacOs {
+        // _NSGetArgv gives the address of the process's null-terminated argv.
+        let argv = 0u64
+        DarwinArgs.copy_word(mut argv, DarwinArgs.argv(), 8)
+        let at = argv + 8
+        while true {
+            let arg = 0u64
+            DarwinArgs.copy_word(mut arg, at, 8)
+            if arg == 0 { break }
+            let size = DarwinArgs.length(arg)
+            let one: Vec<u8> = Vec.with_capacity(size)
+            for _i in 0..size { one.push(0) }
+            if size != 0 { DarwinArgs.copy_bytes(mut one, arg, size) }
+            args.push(move one)
+            at += 8
+        }
+    } else {
+        let line = std.bytes.Bytes.new()
+        std.os.read_file_bytes("/proc/self/cmdline", mut line)?
+        let given = line.view_of()
+        let start: u64 = 0
+        for at in 0..given.len() {
+            if given[at] == 0 {
+                if start > 0 { args.push(given[start..at].to_vec()) }
+                start = at + 1
+            }
+        }
+    }
+    args
+}
+
+// Std selects the OS at build time and the Linux ABI from the running CPU.
+// Use std.os.AT_FDCWD and std.os.AT_SYMLINK_NOFOLLOW directly.
+pub fn platform_no_follow() -> i32 { std.os.o_nofollow() }
+
+pub fn platform_directory() -> i32 { std.os.o_directory() }
+
+// Match the locale used by native/engine.cpp's tokenizer.
+fn platform_locale() -> u64 needs { Clib } {
+    let mask = if std.os.target() is .MacOs { 2 } else { 1 }
+    let utf8 = Clib.newlocale(mask, c"C.UTF-8", 0)
+    if utf8 != 0 { utf8 } else { Clib.newlocale(mask, c"en_US.UTF-8", 0) }
+}
+
+// Apple clang contracts multiply-adds in a single C++ scoring expression.
+fn score_add(a: f64, b: f64, c: f64) -> f64 {
+    if std.os.target() is .MacOs { std.f64.fma(a, b, c) } else { a * b + c }
+}
+
+fn score_add_float(a: f32, b: f32, c: f32) -> f32 {
+    if std.os.target() is .MacOs { std.f32.fma(a, b, c) } else { a * b + c }
+}
+
+fn platform_stem_order(terms: [Vec<u8>]) -> Vec<u64> needs { Clib } {
+    if std.os.target() is .MacOs {
+        // Query stems contain no NUL bytes.
+        let data = std.bytes.Bytes.new()
+        let order: Vec<u64> = Vec.with_capacity(terms.len())
+        for term in terms {
+            data.push_bytes(term.view_of())
+            data.push_byte(0)
+            order.push(0)
+        }
+        Clib.stem_order(data.view_of(), mut order)
+        return order
+    }
+    hashed_order(terms)
+}
+
+// The same for a std::unordered_map of record IDs, which hashes each to itself.
+fn platform_id_order(ids: [u64]) -> Vec<u64> needs { Clib } {
+    if std.os.target() is .MacOs {
+        let order: Vec<u64> = Vec.with_capacity(ids.len())
+        for _id in ids { order.push(0) }
+        Clib.id_order(ids, mut order)
+        return order
+    }
+    linked_order(ids)
+}

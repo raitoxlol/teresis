@@ -1,0 +1,309 @@
+namespace inspect
+
+// The server's journal, held as native/agent holds it: one descriptor, a lock
+// only while a call uses it, what other processes appended replayed first, and
+// every command checked, written and flushed before it is answered. After a
+// failed system call or a damaged file, nothing more is done until a restart.
+
+struct NewEntry { key: Vec<u8>, text: Vec<u8>, inputs: Vec<u32> }
+
+// `op` is "observe", "work", "ack" or "publish". observe and work name keys
+// only, ack has no entries, and publish has one.
+struct WriteCommand { op: str, request: Vec<u8>, branch: Vec<u8>, session: Vec<u8>, expected: u64, entries: Vec<NewEntry> }
+
+// The journal and what is built from it. broken stays set.
+struct Memory { log: Journal, corpus: Corpus, work: Work, broken: bool }
+
+// What the C++ says for a failed system call.
+fn system_error(code: i32) -> str {
+    let mac = std.os.target() is .MacOs
+    if code == 1 { return "agent journal: Operation not permitted" }
+    if code == 2 { return "agent journal: No such file or directory" }
+    if code == 5 { return "agent journal: Input/output error" }
+    if code == 13 { return "agent journal: Permission denied" }
+    if code == 17 { return "agent journal: File exists" }
+    if code == 20 { return "agent journal: Not a directory" }
+    if code == 21 { return "agent journal: Is a directory" }
+    if code == 22 { return "agent journal: Invalid argument" }
+    if code == 27 { return "agent journal: File too large" }
+    if code == 28 { return "agent journal: No space left on device" }
+    if code == 30 { return "agent journal: Read-only file system" }
+    if code == (if mac { 62 } else { 40 }) { return "agent journal: Too many levels of symbolic links" }
+    if code == (if mac { 63 } else { 36 }) { return "agent journal: File name too long" }
+    if code == (if mac { 69 } else { 122 }) { return "agent journal: Disk quota exceeded" }
+    "agent journal: system call failed"
+}
+
+// std::filesystem's lexically_normal, for a path that keeps its start.
+fn normal_path(path: [u8]) -> Vec<u8> {
+    let parts: Vec<Span> = []
+    let from = 0u64
+    for i in 0..=path.len() {
+        if i < path.len() && path[i] != '/' { continue }
+        let part = Span { start: from, end: i }
+        from = i + 1
+        let n = part.end - part.start
+        if n == 0 || (n == 1 && path[part.start] == '.') { continue }
+        if n == 2 && path[part.start] == '.' && path[part.start + 1] == '.' {
+            if parts.len() > 0 {
+                let last = parts[parts.len() - 1]
+                if !(last.end - last.start == 2 && path[last.start] == '.' && path[last.start + 1] == '.') {
+                    parts.truncate(parts.len() - 1)
+                    continue
+                }
+            } else if path[0] == '/' {
+                continue
+            }
+        }
+        parts.push(part)
+    }
+    let out: Vec<u8> = []
+    if path.len() > 0 && path[0] == '/' { out.push('/') }
+    for k in 0..parts.len() {
+        if k > 0 { out.push('/') }
+        for i in parts[k].start..parts[k].end { out.push(path[i]) }
+    }
+    out
+}
+
+// The size of a file that still has a name, as Journal::size.
+fn linked_size(fd: i32) -> Result<u64, str> needs { std.os.FdAtSys } fails { std.os.Errno } {
+    let st = std.sys.zero_stat()
+    std.os.FdAtSys.fstat(fd, mut st)?
+    if (std.sys.stat_mode(st).to_u64() & 61440) != 32768 { return .Err("expected regular journal file") }
+    if std.sys.stat_nlink(st) == 0 { return .Err("journal replaced, reopen store") }
+    .Ok(std.sys.stat_size(st).to_u64())
+}
+
+// Replay what the locked file holds beyond memory. A writer cuts a torn tail.
+// Returns why it could not, which stays.
+fn follow_file(mut memory: Memory, writer: bool) -> str needs { std.os.FdAtSys, std.os.Libc, std.sys.FsSys } {
+    if memory.broken { return "reopen failed agent store" }
+    let why = ""
+    try {
+        match linked_size(memory.log.fd)? {
+            .Err(failed) => why = failed,
+            .Ok(size) => catch_replay(mut memory.log, size, writer)?,
+        }
+    } catch {
+        std.os.Errno { code } => why = system_error(code),
+        Denied.Usage | Denied.Path | Denied.Reused | Denied.Expired | Denied.Damaged | Denied.Short | Denied.Refused(_) => why = "damaged agent journal",
+        Refusal.Invalid | Refusal.Unsupported => why = "damaged agent journal",
+    }
+    if !why.is_empty() { memory.broken = true }
+    why
+}
+
+// Catch up before a call that only reads. An unchanged length needs no lock.
+fn reading(mut memory: Memory) -> str needs { std.os.FdAtSys, std.os.Libc, std.sys.FsSys } {
+    if memory.broken { return "reopen failed agent store" }
+    try {
+        match linked_size(memory.log.fd)? {
+            .Err(why) => return why,
+            .Ok(size) => { if size == memory.log.end { return "" } }
+        }
+        lock(memory.log.fd, 1)? // LOCK_SH
+        let why = follow_file(mut memory, false)
+        lock(memory.log.fd, 8)? // LOCK_UN
+        return why
+    } catch {
+        std.os.Errno { code } => return system_error(code),
+    }
+}
+
+// Make the search index and the work history match the journal, after this
+// process's commit or another's append. The one place that keeps them up to
+// date. It only adds: a replaced file breaks memory instead.
+fn reindex(mut memory: Memory, locale: u64) needs { Clib } {
+    extend_index(memory.log.data.view_of(), memory.log.state, locale, mut memory.corpus)
+    extend_history(memory.log.data.view_of(), memory.log.state, mut memory.work)
+}
+
+// Open the journal as the Store does, creating it when it is not there.
+fn open_memory(path: [u8], locale: u64) -> Result<Memory, str> needs { Clib, std.os.FdAtSys, std.os.Libc, std.sys.FsSys } {
+    provide { std.mem.Arena } {
+        try {
+            let fd = -1
+            let size = 0u64
+            // Compaction may replace the file between the open and the lock.
+            for _try in 0..100 {
+                fd = open_at(std.os.AT_FDCWD, path, std.os.O_RDWR | std.os.O_CREAT | platform_no_follow())?
+                lock(fd, std.os.LOCK_EX)?
+                match linked_size(fd)? {
+                    .Ok(length) => { size = length }
+                    .Err(why) => {
+                        close(fd)
+                        fd = -1
+                        if !is_text(bytes(why).view_of(), "journal replaced, reopen store") { return .Err(why) }
+                        continue
+                    }
+                }
+                break
+            }
+            if fd < 0 { return .Err("journal replaced, reopen store") }
+            let header = magic()
+            if size == 0 {
+                write_at(fd, header[0..8], 0)?
+                flush_file(fd)?
+                let cut = path.len()
+                while cut > 0 && path[cut - 1] != '/' { cut -= 1 }
+                let dot = bytes(".")
+                let parent = open_at(std.os.AT_FDCWD, if cut == 0 { dot.view_of() } else { path[0..cut] },
+                    std.os.O_RDONLY | platform_directory())?
+                flush_file(parent)?
+                close(parent)
+                size = 8
+            }
+            if size < 8 { return .Err("damaged agent journal") }
+            let first: Vec<u8> = []
+            read_to(fd, 8, mut first)?
+            // TRAG000, then 1 as written or 2 once compacted.
+            for i in 0..7u64 { if first[i] != header[i] { return .Err("unknown agent journal format") } }
+            if first[7] != '1' && first[7] != '2' { return .Err("unknown agent journal format") }
+            let log = journal(-1, std.bytes.Bytes.new())?
+            log.fd = fd
+            let corpus = no_words()
+            read_to(fd, size, mut log.data)?
+            // The journal up to where its image ends is not replayed.
+            let found = image_index(path, log.data.view_of())
+            let restored = false
+            match move found {
+                .None => {}
+                .Some(pair) => {
+                    let (held, image) = move pair
+                    try {
+                        log.state = state_from_image(held.view_of(), image)?
+                        log.end = image.end
+                        log.revision = image.sequence
+                        restored = true
+                    } catch {
+                        Refusal.Invalid | Refusal.Unsupported => {}
+                    }
+                    if restored {
+                        catch_replay(mut log, size, false)?
+                        corpus = index_on(move held, move image, log.data.view_of(), log.state, locale)
+                    }
+                }
+            }
+            if !restored {
+                log.data.clear()
+                catch_replay(mut log, size, false)?
+                corpus = index(log.data.view_of(), log.state, locale)
+            }
+            lock(fd, 8)?
+            save_image(path, fd, log.data.view_of(), log.end, log.revision, log.state, corpus, locale)
+            let work = history(log.data.view_of(), log.state)
+            return .Ok(Memory { log, corpus, work, broken: false })
+        } catch {
+            std.os.Errno { code } => return .Err(system_error(code)),
+            std.Malformed { .. } => return .Err("cannot open the journal"),
+            Denied.Usage | Denied.Path | Denied.Reused | Denied.Expired | Denied.Damaged | Denied.Short | Denied.Refused(_) => return .Err("damaged agent journal"),
+            Refusal.Invalid => return .Err("damaged agent journal"),
+            Refusal.Unsupported => return .Err("unsupported agent journal"),
+        }
+    }
+}
+
+// The command as encode in native/agent/journal.h writes it.
+fn command_body(command: WriteCommand) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u64_le(command.op.len())
+    out.push_str(command.op)
+    put_field(mut out, command.request.view_of())
+    put_field(mut out, command.branch.view_of())
+    put_field(mut out, command.session.view_of())
+    out.push_u64_le(0) // no target
+    out.push_u64_le(command.expected)
+    out.push_u64_le(command.entries.len())
+    for entry in command.entries {
+        put_field(mut out, entry.key.view_of())
+        put_field(mut out, entry.text.view_of())
+        out.push_u64_le(0) // not an erase
+        out.push_u64_le(entry.inputs.len())
+        for id in entry.inputs { out.push_u64_le(id.to_u64()) }
+        out.push_u64_le(0) // no vector
+    }
+    out
+}
+
+// The number of the record a key shows at a revision of a branch, or 0, as
+// Store::get, or why the revision cannot be read.
+fn record_at(state: State, b: u64, key: [u8], at: u64) -> Result<u64, str> {
+    if at < state.floor { return .Err("revision expired") }
+    let keep = rows(state.history[b], at)
+    if keep == 0 { return .Err("revision predates branch") }
+    let i = state.slots.index_of_slice_opt(key) ?? state.names.len()
+    if i == state.names.len() { return .Ok(0) }
+    if keep == state.history[b].len() { return .Ok(visible(state, b, i)) }
+    let live = state.branches[b].live.clone()
+    for r in keep..state.history[b].len() {
+        for n in state.history[b][r].toggled { live[n - 1] = !live[n - 1] }
+    }
+    for n in 1..live.len() + 1 {
+        if live[n - 1] && state.owners[n - 1] == i { return .Ok(n) }
+    }
+    .Ok(0)
+}
+
+// The answer of memory_read and memory_work: what each key showed then.
+fn read_records(memory: Memory, command: WriteCommand, b: u64, done: Answer) -> Outcome {
+    let records: Vec<Json> = []
+    for entry in command.entries {
+        match record_at(memory.log.state, b, entry.key.view_of(), done.revision) {
+            .Err(why) => return .Refused(why),
+            .Ok(n) => records.push(record_json(memory.log.data.view_of(), memory.log.state, n, entry.key.view_of())),
+        }
+    }
+    let out = object()
+    put(mut out, "receipt", whole_number(done.revision))
+    put(mut out, "records", array(records))
+    .Data(out)
+}
+
+// Append the command and answer the tool, under the writer lock.
+fn commit(served: Served, mut memory: Memory, command: WriteCommand) -> Outcome needs { std.os.FdAtSys, std.os.Libc, std.sys.FsSys } {
+    let body = command_body(command)
+    let done = Answer { revision: 0, ids: [] }
+    try {
+        lock(memory.log.fd, std.os.LOCK_EX)?
+        let failed = follow_file(mut memory, true)
+        if !failed.is_empty() {
+            lock(memory.log.fd, 8)?
+            return .Broken(failed)
+        }
+        let why = ""
+        try { done = record(mut memory.log, body.view_of())? } catch {
+            Denied.Refused(refused) => why = refused.clone(),
+            Denied.Reused => why = "request ID reused with different arguments",
+            Denied.Expired => why = "request expired",
+            _ => ?,
+        }
+        lock(memory.log.fd, 8)?
+        if !why.is_empty() { return .Refused(why) }
+    } catch {
+        std.os.Errno { code } => {
+            memory.broken = true
+            return .Broken(system_error(code))
+        }
+        Denied.Usage | Denied.Path | Denied.Damaged | Denied.Short | Denied.Reused | Denied.Expired | Denied.Refused(_) => {
+            memory.broken = true
+            return .Broken("short journal write")
+        }
+        // check let through what apply refused, so memory cannot be trusted.
+        Refusal.Invalid | Refusal.Unsupported => {
+            memory.broken = true
+            return .Broken("damaged agent journal")
+        }
+    }
+    if command.op == "observe" || command.op == "work" {
+        return read_records(memory, command, served_branch(served, memory.log.state), done)
+    }
+    let out = object()
+    put(mut out, "receipt", whole_number(done.revision))
+    if command.op == "publish" {
+        let saved: Vec<Json> = []
+        for id in done.ids { saved.push(whole_number(id)) }
+        put(mut out, "saved", array(saved))
+    }
+    .Data(out)
+}

@@ -1,0 +1,201 @@
+namespace inspect
+
+// Store::Impl::plan in native/agent/store.cpp: every check a command must pass,
+// in the same order, before anything changes. It answers why the command is
+// refused, in the words of the C++, or "" if apply will take it. body is one
+// encoded command. state is not touched.
+
+fn valid(s: [u8], a: Span) -> bool {
+    if empty(a) || a.end - a.start > 4096 { return false }
+    for i in a.start..a.end { if s[i] == 0 { return false } }
+    true
+}
+
+// The slot of a key, or the number of slots. slot() would add it.
+fn known(s: [u8], key: Span, state: State) -> u64 {
+    if state.slots.index_of_slice_opt(s[key.start..key.end]) is .Some(i) { return i }
+    state.names.len()
+}
+
+fn shown(state: State, b: u64, i: u64) -> u64 {
+    if i < state.names.len() { visible(state, b, i) } else { 0 }
+}
+
+fn check(s: [u8], state: State) -> str fails { Refusal } {
+    let r = Reader { at: 0, end: s.len() }
+    let op = text(s, mut r)?
+    let request = text(s, mut r)?
+    let branch = text(s, mut r)?
+    let agent = text(s, mut r)?
+    let target = text(s, mut r)?
+    let expected = number(s, mut r, std.u64.MAX)?
+    let count = number(s, mut r, 65536)?
+    let entries: Vec<Entry> = []
+    for _i in 0..count {
+        let key = text(s, mut r)?
+        let value = text(s, mut r)?
+        let erase = number(s, mut r, 1)? == 1
+        let inputs = number(s, mut r, 65536)?
+        let first = r.at
+        for _j in 0..inputs { number(s, mut r, 4294967295)? }
+        let ids = Span { start: first, end: r.at }
+        let dimension = number(s, mut r, 16384)?
+        need(dimension * 4 <= r.end - r.at)?
+        let vector = Span { start: r.at, end: r.at + dimension * 4 }
+        r.at = vector.end
+        // No writer here sends vectors.
+        need(dimension == 0)?
+        entries.push(Entry { key, text: value, inputs: ids, vector, erase })
+    }
+    need(r.at == r.end)?
+
+    if !valid(s, request) || !valid(s, branch) { return "invalid name" }
+    let b = find(s, branch, state)
+    if b == state.branches.len() { return "map::at" }
+    let observe = is(s, op, "observe")
+    let publish = is(s, op, "publish")
+    let work = is(s, op, "work")
+    let ack = is(s, op, "ack")
+    let watching = observe || work
+    if state.branches[b].merged { return "branch already merged" }
+    // What the change replaces, by slot, and the number each entry would get.
+    let changes: Map<Vec<u8>, u64> = Map.new()
+    let ids: Vec<u64> = []
+    let merging = is(s, op, "merge")
+    if merging || is(s, op, "fork") {
+        if !valid(s, target) { return "invalid name" }
+        if entries.len() > 0 || !empty(agent) || expected != 0 { return "invalid branch operation" }
+        let c = find(s, target, state)
+        if !merging { return if c < state.branches.len() { "branch exists" } else { "" } }
+        if c == state.branches.len() { return "map::at" }
+        if !state.branches[c].child || state.branches[c].parent != b || state.branches[c].merged {
+            return "expected an open child branch"
+        }
+        return merge_refusal(s, b, c, state)
+    }
+    if !empty(target) {
+        if !publish && !is(s, op, "write") { return "unexpected target" }
+        if !valid(s, target) { return "invalid name" }
+    }
+    let who: Option<u64> = .None
+    if watching || publish || ack {
+        if !valid(s, agent) { return "invalid name" }
+        if state.branches[b].agents.index_of_slice_opt(s[agent.start..agent.end]) is .Some(j) {
+            who = .Some(state.branches[b].sessions[j])
+        }
+    } else if !is(s, op, "write") || !empty(agent) || expected != 0 {
+        return "unknown operation"
+    }
+    let receipt = 0u64
+    let changed = false
+    if who is .Some(w) {
+        receipt = state.receipts[w]
+        for item in state.seen[w].keys_view() {
+            if (state.seen[w].lookup(item) ?? 0) != public(state, visible(state, b, item)) { changed = true }
+        }
+    }
+    if watching || publish || ack {
+        let version = std.num.max(state.branches[b].head, receipt)
+        if ack {
+            return if entries.len() == 0 && expected == version && changed { "" }
+                else { "correction changed or already acknowledged" }
+        }
+        if changed { return "pending corrections" }
+        if watching && expected != version { return "read snapshot changed" }
+        if publish && (receipt == 0 || expected != receipt) { return "expired read receipt" }
+    }
+    if entries.len() == 0 { return "empty batch" }
+    let next = state.high
+    for e in entries {
+        if !valid(s, e.key) { return "invalid name" }
+        let i = known(s, e.key, state)
+        if watching {
+            if e.erase || !empty(e.text) || !empty(e.inputs) || !empty(e.vector) { return "expected key only" }
+            ids.push(shown(state, b, i))
+            continue
+        }
+        if publish {
+            let seen = if who is .Some(w) { state.seen[w].contains(i) } else { false }
+            if !seen { return "read destination before publication" }
+        }
+        let fits = if e.erase { empty(e.text) && empty(e.inputs) && empty(e.vector) } else { !empty(e.text) }
+        if !fits { return "invalid entry" }
+        if !e.erase { next += 1 }
+        if next >= 2147483647 { return "too many records" }
+        let id = if e.erase { 0u64 } else { next }
+        let key = s[e.key.start..e.key.end].to_vec()
+        if changes.contains(key) { return "duplicate key in batch" }
+        changes.insert(key, id)
+        ids.push(id)
+    }
+    if watching {
+        if work {
+            let distinct: Set<u64> = Set.new()
+            for id in ids { if id == 0 || !distinct.insert(id) { return "expected distinct live keys" } }
+        }
+        return ""
+    }
+    // Everything built on a replaced value goes with it.
+    let removed: Set<u64> = Set.new()
+    let pending: Vec<u64> = []
+    for e in entries {
+        let old = shown(state, b, known(s, e.key, state))
+        if old > 0 { pending.push(old) }
+    }
+    while pending.len() > 0 {
+        let old = pending.pop() ?? 0
+        if !removed.insert(old) { continue }
+        for child in state.children[old - 1] { if alive(state, b, child) { pending.push(child) } }
+    }
+    for e in entries {
+        for j in 0..(e.inputs.end - e.inputs.start) / 8 {
+            let n = ordinal(state, word(s, e.inputs.start + j * 8))
+            if !alive(state, b, n) || removed.contains(n) { return "stale or foreign input" }
+            if publish {
+                let seen = if who is .Some(w) { state.seen[w].contains(state.owners[n - 1]) } else { false }
+                if !seen { return "input was not observed" }
+            }
+        }
+    }
+    ""
+}
+
+// The checks of a merge, key by key. Which of two faults it names follows slot
+// order, not the key order of the C++; no tool merges.
+fn merge_refusal(s: [u8], b: u64, c: u64, state: State) -> str {
+    let edited: Vec<u64> = []
+    for i in 0..state.names.len() {
+        if state.branches[c].edited.contains(i) { edited.push(i) }
+    }
+    for i in edited {
+        if state.branches[b].ids[i] != state.branches[c].forked[i] { return "merge conflict" }
+        let id = state.branches[c].tips.lookup(i) ?? state.branches[c].ids[i]
+        if id != 0 && !alive(state, c, id) { return "stale branch result" }
+    }
+    let removed: Set<u64> = Set.new()
+    let pending: Vec<u64> = []
+    for i in edited {
+        let old = visible(state, b, i)
+        if old > 0 { pending.push(old) }
+    }
+    while pending.len() > 0 {
+        let old = pending.pop() ?? 0
+        if !removed.insert(old) { continue }
+        for child in state.children[old - 1] { if alive(state, b, child) { pending.push(child) } }
+    }
+    for i in edited {
+        let id = state.branches[c].tips.lookup(i) ?? state.branches[c].ids[i]
+        if id == 0 { continue }
+        for j in 0..state.inputs[id - 1].len() {
+            let input = state.inputs[id - 1][j]
+            let source = state.owners[input - 1]
+            let kept = if state.branches[c].edited.contains(source) {
+                (state.branches[c].tips.lookup(source) ?? state.branches[c].ids[source]) == input
+            } else {
+                alive(state, b, input) && !removed.contains(input)
+            }
+            if !kept { return "merge lost a dependency" }
+        }
+    }
+    ""
+}

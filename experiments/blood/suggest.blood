@@ -1,0 +1,205 @@
+namespace inspect
+
+// Store::suggest in native/agent/store.cpp and WorkHistory in work.h: the keys
+// that `work` commands named together with one key or its neighbours.
+
+// Each list holds event numbers, oldest first. A scope is one leading part of a
+// key's path, ending before a '/'; scope 0 is every event.
+struct Work {
+    scopes: Map<Vec<u8>, u64>,
+    streams: Vec<Vec<u64>>,
+    exact: Map<u64, u64>,
+    named: Vec<Vec<u64>>,
+    // The slot of each identity's key.
+    keys: Map<u64, u64>,
+}
+
+fn history(s: [u8], state: State) -> Work {
+    let work = Work { scopes: Map.new(), streams: [[]], exact: Map.new(), named: [], keys: Map.new() }
+    extend_history(s, state, mut work)
+    work
+}
+
+// Add the actions the history does not hold yet. streams[0] counts those held.
+fn extend_history(s: [u8], state: State, mut work: Work) {
+    for event in work.streams[0].len()..state.actions.len() {
+        work.streams[0].push(event)
+        for m in 0..state.actions[event].members.len() {
+            let member = state.actions[event].members[m]
+            if !work.keys.contains(member.identity) { work.keys.insert(member.identity, member.slot) }
+            let n = work.exact.lookup(member.identity) ?? work.named.len()
+            if n == work.named.len() {
+                work.exact.insert(member.identity, n)
+                work.named.push([])
+            }
+            work.named[n].push(event)
+            let key = state.names[member.slot].clone()
+            for end in 0..key.len() {
+                if key[end] != '/' { continue }
+                let scope = work.scopes.lookup(key.view_of()[0..end].to_vec()) ?? work.streams.len()
+                if scope == work.streams.len() {
+                    work.scopes.insert(key.view_of()[0..end].to_vec(), scope)
+                    work.streams.push([])
+                }
+                let n = work.streams[scope].len()
+                if n == 0 || work.streams[scope][n - 1] != event { work.streams[scope].push(event) }
+            }
+        }
+    }
+}
+
+// Whether a branch's log has a row at this revision.
+fn recorded(log: Vec<Row>, revision: u64) -> bool {
+    let low = 0u64
+    let high = log.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        if log[mid].revision < revision { low = mid + 1 } else { high = mid }
+    }
+    low < log.len() && log[low].revision == revision
+}
+
+// Whether a branch has an event in its own log or a parent's before the fork.
+fn inherited(state: State, b: u64, at: u64, revision: u64) -> bool {
+    if state.branches.len() == 1 { return revision <= at }
+    let p = b
+    let until = at
+    for _depth in 0..state.branches.len() {
+        if revision > until { return false }
+        if recorded(state.history[p], revision) { return true }
+        if !state.branches[p].child { return false }
+        until = state.branches[p].base
+        p = state.branches[p].parent
+    }
+    false
+}
+
+@derive(Copy)
+struct Suggestion { identity: u64, weight: f64, latest: u64, support: u64, depth: u64, exact: bool }
+
+// What one question holds still: the branch, its view and the cue.
+struct Asked { b: u64, at: u64, cue: u64, k: u64 }
+
+// Add the best unseen identities of one stream. Newer events weigh more, and an
+// event shares its weight among the other keys it names.
+fn fill(state: State, work: Work, seen: View, asked: Asked, stream: u64, named: bool, depth: u64,
+    mut emitted: Set<u64>, mut out: Vec<Suggestion>)
+{
+    let at: Map<u64, u64> = Map.new()
+    let scores: Vec<Suggestion> = []
+    let age: f64 = 0.0
+    let left = if named { work.named[stream].len() } else { work.streams[stream].len() }
+    while left > 0 {
+        left -= 1
+        let event = if named { work.named[stream][left] } else { work.streams[stream][left] }
+        let revision = state.actions[event].revision
+        if !inherited(state, asked.b, asked.at, revision) { continue }
+        age += 1.0
+        let others = state.actions[event].members.len()
+        for m in 0..state.actions[event].members.len() {
+            if state.actions[event].members[m].identity == asked.cue {
+                others -= 1
+                break
+            }
+        }
+        if others == 0 { continue }
+        let share = 1.0 / (age * others.to_f64())
+        for m in 0..state.actions[event].members.len() {
+            let identity = state.actions[event].members[m].identity
+            if identity == asked.cue || emitted.contains(identity) { continue }
+            let n = at.lookup(identity) ?? scores.len()
+            if n == scores.len() {
+                at.insert(identity, n)
+                scores.push(Suggestion { identity, weight: 0.0, latest: revision, support: 0, depth, exact: named })
+            }
+            scores[n].weight += share
+            scores[n].support += 1
+        }
+    }
+    scores.sort_by { a, b =>
+        if a.weight != b.weight { if a.weight > b.weight { Ordering.Less } else { Ordering.Greater } }
+        else if a.latest != b.latest { if a.latest > b.latest { Ordering.Less } else { Ordering.Greater } }
+        else if a.identity < b.identity { Ordering.Less }
+        else { Ordering.Greater }
+    }
+    for found in scores {
+        if out.len() >= asked.k { break }
+        // Only a key that still holds this identity is suggested.
+        if current(state, work, seen, found.identity) == 0 { continue }
+        out.push(found)
+        emitted.insert(found.identity)
+    }
+}
+
+// The record, as its number, that a suggested identity is now, or 0.
+fn current(state: State, work: Work, seen: View, identity: u64) -> u64 {
+    let slot = work.keys.lookup(identity) ?? 0
+    let held = seen.held[slot]
+    if held > 0 && state.identity[held - 1] == identity { held } else { 0 }
+}
+
+// The best k keys for one key, best first.
+fn suggested(s: [u8], state: State, work: Work, seen: View, b: u64, at: u64, key: [u8], k: u64) -> Vec<Suggestion> {
+    let slot = state.slots.index_of_slice_opt(key)
+    let cue = 0u64
+    if slot is .Some(i) {
+        let held = seen.held[i]
+        if held > 0 { cue = state.identity[held - 1] }
+    }
+    let asked = Asked { b, at, cue, k }
+    let emitted: Set<u64> = Set.new()
+    let found: Vec<Suggestion> = []
+    // The scopes along the key's path, as far as events have named them.
+    let path: Vec<u64> = [0]
+    for end in 0..key.len() {
+        if key[end] != '/' { continue }
+        let .Some(scope) = work.scopes.lookup(key[0..end].to_vec()) else { break }
+        path.push(scope)
+    }
+    if k > 0 {
+        if work.exact.lookup(cue) is .Some(n) {
+            fill(state, work, seen, asked, n, true, path.len() - 1, mut emitted, mut found)
+        }
+        while !path.is_empty() && found.len() < k {
+            let depth = path.len() - 1
+            let scope = path.pop() ?? 0
+            fill(state, work, seen, asked, scope, false, depth, mut emitted, mut found)
+        }
+    }
+    found
+}
+
+// One line per question: identity's record ID, latest revision, support, depth,
+// exactness, weight bits and key of each suggestion.
+fn suggest(s: [u8], state: State, work: Work, seen: View, b: u64, at: u64, key: [u8], k: u64, mut out: std.bytes.Bytes) {
+    for item in suggested(s, state, work, seen, b, at, key, k) {
+        let n = current(state, work, seen, item.identity)
+        out.push_u64(public(state, n))
+        out.push_byte(' ')
+        out.push_u64(item.latest)
+        out.push_byte(' ')
+        out.push_u64(item.support)
+        out.push_byte(' ')
+        out.push_u64(item.depth)
+        out.push_byte(' ')
+        out.push_u64(if item.exact { 1u64 } else { 0 })
+        out.push_byte(' ')
+        out.push_u64(item.weight.to_bits())
+        out.push_byte(' ')
+        for c in state.names[work.keys.lookup(item.identity) ?? 0] {
+            out.push_byte("0123456789abcdef".byte((c >> 4).to_u64()))
+            out.push_byte("0123456789abcdef".byte((c & 15).to_u64()))
+        }
+        out.push_byte(' ')
+    }
+    out.push_byte('\n')
+}
+
+// As name in store.cpp.
+fn valid_name(key: [u8]) -> bool {
+    if key.is_empty() || key.len() > 4096 { return false }
+    for byte in key {
+        if byte == 0 { return false }
+    }
+    true
+}
