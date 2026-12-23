@@ -280,7 +280,7 @@ const questionsPath = staticPage({
 const pricingPath = staticPage({
   slug: 'pricing',
   title: 'Teresis (AI agent memory) pricing: $0 and open source',
-  description: 'Teresis costs $0 under Apache 2.0 and version 0.8.4 is on PyPI. There is no subscription or hosted tier. See when third-party model or embedding charges can apply.',
+  description: 'Teresis costs $0 under Apache 2.0 and version 0.8.5 is on PyPI. There is no subscription or hosted tier. See when third-party model or embedding charges can apply.',
   appHtml: renderPricing(),
   faq: asFaq(PRICING_FAQ),
 });
@@ -303,7 +303,7 @@ const alternativesPath = staticPage({
 
 const checks = [
   [templatePath, 'Tell Hermes once'],
-  [templatePath, '"softwareVersion":"0.8.4","dateModified":"2026-12-23","downloadUrl":"https://pypi.org/project/teresis/0.8.4/"'],
+  [templatePath, '"softwareVersion":"0.8.5","dateModified":"2026-12-23","downloadUrl":"https://pypi.org/project/teresis/0.8.5/"'],
   [comparePath, 'How does Teresis compare with other memory tools?'],
   [benchmarksPath, 'LoCoMo retrieval'],
   [benchmarksPath, 'Offline hybrid retrieval on LoCoMo'],
