@@ -140,7 +140,7 @@ export const BENCHMARKS = `${GITHUB}/blob/main/docs/benchmarks.md`;
 export const RESULTS_URL = `${GITHUB}/tree/main/bench/results`;
 
 // Latest published tag, independent of development versions.
-const version = 'v0.8.4';
+const version = 'v0.8.5';
 export const INSTALL = 'uv tool install teresis';
 export const PIP_INSTALL = 'pip install teresis';
 export const UVX = 'uvx teresis';

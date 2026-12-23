@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.8.5](https://github.com/raitoxlol/teresis/releases/tag/v0.8.5) (2026-12-23)
+
+### Fixed
+- **Hermes checkpoint privacy.** The original checkpoint option again saves counts and session metadata only. Saving messages requires a [separate opt-in](docs/guide.md#upgrading-hermes-checkpoints-to-085). Existing records stay in place.
+- **Past sessions.** Recall follows replacement decisions across pages. A successful sync retires deleted and rewound quotes. Unavailable sources keep their last snapshot. See [past sessions](docs/past-sessions.md).
+
 ## [v0.8.4](https://github.com/raitoxlol/teresis/releases/tag/v0.8.4) (2026-12-23)
 
 ### Added

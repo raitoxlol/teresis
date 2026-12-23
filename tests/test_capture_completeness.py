@@ -28,7 +28,7 @@ class CaptureTests(unittest.TestCase):
         home = self.root / profile
         home.mkdir(exist_ok=True)
         p = TeresisMemoryProvider({"db_path": str(self.root / "teresis.db"), "capture_turns": True,
-                                   "pre_compress_checkpoint": True, "capture_delegations": True,
+                                   "pre_compress_dialogue": True, "capture_delegations": True,
                                    "tool_receipt_names": "check_suite", **settings})
         p.initialize("release", hermes_home=str(home), agent_identity=profile, platform="cli")
         self.addCleanup(p.shutdown)
@@ -273,8 +273,28 @@ class CaptureTests(unittest.TestCase):
         for _ in range(2):
             self.p.on_pre_compress(msgs, require_checkpoint=True)
         self.assertEqual(len(list(self.p._store.export())), 2)
-        self.p._config["pre_compress_checkpoint"] = False
+        self.p._config["pre_compress_dialogue"] = False
         self.assertEqual(self.p.pre_compress_checkpoint_api_version, 1)
+
+    def test_count_and_dialogue_checkpoints_commit_together_when_both_enabled(self):
+        p = self.provider(pre_compress_checkpoint=True, pre_compress_dialogue=True, capture_turns=False)
+        msgs = [{"role": "user", "content": DETAIL}, {"role": "assistant", "content": REPLY}]
+        with patch.object(p, "_dialogue", side_effect=RuntimeError("could not store dialogue")):
+            with self.assertRaisesRegex(RuntimeError, "could not store dialogue"):
+                p.on_pre_compress(msgs, require_checkpoint=True)
+        self.assertEqual(list(p._store.export()), [])
+        p.on_pre_compress(msgs, require_checkpoint=True)
+        self.assertCountEqual([m["meta"]["role"] for m in p._store.export()], ["checkpoint", "user", "assistant"])
+
+    def test_metadata_checkpoint_requires_current_write_grant(self):
+        p = self.provider(client="observer", pre_compress_checkpoint=True, pre_compress_dialogue=False)
+        clients.grant(p._store, "observer", p._scope)
+        p.on_pre_compress([{"role": "user", "content": DETAIL}])
+        self.assertEqual(list(p._store.export()), [])
+        clients.grant(p._store, "observer", p._scope, write=True)
+        p.on_pre_compress([{"role": "user", "content": DETAIL}])
+        (row,) = list(p._store.export())
+        self.assertNotIn(DETAIL, str(row))
 
     def test_identical_native_messages_with_ids_have_independent_lifecycles(self):
         self.native_messages([("user", DETAIL), ("user", DETAIL)])
