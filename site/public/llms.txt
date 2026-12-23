@@ -17,6 +17,7 @@
 - [What is an alternative to claude-mem?](https://www.raitox.tech/teresis/claude-mem-alternative) Local memory that saves chosen facts with no model call.
 - [How do I correct a fact?](https://www.raitox.tech/teresis/stop-stale-facts) Use a stable key in the same scope to replace a value and retain its history.
 - [Can I save memory without an LLM?](https://www.raitox.tech/teresis/memory-without-llm) Run locally without a GPU or an embedding service.
+- [Can I sync agent memory between computers without a cloud service?](https://www.raitox.tech/teresis/sync-agent-memory-between-computers) Exchange encrypted bundles and merge both copies.
 - [How much does Teresis cost?](https://www.raitox.tech/teresis/pricing) The software costs $0 under Apache 2.0, with no paid plan or hosted tier. Your agent's model and any optional hosted embeddings can carry separate charges.
 - [Questions about Teresis](https://www.raitox.tech/teresis/questions) See what it stores and what leaves your machine.
 - [How does Teresis compare?](https://www.raitox.tech/teresis/compare) Compare Mem0, Zep, Letta, Basic Memory and other alternatives.
