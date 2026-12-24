@@ -411,7 +411,7 @@ python3 verify_image_write.py --plant   # rebuilds teresis-agent; run in a copy
 
 `teresis-agent-blood` is an experimental MCP agent that reads and writes the
 same `.agent` journals as `teresis-agent`. It has no `--models` and no `compact`.
-Reopening a large journal is much slower than C++: 138 ms against 6.6 ms at
+Reopening a large journal is much slower than C++: 118 ms against 5.9 ms at
 100,000 records. See [BENCHMARKS.md](BENCHMARKS.md).
 The C++ `teresis-agent` remains the default. To switch back, set your MCP
 command to `teresis-agent` and keep the same journal and session arguments.
