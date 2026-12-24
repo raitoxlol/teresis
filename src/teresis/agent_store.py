@@ -4,13 +4,20 @@ from __future__ import annotations
 from operator import index as whole
 from os import PathLike, fsdecode
 from os.path import abspath
-from typing import Sequence
+from typing import NamedTuple, Sequence
 
 from ._mmap_native import AgentEngine, AgentEntry as Entry, AgentModel, AgentRecord as Record
 from ._mmap_native import AgentResult as Result, AgentStatus as Status, AgentSuggestion as Suggestion
 from .embed import Embedder
 
-__all__ = ["AgentStore", "Entry", "Record", "Result", "Status", "Suggestion"]
+__all__ = ["AgentStore", "Entry", "Excerpt", "Record", "Result", "Status", "Suggestion"]
+
+
+class Excerpt(NamedTuple):
+    key: str
+    id: int
+    text: str
+    whole: bool  # False when the assistant's words were left out.
 
 
 class AgentStore:
@@ -106,6 +113,28 @@ class AgentStore:
             except (TypeError, OverflowError, LookupError):
                 raise ValueError("invalid query embedding") from None
         return db.recall(self.branch, query, vector, k, at, self._model, reader)
+
+    def context(self, query: str, *, full: int = 10, wide: int = 60, at: int = 0) -> list[Excerpt]:
+        """Text for a model to answer from, best first: the first `full` results whole, then only the
+        user's words from the rest of the best `wide`. Chat records read "user: ...\\nassistant: ...".
+        Later records that open with "assistant: " are left out. Text without those labels stays whole."""
+        try:
+            full, wide = whole(full), whole(wide)
+        except TypeError:
+            raise ValueError("full and wide must be whole numbers") from None
+        if not 0 <= full <= wide:
+            raise ValueError("full must be from 0 to wide")
+        out = []
+        # recall weighs more candidates when asked for more. The measured setting asks for 100.
+        for rank, r in enumerate(self.recall(query, k=max(wide, 100) if wide else 0, at=at)[:wide]):
+            text = r.text
+            if rank >= full:
+                if text.startswith("assistant: "):
+                    continue
+                if text.startswith("user: "):
+                    text = text.split("\nassistant: ", 1)[0]
+            out.append(Excerpt(r.key, r.id, text, text == r.text))
+        return out
 
     def _save(self, op, request, session, receipt, entries):
         db = self._open()
