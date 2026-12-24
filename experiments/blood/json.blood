@@ -1,0 +1,303 @@
+namespace inspect
+
+// The JSON reader and writer of native/agent/json.h, byte for byte. Numbers
+// keep their original spelling. An escaped lone surrogate is kept as three
+// bytes that are not valid UTF-8, which the writer escapes again.
+
+@derive(Copy, Eq)
+enum Kind { Nothing, Boolean, Number, Text, Array, Object, Ready }
+
+// `text` is a number's spelling, a string's bytes, "true" or "false", or ready
+// JSON. An object's values are `items`, named by `names`.
+struct Json { kind: Kind, text: Vec<u8>, items: Vec<Json>, names: Vec<Vec<u8>> }
+
+enum BadJson { Parse }
+
+fn plain(kind: Kind, move text: Vec<u8>) -> Json { Json { kind, text, items: [], names: [] } }
+fn nothing() -> Json { plain(.Nothing, []) }
+fn string(move text: Vec<u8>) -> Json { plain(.Text, text) }
+fn literal(text: str) -> Json { string(bytes(text)) }
+fn ready(text: str) -> Json { plain(.Ready, bytes(text)) }
+fn boolean(value: bool) -> Json { plain(.Boolean, bytes(if value { "true" } else { "false" })) }
+fn whole_number(value: u64) -> Json { plain(.Number, bytes("$value")) }
+fn array(move items: Vec<Json>) -> Json { Json { kind: .Array, text: [], items, names: [] } }
+fn object() -> Json { plain(.Object, []) }
+
+fn bytes(text: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len())
+    for i in 0..text.len() { out.push(text.byte(i)) }
+    out
+}
+
+fn is_text(a: [u8], want: str) -> bool {
+    if a.len() != want.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != want.byte(i) { return false }
+    }
+    true
+}
+
+// Add a field to an object built here, whose names differ.
+fn put(mut out: Json, name: str, move value: Json) {
+    out.names.push(bytes(name))
+    out.items.push(value)
+}
+
+// The place of a field, or the number of fields.
+fn field_at(v: Json, name: str) -> u64 {
+    for i in 0..v.names.len() {
+        if is_text(v.names[i].view_of(), name) { return i }
+    }
+    v.names.len()
+}
+
+// The length of the UTF-8 character at `at`, or 0 if it is not one, and its
+// code point.
+fn character(s: [u8], at: u64) -> (u64, u32) {
+    let lead = s[at].to_u32()
+    let size = if lead < 0x80 { 1u64 }
+        else if lead >= 0xc2 && lead < 0xe0 { 2 }
+        else if lead >= 0xe0 && lead < 0xf0 { 3 }
+        else if lead >= 0xf0 && lead < 0xf5 { 4 }
+        else { 0 }
+    if size == 0 || size > s.len() - at { return (0, 0) }
+    let code = if size == 1 { lead } else { lead & (0x7fu32 >> size.to_u32()) }
+    for i in 1..size {
+        if (s[at + i] & 0xc0) != 0x80 { return (0, 0) }
+        code = (code << 6) | (s[at + i].to_u32() & 0x3f)
+    }
+    let good = size < 3 || (if size == 3 { code >= 0x800 && (code < 0xd800 || code > 0xdfff) }
+        else { code >= 0x10000 && code <= 0x10ffff })
+    if good { (size, code) } else { (0, 0) }
+}
+
+fn gap(s: [u8], mut at: u64) {
+    while at < s.len() && (s[at] == ' ' || s[at] == '\t' || s[at] == '\n' || s[at] == '\r') { at += 1 }
+}
+
+fn take(s: [u8], mut at: u64, c: u8) -> bool {
+    if at < s.len() && s[at] == c {
+        at += 1
+        return true
+    }
+    false
+}
+
+fn take_word(s: [u8], mut at: u64, word: str) -> bool {
+    if s.len() - at < word.len() { return false }
+    for i in 0..word.len() {
+        if s[at + i] != word.byte(i) { return false }
+    }
+    at += word.len()
+    true
+}
+
+fn digits(s: [u8], mut at: u64) -> u64 fails { BadJson } {
+    let from = at
+    while at < s.len() && s[at] >= '0' && s[at] <= '9' { at += 1 }
+    if at == from { fail .Parse }
+    at - from
+}
+
+fn json_read(s: [u8]) -> Json fails { BadJson } {
+    let at = 0u64
+    let out = value(s, mut at, 0)?
+    gap(s, mut at)
+    if at != s.len() { fail .Parse }
+    out
+}
+
+fn value(s: [u8], mut at: u64, depth: u64) -> Json fails { BadJson } {
+    if depth > 64 { fail .Parse }
+    gap(s, mut at)
+    if take(s, mut at, '{') {
+        let out = object()
+        gap(s, mut at)
+        if take(s, mut at, '}') { return out }
+        let seen: Map<Vec<u8>, u64> = Map.new()
+        while true {
+            gap(s, mut at)
+            if !take(s, mut at, '"') { fail .Parse }
+            let key = quoted_string(s, mut at)?
+            gap(s, mut at)
+            if !take(s, mut at, ':') { fail .Parse }
+            let item = value(s, mut at, depth + 1)?
+            // The last of two equal names wins, in the first one's place.
+            if seen.index_of_slice_opt(key.view_of()) is .Some(_) {
+                out.items[seen.lookup(key.clone()) ?? 0] = item
+            } else {
+                seen.insert(key.clone(), out.names.len())
+                out.names.push(key)
+                out.items.push(item)
+            }
+            gap(s, mut at)
+            if !take(s, mut at, ',') { break }
+        }
+        if !take(s, mut at, '}') { fail .Parse }
+        return out
+    }
+    if take(s, mut at, '[') {
+        let out = array([])
+        gap(s, mut at)
+        if take(s, mut at, ']') { return out }
+        while true {
+            out.items.push(value(s, mut at, depth + 1)?)
+            gap(s, mut at)
+            if !take(s, mut at, ',') { break }
+        }
+        if !take(s, mut at, ']') { fail .Parse }
+        return out
+    }
+    if take(s, mut at, '"') { return string(quoted_string(s, mut at)?) }
+    if take_word(s, mut at, "true") { return boolean(true) }
+    if take_word(s, mut at, "false") { return boolean(false) }
+    if take_word(s, mut at, "null") { return nothing() }
+    let from = at
+    let _sign = take(s, mut at, '-')
+    let zero = at < s.len() && s[at] == '0'
+    if digits(s, mut at)? > 1 && zero { fail .Parse }
+    if take(s, mut at, '.') { let _n = digits(s, mut at)? }
+    if take(s, mut at, 'e') || take(s, mut at, 'E') {
+        if !take(s, mut at, '+') { let _minus = take(s, mut at, '-') }
+        let _n = digits(s, mut at)?
+    }
+    plain(.Number, s[from..at].to_vec())
+}
+
+fn hex(s: [u8], mut at: u64) -> u32 fails { BadJson } {
+    if s.len() - at < 4 { fail .Parse }
+    let code = 0u32
+    for _i in 0..4 {
+        let c = s[at].to_u32()
+        let digit = if c >= '0' && c <= '9' { c - 48 }
+            else if c >= 'a' && c <= 'f' { c - 87 }
+            else if c >= 'A' && c <= 'F' { c - 55 }
+            else { 16u32 }
+        if digit == 16 { fail .Parse }
+        code = code * 16 + digit
+        at += 1
+    }
+    code
+}
+
+fn append_code(mut out: Vec<u8>, c: u32) {
+    if c < 0x80 {
+        out.push(c.to_u8())
+        return
+    }
+    let more = if c < 0x800 { 1u32 } else if c < 0x10000 { 2 } else { 3 }
+    out.push((((0xffu32 << (7 - more)) | (c >> (6 * more))) & 255).to_u8())
+    for i in 0..more { out.push((0x80 | ((c >> (6 * (more - 1 - i))) & 63)).to_u8()) }
+}
+
+// A string after its opening quote.
+fn quoted_string(s: [u8], mut at: u64) -> Vec<u8> fails { BadJson } {
+    let out: Vec<u8> = []
+    while true {
+        if at >= s.len() { fail .Parse }
+        let c = s[at]
+        if c == '"' {
+            at += 1
+            break
+        }
+        if c < 0x20 { fail .Parse }
+        if c != '\\' {
+            let (size, _code) = character(s, at)
+            if size == 0 { fail .Parse }
+            for i in at..at + size { out.push(s[i]) }
+            at += size
+            continue
+        }
+        at += 1
+        if at >= s.len() { fail .Parse }
+        let e = s[at]
+        at += 1
+        if e == '"' || e == '\\' || e == '/' { out.push(e) }
+        else if e == 'b' { out.push(8) }
+        else if e == 'f' { out.push(12) }
+        else if e == 'n' { out.push('\n') }
+        else if e == 'r' { out.push('\r') }
+        else if e == 't' { out.push('\t') }
+        else {
+            if e != 'u' { fail .Parse }
+            let code = hex(s, mut at)?
+            if code >= 0xd800 && code < 0xdc00 && s.len() - at >= 2 && s[at] == '\\' && s[at + 1] == 'u' {
+                let back = at
+                at += 2
+                let low = hex(s, mut at)?
+                if low >= 0xdc00 && low < 0xe000 { code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00) }
+                else { at = back }
+            }
+            append_code(mut out, code)
+        }
+    }
+    out
+}
+
+fn escape(unit: u32, mut out: std.bytes.Bytes) {
+    out.push_str("\\u")
+    for i in 0u32..4u32 { out.push_byte("0123456789abcdef".byte(((unit >> (12 - 4 * i)) & 15).to_u64())) }
+}
+
+// Spelled like Python's json.dumps, with or without ensure_ascii.
+fn write_string(s: [u8], ascii: bool, mut out: std.bytes.Bytes) {
+    out.push_byte('"')
+    let at = 0u64
+    while at < s.len() {
+        let c = s[at]
+        if c == '"' || c == '\\' || c == 8 || c == 12 || c == '\n' || c == '\r' || c == '\t' {
+            out.push_byte('\\')
+            out.push_byte(if c == 8 { 'b' } else if c == 12 { 'f' } else if c == '\n' { 'n' }
+                else if c == '\r' { 'r' } else if c == '\t' { 't' } else { c })
+            at += 1
+            continue
+        }
+        let (size, code) = character(s, at)
+        if size == 0 {
+            // Only a surrogate can be here: everything else is kept valid.
+            if s.len() - at < 3 {
+                escape(0xfffd, mut out)
+                break
+            }
+            escape(((s[at].to_u32() & 15) << 12) | ((s[at + 1].to_u32() & 63) << 6) | (s[at + 2].to_u32() & 63), mut out)
+            at += 3
+            continue
+        }
+        if code < 0x20 || (ascii && code > 0x7f && code < 0x10000) {
+            escape(code, mut out)
+        } else if ascii && code >= 0x10000 {
+            escape(0xd800 + ((code - 0x10000) >> 10), mut out)
+            escape(0xdc00 + ((code - 0x10000) & 0x3ff), mut out)
+        } else {
+            for i in at..at + size { out.push_byte(s[i]) }
+        }
+        at += size
+    }
+    out.push_byte('"')
+}
+
+fn json_write(v: Json, ascii: bool, mut out: std.bytes.Bytes) {
+    if v.kind == .Nothing {
+        out.push_str("null")
+    } else if v.kind == .Text {
+        write_string(v.text.view_of(), ascii, mut out)
+    } else if v.kind == .Array {
+        out.push_byte('[')
+        for i in 0..v.items.len() {
+            if i > 0 { out.push_str(", ") }
+            json_write(v.items[i], ascii, mut out)
+        }
+        out.push_byte(']')
+    } else if v.kind == .Object {
+        out.push_byte('{')
+        for i in 0..v.items.len() {
+            if i > 0 { out.push_str(", ") }
+            write_string(v.names[i].view_of(), ascii, mut out)
+            out.push_str(": ")
+            json_write(v.items[i], ascii, mut out)
+        }
+        out.push_byte('}')
+    } else {
+        out.push_bytes(v.text.view_of())
+    }
+}

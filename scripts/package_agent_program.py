@@ -133,11 +133,13 @@ def check_runs(program: Path, version: str) -> None:
         raise SystemExit(f"not packed: a saved memory was not found again: {reply.strip()[:500]}")
 
 
-def pack(program: Path, name: str, out: Path) -> Path:
+def pack(program: Path, name: str, out: Path, *, executable: str = "teresis-agent",
+         notices: tuple[Path, ...] = ()) -> Path:
     """One folder with the program and licence. The same program always gives the same bytes."""
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as tar:
-        for source, filename, mode in ((program, "teresis-agent", 0o755), (ROOT / "LICENSE", "LICENSE", 0o644)):
+        for source, filename, mode in ((program, executable, 0o755), (ROOT / "LICENSE", "LICENSE", 0o644),
+                                       *((path, path.name, 0o644) for path in notices)):
             data = source.read_bytes()
             entry = tarfile.TarInfo(f"{name}/{filename}")
             entry.size, entry.mode = len(data), mode

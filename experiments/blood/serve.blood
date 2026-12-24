@@ -1,0 +1,239 @@
+namespace inspect
+
+// write as a process that stays open: one command per line of stdin, one line
+// of answer each, and the replayed journal kept in memory between them.
+//   OP REQUEST SESSION EXPECTED TARGET BRANCH [KEY TEXT INPUTS]...
+//   dump
+//   reopen
+// Fields are split by single spaces. REQUEST, SESSION, TARGET, BRANCH, KEY and
+// TEXT are hex, or - for empty. EXPECTED is decimal and INPUTS is - or 1,2.
+
+fn nibble(c: u8) -> u8 fails { Denied } {
+    if c >= '0' && c <= '9' { return c - 48 }
+    if c >= 'a' && c <= 'f' { return c - 87 }
+    fail .Usage
+}
+
+fn unhex(word: [u8]) -> std.bytes.Bytes fails { Denied } {
+    let out = std.bytes.Bytes.new()
+    if word.len() == 1 && word[0] == '-' { return out }
+    if word.len() % 2 != 0 { fail .Usage }
+    for i in 0..word.len() / 2 { out.push_byte(nibble(word[i * 2])? * 16 + nibble(word[i * 2 + 1])?) }
+    out
+}
+
+// The fields of a command line, decoded for encode.
+fn parse(line: [u8]) -> Vec<std.bytes.Bytes> fails { Denied } {
+    let fields: Vec<std.bytes.Bytes> = []
+    let from = 0u64
+    for i in 0..=line.len() {
+        if i < line.len() && line[i] != ' ' { continue }
+        let word = line[from..i]
+        let n = fields.len()
+        // The op, EXPECTED and INPUTS are plain text.
+        if n == 0 || n == 3 || (n >= 6 && (n - 6) % 3 == 2) {
+            let plain = std.bytes.Bytes.new()
+            plain.push_bytes(word)
+            fields.push(move plain)
+        } else {
+            fields.push(unhex(word)?)
+        }
+        from = i + 1
+    }
+    fields
+}
+
+fn put_number(mut out: std.bytes.Bytes, n: u64) {
+    out.push_byte(' ')
+    out.push_u64(n)
+}
+
+fn put_numbers(mut out: std.bytes.Bytes, list: [u64]) {
+    put_number(mut out, list.len())
+    for n in list { put_number(mut out, n) }
+}
+
+fn put_text(mut out: std.bytes.Bytes, s: [u8], a: Span) {
+    out.push_byte(' ')
+    out.push_str(std.enc.hex_str(s[a.start..a.end]))
+}
+
+fn put_name(mut out: std.bytes.Bytes, name: [u8]) {
+    out.push_byte(' ')
+    out.push_str(std.enc.hex_str(name))
+}
+
+fn sorted(set: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for n in set { out.push(n) }
+    out.sort()
+    out
+}
+
+// Everything a later command can depend on, so that a memory and a fresh replay
+// of the same file must print the same line.
+fn describe(j: Journal) -> std.bytes.Bytes {
+    let s = j.data.view_of()
+    let out = std.bytes.Bytes.new()
+    out.push_str("state")
+    for n in [j.revision, j.end, j.state.high, j.state.floor, j.state.dimension, j.state.checkpointed] { put_number(mut out, n) }
+    put_name(mut out, j.state.model.view_of())
+    put_numbers(mut out, j.state.public.view_of())
+    put_numbers(mut out, j.state.owners.view_of())
+    for list in j.state.inputs { put_numbers(mut out, list.view_of()) }
+    for list in j.state.children { put_numbers(mut out, list.view_of()) }
+    for doc in j.state.docs { put_text(mut out, s, doc) }
+    for key in j.state.names { put_name(mut out, key.view_of()) }
+    for b in j.state.branches {
+        out.push_str(" branch")
+        put_name(mut out, b.name.view_of())
+        for n in [b.parent, b.base, b.oldest, b.head] { put_number(mut out, n) }
+        put_number(mut out, if b.merged { 1u64 } else { 0u64 })
+        put_numbers(mut out, b.ids.view_of())
+        put_numbers(mut out, b.revisions.view_of())
+        put_numbers(mut out, b.forked.view_of())
+        for value in b.texts { put_text(mut out, s, value) }
+        let edited = sorted(b.edited.items_view())
+        put_numbers(mut out, edited.view_of())
+        for i in 0..b.live.len() { if b.live[i] { put_number(mut out, i) } }
+        for i in 0..j.state.names.len() {
+            if b.tips.lookup(i) is .Some(tip) {
+                put_number(mut out, i)
+                put_number(mut out, tip)
+            }
+        }
+        for name in b.agents.keys_view() {
+            out.push_byte(' ')
+            out.push_str(std.enc.hex_str(name.view_of()))
+        }
+        put_numbers(mut out, b.sessions.view_of())
+    }
+    put_numbers(mut out, j.state.receipts.view_of())
+    for seen in j.state.seen {
+        out.push_str(" seen")
+        let keys = sorted(seen.keys_view())
+        for key in keys {
+            put_number(mut out, key)
+            put_number(mut out, seen.lookup(key) ?? 0)
+        }
+    }
+    for i in 0..j.state.requests.len() {
+        let name = j.state.requests.keys_view()[i].view_of()
+        out.push_byte(' ')
+        out.push_str(std.enc.hex_str(name))
+        put_number(mut out, j.state.requests.values_view()[i].revision)
+        put_numbers(mut out, j.state.requests.values_view()[i].ids.view_of())
+        put_text(mut out, s, j.state.requests.values_view()[i].body)
+    }
+    out.push_byte('\n')
+    out
+}
+
+fn line_of(text: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(text)
+    out.push_byte('\n')
+    out
+}
+
+fn unlock(j: Journal) needs { std.os.Libc } fails { std.os.Errno } {
+    if j.fd >= 0 { lock(j.fd, 8)? } // LOCK_UN
+}
+
+fn run(mut j: Journal, line: [u8]) -> std.bytes.Bytes needs { std.os.FdAtSys, std.os.Libc, std.sys.FsSys, std.mem.Arena } fails { std.os.Errno, std.Malformed, Denied, Refusal } {
+    let dump = [100u8, 117, 109, 112]
+    if line == dump[0..4] {
+        catch_up(mut j, false)?
+        return describe(j)
+    }
+    let fields = parse(line)?
+    let body = encode(fields)?
+    done_line(append(mut j, body.view_of())?)
+}
+
+// The answer to one line. broken stays set after a failed read, write or flush,
+// or a damaged file, until reopen.
+fn serve_line(mut j: Journal, mut broken: bool, line: [u8]) -> std.bytes.Bytes needs { std.os.FdAtSys, std.os.Libc, std.sys.FsSys } {
+    let reopen = [114u8, 101, 111, 112, 101, 110]
+    if line == reopen[0..6] {
+        forget(mut j)
+        broken = false
+        return line_of("reopened")
+    }
+    if broken { return line_of("broken: reopen first") }
+    provide { std.mem.Arena } {
+        try {
+            let out = run(mut j, line)?
+            unlock(j)?
+            out
+        } catch {
+            // check comes first, so apply finding a fault leaves a state not to trust.
+            Refusal.Invalid => failed(mut j, mut broken, "broken: invalid command"),
+            Refusal.Unsupported => failed(mut j, mut broken, "broken: unsupported journal"),
+            // These are decided before anything changes, so memory stands.
+            Denied.Refused(_) => kept(j, mut broken, "refused: invalid"),
+            Denied.Reused => kept(j, mut broken, "refused: request ID reused with different arguments"),
+            Denied.Expired => kept(j, mut broken, "refused: request expired"),
+            Denied.Usage => line_of("refused: usage"),
+            Denied.Path => failed(mut j, mut broken, "refused: path"),
+            Denied.Damaged => failed(mut j, mut broken, "broken: damaged journal"),
+            Denied.Short => failed(mut j, mut broken, "broken: short read or write"),
+            std.os.Errno { code } => failed(mut j, mut broken, "broken: errno $code"),
+            std.Malformed { .. } => failed(mut j, mut broken, "refused: path"),
+        }
+    }
+}
+
+fn failed(mut j: Journal, mut broken: bool, why: str) -> std.bytes.Bytes needs { std.os.Libc } {
+    forget(mut j)
+    broken = true
+    line_of(why)
+}
+
+fn kept(j: Journal, mut broken: bool, why: str) -> std.bytes.Bytes needs { std.os.Libc } {
+    try { unlock(j)? } catch { std.os.Errno { .. } => broken = true }
+    line_of(why)
+}
+
+fn serve_lines(args: Vec<std.bytes.Bytes>) needs { std.os.FdAtSys, std.os.Libc, std.sys.FsSys } fails { std.os.Errno, std.Malformed, Denied, Refusal } {
+    if args.len() != 2 { fail .Usage }
+    let dir = 0i32
+    provide { std.mem.Arena } { dir = open_dir(args[0].view_of())? }
+    let j = journal(dir, args[1].clone())?
+    let broken = false
+    let pending = std.bytes.Bytes.new()
+    let chunk = [0u8; 65536]
+    while true {
+        let n = 0i64
+        try { n = std.os.FdAtSys.read(0, mut chunk[0..65536])? } catch {
+            std.os.Errno { code } => {
+                interrupted(std.os.Errno { code })?
+                continue
+            }
+        }
+        if n == 0 { break }
+        for i in 0..n.to_u64() {
+            if chunk[i] != '\n' {
+                pending.push_byte(chunk[i])
+                continue
+            }
+            let out = serve_line(mut j, mut broken, pending.view_of())
+            say(1, out.view_of())?
+            pending.clear()
+        }
+    }
+}
+
+pub fn serve_main() -> u8 needs { std.os.FdAtSys, std.os.Libc, std.sys.FsSys, DarwinArgs } {
+    try {
+        let args: Vec<std.bytes.Bytes> = []
+        provide { std.mem.Arena } { args = arguments()? }
+        serve_lines(args)?
+        0u8
+    } catch {
+        Refusal.Invalid | Refusal.Unsupported => denied("error: cannot start", 2),
+        Denied.Usage | Denied.Path | Denied.Reused | Denied.Expired | Denied.Damaged | Denied.Short | Denied.Refused(_) => denied("usage: serve DIR NAME", 2),
+        std.os.Errno { code } => denied("error: system call failed, errno $code", 2),
+        std.Malformed { .. } => denied("refused: path", 1),
+    }
+}

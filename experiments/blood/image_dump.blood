@@ -1,0 +1,355 @@
+namespace inspect
+
+// Every row of a journal's image as text, for verify_image.py. image_reference.cpp
+// prints the same from the C++ reader.
+
+fn row_line(mut out: std.bytes.Bytes, label: str, values: [u64]) {
+    out.push_str(label)
+    for v in values {
+        out.push_byte(' ')
+        out.push_u64(v)
+    }
+}
+
+fn digit_of(n: u8) -> u8 { if n < 10 { n + 48 } else { n + 87 } }
+
+fn hex_word(mut out: std.bytes.Bytes, word: [u8]) {
+    out.push_byte(' ')
+    for c in word {
+        out.push_byte(digit_of(c >> 4))
+        out.push_byte(digit_of(c & 15))
+    }
+}
+
+fn id_list(mut out: std.bytes.Bytes, rows: [u8]) {
+    for i in 0..rows.len() / 4 {
+        out.push_byte(' ')
+        out.push_u64(half(rows, i * 4))
+    }
+}
+
+fn dump_docs(s: [u8], image: Image, mut out: std.bytes.Bytes) fails { Refusal } {
+    let docs = row_count(image, DOCS, DOC_ROW)
+    let rows = s[image.parts[DOCS].start..image.parts[DOCS].end]
+    let children = row_count(image, CHILDREN, 4)
+    for i in 0..docs {
+        let row = rows[i * DOC_ROW..(i + 1) * DOC_ROW]
+        row_line(mut out, "doc", [long(row, 0), half(row, 8), half(row, 12), half(row, 16), half(row, 20)])
+        let key = slice(s, image, STRINGS, 1, long(row, 32), half(row, 24))?
+        hex_word(mut out, s[key.start..key.end])
+        out.push_str(" inputs")
+        let used = slice(s, image, INPUTS, 4, half(row, 28), half(row, 40))?
+        id_list(mut out, s[used.start..used.end])
+        let first = half(row, 44)
+        let next = if i + 1 < docs { half(rows, (i + 1) * DOC_ROW + 44) } else { children }
+        need(next >= first)?
+        out.push_str(" children")
+        let below = slice(s, image, CHILDREN, 4, first, next - first)?
+        id_list(mut out, s[below.start..below.end])
+        out.push_byte('\n')
+    }
+}
+
+fn dump_terms(s: [u8], image: Image, mut out: std.bytes.Bytes) fails { Refusal } {
+    let terms = row_count(image, TERMS, TERM_ROW)
+    let rows = s[image.parts[TERMS].start..image.parts[TERMS].end]
+    for t in 0..terms {
+        let row = rows[t * TERM_ROW..(t + 1) * TERM_ROW]
+        let word_at = named(s, image, row, 0)?
+        let word = s[word_at.start..word_at.end]
+        row_line(mut out, "term", [find_row(s, image, TERMS, TERM_ROW, TERM_SLOTS, word, 0, 0)?])
+        hex_word(mut out, word)
+        let blocks_at = slice(s, image, BLOCKS, 16, long(row, 16), half(row, 32))?
+        let blocks = s[blocks_at.start..blocks_at.end]
+        let wide = half(row, 36) != 0
+        let base = long(row, 24)
+        for b in 0..blocks.len() / 16 {
+            let mask = long(blocks, b * 16)
+            let index = half(blocks, b * 16 + 8)
+            let at = base + half(blocks, b * 16 + 12)
+            while mask != 0 {
+                let id = index * 64 + std.u64.trailing_zeros(mask)
+                let held = if wide { slice(s, image, WIDE, 4, at, 1)? } else { slice(s, image, NARROW, 1, at, 1)? }
+                let tf = if wide { half(s[held.start..held.end], 0) } else { s[held.start].to_u64() }
+                row_line(mut out, "", [id, tf])
+                mask &= mask - 1
+                at += 1
+            }
+        }
+        out.push_byte('\n')
+    }
+    let forms = row_count(image, FORMS, 32)
+    let form_rows = s[image.parts[FORMS].start..image.parts[FORMS].end]
+    for f in 0..forms {
+        let row = form_rows[f * 32..(f + 1) * 32]
+        let stem_at = named(s, image, row, 0)?
+        let stem = s[stem_at.start..stem_at.end]
+        row_line(mut out, "form", [find_row(s, image, FORMS, 32, FORM_SLOTS, stem, 0, 0)?])
+        hex_word(mut out, stem)
+        let at14 = slice(s, image, FORM_TERMS, 4, long(row, 16), half(row, 24))?
+        id_list(mut out, s[at14.start..at14.end])
+        out.push_byte('\n')
+    }
+}
+
+fn dump_branches(s: [u8], image: Image, mut out: std.bytes.Bytes) fails { Refusal } {
+    let rows = s[image.parts[BRANCHES].start..image.parts[BRANCHES].end]
+    let pages = s[image.parts[PAGES].start..image.parts[PAGES].end]
+    for b in 0..row_count(image, BRANCHES, BRANCH_ROW) {
+        let row = rows[b * BRANCH_ROW..(b + 1) * BRANCH_ROW]
+        row_line(mut out, "branch", [long(row, 16), half(row, 104), half(row, 108), half(row, 112), long(row, 72), long(row, 80)])
+        let at15 = named(s, image, row, 0)?
+        hex_word(mut out, s[at15.start..at15.end])
+        out.push_str("\nlog")
+        let at16 = slice(s, image, LOG, 16, long(row, 24), long(row, 40))?
+        let log = s[at16.start..at16.end]
+        for i in 0..log.len() / 16 { row_line(mut out, "", [long(log, i * 16), long(log, i * 16 + 8)]) }
+        out.push_str("\nchanges")
+        let at17 = slice(s, image, CHANGES, 4, long(row, 32), long(row, 48))?
+        id_list(mut out, s[at17.start..at17.end])
+        out.push_str("\nlive")
+        let at18 = slice(s, image, DIRECTORY, 4, long(row, 56), long(row, 64))?
+        let directory = s[at18.start..at18.end]
+        for w in 0..long(row, 72) {
+            let page = half(directory, (w / 32) * 4)
+            need(page <= row_count(image, PAGES, 256))?
+            row_line(mut out, "", [if page == 0 { 0 } else { long(pages, (page - 1) * 256 + (w % 32) * 8) }])
+        }
+        out.push_byte('\n')
+        let at19 = slice(s, image, KEYS, 32, long(row, 88), long(row, 96))?
+        let keys = s[at19.start..at19.end]
+        for k in 0..keys.len() / 32 {
+            let entry = keys[k * 32..(k + 1) * 32]
+            let at20 = named(s, image, entry, 0)?
+            let key = s[at20.start..at20.end]
+            row_line(mut out, "key", [find_row(s, image, KEYS, 32, KEY_SLOTS, key, 28, b)?, half(entry, 28)])
+            hex_word(mut out, key)
+            let at21 = slice(s, image, HISTORY, 16, long(entry, 16), half(entry, 24))?
+            let history = s[at21.start..at21.end]
+            for v in 0..history.len() / 16 { row_line(mut out, "", [long(history, v * 16), half(history, v * 16 + 8)]) }
+            out.push_byte('\n')
+        }
+    }
+}
+
+fn dump_rest(s: [u8], image: Image, mut out: std.bytes.Bytes) fails { Refusal } {
+    let sessions = s[image.parts[SESSIONS].start..image.parts[SESSIONS].end]
+    for i in 0..row_count(image, SESSIONS, 56) {
+        let row = sessions[i * 56..(i + 1) * 56]
+        row_line(mut out, "session", [long(row, 32)])
+        let at22 = named(s, image, row, 0)?
+        hex_word(mut out, s[at22.start..at22.end])
+        let at23 = named(s, image, row, 16)?
+        hex_word(mut out, s[at23.start..at23.end])
+        let at24 = slice(s, image, SEEN, 16, long(row, 40), long(row, 48))?
+        let seen = s[at24.start..at24.end]
+        for k in 0..seen.len() / 16 {
+            let entry = seen[k * 16..(k + 1) * 16]
+            let at25 = named(s, image, entry, 0)?
+            hex_word(mut out, s[at25.start..at25.end])
+            row_line(mut out, "", [half(entry, 12)])
+        }
+        out.push_byte('\n')
+    }
+    let requests = s[image.parts[REQUESTS].start..image.parts[REQUESTS].end]
+    for i in 0..row_count(image, REQUESTS, 56) {
+        let row = requests[i * 56..(i + 1) * 56]
+        let at26 = named(s, image, row, 0)?
+        let name = s[at26.start..at26.end]
+        row_line(mut out, "request", [find_row(s, image, REQUESTS, 56, REQUEST_SLOTS, name, 0, 0)?, long(row, 16),
+            long(row, 24), long(row, 32), half(row, 52)])
+        hex_word(mut out, name)
+        let at27 = slice(s, image, REQUEST_IDS, 4, long(row, 40), half(row, 48))?
+        id_list(mut out, s[at27.start..at27.end])
+        out.push_byte('\n')
+    }
+    let events = s[image.parts[EVENTS].start..image.parts[EVENTS].end]
+    for i in 0..row_count(image, EVENTS, 24) {
+        row_line(mut out, "event", [long(events, i * 24)])
+        let at28 = slice(s, image, MEMBERS, 4, long(events, i * 24 + 8), long(events, i * 24 + 16))?
+        id_list(mut out, s[at28.start..at28.end])
+        out.push_byte('\n')
+    }
+    let names = s[image.parts[WORK_KEYS].start..image.parts[WORK_KEYS].end]
+    for i in 0..row_count(image, WORK_KEYS, 16) {
+        let entry = names[i * 16..(i + 1) * 16]
+        row_line(mut out, "work", [half(entry, 12)])
+        let at29 = named(s, image, entry, 0)?
+        hex_word(mut out, s[at29.start..at29.end])
+        out.push_byte('\n')
+    }
+}
+
+fn dump_image(s: [u8], image: Image, mut out: std.bytes.Bytes) -> bool {
+    for p in VECTORS..PARTS {
+        if !sound(s, image, p) { return false }
+    }
+    try {
+        row_line(mut out, "image", [image.end, image.sequence, image.floor, image.high, image.dimension, image.checkpointed])
+        let at30 = slice(s, image, STRINGS, 1, image.model.start, image.model.end - image.model.start)?
+        hex_word(mut out, s[at30.start..at30.end])
+        out.push_byte('\n')
+        dump_docs(s, image, mut out)?
+        out.push_str("lengths")
+        id_list(mut out, s[image.parts[LENGTHS].start..image.parts[LENGTHS].end])
+        out.push_str("\nordinals")
+        id_list(mut out, s[image.parts[ORDINALS].start..image.parts[ORDINALS].end])
+        out.push_str("\ninverses")
+        id_list(mut out, s[image.parts[INVERSES].start..image.parts[INVERSES].end])
+        row_line(mut out, "\nvectors", [crc(s[image.parts[VECTORS].start..image.parts[VECTORS].end])])
+        out.push_byte('\n')
+        dump_terms(s, image, mut out)?
+        dump_branches(s, image, mut out)?
+        dump_rest(s, image, mut out)?
+    } catch {
+        Refusal.Invalid | Refusal.Unsupported => return false,
+    }
+    true
+}
+
+// A state as text that does not depend on the order of its slots, sessions or
+// requests, so that one from an image compares with one replayed.
+fn canon(s: [u8], state: State) -> std.bytes.Bytes {
+    let lines: Vec<std.bytes.Bytes> = []
+    let line = std.bytes.Bytes.new()
+    row_line(mut line, "state", [state.high, state.floor, state.dimension, state.checkpointed])
+    hex_word(mut line, state.model.view_of())
+    lines.push(line)
+    for n in 0..state.public.len() {
+        let line = std.bytes.Bytes.new()
+        row_line(mut line, "record", [n, state.public[n], state.identity[n]])
+        hex_word(mut line, state.names[state.owners[n]].view_of())
+        hex_word(mut line, s[state.docs[n].start..state.docs[n].end])
+        for i in state.inputs[n] { row_line(mut line, "", [i]) }
+        line.push_str(" below")
+        for i in state.children[n] { row_line(mut line, "", [i]) }
+        lines.push(line)
+    }
+    for b in 0..state.branches.len() {
+        let branch = state.branches[b]
+        let line = std.bytes.Bytes.new()
+        // Not base: C++ keeps the parent's last revision before the fork and a
+        // replay the fork's own, and the parent has nothing in between.
+        row_line(mut line, "branch", [b, branch.parent, branch.oldest, branch.head,
+            if branch.merged { 1u64 } else { 0 }])
+        hex_word(mut line, branch.name.view_of())
+        line.push_str(" live")
+        for i in 0..branch.live.len() { if branch.live[i] { row_line(mut line, "", [i]) } }
+        for r in 0..state.history[b].len() {
+            let row = state.history[b][r]
+            line.push_str(" at")
+            row_line(mut line, "", [row.revision])
+            // Nothing undoes a log's first row: an older revision is refused.
+            if r == 0 { continue }
+            let toggled = row.toggled.clone()
+            toggled.sort_by { x, y => x.cmp(y) }
+            for n in toggled { row_line(mut line, "", [n]) }
+        }
+        lines.push(line)
+        for i in 0..state.names.len() {
+            let edited = branch.child && branch.edited.contains(i)
+            let forked = if branch.child { branch.forked[i] } else { 0 }
+            if branch.ids[i] == 0 && forked == 0 && !edited { continue }
+            let line = std.bytes.Bytes.new()
+            row_line(mut line, "key", [b, branch.ids[i], branch.revisions[i], forked, if edited { 1u64 } else { 0 }])
+            if edited { row_line(mut line, "", [branch.tips.lookup(i) ?? branch.ids[i]]) }
+            hex_word(mut line, state.names[i].view_of())
+            lines.push(line)
+        }
+        for agent in branch.agents.keys_view() {
+            let who = branch.sessions[branch.agents.lookup(agent.clone()) ?? 0]
+            let line = std.bytes.Bytes.new()
+            row_line(mut line, "session", [b, state.receipts[who]])
+            hex_word(mut line, agent.view_of())
+            let seen: Vec<std.bytes.Bytes> = []
+            for i in state.seen[who].keys_view() {
+                let one = std.bytes.Bytes.new()
+                hex_word(mut one, state.names[i].view_of())
+                row_line(mut one, "", [state.seen[who].lookup(i) ?? 0])
+                seen.push(one)
+            }
+            seen.sort_by { x, y => x.view_of().cmp(y.view_of()) }
+            for one in seen { line.push_bytes(one.view_of()) }
+            lines.push(line)
+        }
+    }
+    for name in state.requests.keys_view() {
+        let at = state.requests.index_of_slice_opt(name.view_of()) ?? 0
+        let done = state.requests.values_view()[at]
+        let line = std.bytes.Bytes.new()
+        row_line(mut line, "request", [done.revision, done.body.start, done.body.end])
+        hex_word(mut line, name.view_of())
+        for id in done.ids { row_line(mut line, "", [id]) }
+        lines.push(line)
+    }
+    for action in state.actions {
+        let line = std.bytes.Bytes.new()
+        row_line(mut line, "work", [action.revision])
+        for m in action.members {
+            row_line(mut line, "", [m.identity])
+            hex_word(mut line, state.names[m.slot].view_of())
+        }
+        lines.push(line)
+    }
+    lines.sort_by { x, y => x.view_of().cmp(y.view_of()) }
+    let out = std.bytes.Bytes.new()
+    for line in lines {
+        out.push_bytes(line.view_of())
+        out.push_byte('\n')
+    }
+    out
+}
+
+// The state taken from the image and followed to the end of the journal, or
+// that of a full replay.
+fn state_dump(path: [u8], s: [u8], restored: bool, mut out: std.bytes.Bytes)
+    needs { std.os.FdAtSys, std.os.Libc, std.mem.Arena }
+{
+    try {
+        if restored {
+            match move image_index(path, s) {
+                .None => out.push_str("unusable\n"),
+                .Some(found) => {
+                    let (held, image) = move found
+                    let state = state_from_image(held.view_of(), image)?
+                    let _end = follow(s, image.end, image.sequence, true, mut state)?
+                    out.push_bytes(canon(s, state).view_of())
+                }
+            }
+        } else {
+            let loaded = load(s)?
+            out.push_bytes(canon(s, loaded.state).view_of())
+        }
+    } catch {
+        Refusal.Invalid | Refusal.Unsupported => out.push_str("unusable\n"),
+    }
+}
+
+pub fn image_main() -> u8 needs { std.os.FdAtSys, std.os.Libc, std.mem.Arena, DarwinArgs } fails { std.os.Errno, std.Malformed, Denied } {
+    let args = platform_arguments()?
+    let journal: Vec<u8> = []
+    let fd = open_at(std.os.AT_FDCWD, args[0].view_of(), std.os.O_RDONLY)?
+    let st = std.sys.zero_stat()
+    std.os.FdAtSys.fstat(fd, mut st)?
+    read_to(fd, std.sys.stat_size(st).to_u64(), mut journal)?
+    close(fd)
+    let out = std.bytes.Bytes.new()
+    if args.len() > 1 {
+        state_dump(args[0].view_of(), journal.view_of(), args[1][0] == 'i', mut out)
+        std.os.write_raw_all(1, out.view_of())?
+        return 0
+    }
+    match move open_image(args[0].view_of(), journal.view_of()) {
+        .None => out.push_str("unusable\n"),
+        .Some(mapped) => {
+            let Mapped { map, image } = move mapped
+            if !dump_image(map.view_of(), image, mut out) {
+                out.clear()
+                out.push_str("unusable\n")
+            }
+            unmap(move map)
+        }
+    }
+    std.os.write_raw_all(1, out.view_of())?
+    0
+}

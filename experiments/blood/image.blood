@@ -1,0 +1,386 @@
+namespace inspect
+
+// The index image native/agent keeps beside a journal, mapped and read in
+// place. The layout is native/agent/image.h. The journal stays the only source
+// of truth: a missing, stale, damaged or foreign image is left unused.
+
+// The parts, in the order Part lists them. Those from VECTORS on are summed
+// only by the first reader that scans them.
+const STRINGS: u64 = 0
+const DOCS: u64 = 1
+const INPUTS: u64 = 2
+const CHILDREN: u64 = 3
+const LENGTHS: u64 = 4
+const ORDINALS: u64 = 5
+const INVERSES: u64 = 6
+const TERMS: u64 = 7
+const TERM_SLOTS: u64 = 8
+const FORMS: u64 = 9
+const FORM_SLOTS: u64 = 10
+const FORM_TERMS: u64 = 11
+const BRANCHES: u64 = 12
+const LOG: u64 = 13
+const CHANGES: u64 = 14
+const DIRECTORY: u64 = 15
+const PAGES: u64 = 16
+const KEYS: u64 = 17
+const KEY_SLOTS: u64 = 18
+const HISTORY: u64 = 19
+const SESSIONS: u64 = 20
+const SEEN: u64 = 21
+const REQUESTS: u64 = 22
+const REQUEST_SLOTS: u64 = 23
+const REQUEST_IDS: u64 = 24
+const EVENTS: u64 = 25
+const MEMBERS: u64 = 26
+const WORK_KEYS: u64 = 27
+const VECTORS: u64 = 28
+const BLOCKS: u64 = 29
+const NARROW: u64 = 30
+const WIDE: u64 = 31
+const PARTS: u64 = 32
+
+// Bytes of one row, and of the header with its own checksum last.
+const DOC_ROW: u64 = 48
+const TERM_ROW: u64 = 40
+const BRANCH_ROW: u64 = 120
+const HEADER_BYTES: u64 = 1128
+
+// An accepted image and its mapping. The bytes are passed beside the Image.
+linear struct Mapped { map: std.ReadMap, image: Image }
+
+struct Image {
+    parts: Vec<Span>,
+    sums: Vec<u64>,
+    end: u64,
+    sequence: u64,
+    floor: u64,
+    high: u64,
+    dimension: u64,
+    checkpointed: u64,
+    model: Span,
+}
+
+fn half(s: [u8], at: u64) -> u64 { std.bytes.load_u32_le(s, at).to_u64() }
+
+fn long(s: [u8], at: u64) -> u64 { std.bytes.load_u64_le(s, at) }
+
+// hash in image.h.
+fn image_hash(s: [u8], seed: u64) -> u64 {
+    let h = 1469598103934665603u64 ^ std.u64.wrapping_mul(seed, 0x9E3779B97F4A7C15u64)
+    for c in s { h = std.u64.wrapping_mul(h ^ c.to_u64(), 1099511628211u64) }
+    h ^= h >> 32
+    h = std.u64.wrapping_mul(h, 0xD6E8FEB86659FD93u64)
+    h ^ (h >> 32)
+}
+
+// Large parts are summed in 1 MiB chunks, and then the list of sums.
+fn image_sum(s: [u8]) -> u64 {
+    let sums = std.bytes.Bytes.new()
+    let at = 0u64
+    while at < s.len() {
+        let to = std.num.min(at + 1048576, s.len())
+        sums.push_u32_le(std.hash.crc32c(s[at..to]))
+        at = to
+    }
+    crc(sums.view_of())
+}
+
+fn sound(s: [u8], image: Image, p: u64) -> bool { image_sum(s[image.parts[p].start..image.parts[p].end]) == image.sums[p] }
+
+fn row_count(image: Image, p: u64, size: u64) -> u64 { (image.parts[p].end - image.parts[p].start) / size }
+
+// Where rows first..first+count of a part are, or damage.
+fn slice(s: [u8], image: Image, p: u64, size: u64, first: u64, count: u64) -> Span fails { Refusal } {
+    let all = row_count(image, p, size)
+    need(first <= all && count <= all - first)?
+    let from = image.parts[p].start + first * size
+    Span { start: from, end: from + count * size }
+}
+
+// Where the string a Str at this place of a row names is.
+fn named(s: [u8], image: Image, row: [u8], at: u64) -> Span fails { Refusal } {
+    slice(s, image, STRINGS, 1, long(row, at), half(row, at + 8))?
+}
+
+// The row of a table that a hash index leads to, as Image::find, or the number
+// of rows. word_at is where each row's Str is, and branch_at its branch or 0.
+fn find_row(s: [u8], image: Image, table: u64, size: u64, index: u64, word: [u8], branch_at: u64, branch: u64) -> u64 fails { Refusal } {
+    let slots = row_count(image, index, 4)
+    let rows = row_count(image, table, size)
+    if slots == 0 { return rows }
+    need((slots & (slots - 1)) == 0)?
+    let table_bytes = s[image.parts[table].start..image.parts[table].end]
+    let slot_bytes = s[image.parts[index].start..image.parts[index].end]
+    let at = image_hash(word, branch) & (slots - 1)
+    for _probe in 0..slots {
+        let n = half(slot_bytes, at * 4)
+        if n == 0 { return rows }
+        need(n <= rows)?
+        let row = table_bytes[(n - 1) * size..n * size]
+        let at1 = named(s, image, row, 0)?
+        if (branch_at == 0 || half(row, branch_at) == branch) && s[at1.start..at1.end].cmp(word) == Ordering.Equal {
+            return n - 1
+        }
+        at = (at + 1) & (slots - 1)
+    }
+    rows
+}
+
+// Journal::resume and the checks of attach_image: the journal is the one this
+// image was made from, and the parts agree with each other.
+fn covers(s: [u8], image: Image, header: [u8], journal: [u8]) -> bool fails { Refusal } {
+    let marks = long(header, 72)
+    if image.end > journal.len() || image.end < 40 || image.sequence == 0 { return false }
+    for i in 0..marks {
+        let at = long(header, 80 + i * 16)
+        if at < 8 || at > image.end - 32 || crc(journal[at..at + 32]) != long(header, 88 + i * 16) { return false }
+    }
+    if journal[image.end - 8..image.end].cmp("COMMIT08") != Ordering.Equal { return false }
+    let docs = row_count(image, DOCS, DOC_ROW)
+    let vectors = row_count(image, ORDINALS, 4)
+    // Lengths are one-based, with slot 0 unused.
+    if row_count(image, LENGTHS, 4) != docs + 1 || row_count(image, INVERSES, 4) != vectors || image.high < docs { return false }
+    if row_count(image, VECTORS, 1) != vectors * image.dimension { return false }
+    let branches = row_count(image, BRANCHES, BRANCH_ROW)
+    let rows = s[image.parts[BRANCHES].start..image.parts[BRANCHES].end]
+    for i in 0..branches {
+        let row = rows[i * BRANCH_ROW..(i + 1) * BRANCH_ROW]
+        let at2 = named(s, image, row, 0)?
+        let _name = s[at2.start..at2.end]
+        let at3 = slice(s, image, LOG, 16, long(row, 24), long(row, 40))?
+        let _log = s[at3.start..at3.end]
+        let at4 = slice(s, image, CHANGES, 4, long(row, 32), long(row, 48))?
+        let _changes = s[at4.start..at4.end]
+        let at5 = slice(s, image, DIRECTORY, 4, long(row, 56), long(row, 64))?
+        let pages = s[at5.start..at5.end]
+        let words = long(row, 72)
+        if long(row, 40) == 0 || words > docs / 64 + 1 || (words + 31) / 32 > long(row, 64) { return false }
+        for p in 0..long(row, 64) { need(half(pages, p * 4) <= row_count(image, PAGES, 256))? }
+        if half(row, 104) > branches { return false }
+    }
+    true
+}
+
+// The header's own checks, as Image::open, leaving the parts in image.
+fn accepted(s: [u8], mut image: Image, journal: [u8]) -> bool fails { Refusal } {
+    let size = s.len()
+    if size < 4096 { return false }
+    let header = s[0..HEADER_BYTES].to_vec()
+    for i in HEADER_BYTES - 8..HEADER_BYTES { header[i] = 0u8 }
+    if s[0..8].cmp("TRIX0002") != Ordering.Equal || crc(header.view_of()) != long(s, HEADER_BYTES - 8) { return false }
+    let marks = long(s, 72)
+    if long(s, 8) != size || marks == 0 || marks > 17 { return false }
+    for p in 0..PARTS {
+        let at = 352 + p * 24
+        let offset = long(s, at)
+        let bytes = long(s, at + 8)
+        if offset % 64 != 0 || offset > size || bytes > size - offset { return false }
+        image.parts.push(Span { start: offset, end: offset + bytes })
+        image.sums.push(long(s, at + 16))
+    }
+    for p in 0..VECTORS {
+        if !sound(s, image, p) { return false }
+    }
+    image.end = long(s, 16)
+    image.sequence = long(s, 24)
+    image.floor = long(s, 32)
+    image.high = half(s, 40)
+    image.dimension = half(s, 44)
+    image.checkpointed = half(s, 48)
+    let model = Span { start: long(s, 56), end: long(s, 56) + half(s, 64) }
+    if model.end > image.parts[STRINGS].end - image.parts[STRINGS].start { return false }
+    image.model = model
+    covers(s, image, header.view_of(), journal)?
+}
+
+// The image beside a journal whose committed bytes are given, if it is usable.
+fn open_image(journal_path: [u8], journal: [u8]) -> Option<Mapped> needs { std.os.FdAtSys, std.os.Libc, std.mem.Arena } {
+    let path = journal_path.to_vec()
+    for c in bytes("-index") { path.push(c) }
+    try {
+        let fd = open_at(std.os.AT_FDCWD, path.view_of(), std.os.O_RDONLY | platform_no_follow())?
+        let st = std.sys.zero_stat()
+        std.os.FdAtSys.fstat(fd, mut st)?
+        close(fd)
+        let size = std.sys.stat_size(st).to_u64()
+        // The open above refuses a symbolic link; only a regular file is mapped.
+        if (std.sys.stat_mode(st).to_u64() & 61440) != 32768 || size < 4096 { return .None }
+        let map = std.os.mmap_ro_bytes(path.view_of())?
+        let image = Image {
+            parts: [], sums: [], end: 0, sequence: 0, floor: 0, high: 0, dimension: 0, checkpointed: 0,
+            model: Span { start: 0, end: 0 },
+        }
+        let usable = false
+        try { usable = accepted(map.view_of(), mut image, journal)? } catch {
+            Refusal.Invalid | Refusal.Unsupported => {}
+        }
+        if usable { return .Some(Mapped { map, image }) }
+        unmap(move map)
+    } catch {
+        std.os.Errno { .. } | std.Malformed { .. } => {}
+    }
+    .None
+}
+
+fn unmap(move map: std.ReadMap) needs { std.os.Libc } {
+    try { map.close()? } catch { std.os.Errno { .. } => {} }
+}
+
+// The index an image holds, for the in-memory index to sit on: terms
+// 0..base_terms - 1, whose records are numbered from 1.
+
+// Every place the accessors below follow is inside its part, so that they need
+// no checks of their own. A part summed by the first scan is summed here.
+fn indexed(s: [u8], image: Image) -> bool fails { Refusal } {
+    for p in BLOCKS..PARTS {
+        if !sound(s, image, p) { return false }
+    }
+    let terms = row_count(image, TERMS, TERM_ROW)
+    let docs = row_count(image, DOCS, DOC_ROW)
+    let rows = s[image.parts[TERMS].start..image.parts[TERMS].end]
+    // One posting count per record in each of the two parts, and where the
+    // blocks are: looked up once, as there are many blocks.
+    let blocks = image.parts[BLOCKS]
+    let block_count = row_count(image, BLOCKS, 16)
+    let narrow = row_count(image, NARROW, 1)
+    let wide_counts = row_count(image, WIDE, 4)
+    for t in 0..terms {
+        let row = rows[t * TERM_ROW..(t + 1) * TERM_ROW]
+        let _word = named(s, image, row, 0)?
+        let first = long(row, 16)
+        let n = half(row, 32)
+        need(first <= block_count && n <= block_count - first)?
+        let base = long(row, 24)
+        let held = if half(row, 36) != 0 { wide_counts } else { narrow }
+        need(base <= held)?
+        for b in first..first + n {
+            let block = s[blocks.start + b * 16..blocks.start + b * 16 + 16]
+            let mask = long(block, 0)
+            need(mask != 0)?
+            let from = half(block, 8) * 64
+            need(from + std.u64.trailing_zeros(mask) >= 1 && from + 63 - std.u64.leading_zeros(mask) <= docs)?
+            need(half(block, 12) + std.u64.popcount(mask) <= held - base)?
+        }
+    }
+    let forms = row_count(image, FORMS, 32)
+    let form_rows = s[image.parts[FORMS].start..image.parts[FORMS].end]
+    for f in 0..forms {
+        let row = form_rows[f * 32..(f + 1) * 32]
+        let _stem = named(s, image, row, 0)?
+        let at = slice(s, image, FORM_TERMS, 4, long(row, 16), half(row, 24))?
+        for i in 0..half(row, 24) { need(half(s, at.start + i * 4) < terms)? }
+    }
+    let probes = [(TERM_SLOTS, terms), (FORM_SLOTS, forms)]
+    for i in 0..2u64 {
+        let (index, held) = probes[i]
+        let slots = row_count(image, index, 4)
+        need((slots & std.u64.wrapping_sub(slots, 1)) == 0)?
+        for at in 0..slots { need(half(s, image.parts[index].start + at * 4) <= held)? }
+    }
+    true
+}
+
+// The image's bytes and layout, when its index can be used for this journal.
+// Copied out of the mapping, so that the index owns them.
+fn image_index(journal_path: [u8], journal: [u8]) -> Option<(Vec<u8>, Image)> needs { std.os.FdAtSys, std.os.Libc, std.mem.Arena } {
+    match move open_image(journal_path, journal) {
+        .None => return .None,
+        .Some(mapped) => {
+            let Mapped { map, image } = move mapped
+            let usable = false
+            try { usable = indexed(map.view_of(), image)? } catch {
+                Refusal.Invalid | Refusal.Unsupported => {}
+            }
+            let copy = std.bytes.Bytes.with_capacity(if usable { map.view_of().len() } else { 0 })
+            if usable { copy.push_bytes(map.view_of()) }
+            let held = copy.into_vec()
+            unmap(move map)
+            if usable { return .Some((held, image)) }
+        }
+    }
+    .None
+}
+
+fn base_term(corpus: Corpus, word: [u8]) -> Option<u64> {
+    if corpus.base_terms == 0 { return .None }
+    try {
+        let t = find_row(corpus.held.view_of(), corpus.image, TERMS, TERM_ROW, TERM_SLOTS, word, 0, 0)?
+        if t < corpus.base_terms { return .Some(t) }
+    } catch {
+        Refusal.Invalid | Refusal.Unsupported => {}
+    }
+    .None
+}
+
+// Every posting of a term, in record order: the image's, walked where they lie,
+// then those added since. f has one call, so that it can be inlined.
+@inline
+fn each_posting(corpus: Corpus, term: u64, f: (u64, u64) -> ()) {
+    let s = corpus.held.view_of()
+    let block = 0u64
+    let end = 0u64
+    let counts = 0u64
+    let width = 1u64
+    if term < corpus.base_terms {
+        let row = corpus.image.parts[TERMS].start + term * TERM_ROW
+        block = corpus.image.parts[BLOCKS].start + long(s, row + 16) * 16
+        end = block + half(s, row + 32) * 16
+        let wide = half(s, row + 36) != 0
+        width = if wide { 4u64 } else { 1 }
+        counts = corpus.image.parts[if wide { WIDE } else { NARROW }].start + long(s, row + 24) * width
+    }
+    let mask = 0u64
+    let first = 0u64
+    let at = 0u64
+    let added = 0u64
+    while true {
+        while mask == 0 && block != end {
+            mask = long(s, block)
+            first = half(s, block + 8) * 64
+            at = counts + half(s, block + 12) * width
+            block += 16
+        }
+        let doc = 0u64
+        let times = 0u64
+        if mask != 0 {
+            doc = first + std.u64.trailing_zeros(mask) - 1
+            times = if width == 4 { half(s, at) } else { s[at].to_u64() }
+            mask &= mask - 1
+            at += width
+        } else {
+            if added == corpus.postings[term].len() { break }
+            doc = corpus.postings[term][added].doc
+            times = corpus.postings[term][added].count
+            added += 1
+        }
+        f(doc, times)
+    }
+}
+
+// The image's words that share a stem.
+fn base_spellings(corpus: Corpus, stem: [u8], mut out: Vec<u64>) {
+    if corpus.base_terms == 0 { return }
+    let s = corpus.held.view_of()
+    let image = corpus.image
+    try {
+        let f = find_row(s, image, FORMS, 32, FORM_SLOTS, stem, 0, 0)?
+        if f < row_count(image, FORMS, 32) {
+            let row = image.parts[FORMS].start + f * 32
+            let terms = image.parts[FORM_TERMS].start + long(s, row + 16) * 4
+            for i in 0..half(s, row + 24) { out.push(half(s, terms + i * 4)) }
+        }
+    } catch {
+        Refusal.Invalid | Refusal.Unsupported => {}
+    }
+}
+
+// Every word that shares a stem, from the image and since.
+fn spellings_of(corpus: Corpus, stem: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    base_spellings(corpus, stem, mut out)
+    if corpus.spellings.index_of_slice_opt(stem) is .Some(at) {
+        for term in corpus.spelled[at] { out.push(term) }
+    }
+    out
+}
