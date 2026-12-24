@@ -1102,8 +1102,16 @@ void Store::Impl::restore(Bytes body, off_t offset) {
         b.merged = in.small();
         for (auto m = in.number(); m; --m) in.text();
         for (auto m = in.number(); m; --m) {
-            auto& versions = b.keys[in.text()];
-            while (auto rev = in.number()) versions.emplace_back(rev, in.small());
+            const auto item = in.text();
+            auto& versions = b.keys[item];
+            while (auto rev = in.number()) {
+                const auto id = in.small();
+                // Compaction may drop an old record, but never lists another key's.
+                const auto local = ordinal(id);
+                if (id > high || (local && key(local) != item)) corrupt();
+                versions.emplace_back(rev, id);
+            }
+            if (versions.empty()) corrupt();
         }
         b.log = {};
         for (auto m = in.number(); m; --m) {
