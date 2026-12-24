@@ -908,6 +908,39 @@ class RecallNextLineTests(unittest.TestCase):
                 scores = [h.score for h in db.recall("zebra", k=30)]
                 self.assertEqual(scores, sorted(scores, reverse=True))
 
+    def test_context_keeps_the_best_whole_and_then_only_the_users_words(self):
+        with tempfile.TemporaryDirectory() as folder, AgentStore(Path(folder, "c.agent")) as store:
+            chat = [Entry(f"chat{n}/1", f"user: tomato note {n}\nassistant: long tomato reply {n}") for n in range(30)]
+            other = [Entry(f"reply{n}/1", f"assistant: tomato reply part {n}") for n in range(5)]
+            fact = [Entry(f"fact{n}", f"tomato fact {n}\nassistant: is not a label here") for n in range(5)]
+            store.write("add", chat + other + fact)
+            ranked = store.recall("tomato", k=100)
+            self.assertEqual(len(ranked), 40)
+            got = store.context("tomato", full=3, wide=38)
+            want = []
+            for rank, r in enumerate(ranked[:38]):
+                if rank < 3 or r.key.startswith("fact"):
+                    want.append((r.key, r.id, r.text, True))
+                elif r.key.startswith("chat"):
+                    want.append((r.key, r.id, r.text[:r.text.index("\n")], False))
+            self.assertEqual([tuple(e) for e in got], want)
+            self.assertEqual([e.text for e in store.context("tomato", full=40, wide=40)], [r.text for r in ranked])
+            self.assertEqual(len(store.context("tomato")), sum(
+                n < 10 or not r.text.startswith("assistant: ") for n, r in enumerate(ranked)))
+            self.assertEqual(store.context("tomato", full=0, wide=0), [])
+            for full, wide in ((-1, 5), (6, 5), (1.5, 5), (1, "5")):
+                with self.assertRaises(ValueError):
+                    store.context("tomato", full=full, wide=wide)
+
+    def test_context_reads_an_old_revision_and_never_an_erased_text(self):
+        with tempfile.TemporaryDirectory() as folder, AgentStore(Path(folder, "c.agent")) as store:
+            old = store.write("one", [Entry("a/1", "user: my port is 4400\nassistant: noted")])
+            store.write("two", [Entry("a/1", "user: my port is 5500\nassistant: noted")])
+            self.assertEqual([e.text for e in store.context("port", full=0)], ["user: my port is 5500"])
+            self.assertEqual([e.text for e in store.context("port", full=0, at=old.revision)], ["user: my port is 4400"])
+            store.write("three", [Entry("a/1", erase=True)])
+            self.assertEqual(store.context("port"), [])
+
     def test_without_embedder_or_reader_recall_is_still_search(self):
         db, order = self.layout({"chat": [0, 10]}, embedder=None)
         self.assertEqual(self.keys(db), order)

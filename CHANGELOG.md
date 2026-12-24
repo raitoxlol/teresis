@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- `AgentStore.context` returns text for a model to answer from: the best 10 results whole, then only the user's words from results 11 to 60. On LongMemEval_s it answered 464 of 500 questions correctly instead of 438, with the same number of input tokens. The settings were chosen on the same questions. [Guide](docs/agent-engine.md#give-a-model-more-to-answer-from).
+
 ### Fixed
 - A compacted `.agent` file that was altered and given valid checksums could crash the engine on open. A key with no history, or with another key's record, is now refused as a damaged journal.
 
