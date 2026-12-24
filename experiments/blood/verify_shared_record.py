@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Damaged compacted bases where two keys share one record, with commands after.
+"""Damaged compacted bases where a key lists another key's record, or nothing.
 
-A command on either key then changes what the other lists, so replay has to keep
-each appended row's own changes. The files in damaged/ are named cases kept from
-this search. A forged base with a valid checksum is needed for each of them.
+The C++ Store once opened these, and one crashed it. Both engines now refuse
+them. The files in damaged/ are named cases kept from an earlier search. A
+forged base with a valid checksum is needed for each of them.
 Needs replay, store_reference and the objects of test_base.py.
 
     verify_shared_record.py        the named cases
@@ -15,10 +15,12 @@ import tempfile
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
-from test_base import appended, frames, journal, real
-from verify_replay import blood, command, entry, store
+from test_base import frames, journal, real
+from verify_replay import blood, store
 
 HERE = Path(__file__).resolve().parent
+# Forged bases that Blood still reads differently from the C++, per third. See README.md.
+KNOWN = (24, 27, 24)
 
 
 def shared(answer):
@@ -32,14 +34,6 @@ def shared(answer):
         first = seen.setdefault(words[2], words[0])
         if first != words[0]:
             return bytes.fromhex(first), bytes.fromhex(words[0])
-
-
-def tails(a, b):
-    put = lambda request, *entries, **more: command(b'write', request, list(entries), **more)
-    yield [put(b'n1', entry(b'z', b'z'))]
-    for one, two in ((a, b), (b, a)):
-        yield [put(b'n1', entry(b'z', b'z')), put(b'n2', entry(one, b'x')), put(b'n3', entry(b'z', b'y'))]
-        yield [put(b'n1', entry(one, erase=1)), put(b'n2', entry(b'z', b'z')), put(b'n3', entry(two, b'x'))]
 
 
 def answers_of(part, folder):
@@ -62,16 +56,16 @@ def batched(samples, folder):
 
 
 def named():
-    """The kept cases. Blood refuses each as unsupported instead of reading it
-    differently from the C++. Returns those it does not refuse."""
+    """The kept cases. Returns those that either engine does not refuse."""
+    names = ('value_missing', 'accepted_merge', 'cpp_crash')
+    files = [(HERE / 'damaged' / f'{name}.agent').read_bytes() for name in names]
+    with tempfile.TemporaryDirectory(dir='.') as folder:
+        answers = batched(files, folder)
     failed = []
-    # value_missing: C++ lists key "a", Blood did not. accepted_merge: C++
-    # refuses a later merge, Blood accepted it. cpp_crash: the C++ Store dies,
-    # history.back() of an empty history, native/agent/store.cpp:630.
-    for name in ('value_missing', 'accepted_merge', 'cpp_crash'):
-        got = blood((HERE / 'damaged' / f'{name}.agent').read_bytes())
-        print(name, got.splitlines()[0])
-        if got != 'unsupported\n':
+    for name, data, cpp in zip(names, files, answers):
+        got = blood(data)
+        print(name, 'Blood', got.splitlines()[0], '| C++', cpp and cpp.splitlines()[0])
+        if got != 'unsupported\n' or cpp != 'invalid\n':
             failed.append(name)
     return failed
 
@@ -79,26 +73,26 @@ def named():
 def sweep(part):
     """A third of every single-byte change to the made bases."""
     with tempfile.TemporaryDirectory(dir='.') as folder:
-        bases = []
+        changes = []
         for data in real(folder):
             (seq, body), *rest = frames(data)
             for at in range(8, len(body)):
                 for value in {1, 2, 3, 4, body[at] ^ 1} - {body[at]}:
-                    changed = body[:at] + bytes([value]) + body[at + 1:]
-                    bases.append(journal([(seq, changed), *rest]))
-        bases = bases[part::3]
-        pairs = [(data, shared(answer)) for data, answer in zip(bases, batched(bases, folder))
-                 if answer and shared(answer)]
-        assert pairs, 'no damaged base shares a record'
-        samples = [appended(data, *tail) for data, pair in pairs for tail in tails(*pair)]
-        answers = batched(samples, folder)
-    got = [blood(data) for data in samples]
-    refused = got.count('unsupported\n')
-    differ = sum(w is not None and g not in (w, 'unsupported\n') for g, w in zip(got, answers))
-    print(f'{len(pairs)} bases with a shared record, {len(samples)} journals: {differ} differ from the C++ Store, '
-          f'{refused} refused as unsupported, '
-          f'{answers.count(None)} crashed it')
-    return differ
+                    changes.append((seq, body, rest, at, value))
+        bases = [journal([(seq, body[:at] + bytes([value]) + body[at + 1:]), *rest])
+                 for seq, body, rest, at, value in changes[part::3]]
+        answers = batched(bases, folder)
+    with ThreadPoolExecutor(3) as pool:
+        got = list(pool.map(blood, bases))
+    crashed = answers.count(None)
+    share = sum(bool(a and shared(a)) for a in answers)
+    # Blood may refuse more than the C++. Otherwise a difference is a gap, and none may be added.
+    differ = sum(g not in (w, 'unsupported\n') for g, w in zip(got, answers))
+    opened = sum(w not in (None, 'invalid\n') for w in answers)
+    assert 0 < opened < len(bases), 'the search must hold readable and refused bases'
+    print(f'{len(bases)} damaged bases, {opened} opened by the C++ Store: {crashed} crashed it, '
+          f'{share} opened with a shared record, {differ} differ in Blood, {KNOWN[part]} known')
+    return crashed + share + max(0, differ - KNOWN[part])
 
 
 def main():

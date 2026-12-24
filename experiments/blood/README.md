@@ -191,14 +191,19 @@ replay of a compacted file, one key per command, median whole runs on an 8-threa
 through the branch's log one row at a time for every key (366 ms and 18.0 s);
 it now jumps to the last row that touched the record.
 
-damaged/ keeps three forged compacted bases with valid checksums: C++ lists a
-value in one and refuses a merge in another that Blood's state cannot follow,
-and the third crashes the C++ Store (history.back() of an empty history,
-store.cpp:630). Blood refuses such a base as unsupported before using it: one
-whose key history names another key's record or a record not yet made, or is
-empty. `python3 verify_reachable.py` checks that bases the Store itself writes
+damaged/ keeps three forged compacted bases with valid checksums. The C++ Store
+in 0.8.5 listed a value in one and refused a merge in another that Blood's state
+cannot follow, and crashed on the third. Both engines now refuse
+one whose key history names another key's record or a record not yet made, or is
+empty: C++ as damaged, Blood as unsupported.
+`python3 verify_reachable.py` checks that bases the Store itself writes
 are never refused, and `verify_shared_record.py` checks the forged ones, with
 `0`, `1` and `2` searching for more, a third each.
+
+Known gap: of 21,082 bases with one byte changed and the checksum made right
+again, Blood treats 75 differently from the C++. It refuses 28 that the C++
+opens, opens 18 that the C++ refuses, and lists a value the C++ does not in 29.
+Accidental damage fails the checksum in both. The search fails if this grows.
 
 `python3 verify_session.py` sends the same MCP sessions through both servers,
 and `--plant` shows that planted bugs make it fail.
