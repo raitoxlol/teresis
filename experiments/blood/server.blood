@@ -77,7 +77,7 @@ fn causes(s: [u8], state: State, b: u64, before: u64) -> Vec<Json> {
 
 // memory_sync: Store::status. Each key this session read that has changed.
 fn sync(served: Served, memory: Memory) -> Json {
-    let s = memory.log.data.view_of()
+    let s = held_bytes(memory.log.mapping, memory.log.map.view_of(), memory.log.data.view_of())
     let state = memory.log.state
     let b = served_branch(served, state)
     let head = state.branches[b].head
@@ -113,7 +113,7 @@ fn sync(served: Served, memory: Memory) -> Json {
 
 // memory_find without models: the keys of the best five by expanded ranking.
 fn find_keys(served: Served, memory: Memory, query: [u8]) -> Json needs { Clib } {
-    let s = memory.log.data.view_of()
+    let s = held_bytes(memory.log.mapping, memory.log.map.view_of(), memory.log.data.view_of())
     let state = memory.log.state
     let seen = view(memory.corpus, state, served_branch(served, state))
     let keys: Vec<Json> = []
@@ -126,10 +126,10 @@ fn find_keys(served: Served, memory: Memory, query: [u8]) -> Json needs { Clib }
 }
 
 fn suggestions(served: Served, memory: Memory, key: [u8]) -> Json {
-    let s = memory.log.data.view_of()
+    let s = held_bytes(memory.log.mapping, memory.log.map.view_of(), memory.log.data.view_of())
     let state = memory.log.state
     let b = served_branch(served, state)
-    let seen = view(memory.corpus, state, b)
+    let seen = holding(state, b)
     let items: Vec<Json> = []
     for found in suggested(s, state, memory.work, seen, b, memory.log.revision, key, 5) {
         let item = object()
@@ -433,6 +433,7 @@ fn finish_line(served: Served, mut memory: Memory, mut line: Vec<u8>) -> bool ne
     if reply.is_empty() { return true }
     reply.push_byte('\n')
     try { std.os.write_raw_all(1, reply.view_of())? } catch { std.os.Errno { .. } => return false }
+    release(mut memory.log)
     true
 }
 
@@ -573,6 +574,7 @@ fn serve_command(args: Vec<Vec<u8>>) -> u8 needs { Clib, std.os.FdAtSys, std.os.
     match move open_memory(served.path.view_of(), locale) {
         .Err(failed) => return complain(failed, false),
         .Ok(memory) => {
+            defer { close_memory(move memory) }
             // As std::map::at says it when the branch is unknown.
             if served_branch(served, memory.log.state) == memory.log.state.branches.len() {
                 let why = if std.os.target() is .MacOs { "map::at:  key not found" } else { "map::at" }

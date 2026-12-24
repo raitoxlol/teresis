@@ -498,7 +498,7 @@ def check(function, seed=1):
 # Text in write.blood and what replaces its first occurrence.
 BUGS = {
     'no lock': ('std.os.Libc.flock(fd, operation)?', 'std.os.Libc.flock(fd, 8)?'),
-    'answer without the last fsync': ('    flush_file(j.fd)?\n    for i in 0..8u64', '    for i in 0..8u64'),
+    'answer without the last fsync': ('    flush_file(j.fd)?\n    j.end = at', '    j.end = at'),
     'no fsync before COMMIT08': ('    flush_file(j.fd)?\n    // COMMIT08', '    // COMMIT08'),
     'no directory fsync': ('        flush_file(j.dir)?\n', ''),
     'no tail cut': ('        cut(j.fd, j.end)?\n', ''),

@@ -263,12 +263,17 @@ fn retried(s: [u8], old: Span, body: [u8]) -> bool fails { Refusal } {
     stored.view_of() == body
 }
 
-// A journal held open. data is its committed bytes and state their replay; fd
-// is -1 while the file is not open.
-struct Journal {
+// A journal held open: its committed bytes and state, their replay; fd is -1
+// while the file is not open. The bytes are read into data, or, when mapping is
+// set, mapped, as the server's are. Committed bytes never change while the file
+// keeps its name, so a mapping of them stays true.
+linear struct Journal {
     dir: i32,
     name: std.bytes.Bytes,
     fd: i32,
+    mapping: bool,
+    map: std.ReadMap,
+    old: std.ReadMap,
     data: Vec<u8>,
     state: State,
     revision: u64,
@@ -281,20 +286,63 @@ fn magic() -> [u8; 8] { [84u8, 82, 65, 71, 48, 48, 48, 49] }
 fn journal(dir: i32, name: std.bytes.Bytes) -> Journal fails { Refusal } {
     let header = magic()
     let loaded = load(header[0..8])?
-    Journal { dir, name: name.clone(), fd: -1, data: [], state: loaded.state, revision: 0, end: 0 }
+    Journal { dir, name: name.clone(), fd: -1, mapping: false, map: std.ReadMap.empty(), old: std.ReadMap.empty(), data: [], state: loaded.state, revision: 0, end: 0 }
 }
 
 // Forget the file, so that the next command opens and replays it again.
 fn forget(mut j: Journal) needs { std.os.Libc } {
     if j.fd >= 0 { close(j.fd) }
     j.fd = -1
+    remap_to(mut j, std.ReadMap.empty())
     j.data.clear()
     j.end = 0
 }
 
+// The bytes held: the committed ones, and while a frame is added, that too.
+// They are in map or in data, so both are passed.
+fn held_bytes(mapping: bool, map: view [u8], data: view [u8]) -> view [u8] from { map, data } {
+    if mapping { map } else { data }
+}
+
+fn remap_to(mut j: Journal, move next: std.ReadMap) needs { std.os.Libc } {
+    let was = std.mem.replace(mut j.map, move next)
+    let older = std.mem.replace(mut j.old, move was)
+    unmap(move older)
+}
+
+// Unmapping a large journal costs more than mapping it, so the mapping it grew
+// out of is kept until the reply has gone.
+fn release(mut j: Journal) needs { std.os.Libc } {
+    let none = std.mem.replace(mut j.old, move std.ReadMap.empty())
+    unmap(move none)
+}
+
+// Make map the first length bytes of the open file. A mapping cannot reach
+// past the end of its file, so each change of length maps again.
+fn remap(mut j: Journal, length: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    if j.map.view_of().len() == length { return }
+    let next = if length == 0 { std.ReadMap.empty() } else { mapped(j.fd, length)? }
+    remap_to(mut j, move next)
+}
+
+fn mapped(fd: i32, length: u64) -> std.ReadMap needs { std.os.Libc } fails { std.os.Errno } {
+    let file = std.os.from_raw(fd)
+    // The journal owns the descriptor, not this handle on it.
+    defer { let _raw = std.os.into_raw(move file) }
+    file.borrow().mmap_ro_fd(length)?
+}
+
+// Release a journal at the end of a run. Its descriptor closes with the
+// process.
+fn done_with(move j: Journal) needs { std.os.Libc } {
+    let Journal { dir: _dir, name: _name, fd: _fd, mapping: _mapping, map, old, data: _data, state: _state, revision: _revision, end: _end } = move j
+    unmap(move map)
+    unmap(move old)
+}
+
 // Replay data from the start.
 fn reload(mut j: Journal) fails { Refusal } {
-    let loaded = load(j.data.view_of())?
+    let loaded = load(held_bytes(j.mapping, j.map.view_of(), j.data.view_of()))?
     j.revision = loaded.revision
     j.end = loaded.end
     j.state = loaded.state
@@ -333,12 +381,16 @@ fn catch_up(mut j: Journal, writer: bool) needs { std.os.FdAtSys, std.os.Libc, s
 fn catch_replay(mut j: Journal, size: u64, writer: bool) needs { std.os.FdAtSys, std.os.Libc, std.sys.FsSys } fails { std.os.Errno, Denied, Refusal } {
     // Committed bytes never change while the file keeps its name.
     if size < j.end { fail .Damaged }
-    j.data.truncate(j.end)
-    read_to(j.fd, size, mut j.data)?
+    if j.mapping {
+        remap(mut j, size)?
+    } else {
+        j.data.truncate(j.end)
+        read_to(j.fd, size, mut j.data)?
+    }
     try {
         if j.end == 0 { reload(mut j)? }
         else {
-            let followed = follow(j.data.view_of(), j.end, j.revision, true, mut j.state)?
+            let followed = follow(held_bytes(j.mapping, j.map.view_of(), j.data.view_of()), j.end, j.revision, true, mut j.state)?
             j.end = followed.0
             j.revision = followed.1
         }
@@ -346,12 +398,13 @@ fn catch_replay(mut j: Journal, size: u64, writer: bool) needs { std.os.FdAtSys,
         Refusal.Invalid => fail Denied.Damaged,
         Refusal.Unsupported => fail Refusal.Unsupported,
     }
-    j.data.truncate(j.end)
+    if !j.mapping { j.data.truncate(j.end) }
     // Only now is the rest known to be a torn frame and not damage.
     if writer && j.end < size {
         cut(j.fd, j.end)?
         flush_file(j.fd)?
     }
+    if j.mapping { remap(mut j, j.end)? }
 }
 
 // Check and append one command, in the order commit_queued uses. A Refusal
@@ -359,6 +412,27 @@ fn catch_replay(mut j: Journal, size: u64, writer: bool) needs { std.os.FdAtSys,
 fn append(mut j: Journal, body: [u8]) -> Answer needs { std.os.FdAtSys, std.os.Libc, std.sys.FsSys, std.mem.Arena } fails { std.os.Errno, std.Malformed, Denied, Refusal } {
     catch_up(mut j, true)?
     record(mut j, body)?
+}
+
+// Add a frame without its marker to the bytes held and apply it there. A
+// mapping shows only what the file has, so a mapped journal writes it first: if
+// apply then fails, it is a torn tail, which the next writer cuts.
+fn stage(mut j: Journal, header: [u8], body: [u8]) needs { std.os.FdAtSys, std.os.Libc } fails { std.os.Errno, Denied, Refusal } {
+    let at = j.end
+    let to = at + 32 + body.len()
+    if j.mapping {
+        write_at(j.fd, header, at)?
+        write_at(j.fd, body, at + 32)?
+        remap(mut j, to)?
+    } else {
+        for i in 0..header.len() { j.data.push(header[i]) }
+        for i in 0..body.len() { j.data.push(body[i]) }
+    }
+    apply(held_bytes(j.mapping, j.map.view_of(), j.data.view_of()), at + 32, to, j.revision + 1, mut j.state)?
+    if !j.mapping {
+        write_at(j.fd, header, at)?
+        write_at(j.fd, body, at + 32)?
+    }
 }
 
 // Check one command and add it to a file that is locked and caught up. A
@@ -371,7 +445,7 @@ fn record(mut j: Journal, body: [u8]) -> Answer needs { std.os.FdAtSys, std.os.L
     if j.state.requests.index_of_slice_opt(want) is .Some(i) {
         let old = j.state.requests.values_view()[i].body
         if empty(old) { fail Denied.Expired }
-        if !retried(j.data.view_of(), old, body)? { fail Denied.Reused }
+        if !retried(held_bytes(j.mapping, j.map.view_of(), j.data.view_of()), old, body)? { fail Denied.Reused }
         // Its writer may have died before the last flush.
         flush_file(j.fd)?
         return Answer { revision: j.state.requests.values_view()[i].revision, ids: j.state.requests.values_view()[i].ids.clone() }
@@ -384,21 +458,20 @@ fn record(mut j: Journal, body: [u8]) -> Answer needs { std.os.FdAtSys, std.os.L
     header.push_u64_le(crc(body))
     header.push_u64_le(crc(header.view_of()))
     let at = j.end
-    for i in 0..header.len() { j.data.push(header.view_of()[i]) }
-    for i in 0..body.len() { j.data.push(body[i]) }
-    apply(j.data.view_of(), at + 32, j.data.len(), j.revision + 1, mut j.state)?
+    stage(mut j, header.view_of(), body)?
     let i = j.state.requests.index_of_slice_opt(want) ?? 0
     let result = Answer { revision: j.revision + 1, ids: j.state.requests.values_view()[i].ids.clone() }
 
-    write_at(j.fd, header.view_of(), at)?
-    write_at(j.fd, body, at + 32)?
     flush_file(j.fd)?
     // COMMIT08
     let marker = [67u8, 79, 77, 77, 73, 84, 48, 56]
     write_at(j.fd, marker[0..8], at + 32 + body.len())?
     flush_file(j.fd)?
-    for i in 0..8u64 { j.data.push(marker[i]) }
-    j.end = j.data.len()
+    j.end = at + 40 + body.len()
+    // A mapping now lacks only the marker, which nothing reads again.
+    if !j.mapping {
+        for i in 0..8u64 { j.data.push(marker[i]) }
+    }
     j.revision += 1
     tick(j.revision, mut j.state)
     result
@@ -457,6 +530,7 @@ pub fn write_main() -> u8 needs { std.os.FdAtSys, std.os.Libc, std.sys.FsSys, Da
             let body = encode(fields)?
             let dir = open_dir(args[0].view_of())?
             let j = journal(dir, args[1].clone())?
+            defer { done_with(move j) }
             let done = append(mut j, body.view_of())?
             let out = done_line(done)
             say(1, out.view_of())?

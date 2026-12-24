@@ -12,7 +12,13 @@ struct NewEntry { key: Vec<u8>, text: Vec<u8>, inputs: Vec<u32> }
 struct WriteCommand { op: str, request: Vec<u8>, branch: Vec<u8>, session: Vec<u8>, expected: u64, entries: Vec<NewEntry> }
 
 // The journal and what is built from it. broken stays set.
-struct Memory { log: Journal, corpus: Corpus, work: Work, broken: bool }
+linear struct Memory { log: Journal, corpus: Corpus, work: Work, broken: bool }
+
+fn close_memory(move memory: Memory) needs { std.os.Libc } {
+    let Memory { log, corpus, work: _work, broken: _broken } = move memory
+    close_corpus(move corpus)
+    done_with(move log)
+}
 
 // What the C++ says for a failed system call.
 fn system_error(code: i32) -> str {
@@ -115,8 +121,37 @@ fn reading(mut memory: Memory) -> str needs { std.os.FdAtSys, std.os.Libc, std.s
 // process's commit or another's append. The one place that keeps them up to
 // date. It only adds: a replaced file breaks memory instead.
 fn reindex(mut memory: Memory, locale: u64) needs { Clib } {
-    extend_index(memory.log.data.view_of(), memory.log.state, locale, mut memory.corpus)
-    extend_history(memory.log.data.view_of(), memory.log.state, mut memory.work)
+    extend_index(held_bytes(memory.log.mapping, memory.log.map.view_of(), memory.log.data.view_of()), memory.log.state, locale, mut memory.corpus)
+    extend_history(held_bytes(memory.log.mapping, memory.log.map.view_of(), memory.log.data.view_of()), memory.log.state, mut memory.work)
+}
+
+// The state and index an image holds, followed to the end of a locked journal,
+// when there is a usable one.
+fn from_index(path: [u8], mut log: Journal, size: u64, locale: u64) -> Option<Corpus> needs { Clib, std.os.FdAtSys, std.os.Libc, std.sys.FsSys, std.mem.Arena } fails { std.os.Errno, std.Malformed, Denied, Refusal } {
+    match move image_index(path, held_bytes(log.mapping, log.map.view_of(), log.data.view_of())) {
+        .None => return .None,
+        .Some(mapped) => {
+            let Mapped { map, image } = move mapped
+            let usable = false
+            try {
+                log.state = state_from_image(map.view_of(), image)?
+                usable = true
+            } catch {
+                Refusal.Invalid | Refusal.Unsupported => {}
+            }
+            if !usable {
+                unmap(move map)
+                return .None
+            }
+            log.end = image.end
+            log.revision = image.sequence
+            let corpus = index_on(move map, move image, held_bytes(log.mapping, log.map.view_of(), log.data.view_of()), log.state, locale)
+            errdefer { close_corpus(move corpus) }
+            catch_replay(mut log, size, false)?
+            extend_index(held_bytes(log.mapping, log.map.view_of(), log.data.view_of()), log.state, locale, mut corpus)
+            return .Some(corpus)
+        }
+    }
 }
 
 // Open the journal as the Store does, creating it when it is not there.
@@ -162,37 +197,21 @@ fn open_memory(path: [u8], locale: u64) -> Result<Memory, str> needs { Clib, std
             if first[7] != '1' && first[7] != '2' { return .Err("unknown agent journal format") }
             let log = journal(-1, std.bytes.Bytes.new())?
             log.fd = fd
-            let corpus = no_words()
-            read_to(fd, size, mut log.data)?
+            log.mapping = true
+            errdefer { done_with(move log) }
+            remap(mut log, size)?
             // The journal up to where its image ends is not replayed.
-            let found = image_index(path, log.data.view_of())
-            let restored = false
-            match move found {
-                .None => {}
-                .Some(pair) => {
-                    let (held, image) = move pair
-                    try {
-                        log.state = state_from_image(held.view_of(), image)?
-                        log.end = image.end
-                        log.revision = image.sequence
-                        restored = true
-                    } catch {
-                        Refusal.Invalid | Refusal.Unsupported => {}
-                    }
-                    if restored {
-                        catch_replay(mut log, size, false)?
-                        corpus = index_on(move held, move image, log.data.view_of(), log.state, locale)
-                    }
+            let corpus = match move from_index(path, mut log, size, locale)? {
+                .Some(restored) => restored,
+                .None => {
+                    catch_replay(mut log, size, false)?
+                    index(held_bytes(log.mapping, log.map.view_of(), log.data.view_of()), log.state, locale)
                 }
             }
-            if !restored {
-                log.data.clear()
-                catch_replay(mut log, size, false)?
-                corpus = index(log.data.view_of(), log.state, locale)
-            }
+            errdefer { close_corpus(move corpus) }
             lock(fd, 8)?
-            save_image(path, fd, log.data.view_of(), log.end, log.revision, log.state, corpus, locale)
-            let work = history(log.data.view_of(), log.state)
+            save_image(path, fd, held_bytes(log.mapping, log.map.view_of(), log.data.view_of()), log.end, log.revision, log.state, corpus, locale)
+            let work = history(held_bytes(log.mapping, log.map.view_of(), log.data.view_of()), log.state)
             return .Ok(Memory { log, corpus, work, broken: false })
         } catch {
             std.os.Errno { code } => return .Err(system_error(code)),
@@ -251,7 +270,7 @@ fn read_records(memory: Memory, command: WriteCommand, b: u64, done: Answer) -> 
     for entry in command.entries {
         match record_at(memory.log.state, b, entry.key.view_of(), done.revision) {
             .Err(why) => return .Refused(why),
-            .Ok(n) => records.push(record_json(memory.log.data.view_of(), memory.log.state, n, entry.key.view_of())),
+            .Ok(n) => records.push(record_json(held_bytes(memory.log.mapping, memory.log.map.view_of(), memory.log.data.view_of()), memory.log.state, n, entry.key.view_of())),
         }
     }
     let out = object()

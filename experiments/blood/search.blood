@@ -31,7 +31,7 @@ struct Posting { doc: u64, count: u64 }
 struct Vectors { docs: Vec<u64>, bytes: Vec<i8>, inverses: Vec<f32> }
 
 // Postings of every record ever written. A document number is a record ID - 1.
-struct Corpus {
+linear struct Corpus {
     terms: Map<Vec<u8>, u64>,
     postings: Vec<Vec<Posting>>,
     lengths: Vec<u64>,
@@ -42,7 +42,7 @@ struct Corpus {
     stemmed: Vec<Vec<u8>>,
     // The C++ image this index sits on, if any: its words are the terms below
     // base_terms, and the fields above add to them.
-    held: Vec<u8>,
+    held: std.ReadMap,
     image: Image,
     base_terms: u64,
 }
@@ -194,7 +194,7 @@ fn count(word: [u8], doc: u64, times: u64, mut corpus: Corpus) {
 fn no_words() -> Corpus {
     Corpus {
         terms: Map.new(), postings: [], lengths: [], spellings: Map.new(), spelled: [], stemmed: [],
-        held: [], image: Image {
+        held: std.ReadMap.empty(), image: Image {
             parts: [], sums: [], end: 0, sequence: 0, floor: 0, high: 0, dimension: 0, checkpointed: 0,
             model: Span { start: 0, end: 0 },
         }, base_terms: 0,
@@ -203,7 +203,7 @@ fn no_words() -> Corpus {
 
 // The index on an image: its words and lengths, and the records added since.
 // state holds at least the image's records.
-fn index_on(move held: Vec<u8>, move image: Image, s: [u8], state: State, locale: u64) -> Corpus needs { Clib } {
+fn index_on(move held: std.ReadMap, move image: Image, s: [u8], state: State, locale: u64) -> Corpus needs { Clib, std.os.Libc } {
     let corpus = no_words()
     let lengths = image.parts[LENGTHS].start
     for doc in 0..row_count(image, DOCS, DOC_ROW) {
@@ -211,10 +211,16 @@ fn index_on(move held: Vec<u8>, move image: Image, s: [u8], state: State, locale
     }
     corpus.base_terms = row_count(image, TERMS, TERM_ROW)
     for _term in 0..corpus.base_terms { corpus.postings.push([]) }
-    corpus.held = held
+    let none = std.mem.replace(mut corpus.held, move held)
+    unmap(move none)
     corpus.image = image
     extend_index(s, state, locale, mut corpus)
     corpus
+}
+
+fn close_corpus(move corpus: Corpus) needs { std.os.Libc } {
+    let Corpus { terms: _terms, postings: _postings, lengths: _lengths, spellings: _spellings, spelled: _spelled, stemmed: _stemmed, held, image: _image, base_terms: _base } = move corpus
+    unmap(move held)
 }
 
 // The number of a word, from the image or since.
@@ -289,10 +295,36 @@ fn seeing(corpus: Corpus, state: State, move live: Vec<bool>) -> View {
     View { stats: measure(corpus, live.view_of()), live, bits, held }
 }
 
+// Only what each key shows now, which is all that suggest asks of the latest
+// view: it costs the keys, not the records.
+fn holding(state: State, b: u64) -> View {
+    let held: Vec<u64> = Vec.with_capacity(state.names.len())
+    for slot in 0..state.names.len() { held.push(visible(state, b, slot)) }
+    View { live: [], bits: [], stats: Stats { count: 0, length: 0 }, held }
+}
+
+// seeing over what a branch has live now, in one pass over the records.
 fn view(corpus: Corpus, state: State, b: u64) -> View {
-    let live: Vec<bool> = []
-    for doc in 0..corpus.lengths.len() { live.push(alive(state, b, doc + 1)) }
-    seeing(corpus, state, live)
+    let docs = corpus.lengths.len()
+    let held: Vec<u64> = Vec.with_capacity(state.names.len())
+    for _slot in 0..state.names.len() { held.push(0) }
+    let bits: Vec<u64> = Vec.with_capacity(docs / 64 + 1)
+    for _word in 0..docs / 64 + 1 { bits.push(0) }
+    let live: Vec<bool> = Vec.with_capacity(docs)
+    let stats = Stats { count: 0, length: 0 }
+    let set = std.num.min(docs, state.branches[b].live.len())
+    for doc in 0..set {
+        let shown = state.branches[b].live[doc]
+        live.push(shown)
+        if shown {
+            held[state.owners[doc]] = doc + 1
+            bits[(doc + 1) / 64] |= 1u64 << ((doc + 1) % 64).to_u32()
+            stats.count += 1
+            stats.length += corpus.lengths[doc]
+        }
+    }
+    for _doc in set..docs { live.push(false) }
+    View { live, bits, stats, held }
 }
 
 fn measure(corpus: Corpus, live: [bool]) -> Stats {
@@ -579,6 +611,7 @@ fn answer(s: [u8], mut out: std.bytes.Bytes)
     let state = loaded.state
     let locale = platform_locale()
     let corpus = index(journal, state, locale)
+    defer { close_corpus(move corpus) }
     let vectors = collect(journal, state)?
     let work = history(journal, state)
     let views: Vec<View> = []

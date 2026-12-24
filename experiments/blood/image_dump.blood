@@ -310,8 +310,9 @@ fn state_dump(path: [u8], s: [u8], restored: bool, mut out: std.bytes.Bytes)
             match move image_index(path, s) {
                 .None => out.push_str("unusable\n"),
                 .Some(found) => {
-                    let (held, image) = move found
-                    let state = state_from_image(held.view_of(), image)?
+                    let Mapped { map, image } = move found
+                    defer { unmap(move map) }
+                    let state = state_from_image(map.view_of(), image)?
                     let _end = follow(s, image.end, image.sequence, true, mut state)?
                     out.push_bytes(canon(s, state).view_of())
                 }
