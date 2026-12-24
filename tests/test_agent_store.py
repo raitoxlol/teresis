@@ -18,6 +18,15 @@ except ModuleNotFoundError as exc:
     raise unittest.SkipTest("native extension not built") from exc
 
 
+def crc32c(data):
+    crc = 0xFFFFFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = crc >> 1 ^ (0x82F63B78 if crc & 1 else 0)
+    return crc ^ 0xFFFFFFFF
+
+
 def increment(path, name):
     with AgentStore(path) as store:
         done = 0
@@ -470,6 +479,35 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(s.sync("worker").pending[0].before, result.ids[0])
         s.acknowledge("ack", "worker", version=s.sync("worker").head)
         self.assertFalse(s.sync("worker").pending)
+
+    def test_compacted_key_history_must_be_its_own(self):
+        """A forged base with valid checksums is refused, not followed."""
+        number = lambda n, size=8: n.to_bytes(size, "little")
+        s = self.store
+        s.write("one", [Entry("mine", "A"), Entry("other", "B")])
+        s.fork("start", "side")
+        side = self.open("side")
+        done = side.write("two", [Entry("mine", "C")])
+        s.compact(keep_revisions=1)
+        data = self.path.read_bytes()
+        size = int.from_bytes(data[16:24], "little")
+        body, rest = data[40:40 + size], data[40 + size:]
+        name = number(4) + b"mine"
+        row = name + number(done.revision) + number(done.ids[0], 4) + number(0)
+        self.assertEqual(body.count(row), 1)
+        copy = self.path.with_name("copy.agent")
+
+        def forged(history):
+            changed = body.replace(row, name + history + number(0))
+            head = data[8:16] + number(len(changed)) + number(crc32c(changed))
+            copy.write_bytes(data[:8] + head + number(crc32c(head)) + changed + rest)
+            return copy
+
+        with AgentStore(forged(number(done.revision) + number(done.ids[0], 4)), branch="side") as db:
+            self.assertEqual(db.get("mine").text, "C")
+        for history in (b"", number(done.revision) + number(2, 4), number(done.revision) + number(99, 4)):
+            with self.assertRaisesRegex(RuntimeError, "damaged agent journal"):
+                AgentStore(forged(history))
 
     def test_compaction_shrinks_and_fails_closed(self):
         s = self.store

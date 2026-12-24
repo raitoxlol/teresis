@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- A compacted `.agent` file that was altered and given valid checksums could crash the engine on open. A key with no history, or with another key's record, is now refused as a damaged journal.
+
 ## [v0.8.5](https://github.com/raitoxlol/teresis/releases/tag/v0.8.5) (2026-12-23)
 
 ### Fixed
