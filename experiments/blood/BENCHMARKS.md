@@ -6,6 +6,13 @@ Times are medians, with p95 in brackets, in milliseconds. Ratios are Blood ÷ C+
 
 ## Where Blood loses
 
+**Since these tables:** the server now maps its journal and image instead of reading them. On the same machine,
+before, after and C++, best of 9: reopening 100,000 records 159, 118 and 5.9 ms, with a peak of 111, 93 and
+22 MB; 20,000 records 29, 21.9 and 4.6 ms; 1,000 records 3.5, 3.1 and 3.0 ms. Suggest at 100,000 fell from 0.49 to
+0.22 ms (C++ 0.04). Catching up after another writer is 2% slower at 100,000 and 11% (0.06 ms) at 1,000.
+The median publish was 10% slower at 20,000 records and 3% at 100,000. Disk flushes dominate it, so whether that is
+real is not settled. The tables below were not measured again.
+
 **Reopening is Blood's big loss.** With its own index image already there, Blood takes **1.7 times as long as
 C++ at 1,000 records, 9 times at 20,000 and 21 times at 100,000** (138 ms against 6.6 ms), and uses 130 MB
 against 22 MB. On compacted journals: 1.7, 8.3 and 24 times. The image helps Blood (138 ms against 545 ms with

@@ -79,9 +79,11 @@ def prepare_alone(folder, records):
     writer = realistic.Writer(rng)
     writer.vocabulary = [r + s for r in realistic.ROOTS for s in realistic.SUFFIXES[:12]] + realistic.TOPICS
     writer.homes = ['chat/%d:' % i for i in range(200)]
-    commands = records // 5
-    bodies = [command(b'write', b'r%d' % c, [entry(('%s%d' % (writer.homes[c % 200], c // 200 * 5 + i)).encode(),
-                                                   writer.text()) for i in range(5)]) for c in range(commands)]
+    # At least 300 commands, so that a small journal gets an image too.
+    size = min(5, records // 300)
+    commands = records // size
+    bodies = [command(b'write', b'r%d' % c, [entry(('%s%d' % (writer.homes[c % 200], c // 200 * size + i)).encode(),
+                                                   writer.text()) for i in range(size)]) for c in range(commands)]
     (made / 'queries.json').write_text(json.dumps([writer.query() or 'x' for _ in range(50)]))
     finish(made, journal(*bodies), commands)
     (made / 'done').write_text('')
@@ -161,6 +163,25 @@ def alone(program, made, work, cores):
     return seen, replies
 
 
+def reopen(program, made, work, cores):
+    """To the first reply and the peak until then, over an image the same
+    program left."""
+    db = Path(work) / 'j.agent'
+    shutil.copy(made / 'words.agent', db)
+    for turn in range(2):
+        start = time.perf_counter()
+        server = subprocess.Popen(['taskset', '-c', cores, program, '--db', str(db), '--session', 'bench'],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=environment(made, work))
+        server.stdin.write(b'{"jsonrpc":"2.0","id":0,"method":"ping"}\n')
+        server.stdin.flush()
+        reply = server.stdout.readline()
+        seen = (time.perf_counter() - start) * 1000
+        server.stdin.close()
+        server.stdout.read()
+        assert server.wait() == 0
+    return {'reopen': seen, **used(work)}, reply
+
+
 def search(program, made, work, cores, load):
     """One run of the search program over vectors: build, then 50 queries."""
     data = (made / f'{load}.in').read_bytes()
@@ -207,12 +228,16 @@ def main():
         builds[name] = tuple(str(Path(p).resolve()) for p in pair.split(','))
     for records in map(int, args.sizes.split(',')):
         loads = args.loads.split(',')
-        made = prepare(args.folder, records) if set(loads) - {'alone'} else None
+        made = prepare(args.folder, records) if set(loads) - {'alone', 'reopen'} else None
         for load in loads:
             if load == 'alone':
                 apart = prepare_alone(args.folder, records)
                 measure(f'{records} records, alone', {n: p[0] for n, p in builds.items()},
                         lambda p, work: alone(p, apart, work, args.cores), args.runs)
+            elif load == 'reopen':
+                apart = prepare_alone(args.folder, records)
+                measure(f'{records} records, reopen', {n: p[0] for n, p in builds.items()},
+                        lambda p, work: reopen(p, apart, work, args.cores), args.runs)
             elif load == 'server':
                 measure(f'{records} records, server', {n: p[0] for n, p in builds.items()},
                         lambda p, work: serve(p, made, work, args.cores), args.runs)

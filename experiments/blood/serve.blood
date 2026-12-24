@@ -73,7 +73,7 @@ fn sorted(set: [u64]) -> Vec<u64> {
 // Everything a later command can depend on, so that a memory and a fresh replay
 // of the same file must print the same line.
 fn describe(j: Journal) -> std.bytes.Bytes {
-    let s = j.data.view_of()
+    let s = held_bytes(j.mapping, j.map.view_of(), j.data.view_of())
     let out = std.bytes.Bytes.new()
     out.push_str("state")
     for n in [j.revision, j.end, j.state.high, j.state.floor, j.state.dimension, j.state.checkpointed] { put_number(mut out, n) }
@@ -200,6 +200,7 @@ fn serve_lines(args: Vec<std.bytes.Bytes>) needs { std.os.FdAtSys, std.os.Libc, 
     let dir = 0i32
     provide { std.mem.Arena } { dir = open_dir(args[0].view_of())? }
     let j = journal(dir, args[1].clone())?
+    defer { done_with(move j) }
     let broken = false
     let pending = std.bytes.Bytes.new()
     let chunk = [0u8; 65536]

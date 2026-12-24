@@ -214,7 +214,7 @@ BUGS = {
     'reader does not catch up': ('writer.blood', 'if size == memory.log.end { return "" }', 'return ""'),
     'writes without the lock': ('writer.blood', 'lock(memory.log.fd, std.os.LOCK_EX)?\n        let failed', 'let failed'),
     'retry shows the newest records': ('writer.blood', 'entry.key.view_of(), done.revision)', 'entry.key.view_of(), memory.log.revision)'),
-    'search index never rebuilt': ('writer.blood', 'if memory.built == memory.log.end { return }', 'return'),
+    'search index never rebuilt': ('writer.blood', 'extend_index(held_bytes(memory.log.mapping, memory.log.map.view_of(), memory.log.data.view_of()), memory.log.state, locale, mut memory.corpus)\n', ''),
     'replaced file not noticed': ('writer.blood', 'if std.sys.stat_nlink(st) == 0 { return', 'if false { return'),
     'answers before appending': ('write.blood', '    write_at(j.fd, marker[0..8], at + 32 + body.len())?\n', ''),
 }

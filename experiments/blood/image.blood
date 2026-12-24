@@ -281,9 +281,9 @@ fn indexed(s: [u8], image: Image) -> bool fails { Refusal } {
     true
 }
 
-// The image's bytes and layout, when its index can be used for this journal.
-// Copied out of the mapping, so that the index owns them.
-fn image_index(journal_path: [u8], journal: [u8]) -> Option<(Vec<u8>, Image)> needs { std.os.FdAtSys, std.os.Libc, std.mem.Arena } {
+// The mapped image, when its index can be used for this journal. It is
+// written by rename and never in place, so what was checked stays checked.
+fn image_index(journal_path: [u8], journal: [u8]) -> Option<Mapped> needs { std.os.FdAtSys, std.os.Libc, std.mem.Arena } {
     match move open_image(journal_path, journal) {
         .None => return .None,
         .Some(mapped) => {
@@ -292,11 +292,8 @@ fn image_index(journal_path: [u8], journal: [u8]) -> Option<(Vec<u8>, Image)> ne
             try { usable = indexed(map.view_of(), image)? } catch {
                 Refusal.Invalid | Refusal.Unsupported => {}
             }
-            let copy = std.bytes.Bytes.with_capacity(if usable { map.view_of().len() } else { 0 })
-            if usable { copy.push_bytes(map.view_of()) }
-            let held = copy.into_vec()
+            if usable { return .Some(Mapped { map, image }) }
             unmap(move map)
-            if usable { return .Some((held, image)) }
         }
     }
     .None
