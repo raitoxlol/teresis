@@ -125,6 +125,55 @@ fn find_keys(served: Served, memory: Memory, query: [u8]) -> Json needs { Clib }
     out
 }
 
+fn starts_at(a: [u8], at: u64, want: str) -> bool {
+    let w = bytes(want)
+    if at + w.len() > a.len() { return false }
+    for i in 0..w.len() {
+        if a[at + i] != w[i] { return false }
+    }
+    true
+}
+
+// memory_context without models: text to answer from. The best 10 whole, then
+// only the user's words, from the best 60 of 100.
+fn find_context(served: Served, memory: Memory, query: [u8]) -> Json needs { Clib } {
+    let s = held_bytes(memory.log.mapping, memory.log.map.view_of(), memory.log.data.view_of())
+    let state = memory.log.state
+    let seen = view(memory.corpus, state, served_branch(served, state))
+    let records: Vec<Json> = []
+    let rank = 0u64
+    let left = 48000u64
+    for hit in expanded(s, state, memory.corpus, seen, query, 100, served.locale) {
+        if rank == 60 { break }
+        rank = rank + 1
+        let span = state.docs[hit.doc]
+        let text = s[span.start..span.end]
+        let end = text.len()
+        if rank > 10 {
+            if starts_at(text, 0, "assistant: ") { continue }
+            if starts_at(text, 0, "user: ") {
+                for at in 0..text.len() {
+                    if text[at] == '\n' && starts_at(text, at + 1, "assistant: ") {
+                        end = at
+                        break
+                    }
+                }
+            }
+        }
+        if end > left { break }
+        left = left - end
+        let item = object()
+        put(mut item, "key", string(state.names[state.owners[hit.doc]].clone()))
+        put(mut item, "id", whole_number(public(state, hit.doc + 1)))
+        put(mut item, "text", string(text[0..end].to_vec()))
+        put(mut item, "whole", boolean(end == text.len()))
+        records.push(item)
+    }
+    let out = object()
+    put(mut out, "records", array(records))
+    out
+}
+
 fn suggestions(served: Served, memory: Memory, key: [u8]) -> Json {
     let s = held_bytes(memory.log.mapping, memory.log.map.view_of(), memory.log.data.view_of())
     let state = memory.log.state
@@ -148,7 +197,7 @@ fn suggestions(served: Served, memory: Memory, key: [u8]) -> Json {
 // The arguments each tool declares.
 fn declared(name: [u8]) -> Option<Vec<str>> {
     let wanted: Vec<str> = if is_text(name, "memory_sync") { [] }
-        else if is_text(name, "memory_find") { ["query"] }
+        else if is_text(name, "memory_find") || is_text(name, "memory_context") { ["query"] }
         else if is_text(name, "memory_read") || is_text(name, "memory_work") { ["request", "version", "keys"] }
         else if is_text(name, "memory_suggest") { ["key"] }
         else if is_text(name, "memory_ack") { ["request", "version"] }
@@ -213,13 +262,16 @@ fn call(served: Served, mut memory: Memory, name: [u8], args: Json) -> Outcome n
             }
         }
     }
-    if is_text(name, "memory_find") {
+    if is_text(name, "memory_find") || is_text(name, "memory_context") {
         match move checked(served.guard, args.items[field_at(args, "query")]) {
             .Err(why) => return .Refused(why),
             .Ok(query) => {
                 let failed = reading(mut memory)
                 if !failed.is_empty() { return .Broken(failed) }
                 reindex(mut memory, served.locale)
+                if is_text(name, "memory_context") {
+                    return .Data(find_context(served, memory, query.view_of()))
+                }
                 return .Data(find_keys(served, memory, query.view_of()))
             }
         }

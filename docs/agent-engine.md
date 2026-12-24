@@ -250,7 +250,12 @@ Save each chat round as one record that reads `user: ...`, a line break, then
 `assistant: ...`. After the first `full` results, everything from the first
 assistant line on is dropped, and records that open with `assistant: ` are left
 out. Text without these labels stays whole, so set a smaller `wide` for long
-notes. There is no limit on total length.
+notes or a `limit` in bytes. There is no limit on total length by default.
+
+Over MCP, `memory_context` does the same with a limit of 48,000 bytes. Its
+records have a `key`, `id`, `text` and `whole`, which is false when the
+assistant's words were left out. It gives no receipt, so use `memory_read`
+before you publish.
 
 On LongMemEval_s (500 questions, all-minilm vectors, answers and grades by
 gpt-6.1-terra) this answered 464 correctly, against 438 for the best 20 results

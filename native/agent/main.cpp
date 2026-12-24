@@ -143,7 +143,8 @@ private:
 
     Json call(const std::string& name, const Json& args) {
         static const std::map<std::string, std::vector<std::string>, std::less<>> fields{
-            {"memory_sync", {}}, {"memory_find", {"query"}}, {"memory_read", {"request", "version", "keys"}},
+            {"memory_sync", {}}, {"memory_find", {"query"}}, {"memory_context", {"query"}},
+            {"memory_read", {"request", "version", "keys"}},
             {"memory_work", {"request", "version", "keys"}}, {"memory_suggest", {"key"}},
             {"memory_ack", {"request", "version"}}, {"memory_publish", {"request", "receipt", "key", "text", "inputs"}}};
         const auto known = fields.find(name);
@@ -171,7 +172,9 @@ private:
                             {"support", std::uint64_t{h.support}}, {"latest", h.latest}};
             })}};
         if (name == "memory_find")
-            return {{"keys", each(find(checked(*args.find("query"))), [](const Record& r) { return Json(r.key); })}};
+            return {{"keys", each(find(checked(*args.find("query")), 5), [](const Record& r) { return Json(r.key); })}};
+        if (name == "memory_context")
+            return {{"records", Json::list(context(checked(*args.find("query"))))}};
 
         Command command{"", checked(*args.find("request")), branch_, session_, "", revision, {}};
         if (name == "memory_ack") {
@@ -210,12 +213,29 @@ private:
         })}};
     }
 
-    std::vector<Record> find(const std::string& query) {
-        if (!encoder_) return store_.search(branch_, query, {}, 5, 0, true);
+    std::vector<Record> find(const std::string& query, std::size_t k) {
+        if (!encoder_) return store_.search(branch_, query, {}, k, 0, true);
         // A model that cannot read the question would shuffle good word matches.
         std::vector<float> vector;
         if (encoder_->understands(query)) vector = encoder_->encode({query_prefix + query}).at(0);
-        return store_.recall(branch_, query, vector, 5, 0, encoder_->name(), reader_->understands(query) ? reader_.get() : nullptr);
+        return store_.recall(branch_, query, vector, k, 0, encoder_->name(), reader_->understands(query) ? reader_.get() : nullptr);
+    }
+    // AgentStore.context: the best 10 whole, then only the user's words, from the best 60 of 100.
+    std::vector<Json> context(const std::string& query) {
+        std::vector<Json> out;
+        std::size_t rank = 0, left = 48000;
+        for (const auto& r : find(query, 100)) {
+            if (rank == 60) break;
+            std::string_view text = r.text;
+            if (rank++ >= 10) {
+                if (text.starts_with("assistant: ")) continue;
+                if (text.starts_with("user: ")) text = text.substr(0, text.find("\nassistant: "));
+            }
+            if (text.size() > left) break;
+            left -= text.size();
+            out.push_back({{"key", r.key}, {"id", r.id}, {"text", text}, {"whole", text.size() == r.text.size()}});
+        }
+        return out;
     }
     Result publish(Command& command) {
         if (encoder_) {

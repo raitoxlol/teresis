@@ -149,6 +149,27 @@ class AgentProgram(unittest.TestCase):
         self.assertEqual(by_id[8]["result"]["structuredContent"]["records"][0]["text"], "Oslo \u00e9\U0001f600")
         self.assertTrue(by_id[5]["result"]["isError"])
 
+    def test_context(self):
+        rng = random.Random(9)
+        shapes = ("user: tomato {n} {pad}\nassistant: tomato reply {pad}", "assistant: tomato part {n} {pad}",
+                  "tomato fact {n} {pad}\nassistant: no label", "user: tomato {n}\nassistant:no space\nassistant: tomato caf\u00e9",
+                  "user: tomato {n}\n\nassistant: \U0001f345", "User: tomato {n}\nassistant: kept", "user: tomato only {n}")
+        for size, used in ((3, shapes), (360, shapes[:3])):  # The second passes the size limit.
+            entries = [_entry(f"chat{i}/1", rng.choice(used).format(n=i, pad="caf\u00e9 " * (size - i % 3)))
+                       for i in range(120)]
+            for path in (self.mine, self.theirs):
+                with AgentStore(path) as store:
+                    store.write(f"w{size}", entries)
+            replies = self.same([call(1, "memory_context", query="tomato"), call(2, "memory_context", query="tomato fact 7"),
+                                 call(3, "memory_context", query="zebra"), call(4, "memory_context", query=" "),
+                                 call(5, "memory_context"), call(6, "memory_context", query="tomato", k=5)])
+            records = replies[0]["result"]["structuredContent"]["records"]
+            total = sum(len(r["text"].encode()) for r in records)
+            self.assertLessEqual(total, 48000)
+            self.assertTrue(any(not r["whole"] for r in records))
+            self.assertEqual(total > 40000, size == 360)
+            self.assertEqual(replies[2]["result"]["structuredContent"], {"records": []})
+
     def test_another_context_learns_that_a_conclusion_expired(self):
         for path in (self.mine, self.theirs):
             with AgentStore(path) as store:

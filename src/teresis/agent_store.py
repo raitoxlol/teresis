@@ -114,16 +114,21 @@ class AgentStore:
                 raise ValueError("invalid query embedding") from None
         return db.recall(self.branch, query, vector, k, at, self._model, reader)
 
-    def context(self, query: str, *, full: int = 10, wide: int = 60, at: int = 0) -> list[Excerpt]:
+    def context(self, query: str, *, full: int = 10, wide: int = 60, at: int = 0,
+                limit: int | None = None) -> list[Excerpt]:
         """Text for a model to answer from, best first: the first `full` results whole, then only the
         user's words from the rest of the best `wide`. Chat records read "user: ...\\nassistant: ...".
-        Later records that open with "assistant: " are left out. Text without those labels stays whole."""
+        Later records that open with "assistant: " are left out. Text without those labels stays whole.
+        It stops before the first piece that would take the total past `limit` UTF-8 bytes."""
         try:
             full, wide = whole(full), whole(wide)
+            left = None if limit is None else whole(limit)
         except TypeError:
-            raise ValueError("full and wide must be whole numbers") from None
+            raise ValueError("full, wide and limit must be whole numbers") from None
         if not 0 <= full <= wide:
             raise ValueError("full must be from 0 to wide")
+        if left is not None and left < 0:
+            raise ValueError("limit must not be negative")
         out = []
         # recall weighs more candidates when asked for more. The measured setting asks for 100.
         for rank, r in enumerate(self.recall(query, k=max(wide, 100) if wide else 0, at=at)[:wide]):
@@ -133,6 +138,10 @@ class AgentStore:
                     continue
                 if text.startswith("user: "):
                     text = text.split("\nassistant: ", 1)[0]
+            if left is not None:
+                left -= len(text.encode())
+                if left < 0:
+                    break
             out.append(Excerpt(r.key, r.id, text, text == r.text))
         return out
 
