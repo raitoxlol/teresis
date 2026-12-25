@@ -36,7 +36,24 @@ none) but it still does 616 million instructions to C++'s 12 million.
 | Peak memory after publishing | 100,000 | 166 MB | 104 MB | 1.6× |
 | LongMemEval, time per question | about 250 | 23.9 to 27.6 | 18.9 to 22.9 | 1.2 to 1.3× |
 
-Blood also has no `compact` and no `--models`.
+Blood also has no `compact`. It had no `--models` when these tables were made.
+
+## With the built-in models
+
+Measured 2026-12-25 over MCP with the downloaded models and 300 short messages. Medians in milliseconds with p95 in
+brackets: 300 publishes, 9 opens and 30 queries of each kind. The programs took turns.
+
+| | Mac, C++ | Mac, Blood | Linux, C++ | Linux, Blood |
+|---|---:|---:|---:|---:|
+| Publish | 22.0 (38.6) | 21.2 (36.6) | 30.1 (48.5) | 34.1 (54.9) |
+| Open to first reply | 97.7 (109) | 112 (117) | 232 (265) | 267 (294) |
+| `memory_find` | 160 (182) | 150 (171) | 214 (266) | 228 (301) |
+| `memory_context` | 157 (185) | 153 (168) | 259 (283) | 275 (322) |
+| Memory | 237 MB | 281 MB | 239 MB | 240 MB |
+
+The Linux C++ is a GCC `-O3` build and the Mac one Clang `-O2`. The Linux load average was 5 to 6, so read those
+columns as "within about 15%". Every answer was the same on the Mac and, on Linux, against C++ whose `model.cpp` was
+built with Clang. Against the GCC build 57 of 60 were: GCC rounds differently, which can swap near ties.
 
 ## Where Blood wins or ties
 
@@ -45,7 +62,7 @@ Blood also has no `compact` and no `--models`.
 - **First open of a plain journal**, writing the image: 0.99 to 1.06 times C++. With no image possible: 0.97 to 1.08.
 - **Suggest at 1,000 records:** 0.08 against 0.11 ms.
 - **Open and index a plain vector journal** (drivers only): 0.85 to 0.93 times.
-- **Program size:** 817 KB against 2.74 MB. Not like for like: C++ also compacts and runs models.
+- **Program size:** 817 KB against 2.74 MB. Not like for like: C++ also compacts and ran models.
 - **Same results:** every compared reply was byte-identical, the journals were identical after the same writes,
   both engines wrote byte-identical images, and all 470 LongMemEval questions ranked alike.
 
@@ -149,8 +166,8 @@ One part, 100k-vec, passed load 4 (4.3) and was run again; the second run is rep
 
 ## Not measured
 
-- Vector search and recall over MCP: Blood has no `--models`, and no reader model was set up for C++. They are
-  measured through the stdin search drivers only, without CPU, memory or instructions.
+- In these tables, vector search and recall over MCP. They are measured through the stdin search drivers only,
+  without CPU, memory or instructions. For whole answers see "With the built-in models".
 - Compaction by Blood (not supported); several writers at once; power loss.
 - `perf stat` is not installed; instructions come from `perf_event_open`, user space only.
 - Cold file cache, other machines, real users' journals (the text is synthetic, from `realistic.py`, with a small
