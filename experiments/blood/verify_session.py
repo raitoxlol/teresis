@@ -228,7 +228,7 @@ def plant():
             text_=(Path(top)/name).read_text()
             assert old in text_,bug
             (Path(top)/name).write_text(text_.replace(old,new,1))
-            built=subprocess.run(['blood','build','--release','inspect.server_main','-o','teresis-agent'],cwd=top,capture_output=True)
+            built=subprocess.run(['blood','build','--release','inspect.main','-o','teresis-agent'],cwd=top,capture_output=True)
             assert not built.returncode,(bug,built.stdout,built.stderr)
             env=dict(os.environ,TERESIS_BLOOD=top+'/teresis-agent')
             try:

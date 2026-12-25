@@ -378,7 +378,7 @@ def plant(name, seed):
     assert source.count(old) == 1, (name, source.count(old))
     try:
         path.write_text(source.replace(old, new))
-        built = subprocess.run(['blood', 'build', '--release', 'inspect.server_main', '-o', 'teresis-agent'], cwd=HERE,
+        built = subprocess.run(['blood', 'build', '--release', 'inspect.main', '-o', 'teresis-agent'], cwd=HERE,
                                capture_output=True, text=True, timeout=900)
         assert built.returncode == 0, (name, built.stdout[-2000:], built.stderr[-2000:])
         try:
@@ -400,7 +400,7 @@ if __name__ == '__main__':
     if args.plant is not None:
         for name in args.plant or PLANTS:
             plant(name, args.seed)
-        subprocess.run(['blood', 'build', '--release', 'inspect.server_main', '-o', 'teresis-agent'], cwd=HERE,
+        subprocess.run(['blood', 'build', '--release', 'inspect.main', '-o', 'teresis-agent'], cwd=HERE,
                        check=True, capture_output=True, timeout=900)
     else:
         seen = Counter()

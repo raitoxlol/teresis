@@ -1,0 +1,673 @@
+namespace inspect
+
+// native/agent/model.cpp: a BERT encoder from a local Hugging Face folder, with
+// config.json, vocab.txt and model.safetensors in float32. Nothing is
+// downloaded. The arithmetic is in math.blood.
+
+// Embedding reads this many tokens. Judging reads fewer: 128 kept the same
+// recall for half the time.
+const EMBEDDED: u64 = 256
+const JUDGED: u64 = 128
+const TEXT_CAP: u64 = 8388608
+const WEIGHT_CAP: u64 = 4294967296
+const NO_WORD: u64 = 18446744073709551615
+
+// Why a folder is not a model this can run.
+enum BadModel { Why(str) }
+
+struct Dense { weight: Vec<f32>, bias: Vec<f32>, inputs: u64, outputs: u64 } // Panels of 16 outputs.
+struct Norm { weight: Vec<f32>, bias: Vec<f32> }
+struct Layer { query: Dense, key: Dense, value: Dense, output: Dense, up: Dense, down: Dense, attended: Norm, fed: Norm }
+
+// `text` is the file and `places` where each word stands in it. `order` sorts
+// the words, instead of hashing them: a crafted file cannot make them collide.
+struct Vocabulary { text: Vec<u8>, places: Vec<Span>, order: Vec<u64>, unknown: u64, open: u64, close: u64, unspaced: u64 }
+
+// `name` changes when the weights or settings do, and names stored vectors.
+// `head` has one output in a model that scores a passage, and none in one that
+// embeds a text.
+struct Model {
+    name: Vec<u8>,
+    words: Vocabulary,
+    hidden: u64,
+    heads: u64,
+    inner: u64,
+    positions: u64,
+    epsilon: f32,
+    mean: bool,
+    word_rows: Vec<f32>,
+    position_rows: Vec<f32>,
+    type_rows: Vec<f32>,
+    entry: Norm,
+    layers: Vec<Layer>,
+    pooler: Dense,
+    head: Dense,
+}
+
+fn no_dense() -> Dense { Dense { weight: [], bias: [], inputs: 0, outputs: 0 } }
+
+// ---- Files
+
+fn bad<T>(why: str) -> T fails { BadModel } { fail BadModel.Why("unsupported model: $why") }
+
+// A path can hold any bytes. A message must stay readable as UTF-8.
+fn printable(path: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..path.len() { out.push_byte(if path[i] >= 0x80 { '?' } else { path[i] }) }
+    out.to_str() ?? ""
+}
+
+fn joined(folder: [u8], name: str) -> Vec<u8> {
+    let out = folder.to_vec()
+    out.push('/')
+    for i in 0..name.len() { out.push(name.byte(i)) }
+    out
+}
+
+// The type bits of what has this name, or 0. A link is itself with
+// AT_SYMLINK_NOFOLLOW, and otherwise what it leads to.
+fn file_type(path: [u8], flags: i32) -> u64 needs { std.os.FdAtSys } {
+    provide { std.mem.Arena } {
+        try {
+            let c = std.ffi.CStr.from_bytes(path)?
+            let st = std.sys.zero_stat()
+            std.os.FdAtSys.fstatat(std.os.AT_FDCWD, c, mut st, flags)?
+            std.sys.stat_mode(st).to_u64() & 61440
+        } catch { std.os.Errno { .. } => 0, std.Malformed { .. } => 0 }
+    }
+}
+
+fn is_folder(path: [u8]) -> bool needs { std.os.FdAtSys } { file_type(path, 0) == 16384 }
+
+@derive(Copy)
+struct OpenFile { fd: i32, size: u64 }
+
+// A model folder may hold anything. Only regular files of a sane size are read,
+// and opening a pipe does not wait for a writer. Everything is copied while
+// loading, never mapped, so a file rewritten later cannot end the process. An
+// absent optional file has fd -1.
+fn open_file(path: [u8], cap: u64, required: bool) -> OpenFile needs { std.os.FdAtSys, std.os.Libc } fails { BadModel } {
+    let fd = -1i32
+    let absent = false
+    provide { std.mem.Arena } {
+        try { fd = open_at(std.os.AT_FDCWD, path, std.os.O_RDONLY | std.os.O_NONBLOCK)? } catch {
+            std.os.Errno { code } => absent = code == 2,
+            std.Malformed { .. } => {}
+        }
+    }
+    if fd < 0 {
+        // A link to nothing is a broken file, not an absent one.
+        if !required && absent && file_type(path, std.os.AT_SYMLINK_NOFOLLOW) == 0 { return OpenFile { fd: -1, size: 0 } }
+        return bad("cannot open ${printable(path)}")?
+    }
+    let st = std.sys.zero_stat()
+    let known = try {
+        std.os.FdAtSys.fstat(fd, mut st)?
+        true
+    } catch { std.os.Errno { .. } => false }
+    if !known || (std.sys.stat_mode(st).to_u64() & 61440) != 32768 || std.sys.stat_size(st).to_u64() > cap {
+        close(fd)
+        return bad("not a regular file, or too large: ${printable(path)}")?
+    }
+    OpenFile { fd, size: std.sys.stat_size(st).to_u64() }
+}
+
+fn read_part(file: OpenFile, at: u64, size: u64) -> Vec<u8> needs { std.os.FdAtSys } fails { BadModel } {
+    let data: Vec<u8> = std.Vec.filled(size, 0u8)
+    let done = 0u64
+    while done < size {
+        let n = 0i64
+        try { n = std.os.FdAtSys.pread(file.fd, mut data.items.slice_mut(done, size), (at + done).to_i64())? } catch {
+            std.os.Errno { code } => { if code == std.os.EINTR { continue } }
+        }
+        if n <= 0 { return bad("cannot read a file that may have changed while loading")? }
+        done += n.to_u64()
+    }
+    data
+}
+
+fn slurp(path: [u8], required: bool) -> Option<Vec<u8>> needs { std.os.FdAtSys, std.os.Libc } fails { BadModel } {
+    let file = open_file(path, TEXT_CAP, required)?
+    if file.fd < 0 { return .None }
+    defer { close(file.fd) }
+    .Some(read_part(file, 0, file.size)?)
+}
+
+// ---- Settings
+
+// An object as text. Its order and spelling are kept.
+fn settings(s: [u8]) -> Json fails { BadModel } {
+    let out = nothing()
+    try { out = json_whole(s, true)? } catch { BadJson.Parse => return bad("invalid JSON")? }
+    if out.kind != .Object { return bad("invalid JSON")? }
+    out
+}
+
+fn setting_is(v: Json, name: str, kind: Kind, want: str) -> bool {
+    let at = field_at(v, name)
+    at < v.names.len() && v.items[at].kind == kind && is_text(v.items[at].text.view_of(), want)
+}
+
+// A whole number of at most 15 digits.
+fn size_of_json(v: Json) -> u64 fails { BadModel } {
+    if v.kind != .Number || v.text.len() > 15 { return bad("invalid number")? }
+    let n = 0u64
+    for c in v.text {
+        if c < '0' || c > '9' { return bad("invalid number")? }
+        n = n * 10 + (c.to_u64() - 48)
+    }
+    n
+}
+
+fn size_setting(v: Json, name: str) -> u64 fails { BadModel } {
+    let at = field_at(v, name)
+    if at == v.names.len() { return bad("invalid number")? }
+    size_of_json(v.items[at])?
+}
+
+fn sizes(v: Json, name: str) -> Vec<u64> fails { BadModel } {
+    let at = field_at(v, name)
+    if at == v.names.len() || v.items[at].kind != .Array { return bad("invalid JSON")? }
+    let out: Vec<u64> = []
+    for item in v.items[at].items { out.push(size_of_json(item)?) }
+    out
+}
+
+// ---- Weights
+
+struct Weights32 { file: OpenFile, header: Json, start: u64, body: u64, prefix: str }
+
+// No two tensors, used or not, may claim the same bytes.
+fn separate(header: Json, body: u64) fails { BadModel } {
+    let spans: Vec<Span> = []
+    for i in 0..header.names.len() {
+        if is_text(header.names[i].view_of(), "__metadata__") { continue }
+        if header.items[i].kind != .Object { return bad("invalid JSON")? }
+        if field_at(header.items[i], "data_offsets") == header.items[i].names.len() { continue }
+        let span = sizes(header.items[i], "data_offsets")?
+        if span.len() != 2 || span[0] > span[1] || span[1] > body { return bad("tensor bounds")? }
+        if span[0] < span[1] { spans.push(Span { start: span[0], end: span[1] }) }
+    }
+    spans.sort_by { x, y => x.start.cmp(y.start) }
+    for i in 1..std.num.max(1u64, spans.len()) {
+        if spans[i].start < spans[i - 1].end { return bad("tensors overlap")? }
+    }
+}
+
+// The bytes of a tensor of rows, or of rows by columns if that is not 0.
+fn tensor_bytes(w: Weights32, key: str, rows: u64, columns: u64) -> Vec<u8> needs { std.os.FdAtSys } fails { BadModel } {
+    let at = field_at(w.header, key)
+    if at == w.header.names.len() { return bad("missing $key")? }
+    let shape = sizes(w.header.items[at], "shape")?
+    let span = sizes(w.header.items[at], "data_offsets")?
+    if !setting_is(w.header.items[at], "dtype", .Text, "F32") { return bad("weights must be float32")? }
+    let count = 1u64
+    for n in shape {
+        if n == 0 || n > 268435456 { return bad("tensor shape")? }
+        count *= n
+        if count > 1073741824 { return bad("tensor shape")? }
+    }
+    if span.len() != 2 || span[1] > w.body || span[0] > span[1] || span[1] - span[0] != count * 4 { return bad("tensor bounds")? }
+    let fits = if columns == 0 { shape.len() == 1 && shape[0] == rows }
+        else { shape.len() == 2 && shape[0] == rows && shape[1] == columns }
+    if !fits { return bad("shape of $key")? }
+    let data = read_part(w.file, w.start + span[0], count * 4)?
+    for i in 0..count {
+        if (std.bytes.load_u32_le(data, i * 4) & 0x7f800000) == 0x7f800000 { return bad("weights that are not finite in $key")? }
+    }
+    data
+}
+
+fn tensor(w: Weights32, key: str, rows: u64, columns: u64) -> Vec<f32> needs { std.os.FdAtSys } fails { BadModel } {
+    let data = tensor_bytes(w, key, rows, columns)?
+    let out: Vec<f32> = Vec.with_capacity(data.len() / 4)
+    for i in 0..data.len() / 4 { out.push(std.f32.from_bits(std.bytes.load_u32_le(data, i * 4))) }
+    out
+}
+
+fn dense(w: Weights32, key: str, inputs: u64, outputs: u64) -> Dense needs { std.os.FdAtSys } fails { BadModel } {
+    let data = tensor_bytes(w, "$key.weight", outputs, inputs)?
+    let bias = tensor(w, "$key.bias", outputs, 0)?
+    let weight: Vec<f32> = std.Vec.filled((outputs + PANEL - 1) / PANEL * PANEL * inputs, 0.0f32)
+    for o in 0..outputs {
+        let to = o / PANEL * PANEL * inputs + o % PANEL
+        for i in 0..inputs { weight[to + i * PANEL] = std.f32.from_bits(std.bytes.load_u32_le(data, (o * inputs + i) * 4)) }
+    }
+    Dense { weight, bias, inputs, outputs }
+}
+
+fn norm_of(w: Weights32, key: str, hidden: u64) -> Norm needs { std.os.FdAtSys } fails { BadModel } {
+    Norm { weight: tensor(w, "$key.weight", hidden, 0)?, bias: tensor(w, "$key.bias", hidden, 0)? }
+}
+
+// ---- Words
+
+fn ideograph(c: u32) -> bool {
+    (c >= 0x4e00 && c <= 0x9fff) || (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x20000 && c <= 0x2a6df) ||
+        (c >= 0x2a700 && c <= 0x2b81f) || (c >= 0x2b920 && c <= 0x2ceaf) || (c >= 0xf900 && c <= 0xfaff) ||
+        (c >= 0x2f800 && c <= 0x2fa1f)
+}
+
+// The characters c becomes without its marks and in lower case: at most three.
+fn folded(c: u32, mut out: Vec<u32>) {
+    out.clear()
+    if c < 0x80 {
+        out.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+        return
+    }
+    if c >= 0xac00 && c < 0xd7a4 {
+        let s = c - 0xac00
+        out.push(0x1100 + s / 588)
+        out.push(0x1161 + s % 588 / 28)
+        if s % 28 != 0 { out.push(0x11a7 + s % 28) }
+        return
+    }
+    // Rows of first, last, step and the character the first one becomes.
+    let low = 0u64
+    let high = BERT_SHIFTS.len() / 4
+    while low < high {
+        let mid = low + (high - low) / 2
+        if BERT_SHIFTS[mid * 4] <= c { low = mid + 1 } else { high = mid }
+    }
+    // Interleaved runs may overlap. A few steps back always reach the match.
+    for back in 1..5u64 {
+        if back > low { break }
+        let row = (low - back) * 4
+        let first = BERT_SHIFTS[row]
+        if c <= BERT_SHIFTS[row + 1] && (c - first) % BERT_SHIFTS[row + 2] == 0 {
+            out.push(BERT_SHIFTS[row + 3] + (c - first))
+            return
+        }
+    }
+    for i in 0..BERT_EXPANDS.len() / 3 {
+        if BERT_EXPANDS[i * 3] == c {
+            out.push(BERT_EXPANDS[i * 3 + 1])
+            out.push(BERT_EXPANDS[i * 3 + 2])
+            return
+        }
+    }
+    out.push(c)
+}
+
+// The character at `at`, or U+FFFD. The C++ accepts long spellings here, and so
+// does this.
+fn loose(s: [u8], mut at: u64) -> u32 {
+    let lead = s[at].to_u32()
+    at += 1
+    if lead < 0x80 { return lead }
+    if lead < 0xc0 { return 0xfffd }
+    let more = if lead >= 0xf0 { 3u32 } else if lead >= 0xe0 { 2 } else { 1 }
+    let c = if more == 3 { lead & 7 } else if more == 2 { lead & 15 } else { lead & 31 }
+    for _i in 0..more {
+        if at >= s.len() || (s[at] & 0xc0) != 0x80 { return 0xfffd }
+        c = (c << 6) | (s[at].to_u32() & 63)
+        at += 1
+    }
+    c
+}
+
+fn word_id(words: Vocabulary, word: [u8]) -> u64 {
+    let low = 0u64
+    let high = words.order.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        let place = words.places[words.order[mid]]
+        match word.cmp(words.text.view_of()[place.start..place.end]) {
+            .Equal => return words.order[mid],
+            .Less => high = mid,
+            .Greater => low = mid + 1,
+        }
+    }
+    NO_WORD
+}
+
+// The longest known pieces of a word, or the unknown one.
+fn word_pieces(words: Vocabulary, w: [u8], characters: u64, mut out: Vec<u64>) {
+    if characters > 100 {
+        out.push(words.unknown)
+        return
+    }
+    let start = out.len()
+    // A piece that continues a word is spelled after ##.
+    let marked: Vec<u8> = []
+    marked.push('#')
+    marked.push('#')
+    for i in 0..w.len() { marked.push(w[i]) }
+    let from = 0u64
+    while from < w.len() {
+        let to = w.len()
+        let found = NO_WORD
+        // The two bytes before the piece hold ## while it is looked up.
+        let kept = (marked[from], marked[from + 1])
+        marked[from] = '#'
+        marked[from + 1] = '#'
+        while to > from {
+            if to == w.len() || (w[to] & 0xc0) != 0x80 {
+                found = word_id(words, marked.view_of()[(if from == 0 { 2u64 } else { from })..to + 2])
+                if found != NO_WORD { break }
+            }
+            to -= 1
+        }
+        marked[from] = kept.0
+        marked[from + 1] = kept.1
+        if found == NO_WORD {
+            out.truncate(start)
+            out.push(words.unknown)
+            return
+        }
+        out.push(found)
+        from = to
+    }
+}
+
+fn end_word(words: Vocabulary, mut word: Vec<u8>, mut characters: u64, mut out: Vec<u64>) {
+    if characters > 0 { word_pieces(words, word.view_of(), characters, mut out) }
+    word.clear()
+    characters = 0
+}
+
+fn punctuation(c: u32) -> bool {
+    if c >= 0x80 { return within(BERT_PUNCTUATION, c) }
+    (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126)
+}
+
+// The first `limit` tokens of a text. Later text cannot change them.
+fn token_ids(words: Vocabulary, s: [u8], limit: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let word: Vec<u8> = []
+    let characters = 0u64
+    let plain: Vec<u32> = []
+    let at = 0u64
+    while at < s.len() && out.len() < limit {
+        let raw = loose(s, mut at)
+        if raw == ' ' || raw == '\t' || raw == '\n' || raw == '\r' || (raw >= 0x80 && within(BERT_SPACES, raw)) {
+            end_word(words, mut word, mut characters, mut out)
+            continue
+        }
+        if raw < 0x20 || raw == 0x7f || raw == 0xfffd || (raw >= 0x80 && within(BERT_REMOVED, raw)) { continue }
+        let alone = ideograph(raw)
+        if alone { end_word(words, mut word, mut characters, mut out) }
+        folded(raw, mut plain)
+        for c in plain {
+            let ends = punctuation(c)
+            if ends { end_word(words, mut word, mut characters, mut out) }
+            append_code(mut word, c)
+            characters += 1
+            if ends { end_word(words, mut word, mut characters, mut out) }
+        }
+        if alone { end_word(words, mut word, mut characters, mut out) }
+    }
+    end_word(words, mut word, mut characters, mut out)
+    if out.len() > limit { out.truncate(limit) }
+    out
+}
+
+// How many of a text's search words are Chinese or Japanese, and how many
+// there are.
+fn unspaced_words(s: [u8], locale: u64) -> (u64, u64) needs { Clib } {
+    let found = 0u64
+    let words = tokenize(s, locale)
+    for word in words {
+        let at = 0u64
+        if unspaced(loose(word.view_of(), mut at)) { found += 1 }
+    }
+    (found, words.len())
+}
+
+// A token's ID is its line number, so the file holds each of `count` once.
+fn load_words(move s: Vec<u8>, count: u64, locale: u64, mut sample: std.bytes.Bytes) -> Vocabulary needs { Clib } fails { BadModel } {
+    let places: Vec<Span> = []
+    let order: Vec<u64> = []
+    let unspaced = 0u64
+    let from = 0u64
+    while from < s.len() {
+        let to = from
+        while to < s.len() && s[to] != '\n' { to += 1 }
+        let place = Span { start: from, end: if to > from && s[to - 1] == '\r' { to - 1 } else { to } }
+        let line = s.view_of()[place.start..place.end]
+        sample.push_bytes(line)
+        sample.push_byte('\n')
+        // Every such character is three bytes or more.
+        let wide = false
+        for i in 0..line.len() { if line[i] >= 0xe0 { wide = true } }
+        if wide && unspaced_words(line, locale).0 > 0 { unspaced += 1 }
+        order.push(places.len())
+        places.push(place)
+        from = to + 1
+    }
+    order.sort_by { x, y => s.view_of()[places[x].start..places[x].end].cmp(s.view_of()[places[y].start..places[y].end]) }
+    for i in 1..std.num.max(1u64, order.len()) {
+        if same_text(s.view_of(), places[order[i - 1]], s.view_of(), places[order[i]]) { return bad("duplicate word in the vocabulary")? }
+    }
+    if order.len() != count { return bad("vocabulary size")? }
+    let words = Vocabulary { text: s, places, order, unknown: 0, open: 0, close: 0, unspaced }
+    for name in ["[UNK]", "[CLS]", "[SEP]"] {
+        let at = word_id(words, bytes(name).view_of())
+        if at == NO_WORD { return bad("vocabulary lacks $name")? }
+        if name == "[UNK]" { words.unknown = at } else if name == "[CLS]" { words.open = at } else { words.close = at }
+    }
+    words
+}
+
+// ---- Loading
+
+fn load_model(folder: [u8], locale: u64) -> Model needs { Clib, std.os.FdAtSys, std.os.Libc } fails { BadModel } {
+    let file = open_file(joined(folder, "model.safetensors").view_of(), WEIGHT_CAP, true)?
+    defer { close(file.fd) }
+    if file.size < 8 { return bad("truncated weights")? }
+    let length = std.bytes.load_u64_le(read_part(file, 0, 8)?, 0)
+    if length > file.size - 8 || length > 16777216 { return bad("truncated weights")? }
+    let start = 8 + length
+    let body = file.size - start
+    let front = read_part(file, 0, start)?
+    let w = Weights32 { file, header: settings(front.view_of()[8..start])?, start, body, prefix: "" }
+    separate(w.header, body)?
+
+    let text = slurp(joined(folder, "config.json").view_of(), true)? ?? []
+    let config = settings(text.view_of())?
+    if !setting_is(config, "model_type", .Text, "bert") { return bad("only BERT encoders")? }
+    if !setting_is(config, "hidden_act", .Text, "gelu") { return bad("activation")? }
+    if field_at(config, "position_embedding_type") < config.names.len() &&
+        !setting_is(config, "position_embedding_type", .Text, "absolute") { return bad("position embeddings")? }
+    let hidden = size_setting(config, "hidden_size")?
+    let heads = size_setting(config, "num_attention_heads")?
+    let inner = size_setting(config, "intermediate_size")?
+    let positions = size_setting(config, "max_position_embeddings")?
+    let depth = size_setting(config, "num_hidden_layers")?
+    let vocabulary = size_setting(config, "vocab_size")?
+    if heads == 0 || hidden == 0 || hidden > 4096 || hidden % heads != 0 || hidden % LANE != 0 || depth == 0 || depth > 48 ||
+        inner == 0 || inner > 16384 || positions < 8 { return bad("dimensions")? }
+    let epsilon = 0.000000000001f32
+    let given = field_at(config, "layer_norm_eps")
+    if given < config.names.len() {
+        epsilon = 0.0
+        if config.items[given].kind == .Number {
+            let spelled = std.text.from_utf8_slice(config.items[given].text.view_of()) ?? ""
+            epsilon = (std.num.parse_f64(spelled) ?? 0.0).to_f32()
+        }
+        if !std.f32.is_finite(epsilon) || epsilon <= 0.0 { return bad("layer_norm_eps")? }
+    }
+    if slurp(joined(folder, "tokenizer_config.json").view_of(), false)? is .Some(cased) {
+        if setting_is(settings(cased.view_of())?, "do_lower_case", .Boolean, "false") { return bad("cased vocabulary")? }
+    }
+    // What the name is made of: the words too, since moving one to another row
+    // changes every vector.
+    let sample = std.bytes.Bytes.new()
+    let words = load_words(slurp(joined(folder, "vocab.txt").view_of(), true)? ?? [], vocabulary, locale, mut sample)?
+
+    if field_at(w.header, "bert.embeddings.word_embeddings.weight") < w.header.names.len() { w.prefix = "bert." }
+    let p = w.prefix.clone()
+    let word_rows = tensor(w, "${p}embeddings.word_embeddings.weight", vocabulary, hidden)?
+    let position_rows = tensor(w, "${p}embeddings.position_embeddings.weight", positions, hidden)?
+    let type_rows = tensor(w, "${p}embeddings.token_type_embeddings.weight", 2, hidden)?
+    let entry = norm_of(w, "${p}embeddings.LayerNorm", hidden)?
+    let layers: Vec<Layer> = []
+    for i in 0..depth {
+        let at = "${p}encoder.layer.$i"
+        layers.push(Layer {
+            query: dense(w, "$at.attention.self.query", hidden, hidden)?,
+            key: dense(w, "$at.attention.self.key", hidden, hidden)?,
+            value: dense(w, "$at.attention.self.value", hidden, hidden)?,
+            output: dense(w, "$at.attention.output.dense", hidden, hidden)?,
+            up: dense(w, "$at.intermediate.dense", hidden, inner)?,
+            down: dense(w, "$at.output.dense", inner, hidden)?,
+            attended: norm_of(w, "$at.attention.output.LayerNorm", hidden)?,
+            fed: norm_of(w, "$at.output.LayerNorm", hidden)?,
+        })
+    }
+    let pooler = no_dense()
+    let head = no_dense()
+    if field_at(w.header, "classifier.weight") < w.header.names.len() {
+        pooler = dense(w, "${p}pooler.dense", hidden, hidden)?
+        head = dense(w, "classifier", hidden, 1)?
+    }
+    // A folder linked to nothing is broken too, not absent.
+    let pooling = joined(folder, "1_Pooling")
+    if file_type(pooling.view_of(), std.os.AT_SYMLINK_NOFOLLOW) != 0 && file_type(pooling.view_of(), 0) == 0 {
+        return bad("cannot open ${printable(pooling.view_of())}")?
+    }
+    let mean = false
+    sample.push_bytes(text.view_of())
+    if slurp(joined(pooling.view_of(), "config.json").view_of(), false)? is .Some(pooled) {
+        mean = setting_is(settings(pooled.view_of())?, "pooling_mode_mean_tokens", .Boolean, "true")
+        sample.push_bytes(pooled.view_of())
+    }
+    // The header fixes every tensor. Samples across the data tell two trainings apart.
+    sample.push_bytes(front.view_of())
+    for i in 0..64u64 {
+        let at = body / 64 * i
+        sample.push_bytes(read_part(file, start + at, std.num.min(4096u64, body - at))?.view_of())
+    }
+    let name = bytes("native:bert-${depth}x$hidden:")
+    eight_digits(crc(sample.view_of()), mut name)
+    sample.push_str("teresis")
+    eight_digits(crc(sample.view_of()), mut name)
+    Model {
+        name, words, hidden, heads, inner, positions, epsilon, mean, word_rows, position_rows, type_rows, entry, layers, pooler, head,
+    }
+}
+
+fn eight_digits(n: u64, mut out: Vec<u8>) {
+    let digits = "0123456789abcdef"
+    for i in 0..8u64 { out.push(digits.byte((n >> (28 - 4 * i)) & 15)) }
+}
+
+fn scores(model: Model) -> bool { model.head.outputs == 1 }
+
+// False when the text is mostly Chinese or Japanese and the vocabulary is not:
+// English ones hold under 1,000 such words, Chinese ones over 7,000.
+fn understands(model: Model, s: [u8], locale: u64) -> bool needs { Clib } {
+    if model.words.unspaced >= 3000 { return true }
+    let (found, all) = unspaced_words(s, locale)
+    found * 2 <= all
+}
+
+// ---- Running
+
+// The first t rows of x through a layer, into y.
+fn through(d: Dense, x: [f32], t: u64, mut y: [f32]) {
+    multiply(x, 0, t, d.inputs, d.inputs, d.weight.view_of(), d.outputs, 0, d.outputs, mut y)
+    for r in 0..t {
+        let row = r * d.outputs
+        for c in 0..d.outputs { y[row + c] = y[row + c] + d.bias[c] }
+    }
+}
+
+// The final hidden states, one row per token. With `first`, only the first
+// token's row, so the last layer works out nothing else.
+fn hidden_states(m: Model, ids: [u64], question: u64, first: bool) -> Vec<f32> {
+    let t = ids.len()
+    let h = m.hidden
+    let size = h / m.heads
+    let x: Vec<f32> = std.Vec.filled(t * h, 0.0f32)
+    let q: Vec<f32> = std.Vec.filled(t * h, 0.0f32)
+    let k: Vec<f32> = std.Vec.filled(t * h, 0.0f32)
+    let v: Vec<f32> = std.Vec.filled(t * h, 0.0f32)
+    let y: Vec<f32> = std.Vec.filled(t * std.num.max(h, m.inner), 0.0f32)
+    for r in 0..t {
+        let word = ids[r] * h
+        let kind = if r >= question { h } else { 0u64 }
+        for c in 0..h { x[r * h + c] = m.word_rows[word + c] + m.position_rows[r * h + c] + m.type_rows[kind + c] }
+    }
+    normalize(mut x, t, h, m.entry.weight.view_of(), m.entry.bias.view_of(), m.epsilon)
+    let keys: Vec<f32> = std.Vec.filled((t + PANEL - 1) / PANEL * PANEL * size, 0.0f32)
+    let packed: Vec<f32> = std.Vec.filled((size + PANEL - 1) / PANEL * PANEL * t, 0.0f32)
+    let weights: Vec<f32> = std.Vec.filled(t * t, 0.0f32)
+    let scale = 1.0 / std.f32.sqrt(size.to_f32())
+    for l in 0..m.layers.len() {
+        let rows = if first && l + 1 == m.layers.len() { 1u64 } else { t }
+        through(m.layers[l].query, x.view_of(), rows, mut q)
+        through(m.layers[l].key, x.view_of(), t, mut k)
+        through(m.layers[l].value, x.view_of(), t, mut v)
+        for n in 0..m.heads {
+            let at = n * size
+            for r in 0..t {
+                let from = r * h + at
+                let to = r / PANEL * PANEL * size + r % PANEL
+                for c in 0..size { keys[to + c * PANEL] = k[from + c] * scale }
+                for c in 0..size { packed[c / PANEL * PANEL * t + r * PANEL + c % PANEL] = v[from + c] }
+            }
+            multiply(q.view_of(), at, rows, size, h, keys.view_of(), t, 0, t, mut weights)
+            for r in 0..rows { softmax(mut weights.items.slice_mut(r * t, (r + 1) * t)) }
+            multiply(weights.view_of(), 0, rows, t, t, packed.view_of(), size, at, h, mut y)
+        }
+        through(m.layers[l].output, y.view_of(), rows, mut q)
+        add_to(mut x.items.slice_mut(0, rows * h), q.view_of())
+        normalize(mut x, rows, h, m.layers[l].attended.weight.view_of(), m.layers[l].attended.bias.view_of(), m.epsilon)
+        through(m.layers[l].up, x.view_of(), rows, mut y)
+        gelu(mut y.items.slice_mut(0, rows * m.inner))
+        through(m.layers[l].down, y.view_of(), rows, mut q)
+        add_to(mut x.items.slice_mut(0, rows * h), q.view_of())
+        normalize(mut x, rows, h, m.layers[l].fed.weight.view_of(), m.layers[l].fed.bias.view_of(), m.epsilon)
+    }
+    x
+}
+
+// The vector of a text, of length 1, or none if it is not finite.
+fn embed(m: Model, s: [u8]) -> Vec<f32> {
+    let ids: Vec<u64> = [m.words.open]
+    for id in token_ids(m.words, s, std.num.min(EMBEDDED, m.positions) - 2) { ids.push(id) }
+    ids.push(m.words.close)
+    let x = hidden_states(m, ids.view_of(), ids.len(), !m.mean)
+    let out = x.slice(0, m.hidden)
+    if m.mean {
+        for r in 1..ids.len() {
+            for c in 0..m.hidden { out[c] = out[c] + x[r * m.hidden + c] }
+        }
+    }
+    let norm = 0.0
+    for n in out { norm += n.to_f64() * n.to_f64() }
+    if !std.f64.is_finite(norm) { return [] }
+    norm = 1.0 / std.f64.max(std.f64.sqrt(norm), 0.000000000001)
+    for i in 0..out.len() { out[i] = (out[i].to_f64() * norm).to_f32() }
+    out
+}
+
+fn question_ids(m: Model, query: [u8]) -> Vec<u64> { token_ids(m.words, query, std.num.min(JUDGED, m.positions) - 3) }
+
+fn judge(m: Model, question: [u64], s: [u8]) -> f32 needs { Tanh } {
+    let room = std.num.min(JUDGED, m.positions) - 3
+    let passage = token_ids(m.words, s, room)
+    // Trim the longer side first, as the reference tokenizer does.
+    let first = std.num.min(question.len(), std.num.max(room / 2, room - passage.len()))
+    let second = std.num.min(passage.len(), room - first)
+    let ids: Vec<u64> = [m.words.open]
+    for i in 0..first { ids.push(question[i]) }
+    ids.push(m.words.close)
+    let split = ids.len()
+    for i in 0..second { ids.push(passage[i]) }
+    ids.push(m.words.close)
+    let x = hidden_states(m, ids.view_of(), split, true)
+    let pooled: Vec<f32> = std.Vec.filled(m.hidden, 0.0f32)
+    through(m.pooler, x.view_of(), 1, mut pooled)
+    for i in 0..pooled.len() { pooled[i] = Tanh.of(pooled[i]) }
+    let out = [0.0f32; 1]
+    through(m.head, pooled.view_of(), 1, mut out)
+    out[0]
+}
+
+// How well each passage answers the question, on up to four threads.
+fn judge_all(m: Model, query: [u8], passages: [Vec<u8>]) -> Vec<f32> needs { Tanh, std.tasks.Tasks } {
+    let question = question_ids(m, query)
+    std.tasks.for_n_bounded(passages.len(), 4) { i => judge(m, question.view_of(), passages[i].view_of()) }
+}

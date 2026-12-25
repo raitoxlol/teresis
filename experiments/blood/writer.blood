@@ -5,17 +5,21 @@ namespace inspect
 // every command checked, written and flushed before it is answered. After a
 // failed system call or a damaged file, nothing more is done until a restart.
 
-struct NewEntry { key: Vec<u8>, text: Vec<u8>, inputs: Vec<u32> }
+struct NewEntry { key: Vec<u8>, text: Vec<u8>, inputs: Vec<u32>, vector: Vec<f32> }
 
 // `op` is "observe", "work", "ack" or "publish". observe and work name keys
-// only, ack has no entries, and publish has one.
-struct WriteCommand { op: str, request: Vec<u8>, branch: Vec<u8>, session: Vec<u8>, expected: u64, entries: Vec<NewEntry> }
+// only, ack has no entries, and publish has one. `target` names the model of
+// its vector, or is empty.
+struct WriteCommand {
+    op: str, request: Vec<u8>, branch: Vec<u8>, session: Vec<u8>, target: Vec<u8>, expected: u64, entries: Vec<NewEntry>,
+}
 
-// The journal and what is built from it. broken stays set.
-linear struct Memory { log: Journal, corpus: Corpus, work: Work, broken: bool }
+// The journal and what is built from it. broken stays set. vectors are read only
+// when the server searches by meaning.
+linear struct Memory { log: Journal, corpus: Corpus, work: Work, vectors: Vectors, broken: bool }
 
 fn close_memory(move memory: Memory) needs { std.os.Libc } {
-    let Memory { log, corpus, work: _work, broken: _broken } = move memory
+    let Memory { log, corpus, work: _work, vectors: _vectors, broken: _broken } = move memory
     close_corpus(move corpus)
     done_with(move log)
 }
@@ -212,7 +216,7 @@ fn open_memory(path: [u8], locale: u64) -> Result<Memory, str> needs { Clib, std
             lock(fd, 8)?
             save_image(path, fd, held_bytes(log.mapping, log.map.view_of(), log.data.view_of()), log.end, log.revision, log.state, corpus, locale)
             let work = history(held_bytes(log.mapping, log.map.view_of(), log.data.view_of()), log.state)
-            return .Ok(Memory { log, corpus, work, broken: false })
+            return .Ok(Memory { log, corpus, work, vectors: no_vectors(), broken: false })
         } catch {
             std.os.Errno { code } => return .Err(system_error(code)),
             std.Malformed { .. } => return .Err("cannot open the journal"),
@@ -231,7 +235,7 @@ fn command_body(command: WriteCommand) -> std.bytes.Bytes {
     put_field(mut out, command.request.view_of())
     put_field(mut out, command.branch.view_of())
     put_field(mut out, command.session.view_of())
-    out.push_u64_le(0) // no target
+    put_field(mut out, command.target.view_of())
     out.push_u64_le(command.expected)
     out.push_u64_le(command.entries.len())
     for entry in command.entries {
@@ -240,7 +244,8 @@ fn command_body(command: WriteCommand) -> std.bytes.Bytes {
         out.push_u64_le(0) // not an erase
         out.push_u64_le(entry.inputs.len())
         for id in entry.inputs { out.push_u64_le(id.to_u64()) }
-        out.push_u64_le(0) // no vector
+        out.push_u64_le(entry.vector.len())
+        for x in entry.vector { out.push_u32_le(std.f32.to_bits(x)) }
     }
     out
 }

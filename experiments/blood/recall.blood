@@ -1,7 +1,8 @@
 namespace inspect
 
-// Store::recall in native/agent/store.cpp without a reader model. Words and
-// meaning search the same view, then threads of related keys shape the order.
+// Store::recall in native/agent/store.cpp. Words and meaning search the same
+// view, a reader model may judge the best again, and then threads of related
+// keys shape the order.
 
 // Keys that differ only in a final number form a thread, such as chat/7:12 and
 // chat/7:13. The home is the shared part.
@@ -83,8 +84,17 @@ fn relative(value: f64, mean: f64, peak: f64) -> f64 {
     std.f64.max(0.0, std.f64.min(1.0, x))
 }
 
+// The best records so far, and the next line in its thread of each of the first 20.
+struct Recalled { hits: Vec<Hit>, follows: Map<u64, u64> }
+
 fn recall(s: [u8], state: State, corpus: Corpus, vectors: Vectors, seen: View, words: [u8], query: Query, k: u64,
     locale: u64) -> Vec<Hit> needs { Clib }
+{
+    arranged(s, state, found_for(s, state, corpus, vectors, seen, words, query, k, locale), k)
+}
+
+fn found_for(s: [u8], state: State, corpus: Corpus, vectors: Vectors, seen: View, words: [u8], query: Query, k: u64,
+    locale: u64) -> Recalled needs { Clib }
 {
     let pool = std.num.max(k, 50u64)
     let worded = expanded(s, state, corpus, seen, words, pool, locale)
@@ -132,16 +142,70 @@ fn recall(s: [u8], state: State, corpus: Corpus, vectors: Vectors, seen: View, w
         }
     }
     let hits = top(scores.view_of(), std.num.max(k, 20u64))
-    // By place among the first 20, the next line in its thread.
     let follows: Map<u64, u64> = Map.new()
     for i in 0..std.num.min(20u64, hits.len()) {
         for other in beside(s, state, seen, hits[i].doc, 1) {
             if other.after { follows.insert(hits[i].doc, other.doc) }
         }
     }
-    spread(s, state, mut hits)
-    answer_after(state, follows, mut hits)
-    hits.slice(0, std.num.min(k, hits.len()))
+    Recalled { hits, follows }
+}
+
+fn arranged(s: [u8], state: State, move found: Recalled, k: u64) -> Vec<Hit> {
+    spread(s, state, mut found.hits)
+    answer_after(state, found.follows, mut found.hits)
+    found.hits.slice(0, std.num.min(k, found.hits.len()))
+}
+
+// What the reader judges for each of the first 20: the record and the start of
+// the line before it, since a reply often makes sense only after what it answers.
+fn passages(s: [u8], state: State, seen: View, hits: Vec<Hit>) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for i in 0..std.num.min(20u64, hits.len()) {
+        let own = state.docs[hits[i].doc]
+        let passage = s[own.start..own.end].to_vec()
+        for other in beside(s, state, seen, hits[i].doc, 1) {
+            if other.after { continue }
+            let text = state.docs[other.doc]
+            let end = text.end
+            if end - text.start > 240 {
+                end = text.start + 240
+                while end > text.start && (s[end] & 0xc0) == 0x80 { end -= 1 }
+            }
+            passage.push('\n')
+            for at in text.start..end { passage.push(s[at]) }
+        }
+        out.push(passage)
+    }
+    out
+}
+
+// Order the hits that were read by their place so far and the reader's score.
+// Read records stay above unread ones.
+fn reread(read: Vec<f32>, mut hits: Vec<Hit>) {
+    let floor = hits[read.len() - 1].score
+    let range = hits[0].score - floor
+    let low = read[0].to_f64()
+    let high = low
+    for x in read {
+        low = std.f64.min(low, x.to_f64())
+        high = std.f64.max(high, x.to_f64())
+    }
+    let judged: Vec<Hit> = []
+    for i in 0..read.len() {
+        let place = if range > 0.0 { (hits[i].score - floor) / range } else { 0.0 }
+        let worth = if high - low > 0.0 { (read[i].to_f64() - low) / (high - low) } else { 0.0 }
+        judged.push(Hit { doc: hits[i].doc, score: score_add(0.4, worth, score_add(0.6, place, floor)) })
+    }
+    // Equal scores keep their order.
+    let order: Vec<u64> = []
+    for i in 0..judged.len() { order.push(i) }
+    order.sort_by { x, y =>
+        if judged[x].score > judged[y].score { Ordering.Less }
+        else if judged[x].score < judged[y].score { Ordering.Greater }
+        else { x.cmp(y) }
+    }
+    for i in 0..order.len() { hits[i] = judged[order[i]] }
 }
 
 // One conversation should not fill every place. Each result costs the lines

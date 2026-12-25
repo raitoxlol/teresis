@@ -121,7 +121,7 @@ def plant():
             text = path.read_text()
             assert old in text, bug
             path.write_text(text.replace(old, new, 1))
-            subprocess.run(['blood', 'build', '--release', 'inspect.server_main', '-o', 'teresis-agent'], cwd=top,
+            subprocess.run(['blood', 'build', '--release', 'inspect.main', '-o', 'teresis-agent'], cwd=top,
                            capture_output=True, check=True)
             done = subprocess.run([sys.executable, __file__], capture_output=True, timeout=600,
                                   env=dict(os.environ, TERESIS_BLOOD=top + '/teresis-agent'))

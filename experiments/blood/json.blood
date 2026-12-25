@@ -99,15 +99,18 @@ fn digits(s: [u8], mut at: u64) -> u64 fails { BadJson } {
     at - from
 }
 
-fn json_read(s: [u8]) -> Json fails { BadJson } {
+fn json_read(s: [u8]) -> Json fails { BadJson } { json_whole(s, false)? }
+
+// With `once`, an object that names a field twice is refused.
+fn json_whole(s: [u8], once: bool) -> Json fails { BadJson } {
     let at = 0u64
-    let out = value(s, mut at, 0)?
+    let out = value(s, mut at, 0, once)?
     gap(s, mut at)
     if at != s.len() { fail .Parse }
     out
 }
 
-fn value(s: [u8], mut at: u64, depth: u64) -> Json fails { BadJson } {
+fn value(s: [u8], mut at: u64, depth: u64, once: bool) -> Json fails { BadJson } {
     if depth > 64 { fail .Parse }
     gap(s, mut at)
     if take(s, mut at, '{') {
@@ -121,9 +124,10 @@ fn value(s: [u8], mut at: u64, depth: u64) -> Json fails { BadJson } {
             let key = quoted_string(s, mut at)?
             gap(s, mut at)
             if !take(s, mut at, ':') { fail .Parse }
-            let item = value(s, mut at, depth + 1)?
+            let item = value(s, mut at, depth + 1, once)?
             // The last of two equal names wins, in the first one's place.
             if seen.index_of_slice_opt(key.view_of()) is .Some(_) {
+                if once { fail .Parse }
                 out.items[seen.lookup(key.clone()) ?? 0] = item
             } else {
                 seen.insert(key.clone(), out.names.len())
@@ -141,7 +145,7 @@ fn value(s: [u8], mut at: u64, depth: u64) -> Json fails { BadJson } {
         gap(s, mut at)
         if take(s, mut at, ']') { return out }
         while true {
-            out.items.push(value(s, mut at, depth + 1)?)
+            out.items.push(value(s, mut at, depth + 1, once)?)
             gap(s, mut at)
             if !take(s, mut at, ',') { break }
         }

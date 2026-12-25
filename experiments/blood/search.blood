@@ -28,7 +28,10 @@ struct Posting { doc: u64, count: u64 }
 
 // The vectors of the records that have one, in record order. Each is quantized
 // to one signed byte per dimension, as Packed and attach in store.cpp keep it.
-struct Vectors { docs: Vec<u64>, bytes: Vec<i8>, inverses: Vec<f32> }
+// `read` counts the records looked at so far.
+struct Vectors { docs: Vec<u64>, bytes: Vec<i8>, inverses: Vec<f32>, read: u64 }
+
+fn no_vectors() -> Vectors { Vectors { docs: [], bytes: [], inverses: [], read: 0 } }
 
 // Postings of every record ever written. A document number is a record ID - 1.
 linear struct Corpus {
@@ -255,8 +258,37 @@ fn extend_index(s: [u8], state: State, locale: u64, mut corpus: Corpus) needs { 
 // The stored bytes of -128 that only a hand-made checkpoint can hold would
 // saturate in the AVX2 kernel, so such a file is unsupported.
 fn collect(s: [u8], state: State) -> Vectors needs { Clib } fails { Refusal } {
-    let vectors = Vectors { docs: [], bytes: [], inverses: [] }
-    for doc in 0..state.vectors.len() {
+    let vectors = no_vectors()
+    extend_vectors(s, state, mut vectors)?
+    vectors
+}
+
+// The vectors an image holds, or none if it is damaged.
+fn image_vectors(corpus: Corpus) -> Option<Vectors> {
+    let vectors = no_vectors()
+    if corpus.held.len() == 0 { return .Some(vectors) }
+    let s = corpus.held.view_of()
+    if !sound(s, corpus.image, VECTORS) { return .None }
+    let count = row_count(corpus.image, ORDINALS, 4)
+    let ordinals = s[corpus.image.parts[ORDINALS].start..corpus.image.parts[ORDINALS].end]
+    let inverses = s[corpus.image.parts[INVERSES].start..corpus.image.parts[INVERSES].end]
+    for i in 0..count {
+        let n = half(ordinals, i * 4)
+        // Rising record numbers, so that a search finds each and none is past the end.
+        if n == 0 || n > row_count(corpus.image, DOCS, DOC_ROW) || (i > 0 && n <= vectors.docs[i - 1] + 1) { return .None }
+        vectors.docs.push(n - 1)
+        vectors.inverses.push(std.f32.from_bits(std.bytes.load_u32_le(inverses, i * 4)))
+    }
+    let data = s[corpus.image.parts[VECTORS].start..corpus.image.parts[VECTORS].end]
+    vectors.bytes.reserve(data.len())
+    for byte in data { vectors.bytes.push(byte.to_i8()) }
+    vectors.read = row_count(corpus.image, DOCS, DOC_ROW)
+    .Some(vectors)
+}
+
+// Add the vectors of the records not looked at yet.
+fn extend_vectors(s: [u8], state: State, mut vectors: Vectors) needs { Clib } fails { Refusal } {
+    for doc in vectors.read..state.vectors.len() {
         let vector = state.vectors[doc]
         if empty(vector.data) { continue }
         let data = s[vector.data.start..vector.data.end]
@@ -273,7 +305,7 @@ fn collect(s: [u8], state: State) -> Vectors needs { Clib } fails { Refusal } {
         }
         vectors.docs.push(doc)
     }
-    vectors
+    vectors.read = state.vectors.len()
 }
 
 // Which documents a branch sees and their totals. A key's one visible record is
