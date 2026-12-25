@@ -23,7 +23,8 @@ HERE = Path(__file__).resolve().parent
 PROGRAMS = {'cpp': str(HERE / 'agent_reference'), 'blood': str(HERE / 'teresis-agent')}
 cases = verify_guard.cases
 LIMIT = 8 << 20
-FIELDS = {'memory_sync': [], 'memory_find': ['query'], 'memory_read': ['request', 'version', 'keys'],
+FIELDS = {'memory_sync': [], 'memory_find': ['query'], 'memory_context': ['query'],
+          'memory_read': ['request', 'version', 'keys'],
           'memory_work': ['request', 'version', 'keys'], 'memory_suggest': ['key'],
           'memory_ack': ['request', 'version'], 'memory_publish': ['request', 'receipt', 'key', 'text', 'inputs']}
 WORDS = 'deploy oslo lunch backup invoice api limit owner region ship the of and 東京 会議 café Ünit x1 a'.split()
@@ -93,6 +94,9 @@ def tally(replies, seen):
             seen['protocol results'] += 1
         elif 'keys' in data:
             seen['find with keys' if data['keys'] else 'find with none'] += 1
+        elif 'records' in data and 'receipt' not in data:
+            seen['context with some' if data['records'] else 'context with none'] += 1
+            seen['context cut to the user'] += sum(not r['whole'] for r in data['records'])
         elif 'suggestions' in data:
             seen['suggest with some' if data['suggestions'] else 'suggest with none'] += 1
         elif 'corrections' not in data:
@@ -228,7 +232,7 @@ def arguments(rng, name, keys):
 def message(rng, number, keys):
     r = rng.random()
     if r < .70:
-        name = rng.choice(['memory_sync', 'memory_find', 'memory_find', 'memory_suggest', 'memory_suggest',
+        name = rng.choice(['memory_sync', 'memory_find', 'memory_find', 'memory_context', 'memory_suggest', 'memory_suggest',
                            'memory_read', 'memory_work', 'memory_ack', 'memory_publish'])
         made = call(number, name, **arguments(rng, name, keys))
     else:
@@ -403,6 +407,29 @@ def causes(sides, seen):
     reads(sides, expired.data, [line_of(call(2, 'memory_ack', request='a1', version=version))], seen)
 
 
+def context(sides, folder, seen):
+    """memory_context over labelled chats, notes and tricky line breaks, below and above its size limit."""
+    rng = random.Random(9)
+    shapes = ('user: tomato {n} {pad}\nassistant: tomato reply {pad}', 'assistant: tomato part {n} {pad}',
+              'tomato fact {n} {pad}\nassistant: no label', 'user: tomato {n}\nassistant:no space\nassistant: tomato café',
+              'user: tomato {n}\n\nassistant: \U0001f345', 'User: tomato {n}\nassistant: kept', 'user: tomato only {n}')
+    for size, used in ((3, shapes), (360, shapes[:3])):
+        builder = Builder(folder, rng)
+        for start in range(0, 120, 20):
+            keys = [f'chat{i}/1' for i in range(start, start + 20)]
+            version = builder.ask('one', 'memory_sync')['version']
+            receipt = builder.ask('one', 'memory_read', request=f'r{start}', version=version, keys=keys)['receipt']
+            for i, key in enumerate(keys, start):
+                text = rng.choice(used).format(n=i, pad='café ' * (size - i % 3))
+                receipt = builder.ask('one', 'memory_publish', request=f'p{i}', receipt=receipt, key=key, text=text,
+                                      inputs=[])['receipt']
+        replies = reads(sides, builder.data(0), [line_of(call(i, 'memory_context', query=q)) for i, q in enumerate(
+            ['tomato', 'tomato fact 7', 'only café', 'zebra', ' ', '\ud800'])], seen)
+        records = json.loads(replies[0])['result']['structuredContent']['records']
+        total = sum(len(r['text'].encode()) for r in records)
+        assert any(not r['whole'] for r in records) and (40000 < total <= 48000) == (size == 360), (size, total)
+
+
 def fixed(sides, folder, seen):
     """The cases of tests/test_agent_program.py that apply."""
     ping = b'{"jsonrpc":"2.0","id":3,"method":"ping"}'
@@ -464,6 +491,7 @@ def fixed(sides, folder, seen):
     reads(sides, written, lines, seen)
 
     causes(sides, seen)
+    context(sides, folder, seen)
 
     rng = random.Random(83)
     texts = cases.GUARDED + [cases.mixed(rng) for _ in range(3000)]

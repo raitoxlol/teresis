@@ -928,6 +928,13 @@ class RecallNextLineTests(unittest.TestCase):
             self.assertEqual(len(store.context("tomato")), sum(
                 n < 10 or not r.text.startswith("assistant: ") for n, r in enumerate(ranked)))
             self.assertEqual(store.context("tomato", full=0, wide=0), [])
+            size = len(ranked[0].text.encode()) + len(ranked[1].text.encode())
+            self.assertEqual(len(store.context("tomato", limit=size)), 2)
+            self.assertEqual(len(store.context("tomato", limit=size - 1)), 1)
+            self.assertEqual(store.context("tomato", limit=0), [])
+            for limit in (-1, 1.5, "9"):
+                with self.assertRaises(ValueError):
+                    store.context("tomato", limit=limit)
             for full, wide in ((-1, 5), (6, 5), (1.5, 5), (1, "5")):
                 with self.assertRaises(ValueError):
                     store.context("tomato", full=full, wide=wide)
