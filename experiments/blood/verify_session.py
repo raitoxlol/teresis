@@ -27,6 +27,8 @@ class P:
     def __init__(s,exe,db,session,branch='main'):
         s.p=subprocess.Popen([exe,'--db',str(db),'--session',session,'--branch',branch],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
         s.exe=exe
+        # The journal is open once it answers. A compaction before that would go unnoticed.
+        s.ask(b'{"jsonrpc":"2.0","id":0,"method":"ping"}')
     def ask(s,line):
         s.p.stdin.write(line+b'\n'); s.p.stdin.flush()
         r=s.p.stdout.readline()
@@ -228,7 +230,7 @@ def plant():
             text_=(Path(top)/name).read_text()
             assert old in text_,bug
             (Path(top)/name).write_text(text_.replace(old,new,1))
-            built=subprocess.run(['blood','build','--release','inspect.server_main','-o','teresis-agent'],cwd=top,capture_output=True)
+            built=subprocess.run(['blood','build','--release','inspect.main','-o','teresis-agent'],cwd=top,capture_output=True)
             assert not built.returncode,(bug,built.stdout,built.stderr)
             env=dict(os.environ,TERESIS_BLOOD=top+'/teresis-agent')
             try:

@@ -22,7 +22,7 @@ TOOLCHAIN_SHA256 = {
     "linux-arm64": "248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90",
     "macos-arm64": "7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128",
 }
-ENTRY = "inspect.server_main"
+ENTRY = "inspect.main"
 PROGRAM = "teresis-agent-blood"
 MACOS = "15.0"
 GLIBC = "2.39"

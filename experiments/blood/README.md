@@ -8,7 +8,7 @@ The commands here expect it unpacked in ~/.cache/trblood19.
 export PATH="$HOME/.cache/trblood19:$PATH"
 blood check
 blood test --release
-blood build --release -o inspect
+blood build --release inspect.scan_main -o inspect
 g++ -O3 -std=c++20 -ffunction-sections -Wl,--gc-sections reference.cpp ../../native/engine.cpp -o reference
 python3 verify.py
 printf TRAG0001 | ./inspect
@@ -311,7 +311,7 @@ python3 verify_json.py
 blood build --release inspect.guard_main -o guard_check
 g++ -O2 -std=c++20 guard_reference.cpp -o guard_reference
 python3 verify_guard.py
-blood build --release inspect.server_main -o teresis-agent
+blood build --release inspect.main -o teresis-agent
 g++ -O3 -std=c++20 -pthread ../../native/agent/main.cpp ../../native/agent/store.cpp ../../native/agent/model.cpp ../../native/engine.cpp -o agent_reference
 python3 verify_server.py          # needs search_reference too, from Search above
 ```
@@ -321,17 +321,45 @@ run build_shared.py after scripts/build_agent_guard.py changes.
 
 All seven tools answer as the C++ does. writer.blood holds the journal and
 check.blood refuses a command before anything changes. Like the C++, a running
-server does not reopen a file another process compacted. compact and --models
-are not supported yet.
+server does not reopen a file another process compacted. compact is not
+supported yet.
 
 Differences from the C++ program:
 
 - A damaged journal is refused with the same exit code and fewer words.
 
+## Models
+
+`--models` and `--fast` work as in the C++ program, with the same files from
+`teresis agent-models`. math.blood is the arithmetic, model.blood reads the
+files, splits words and runs the network, and unicode.blood is generated from
+`native/agent/unicode.h` by build_unicode.py.
+
+```sh
+python3 build_unicode.py --check
+blood build --release inspect.model_main -o model_check
+clang++ -O2 -std=c++20 -c ../../native/agent/model.cpp
+g++ -O2 -std=c++20 -pthread model_reference.cpp model.o ../../native/agent/store.cpp ../../native/engine.cpp -o model_reference
+g++ -O2 -std=c++20 -pthread ../../native/agent/main.cpp model.o ../../native/agent/store.cpp ../../native/engine.cpp -o agent_reference
+python3 verify_model.py                                        # about a minute
+python3 verify_model.py 2 --models ~/.cache/teresis/agent-models  # the real ones too
+python3 verify_model.py --plant                                # one broken copy per bug
+```
+
+verify_model.py uses small made-up models, broken model folders and whole MCP
+sessions in which each program goes on from the other's journal and index.
+Tokens, errors, answers, journals, indexes and every bit of a vector or score
+must be equal. They are when Clang builds model.cpp. GCC rounds in other places
+in softmax, GELU and normalization, so vectors from a GCC build differ in the
+last digits and can swap two results that are almost tied.
+
+The program's entry must be a function called `main` for it to start threads,
+so the server is `inspect.main` and the scanner is `inspect.scan_main`.
+
 ### macOS and the journal writer
 
-Use `clang++` in the commands above on macOS. The server's alternate Blood
-entry reads raw arguments through `platform_arguments()`: Darwin's
+Use `clang++` in the commands above on macOS. The alternate Blood
+entries read raw arguments through `platform_arguments()`: Darwin's
 `_NSGetArgv` on macOS and `/proc/self/cmdline` on Linux.
 
 The fault shim builds there with `clang -shared -fPIC -O2 -o write_shim.so write_shim.c`.
@@ -410,7 +438,8 @@ python3 verify_image_write.py --plant   # rebuilds teresis-agent; run in a copy
 ## Opt-in download
 
 `teresis-agent-blood` is an experimental MCP agent that reads and writes the
-same `.agent` journals as `teresis-agent`. It has no `--models` and no `compact`.
+same `.agent` journals as `teresis-agent`. It has no `compact`. The published
+`blood-v0.8.5` build has no `--models` either.
 Reopening a large journal is much slower than C++: 118 ms against 5.9 ms at
 100,000 records. See [BENCHMARKS.md](BENCHMARKS.md).
 The C++ `teresis-agent` remains the default. To switch back, set your MCP

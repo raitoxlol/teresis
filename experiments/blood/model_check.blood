@@ -1,0 +1,60 @@
+namespace inspect
+
+// Runs a model on lines from stdin, for verify_model.py. model_reference.cpp
+// gives the same lines from the C++.
+//   t TEXT             its tokens
+//   u TEXT             whether the model reads its language
+//   e TEXT             its vector, as the bits of each float
+//   s QUERY PASSAGE... the score of each passage, as bits. One thread: only the
+//                      package's own entry can start more.
+// Texts are hex, or - for empty.
+
+fn model_lines(folder: [u8]) -> str needs { Clib, Tanh, std.os.FdAtSys, std.os.Libc } fails { std.os.Errno, Denied, BadModel } {
+    let locale = platform_locale()
+    let m = load_model(folder, locale)?
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(m.name.view_of())
+    out.push_str(" ${m.hidden} ${scores(m)}\n")
+    let input = std.bytes.Bytes.new()
+    std.os.read_file_bytes("/dev/stdin", mut input)?
+    let s = input.view_of()
+    let from = 0u64
+    for i in 0..s.len() {
+        if s[i] != '\n' { continue }
+        let parts: Vec<Vec<u8>> = []
+        let at = from + 2
+        for j in at..=i {
+            if j < i && s[j] != ' ' { continue }
+            parts.push(unhex(s[at..j])?.into_vec())
+            at = j + 1
+        }
+        let kind = s[from]
+        if kind == 't' {
+            for id in token_ids(m.words, parts[0].view_of(), std.u64.MAX) { put_number(mut out, id) }
+        } else if kind == 'u' {
+            put_number(mut out, if understands(m, parts[0].view_of(), locale) { 1u64 } else { 0u64 })
+        } else if kind == 'e' {
+            for x in embed(m, parts[0].view_of()) { put_number(mut out, std.f32.to_bits(x).to_u64()) }
+        } else {
+            let question = question_ids(m, parts[0].view_of())
+            for j in 1..parts.len() { put_number(mut out, std.f32.to_bits(judge(m, question.view_of(), parts[j].view_of())).to_u64()) }
+        }
+        out.push_byte('\n')
+        from = i + 1
+    }
+    say(1, out.view_of())?
+    ""
+}
+
+pub fn model_main() -> u8 needs { Clib, Tanh, std.os.FdAtSys, std.os.Libc, DarwinArgs } {
+    try {
+        let args = platform_arguments()?
+        if args.len() != 1 { return denied("usage: model_check FOLDER", 2) }
+        let _done = model_lines(args[0].view_of())?
+        0u8
+    } catch {
+        BadModel.Why(why) => denied(why, 1),
+        std.os.Errno { code } => denied("error: system call failed, errno $code", 2),
+        Denied.Usage | Denied.Path | Denied.Reused | Denied.Expired | Denied.Damaged | Denied.Short | Denied.Refused(_) => denied("usage", 2),
+    }
+}

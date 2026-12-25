@@ -23,3 +23,5 @@ serve
 /count.so
 /image_dump
 /image_reference
+/model_check
+/model_reference

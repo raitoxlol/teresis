@@ -260,7 +260,8 @@ fn retried(s: [u8], old: Span, body: [u8]) -> bool fails { Refusal } {
     let target = text(body, mut r)?
     if empty(target) || !(is(body, op, "write") || is(body, op, "publish")) { return false }
     let stored = bare(s, old.start, old.end)?
-    stored.view_of() == body
+    let given = bare(body, 0, body.len())?
+    stored.view_of() == given.view_of()
 }
 
 // A journal held open: its committed bytes and state, their replay; fd is -1

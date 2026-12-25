@@ -43,8 +43,6 @@ fn check(s: [u8], state: State) -> str fails { Refusal } {
         need(dimension * 4 <= r.end - r.at)?
         let vector = Span { start: r.at, end: r.at + dimension * 4 }
         r.at = vector.end
-        // No writer here sends vectors.
-        need(dimension == 0)?
         entries.push(Entry { key, text: value, inputs: ids, vector, erase })
     }
     need(r.at == r.end)?
@@ -106,6 +104,7 @@ fn check(s: [u8], state: State) -> str fails { Refusal } {
     }
     if entries.len() == 0 { return "empty batch" }
     let next = state.high
+    let dimension = state.dimension
     for e in entries {
         if !valid(s, e.key) { return "invalid name" }
         let i = known(s, e.key, state)
@@ -120,6 +119,18 @@ fn check(s: [u8], state: State) -> str fails { Refusal } {
         }
         let fits = if e.erase { empty(e.text) && empty(e.inputs) && empty(e.vector) } else { !empty(e.text) }
         if !fits { return "invalid entry" }
+        if !empty(e.vector) {
+            let size = (e.vector.end - e.vector.start) / 4
+            if state.dimension != 0 && state.model.view_of().cmp(s[target.start..target.end]) != Ordering.Equal {
+                return "embedding model mismatch"
+            }
+            if dimension == 0 { dimension = size }
+            if dimension != size { return "vector dimension mismatch" }
+            let why = ""
+            // The model gives finite numbers only, but they may all be 0.
+            try { floats(s, e.vector)? } catch { Refusal.Invalid | Refusal.Unsupported => why = "zero vector" }
+            if !why.is_empty() { return why }
+        }
         if !e.erase { next += 1 }
         if next >= 2147483647 { return "too many records" }
         let id = if e.erase { 0u64 } else { next }

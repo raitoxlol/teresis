@@ -41,7 +41,7 @@ def compile_cpp(folder):
 def build_blood(folder):
     """One at a time: parallel Blood builds fail."""
     folder.mkdir(parents=True, exist_ok=True)
-    for name, entry in (('agent_blood', 'inspect.server_main'), ('search_blood', 'inspect.search_main')):
+    for name, entry in (('agent_blood', 'inspect.main'), ('search_blood', 'inspect.search_main')):
         subprocess.run(['blood', 'build', '--release', entry, '-o', str(folder / name)], cwd=HERE, check=True)
 
 
