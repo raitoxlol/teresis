@@ -114,6 +114,55 @@ class RetrievalCost(unittest.TestCase):
         self.assertEqual([row["id"] for row in s.export() if row["access_count"]], ["x"])
         self.assertLess(rendered.call_count, 10)
 
+    def test_unindexed_miss_skips_visible_scan_and_hidden_postings(self):
+        s = self.store
+        s.import_({"id": str(i), "scope": "p" if i < 2000 else "q",
+                   "content": f"sample wagon {i}" if i < 2000 else f"PostgreSQL {i}",
+                   "created_at": i} for i in range(4000))
+        with patch("teresis.classical._INDEX_MAX_ROWS", 100):
+            self.assertEqual(s.recall("PostgreSQL", scope="p", touch=False), [])
+            active, params = s._active_sql()
+            where = active + " AND m.scope='p'"
+            with s._snapshot():
+                idx = s._get_scope_index(where, params)
+                self.assertIsNone(idx)
+                s._conn.set_progress_handler(lambda: 1, 5000)
+                try:
+                    self.assertEqual(s._trigram_scores(text.trigram_query("PostgreSQL"), idx,
+                                                       where, params, 10), {})
+                finally:
+                    s._conn.set_progress_handler(None, 0)
+            hit = s.remember("PostgreSQL", scope="p")
+            self.assertEqual([m.id for m in s.recall("PostgreSQL", scope="p", touch=False)], [hit.id])
+
+    def test_trigram_batches_keep_single_hidden_gap_and_distant_runs_out(self):
+        s = self.store
+        hidden = {1025, *range(1040, 1340)}
+        s.import_({"id": str(i), "scope": "q" if i in hidden else "p",
+                   "content": f"station {i}", "created_at": i} for i in range(1360))
+        rows = s._conn.execute("SELECT rowid, id FROM memories WHERE scope='p' ORDER BY rowid")
+        grams = text.trigram_query("station").split(" OR ")
+        hits = list(s._native_trigram_hits(grams, rows, len(grams)))
+        self.assertEqual([mid for _, _, mid in hits], [str(i) for i in range(1360) if i not in hidden])
+
+    def test_sparse_trigrams_recount_dense_votes_and_filter_before_limit(self):
+        s = self.store
+        s.import_({"id": str(i), "scope": "p", "content": f"abc {i}", "created_at": i}
+                  for i in range(40))
+        for mid, scope, content in (("hidden", "q", "abcdef"), ("partial", "p", "abcd"),
+                                    ("first", "p", "abcde"), ("second", "p", "abcde"),
+                                    ("short", "p", "def")):
+            s.remember(content, scope=scope, key=mid)
+        active, params = s._active_sql()
+        where = active + " AND m.scope='p'"
+        tq = text.trigram_query("abcdef")
+        for threshold in (0, 0.5, 0.75, 1):
+            s.w.min_trigram_overlap = threshold
+            actual = s._trigram_scores(tq, None, where, params, 3)
+            self.assertEqual([(s.get(mid).key, score) for mid, score in actual.items()],
+                             [] if threshold == 1 else [("first", 0.75), ("second", 0.75)] +
+                             ([("partial", 0.5)] if threshold <= 0.5 else []))
+
     def test_warm_trigram_votes_match_native_after_changes(self):
         s = self.store
         s.import_({"id": str(i), "scope": "p", "content": f"greenhouse tray {i} " +

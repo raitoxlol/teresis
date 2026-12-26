@@ -2469,6 +2469,7 @@ class MemoryStore:
         threshold = self.w.min_trigram_overlap
         need = max(1, math.ceil(threshold * len(grams) - 1e-9))
         hits = []
+        native_grams = grams
         if idx is not None and idx.total >= 64 and tq.isascii() and len(grams) < 256:
             hits, native = idx.trigram_hits([g[1:-1] for g in grams], need, n)
         elif idx is not None and tq.isascii():
@@ -2494,11 +2495,33 @@ class MemoryStore:
         elif idx is not None:
             native = sorted((rid, doc.mid) for rid, doc in idx.docs.items())
         else:
-            native = self._conn.execute(f"SELECT m.rowid, m.id FROM memories m WHERE {base_where} ORDER BY m.rowid",
-                                        base_params)
+            native_grams, native = self._trigram_candidates(grams, need, base_where, base_params)
 
-        best = heapq.nsmallest(n, chain(hits, self._native_trigram_hits(grams, native, need)))
+        best = heapq.nsmallest(n, chain(hits, self._native_trigram_hits(native_grams, native, need)))
         return {mid: -neg / len(grams) for neg, _, mid in best if -neg / len(grams) >= threshold}
+
+    def _trigram_candidates(self, grams, need, base_where, base_params):
+        # Seek both ends of each posting list in this snapshot. A winner
+        # needs at least 'need' lists to have started and as many still open.
+        probe = "SELECT rowid FROM memories_tri WHERE memories_tri MATCH ? ORDER BY rowid"
+        first, last, present = [], [], []
+        for gram in grams:
+            row = self._conn.execute(probe + " LIMIT 1", (gram,)).fetchone()
+            if row is None:
+                continue
+            first.append(row[0])
+            last.append(self._conn.execute(probe + " DESC LIMIT 1", (gram,)).fetchone()[0])
+            present.append(gram)
+        if len(present) < need:
+            return present, ()
+        lo, hi = sorted(first)[need - 1], sorted(last)[-need]
+        if lo > hi:
+            return present, ()
+        # Endpoints can belong to hidden rows. Apply the full visibility
+        # predicate before counting votes and keep the original denominator.
+        return present, self._conn.execute(
+            f"SELECT m.rowid, m.id FROM memories m WHERE {base_where} AND m.rowid BETWEEN ? AND ? ORDER BY m.rowid",
+            [*base_params, lo, hi])
 
     def _native_trigram_hits(self, grams, rows, need):
         # Keep Unicode folding in FTS5. Stream even unindexed (>25k row)
@@ -2508,17 +2531,24 @@ class MemoryStore:
                                 "AND rowid BETWEEN ? AND ?" for _ in grams)
         # Unary + keeps SQLite from pushing the allowlist into FTS5 as one
         # equality lookup per row and gram. Seek the range, then filter hits.
-        sql = (f"SELECT rowid, count(*) FROM ({sub}) WHERE +rowid IN (SELECT value FROM json_each(?)) "
-               "GROUP BY rowid HAVING count(*) >= ?")
+        select = f"SELECT rowid, count(*) FROM ({sub})"
+        group = " GROUP BY rowid HAVING count(*) >= ?"
+        filtered = select + " WHERE +rowid IN (SELECT value FROM json_each(?))" + group
         while batch := dict(islice(rows, 1024)):
             rowids = list(batch)
             start = 0
             for lo, hi in _rowid_runs(rowids):
                 stop = bisect_right(rowids, hi, lo=start)
-                allowed = json.dumps(rowids[start:stop])
-                start = stop
                 params = [v for gram in grams for v in (gram, lo, hi)]
-                for rid, count in self._conn.execute(sql, [*params, allowed, need]):
+                # Sorted, distinct visible IDs fill the entire interval only
+                # when its size equals the count. Even one gap needs the filter.
+                if stop - start == hi - lo + 1:
+                    sql = select + group
+                else:
+                    sql = filtered
+                    params.append(json.dumps(rowids[start:stop]))
+                start = stop
+                for rid, count in self._conn.execute(sql, [*params, need]):
                     yield -count, rid, batch[rid]
 
     def active_lexical_matches(self, query: str, *, scope: str | Sequence[str] | None = None, inherit: bool = True,

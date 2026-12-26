@@ -202,7 +202,35 @@ class IncrementalIndexTests(unittest.TestCase):
                     expected = [(mid, score) for mid, score in scores if score >= threshold]
                     with patch.object(self.s.w, "min_trigram_overlap", threshold):
                         actual = self.s._trigram_scores(tq, idx, where, params, 30)
+                        unindexed = self.s._trigram_scores(tq, None, where, params, 30)
                     self.assertEqual(list(actual.items()), expected[:30], (text, threshold))
+                    self.assertEqual(list(unindexed.items()), expected[:30], (text, threshold))
+
+    def test_unindexed_trigram_endpoints_follow_snapshot_and_visibility(self):
+        reader, writer = self.s, self.open()
+        tq = T.trigram_query("abcdef")
+
+        def scores(store):
+            where, params = store._active_sql()
+            with store._snapshot():
+                return store._trigram_scores(tq, None, where + " AND m.scope='p'", params, 5)
+
+        writer.remember("abcdef", scope="hidden")
+        self.assertEqual(scores(reader), {})
+        writer.import_([{"id": "edge", "scope": "p", "content": "abcd",
+                         "created_at": 900, "expires_at": 1010}])
+        self.assertEqual(scores(reader), {"edge": 0.5})
+        self.now = 1010
+        self.assertEqual(scores(reader), {})
+        self.now = 1000
+        with self.assertRaises(RuntimeError), writer.transaction():
+            hit = writer.remember("cdef", scope="p")
+            self.assertEqual(scores(writer), {"edge": 0.5, hit.id: 0.5})
+            self.assertEqual(scores(reader), {"edge": 0.5})
+            raise RuntimeError("rollback")
+        self.assertEqual(scores(writer), {"edge": 0.5})
+        writer.forget("edge", hard=True)
+        self.assertEqual(scores(reader), {})
 
     def test_sparse_trigram_lookup_seeks_a_range_and_filters_its_hits(self):
         self.s.import_([{"id": str(i), "scope": "project/a" if i % 2 else "project/b",
