@@ -396,6 +396,27 @@ class RelationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "newer"):
             db.refresh(new, at=known.revision)
 
+    def test_refresh_across_branch_only_edits_preserves_old_changes(self):
+        db = self.db
+        first = self.populate()
+        batch = db.resolve_many("ops", ["search", "api"], ["owner", "contact"])
+        db.fork("fork", "trial")
+        other = self.open("trial").write("other", [Entry("rotation", "Jo")])
+        self.open().write("replace", [Entry("rotation", "Ari")])
+        past = db.refresh(batch, at=other.revision)
+        self.assertEqual((past.since, past.revision), (first.revision, other.revision))
+        self.assertEqual(past.answers, batch.answers)
+        self.assertEqual(past.changes, {})
+        self.assertEqual(batch.changes, batch.answers)
+        current = db.refresh(past)
+        self.assertEqual(current.since, past.revision)
+        self.assertEqual(current.answers, past.answers)
+        self.assertEqual(current.changes, {"search": ("resolved", "Ari")})
+        again = db.refresh(current)
+        self.assertEqual(again.changes, {})
+        self.assertEqual(current.changes, {"search": ("resolved", "Ari")})
+        self.assertEqual(again.answers, current.answers)
+
     def test_batch_invalidated_input_and_expired_handle(self):
         db = self.db
         first = self.populate()

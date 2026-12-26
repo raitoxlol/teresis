@@ -76,6 +76,7 @@ void bind_agent(py::module_& m) {
         .def_readonly("steps", &Resolution::steps);
     auto decisions = [](const RelationBatch& batch, bool changes_only) {
         py::dict out;
+        if (changes_only && batch.unchanged()) return out;
         for (std::size_t i = 0; i < batch.size(); ++i)
             if (!changes_only || batch.changed(i))
                 out[py::str(batch.subject(i))] = py::make_tuple(batch.status(i), batch.value(i));

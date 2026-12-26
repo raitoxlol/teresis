@@ -1653,6 +1653,15 @@ RelationBatch Store::evaluate(std::shared_ptr<const RelationBatch::Query> query,
     return s.reading([&] {
         const auto at = s.horizon(rev);
         const auto& b = s.branches.at(query->branch);
+        // Equal offsets in this branch's append-only change log mean
+        // identical visible IDs, including continued absence of missing keys.
+        if (prior && prior->revision_ <= at && b.end(prior->revision_) == b.end(at)) {
+            auto same = *prior;
+            same.since_ = prior->revision_;
+            same.revision_ = at;
+            same.unchanged_ = true;
+            return same;
+        }
         const Pinned view(b, at, s.index);
         auto lookup = [&](const std::string& key) -> std::optional<claims::Evidence> {
             auto id = s.raw(b, key, at);
@@ -1667,11 +1676,13 @@ RelationBatch Store::evaluate(std::shared_ptr<const RelationBatch::Query> query,
             out.since_ = prior->revision_;
         }
         const auto n = query->subjects.size();
-        out.rows_.reserve(n);
+        RelationBatch::Results results;
+        const auto* previous = prior ? prior->results_.get() : nullptr;
+        results.rows.reserve(n);
         if (prior) {
-            out.live_.reserve(prior->live_.size());
-            out.absent_.reserve(prior->absent_.size());
-            out.values_.reserve(prior->values_.size());
+            results.live.reserve(previous->live.size());
+            results.absent.reserve(previous->absent.size());
+            results.values.reserve(previous->values.size());
         }
         // Charge retained payload, not traversals. Never truncate a proof
         // to fit a batch. Split large collections into separate questions.
@@ -1681,21 +1692,22 @@ RelationBatch Store::evaluate(std::shared_ptr<const RelationBatch::Query> query,
             const auto& subject = query->subjects[i];
             bool reuse = false;
             if (prior) {
-                const auto& old = prior->rows_[i];
-                auto a = prior->live_.begin()+live, z = prior->live_.begin()+old.live_end;
+                const auto& old = previous->rows[i];
+                auto a = previous->live.begin()+live, z = previous->live.begin()+old.live_end;
                 // IDs are immutable and a view has at most one live ID per
                 // key. A missing input has no ID, so check its key instead.
                 reuse = std::all_of(a, z, [&](Id id) { return s.contains(view, id); });
                 for (auto pos = absent; reuse && pos < old.absent_end; ) {
-                    scratch.address.assign(prior->absent_.c_str()+pos);
+                    scratch.address.assign(previous->absent.c_str()+pos);
                     reuse = !lookup(scratch.address);
                     pos += scratch.address.size()+1;
                 }
                 if (reuse) {
-                    out.live_.insert(out.live_.end(), a, z);
-                    out.absent_.append(prior->absent_, absent, old.absent_end-absent);
-                    if (auto value = prior->value(i)) out.values_.append(*value);
-                    out.rows_.push_back({out.live_.size(), out.absent_.size(), out.values_.size(), old.conflict, false});
+                    results.live.insert(results.live.end(), a, z);
+                    results.absent.append(previous->absent, absent, old.absent_end-absent);
+                    if (auto value = prior->value(i)) results.values.append(*value);
+                    results.rows.push_back({results.live.size(), results.absent.size(), results.values.size(),
+                                             old.conflict, false});
                 }
                 live = old.live_end;
                 absent = old.absent_end;
@@ -1705,19 +1717,21 @@ RelationBatch Store::evaluate(std::shared_ptr<const RelationBatch::Query> query,
                 // can clear and a missing report can arrive on a later edit.
                 auto record = [&](const auto& key) {
                     const auto hit = lookup(key);
-                    if (hit) out.live_.push_back(hit->id);
-                    else out.absent_.append(key).push_back('\0');
+                    if (hit) results.live.push_back(hit->id);
+                    else results.absent.append(key).push_back('\0');
                     return hit;
                 };
                 auto answer = claims::follow<claims::Detail::summary>(at, query->scope, subject, query->relations,
                                                                      scratch, record);
-                if (!answer.value.empty()) out.values_.append(answer.value);
-                out.rows_.push_back({out.live_.size(), out.absent_.size(), out.values_.size(),
-                                     answer.conflict, true});
+                if (!answer.value.empty()) results.values.append(answer.value);
+                results.rows.push_back({results.live.size(), results.absent.size(), results.values.size(),
+                                         answer.conflict, true});
             }
-            require(query->fixed_bytes+out.values_.size()+out.absent_.size()+out.live_.size()*sizeof(Id) <= max_frame,
+            require(query->fixed_bytes + results.values.size() + results.absent.size() +
+                    results.live.size()*sizeof(Id) <= max_frame,
                     "batch too large");
         }
+        out.results_ = std::make_shared<const RelationBatch::Results>(std::move(results));
         return out;
     });
 }
