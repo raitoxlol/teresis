@@ -81,13 +81,18 @@ def rules():
     return "".join(out)
 
 
-def tables():
+def characters():
     # Keep one compact string for the regex scans. Avoid materializing a
     # million individual Python strings, even temporarily during join().
     # The 0x800-wide block starting at 0xD800 contains exactly the surrogates.
     chars = "".join("".join(map(chr, range(i, i + 0x800)))
                     for i in range(0, sys.maxunicode + 1, 0x800) if i != 0xD800)
     check_case_rules(chars)
+    return chars
+
+
+def tables():
+    chars = characters()
     return (ranges("alphanumeric", str.isalnum, chars) + ranges("digit", str.isdigit, chars)
             + ranges("decimal", str.isdecimal, chars) + ranges("space", str.isspace, chars))
 
