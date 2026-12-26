@@ -445,6 +445,23 @@ def _slot_order(row: sqlite3.Row | dict[str, Any]) -> tuple[float, str]:
     return -float(row["updated_at"]), str(row["id"])
 
 
+def _first_replacement(local: sqlite3.Row | dict[str, Any], peer: dict[str, Any]) -> str | None:
+    """Two copies of a shared fact can record different offline corrections."""
+    if not local["superseded_by"] or not peer.get("superseded_by") \
+            or peer.get("superseded_at") is None or local["superseded_by"] == peer["superseded_by"]:
+        return None
+    for row in (local, peer):
+        end = row["superseded_at"]
+        if not isinstance(end, (int, float)) or not float(row["created_at"]) <= end <= float(row["updated_at"]):
+            return None  # Only explicit replacements, never inferred links between competing edits.
+        meta = _row_meta(row["meta"])
+        if meta.get("local_review_successor") or _prov.requires_review(meta, row["source"]):
+            return None
+    # The old fact ends at the first correction. On a tie, visit the losing
+    # correction first so the chain still ends at the winner from _slot_order.
+    return max((-row["superseded_at"], str(row["superseded_by"])) for row in (local, peer))[1]
+
+
 def _order_peer_history(c: sqlite3.Connection, scope: str, key: str) -> None:
     """Join competing edits to the same successor in time order after a late arrival."""
     rows = c.execute(
@@ -787,18 +804,19 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 return
             if not dry_run and (keys := record_capture_keys.pop((rec["id"], rec["scope"]), None)):
                 _capture.save_source_keys(c, rec["id"], keys)
+            same_edit = rec.get("key") and rec["key"] == local["key"] and rec["content"] == local["content"]
+            first = _first_replacement(local, rec) if same_edit else None
             if float(rec["updated_at"] or 0) <= float(local["updated_at"] or 0):
                 # Lifecycle transitions (soft delete, supersession) only ever move forward, so they
                 # travel even when this row was edited later (say, pinned) or never rewritten.
                 accepted = float(local["updated_at"] or 0)
                 changes: dict[str, Any] = {}
-                if rec.get("superseded_by") and local["superseded_by"] is None \
+                if rec.get("superseded_by") and (local["superseded_by"] is None or first == rec["superseded_by"]) \
                         and not successor_leads_back(rec["superseded_by"], rec["id"]):
                     changes.update(superseded_by=rec["superseded_by"], superseded_at=rec.get("superseded_at"))
                     # Relaying the same keyed edit must preserve its original
                     # timestamp. Its successor's arrival is a separate event.
-                    if not (rec.get("key") and rec["key"] == local["key"] and rec["updated_at"] == accepted
-                            and rec["content"] == local["content"]):
+                    if not (same_edit and rec["updated_at"] == accepted):
                         accepted = max(accepted, float(rec.get("superseded_at") or rec["updated_at"] or 0))
                 if rec.get("deleted_at") is not None and local["deleted_at"] is None:
                     changes["deleted_at"] = rec["deleted_at"]
@@ -818,6 +836,8 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             # A newer row that never saw this one's replacement or delete must not undo it.
             sup_by = rec.get("superseded_by") or local["superseded_by"]
             sup_at = rec["superseded_at"] if rec.get("superseded_at") is not None else local["superseded_at"]
+            if first and first == local["superseded_by"]:
+                sup_by, sup_at = local["superseded_by"], local["superseded_at"]
             del_at = rec["deleted_at"] if rec.get("deleted_at") is not None else local["deleted_at"]
             lmeta = _row_meta(local["meta"])
             if (

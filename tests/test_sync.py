@@ -158,6 +158,28 @@ class MergeTests(unittest.TestCase):
             self.assertEqual(db.get(old.id).superseded_by, new.id)
             self.assertEqual(db.get("green").superseded_by, new.id)
 
+    def test_offline_corrections_end_a_shared_fact_at_its_first_replacement(self):
+        for left_time, right_time in ((20, 30), (30, 20), (20, 20)):
+            scope = f"team/{left_time}/{right_time}"
+            self.a.clock = lambda: 10
+            original = self.a.remember("Meet in London", scope=scope, key="city").id
+            S.merge(self.b, self.a.export(scope=scope))
+            self.a.clock, self.b.clock = lambda: left_time, lambda: right_time
+            a = self.a.remember("Meet in Madrid", scope=scope, key="city").id
+            b = self.b.remember("Meet in Paris", scope=scope, key="city").id
+            left, right = list(self.a.export(scope=scope)), list(self.b.export(scope=scope))
+            first, last = (a, b) if left_time < right_time else (b, a)
+            if left_time == right_time:
+                first, last = max(a, b), min(a, b)
+            for db, peer in ((self.a, right), (self.b, left)):
+                with self.subTest(scope=scope, db=db.path):
+                    plan = S.merge(db, peer, dry_run=True)
+                    self.assertEqual(S.merge(db, peer), plan)
+                    self.assertEqual([r.id for r in db.history(original)], [original, first, last])
+                    for when, mid in ((15, original), (25, first if left_time != right_time else last), (35, last)):
+                        self.assertEqual([r.id for r in db.recall("", scope=scope, as_of=when)], [mid])
+                    self.assertEqual(S.merge(db, peer)["skipped"], 2)
+
     def test_peers_with_different_parts_of_a_history_converge_on_exchange(self):
         rows = [dict(id=name, scope="team", key="color", content=f"Use {name}", created_at=when)
                 for when, name in enumerate(("red", "green", "blue", "pink", "gray"), 1)]
