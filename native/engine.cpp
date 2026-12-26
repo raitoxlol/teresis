@@ -2063,6 +2063,7 @@ struct Engine::Impl {
     std::size_t mapped_index_size = 0;
     std::size_t mapped_prefix = 0;
     bool snapshot_v3 = false;
+    bool pending_lexical = false;
     // Directory offsets are relative to the index, not pointers into a mapping
     // that can move when the tail grows.
     std::size_t flags_dir = 0, lengths_dir = 0, vecs_dir = 0;
@@ -2712,6 +2713,7 @@ struct Engine::Impl {
         decltype(tail_incoming){}.swap(tail_incoming);
         decltype(new_neighbors){}.swap(new_neighbors);
         snapshot_v3 = false;
+        pending_lexical = false;
         mapped_index = mapped_index_size = mapped_prefix = 0;
         flags_dir = lengths_dir = vecs_dir = dirs_start = 0;
         checkpoint_records = dimension = term_count = key_count = session_count = 0;
@@ -3223,6 +3225,24 @@ struct Engine::Impl {
         return false;
     }
 
+    // Replay validates every frame and maintains revisions and counts immediately.
+    // Until first text use, tail lengths are zero, so revisions only adjust
+    // mapped lengths. Charge each tail length once against its final visibility.
+    void finish_lexical() {
+        if (!pending_lexical) return;
+        healthy = false;  // Never expose a partially built index after allocation failure.
+        for (Id id = checkpoint_records + 1; id <= record_count(); ++id) {
+            index(id);
+            const auto& row = tail(id);
+            stats[0].length += row.length;
+            if (row.superseded_by) continue;
+            stats[1].length += row.length;
+            if (!row.stale_hops) stats[2].length += row.length;
+        }
+        pending_lexical = false;
+        healthy = true;
+    }
+
     struct Access {
         Impl& s;
         std::size_t shared_slot = 0;
@@ -3233,7 +3253,9 @@ struct Engine::Impl {
         bool reentrant_writer = false;
         bool owns_writer_thread = false;
         bool pushed_reader = false;
-        explicit Access(Impl& state, bool write = false) : s(state) {
+        enum class Mode { read, lexical, write };
+        explicit Access(Impl& state, Mode mode = Mode::read) : s(state) {
+            const bool write = mode == Mode::write;
             // An inherited mutex may have been owned by a vanished thread.
             if (current_fork_generation() != s.owner_fork)
                 throw std::runtime_error("cannot use an inherited .teresis handle after fork");
@@ -3259,6 +3281,7 @@ struct Engine::Impl {
                     writer.emplace(s.open_writer());
                     if (!lock_file(writer->fd, LOCK_EX | LOCK_NB)) throw std::runtime_error(".teresis writer busy");
                     s.write_view();
+                    s.finish_lexical();
                     s.writer_thread.store(me, std::memory_order_release);
                     owns_writer_thread = true;
                     ++s.access_depth;
@@ -3279,7 +3302,7 @@ struct Engine::Impl {
                 holds_shared = true;
                 try {
                     s.check();
-                    if (s.is_view_current()) break;
+                    if (s.is_view_current() && (mode != Mode::lexical || !s.pending_lexical)) break;
                 } catch (...) {
                     s.rw_mutex.unlock_shared(shared_slot);
                     holds_shared = false;
@@ -3291,6 +3314,7 @@ struct Engine::Impl {
                 try {
                     s.check();
                     s.read_view();
+                    if (mode == Mode::lexical) s.finish_lexical();
                 } catch (...) {
                     s.rw_mutex.unlock();
                     throw;
@@ -3429,6 +3453,7 @@ struct Engine::Impl {
             const auto body = end + frame_header;
             if (std::string_view(map.data + body + size, commit.size()) != commit) break;
             if (checksum({map.data + body, size}) != crc) corrupt();
+            if (records.size() == 1) pending_lexical = true;
             replay(body, size);
             end = body + size + commit.size();
         }
@@ -3707,7 +3732,7 @@ struct Engine::Impl {
             else keys.emplace(std::string(key_sv), id);
         }
         if (dim) dimension = dim;
-        index(id);
+        if (!pending_lexical) index(id);
         const auto length = tail(id).length;
         for (std::size_t i = 0; i < (tail(id).stale_hops ? 2u : 3u); ++i) {
             ++stats[i].count;
@@ -4065,7 +4090,7 @@ void stage_migration_log(const std::string& directory,
 }
 
 void Engine::checkpoint() {
-    Impl::Access access(*impl_, true);
+    Impl::Access access(*impl_, Impl::Access::Mode::write);
     impl_->checkpoint();
 }
 
@@ -4082,7 +4107,7 @@ std::size_t Engine::quarantined_bytes() const {
 Id Engine::add(const std::string& content, const Vectors& vectors, const std::string& key, Id replaces,
                const std::vector<Evidence>& evidence, const std::string& session, bool infer) {
     auto& s = *impl_;
-    Impl::Access access(s, true);
+    Impl::Access access(s, Impl::Access::Mode::write);
     const auto dim = validate_vectors(vectors, s.dimension);
     return s.add_impl(content, vectors.size(), dim,
                       [&](std::string& out) {
@@ -4094,7 +4119,7 @@ Id Engine::add(const std::string& content, const Vectors& vectors, const std::st
 Id Engine::add_view(std::string_view content, VectorView vectors, std::string_view key, Id replaces,
                     std::span<const Evidence> evidence, std::string_view session, bool infer) {
     auto& s = *impl_;
-    Impl::Access access(s, true);
+    Impl::Access access(s, Impl::Access::Mode::write);
     const auto dim = validate_vector_view(vectors, s.dimension);
     return s.add_impl(content, vectors.count, dim,
                       [&](std::string& out) {
@@ -4198,7 +4223,7 @@ Plan Engine::pending(std::size_t limit) const {
 
 Plan Engine::focus(const std::string& text, std::size_t k, std::size_t limit) const {
     auto& s = *impl_;
-    Impl::Access access(s);
+    Impl::Access access(s, Impl::Access::Mode::lexical);
     std::vector<Id> goals;
     std::unordered_set<Id> seen;
     std::unordered_map<Id, Id> heads;
@@ -4243,7 +4268,7 @@ static std::vector<Evidence> dependencies(const std::vector<Id>& inputs) {
 
 Id Engine::derive(const std::string& content, const std::vector<Id>& inputs, const std::string& key,
                   Id repair, const Vectors& vectors, const std::string& session) {
-    Impl::Access access(*impl_, true);
+    Impl::Access access(*impl_, Impl::Access::Mode::write);
     check_inputs(inputs, key, repair);
     return add(content, vectors, repair ? std::string(impl_->label(repair, false)) : key,
                repair, dependencies(inputs), session);
@@ -4251,7 +4276,7 @@ Id Engine::derive(const std::string& content, const std::vector<Id>& inputs, con
 
 Id Engine::derive_view(std::string_view content, const std::vector<Id>& inputs, std::string_view key,
                        Id repair, VectorView vectors, std::string_view session) {
-    Impl::Access access(*impl_, true);
+    Impl::Access access(*impl_, Impl::Access::Mode::write);
     check_inputs(inputs, std::string(key), repair);
     const auto deps = dependencies(inputs);
     return add_view(content, vectors, repair ? impl_->label(repair, false) : key,
@@ -4289,7 +4314,7 @@ Id Engine::execute(const Tool& tool, const std::string& key, const std::vector<I
 }
 
 Id Engine::compute(const std::string& key, const std::vector<Id>& inputs, const Tool& tool) {
-    Impl::Access access(*impl_, true);
+    Impl::Access access(*impl_, Impl::Access::Mode::write);
     if (key.empty()) throw std::invalid_argument("compute requires a key");
     const auto existing = lookup(key);
     if (existing && !impl_->revision(existing).hops) {
@@ -4307,7 +4332,7 @@ Id Engine::compute(const std::string& key, const std::vector<Id>& inputs, const 
 
 Plan Engine::refresh(const std::vector<Id>& goals, const std::unordered_map<std::string, Tool>& tools,
                      std::size_t budget, std::size_t limit) {
-    Impl::Access access(*impl_, true);
+    Impl::Access access(*impl_, Impl::Access::Mode::write);
     const auto plan = resume(goals, limit);
     // The writer lease and the callback write guard keep this schedule
     // valid. Only our own completed steps may change its input IDs.
@@ -4435,7 +4460,7 @@ std::vector<Hit> Engine::search_view(VectorView query, std::size_t k, bool inclu
 std::vector<Hit> Engine::hybrid(const std::string& text, const Vectors& query, std::size_t k,
                                 bool include_stale) const {
     auto& s = *impl_;
-    Impl::Access access(s);
+    Impl::Access access(s, Impl::Access::Mode::lexical);
     const PackedQuery packed(query, s.dimension);
     return s.hybrid_packed(text, packed, k, include_stale);
 }
@@ -4443,7 +4468,7 @@ std::vector<Hit> Engine::hybrid(const std::string& text, const Vectors& query, s
 std::vector<Hit> Engine::hybrid_view(std::string_view text, VectorView query, std::size_t k,
                                      bool include_stale) const {
     auto& s = *impl_;
-    Impl::Access access(s);
+    Impl::Access access(s, Impl::Access::Mode::lexical);
     const PackedQuery packed(query, s.dimension);
     return s.hybrid_packed(text, packed, k, include_stale);
 }
@@ -4627,7 +4652,7 @@ Briefing::Briefing(Engine& engine, State state) : engine_(engine), state_(std::m
 
 Update Briefing::ask(std::string_view text, VectorView query, std::size_t k, bool watch) {
     std::scoped_lock lock(mutex_);
-    Engine::Impl::Access access(*engine_.impl_);
+    Engine::Impl::Access access(*engine_.impl_, Engine::Impl::Access::Mode::lexical);
     State next = state_;
     Update update;
     Pass pass(engine_, next, update);
@@ -4648,7 +4673,7 @@ Update Briefing::look(std::string_view key) {
     if (key.empty()) throw std::invalid_argument("look requires a key");
     std::scoped_lock lock(mutex_);
     auto& s = *engine_.impl_;
-    Engine::Impl::Access access(s);
+    Engine::Impl::Access access(s, Engine::Impl::Access::Mode::lexical);
     State next = state_;
     Update update;
     Pass pass(engine_, next, update);
@@ -4664,7 +4689,7 @@ Update Briefing::look(std::string_view key) {
 Update Briefing::sync() {
     std::scoped_lock lock(mutex_);
     auto& s = *engine_.impl_;
-    Engine::Impl::Access access(s);
+    Engine::Impl::Access access(s, Engine::Impl::Access::Mode::lexical);
     Update update;
     update.horizon = s.record_count();
     if (update.horizon == state_.synced && update.horizon == state_.watched) return update;
@@ -4677,7 +4702,7 @@ Update Briefing::sync() {
 Update Briefing::guarded(std::string_view key, Id replaces, const std::function<Id()>& write) {
     std::scoped_lock lock(mutex_);
     auto& s = *engine_.impl_;
-    Engine::Impl::Access access(s, true);
+    Engine::Impl::Access access(s, Engine::Impl::Access::Mode::write);
     State next = state_;
     Update update;
     {
