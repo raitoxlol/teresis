@@ -2017,7 +2017,9 @@ class MemoryStore:
             scored = self._rerank(query, scored, explain)
 
         if expand_entities and w.entity_hop > 0 and scored:
-            scored = self._expand_entities(scored, stored_where, stored_params, k, now, explain)
+            # Keep the fanout probe and the links it bounds in the same snapshot.
+            with self._snapshot():
+                scored = self._expand_entities(scored, stored_where, stored_params, k, now, explain)
 
         if native:
             scored = sorted([*scored, *native], key=lambda m: (m.score or 0, m.created_at, m.id), reverse=True)
@@ -3907,10 +3909,23 @@ class MemoryStore:
         head = scored[: max(k * 2, 12)]
         anchors: dict[str, float] = {}
         links: dict[str, list[str]] = {}  # memory id -> its entity keys, read for the whole head at once
+        sparse = False
         for i in range(0, len(head), 500):
             chunk = [m.id for m in head[i:i + 500]]
-            for r in self._q("SELECT me.memory_id, me.entity_key FROM memory_entities me"
-                             f" WHERE me.memory_id IN ({','.join('?' * len(chunk))})", chunk):
+            sql = ("SELECT me.memory_id, me.entity_key FROM memory_entities me"
+                   f" WHERE me.memory_id IN ({','.join('?' * len(chunk))})")
+            # Probe at most 65 index entries across all keys, before filtering for
+            # visibility. The uncorrelated subquery runs once, even for a dense key.
+            if len(head) == len(chunk):
+                sql = (f"WITH head AS ({sql}) SELECT head.*, (SELECT count(*) FROM ("
+                       "SELECT 1 FROM memory_entities INDEXED BY ix_me_entity"
+                       " WHERE entity_key IN (SELECT entity_key FROM head) LIMIT 65)) FROM head")
+            rows = self._q(sql, chunk)
+            if rows and len(head) == len(chunk) and rows[0][2] <= 64:
+                if rows[0][2] == len(rows):  # Every link already belongs to a head memory.
+                    return scored
+                sparse = True
+            for r in rows:
                 links.setdefault(r[0], []).append(r[1])
         cands = [(key, m.score or 0.0) for m in head for key in links.get(m.id, ())]
         found = sorted({key for key, _ in cands})
@@ -3923,7 +3938,8 @@ class MemoryStore:
         explicit = "me.explicit" if self._link_explicit else "0"
         scan = (" FROM memories m CROSS JOIN memory_entities me ON me.memory_id=m.id"
                 f" WHERE +me.entity_key IN ({','.join('?' * len(found))}) AND {base_where}")
-        sql = f"SELECT me.memory_id, me.entity_key, me.weight, {explicit} AS explicit" + scan
+        select = f"SELECT me.memory_id, me.entity_key, me.weight, {explicit} AS explicit"
+        sql = select + scan
         params = [*found, *base_params]
         top = scored[0].score or 1.0
         # A short prefix gives a lower bound on readable mentions. Skip an
@@ -3937,7 +3953,13 @@ class MemoryStore:
                     "SELECT entity_key FROM (SELECT me.entity_key" + scan + " LIMIT 64)"
                     " GROUP BY entity_key HAVING count(*) >= ?))")
             params = [*params, *params, cutoff]
-        linked = self._q(sql, params)
+        if sparse:
+            linked = self._q(select + " FROM memory_entities me INDEXED BY ix_me_entity"
+                             " CROSS JOIN memories m ON m.id=me.memory_id"
+                             f" WHERE me.entity_key IN ({','.join('?' * len(found))}) AND {base_where}"
+                             " ORDER BY me.entity_key", [*found, *base_params])
+        else:
+            linked = self._q(sql, params)
         mentions = Counter(r["entity_key"] for r in linked)
         stated = {r["entity_key"] for r in linked if r["explicit"]}
         for key, sc in cands:
@@ -3957,6 +3979,10 @@ class MemoryStore:
             if prev is None or cand > prev[0]:
                 best[r["memory_id"]] = (cand, ek)
         hops = {mid: hit for mid, hit in best.items() if mid not in by_id and hit[0] >= top * 0.05}
+        # A stable score sort inherits the readable scan's order, which depends on
+        # SQLite's chosen memories index. Recover that order only for actual ties.
+        if sparse and len({score for score, _ in hops.values()}) < len(hops):
+            hops = {r[0]: hops[r[0]] for r in self._q(sql, params) if r[0] in hops}
         # Capped like every other channel (an entity can link thousands of rows), best first; plus any
         # linked row that corrects one already in the results, so that one is still ranked below it.
         wanted = sorted(hops, key=lambda mid: -hops[mid][0])[:max(w.candidates, k * 3)]

@@ -42,6 +42,53 @@ class RetrievalCost(unittest.TestCase):
         projected = s._conn.execute("SELECT rowid, * FROM memories").fetchone()
         self.assertEqual(Memory.from_row(full), Memory.from_row(projected))
 
+    def test_sparse_entity_work_skips_unrelated_rows_and_hidden_fanout(self):
+        s = self.store
+        s.import_({"id": str(i), "scope": "p" if i < 1000 else "q",
+                   "content": f"Station {i} report", "created_at": 10} for i in range(1001))
+        s.link("0", "Hesperides")
+        s.link("999", "Hesperides")
+        s.link("1000", "Hesperides")
+        s.link("998", "Hesperides")
+        s.update("998", source="hermes:native-dialogue")
+        anchor = s.get("0")
+        anchor.score = 1
+        active, params = s._active_sql()
+        where = active + " AND m.scope=? AND m.source IS NOT ?"
+        for dense in (False, True):
+            if dense:
+                with s.transaction() as db:
+                    db.execute("INSERT INTO memory_entities(memory_id, entity_key)"
+                               " SELECT id, 'hesperides' FROM memories WHERE scope='p' AND id NOT IN ('0','998','999')")
+                # Only one readable row in q, with a thousand hidden links.
+                anchor = s.get("1000")
+                anchor.score = 1
+            for analyzed in (False, True):
+                if analyzed:
+                    s._conn.execute("ANALYZE")
+                with self.subTest(dense=dense, analyzed=analyzed):
+                    s._conn.set_progress_handler(lambda: 1, 5000)
+                    try:
+                        rows = s._expand_entities([anchor], where,
+                                                  [*params, "q" if dense else "p", "hermes:native-dialogue"],
+                                                  8, 1000, True)
+                    finally:
+                        s._conn.set_progress_handler(None, 0)
+                    self.assertEqual([r.id for r in rows], ["1000"] if dense else ["0", "999"])
+
+    def test_sparse_ties_keep_memory_order_and_first_entity(self):
+        s = self.store
+        s.import_({"id": mid, "scope": "p", "content": f"note {mid}", "created_at": 10}
+                  for mid in ("anchor", "z", "a"))
+        for mid in ("a", "z", "anchor"):
+            for key in ("Zephyr", "Atlas"):
+                s.link(mid, key)
+        anchor = s.get("anchor")
+        anchor.score = 1
+        rows = s._expand_entities([anchor], "m.rowid > ?", [0], 8, 1000, True)
+        self.assertEqual([(r.id, r.why) for r in rows[1:]],
+                         [("z", {"entity_hop": "atlas"}), ("a", {"entity_hop": "atlas"})])
+
     def test_entity_cutoff_keeps_ties_and_explicit_links_in_order(self):
         s = self.store
         s.import_({"id": str(i), "scope": "p" if i < 18 else "q",
