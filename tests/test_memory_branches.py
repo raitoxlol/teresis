@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -15,6 +16,45 @@ class MemoryBranchesTest(unittest.TestCase):
         self.addCleanup(self.store.close)
         self.scope = "project/atlas"
         self.branches = self.store.branches(self.scope)
+
+    def test_diff_skips_decoding_identical_snapshots(self):
+        self.store.remember("Atlas uses SQLite.", scope=self.scope)
+        self.branches.fork("parent")
+        self.branches.fork("child", parent="parent")
+        with patch("teresis.branches.json.loads", side_effect=AssertionError("decoded snapshot")):
+            self.assertEqual(self.branches.diff("child"), {"name": "child", "parent": "parent", "changes": []})
+
+    def test_diff_distinguishes_edits_deletions_and_tombstones(self):
+        changed, removed, tombstone, touched = [
+            self.store.remember(text, scope=self.scope).id for text in (
+                "Atlas uses SQLite.", "Reports run weekly.", "Deployments require approval.", "Logs rotate daily.")
+        ]
+        self.branches.fork("task")
+        with self.store.transaction() as c:
+            head = self.branches._head(c, "task")
+            head[changed]["importance"] = 0.9
+            del head[removed]
+            head[tombstone]["deleted_at"] = 1200
+            head[touched]["access_count"] += 1
+            self.branches._save(c, "task", head)
+        changes = {d["id"]: d for d in self.branches.diff("task")["changes"]}
+        self.assertEqual(set(changes), {changed, removed, tombstone})
+        self.assertEqual(changes[changed]["after"]["importance"], 0.9)
+        self.assertEqual(changes[removed]["before"]["content"], "Reports run weekly.")
+        self.assertIsNone(changes[removed]["after"])
+        self.assertEqual(changes[tombstone]["after"]["deleted_at"], 1200)
+
+    def test_diff_rejects_invalid_names_and_malformed_snapshot_on_either_side(self):
+        self.branches.fork("task")
+        for name in ("main", "bad name", "missing"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.branches.diff(name)
+        for base, head in (("{", "{}"), ("{}", "{")):
+            with self.store.transaction() as c:
+                c.execute("UPDATE memory_branches SET base=?, head=? WHERE scope=? AND name='task'",
+                          (base, head, self.scope))
+            with self.subTest(base=base, head=head), self.assertRaises(json.JSONDecodeError):
+                self.branches.diff("task")
 
     def test_fork_from_branch_and_keep_frozen_view(self):
         old = self.store.remember("The handbook describes incident escalation.", scope=self.scope).id
