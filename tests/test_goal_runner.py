@@ -102,6 +102,41 @@ os._exit(24 if work else 1)"""
         self.assertEqual(result["failed"][0]["id"], "inbox")
         self.assertEqual(len(self.call("show")["followups"]), 1)
 
+    def test_credentials_never_reach_the_queue_even_when_a_check_would_fail(self):
+        marker = "ghp_" + "Az35" * 9
+        source = self.path.parent / "checks.json"
+        safe = dict(id=self.gid, event_id="safe", origin="ci", observed_at=self.now, subject="guide",
+                    check="captions", digest="a"*64, width=360, release="web", result="pass")
+        self.call("schedule", event_id="keep", reason="Evaluate tomorrow", due=self.now + 60)
+        for extra in ({"subject": marker}, {"event_id": marker}, {"origin": marker},
+                      {"trace": [{"details": marker}]}, {"trace": {marker: 1}}):
+            with self.subTest(field=next(iter(extra))):
+                bad = {**safe, "event_id": "bad", **extra}
+                source.write_text(json.dumps([safe, bad]))
+                result = goal_runner.tick(self.owner, source=source)
+                self.assertEqual([x["id"] for x in result["failed"]], ["inbox"])
+                self.assertNotIn(marker, str(result))
+                rows = self.s._q("SELECT event_id FROM goal_jobs")
+                self.assertEqual([r[0] for r in rows], ["keep"])
+        for file in self.path.parent.glob(self.path.name + "*"):
+            self.assertNotIn(marker.encode(), file.read_bytes())
+
+    def test_ticket_id_is_checked_before_scheduling(self):
+        with self.assertRaisesRegex(ValueError, "content checks"):
+            self.call("schedule", event_id="ghp_" + "Az35" * 9, reason="Review the guide", due=self.now)
+        self.assertEqual(self.call("queue")["jobs"], [])
+
+    def test_direct_receipts_cannot_store_credentials_in_event_identifiers(self):
+        check = dict(subject="guide", check="captions", digest="a"*64, width=360)
+        self.call("manifest", version=1, release="web", items=[check])
+        receipt = dict(check, release="web", result="pass", observed_at=self.now, event_id="one", origin="ci")
+        for field in ("origin", "event_id"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "content checks"):
+                self.call("receipt", **{**receipt, field: "ghp_" + "Az35" * 9})
+        self.assertEqual(self.call("show")["coverage"]["pass"], 0)
+        self.call("receipt", **receipt)
+        self.assertEqual(self.call("show")["coverage"]["pass"], 1)
+
     def test_crash_before_pause_catches_up_once(self):
         self.now += 3601
         claim = goal_runner.claim(self.owner)
