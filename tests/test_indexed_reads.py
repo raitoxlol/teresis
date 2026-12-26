@@ -40,6 +40,8 @@ class IndexedReads(unittest.TestCase):
         # this fixture exceeds that, while the two index seeks take far less.
         for action, expected in (
             (lambda: s.timeline("r1500", before=1, after=1), ["Daily record 1499", "Daily record 1500", "Daily record 1501"]),
+            (lambda: s.recall(scope="logs", as_of=1, k=1), ["Daily record 0"]),
+            (lambda: s.recall(scope="logs", as_of=2500, since=1, k=1), ["Daily record 2499"]),
             (lambda: s.recall("dolphins", scope="user", touch=False), ["Atlantic dolphins"]),
         ):
             with self.subTest(expected=expected):

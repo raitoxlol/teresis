@@ -80,6 +80,21 @@ class RecallWindowTests(unittest.TestCase):
         self.assertEqual(self.ids(since=self.t0 + 60, as_of=self.t0), [])
         self.assertEqual(self.ids(since=self.t0 + 60), [new])
 
+    def test_historical_range_merges_scopes_at_exact_visibility_boundaries(self):
+        self.s.import_([
+            {"id": mid, "content": mid, "scope": "project/red", "created_at": 10, **attrs}
+            for mid, attrs in (
+                ("a", {"scope": "project"}), ("b", {"deleted_at": 11}),
+                ("c", {"expires_at": 11}), ("d", {"superseded_at": 11, "superseded_by": "e"}),
+                ("e", {"created_at": 11}), ("hidden", {"scope": "project/blue"}),
+            )
+        ])
+        self.assertEqual(self.ids(since=10, as_of=10), ["d", "c", "b", "a"])
+        self.assertEqual(self.ids(since=10, as_of=11), ["e", "a"])
+        self.assertEqual(self.ids(until=11, as_of=11), ["a"])
+        self.assertEqual(self.ids(since=10, as_of=11, inherit=False), ["e"])
+        self.assertEqual(self.s.get("e").access_count, 0)
+
     def test_epoch_and_invalid_bounds(self):
         mid = self.add(-self.t0, "Clock origin")
         self.add(0, "Later than the clock origin")
@@ -103,6 +118,8 @@ class RecallWindowTests(unittest.TestCase):
         for field in ("since", "until"):
             with self.assertRaisesRegex(ValueError, field):
                 server.call_tool("memory_recall", {**args, field: "whenever"})
+        _, data = server.call_tool("memory_recall", {**args, "query": "", "as_of": self.t0 + 1})
+        self.assertEqual([m["id"] for m in data["memories"]], [hit])
 
     def test_cli_accepts_iso_and_unix_times(self):
         self.add(-1, "Outside range")
