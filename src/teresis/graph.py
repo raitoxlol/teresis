@@ -66,14 +66,26 @@ def basis_parts(content: str) -> tuple[set[str], set[str]] | None:
     return sterms, vterms
 
 
+def _can_depend(content: str, terms: set[str]) -> bool:
+    # Every basis requires a value and two additional terms. A nonnumeric
+    # value also needs a distinct subject term. Numeric bases can lack a subject.
+    if len(terms) < 3 or (len(terms) == 3 and not any(ch.isdigit() for t in terms for ch in t)):
+        return False
+    return not (_claims._CORRECTION_MARK.search(content) or _claims._MOVED_FROM.search(content)
+                or _claims._REJECTS.search(content))
+
+
 def depends_on(basis: str, content: str, terms: set[str] | None = None) -> bool:
     """True when ``content`` restates the value of the fact ``basis`` while saying something more."""
-    parts = basis_parts(basis)
-    if parts is None or _claims._CORRECTION_MARK.search(content) or _claims._MOVED_FROM.search(content) \
-            or _claims._REJECTS.search(content):
-        return False  # a revision of the fact, not a memory built on it
-    sterms, vterms = parts
     terms = T.term_set(content) if terms is None else terms
+    return _can_depend(content, terms) and _matches_basis(basis, content, terms)
+
+
+def _matches_basis(basis: str, content: str, terms: set[str]) -> bool:
+    parts = basis_parts(basis)
+    if parts is None:
+        return False
+    sterms, vterms = parts
     if not vterms <= terms:
         return False
     numeric = all(any(ch.isdigit() for ch in t) for t in vterms)
@@ -100,8 +112,9 @@ def link(c: sqlite3.Connection, new_id: str, content: str, scope: str, kind: str
                            [*named, scope, new_id]):
             edges.append((r[0], DERIVED, 1.0))
     if kind not in _SKIP_KINDS:
-        toks = list(dict.fromkeys(T.tokens(content)))[:12]
-        if toks:
+        terms = T.term_set(content)
+        if _can_depend(content, terms):
+            toks = list(dict.fromkeys(T.tokens(content)))[:12]
             fq = " OR ".join('"' + t.replace('"', '""') + '"' for t in toks)
             try:
                 rows = c.execute(
@@ -111,10 +124,9 @@ def link(c: sqlite3.Connection, new_id: str, content: str, scope: str, kind: str
                     " ORDER BY bm25(memories_fts) LIMIT 12", [fq, scope, new_id, *active_params]).fetchall()
             except sqlite3.OperationalError:
                 rows = []
-            terms = T.term_set(content)
             have = {dst for dst, _, _ in edges}
             for r in rows:
-                if r[0] not in skip and r[0] not in have and depends_on(r[1], content, terms):
+                if r[0] not in skip and r[0] not in have and _matches_basis(r[1], content, terms):
                     edges.append((r[0], DEPENDS, 0.8))
     if not edges:
         return []
