@@ -65,6 +65,8 @@ _READ_INDEXES = {
     "ix_mem_browse": f"(scope, {_CONTEXT_KIND}, pinned DESC, importance DESC, updated_at DESC) {_ACTIVE}",
     "ix_mem_expiry": "(expires_at) WHERE expires_at IS NOT NULL",
     "ix_mem_conflict_links": """(scope) WHERE instr(meta,'"conflicts_with"')""",
+    # Keep the same traversal order as the active timeline index.
+    "ix_mem_vault_claims": f"""(scope, created_at DESC) {_ACTIVE} AND instr(meta,'"vault_root"')""",
 }
 
 
