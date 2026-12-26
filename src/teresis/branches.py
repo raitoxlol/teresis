@@ -204,7 +204,10 @@ class MemoryBranches:
             _execute_schema(c, _SCHEMA)
             if c.execute("SELECT 1 FROM memory_branches WHERE scope=? AND name=?", (self.scope, name)).fetchone():
                 raise ValueError(f"branch already exists: {name}")
-            snap = _dump(self._head(c, parent, writable=True))
+            if parent == "main":
+                snap = _dump(_rows(c, self.scope))
+            else:
+                snap = self._branch(c, parent, writable=True)["head"]
             c.execute("INSERT INTO memory_branches(scope, name, parent, base, head) VALUES (?,?,?,?,?)",
                       (self.scope, name, parent, snap, snap))
         return {"name": name, "parent": parent, "merged": False}
