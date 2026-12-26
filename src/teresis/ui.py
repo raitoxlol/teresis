@@ -223,7 +223,8 @@ def _version_rows(store, mid, window=None):
 
 
 def _browse(store, qs, limit, offset, *, timeline=False):
-    order = "m.created_at DESC" if timeline else "m.pinned DESC, m.updated_at DESC"
+    # Match the Studio-only expression index in schema._READ_INDEXES.
+    order = "+m.created_at DESC" if timeline else "m.pinned DESC, m.updated_at DESC"
     with store._snapshot() as conn:
         where, params = store._active_sql() if qs.get("active") == "1" else ("m.deleted_at IS NULL", [])
         # Studio carries a scope over from Resume. In a single-scope store the
