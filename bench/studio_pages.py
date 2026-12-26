@@ -8,74 +8,51 @@ import statistics
 import tempfile
 import time
 from pathlib import Path
-from unittest.mock import patch
 
-from teresis import MemoryStore, schema, ui
-
-INSERT = """INSERT INTO memories(id, scope, content, content_hash, created_at, updated_at)
-            VALUES (?, 'global', ?, ?, ?, ?)"""
-STUDIO = {"page": "1", "limit": "20", "offset": "0", "kind": "", "q": ""}
-CASES = [
-    ("memories", {"page": "1"}),
-    ("timeline", {"page": "1"}),
-    ("memories", dict(STUDIO, active="1")),
-    ("memories", STUDIO),
-    ("timeline", STUDIO),
-    ("memories", dict(STUDIO, active="1", scope="global")),
-    ("timeline", dict(STUDIO, scope="global")),
-    ("memories", dict(STUDIO, active="1", kind="fact", q="memory 99")),
-    ("timeline", dict(STUDIO, kind="fact", q="memory 99")),
-]
+from teresis import MemoryStore, ui
 
 
-def measure(path, indexes, api):
-    with patch.object(schema, "_READ_INDEXES", indexes):
-        store = MemoryStore(path, embedder=None)
+def compare(store, baseline, label, **filters):
+    params = dict(page="1", limit="20", offset="0", kind="", q="") | filters
+    samples = [[], []]
+    for repeat in range(10):
+        pages = []
+        for i in (repeat % 2, 1 - repeat % 2):
+            api = (baseline, ui)[i]
+            start = time.perf_counter()
+            pages.append(api._list_items(store, "/api/timeline", params))
+            if repeat:
+                samples[i].append((time.perf_counter() - start) * 1000)
+        assert pages[0] == pages[1]
+    print(label, *(f"{statistics.median(times):.2f} ms" for times in samples))
+
+
+def measure(store, baseline):
     conn = store._conn
-    writes = []
-    for start in range(0, 100_000, 10_000):
-        rows = [(str(i), f"memory {i}", str(i), i, i) for i in range(start, start + 10_000)]
-        begin = time.perf_counter()
-        conn.execute("BEGIN")
-        conn.executemany(INSERT, rows)
-        conn.commit()
-        writes.append((time.perf_counter() - begin) * 1000)
-    size = conn.execute("PRAGMA page_count").fetchone()[0] * conn.execute("PRAGMA page_size").fetchone()[0]
-    print(f"{path.name}: {size:,} bytes, median insert 10k {statistics.median(writes):.2f} ms")
-    results = []
-    for endpoint, params in CASES:
-        samples = []
-        for _ in range(10):
-            begin = time.perf_counter()
-            page = api._list_items(store, "/api/" + endpoint, params)
-            samples.append((time.perf_counter() - begin) * 1000)
-        results.append(page)
-        print(endpoint, params, f"{statistics.median(samples[1:]):.2f} ms")
-    updates = []
-    for start in range(0, 100_000, 10_000):
-        begin = time.perf_counter()
-        conn.execute("BEGIN")
-        conn.execute("UPDATE memories SET updated_at = updated_at + 1 WHERE rowid BETWEEN ? AND ?",
-                     (start + 1, start + 10_000))
-        conn.commit()
-        updates.append((time.perf_counter() - begin) * 1000)
-    print(f"median timestamp update 10k {statistics.median(updates):.2f} ms")
-    store.close()
-    return results
+    conn.execute("BEGIN")
+    conn.executemany("""
+        INSERT INTO memories(id, scope, content, content_hash, created_at, updated_at)
+        VALUES (?, 'global', ?, ?, ?, ?)
+    """, ((str(i), f"memory {i}", str(i), i, i) for i in range(100_000)))
+    conn.commit()
+    compare(store, baseline, "global", scope="global")
+    compare(store, baseline, "all")
+    compare(store, baseline, "API 100", limit="100")
+    compare(store, baseline, "filtered", kind="fact", q="memory 99")
+    conn.execute("UPDATE memories SET scope='other' WHERE rowid % 10=0")
+    compare(store, baseline, "mixed global", scope="global")
+    compare(store, baseline, "mixed all")
+    conn.execute("ANALYZE")
+    compare(store, baseline, "mixed global analyzed", scope="global")
+    conn.execute("UPDATE memories SET superseded_by='1' WHERE id='99998'")
+    compare(store, baseline, "with history", scope="global")
 
 
 if __name__ == "__main__":
     print("SQLite", sqlite3.sqlite_version)
+    spec = importlib.util.spec_from_file_location("teresis.old_ui", "before_ui.py")
+    baseline = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(baseline)
     with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
-        old = {k: v for k, v in schema._READ_INDEXES.items() if not k.startswith("ix_mem_studio_")}
-        spec = importlib.util.spec_from_file_location("teresis.old_ui", "before_ui.py")
-        baseline = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(baseline)
-        before = measure(root / "before.db", old, baseline)
-        after = measure(root / "after.db", schema._READ_INDEXES, ui)
-        assert before == after
-        begin = time.perf_counter()
-        upgraded = MemoryStore(root / "before.db", embedder=None)
-        print(f"upgrade open {(time.perf_counter() - begin) * 1000:.2f} ms")
-        upgraded.close()
+        with MemoryStore(Path(directory) / "studio.db", embedder=None) as store:
+            measure(store, baseline)

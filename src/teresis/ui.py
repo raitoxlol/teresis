@@ -222,26 +222,32 @@ def _version_rows(store, mid, window=None):
     return rows, older, newer
 
 
+def _timeline_scope(conn, scope):
+    # ix_mem_timeline starts with scope and omits superseded rows. Studio
+    # includes history, so prove both constraints in the page's read snapshot.
+    if conn.execute("SELECT 1 FROM memories WHERE superseded_by IS NOT NULL LIMIT 1").fetchone():
+        return None
+    if scope:
+        return scope
+    # Separate min/max queries seek to opposite ends of the scope index.
+    first, last = conn.execute(
+        "SELECT (SELECT min(scope) FROM memories), (SELECT max(scope) FROM memories)"
+    ).fetchone()
+    return first if first == last else None
+
+
 def _browse(store, qs, limit, offset, *, timeline=False):
-    # Match the Studio-only expression index in schema._READ_INDEXES.
-    order = "+m.created_at DESC" if timeline else "m.pinned DESC, m.updated_at DESC"
+    order = "m.created_at DESC" if timeline else "m.pinned DESC, m.updated_at DESC"
     with store._snapshot() as conn:
         where, params = store._active_sql() if qs.get("active") == "1" else ("m.deleted_at IS NULL", [])
-        # Studio carries a scope over from Resume. In a single-scope store the
-        # redundant equality can make SQLite sort the entire scope. Two seeks
-        # on the scope prefix of ix_mem_hash prove it safe to omit in this snapshot.
-        scope = qs.get("scope")
-        if scope and not qs.get("q", "").strip() and not qs.get("kind") and not conn.execute(
-            "SELECT EXISTS(SELECT 1 FROM memories WHERE scope < ?) "
-            "OR EXISTS(SELECT 1 FROM memories WHERE scope > ?)", (scope, scope),
-        ).fetchone()[0]:
-            scope = None
-        if scope:
-            where += " AND m.scope = ?"
-            params.append(scope)
-        if kind := qs.get("kind"):
-            where += " AND m.kind = ?"
-            params.append(kind)
+        if timeline and qs.get("active") != "1" and not qs.get("kind") and not qs.get("q", "").strip():
+            if scope := _timeline_scope(conn, qs.get("scope")):
+                qs = dict(qs, scope=scope)
+                where += " AND m.superseded_by IS NULL"
+        for field in ("scope", "kind"):
+            if qs.get(field):
+                where += f" AND m.{field} = ?"
+                params.append(qs[field])
         if q := qs.get("q", "").strip():
             where += (" AND (instr(lower(m.content), lower(?)) OR instr(lower(m.key), lower(?))"
                       " OR instr(lower(m.id), lower(?)))")
