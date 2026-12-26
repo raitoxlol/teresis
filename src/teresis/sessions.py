@@ -698,7 +698,8 @@ def _index_hermes(conn, home: Path, db_path: Path) -> dict:
     indexed = {r["session_id"]: r for r in conn.execute(
         "SELECT * FROM past_sessions WHERE harness='hermes'")}
     try:
-        src = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+        resolved_db = db_path.resolve()
+        src = sqlite3.connect(f"{resolved_db.as_uri()}?mode=ro", uri=True)
         try:
             forgotten = {r[0] for r in conn.execute("SELECT uid_key FROM past_forgotten_uids")}
             present, changed, recovered = _hermes_snapshot(conn, src, indexed, db_path, forgotten, home)
@@ -710,9 +711,15 @@ def _index_hermes(conn, home: Path, db_path: Path) -> dict:
 
     if recovered:
         conn.executemany("INSERT OR IGNORE INTO past_forgotten_uids VALUES(?)", ((key,) for key in recovered))
+    # Sessions share profile paths. Recheck aliases on each database scan.
+    same_db = {str(db_path): True}
     for sid, row in indexed.items():
-        if (row["offset"] and sid not in present and row["messages"]
-                and (row["path"] == str(db_path) or _source_path(Path(row["path"])) == _source_path(db_path))):
+        if not row["offset"] or sid in present or not row["messages"]:
+            continue
+        path = row["path"]
+        if path not in same_db:
+            same_db[path] = _source_path(Path(path)) == resolved_db
+        if same_db[path]:
             _discard(conn, row)
     for sid, (meta, tail, size, stamp, rebuild, kept, floor, boundary) in changed.items():
         row = indexed.get(sid)
