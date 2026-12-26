@@ -208,8 +208,8 @@ public:
         if (!k || !view.length) return {};
         const double avg = static_cast<double>(view.length) / view.count;
         std::set<std::string> seen;
-        std::vector<double> scores(view.words * 64);
-        std::vector<Id> touched;
+        struct Match { Term term; double idf; std::size_t df; };
+        std::vector<Match> matches;
         std::vector<std::uint64_t> scratch;
         for (const auto& word : tokenize(query)) {
             if (!seen.insert(word).second) continue;
@@ -218,16 +218,40 @@ public:
             if (!df) continue;
             double idf = std::log((view.count - df + 0.5) / (df + 0.5));
             if (idf <= 0) idf = 1e-6;
-            visit(view, term[0], [&](Id id, double tf) {
+            matches.push_back({term[0], idf, df});
+        }
+        if (matches.empty()) return {};
+        auto score = [&](Id id, double tf, double idf) {
+            return idf * ((tf * 2.2) / (tf + 1.2 * (0.25 + 0.75 * lengths[id] / avg)));
+        };
+        std::vector<Hit> hits;
+        // A single term visits each document once. Keep its hits directly
+        // when they take less space than the per-document score array.
+        if (matches.size() == 1 && matches.front().df * sizeof(Hit) < view.words * 64 * sizeof(double)) {
+            const auto& [term, idf, df] = matches.front();
+            hits.reserve(df);
+            visit(view, term, [&](Id id, double tf) {
+                hits.emplace_back(id, score(id, tf, idf));
+            });
+            k = std::min(k, hits.size());
+            std::partial_sort(hits.begin(), hits.begin() + k, hits.end(), [](const Hit& a, const Hit& b) {
+                return a.second != b.second ? a.second > b.second : a.first < b.first;
+            });
+            hits.resize(k);
+            return hits;
+        }
+        std::vector<double> scores(view.words * 64);
+        std::vector<Id> touched;
+        for (const auto& match : matches) {
+            visit(view, match.term, [&](Id id, double tf) {
                 if (!scores[id]) touched.push_back(id);
-                scores[id] += idf * ((tf * 2.2) / (tf + 1.2 * (0.25 + 0.75 * lengths[id] / avg)));
+                scores[id] += score(id, tf, match.idf);
             });
         }
         k = std::min(k, touched.size());
         std::partial_sort(touched.begin(), touched.begin() + k, touched.end(), [&](Id a, Id b) {
             return scores[a] != scores[b] ? scores[a] > scores[b] : a < b;
         });
-        std::vector<Hit> hits;
         for (std::size_t i = 0; i < k; ++i) hits.emplace_back(touched[i], scores[touched[i]]);
         return hits;
     }

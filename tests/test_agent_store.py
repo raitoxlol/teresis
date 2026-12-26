@@ -260,6 +260,30 @@ class StoreTests(unittest.TestCase):
                 AgentStore(other)
             self.assertEqual(other.read_bytes(), damaged)
 
+    def test_single_term_ranking_across_views(self):
+        s = self.store
+        old = s.write("seed", [Entry("a", "blue sky"), Entry("b", "blue sea"),
+                               Entry("c", "blue lake")]).revision
+        s.fork("fork", "child")
+        s.checkpoint()
+        s = self.open()
+        s.write("replace", [Entry("a", "green sky"), Entry("d", "blue blue")])
+        child = self.open("child")
+        child.write("edit", [Entry("b", "red sea")])
+
+        def ranked(db, query="blue", **options):
+            return [(h.key, h.score) for h in db.search(query, k=2, **options)]
+
+        # Equal lengths and common terms give a score of 1e-6 for one occurrence.
+        expected = [("d", 1.375e-6), ("b", 1e-6)]
+        self.assertEqual(ranked(s), expected)
+        self.assertEqual(ranked(s, "blue blue red"), expected)
+        self.assertEqual(ranked(s, at=old), [("a", 1e-6), ("b", 1e-6)])
+        self.assertEqual(ranked(child), [("a", 1e-6), ("c", 1e-6)])
+        self.assertEqual(ranked(s, "red"), [])
+        self.assertEqual(ranked(s, ""), [])
+        self.assertEqual([h.key for h in s.search("blue lake", k=2)], ["c", "d"])
+
     def test_checkpointed_prefix_and_live_tail(self):
         first, second = self.store, self.open()
         versions = []
