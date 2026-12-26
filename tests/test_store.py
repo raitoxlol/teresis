@@ -27,7 +27,17 @@ def _writer(path, n, tag):
     s.close()
 
 
-class StoreTests(unittest.TestCase):
+class _StoreCase(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = Path(self.dir.name) / "m.db"
+        self.clock = Clock()
+        self.s = MemoryStore(self.path, embedder=None, clock=self.clock)
+        self.addCleanup(self.s.close)
+
+
+class StoreTests(_StoreCase):
     def test_backfill_keeps_completed_batches_and_retries_short_batch(self):
         class Embedder:
             name = "synthetic"
@@ -46,16 +56,6 @@ class StoreTests(unittest.TestCase):
             store.embedder.batches = iter(([[1, 0], [1, 0]],))
             self.assertEqual(store.embed_missing(batch=2), 2)
             self.assertEqual(store.stats()["vectors"], 4)
-
-    def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
-        self.path = Path(self.dir.name) / "m.db"
-        self.clock = Clock()
-        self.s = MemoryStore(self.path, embedder=None, clock=self.clock)
-
-    def tearDown(self):
-        self.s.close()
-        self.dir.cleanup()
 
     def test_scope_chain(self):
         self.assertEqual(scope_chain("project/a/agent"), ["project/a/agent", "project/a", "project", "global"])
@@ -367,11 +367,7 @@ class McpTests(unittest.TestCase):
             self.assertEqual(len(resps), 7)  # notification got no response
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-class ImportValidationTests(StoreTests):
+class ImportValidationTests(_StoreCase):
     def base_record(self, **kw):
         rec = {"id": "imp0000000000001", "scope": "global", "kind": "fact",
                "content": "an imported fact", "created_at": 1.0, "updated_at": 1.0}
@@ -471,7 +467,7 @@ class DbFileModeTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o644)
 
 
-class AsOfExpiryTests(StoreTests):
+class AsOfExpiryTests(_StoreCase):
     def test_recall_as_of_respects_expiry_at_that_time(self):
         r = self.s.remember("temporary fact", ttl_days=1)
         created = self.clock.t
@@ -495,7 +491,7 @@ class AsOfExpiryTests(StoreTests):
         self.assertIn(keep.id, ids)
 
 
-class NonFiniteTtlTests(StoreTests):
+class NonFiniteTtlTests(_StoreCase):
     def test_remember_rejects_non_finite_ttl(self):
         for bad in (float("nan"), float("inf"), float("-inf")):
             with self.assertRaisesRegex(ValueError, "ttl_days must be a finite number", msg=repr(bad)):
@@ -518,7 +514,7 @@ class NonFiniteTtlTests(StoreTests):
                 self.s.update(r.id, "expiry target v2", expires_at=bad)
 
 
-class SecretFieldRedactionTests(StoreTests):
+class SecretFieldRedactionTests(_StoreCase):
     secret = "sk-" + "A" * 28
 
     def stored_row(self, mid):
@@ -581,3 +577,7 @@ class SecretFieldRedactionTests(StoreTests):
         row, fts = self.stored_row("impsec0000000001")
         for cell in (*row, *fts):
             self.assertNotIn(self.secret, str(cell))
+
+
+if __name__ == "__main__":
+    unittest.main()
