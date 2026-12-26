@@ -21,8 +21,6 @@ from teresis import __version__, secrets, threats  # noqa: E402
 from teresis.agent_mcp import AgentServer  # noqa: E402
 from teresis.mcp import SUPPORTED  # noqa: E402
 
-CHARACTERS = [chr(c) for c in range(sys.maxunicode + 1) if not 0xD800 <= c < 0xE000]
-
 
 def raw(text):
     assert ')~"' not in text and text.isascii()
@@ -30,9 +28,9 @@ def raw(text):
     return "\n    ".join(f'R"~({text[i:i + 2000]})~"' for i in range(0, len(text), 2000))
 
 
-def ranges(name, test):
+def ranges(name, test, chars):
     out = []
-    for c in map(ord, filter(test, CHARACTERS)):
+    for c in map(ord, filter(test, chars)):
         if out and out[-1][1] == c - 1:
             out[-1][1] = c
         else:
@@ -41,9 +39,9 @@ def ranges(name, test):
     return f"inline constexpr Range {name}[] = {{\n    " + ",\n    ".join(lines) + "};\n"
 
 
-def check_case_rules():
+def check_case_rules(chars):
     """The program hard-codes these facts about letters outside ASCII."""
-    others = "".join(c for c in CHARACTERS if not c.isascii())
+    others = chars[128:]
     folds = {}
     for letter in "abcdefghijklmnopqrstuvwxyz":
         found = "".join(re.findall(letter, others, re.I))
@@ -53,8 +51,10 @@ def check_case_rules():
     assert folds == {"i": "\u0130\u0131", "k": "\u212a", "s": "\u017f"}, folds
     assert set(re.findall("[a-z]", others, re.I)) == set("".join(folds.values()))
     assert {c for c in others if any(x.isascii() for x in c.lower())} == {"\u0130", "\u212a"}
-    assert set(re.findall(r"\s", "".join(CHARACTERS))) == {c for c in CHARACTERS if c.isspace()}
-    assert set(re.findall(r"\w", "".join(CHARACTERS))) == {c for c in CHARACTERS if c.isalnum()} | {"_"}
+    assert set(re.findall(r"\s", chars)) == {c for c in chars if c.isspace()}
+    for i in range(0, len(chars), 8192):
+        chunk = chars[i:i + 8192]
+        assert re.findall(r"\w", chunk) == [c for c in chunk if c.isalnum() or c == "_"]
 
 
 def rules():
@@ -82,9 +82,14 @@ def rules():
 
 
 def tables():
-    check_case_rules()
-    return (ranges("alphanumeric", str.isalnum) + ranges("digit", str.isdigit)
-            + ranges("decimal", str.isdecimal) + ranges("space", str.isspace))
+    # Keep one compact string for the regex scans. Avoid materializing a
+    # million individual Python strings, even temporarily during join().
+    # The 0x800-wide block starting at 0xD800 contains exactly the surrogates.
+    chars = "".join("".join(map(chr, range(i, i + 0x800)))
+                    for i in range(0, sys.maxunicode + 1, 0x800) if i != 0xD800)
+    check_case_rules(chars)
+    return (ranges("alphanumeric", str.isalnum, chars) + ranges("digit", str.isdigit, chars)
+            + ranges("decimal", str.isdecimal, chars) + ranges("space", str.isspace, chars))
 
 
 HEAD = f"""#pragma once
