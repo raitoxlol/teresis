@@ -6,8 +6,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from importlib.util import find_spec
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import patch
 
 import teresis
@@ -172,6 +174,129 @@ class NativeToolsTests(unittest.TestCase):
         self.assertEqual(total, 2)
         self.assertEqual({r.key.split("/")[1]: r.text for r in rows}, {"user": a, "memory": b})
         self.assertIn("error", self.call("forget", id=rows[0].id))
+
+    def test_exact_key_without_body_overlap(self):
+        key, content = "travel/destination", "Nagoya"
+        self.call("remember", key="unrelated", content="Travel destination planning")
+        saved = self.call("remember", key=key, content=content)
+        self.assertEqual(self.call("recall", query=key, k=1)["memories"],
+                         [{"id": saved["id"], "key": key, "content": content}])
+        self.assertIn(content, self.provider.prefetch(key))
+        self.assertNotIn(content, self.provider.prefetch("travel"))
+        self.call("forget", id=saved["id"])
+        self.assertNotIn(content, self.provider.prefetch(key))
+
+    def test_unsafe_exact_hit_does_not_hide_another_safe_answer(self):
+        from teresis.agent_store import AgentStore, Entry
+
+        valid = "Walnut desk by the window"
+        unsafe = "password=" + "a1B2" * 8
+        with AgentStore(self.provider._store.path) as other:
+            other.write("external", [Entry("walnut", unsafe), Entry("desk", valid)])
+        result = self.call("recall", query="walnut", k=1)
+        self.assertEqual([r["content"] for r in result["memories"]], [valid])
+        self.assertNotIn(unsafe, result["result"])
+        packet = self.provider.prefetch("walnut")
+        self.assertIn(valid, packet)
+        self.assertNotIn(unsafe, packet)
+
+    def test_concurrent_mirrors_do_not_create_duplicate_keys(self):
+        other = TeresisMemoryProvider({"db_path": DB})
+        self.addCleanup(other.shutdown)
+        other.initialize("other", hermes_home=self.home)
+        gate = Barrier(2, timeout=10)
+        content = "Shared office in Kyoto"
+
+        def race(provider):
+            find = provider._store.find_exact
+
+            def lookup(prefix, text):
+                head, row = find(prefix, text)
+                if head == 0:
+                    gate.wait()  # Both writers observed the same empty journal.
+                return head, row
+
+            with patch.object(provider._store, "find_exact", side_effect=lookup):
+                provider.on_memory_write("add", "memory", content)
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            list(workers.map(race, [self.provider, other]))
+        rows, total = self.provider._store.browse()
+        self.assertEqual(total, 1)
+        self.assertEqual(rows[0].text, content)
+        other.on_memory_write("replace", "memory", "Desk in Nagoya", {"previous_content": content})
+        self.provider.on_memory_write("add", "memory", "Desk in Nagoya")
+        self.provider.initialize("restart", hermes_home=self.home)
+        self.assertEqual(self.provider._store.browse()[1], 1)
+        self.assertEqual(self.provider._store.get(rows[0].key).text, "Desk in Nagoya")
+
+    def test_unrelated_concurrent_edits_retry_the_snapshot(self):
+        from teresis.agent_store import AgentStore
+
+        store = self.provider._store
+        replace = store.replace
+        with AgentStore(store.path) as other:
+            def race(key, text, **guards):
+                attempt = guarded.call_count
+                if attempt <= 4:
+                    other.replace(f"note/{attempt}", f"Unrelated edit {attempt}", expected_id=0)
+                return replace(key, text, **guards)
+
+            with patch.object(store, "replace", side_effect=race) as guarded:
+                self.provider.on_memory_write("add", "memory", "Office in Kyoto")
+            self.assertEqual(guarded.call_count, 5)
+            rows, total = other.browse()
+            self.assertEqual(total, 5)
+            self.assertEqual(rows[0].text, "Office in Kyoto")
+
+    def test_delayed_correction_never_overwrites_a_readded_entry(self):
+        original = "Office in Kyoto"
+        write = self.provider.on_memory_write
+        write("add", "memory", original)
+        other = TeresisMemoryProvider({"db_path": DB})
+        self.addCleanup(other.shutdown)
+        other.initialize("other", hermes_home=self.home)
+        replace = self.provider._store.replace
+
+        def interleave(key, text, **guards):
+            other.on_memory_write("remove", "memory", original)
+            other.on_memory_write("add", "memory", original)
+            return replace(key, text, **guards)
+
+        with patch.object(self.provider._store, "replace", side_effect=interleave) as protected:
+            write("replace", "memory", "Old correction", {"previous_content": original})
+        protected.assert_called_once()
+        rows, total = self.provider._store.browse()
+        self.assertEqual(total, 1)
+        self.assertEqual(rows[0].text, original)
+
+    def test_mirror_exact_match_handles_existing_journal_and_unsafe_entries(self):
+        from teresis.agent_store import AgentStore, Entry
+
+        store = self.provider._store
+        text = "Kyoto / 京都"
+        unsafe = "password=" + "a1B2" * 8
+        with AgentStore(store.path) as external:
+            external.write("old", [Entry("@hermes/memory/old", text), Entry("@hermes/user/copy", text),
+                                   Entry("@hermes/memory/bad", unsafe), Entry("plain", text)])
+            external.index()
+        self.provider.initialize("reopen", hermes_home=self.home)
+        store = self.provider._store
+        with self.assertRaises(ValueError):
+            store.find_exact("@hermes/memory/", unsafe)
+        with patch.object(store, "browse", side_effect=AssertionError("no Python paging")):
+            write = self.provider.on_memory_write
+            write("add", "memory", text)
+            write("replace", "memory", "Nagoya", {"previous_content": text})
+            write("add", "memory", "Osaka")
+            write("replace", "memory", "Osaka", {"previous_content": "Nagoya"})
+        self.assertFalse(store.get("@hermes/memory/old").id)
+        self.assertEqual(store.get("@hermes/user/copy").text, text)
+        self.assertEqual(store.get("plain").text, text)
+        with AgentStore(store.path) as external:
+            rows, total = external.browse()
+            self.assertEqual(total, 4)
+            self.assertEqual([r.text for r in rows].count("Osaka"), 1)
 
     def test_fresh_import_and_store_without_sqlite(self):
         code = """

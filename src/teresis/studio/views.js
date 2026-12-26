@@ -22,7 +22,7 @@ function showControls() {
   const ask = view === "resume" || view === "ask";
   const search = ask || view === "recall" || view === "sessions";
   const filters = !journal && !ask && !["blocks", "graph", "sessions"].includes(view);
-  const label = journal ? "Search this journal" : ask ? "Ask about your memories"
+  const label = journal ? "Search by text or exact key" : ask ? "Ask about your memories"
     : (view === "recall" ? "Recall related memories"
     : (view === "sessions" ? "Search all projects" : "Filter by text"));
   const holder = $("#controls");
@@ -85,6 +85,9 @@ function paging(data, offset = state.offset, size = pageSize) {
 }
 
 function memoryRow(m, {cite = false, long = false} = {}) {
+  if (journal && m.status === "hidden") {
+    return '<div class="memory-row"><span class="subtle">Memory hidden by safety checks.</span></div>';
+  }
   const tags = [
     m.pinned && `<span class="pin">${icon("pin")}<span>Pinned</span></span>`,
     m.status && m.status !== "current" && badge(statusLabel(m.status), true),
@@ -357,7 +360,7 @@ async function renderView(read) {
     return (rows.join("") || empty("No typed relations here")) + entityChips(data.entities);
   }
   if (view === "recall" || (journal && query)) {
-    if (!query) return empty("Find related memories", journal ? "Search this journal by name, topic or phrase."
+    if (!query) return empty("Find related memories", journal ? "Search this journal by name, topic or phrase. An exact key appears first."
       : "Search by name, topic or phrase. Recall also checks parent scopes.");
     const memories = await read("recall", {q: query, kind, limit: 50});
     return (memories.length ? summary(journal ? "Top matches in this journal" : "Top matches, including parent scopes") : "") +

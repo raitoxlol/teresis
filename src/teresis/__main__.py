@@ -5,6 +5,22 @@ import sys
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv == ["--version"]:
+        from . import __version__
+
+        print(f"teresis {__version__}")
+        return 0
+    if argv and argv[0].startswith("agent"):
+        from . import agent_cli
+
+        if argv[0] in agent_cli.COMMANDS:
+            return agent_cli.main(argv)
+
+    if argv[:1] == ["hermes"]:
+        from . import hermes_cli
+
+        return hermes_cli.main(argv)
+
     if argv[:1] == ["mmap"]:
         import argparse
         import os
@@ -22,10 +38,10 @@ def main(argv=None):
                 os.dup2(devnull.fileno(), sys.stdout.fileno())
             return 0
 
-    if "ui" in argv:
+    if "ui" in argv or "recall" in argv or "doctor" in argv:
         from . import studio_cli
 
-        if studio_cli.is_studio(argv):
+        if studio_cli.handles(argv):
             status = studio_cli.run_native(studio_cli.parse(argv))
             if status is not None:
                 return status

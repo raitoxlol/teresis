@@ -1,4 +1,4 @@
-"""Pin desktop MCP launchers to one SQLite file and check their saved configuration."""
+"""Check local memory stores and pin desktop MCP launchers to one SQLite file."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import os
 import re
 import shutil
 import stat
-import sqlite3
 import sys
 import time
 import uuid
@@ -25,7 +24,7 @@ except ModuleNotFoundError:  # Python 3.10 has no standard-library TOML parser.
         tomllib = None
 
 from . import __version__
-from .store import MemoryStore, default_db_path
+from .storage_paths import default_db_path, studio_journal
 
 SERVER_NAME = "teresis"
 
@@ -426,6 +425,8 @@ def _check_python() -> Check:
 
 
 def _check_sqlite() -> Check:
+    import sqlite3
+
     try:
         c = sqlite3.connect(":memory:")
         c.execute("CREATE VIRTUAL TABLE t USING fts5(x, tokenize='trigram')")
@@ -461,6 +462,7 @@ def _check_db_permissions(db: Path) -> Check:
 def _check_provenance(db: Path) -> tuple[Check, dict[str, Any]]:
     """Counts by origin/kind, the candidate queue, and rows whose origin is not trusted."""
     from . import review
+    from .store import MemoryStore
 
     try:
         store = MemoryStore(db, embedder=None)
@@ -536,13 +538,20 @@ def _check_hermes_journal(label: str, home: Path, cfg: dict[str, str], version: 
     except (OSError, ValueError) as exc:
         return Check(label, False, f"{home}: native journal configuration invalid: {exc}")
 
-    detail = f"plugin {version}, provider teresis, native journal {path}"
+    return _verify_journal(label, path, f"plugin {version}, provider teresis, native journal {path}",
+                           allow_missing=True)
+
+
+def _verify_journal(label: str, path: Path, detail: str, *, allow_missing: bool = False) -> Check:
+    """Replay without opening a writer, creating a sidecar or repairing a torn tail."""
+    if not allow_missing and not path.exists():
+        return Check(label, False, f"{detail} does not exist")
     try:
         from ._mmap_native import AgentEngine
         verify = AgentEngine.verify_file
     except (ImportError, AttributeError, OSError):
         return Check(label, False, f"{detail}: native support unavailable in this CLI, install a Teresis native wheel")
-    if not path.exists():
+    if allow_missing and not path.exists():
         return Check(label, True, f"{detail} (will be created on first use)")
     try:
         revision = verify(str(path))
@@ -558,7 +567,6 @@ def _check_hermes_profile(name: str, home: Path) -> tuple[Check, bool] | None:
     from .hermes_agent import use_journal
     from .hermes_install import _plugin_version
     from .hermes_setup import _PLUGIN_INIT, _profile_db_path, _profile_env_db, _read_teresis_yaml_config
-    from .store import SCHEMA_VERSION
 
     label = "client:hermes" if name == "default" else f"client:hermes/{name}"
     activate = f"teresis hermes install --activate --profile {name}"
@@ -602,6 +610,9 @@ def _check_hermes_profile(name: str, home: Path) -> tuple[Check, bool] | None:
         return Check(label, False, f"{home}: set plugins.teresis.db_path to a private journal explicitly"), True
     capture = "on" if cfg.get("capture_turns", "").lower() == "true" else "off"
     if db.exists():
+        import sqlite3
+        from .store import SCHEMA_VERSION
+
         try:
             conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
             try:
@@ -738,6 +749,8 @@ def _client_registered(db: Path, client: str) -> bool:
     """Read-only: is ``client`` registered in ``db``? (doctor never writes grants)"""
     if not db.exists():
         return False
+    import sqlite3
+
     try:
         conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
         try:
@@ -752,6 +765,10 @@ def _client_registered(db: Path, client: str) -> bool:
 
 def live_proof(db: str | os.PathLike | None = None) -> dict[str, Any]:
     """Exercise remember and recall in the live store without committing a probe or a tombstone."""
+    if studio_journal(os.fspath(db) if db else None, create=False) is not None:
+        raise ValueError("live proof requires a SQLite database. Use doctor for read-only journal verification.")
+    from .store import MemoryStore
+
     path = _db_path(db)
     token = uuid.uuid4().hex[:12]
     scope = f"_teresis_proof/{token}"
@@ -778,8 +795,51 @@ def live_proof(db: str | os.PathLike | None = None) -> dict[str, Any]:
         }
 
 
+def _report(path: Path | str, checks: list[Check], prov: dict[str, Any]) -> dict[str, Any]:
+    failed = [c for c in checks if not c.ok and not c.warning]
+    return {
+        "provenance": prov,
+        "ok": not any(c.fatal for c in failed) and not failed,
+        "version": __version__,
+        "db": str(path),
+        "checks": [{"name": c.name, "ok": c.ok, "detail": c.detail, "fatal": c.fatal,
+                    "warning": c.warning} for c in checks],
+        "failed": len(failed),
+    }
+
+
+def _journal_doctor(path: Path, *, embed: bool, proof: bool) -> dict[str, Any]:
+    from .journal_memory import _private
+
+    detail = f"read-only verification of native journal {path}"
+    try:
+        _private(path)
+        _private(Path(str(path) + "-index"))
+        store = _verify_journal("store", path, detail)
+    except (OSError, ValueError) as exc:
+        store = Check("store", False, f"{detail} failed: {exc}")
+    store.fatal = True
+    checks = [_check_python(), store]
+    if proof:
+        checks.append(Check("live_proof", False, "--proof requires a SQLite rollback. No journal probe was written."))
+    if embed:
+        checks.append(Check("embedder", False, "--embed is unavailable for journals. No service was contacted."))
+    return _report(path, checks, {})
+
+
 def run_doctor(db: str | os.PathLike | None = None, *, home: Path | None = None, embed: bool = False,
                proof: bool = False) -> dict[str, Any]:
+    # Resolve the same existing workspace as Studio before any SQLite probe.
+    # On a fresh home keep Doctor's established SQLite setup behavior.
+    try:
+        journal = studio_journal(os.fspath(db) if db else None, create=False)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return _report("(unselected)", [_check_python(), Check("store", False, str(exc), fatal=True)], {})
+    if journal is not None:
+        return _journal_doctor(journal.absolute(), embed=embed, proof=proof)
+
+    from .store import MemoryStore
+
     path = _db_path(db)
     checks = [_check_python(), _check_sqlite()]
     try:
@@ -809,13 +869,4 @@ def run_doctor(db: str | os.PathLike | None = None, *, home: Path | None = None,
             checks.extend(_check_hermes(client.config))
         else:
             checks.append(_check_client(client, path))
-    failed = [c for c in checks if not c.ok and not c.warning]
-    return {
-        "provenance": prov,
-        "ok": not any(c.fatal for c in failed) and not failed,
-        "version": __version__,
-        "db": str(path),
-        "checks": [{"name": c.name, "ok": c.ok, "detail": c.detail, "fatal": c.fatal,
-                    "warning": c.warning} for c in checks],
-        "failed": len(failed),
-    }
+    return _report(path, checks, prov)

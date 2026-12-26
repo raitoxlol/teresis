@@ -178,10 +178,13 @@ public:
     // Strict, read-only replay of an existing file. Reject even an incomplete final frame.
     static Revision verify_file(const std::string& path);
     std::optional<Result> prior(const Command& command);
-    Result commit(const Command& command, std::optional<Id> expected_id = {});
+    Result commit(const Command& command, std::optional<Id> expected_id = {},
+                  std::optional<Revision> expected_head = {});
     Status status(const std::string& branch, const std::string& session);
     Record get(const std::string& branch, const std::string& key, Revision as_of = 0);
     std::optional<Record> by_id(const std::string& branch, Id id);
+    std::pair<Revision, std::optional<Record>> find_exact(const std::string& branch,
+                                                         const std::string& prefix, const std::string& text);
     std::pair<std::vector<Record>, std::size_t> browse(const std::string& branch, std::size_t limit,
                                                        std::size_t offset);
     std::vector<Record> history(const std::string& branch, const std::string& key, std::size_t limit);
@@ -204,7 +207,7 @@ public:
                                       bool speaker_first = false);
     std::vector<Record> search(const std::string& branch, const std::string& text,
                                const std::vector<float>& vector, std::size_t k, Revision as_of = 0,
-                               bool expanded = false, const std::string& model = {});
+                               bool expanded = false, const std::string& model = {}, bool prefer_key = false);
     // Finds candidates by words, meaning and position in a thread, then lets a
     // local cross-encoder read the best of them. Vector and reader are optional.
     std::vector<Record> recall(const std::string& branch, const std::string& text,

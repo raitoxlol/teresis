@@ -5,11 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import stat
 import tempfile
 from pathlib import Path
 
-from . import clients, mmap_migrate as migration
+from . import mmap_migrate as migration
 from .store import MemoryStore
 
 
@@ -166,9 +167,10 @@ def migrate_hermes(home: Path, *, dry_run: bool = False, with_history: bool = Fa
     if ".." in home.parts:
         raise ValueError("specify a direct Hermes home path")
     profile = home.name if home.parent.name == "profiles" else "default"
+    # Hermes labels noncanonical names "custom", not the directory basename.
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", profile):
+        raise ValueError("invalid Hermes profile name, cannot infer a private scope")
     scope = f"hermes/{profile}"
-    if clients.clean_scope(scope) != scope:
-        raise ValueError("invalid Hermes profile name")
     source, destination = _profile_paths(home, scope)
     return _migrate(source, destination, scope, dry_run=dry_run, with_history=with_history,
                     facts_only=facts_only, profile=profile)
@@ -225,6 +227,20 @@ def _migrate(source: Path, destination: Path, scope: str, *, dry_run: bool, with
         if with_history:
             where = """m.scope=? COLLATE BINARY AND m.deleted_at IS NULL
                        AND (m.expires_at IS NULL OR m.expires_at > ?)"""
+            if profile is not None:
+                # Forgetting by ID can leave a chain of older versions pointing
+                # to the removed fact. Exclude that whole prefix, even when a
+                # new fact now uses the key. Truly dangling links still fail.
+                where += """ AND m.rowid NOT IN (
+                    WITH RECURSIVE removed(rid, id) AS (
+                        SELECT rowid, id FROM memories WHERE scope=? AND kind='fact'
+                          AND (deleted_at IS NOT NULL OR expires_at <= ?)
+                        UNION
+                        -- Start with each removed ID to use the superseded_by index.
+                        SELECT p.rowid, p.id FROM removed r CROSS JOIN memories p ON p.superseded_by=r.id
+                        WHERE p.scope=? AND p.kind='fact'
+                    ) SELECT rid FROM removed)"""
+                args = [*args, scope, *params, scope]
         select = f"""SELECT m.content, m.key, m.expires_at, m.source, m.id, m.meta, m.superseded_by
                      FROM memories m WHERE {where} AND m.kind='fact' ORDER BY m.rowid"""
         if profile is not None:
@@ -259,12 +275,17 @@ def _migrate(source: Path, destination: Path, scope: str, *, dry_run: bool, with
                         SELECT NULL, NULL, NULL, NULL, id, NULL, NULL FROM memories m WHERE {excluded}"""
                     args = [*args, *excluded_args]
                 if profile is not None:
-                    if _profile_paths(source.parent.parent, scope) != (source, destination):
+                    compare += f" UNION ALL SELECT NULL,NULL,NULL,NULL,NULL,NULL,NULL WHERE {policy}"
+                    args = [*args, *policy_args]
+
+                def recheck_paths():
+                    if profile is not None and _profile_paths(source.parent.parent, scope) != (source, destination):
                         raise RuntimeError("Hermes profile path changed during migration")
                     if os.path.lexists(str(destination) + "-index"):
                         raise FileExistsError("destination index already exists")
-                    compare += f" UNION ALL SELECT NULL,NULL,NULL,NULL,NULL,NULL,NULL WHERE {policy}"
-                    args = [*args, *policy_args]
+
+                # Check before reopening SQLite writable and again after the wait for its writer lock.
+                recheck_paths()
                 migration._publish(source, original, conn, compare, args, staged, destination,
-                                   output, identity, digest)
+                                   output, identity, digest, before_publish=recheck_paths)
         return {**summary, "verified": True, "revisions": len(revisions)}

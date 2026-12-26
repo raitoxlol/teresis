@@ -6,7 +6,7 @@ import re
 
 from . import __version__
 from .diff import word_diff_html
-from .journal_memory import JournalConflict, JournalMemory
+from .journal_memory import JournalConflict, JournalMemory, UnsafeRecord
 from .ui import _only_fields
 
 
@@ -29,7 +29,7 @@ def read(store: JournalMemory, path: str, query: dict):
         raise ValueError("this journal only supports the global scope")
     if path in ("/api/stats", "/api/scopes"):
         _only_fields(query, "scope")
-        _, total = store.browse(limit=1)
+        _, total = store.browse(limit=0)
         if path == "/api/scopes":
             return [{"scope": "global", "n": total, "resumable": False}]
         return {"version": __version__, "active": total, "native_journal": True, "journal": store.path.name}
@@ -38,7 +38,7 @@ def read(store: JournalMemory, path: str, query: dict):
         q = query.get("q", "").strip()
         if not q or len(q) > 2048:
             raise ValueError("enter a search of up to 2048 characters")
-        return [_row(r) for r in store.recall(q, k=_number(query.get("limit", "25")))]
+        return [_row(r) for r in store.recall(q, k=_number(query.get("limit", "25")), skip_unsafe=True)]
     if path == "/api/memories":
         _only_fields(query, "scope", "limit", "offset", "page", "active")
         if query.get("active", "1") != "1":
@@ -46,8 +46,8 @@ def read(store: JournalMemory, path: str, query: dict):
         offset = int(query.get("offset", "0"))
         if not 0 <= offset < 2**63:
             raise ValueError("expected a nonnegative offset")
-        records, total = store.browse(limit=_number(query.get("limit", "50")), offset=offset)
-        items = [_row(r) for r in records]
+        records, total = store.browse(limit=_number(query.get("limit", "50")), offset=offset, mask_unsafe=True)
+        items = [_row(r) if r is not None else {"status": "hidden"} for r in records]
         if query.get("page") != "1":
             return items
         end = offset + len(items)
@@ -60,7 +60,15 @@ def read(store: JournalMemory, path: str, query: dict):
     current = store.by_id(_number(match[1], 2**31 - 1))
     if current is None:
         return None
-    versions = store.history(current.key, limit=window + 1)
+    try:
+        versions = store.history(current.key, limit=window + 1)
+    except UnsafeRecord:
+        # Keep the current fact readable without reconstructing a misleading diff.
+        if store.by_id(current.id) is None:
+            return None
+        return {"memory": _row(current), "history": [_row(current)], "history_hidden": True,
+                "history_truncated": True,
+                "entities": [], "receipt": None}
     if not versions or versions[0].id != current.id:
         return None  # Replaced between reads. Never combine two versions.
     rows = [_row(r, current=r.id == current.id) for r in reversed(versions[:window])]

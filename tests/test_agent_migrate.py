@@ -171,3 +171,31 @@ class AgentMigrationTests(unittest.TestCase):
         with patch.object(agent_migrate, "_copy", append), self.assertRaisesRegex(RuntimeError, "changed"):
             self.migrate()
         self.assertFalse(self.target.exists())
+
+    @native
+    def test_late_review_mark_on_history_prevents_publication(self):
+        verify = agent_migrate._verify
+
+        def mark(*args):
+            verify(*args)
+            with closing(sqlite3.connect(self.source, isolation_level=None)) as peer:
+                peer.execute("CREATE TABLE Review_Marks(id TEXT, scope TEXT)")
+                peer.execute("INSERT INTO review_marks VALUES(?,?)", (self.old, self.scope))
+
+        with patch.object(agent_migrate, "_verify", mark), self.assertRaisesRegex(ValueError, "review"):
+            self.migrate(with_history=True)
+        self.assertFalse(self.target.exists())
+
+    @native
+    def test_late_destination_index_is_not_overwritten_or_paired_with_a_new_journal(self):
+        index = Path(str(self.target) + "-index")
+        verify = agent_migrate._verify
+
+        def race(*args):
+            verify(*args)
+            index.write_bytes(b"existing")
+
+        with patch.object(agent_migrate, "_verify", race), self.assertRaises(FileExistsError):
+            self.migrate()
+        self.assertFalse(self.target.exists())
+        self.assertEqual(index.read_bytes(), b"existing")

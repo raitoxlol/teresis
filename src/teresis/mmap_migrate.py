@@ -10,7 +10,7 @@ import tempfile
 from contextlib import closing
 from itertools import zip_longest
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Callable
 
 from . import clients, hermes_capture, provenance, secrets, threats
 from .store import MemoryStore
@@ -51,7 +51,7 @@ def _same_snapshot(path: Path, verified: os.stat_result, *, renamed: bool = Fals
 
 def _publish(source: Path, original: os.stat_result, snapshot: sqlite3.Connection, select: str,
              args: list, staged: Path, destination: Path, output: BinaryIO,
-             identity: os.stat_result, digest: bytes) -> None:
+             identity: os.stat_result, digest: bytes, *, before_publish: Callable[[], None] | None = None) -> None:
     """Reserve the writer only for the final check and publication, without changing SQLite."""
     current_file = source.stat()
     if not os.path.samestat(original, current_file):
@@ -75,6 +75,8 @@ def _publish(source: Path, original: os.stat_result, snapshot: sqlite3.Connectio
         try:
             if _digest(output, identity.st_size) != digest or not _same_snapshot(staged, identity):
                 raise RuntimeError("native snapshot changed after verification")
+            if before_publish is not None:
+                before_publish()
             _rename_exclusive(staged, destination)
             try:
                 os.fsync(directory)
@@ -100,7 +102,7 @@ def _validate_scope(scope: str) -> None:
 
 def _check_review_marks(conn: sqlite3.Connection, scope: str, select: str, args: list) -> None:
     # The table is created lazily and can appear while we stage the copy.
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='review_marks' AND type='table'").fetchone():
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='review_marks' COLLATE NOCASE AND type='table'").fetchone():
         if conn.execute(f"""SELECT 1 FROM ({select}) AS f JOIN review_marks AS r
                             ON r.id=f.id AND r.scope=? LIMIT 1""", [*args, scope]).fetchone():
             raise ValueError("cannot transfer facts marked for local review")

@@ -53,3 +53,56 @@ model answer accuracy or change the default search mode. Run
 input from the [reasoning study](reasoning/README.md).
 
 For startup and complete sessions, see the [separate Blood trial](../experiments/blood/SESSION_BENCHMARKS.md#v090-candidate--reopening-a-saved-index).
+
+## Python clients of the private journal
+
+The baseline here is the earlier native 0.9.0 candidate at `a59c7fcd`.
+These tests measure individual client operations on Linux x86-64 in Boat.
+They do not predict the time a language model takes to answer.
+
+Run [journal_clients.py](journal_clients.py) with each installed CPython
+3.12 native wheel, on the same local disk. We ran baseline, candidate,
+candidate, baseline. The ranges below span the two medians for each build.
+
+| Operation | Before | After |
+|---|---:|---:|
+| Fresh Python agent process to first sync reply | 98–110 ms | 47–48 ms |
+| Read the same 50 rows | 3.51–4.86 ms | 0.060–0.102 ms |
+| Repeat a 25-result search | 1.69–2.32 ms | 0.085–0.152 ms |
+| Read a different 50 rows each time | 3.30–4.72 ms | 3.98–4.32 ms |
+
+Startup uses an empty journal and 30 processes after two warmups.
+The other rows use 60 reads after one warmup on a single handle with
+10,000 synthetic facts. Each read fetches live records. A handle remembers
+at most 1,024 successful key and text validation digests. Reading different
+pages still incurs validation cost. The search for `atlas/check-in` picked
+a different fact mentioning those terms on both baseline runs. It found
+the exact key first on both candidate runs.
+
+### Hermes mirror hooks
+
+Run `python bench/hermes_mirror.py --size 100000 --repeats 5` on each
+build, then reverse the order. The [script](hermes_mirror.py) places older
+mirrored entries behind 100,000 unrelated synthetic notes. It excludes
+startup and checks the final history and live contents after timing.
+
+| Median per hook, two runs | Before | After |
+|---|---:|---:|
+| Check an older duplicate | 1,735–1,761 ms | 0.36–0.44 ms |
+| Correct an older entry | 1,682–1,693 ms | 1.70–1.97 ms |
+| Add a new entry | 1,683–1,695 ms | 1.30–1.43 ms |
+| Remove a recent entry | 3.61–3.68 ms | 1.04–1.16 ms |
+
+The C++ lookup still scans live keys. Only matching prefixes require a
+body comparison. Disk flush latency varies. In separate 10,000-note trials,
+a new entry took 70–84 ms on the candidate. A busy journal can force the
+mirror to retry. It warns and skips the update after 32 conflicts.
+
+### Cost of separate histories
+
+A compacted journal with forks can use four more bytes per retained record
+to keep a reused key separate from its old history. In 25 interleaved
+compaction and reopen trials with 10,000 records and 1,000 edits, a forked
+snapshot grew by 44,000 bytes. Median time went from 21.92 to 24.46 ms.
+The single-branch fixture kept its previous size and went from 27.81 to
+28.84 ms. Timings overlapped in both cases.

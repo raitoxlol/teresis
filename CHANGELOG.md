@@ -5,6 +5,7 @@
 Existing installations keep using SQLite. No migration is required.
 
 ### Added
+- **Check a native journal.** Run `teresis agent-verify --db FILE.agent` to verify a journal without changing it. The native agent launcher and this check work without Python's SQLite module.
 - **[Private journals for Hermes and Studio](docs/agent-engine.md#use-one-journal-in-hermes-and-studio).** Both can read and write one C++ journal without SQLite. Preview a private profile copy with `teresis agent-migrate --hermes-home PATH --dry-run`. Studio shows the active filename, retains drafts after a conflicting save and explains what Forget leaves on disk. Existing profiles keep their original data.
 - **More context across conversations.** `AgentStore.context` and the `memory_context` MCP tool keep the best 10 results whole and prioritize the user's words in the next 50. A model answered 464 of 500 LongMemEval_s questions correctly, up from 438 at a similar token count. The same questions informed tuning. [Results and limits](docs/agent-engine.md#give-a-model-more-to-answer-from).
 - **Evidence for decisions.** Agents can [trace a chain of facts](docs/agent-engine.md#follow-a-chain-of-facts), quote the original words, recheck conclusions after edits and [count dated events](docs/agent-engine.md#count-events-and-check-dates) without a model.
@@ -12,6 +13,7 @@ Existing installations keep using SQLite. No migration is required.
 - **[Standalone agent migration](docs/agent-engine.md#move-a-project-to-the-standalone-agent).** `teresis agent-migrate` copies one trusted SQLite scope's facts to a new `.agent` journal. Use `--with-history` to include earlier fact versions. Permissions and later edits stay in SQLite. [`teresis-agent verify --db team.agent`](docs/agent-engine.md#run-it-without-python) checks the entire journal, including the final write, without opening a server or rebuilding the index.
 
 ### Changed
+- **Private journal search.** Copy a key from Studio and search for it in Studio, Hermes or `teresis recall` to see the current value first. Repeated reads reuse safety checks for identical content. Hermes checks for duplicates inside the native engine.
 - **Native search and checkpoints.** [Measured results](bench/native_cutover.md) for ambiguous speaker questions, small updates to large journals and partial-word searches with early matches.
 - **Large histories.** Hermes can stop reading once it finds enough live messages. Opening a mixed English and Japanese history takes less work, and recent sessions can be read in activity order.
 - **Studio.** Searches and edits keep keyboard focus. Switching views reuses project lists, and large lists transfer fewer bytes over slow connections.
@@ -19,6 +21,8 @@ Existing installations keep using SQLite. No migration is required.
 - **Experimental Blood agent.** The separate [Blood build](experiments/blood/README.md) adds model-based search and compaction. It replays checkpoints faster. C++ remains the default standalone program and still opens short sessions with an existing index faster in [the Linux comparison](experiments/blood/SESSION_BENCHMARKS.md).
 
 ### Fixed
+- `teresis recall` and `teresis doctor` recognize an existing native workspace without creating an empty SQLite database beside it.
+- Reusing a forgotten key starts a fresh history, including after a branch merge. Private profile copies skip forgotten and expired fact histories and recheck profile permissions before publishing. Studio hides unsafe records without blocking access to other memories.
 - Memory writes and sync preserve changes to signs, numbers and limits. Out-of-order corrections keep both agents' edits.
 - Approvals apply to the exact proposed replacement, kind and importance. Goal events that look like credentials are rejected before they enter the queue.
 - Query previews leave records in place. Rebuilding an index preserves manual labels, and tag filters match literally.

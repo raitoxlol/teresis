@@ -95,6 +95,10 @@ class AgentStore:
             return None
         return self._open().by_id(self.branch, record_id)
 
+    def find_exact(self, prefix: str, text: str) -> tuple[int, Record | None]:
+        """Branch revision and newest live record with this key prefix and exact body."""
+        return self._open().find_exact(self.branch, prefix, text)
+
     def browse(self, *, limit: int = 50, offset: int = 0) -> tuple[list[Record], int]:
         """Page through live records by descending ID. The total uses the same branch snapshot."""
         if any(type(n) is not int or not 0 <= n < 2**64 for n in (limit, offset)):
@@ -104,26 +108,32 @@ class AgentStore:
     def history(self, key: str, *, limit: int = 50) -> list[Record]:
         """Newest retained versions first, starting no earlier than this branch's initial view.
 
-        Erasing or invalidating a key removes it from browse but leaves its history.
+        Erased or invalidated keys retain their last history until reused.
+        Reusing a key starts a new history, even when merged from a fork.
+        For earlier lifetimes use get(key, at=revision) on retained revisions.
         """
         if type(limit) is not int or not 0 <= limit < 2**64:
             raise ValueError("expected a nonnegative limit")
         return self._open().history(self.branch, key, limit)
 
-    def replace(self, key: str, text: str | None, *, expected_id: int) -> int:
+    def replace(self, key: str, text: str | None, *, expected_id: int,
+                expected_head: int | None = None) -> int:
         """Trusted edit or erase (None) if the visible ID still matches. Zero means absent.
 
+        Pass a branch revision to also guard a prior lookup across multiple keys.
         Returns the new record ID or zero after erasure. A conflict raises ValueError.
         """
         if type(expected_id) is not int or not 0 <= expected_id < 2**31:
             raise ValueError("expected a nonnegative record ID")
+        if expected_head is not None and (type(expected_head) is not int or not 0 <= expected_head < 2**64):
+            raise ValueError("expected a nonnegative branch revision")
         if text is not None and (not isinstance(text, str) or not text.strip()):
             raise ValueError("expected nonempty text or None")
         db = self._open()
         entry = Entry(key, text or "", erase=text is None)
         if self._embedder is not None:
             entry, = self._embed_entries([entry])
-        return db.replace("replace/" + uuid4().hex, self.branch, self._model, entry, expected_id)
+        return db.replace("replace/" + uuid4().hex, self.branch, self._model, entry, expected_id, expected_head)
 
     def resolve(self, scope: str, subject: str, relations: Sequence[str], *, at: int = 0) -> Resolution:
         """Follow declared relations at one revision. Every named source must agree.
@@ -194,8 +204,9 @@ class AgentStore:
         return self._open().conversation(self.branch, query, k, budget, at, speaker_first)
 
     def search(self, text: str = "", *, vector: Sequence[float] = (), k: int = 5, at: int = 0,
-               expanded: bool = False) -> list[Record]:
-        return self._open().search(self.branch, text, vector, k, at, expanded, "")
+               expanded: bool = False, prefer_key: bool = False) -> list[Record]:
+        """Optionally put a visible exact key first, with the remaining slots ranked by content."""
+        return self._open().search(self.branch, text, vector, k, at, expanded, "", prefer_key)
 
     def passages(self, query: str, *, k: int = 5, budget: int = 4096, at: int = 0,
                  prefer_complete: bool = False) -> list[Passage]:

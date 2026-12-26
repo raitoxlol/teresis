@@ -80,6 +80,36 @@ its mirrored entries. Use the native agent API for derived records.
 **Forget removes a record from current results. Its previous text can
 remain in the journal.** Keep the directory private to the profile.
 
+Use **Copy key** in Studio to look up the same fact later. Searching for
+the full key in Studio or Hermes puts its current value first, even if a
+different entry mentions that key in the text. Studio hides entries that
+fail safety checks. Reusing a forgotten key starts a separate history.
+An older compacted file can show fewer versions when the engine cannot
+tell whether a merge reused a key. Retained revisions remain accessible
+by revision in the native API.
+
+The same search works from a terminal. With only a native journal in your
+default workspace, these commands pick it automatically. Use `--db` for a
+Hermes profile, a custom path or a directory containing both formats.
+
+```sh
+teresis recall --db "$file" "atlas/check-in" -n 5
+teresis recall --db "$file" --json
+teresis doctor --db "$file"
+```
+
+Omit the query to list recent entries. Client grants, scope filters and
+time filters require a SQLite workspace. Doctor verifies an existing
+journal read-only. Its SQLite write probe and embedder check only apply
+to a SQLite workspace.
+
+With a native wheel, run `teresis agent-verify --db "$file"` for a read-only
+integrity check. It reports the verified revision as JSON and exits with
+an error if the file is missing or damaged. It does not check whether
+the contents are safe to send to a model. The direct `agent`, `agent-verify`,
+`agent-compact` and `agent-models` commands work without Python's SQLite
+module. Use `teresis-agent verify --db "$file"` to check without Python.
+
 On a native wheel, Studio uses `memory.agent` in the Teresis data directory
 when no workspace exists. An existing `memory.db` stays in use. If both
 files exist, choose one with `--db` or `TERESIS_DB`. Studio does not scan
@@ -103,6 +133,7 @@ must be private to the owner. Here the named profile is `work`.
 home="$HOME/.hermes/profiles/work"
 teresis agent-migrate --hermes-home "$home" --dry-run --with-history
 teresis agent-migrate --hermes-home "$home" --with-history
+teresis agent-verify --db "$home/teresis/migrated.agent"
 teresis ui --db "$home/teresis/migrated.agent"
 ```
 
@@ -111,7 +142,10 @@ text and keys from `hermes/work` in the profile's own `teresis/memory.db`.
 Add `--facts-only` only if you accept leaving the reported preferences,
 episodes and other kinds behind. Other scopes remain separate. A shared
 database, grants, incompatible settings or unsafe facts stop the copy.
-The command leaves Hermes settings and the SQLite source intact.
+The private profile copy excludes earlier versions of forgotten or expired
+facts. It rechecks the profile settings, permissions and destination before
+publishing the journal. The command leaves Hermes settings and the source
+records intact. SQLite can create temporary sidecar files during a preview.
 
 Check familiar facts and revisions in Studio. To switch, set
 `plugins.teresis.db_path` in that profile to the absolute path of

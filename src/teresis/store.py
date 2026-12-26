@@ -74,6 +74,7 @@ from .ranking import (  # noqa: F401
     _LazyIndexTokenizer,
     _TermCache,
 )
+from .storage_paths import sqlite_workspace
 from .schema import (  # noqa: F401
     _PORTER_TOKENIZER,
     SCHEMA,
@@ -328,7 +329,7 @@ class MemoryStore:
         adaptive_retrieval: bool = False,
         one_shot_recall: bool = False,
     ):
-        self.path = Path(path) if path is not None else default_db_path()
+        self.path = sqlite_workspace(path)
         if self.path.suffix == ".agent":
             raise ValueError("use teresis ui --db FILE.agent or AgentStore for native journals")
         if not read_only and str(self.path) != ":memory:":

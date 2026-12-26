@@ -80,6 +80,94 @@ class AgentBrowseTests(unittest.TestCase):
         self.assertEqual([r.text for r in self.open().history("k")], ["current"])
         self.assertEqual([r.text for r in self.open("child").history("k")], ["pinned"])
 
+    def test_history_starts_over_after_forget_even_across_index_and_compaction(self):
+        db = self.store
+        old = db.write("old", [Entry("k", "former")])
+        db.write("forget", [Entry("k", erase=True)])
+        self.assertTrue(db.index())
+        db = self.open()
+        db.replace("k", "fresh", expected_id=0)
+        db.write("change", [Entry("k", "current")])
+        self.assertEqual(db.get("k", at=old.revision).text, "former")
+        for stage in ("tail", "index", "compaction", "reindex", "recovery"):
+            if stage == "compaction":
+                db.compact(keep_revisions=100)
+            elif stage == "recovery":
+                with self.path.open("ab") as journal:
+                    journal.write(b"partial")
+            elif stage != "tail":
+                self.assertTrue(db.index())
+            db = self.open()
+            if stage == "recovery":
+                db.write("resume", [Entry("unrelated", "recovered")])
+                db.verify()
+            with self.subTest(stage=stage):
+                self.assertEqual([r.text for r in db.history("k")], ["current", "fresh"])
+
+    def test_reused_key_in_merged_branch_does_not_restore_forgotten_history(self):
+        main = self.store
+        main.write("seed", [Entry("k", "original"), Entry("p", "shared")])
+        main.fork("fork", "child")
+        child = self.open("child")
+        child.write("erase", [Entry("k", erase=True)])
+        child.write("reuse", [Entry("k", "new topic"), Entry("p", "same topic")])
+        child.write("edit", [Entry("k", "replacement")])
+        main.merge("merge", "child")
+        for compact in (False, True):
+            if compact:
+                main.compact(keep_revisions=100)
+                self.assertTrue(main.index())
+            for branch in ("main", "child"):
+                with self.subTest(compact=compact, branch=branch):
+                    db = self.open(branch)
+                    expected = ["replacement"] if branch == "main" else ["replacement", "new topic"]
+                    self.assertEqual([r.text for r in db.history("k")], expected)
+                    self.assertEqual([r.text for r in db.history("p")], ["same topic", "shared"])
+
+    def test_recreating_invalidated_key_starts_new_history(self):
+        db = self.store
+        source, = db.write("seed", [Entry("day", "Saturday")]).ids
+        db.write("plan", [Entry("plan", "Derived plan", [source])])
+        db.write("invalidate", [Entry("day", "Sunday")])
+        self.assertFalse(db.get("plan").id)
+        db.replace("plan", "New plan", expected_id=0)
+        for compact in (False, True):
+            if compact:
+                db.compact(keep_revisions=100)
+            self.assertEqual([r.text for r in db.history("plan")], ["New plan"])
+            self.assertEqual([r.text for r in db.history("day")], ["Sunday", "Saturday"])
+
+    def test_legacy_compaction_without_identities_preserves_direct_edits_only(self):
+        try:
+            from tests.test_agent_store import crc32c
+        except ModuleNotFoundError:
+            from test_agent_store import crc32c
+
+        db = self.store
+        db.write("start", [Entry("p", "one"), Entry("k", "former")])
+        db.write("next", [Entry("p", "two")])
+        db.fork("fork", "child")
+        child = self.open("child")
+        child.write("erase", [Entry("k", erase=True)])
+        child.write("reuse", [Entry("k", "fresh")])
+        db.merge("merge", "child")
+        db.compact(keep_revisions=100)
+
+        # Earlier C++ compactors omitted the optional 4 bytes per document
+        # when there were no work receipts. Rebuild that valid frame.
+        data = self.path.read_bytes()
+        end = 40 + int.from_bytes(data[16:24], "little")
+        self.assertEqual(data[end - 16:end], b"".join(i.to_bytes(4, "little") for i in (1, 2, 1, 4)))
+        body = data[40:end - 16]
+        head = data[8:16] + len(body).to_bytes(8, "little") + crc32c(body).to_bytes(8, "little")
+        path = self.path.with_name("earlier.agent")
+        path.write_bytes(data[:8] + head + crc32c(head).to_bytes(8, "little") + body + data[end:])
+        for _ in range(2):
+            with AgentStore(path) as legacy:
+                self.assertEqual([r.text for r in legacy.history("p")], ["two", "one"])
+                self.assertEqual([r.text for r in legacy.history("k")], ["fresh"])
+                self.assertTrue(legacy.index())
+
     def test_replace_invalidates_dependents_and_detects_stale_edits(self):
         db = self.store
         a = db.replace("day", "Saturday", expected_id=0)

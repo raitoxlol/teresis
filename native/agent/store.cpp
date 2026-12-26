@@ -164,6 +164,7 @@ public:
 struct Ticket {
     const Command& command;
     std::optional<Id> expected_id;
+    std::optional<Revision> expected_head;
     std::string body;
     Places places;
     Result result{};
@@ -941,7 +942,8 @@ struct Store::Impl {
                         // Only the accepted write belongs in the replayable journal.
                         if (t->expected_id) {
                             const auto& b = branches.at(t->command.branch);
-                            require(visible(b, t->command.entries.front().key, b.head()) == *t->expected_id,
+                            require((!t->expected_head || b.head() == *t->expected_head) &&
+                                    visible(b, t->command.entries.front().key, b.head()) == *t->expected_id,
                                     "record changed, reload before saving");
                         }
                         const auto p = plan(t->command, true);
@@ -1153,9 +1155,11 @@ std::string Store::Impl::snapshot(Revision cutoff) const {
         out.text(original(saved));
     });
     // Retained work receipts already contain the complete event stream.
-    // Only stable identities need extra storage. Old snapshots omit this tail.
+    // Preserve the existing optional identity tail for forks too. A merge can
+    // replace a key with a new lifetime without recording the child's erase
+    // in the parent. No receipts are needed to query that history.
     recall_work();
-    if (!work_keys.empty())
+    if (branches.size() > 1 || !work_keys.empty())
         for (std::size_t i = 1; i <= size(); ++i)
             if (keep[i]) out.small(identity(i));
     return std::move(out.bytes);
@@ -1552,11 +1556,12 @@ std::optional<Result> Store::prior(const Command& c) {
     }, true);
 }
 
-Result Store::commit(const Command& c, std::optional<Id> expected_id) {
+Result Store::commit(const Command& c, std::optional<Id> expected_id, std::optional<Revision> expected_head) {
     auto& s = *impl_;
     s.journal.check_owner();
+    if (expected_head) require(expected_id.has_value(), "expected a replacement guard");
     if (expected_id) require(c.op == "write" && c.entries.size() == 1, "expected one replacement");
-    Ticket ticket{c, expected_id, {}, {}, {}, nullptr, false};
+    Ticket ticket{c, expected_id, expected_head, {}, {}, {}, nullptr, false};
     ticket.body = encode(c, &ticket.places);
     // One caller leads. The rest sleep until their own result is ready, so
     // everyone who arrives during a flush shares the next one.
@@ -1634,6 +1639,28 @@ std::optional<Record> Store::by_id(const std::string& branch, Id id) {
         return s.record(id);
     }, true);
 }
+std::pair<Revision, std::optional<Record>> Store::find_exact(const std::string& branch,
+                                                              const std::string& prefix, const std::string& text) {
+    auto& s = *impl_;
+    return s.reading([&]() -> std::pair<Revision, std::optional<Record>> {
+        const auto& b = s.branches.at(branch);
+        // Same newest-first order as browse, in one snapshot. Only read
+        // bodies under the requested key prefix, and copy just the match.
+        for (auto i = b.live.words; i;) {
+            auto bits = b.live.word(--i);
+            while (bits) {
+                const auto bit = std::bit_width(bits) - 1;
+                bits ^= std::uint64_t{1} << bit;
+                const auto local = i * 64 + bit;
+                if (!local || local > s.size()) corrupt();
+                if (s.key(local).starts_with(prefix) && s.text(local) == text)
+                    return {b.head(), s.record(s.id_at(local))};
+            }
+        }
+        return {b.head(), std::nullopt};
+    }, true);
+}
+
 std::pair<std::vector<Record>, std::size_t> Store::browse(const std::string& branch, std::size_t limit,
                                                          std::size_t offset) {
     auto& s = *impl_;
@@ -1669,25 +1696,46 @@ std::vector<Record> Store::history(const std::string& branch, const std::string&
         const auto& b = s.branches.at(branch);
         const auto first = b.log[0].revision;
         std::vector<Record> records;
+        if (!limit) return records;
+        Id lifetime = 0;
+        Revision newer = 0;
+        auto append = [&](Revision revision, Id id) {
+            // A still-erased key can be inspected, but don't cross an erase
+            // into an earlier use of the same name.
+            if (!id) return records.empty();
+            const auto local = s.ordinal(id);
+            const auto identity = s.identity(local);
+            if (lifetime && lifetime != identity) {
+                // Single-branch and older compacted journals can omit
+                // identities. Only join a demonstrable, uninterrupted edit:
+                // the very same command must have retired this version, and
+                // the replacement must not have come from another branch.
+                if (!s.floor || lifetime != records.back().id) return false;
+                const auto end = b.end(newer);
+                auto i = b.end(newer - 1);
+                while (i < end && b.changes[i] != (local | removal)) ++i;
+                if (i == end) return false;
+                for (const auto& [_, child] : s.branches)
+                    if (child.parent == &b && child.merged &&
+                        (child.keys.contains(key) || !s.versions(child, key).empty()) &&
+                        s.raw(child, key, child.head()) == records.back().id) return false;
+            }
+            lifetime = identity;
+            newer = revision;
+            records.push_back(s.record(id));
+            return records.size() < limit;
+        };
         // Only include edits made here since the first retained branch view.
         // Older rows can remain pinned solely for another branch's merge.
         if (auto it = b.keys.find(key); it != b.keys.end()) {
-            for (auto v = it->second.rbegin(); v != it->second.rend() && v->first > first; ++v) {
-                if (records.size() == limit) break;
-                if (v->second) records.push_back(s.record(v->second));
-            }
+            for (auto v = it->second.rbegin(); v != it->second.rend() && v->first > first; ++v)
+                if (!append(v->first, v->second)) return records;
         }
-        if (records.size() < limit) {
-            const auto old = s.versions(b, key);
-            for (auto v = old.rbegin(); v != old.rend() && v->revision > first; ++v) {
-                if (records.size() == limit) break;
-                if (v->id) records.push_back(s.record(v->id));
-            }
-        }
+        const auto old = s.versions(b, key);
+        for (auto v = old.rbegin(); v != old.rend() && v->revision > first; ++v)
+            if (!append(v->revision, v->id)) return records;
         // A fork starts with its parent's exact snapshot, never later edits.
-        if (records.size() < limit && first) {
-            if (auto id = s.visible(b, key, first)) records.push_back(s.record(id));
-        }
+        if (first) append(first, s.visible(b, key, first));
         return records;
     }, true);
 }
@@ -1989,11 +2037,13 @@ std::vector<Passage> Store::conversation(const std::string& branch, const std::s
 
 std::vector<Record> Store::search(const std::string& branch, const std::string& text,
                                   const std::vector<float>& vector, std::size_t k, Revision rev,
-                                  bool expanded, const std::string& model) {
+                                  bool expanded, const std::string& model, bool prefer_key) {
     auto& s = *impl_;
     Packed query(vector);
     return s.reading([&] {
-        const Pinned pinned(s.branches.at(branch), s.horizon(rev), s.index);
+        const auto& b = s.branches.at(branch);
+        const auto at = s.horizon(rev);
+        const Pinned pinned(b, at, s.index);
         const View& view = pinned;
         require(query.data.empty() || !s.dimension || model == s.model, "embedding model mismatch");
         require(query.data.empty() || !s.dimension || query.data.size() == s.dimension,
@@ -2017,9 +2067,16 @@ std::vector<Record> Store::search(const std::string& branch, const std::string& 
                 if (hits.size() > k) hits.resize(k);
             }
         }
+        // Studio and Hermes can search for a key and its text in one snapshot.
+        // Keep ordinary ranked searches and their scores unchanged.
         std::vector<Record> records;
+        const Id exact = prefer_key && k && !text.empty() ? s.visible(b, text, at) : 0;
+        if (exact) records.push_back(s.record(exact));
         for (auto [local, score] : hits) {
-            records.push_back(s.record(s.id_at(local)));
+            if (records.size() == k) break;
+            const auto id = s.id_at(local);
+            if (id == exact) continue;
+            records.push_back(s.record(id));
             records.back().score = score;
         }
         return records;

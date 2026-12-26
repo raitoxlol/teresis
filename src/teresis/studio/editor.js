@@ -416,7 +416,7 @@ function versionRow(h, index, lastMerge) {
 async function openMemory(id, notice = "", back = null) {
   const request = showPanel("Memory", "<p>Reading memory…</p>");
   try {
-    const {memory: m, receipt, entities, history, history_truncated, older_id, newer_id} = await api(memoryPath(id) + "?window=20");
+    const {memory: m, receipt, entities, history, history_truncated, history_hidden, older_id, newer_id} = await api(memoryPath(id) + "?window=20");
     if (request !== panelId || !panel.open) return;
     const active = ["current", "candidate", "needs_recheck"].includes(m.status);
     const origin = receipt?.origin === "user-explicit-tool" ? "Saved by the user" : receipt?.said;
@@ -448,8 +448,10 @@ async function openMemory(id, notice = "", back = null) {
       ${m.block ? `<p class="subtle">${Array.from(m.content).length}/${esc(m.block.max_chars)} characters</p>` : ""}
       ${m.tags?.length ? `<div class="meta">${m.tags.map(t => badge(t)).join("")}</div>` : ""}
       ${controls}
+      ${history_hidden ? '<p class="subtle">Earlier versions are hidden by safety checks.</p>' : ""}
       ${versions}
       <section><div class="section-head"><h3>Source &amp; details</h3>
+        ${journal ? '<button id="copy-key" class="quiet">Copy key</button>' : ""}
         <button id="copy" class="quiet">${icon("copy")}Copy ID</button></div>${properties(rows)}</section>
       ${entityChips(entities)}
     </div>`);
@@ -462,15 +464,17 @@ async function openMemory(id, notice = "", back = null) {
         return {message: m.pinned ? "Memory unpinned" : "Memory pinned", open: id};
       });
     }
-    $("#copy").onclick = async e => {
+    const copyField = (value, name) => async e => {
       const button = e.currentTarget;
       try {
-        await navigator.clipboard.writeText(id);
-        button.textContent = "ID copied";
+        await navigator.clipboard.writeText(value);
+        button.textContent = name + " copied";
       } catch {
-        button.textContent = "Select the ID below";
+        button.textContent = "Select the " + name + " below";
       }
     };
+    $("#copy").onclick = copyField(id, "ID");
+    if (journal) $("#copy-key").onclick = copyField(m.key, "Key");
     if (back) $("#back").onclick = back;
     panel.querySelectorAll("[data-parents]").forEach(button => {
       button.onclick = () => openParents(button.dataset.parents, button.dataset.scope);
