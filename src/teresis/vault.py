@@ -954,8 +954,10 @@ def plan(store: MemoryStore, vault: str | os.PathLike, *, accept_deletes: bool =
     restored_claims: dict[str, str] = {}
     manifest = _parse_manifest(root)[0]
     active, params = store._active_sql("m")
-    for r in store._q(f"SELECT id, meta, scope FROM memories m WHERE {active} AND m.meta LIKE ?",
-                      [*params, '%"vault_path"%']):
+    # Match the partial index, then verify the actual root and path below.
+    for r in store._q(f"""SELECT id, meta, scope FROM memories m WHERE {active}
+                          AND instr(m.meta,'"vault_root"') AND instr(m.meta,'"vault_path"')
+                          ORDER BY m.scope, m.created_at DESC, m.rowid""", params):
         if allowed is not None and not allowed(r["scope"]):
             continue
         meta = json.loads(r["meta"] or "{}")
