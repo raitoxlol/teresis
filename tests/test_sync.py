@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from itertools import permutations
 from pathlib import Path
+from unittest.mock import patch
 
 from teresis import MemoryStore
 from teresis import sync as S
@@ -60,6 +61,44 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(S.merge(self.a, recs)["inserted"], 1)
         self.assertEqual(S.merge(self.a, recs)["inserted"], 0)
         self.assertEqual(S.merge(self.a, recs)["skipped"], 1)
+
+    def test_replay_only_scans_new_text(self):
+        self.b.remember("Already here", scope="p")
+        old, = self.b.export(portable=True)
+        S.merge(self.a, [old])
+        new = dict(old, id="new", content="Fresh text")
+        with patch.object(S._secrets, "redact_secrets", wraps=S._secrets.redact_secrets) as scan:
+            plan = S.merge(self.a, [old, new], dry_run=True)
+            self.assertEqual(S.merge(self.a, [old, new]), plan)
+            scanned = [call.args[0] for call in scan.call_args_list]
+            self.assertNotIn(old["content"], scanned)
+            self.assertIn(new["content"], scanned)
+        self.assertEqual((plan["skipped"], plan["inserted"]), (1, 1))
+        self.assertEqual(S.merge(self.a, [old, new])["skipped"], 2)
+
+    def test_replay_preserves_aliases_and_same_timestamp_retirement(self):
+        self.b.remember("Original", scope="p", key="slot")
+        rec, = self.b.export()
+        S.merge(self.a, [rec])
+        alias = dict(rec, hermes_source_keys=["a" * 16])
+        self.assertEqual(S.merge(self.a, [alias])["skipped"], 1)
+        self.assertEqual(next(self.a.export())["hermes_source_keys"], ["a" * 16])
+        retired = dict(rec, superseded_by="next", superseded_at=rec["updated_at"] + 1)
+        self.assertEqual(S.merge(self.a, [retired])["updated"], 1)
+        self.assertEqual(next(self.a.export())["superseded_by"], "next")
+        deleted = dict(rec, deleted_at=rec["updated_at"] + 2)
+        self.assertEqual(S.merge(self.a, [deleted])["updated"], 1)
+        self.assertIsNotNone(next(self.a.export())["deleted_at"])
+
+    def test_invalid_replay_metadata_rolls_back_prior_update(self):
+        self.b.remember("First", scope="p")
+        self.b.remember("Second", scope="p")
+        first, second = self.b.export()
+        S.merge(self.a, [first, second])
+        change = dict(first, content="Edited", updated_at=first["updated_at"] + 1)
+        with self.assertRaises(TypeError):
+            S.merge(self.a, [change, dict(second, meta={"invalid": object()})])
+        self.assertEqual(self.a.get(first["id"]).content, first["content"])
 
     def test_newer_wins(self):
         m = self.a.remember("Atlas uses Postgres", scope="p", key="atlas.db")
