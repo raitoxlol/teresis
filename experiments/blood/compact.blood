@@ -1,0 +1,255 @@
+namespace inspect
+
+// Compact from the authoritative journal, never from a disposable index.
+// Keep the view at the cutoff and every later change. A parent's history
+// also needs the value at each fork so a future merge can detect conflicts.
+fn compact_branch(state: State, store: Store, b: u64, cutoff: u64, mut keep: Vec<bool>, mut out: std.bytes.Bytes) fails { Refusal } {
+    let name = store.names[b].view_of()
+    let sb = state.branch_names.index_of_slice_opt(name) ?? state.branches.len()
+    need(sb < state.branches.len())?
+    let branch = state.branch_names.values_view()[sb]
+    let parent = store.lines[b].parent
+    put_field(mut out, name)
+    if parent > 0 { put_field(mut out, store.names[parent - 1].view_of()) }
+    else { out.push_u64_le(0) }
+    out.push_u64_le(store.lines[b].base)
+    put_u32(if state.branches[branch].merged { 1u64 } else { 0 }, mut out)
+
+    let pins: Vec<u64> = [cutoff]
+    for i in 0..store.lines.len() {
+        if store.lines[i].parent == b + 1 { pins.push(store.lines[i].base) }
+    }
+    pins.sort_u64()
+    let slots = store.lines[b].keys.keys_view()
+    out.push_u64_le(if parent > 0 { slots.len() } else { 0 })
+    if parent > 0 {
+        for slot in slots { put_field(mut out, state.names[slot].view_of()) }
+    }
+    out.push_u64_le(slots.len())
+    for k in 0..slots.len() {
+        put_field(mut out, state.names[slots[k]].view_of())
+        let v = store.lines[b].keys.values_view()[k]
+        let versions = store.versions[v].view_of()
+        let pin = 0u64
+        for i in 0..versions.len() / 2 {
+            let rev = versions[2 * i]
+            while pin < pins.len() && pins[pin] < rev { pin += 1 }
+            if rev < cutoff && 2 * i + 2 < versions.len() && pins[pin] >= versions[2 * i + 2] { continue }
+            out.push_u64_le(rev)
+            put_u32(versions[2 * i + 1], mut out)
+        }
+        out.push_u64_le(0)
+    }
+
+    let log = store.lines[b].log.view_of()
+    let changes = store.lines[b].changes.view_of()
+    need(log.len() >= 2)?
+    let anchor = 0u64
+    while anchor + 2 < log.len() && log[anchor + 2] <= cutoff { anchor += 2 }
+    out.push_u64_le((log.len() - anchor) / 2)
+    out.push_u64_le(log[anchor])
+    // Undo later toggles to get the initial view, including inherited records.
+    let live: Vec<bool> = []
+    for i in 0..state.public.len() { live.push(alive(state, branch, i + 1)) }
+    for i in log[anchor + 1]..changes.len() {
+        let doc = (changes[i] & 2147483647) - 1
+        live[doc] = !live[doc]
+    }
+    for i in 0..live.len() {
+        if !live[i] { continue }
+        keep[i] = true
+        put_u32(state.public[i], mut out)
+        put_u32(1, mut out)
+    }
+    put_u32(0, mut out)
+    for i in (anchor / 2 + 1)..(log.len() / 2) {
+        out.push_u64_le(log[2 * i])
+        for j in log[2 * i - 1]..log[2 * i + 1] {
+            let doc = (changes[j] & 2147483647) - 1
+            let added = changes[j] < 2147483648
+            if added { keep[doc] = true }
+            put_u32(state.public[doc], mut out)
+            put_u32(if added { 1u64 } else { 0 }, mut out)
+        }
+        put_u32(0, mut out)
+    }
+}
+
+fn compact_body(s: [u8], state: State, cutoff: u64) -> std.bytes.Bytes needs { Clib, std.os.Libc } fails { Refusal } {
+    let prior = s[7] == '2'
+    let corpus = index(s, state, platform_locale())
+    defer { close_corpus(move corpus) }
+    let store = branches_of(s, state, corpus, if prior { word(s, 8) } else { 0 }, false, prior)?
+    let keep: Vec<bool> = []
+    for _i in 0..state.public.len() { keep.push(false) }
+    let views = std.bytes.Bytes.new()
+    views.push_u64_le(store.lines.len())
+    for b in 0..store.lines.len() { compact_branch(state, store, b, cutoff, mut keep, mut views)? }
+    let all = people(state)
+    views.push_u64_le(all.len())
+    for person in all {
+        put_field(mut views, person.branch.view_of())
+        put_field(mut views, person.agent.view_of())
+        views.push_u64_le(person.receipt)
+        views.push_u64_le(person.slots.len())
+        for j in 0..person.slots.len() {
+            put_field(mut views, state.names[person.slots[j]].view_of())
+            let id = person.ids[j]
+            put_u32(id, mut views)
+            if id > 0 {
+                let n = ordinal(state, id)
+                need(n > 0)?
+                keep[n - 1] = true
+            }
+        }
+    }
+    // Preserve all inputs of a retained conclusion, including stale receipts.
+    let left = keep.len()
+    let count = 0u64
+    while left > 0 {
+        left -= 1
+        if !keep[left] { continue }
+        count += 1
+        for n in state.inputs[left] { keep[n - 1] = true }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("BASE0001")
+    out.push_u64_le(cutoff)
+    put_u32(state.high, mut out)
+    put_u32(state.dimension, mut out)
+    put_field(mut out, state.model.view_of())
+    out.push_u64_le(count)
+    let vectors = collect(s, state)?
+    let row = 0u64
+    for i in 0..keep.len() {
+        if !keep[i] { continue }
+        put_u32(state.public[i], mut out)
+        put_field(mut out, state.names[state.owners[i]].view_of())
+        let doc = state.docs[i]
+        put_field(mut out, s[doc.start..doc.end])
+        out.push_u64_le(state.inputs[i].len())
+        for n in state.inputs[i] { put_u32(public(state, n), mut out) }
+        while row < vectors.docs.len() && vectors.docs[row] < i { row += 1 }
+        if row < vectors.docs.len() && vectors.docs[row] == i {
+            put_u32(state.dimension, mut out)
+            out.push_u32_le(std.f32.to_bits(vectors.inverses[row]))
+            for j in 0..state.dimension {
+                out.push_byte((vectors.bytes[row * state.dimension + j].to_i32() & 255).to_u8())
+            }
+        } else { put_u32(0, mut out) }
+    }
+    out.push_bytes(views.view_of())
+    out.push_u64_le(state.requests.len())
+    for i in 0..state.requests.len() {
+        put_field(mut out, state.requests.keys_view()[i].view_of())
+        let done = state.requests.values_view()[i]
+        // Preserve expired request IDs so a delayed retry cannot write twice.
+        if done.revision < cutoff { out.push_u64_le(0); continue }
+        out.push_u64_le(done.revision)
+        out.push_u64_le(done.ids.len())
+        for id in done.ids { put_u32(id, mut out) }
+        put_field(mut out, s[done.body.start..done.body.end])
+    }
+    for i in 0..keep.len() { if keep[i] { put_u32(state.identity[i], mut out) } }
+    out
+}
+
+// Hold the writer lease through the rename and directory flush. Never open
+// with O_CREAT here: a typo must not make a journal. Pin the parent directory.
+fn compact_file(path: [u8], count: u64) -> u64 needs { Clib, std.os.FdAtSys, std.os.Libc, std.sys.FsSys, std.mem.Arena } fails { std.os.Errno, std.Malformed, Denied, Refusal } {
+    let start = path.len()
+    while start > 0 && path[start - 1] != '/' { start -= 1 }
+    let dot = bytes(".")
+    let dir = open_dir(if start == 0 { dot.view_of() } else { path[0..start] })?
+    defer { close(dir) }
+    let name = path[start..path.len()]
+    let fd = open_at(dir, name, std.os.O_RDWR | std.os.O_NONBLOCK | platform_no_follow())?
+    defer { close(fd) }
+    lock(fd, std.os.LOCK_EX)?
+    let .Some(size) = installed(dir, name, fd)? else { fail .Path }
+    if size == 0 {
+        write_at(fd, bytes("TRAG0001").view_of(), 0)?
+        flush_file(fd)?
+        flush_file(dir)?
+        return 0
+    }
+    let data: Vec<u8> = []
+    read_to(fd, size, mut data)?
+    let loaded = load(data.view_of())?
+    let last = loaded.revision
+    if last == 0 {
+        if loaded.end < size {
+            cut(fd, loaded.end)?
+            flush_file(fd)?
+        }
+        return 0
+    }
+    let cutoff = if last > count { last - count + 1 } else { 1u64 }
+    if cutoff < loaded.state.floor { cutoff = loaded.state.floor }
+    let body = compact_body(data.view_of(), loaded.state, cutoff)?
+    let header = std.bytes.Bytes.new()
+    header.push_u64_le(last)
+    header.push_u64_le(body.len())
+    header.push_u64_le(crc(body.view_of()))
+    header.push_u64_le(crc(header.view_of()))
+
+    let temp = std.bytes.Bytes.new()
+    temp.push_bytes(name)
+    temp.push_str(".compact.")
+    let clock = Time { seconds: 0, nanoseconds: 0 }
+    Clib.clock_gettime(if std.os.target() is .MacOs { 6 } else { 1 }, mut clock)
+    temp.push_u64(std.i64.cast_unsigned(clock.nanoseconds))
+    let dest = std.ffi.CStr.from_bytes(name)?
+    let scratch = std.ffi.CStr.from_bytes(temp.view_of())?
+    let staged = open_at(dir, temp.view_of(), std.os.O_RDWR | std.os.O_CREAT | std.os.O_EXCL | platform_no_follow())?
+    defer { close(staged) }
+    let installed_new = false
+    defer { if !installed_new { let _gone = Clib.unlinkat(dir, scratch, 0) } }
+    write_at(staged, bytes("TRAG0002").view_of(), 0)?
+    write_at(staged, header.view_of(), 8)?
+    write_at(staged, body.view_of(), 40)?
+    write_at(staged, bytes("COMMIT08").view_of(), 40 + body.len())?
+    flush_file(staged)?
+    // A malformed replacement must never reach the original file.
+    let check: Vec<u8> = []
+    read_to(staged, 48 + body.len(), mut check)?
+    let replayed = load(check.view_of())?
+    need(replayed.revision == last && replayed.state.floor == cutoff && replayed.end == check.len())?
+    if installed(dir, name, fd)? != .Some(size) { fail .Path }
+    if installed(dir, temp.view_of(), staged)? != .Some(check.len()) { fail .Path }
+    let cache = std.bytes.Bytes.new()
+    cache.push_bytes(name)
+    cache.push_str("-index")
+    let old = std.ffi.CStr.from_bytes(cache.view_of())?
+    let stat = std.sys.zero_stat()
+    try {
+        std.os.FdAtSys.fstatat(dir, old, mut stat, std.os.AT_SYMLINK_NOFOLLOW)?
+        if Clib.unlinkat(dir, old, 0) != 0 { fail .Path }
+    } catch {
+        std.os.Errno { code } => if code != std.os.ENOENT { fail std.os.Errno { code } },
+        _ => ?,
+    }
+    if Clib.renameat(dir, scratch, dir, dest) != 0 { fail .Path }
+    installed_new = true
+    flush_file(dir)?
+    cutoff
+}
+
+fn compact_command(path: [u8], count: u64) -> u8 needs { Clib, std.os.FdAtSys, std.os.Libc, std.sys.FsSys } {
+    provide { std.mem.Arena } {
+        try {
+            let floor = compact_file(path, count)?
+            let reply = std.bytes.Bytes.new()
+            reply.push_str("{\"oldest_revision\": ")
+            reply.push_u64(floor)
+            reply.push_str("}\n")
+            std.os.write_raw_all(1, reply.view_of())?
+            return 0
+        } catch {
+            std.os.Errno { code } => return complain(if code == std.os.ENOENT { "expected an existing agent journal" } else { system_error(code) }, false),
+            std.Malformed { .. } => return complain("invalid journal path", false),
+            Refusal.Invalid | Refusal.Unsupported => return complain("damaged or unsupported agent journal", false),
+            _ => return complain("compaction requires one stable journal path", false),
+        }
+    }
+}

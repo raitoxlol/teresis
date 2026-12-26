@@ -519,10 +519,6 @@ def command_line(sides, rng, count, seen):
                           for _ in range(count)]
     for args in lists:
         want, got = sides.both(None, args, b'')
-        if b'not supported yet' in got[2]:
-            assert got[0] == 1 and 'compact' in args, (args, want, got)
-            seen['command lines not supported yet'] += 1
-            continue
         assert want == got, (args, want, got)
         seen[f'command lines exit {want[0]}'] += 1
 
