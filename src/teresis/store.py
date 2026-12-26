@@ -4566,17 +4566,20 @@ class MemoryStore:
         keys_by_id: dict[str, list[str]] = {}
         query = f"SELECT m.* FROM memories m WHERE {where} ORDER BY m.created_at, m.rowid"
         with ExitStack() as resources:
-            with self._lock:
+            with self._lock, ExitStack() as selection:
                 self._ensure_fresh()
                 c = self._conn
+                streaming = bool(self._snapshot_depth)
                 # Only reopen ordinary file stores outside a transaction. A separate
                 # connection cannot see uncommitted rows or an in-memory database.
-                if (self._ident and not self.read_only and not self._snapshot_depth
-                        and not c.in_transaction
-                        and c.execute("SELECT 1 FROM memories LIMIT 1 OFFSET 128").fetchone()):
-                    c = self._reader()
-                    resources.callback(c.close)
-                    c.execute("BEGIN")
+                if self._ident and not self.read_only and not streaming and not c.in_transaction:
+                    # Keep the small result and its size probe in one snapshot.
+                    c = selection.enter_context(self._snapshot())
+                    if c.execute(f"SELECT 1 FROM memories m WHERE {where} LIMIT 1 OFFSET 128", params).fetchone():
+                        selection.close()
+                        c = self._reader()
+                        resources.callback(c.close)
+                        c.execute("BEGIN")
                 if c.execute("SELECT 1 FROM sqlite_master WHERE name='hermes_source_keys'").fetchone():
                     for mid, key in c.execute(
                         f"SELECT h.memory_id, h.key FROM hermes_source_keys h JOIN memories m ON m.id=h.memory_id WHERE {where}",
@@ -4584,15 +4587,18 @@ class MemoryStore:
                     ):
                         keys_by_id.setdefault(mid, []).append(key)
                 if c is not self._conn:
-                    # SQLite assigns consecutive rowids in SELECT order. Detach the
-                    # result before yielding so a paused consumer can't pin the WAL
-                    # or lose its cursor when the store closes.
-                    c.execute("CREATE TEMP TABLE exported AS " + query, params)
+                    # Copy in rowid order to preserve ties. Sort only the narrow
+                    # timestamp index instead of spilling the full payload twice.
+                    selected = ""
+                    if scope is not None:
+                        selected = f"WHERE rowid IN (SELECT m.rowid FROM memories m WHERE {where})"
+                    c.execute(f"CREATE TEMP TABLE exported AS SELECT * FROM memories {selected} ORDER BY rowid", params)
                     c.execute("COMMIT")
-                    rows = c.execute("SELECT * FROM temp.exported ORDER BY rowid")
+                    c.execute("CREATE INDEX temp.export_order ON exported(created_at)")
+                    rows = c.execute("SELECT * FROM temp.exported ORDER BY created_at, rowid")
                 else:
                     cursor = c.execute(query, params)
-                    rows = cursor if self._snapshot_depth else cursor.fetchall()
+                    rows = cursor if streaming else cursor.fetchall()
             for row in rows:
                 # Each row owns newly decoded tags and metadata. No deep copy needed.
                 d = vars(Memory.from_row(row))

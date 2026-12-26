@@ -235,6 +235,19 @@ class IndexedReads(unittest.TestCase):
             finally:
                 c.row_factory = sqlite3.Row
 
+    def test_small_selected_export_stays_on_store_connection(self):
+        s = self.s
+        s.import_({"id": f"r{i}", "scope": "tiny" if i < 128 else "other",
+                   "content": f"Fact {i}", "created_at": i + 1} for i in range(300))
+        s._reader = Mock(side_effect=AssertionError("unexpected temporary export"))
+        records = s.export(scope="tiny")
+        self.assertEqual(next(records)["id"], "r0")
+        self.assertFalse(s._conn.in_transaction)
+        s.update("r1", pinned=True)
+        self.assertFalse(next(records)["pinned"])
+        self.assertEqual(len(list(records)), 126)
+        self.assertEqual(list(s.export(scope=[])), [])
+
     def test_standalone_export_detaches_large_result_before_yielding(self):
         s = self.s
         s.import_({"id": f"r{i}", "scope": "user" if i % 2 else "other",
@@ -278,9 +291,10 @@ class IndexedReads(unittest.TestCase):
             s._reader = Mock(return_value=reader)
             records = s.export()
             if fail:
-                reader.execute("PRAGMA query_only=ON")
-                with self.assertRaises(sqlite3.OperationalError):
+                reader.execute("PRAGMA temp.max_page_count=2")
+                with self.assertRaisesRegex(sqlite3.OperationalError, "full"):
                     next(records)
+                self.assertEqual(s._conn.execute("SELECT count(*) FROM memories").fetchone()[0], 150)
             else:
                 next(records)
                 records.close()
