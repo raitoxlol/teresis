@@ -63,7 +63,7 @@ def build():
     out.append(f'const SHARED_VERSION: str = "{guard.__version__}"\n')
     out.append(f'fn protocols() -> Vec<str> {{\n    [{", ".join(map(raw, guard.SUPPORTED))}]\n}}\n')
     out.append(f'const INSTRUCTIONS: str = {raw(guard.AgentServer.instructions)}\n')
-    out.append(f'const TOOLS: str = {raw(json.dumps(guard.AgentServer.tool_schemas(None)))}\n')
+    out.append(f'const TOOLS: str = {raw(json.dumps(guard.AgentServer.schemas(False)))}\n')
     return '\n'.join(out)
 
 

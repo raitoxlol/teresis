@@ -8,7 +8,8 @@ import os
 import sys
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+if "teresis" not in sys.modules:
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from teresis.review import claim_relation, polarity, same_claim  # noqa: E402
 from teresis.store import MemoryStore  # noqa: E402

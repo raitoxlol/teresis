@@ -9,9 +9,10 @@ from typing import NamedTuple, Sequence
 from ._mmap_native import AgentEngine, AgentEntry as Entry, AgentModel, AgentRecord as Record
 from ._mmap_native import AgentResult as Result, AgentStatus as Status, AgentSuggestion as Suggestion
 from ._mmap_native import AgentPassage as Passage
+from ._mmap_native import AgentTimeline as Timeline, AgentEvent as Event, AgentInterval as Interval
 from .embed import Embedder
 
-__all__ = ["AgentStore", "Entry", "Excerpt", "Passage", "Record", "Result", "Status", "Suggestion"]
+__all__ = ["AgentStore", "Entry", "Excerpt", "Passage", "Record", "Result", "Status", "Suggestion", "Timeline", "Event", "Interval"]
 
 
 class Excerpt(NamedTuple):
@@ -79,6 +80,43 @@ class AgentStore:
     def get(self, key: str, *, at: int = 0) -> Record:
         """ID zero means absent, erased or invalidated. Revision zero selects the latest view."""
         return self._open().get(self.branch, key, at)
+
+    def interval(self, start_key: str, end_key: str, *, at: int = 0) -> Interval:
+        """Signed calendar days from one live event key to another in the same view.
+
+        Each record needs a YYYY-MM-DD first line. A negative result means
+        the end happened before the start. Missing or invalid events raise.
+        """
+        return self._open().interval(self.branch, start_key, end_key, at)
+
+    def timeline(self, scope: str, *, start: str = "", end: str = "", at: int = 0,
+                 since: int | None = None) -> Timeline:
+        """Count all live keys below scope/ with a YYYY-MM-DD first line.
+
+        start is inclusive and end exclusive. days measures the span from
+        first to last event. Pass a retained revision as since to compare
+        membership and corrections. Lists above 20 are None, never partial.
+        """
+        if since is not None and (type(since) is not int or not 0 < since < 2**63):
+            raise ValueError("expected a positive comparison revision")
+        return self._open().timeline(self.branch, scope, start, end, at, since or 0)
+
+    def conversation(self, query: str, *, k: int = 10, budget: int = 4096, at: int = 0,
+                     speaker_first: bool = False) -> list[Passage]:
+        """Preview related user and assistant turns, without an encoder or receipt.
+
+        Use session/0, session/1, ... keys with user: and assistant: prefixes.
+        speaker_first prioritizes the speaker inferred from English pronouns.
+        It may hide a reply. The byte limit covers excerpt text. Read source
+        keys before relying on them for a write.
+        """
+        if not isinstance(query, str) or not query.strip() or type(k) is not int or type(budget) is not int:
+            raise ValueError("expected a question and integer limits")
+        if not 1 <= k <= 20 or not 1 <= budget <= 4096:
+            raise ValueError("use 1 to 20 results and 1 to 4096 bytes")
+        if type(speaker_first) is not bool:
+            raise ValueError("speaker_first must be a boolean")
+        return self._open().conversation(self.branch, query, k, budget, at, speaker_first)
 
     def search(self, text: str = "", *, vector: Sequence[float] = (), k: int = 5, at: int = 0,
                expanded: bool = False) -> list[Record]:

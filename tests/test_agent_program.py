@@ -120,6 +120,28 @@ class AgentProgram(unittest.TestCase):
             {"jsonrpc": "2.0", "id": "\u2028\x7f\x01\U0001f600", "method": "ping"},
         ])
 
+    @patch.dict(os.environ, TERESIS_AGENT_REASONING="1")
+    def test_event_and_conversation_tools(self):
+        for path in (self.mine, self.theirs):
+            with AgentStore(path) as db:
+                db.write("seed", [_entry("ops/a", "2024-02-28"), _entry("ops/b", "2024-03-01"),
+                                  _entry("chat/0", "user: Where is the office?"),
+                                  _entry("chat/1", "assistant: Oslo.")])
+                db.write("move", [_entry("ops/a", "2024-02-29")])
+        replies = self.same([
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            call(2, "memory_interval", start_key="ops/b", end_key="ops/a"),
+            call(3, "memory_timeline", scope="ops", since=1),
+            call(4, "memory_conversation", query="Where is the office?", k=2),
+            call(5, "memory_timeline", scope="ops", end="2024-02-01"),
+        ])
+        data = [r["result"]["structuredContent"] for r in replies[1:]]
+        self.assertEqual(data[0]["days"], -1)
+        self.assertEqual(data[1]["delta"]["corrected"], 1)
+        self.assertEqual(data[2]["passages"][-1]["text"], "assistant: Oslo.")
+        self.assertIsNone(data[3]["days"])
+
+    @patch.dict(os.environ, TERESIS_AGENT_REASONING="0")
     def test_passages_opt_in(self):
         for enabled in ("0", "1"):
             with patch.dict(os.environ, TERESIS_AGENT_PASSAGES=enabled):

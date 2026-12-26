@@ -54,7 +54,9 @@ public:
         : branch_(std::move(branch)), session_(std::move(session)), encoder_(std::move(models.encoder)),
           reader_(std::move(models.reader)), store_((checked(session_), path)) {
         const auto* enabled = std::getenv("TERESIS_AGENT_PASSAGES");
-        passages_ = enabled && std::string_view(enabled) == "1";
+        const auto* reasoning = std::getenv("TERESIS_AGENT_REASONING");
+        reasoning_ = reasoning && std::string_view(reasoning) == "1";
+        passages_ = reasoning_ || (enabled && std::string_view(enabled) == "1");
         store_.status(branch_, session_);
     }
 
@@ -86,7 +88,7 @@ public:
             if (method->text == "initialize") return reply(*id, "result", hello(params));
             if (method->text == "ping") return reply(*id, "result", Json::ready("{}"));
             if (method->text == "tools/list") {
-                const auto tools = passages_ ? shared::tools_with_passages : shared::tools;
+                const auto tools = reasoning_ ? shared::tools_with_reasoning : passages_ ? shared::tools_with_passages : shared::tools;
                 return reply(*id, "result", {{"tools", Json::ready(tools)}});
             }
             if (method->text == "resources/list") return reply(*id, "result", {{"resources", Json::list<Json>({})}});
@@ -148,13 +150,21 @@ private:
 
     Json call(const std::string& name, const Json& args) {
         static const std::map<std::string, std::vector<std::string>, std::less<>> fields{
+            {"memory_interval", {"start_key", "end_key"}}, {"memory_timeline", {"scope"}},
+            {"memory_conversation", {"query"}},
             {"memory_sync", {}}, {"memory_passages", {"query"}}, {"memory_find", {"query"}}, {"memory_context", {"query"}},
             {"memory_read", {"request", "version", "keys"}},
             {"memory_work", {"request", "version", "keys"}}, {"memory_suggest", {"key"}},
             {"memory_ack", {"request", "version"}}, {"memory_publish", {"request", "receipt", "key", "text", "inputs"}}};
         const auto known = fields.find(name);
         if (known == fields.end() || (name == "memory_passages" && !passages_)) throw UnknownTool{};
+        if (!reasoning_ && (name == "memory_timeline" || name == "memory_interval" ||
+                            name == "memory_conversation")) throw UnknownTool{};
         const auto allowed = [&](const auto& field) {
+            if (name == "memory_timeline" && (field.first == "start" || field.first == "end" ||
+                                             field.first == "since")) return true;
+            if (name == "memory_conversation" && (field.first == "k" || field.first == "budget" ||
+                                                 field.first == "speaker_first")) return true;
             if (name == "memory_passages" && (field.first == "k" || field.first == "budget" ||
                                              field.first == "prefer_complete")) return true;
             return std::find(known->second.begin(), known->second.end(), field.first) != known->second.end();
@@ -181,16 +191,49 @@ private:
                 return Json{{"key", h.key}, {"exact", h.exact}, {"depth", std::uint64_t{h.depth}},
                             {"support", std::uint64_t{h.support}}, {"latest", h.latest}};
             })}};
-        if (name == "memory_passages") {
-            std::uint64_t k = 5, budget = 4096;
+        if (name == "memory_interval" || name == "memory_timeline") {
+            auto event = [](const Event& e) { return Json{{"id", e.id}, {"key", e.key}, {"date", e.date}}; };
+            auto optional = [&](const std::optional<Event>& e) { return e ? event(*e) : Json{}; };
+            if (name == "memory_interval") {
+                const auto& start = checked(*args.find("start_key"));
+                const auto x = store_.interval(branch_, start, checked(*args.find("end_key")));
+                return {{"revision", x.revision}, {"days", x.days}, {"start", event(x.start)}, {"end", event(x.end)}};
+            }
+            Revision since = 0;
+            if (auto v = args.find("since"); v && (!v->whole(INT64_MAX, since) || !since)) {
+                if (v->kind != Json::number || v->text.find_first_of(".eE") != std::string::npos)
+                    throw std::invalid_argument("expected an integer comparison revision");
+                throw std::invalid_argument("expected a positive comparison revision");
+            }
+            const auto& scope = checked(*args.find("scope"));
+            auto date = [&](const char* key) { auto v = args.find(key); return v ? checked(*v) : std::string{}; };
+            const auto x = store_.timeline(branch_, scope, date("start"), date("end"), 0, since);
+            Json data{{"revision", x.revision}, {"count", std::uint64_t{x.count}}, {"days", x.days ? Json(*x.days) : Json{}},
+                      {"first", optional(x.first)}, {"last", optional(x.last)},
+                      {"events", x.events ? each(*x.events, event) : Json{}}};
+            if (x.delta) {
+                const auto& d = *x.delta;
+                auto change = [&](const EventChange& c) { return Json{{"before", optional(c.before)}, {"now", optional(c.now)}}; };
+                data.fields.emplace_back("delta", Json{{"since", d.since}, {"added", std::uint64_t{d.added}},
+                    {"removed", std::uint64_t{d.removed}}, {"corrected", std::uint64_t{d.corrected}},
+                    {"changes", d.changes ? each(*d.changes, change) : Json{}}});
+            }
+            return data;
+        }
+        if (name == "memory_passages" || name == "memory_conversation") {
+            const bool chat = name == "memory_conversation";
+            std::uint64_t k = chat ? 10 : 5, budget = 4096;
             if (auto v = args.find("k"); v && (!v->whole(20, k) || !k)) throw std::invalid_argument("invalid k");
             if (auto v = args.find("budget"); v && (!v->whole(4096, budget) || !budget))
                 throw std::invalid_argument("invalid budget");
             const auto& query = checked(*args.find("query"));
-            const auto* prefer = args.find("prefer_complete");
+            const auto* option = chat ? "speaker_first" : "prefer_complete";
+            const auto* prefer = args.find(option);
             if (prefer && prefer->kind != Json::boolean)
-                throw std::invalid_argument("prefer_complete must be a boolean");
-            const auto hits = store_.passages(branch_, query, k, budget, 0, prefer && prefer->text == "true");
+                throw std::invalid_argument(std::string(option) + " must be a boolean");
+            const bool chosen = prefer && prefer->text == "true";
+            const auto hits = chat ? store_.conversation(branch_, query, k, budget, 0, chosen)
+                                   : store_.passages(branch_, query, k, budget, 0, chosen);
             return {{"passages", each(hits, [](const Passage& h) {
                 return Json{{"key", h.key}, {"id", h.id}, {"text", h.text},
                             {"offset", std::uint64_t{h.offset}}, {"source_bytes", std::uint64_t{h.source_bytes}}};
@@ -272,7 +315,7 @@ private:
         return store_.commit(command);
     }
 
-    bool passages_ = false;
+    bool passages_ = false, reasoning_ = false;
     Guard guard_;
     std::string branch_, session_;
     std::unique_ptr<Model> encoder_, reader_;

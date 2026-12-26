@@ -1,3 +1,4 @@
+#include "conversation.h"
 #include "store.h"
 
 #include <atomic>
@@ -12,6 +13,52 @@ int main() {
     char directory[] = "/tmp/teresis-agent-XXXXXX";
     if (!mkdtemp(directory)) return 1;
     const auto path = std::string(directory) + "/test.agent";
+    {
+        using namespace std::chrono;
+        // Exercise every leap day and century boundary in a Gregorian cycle.
+        const sys_days start = year{1800}/January/1;
+        for (int i = 0; i < 146097; ++i) {
+            auto day = start + days{i};
+            assert(calendar::parse(calendar::iso(day)) == day);
+        }
+        assert(!calendar::parse("1900-02-29") && calendar::parse("2000-02-29"));
+        assert(!calendar::parse("2024-00-01") && !calendar::parse("2024-02-31"));
+        assert(conversation::neighbor_key("x/18446744073709551615", conversation::Role::user).empty());
+        assert(conversation::neighbor_key("x/0", conversation::Role::assistant).empty());
+        assert(conversation::neighbor_key("x/003", conversation::Role::user).empty());
+        Store memory(std::string(directory) + "/reader.agent");
+        const auto receipt = memory.commit({"write", "put", "main", "", "", 0,
+            {Entry{"x/0", "2024-03-01 user: I deployed the database yesterday.", {}, {}, false},
+             Entry{"x/1", "assistant: The deployment was successful.", {}, {}, false}}});
+        auto result = memory.conversation("main", "When did I deploy the database?", 5, 4096);
+        assert(result.size() == 2 && result[0].id == receipt.ids[0] && result[1].id == receipt.ids[1]);
+        assert(memory.conversation("main", "When did I deploy the database?", 1, 10).at(0).text.size() <= 10);
+    }
+    {
+        Store events(std::string(directory) + "/events.agent");
+        const auto first = events.commit({"write", "import", "main", "", "", 0,
+            {Entry{"deploy/a", "2000-02-28", {}, {}, false}, Entry{"deploy/b", "2000-03-01", {}, {}, false},
+             Entry{"other/a", "2020-01-01", {}, {}, false}}});
+        events.commit({"fork", "fork", "main", "", "fork", 0, {}});
+        std::vector<std::thread> readers;
+        for (int i = 0; i < 3; ++i) readers.emplace_back([&] {
+            for (int round = 0; round < 120; ++round) {
+                auto result = events.timeline("main", "deploy", "", "", first.revision);
+                assert(result.count == 2 && result.days == 2 && result.last->id == first.ids[1]);
+                assert(events.timeline("main", "other", "", "").count == 1);
+                assert(events.timeline("fork", "deploy", "2000-02-29", "").first->id == first.ids[1]);
+                auto live = events.timeline("main", "deploy", "", "");
+                assert(live.count == 2 && live.days == (live.last->id == first.ids[1] ? 2 : 1));
+                auto span = events.interval("main", "deploy/b", "deploy/a");
+                assert(span.days == (span.start.id == first.ids[1] ? -2 : -1));
+            }
+        });
+        for (int i = 0; i < 30; ++i)
+            events.commit({"write", std::to_string(i), "main", "", "", 0,
+                           {Entry{"deploy/b", "2000-02-29", {}, {}, false}}});
+        for (auto& reader : readers) reader.join();
+        assert(events.timeline("main", "deploy", "", "").days == 1);
+    }
     std::vector<Record> initial;
     {
         Store store(path);

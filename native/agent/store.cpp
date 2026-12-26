@@ -1,6 +1,8 @@
+#include "timeline.h"
 #include "checkpoint.h"
 #include "model.h"
 #include "passages.h"
+#include "conversation.h"
 #include "work.h"
 #include <condition_variable>
 #include <cstdlib>
@@ -414,6 +416,7 @@ struct Store::Impl {
     std::map<std::pair<std::string, std::string>, Session> sessions;
     std::unordered_map<std::string, Saved> requests;
 
+    EventIndex events;
     // Versions recorded in the image for one branch and key.
     std::span<const Version> versions(const Branch& b, const std::string& key) const {
         if (!image) return {};
@@ -971,6 +974,9 @@ struct Store::Impl {
     }
     bool attach_image();
     bool save_image();
+    enum class Selection { standard, complete, replies, speaker };
+    std::vector<Passage> excerpts(const Branch& b, Revision at, const std::string& query, std::size_t k,
+                                  std::size_t budget, Selection mode) const;
     std::string snapshot(Revision cutoff) const;
     void restore(Bytes body, off_t offset);
     Revision horizon(Revision rev) const {
@@ -1564,6 +1570,45 @@ Record Store::get(const std::string& branch, const std::string& key, Revision re
         return s.read(key, s.visible(b, key, at));
     });
 }
+Interval Store::interval(const std::string& branch, const std::string& start_key, const std::string& end_key,
+                         Revision rev) {
+    name(start_key);
+    name(end_key);
+    auto& s = *impl_;
+    return s.reading([&] {
+        const auto at = s.horizon(rev);
+        const auto& b = s.branches.at(branch);
+        b.end(at);
+        const auto start = s.visible(b, start_key, at), end = s.visible(b, end_key, at);
+        require(start && end, "expected two live event keys");
+        return EventIndex::interval(at, s.record(start), s.record(end));
+    });
+}
+Timeline Store::timeline(const std::string& branch, const std::string& scope, const std::string& start,
+                         const std::string& end, Revision rev, Revision since) {
+    name(scope);
+    require(scope.front() != '/' && scope.back() != '/' && scope.find("//") == std::string::npos &&
+            scope.find_first_not_of(" \r\n\t") != std::string::npos, "expected a nonempty collection path");
+    if (!start.empty()) calendar::require_day(start);
+    if (!end.empty()) calendar::require_day(end);
+    require(end.empty() || start < end, "expected start before end");
+    auto& s = *impl_;
+    return s.reading([&] {
+        const auto at = s.horizon(rev);
+        const auto& b = s.branches.at(branch);
+        const Pinned view(b, at, s.index);
+        require(!since || s.horizon(since) <= at, "comparison revision is later than the result");
+        auto read = [&](Id id) { return EventIndex::Row{s.id_at(id), s.key(id), s.text(id)}; };
+        auto out = s.events.query(view, b.number, at, scope, start, end, read);
+        if (since) {
+            auto counterpart = [&](Bytes key, bool added) {
+                return s.ordinal(s.visible(b, std::string(key), added ? since : at));
+            };
+            out.delta = EventIndex::changes(Pinned(b, since, s.index), view, since, scope, start, end, read, counterpart);
+        }
+        return out;
+    });
+}
 std::vector<Suggestion> Store::suggest(const std::string& branch, const std::string& key,
                                        std::size_t k, Revision rev) {
     name(key);
@@ -1599,52 +1644,75 @@ std::vector<Suggestion> Store::suggest(const std::string& branch, const std::str
         return out;
     });
 }
+std::vector<Passage> Store::Impl::excerpts(const Branch& b, Revision at, const std::string& query, std::size_t k,
+                                           std::size_t budget, Selection mode) const {
+    const Pinned view(b, at, index);
+    std::vector<Passage> out;
+    if (!budget || !k || query.empty()) return out;
+    index.ready();
+    auto content = [&](teresis::Id id) { return text(static_cast<Id>(id)); };
+    const auto limit = std::min(k, budget);
+    const bool exchange = mode == Selection::replies || mode == Selection::speaker;
+    const auto pool = exchange || (mode == Selection::complete && limit > 1) ? std::max(ranking_pool, limit) : limit;
+    auto hits = rank(index, view, content, query, pool);
+    if (hits.empty()) return out;
+    if (exchange) {
+        const auto read = [&](Id id) { return EventIndex::Row{id_at(id), key(id), text(id)}; };
+        const auto lookup = [&](const std::string& key) { return ordinal(visible(b, key, at)); };
+        const auto role = mode == Selection::speaker ? conversation::speaker(query) : conversation::Role::unspecified;
+        hits = conversation::exchanges(hits, role, read, lookup);
+    }
+    Focus focus(index, view, query);
+    std::vector<std::size_t> limits(std::min(limit, hits.size()));
+    // After substitution share only the freed bytes. Reallocating from
+    // scratch could take a rounding byte away from a complete record.
+    auto distribute = [&](std::size_t available) {
+        if (!available) return;
+        std::vector<std::pair<std::size_t, std::size_t>> sizes;
+        for (std::size_t i = 0; i < limits.size(); ++i) {
+            const auto size = content(hits[i].id).size();
+            if (size > limits[i]) sizes.emplace_back(size - limits[i], i);
+        }
+        std::sort(sizes.begin(), sizes.end());
+        auto remaining = sizes.size();
+        for (auto [size, pos] : sizes) {
+            auto bytes = std::min(size, available / remaining);
+            limits[pos] += bytes;
+            available -= bytes;
+            --remaining;
+        }
+    };
+    distribute(budget);
+    if (mode == Selection::complete) {
+        distribute(focus.prefer_complete(index, view, hits, limits, content));
+    }
+    for (std::size_t i = 0; i < limits.size(); ++i) {
+        const auto local = static_cast<Id>(hits[i].id);
+        const auto body = text(local);
+        auto [offset, length] = focus.select(body, limits[i]);
+        if (length) out.push_back({id_at(local), std::string(key(local)),
+                                   std::string(body.substr(offset, length)), offset, body.size()});
+    }
+    return out;
+}
+
 std::vector<Passage> Store::passages(const std::string& branch, const std::string& query,
                                       std::size_t k, std::size_t budget, Revision rev, bool prefer_complete) {
     auto& s = *impl_;
     return s.reading([&] {
-        const Pinned pinned(s.branches.at(branch), s.horizon(rev), s.index);
-        const View& view = pinned;
-        std::vector<Passage> out;
-        if (!budget || !k || query.empty()) return out;
-        s.index.ready();
-        auto content = [&](teresis::Id id) { return s.text(static_cast<Id>(id)); };
-        const auto limit = std::min(k, budget);
-        const auto pool = prefer_complete && limit > 1 ? std::max(ranking_pool, limit) : limit;
-        auto hits = rank(s.index, view, content, query, pool);
-        if (hits.empty()) return out;
-        Focus focus(s.index, view, query);
-        std::vector<std::size_t> limits(std::min(limit, hits.size()));
-        // After substitution share only the freed bytes. Reallocating from
-        // scratch could take a rounding byte away from a complete record.
-        auto distribute = [&](std::size_t available) {
-            if (!available) return;
-            std::vector<std::pair<std::size_t, std::size_t>> sizes;
-            for (std::size_t i = 0; i < limits.size(); ++i) {
-                const auto size = content(hits[i].id).size();
-                if (size > limits[i]) sizes.emplace_back(size - limits[i], i);
-            }
-            std::sort(sizes.begin(), sizes.end());
-            auto remaining = sizes.size();
-            for (auto [size, pos] : sizes) {
-                auto bytes = std::min(size, available / remaining);
-                limits[pos] += bytes;
-                available -= bytes;
-                --remaining;
-            }
-        };
-        distribute(budget);
-        if (prefer_complete) {
-            distribute(focus.prefer_complete(s.index, view, hits, limits, content));
-        }
-        for (std::size_t i = 0; i < limits.size(); ++i) {
-            const auto local = static_cast<Id>(hits[i].id);
-            const auto body = s.text(local);
-            auto [offset, length] = focus.select(body, limits[i]);
-            if (length) out.push_back({s.id_at(local), std::string(s.key(local)),
-                                       std::string(body.substr(offset, length)), offset, body.size()});
-        }
-        return out;
+        const auto mode = prefer_complete ? Impl::Selection::complete : Impl::Selection::standard;
+        return s.excerpts(s.branches.at(branch), s.horizon(rev), query, k, budget, mode);
+    });
+}
+
+std::vector<Passage> Store::conversation(const std::string& branch, const std::string& query,
+                                         std::size_t k, std::size_t budget, Revision rev, bool speaker_first) {
+    require(!query.empty() && query.size() <= 16000 && k && k <= 20 && budget && budget <= 4096,
+            "expected a bounded question, 1 to 20 results and 1 to 4096 bytes");
+    auto& s = *impl_;
+    return s.reading([&] {
+        const auto mode = speaker_first ? Impl::Selection::speaker : Impl::Selection::replies;
+        return s.excerpts(s.branches.at(branch), s.horizon(rev), query, k, budget, mode);
     });
 }
 

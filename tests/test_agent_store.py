@@ -4,6 +4,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 import random
 import tempfile
 import time
@@ -68,6 +69,312 @@ class StoreTests(unittest.TestCase):
         store = AgentStore(self.path, branch=branch)
         self.addCleanup(store.close)
         return store
+
+    def test_timeline_uses_live_keys_not_search_or_insertion_order(self):
+        db = self.store
+        seed = db.write("seed", [Entry("deploy/late", "2024-03-01\nRelease"),
+                                 Entry("deploy/early", "2024-02-28"),
+                                 Entry("deployments/other", "unrelated"),
+                                 Entry("deploy/same", "2024-03-01\nRetry")])
+        summary = db.timeline("deploy")
+        self.assertEqual(summary.revision, seed.revision)
+        self.assertEqual((summary.count, summary.days), (3, 2))
+        self.assertEqual((summary.first.id, summary.last.id), (seed.ids[1], seed.ids[3]))
+        self.assertEqual([x.key for x in summary.events], ["deploy/early", "deploy/late", "deploy/same"])
+        feb = db.timeline("deploy", start="2024-02-01", end="2024-03-01")
+        self.assertEqual((feb.count, feb.days, feb.first.date), (1, 0, "2024-02-28"))
+        none = db.timeline("deploy", end="2024-02-28")
+        self.assertEqual((none.count, none.days, none.first, none.last, none.events), (0, None, None, None, []))
+        db.fork("fork", "audit")
+        db.write("correct", [Entry("deploy/early", "2024-02-29"), Entry("deploy/late", erase=True)])
+        self.assertEqual(db.timeline("deploy").days, 1)
+        self.assertEqual(db.timeline("deploy", at=seed.revision).days, 2)
+        self.assertEqual(self.open("audit").timeline("deploy").days, 2)
+        db.checkpoint()
+        self.assertEqual(self.open().timeline("deploy").first.date, "2024-02-29")
+
+    @patch.dict(os.environ, TERESIS_AGENT_REASONING="1")
+    def test_interval_preserves_direction_sources_and_branch_visibility(self):
+        from teresis.agent_mcp import AgentServer
+
+        db = self.store
+        left, right = "review/start", "release/end"
+        source = db.write("base", [Entry("input", "confirmed")])
+        old = db.write("events", [Entry(left, "2024-02-28\nReady"), Entry(right, "2024-03-01", source.ids)])
+        span = db.interval(left, right)
+        self.assertEqual((span.revision, span.start.id, span.end.id, span.days), (old.revision, *old.ids, 2))
+        self.assertEqual(db.interval(right, left).days, -2)
+        self.assertEqual(db.interval(right, right).days, 0)
+        db.fork("fork", "release")
+        db.write("change", [Entry(left, "2024-03-04")])
+        db.checkpoint()
+        self.assertEqual(self.open("release").interval(left, right).days, 2)
+        server = AgentServer(db, "review")
+        args = dict(start_key=left, end_key=right)
+        result = server.call_tool("memory_interval", args)[1]
+        self.assertEqual(result["days"], -3)
+        self.assertEqual(result["end"], dict(id=old.ids[1], key=right, date="2024-03-01"))
+        self.assertEqual(db.sync("review").receipt, 0)
+        db.write("invalidate", [Entry("input", "unconfirmed")])
+        with self.assertRaises(ValueError):
+            server.call_tool("memory_interval", args)
+        db.compact(keep_revisions=5)
+        self.assertEqual(db.interval(left, right, at=old.revision).days, 2)
+        for invalid in ("1900-02-29", "2024-01-01 suffix", "2024-06", "2022-09-29T00:00Z"):
+            db.write("bad-" + invalid, [Entry(right, invalid)])
+            with self.assertRaises(ValueError):
+                db.interval(left, right)
+
+    @patch.dict(os.environ, TERESIS_AGENT_REASONING="1")
+    def test_timeline_mcp_is_a_preview(self):
+        from teresis.agent_mcp import AgentServer
+
+        db = self.store
+        server = AgentServer(db, "review")
+        args = {"scope": "run", "start": "2025-01-01"}
+        result = db.write("save", [Entry("run/1", "2025-03-22\nDetails")])
+        summary = server.call_tool("memory_timeline", args)[1]
+        self.assertEqual(summary["events"], [dict(id=result.ids[0], key="run/1", date="2025-03-22")])
+        self.assertEqual(summary["days"], 0)
+        self.assertEqual(db.sync("review").receipt, 0)
+        for key, value in (("start", None), ("start", ""), ("end", "2024-02-30"), ("at", 0), ("k", 2)):
+            with self.assertRaises(ValueError):
+                server.call_tool("memory_timeline", {**args, key: value})
+
+    @patch.dict(os.environ, TERESIS_AGENT_REASONING="1")
+    def test_timeline_diff_groups_replacements_by_key_and_obeys_date_bounds(self):
+        from teresis.agent_mcp import AgentServer
+
+        db = self.store
+        db.write("orphan", [Entry("log/a", "2023-12-30")])
+        first = db.write("base", [Entry("log/a", "2024-02-29"), Entry("log/b", "2024-02-14"),
+                                  Entry("log/c", "2024-02-18"), Entry("log/d", "2024-03-10")])
+        db.fork("child", "audit")
+        new = db.write("fix", [Entry("log/a", "2024-03-01"), Entry("log/b", "2024-02-14\ncorrected"),
+                               Entry("log/c", erase=True), Entry("log/d", "2024-02-25"),
+                               Entry("log/e", "2024-03-11"), Entry("logs/a", "other")])
+        self.assertIsNone(db.timeline("log").delta)
+        self.assertEqual(db.timeline("log", since=new.revision).delta.changes, [])
+        delta = db.timeline("log", since=first.revision).delta
+        self.assertEqual((delta.added, delta.removed, delta.corrected), (1, 1, 3))
+        self.assertEqual(self.open("audit").timeline("log", since=first.revision + 1).delta.changes, [])
+        cutoff = db.compact(keep_revisions=3)
+        self.assertEqual(cutoff, first.revision)
+        args = dict(scope="log", start="2024-02-01", end="2024-03-01", since=first.revision)
+        result = db.timeline(**args)
+        self.assertEqual(result.count, 2)
+        changes = result.delta
+        self.assertEqual((changes.added, changes.removed, changes.corrected), (1, 2, 1))
+        self.assertEqual([(c.before.id if c.before else 0, c.now.id if c.now else 0) for c in changes.changes],
+                         [(first.ids[0], 0), (first.ids[1], new.ids[1]), (first.ids[2], 0), (0, new.ids[3])])
+        out = AgentServer(db, "reader").call_tool("memory_timeline", args)[1]
+        self.assertEqual(out["delta"]["changes"][1]["now"]["id"], new.ids[1])
+        self.assertEqual(out["delta"]["since"], first.revision)
+        for invalid in (True, 0, -1, "1", 1, new.revision+1):
+            with self.assertRaises(ValueError):
+                db.timeline("log", since=invalid)
+        with self.assertRaises(ValueError):
+            db.timeline("log", at=first.revision, since=new.revision)
+
+    def test_timeline_diff_counts_all_changes_even_when_the_list_cannot_fit(self):
+        db = self.store
+        old = db.write("seed", [Entry("a", "source")])
+        added = db.write("events", [Entry(f"runs/{i}", "2024-05-01", old.ids) for i in range(101)])
+        changes = db.timeline("runs", since=old.revision).delta
+        self.assertEqual((changes.added, changes.changes), (101, None))
+        db.write("correct", [Entry("a", "changed")])
+        changes = db.timeline("runs", since=added.revision).delta
+        self.assertEqual((changes.removed, changes.corrected, changes.changes), (101, 0, None))
+        db.write("invalid", [Entry("runs/x", "missing day")])
+        before = db.timeline("other").revision
+        db.write("erase", [Entry("runs/x", erase=True)])
+        with self.assertRaises(ValueError):
+            db.timeline("runs", since=before)
+
+    def test_timeline_matches_python_across_edits_and_ranges(self):
+        from datetime import date, timedelta
+
+        rng = random.Random(4871)
+        current, snapshots = {}, []
+        epoch = date(1980, 1, 1)
+        for n in range(150):
+            key = f"log/{rng.randrange(45):02d}"
+            when = epoch + timedelta(days=rng.randrange(16000))
+            remove = rng.random() < .2
+            result = self.store.write(str(n), [Entry(key, "" if remove else when.isoformat(), erase=remove)])
+            if remove:
+                current.pop(key, None)
+            else:
+                current[key] = (when, key, result.ids[0])
+            snapshots.append((result.revision, sorted(current.values())))
+        self.store.checkpoint()
+        db = self.open()
+        rng.shuffle(snapshots)
+        for rev, expected in snapshots:
+            for _ in range(3):
+                start, end = sorted(rng.sample(range(16000), 2))
+                lo, hi = (epoch + timedelta(days=d) for d in (start, end))
+                events = [e for e in expected if lo <= e[0] < hi]
+                earlier, prior = rng.choice(snapshots)
+                earlier = min(rev, earlier)
+                before = expected if earlier == rev else prior
+                result = db.timeline("log", at=rev, start=lo.isoformat(), end=hi.isoformat(), since=earlier)
+                self.assertEqual(result.count, len(events))
+                self.assertEqual(result.days, (events[-1][0]-events[0][0]).days if events else None)
+                if events:
+                    self.assertEqual((result.first.id, result.last.id), (events[0][2], events[-1][2]))
+                if len(events) <= 20:
+                    self.assertEqual([e.id for e in result.events], [e[2] for e in events])
+                prior_ids = {k: i for d, k, i in before if lo <= d < hi}
+                ids = {k: i for _, k, i in events}
+                changes = sorted(k for k in ids.keys() | prior_ids.keys() if ids.get(k) != prior_ids.get(k))
+                diff = result.delta
+                self.assertEqual(diff.added, len(ids.keys() - prior_ids.keys()))
+                self.assertEqual(diff.removed, len(prior_ids.keys() - ids.keys()))
+                self.assertEqual(diff.corrected, len(changes) - diff.added - diff.removed)
+                if len(changes) <= 20:
+                    self.assertEqual([(c.before.id if c.before else None, c.now.id if c.now else None)
+                                      for c in diff.changes], [(prior_ids.get(k), ids.get(k)) for k in changes])
+                else:
+                    self.assertIsNone(diff.changes)
+
+    def test_timeline_refreshes_from_another_writer_and_recovers_from_invalid_input(self):
+        db = self.store
+        writer = self.open()
+        initial = writer.write("seed", [Entry("log/b", "2024-06-05"), Entry("log/c", "2024-06-12")])
+        self.assertEqual(db.timeline("log").count, 2)
+        writer.write("bad", [Entry("log/a", "pending")])
+        with self.assertRaises(ValueError):
+            db.timeline("log")
+        writer.write("correct", [Entry("log/a", "2024-06-01"), Entry("log/c", erase=True),
+                                 Entry("log/d", "2024-06-03"), Entry("log/z", "2024-06-04")])
+        result = db.timeline("log", since=initial.revision)
+        self.assertEqual([e.key for e in result.events], ["log/a", "log/d", "log/z", "log/b"])
+        self.assertEqual((result.delta.added, result.delta.removed), (3, 1))
+        self.assertEqual([e.key for e in db.timeline("log", at=initial.revision).events], ["log/b", "log/c"])
+
+    def test_timeline_rejects_invalid_collection_and_intervals(self):
+        db = self.store
+        for raw in ("2023-02-29", "2024-13-15", "0000-01-01", "2024-01-32", "2024-03-1",
+                    "2024/03/20", "2024-03-12Z", "2024-03-12 another date", "no date"):
+            db.write("bad" + raw, [Entry("events/a", raw)])
+            with self.assertRaises(ValueError):
+                db.timeline("events", start="2025-01-01")
+            with self.assertRaises(ValueError):
+                db.timeline("other", end=raw)
+        for scope in ("", " ", "events/", "/scope", "events//scope", "abc\0a"):
+            with self.assertRaises(ValueError):
+                db.timeline(scope)
+        with self.assertRaises(ValueError):
+            db.timeline("other", start="2024-01-01", end="2024-01-01")
+        with self.assertRaises(ValueError):
+            db.timeline("other", start="2024-01-01", end="2023-01-01")
+        self.assertEqual(db.timeline("other").count, 0)
+
+    def test_timeline_invalidations_compaction_and_evidence_limits(self):
+        db = self.store
+        source = db.write("seed", [Entry("upstream", "confirmed")]).ids[0]
+        db.write("downstream", [Entry("confirmed/publish", "2025-04-01", [source])])
+        old = db.timeline("confirmed")
+        self.assertEqual(old.count, 1)
+        db.write("edit", [Entry("upstream", "disputed")])
+        self.assertEqual(db.timeline("confirmed").count, 0)
+        rev = db.write("more", [Entry(f"confirmed/{n}", f"2024-01-{n:02d}") for n in range(1, 25)])
+        db.write("last", [Entry("confirmed/10", "2024-03-01")])
+        db.compact(keep_revisions=2)
+        with self.assertRaises(ValueError):
+            db.timeline("confirmed", at=old.revision)
+        result = db.timeline("confirmed")
+        self.assertEqual((result.count, result.days, result.events), (24, 60, None))
+        self.assertEqual(result.last.key, "confirmed/10")
+        self.assertEqual(db.timeline("confirmed", at=rev.revision).days, 23)
+        self.assertEqual(result.first.id, rev.ids[0])
+        self.assertEqual(db.get(result.last.key, at=result.revision).id, result.last.id)
+
+    def test_conversation_uses_same_session_and_snapshot_after_compaction(self):
+        db = self.store
+        db.write("stale", [Entry("chat/0", "user: obsolete")])
+        initial = db.write("setup", [Entry("chat/0", "user: Please use the orange one."),
+                                     Entry("other/0", "user: Hidden message."),
+                                     Entry("chat/1", "assistant: The sample color is apricot.")])
+        db.fork("fork", "child")
+        child = self.open("child")
+        changed = db.write("changed", [Entry("chat/0", "user: The blue one.")])
+        db.checkpoint()
+        q = "What is my sample color?"
+
+        def ids(store, **kwargs):
+            return [p.id for p in store.conversation(q, speaker_first=True, **kwargs)]
+
+        self.assertEqual([p.id for p in db.passages(q)], [initial.ids[2]])
+        self.assertEqual([p.id for p in db.conversation(q)], [initial.ids[2], changed.ids[0]])
+        self.assertEqual(ids(child), [initial.ids[0], initial.ids[2]])
+        self.assertEqual(ids(db), [changed.ids[0], initial.ids[2]])
+        compacted = self.open()
+        self.assertEqual(compacted.compact(keep_revisions=4), initial.revision)
+        self.assertEqual(ids(compacted, at=initial.revision), [initial.ids[0], initial.ids[2]])
+        compacted.write("delete", [Entry("chat/0", erase=True)])
+        self.assertEqual(ids(compacted), [initial.ids[2]])
+
+    @patch.dict(os.environ, TERESIS_AGENT_REASONING="1")
+    def test_conversation_is_local_and_keeps_a_bounded_receipt_free_preview(self):
+        from teresis.agent_mcp import AgentServer
+
+        class Offline:
+            name = "unused"
+
+            def embed(self, _):
+                raise AssertionError("no encoder is needed for conversation search")
+
+        note = "2024-02-29 user: I launched the café yesterday."
+        self.store.write("seed", [Entry("session/12", note)])
+        with AgentStore(self.path, embedder=Offline()) as db:
+            server = AgentServer(db, "planner")
+            args = dict(query="When did I launch the café?")
+            result = server.call_tool("memory_conversation", args)[1]["passages"]
+            self.assertEqual(result[0]["text"], note)
+            self.assertEqual(db.sync("planner").receipt, 0)
+            for invalid in (dict(query=""), dict(query=False), dict(budget=True), dict(speaker_first=1),
+                            dict(k=0), dict(k=True), dict(budget=4097), dict(at=1), dict(prefer_complete=True)):
+                with self.assertRaises(ValueError):
+                    server.call_tool("memory_conversation", {**args, **invalid})
+            for budget in range(1, len(note.encode())):
+                out = db.conversation(budget=budget, **args)
+                self.assertLessEqual(sum(len(p.text.encode()) for p in out), budget)
+
+    def test_conversation_matches_independent_reference_across_edits_and_retained_views(self):
+        from bench.reasoning.retrieval import compare
+
+        rng = random.Random(6127)
+        db = self.store
+        items = list(range(200))
+        positions = list(range(len(items)))
+        rng.shuffle(positions)
+        groups = [i // 10 for i in items]
+        roles = ["user" if not i % 2 else "assistant" for i in items]
+        keys = [f"project/{groups[i]}/{i % 10}" for i in items]
+        indices = {key: i for i, key in enumerate(keys)}
+
+        def entry(i):
+            topic = rng.choice(("sprint planning", "incident", "postmortem", "maintenance"))
+            return Entry(keys[i], f"2024-04-12 {roles[i]}: {topic} number {i}")
+
+        initial = db.write("seed", [entry(i) for i in positions])
+        mutations = [Entry(keys[i], erase=True) if i % 3 else entry(i) for i in positions[:80]]
+        changed = db.write("change", mutations)
+        db.checkpoint()
+        db.compact(keep_revisions=3)
+        for at in (initial.revision, changed.revision, initial.revision):
+            records = [db.get(key, at=at) for key in keys]
+            visible = [role if r.id else "" for role, r in zip(roles, records)]
+            for q in ("What did I say about the incident?", "What did you suggest for the sprint?",
+                      "maintenance", "What were our plans?", "number", "nonsense"):
+                pool = [(indices[h.key], h.score) for h in db.recall(q, k=50, at=at)]
+                orders = dict(compare(pool, visible, groups, q))
+                for name in ("pair", "both"):
+                    for k in (1, 8, 20):
+                        results = db.conversation(q, k=k, at=at, speaker_first=name == "both")
+                        self.assertEqual([p.id for p in results], [records[i].id for i in orders[name][:k]])
 
     def test_work_receipts_scope_and_lifecycle(self):
         db = self.store
@@ -482,26 +789,61 @@ class StoreTests(unittest.TestCase):
             pool.starmap(increment, [(self.path, str(n)) for n in range(4)])
         self.assertEqual(self.store.get("count").text, "48")
 
-    def test_stdio_lost_correction_and_idempotence(self):
+    def stdio_tool(self, name, **args):
         import json
         import subprocess
         import sys
 
-        def tool(name, **args):
-            msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                   "params": {"name": "memory_" + name, "arguments": args}}
-            process = subprocess.run(
-                [sys.executable, "-m", "teresis", "agent", "--db", str(self.path), "--session", "worker"],
-                env={**os.environ, "TERESIS_AGENT_PASSAGES": "1"},
-                input=json.dumps(msg) + "\n", text=True, capture_output=True, check=True)
-            return json.loads(process.stdout)["result"]
+        msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": "memory_" + name, "arguments": args}}
+        process = subprocess.run(
+            [sys.executable, "-m", "teresis", "agent", "--db", str(self.path), "--session", "worker"],
+            env={**os.environ, "TERESIS_AGENT_REASONING": "1"},
+            input=json.dumps(msg) + "\n", text=True, capture_output=True, check=True)
+        return json.loads(process.stdout)["result"]
 
+    def test_stdio_corrected_interval_cannot_be_published_with_an_old_receipt(self):
+        tool = self.stdio_tool
+        left, right = "rollout/start", "rollout/end"
+        old = self.store.write("seed", [Entry(left, "2024-02-28"), Entry(right, "2024-03-01"),
+                                        Entry("ops/0", "user: Where are the rollout dates?"),
+                                        Entry("ops/1", "assistant: Check the two saved keys.")])
+        lead = tool("conversation", query="What did you say about rollout dates?", k=1, speaker_first=True)
+        self.assertEqual(lead["structuredContent"]["passages"][0]["key"], "ops/1")
+        args = dict(start_key=left, end_key=right)
+        preview = tool("interval", **args)["structuredContent"]
+        self.assertEqual(preview["days"], 2)
+        state = tool("sync")["structuredContent"]
+        self.assertEqual(state["receipt"], 0)
+        read = tool("read", request="observe", version=state["version"], keys=[left, right, "duration"])
+        fixed = self.store.write("correct", [Entry(right, "2024-02-29")])
+        save = dict(request="wrong", key="duration", text="2 days", inputs=old.ids[:2],
+                    receipt=read["structuredContent"]["receipt"])
+        self.assertTrue(tool("publish", **save)["isError"])
+        changes = tool("timeline", scope="rollout", since=preview["revision"])["structuredContent"]
+        self.assertEqual(changes["delta"]["corrected"], 1)
+        self.assertEqual(changes["delta"]["changes"][0]["now"]["id"], fixed.ids[0])
+        self.assertEqual(tool("interval", **args)["structuredContent"]["days"], 1)
+        sync = tool("sync")["structuredContent"]
+        self.assertEqual(sync["corrections"][0]["now"]["id"], fixed.ids[0])
+        ack = tool("ack", request="accept", version=sync["version"])["structuredContent"]
+        save.update(request="fixed", text="1 day", inputs=[old.ids[0], fixed.ids[0]], receipt=ack["receipt"])
+        self.assertFalse(tool("publish", **save)["isError"])
+        self.assertEqual(self.store.get("duration").text, "1 day")
+        self.store.write("remove", [Entry(left, erase=True)])
+        self.assertEqual(self.store.get("duration").id, 0)
+        self.assertTrue(tool("interval", **args)["isError"])
+
+    def test_stdio_lost_correction_and_idempotence(self):
+        tool = self.stdio_tool
         self.store.write("seed", [Entry("city", "Oslo")])
         self.assertEqual(tool("find", query="oslo")["structuredContent"]["keys"], ["city"])
         preview = tool("passages", query="oslo")["structuredContent"]["passages"]
         self.assertEqual(preview, [dict(key="city", id=1, text="Oslo", offset=0, source_bytes=4)])
         self.assertEqual(tool("passages", query="oslo", prefer_complete=True)["structuredContent"]["passages"],
                          preview)
+        self.assertEqual(tool("conversation", query="oslo")["structuredContent"]["passages"], preview)
+        self.assertEqual(tool("timeline", scope="events")["structuredContent"]["count"], 0)
         self.assertTrue(tool("passages", query="oslo", prefer_complete="false")["isError"])
         self.assertTrue(tool("find", query="oslo", prefer_complete=True)["isError"])
         self.assertEqual(tool("sync")["structuredContent"]["receipt"], 0)
@@ -603,7 +945,6 @@ class StoreTests(unittest.TestCase):
         from teresis.agent_mcp import AgentServer
 
         self.store.write("initial", [Entry(str(i), "coffee café " * 20) for i in range(25)])
-        from unittest.mock import patch
         with patch.dict(os.environ, TERESIS_AGENT_PASSAGES="1"):
             server = AgentServer(self.store, "reader")
         schema = next(t["inputSchema"] for t in server.tool_schemas() if t["name"] == "memory_passages")

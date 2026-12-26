@@ -48,6 +48,32 @@ void bind_agent(py::module_& m) {
         .def_readonly("text", &Passage::text)
         .def_readonly("offset", &Passage::offset)
         .def_readonly("source_bytes", &Passage::source_bytes);
+    py::class_<Event>(m, "AgentEvent")
+        .def_readonly("id", &Event::id)
+        .def_readonly("key", &Event::key)
+        .def_readonly("date", &Event::date);
+    py::class_<Interval>(m, "AgentInterval")
+        .def_readonly("revision", &Interval::revision)
+        .def_readonly("start", &Interval::start)
+        .def_readonly("end", &Interval::end)
+        .def_readonly("days", &Interval::days);
+    py::class_<EventChange>(m, "AgentEventChange")
+        .def_readonly("before", &EventChange::before)
+        .def_readonly("now", &EventChange::now);
+    py::class_<EventDelta>(m, "AgentEventDelta")
+        .def_readonly("since", &EventDelta::since)
+        .def_readonly("added", &EventDelta::added)
+        .def_readonly("removed", &EventDelta::removed)
+        .def_readonly("corrected", &EventDelta::corrected)
+        .def_readonly("changes", &EventDelta::changes);
+    py::class_<Timeline>(m, "AgentTimeline")
+        .def_readonly("revision", &Timeline::revision)
+        .def_readonly("count", &Timeline::count)
+        .def_readonly("first", &Timeline::first)
+        .def_readonly("last", &Timeline::last)
+        .def_readonly("days", &Timeline::days)
+        .def_readonly("delta", &Timeline::delta)
+        .def_readonly("events", &Timeline::events);
     py::class_<Suggestion>(m, "AgentSuggestion")
         .def_readonly("key", &Suggestion::key)
         .def_readonly("id", &Suggestion::id)
@@ -117,6 +143,10 @@ void bind_agent(py::module_& m) {
         .def("index", &Store::index, Release{})
         .def("verify", &Store::verify, Release{})
         .def("get", &Store::get, Release{})
+        .def("timeline", &Store::timeline, Release{})
+        .def("interval", &Store::interval, Release{})
+        .def("conversation", &Store::conversation, py::arg("branch"), py::arg("query"), py::arg("k"),
+             py::arg("budget"), py::arg("at"), py::arg("speaker_first") = false, Release{})
         .def("status", &Store::status, Release{})
         .def("suggest", &Store::suggest, Release{})
         .def("passages", &Store::passages, py::arg("branch"), py::arg("query"), py::arg("k"),

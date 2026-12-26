@@ -10,10 +10,23 @@ from .mcp import Server, UnknownTool
 
 _TEXT = {"type": "string", "minLength": 1, "maxLength": 4000}
 _NUMBER = {"type": "integer", "minimum": 0}
+_DAY = {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
 _READ = {"request": _TEXT, "version": _NUMBER,
          "keys": {"type": "array", "items": _TEXT, "minItems": 1, "maxItems": 20}}
+_BUDGET = {"type": "integer", "minimum": 1, "maximum": 4096, "default": 4096,
+           "description": "Total UTF-8 bytes of excerpt text."}
+_K = {"type": "integer", "minimum": 1, "maximum": _READ["keys"]["maxItems"]}
+_REASONING = {"memory_interval", "memory_timeline", "memory_conversation"}
 _FIELDS = {
     "memory_sync": ("Read pending corrections and the current version.", {}),
+    "memory_interval": ("Calculate signed days from start_key to end_key in one snapshot. Both records "
+                        "need YYYY-MM-DD on line one. Use memory_read to verify.",
+                        {"start_key": _TEXT, "end_key": _TEXT}),
+    "memory_timeline": ("Count live keys under scope/ with one event per key and YYYY-MM-DD on line one. "
+                        "Start is inclusive, end exclusive. Returns a snapshot, with no read receipt.",
+                        {"scope": _TEXT}),
+    "memory_conversation": ("Preview chat messages. A user prompt and the next assistant reply at consecutive "
+                            "session/number keys can find one another. Use memory_read to verify.", {"query": _TEXT}),
     "memory_passages": ("Preview verbatim excerpts locally. Read source keys before relying on them.",
                         {"query": _TEXT}),
     "memory_find": ("Find candidate keys. Read them before relying on them.", {"query": _TEXT}),
@@ -29,10 +42,16 @@ _FIELDS = {
                         "inputs": {"type": "array", "maxItems": 100, "items": {"type": "integer", "minimum": 1}}}),
 }
 _OPTIONAL = {
+    "memory_timeline": {"start": _DAY, "end": _DAY, "since": {
+        "type": "integer", "minimum": 1, "description": "Earlier retained revision to compare with this one."}},
+    "memory_conversation": {
+        "k": {**_K, "default": 10}, "budget": _BUDGET,
+        "speaker_first": {"type": "boolean", "default": False,
+                          "description": "Prioritize the speaker inferred from English pronouns. "
+                                         "Leave off when the other speaker may have the answer."},
+    },
     "memory_passages": {
-        "k": {"type": "integer", "minimum": 1, "maximum": _READ["keys"]["maxItems"], "default": 5},
-        "budget": {"type": "integer", "minimum": 1, "maximum": 4096, "default": 4096,
-                   "description": "Total UTF-8 bytes of excerpt text."},
+        "k": {**_K, "default": 5}, "budget": _BUDGET,
         "prefer_complete": {
             "type": "boolean", "default": False,
             "description": "For short notes, allow a whole record with the same matched terms to replace a "
@@ -56,6 +75,10 @@ def _record(record):
     return dict(id=record.id, key=record.key, text=record.text, inputs=record.inputs)
 
 
+def _event(event):
+    return dict(id=event.id, key=event.key, date=event.date) if event is not None else None
+
+
 class AgentServer(Server):
     arg_names = {name: set(fields) | set(_OPTIONAL.get(name, {})) for name, (_, fields) in _FIELDS.items()}
     instructions = """Use memory_sync at the start and whenever a write is refused.
@@ -69,20 +92,23 @@ the identical call. A retry returns the original result. Sync again before relyi
     def __init__(self, store: AgentStore, session: str):
         self.store, self.session = store, _text(session)
         self.client_name = None
-        self._passages = os.environ.get("TERESIS_AGENT_PASSAGES") == "1"
+        self._reasoning = os.environ.get("TERESIS_AGENT_REASONING") == "1"
+        self._passages = self._reasoning or os.environ.get("TERESIS_AGENT_PASSAGES") == "1"
 
     def tool_schemas(self):
-        return AgentServer.schemas(self is not None and self._passages)
+        return AgentServer.schemas(self._passages, self._reasoning)
 
     @staticmethod
-    def schemas(passages: bool):
+    def schemas(passages: bool, reasoning: bool = False):
         return [dict(name=name, description=description, inputSchema=dict(
             type="object", additionalProperties=False, properties=fields | _OPTIONAL.get(name, {}),
             required=list(fields)))
-            for name, (description, fields) in _FIELDS.items() if passages or name != "memory_passages"]
+            for name, (description, fields) in _FIELDS.items()
+            if (passages or name != "memory_passages") and (reasoning or name not in _REASONING)]
 
     def call_tool(self, name, args):
-        if name not in _FIELDS or (name == "memory_passages" and not self._passages):
+        if (name not in _FIELDS or (name == "memory_passages" and not self._passages)
+                or (name in _REASONING and not self._reasoning)):
             raise UnknownTool(name)
         required = _FIELDS[name][1].keys()
         if not isinstance(args, dict) or not required <= args.keys() <= self.arg_names[name]:
@@ -101,14 +127,34 @@ the identical call. A retry returns the original result. Sync again before relyi
             data = dict(suggestions=[dict(key=h.key, exact=h.exact, depth=h.depth,
                                           support=h.support, latest=h.latest)
                                      for h in store.suggest(_text(args["key"]))])
-        elif name == "memory_passages":
+        elif name == "memory_interval":
+            interval = store.interval(_text(args["start_key"]), _text(args["end_key"]))
+            data = dict(revision=interval.revision, days=interval.days,
+                        start=_event(interval.start), end=_event(interval.end))
+        elif name == "memory_timeline":
+            if "since" in args and type(args["since"]) is not int:
+                raise ValueError("expected an integer comparison revision")
+            summary = store.timeline(_text(args["scope"]),
+                                     since=args.get("since"), **{k: _text(args[k]) for k in ("start", "end") if k in args})
+            data = dict(revision=summary.revision, count=summary.count, days=summary.days,
+                        first=_event(summary.first), last=_event(summary.last),
+                        events=None if summary.events is None else [_event(e) for e in summary.events])
+            if delta := summary.delta:
+                data["delta"] = dict(since=delta.since, added=delta.added, removed=delta.removed,
+                                     corrected=delta.corrected, changes=None if delta.changes is None else [
+                                         dict(before=_event(c.before), now=_event(c.now)) for c in delta.changes])
+        elif name in ("memory_passages", "memory_conversation"):
             for key in ("k", "budget"):
                 spec = _OPTIONAL[name][key]
                 if key in args and (type(args[key]) is not int or not spec["minimum"] <= args[key] <= spec["maximum"]):
                     raise ValueError(f"invalid {key}")
-            hits = store.passages(_text(args["query"]), **{k: args[k] for k in _OPTIONAL[name] if k in args})
-            data = dict(passages=[dict(key=h.key, id=h.id, text=h.text, offset=h.offset,
-                                       source_bytes=h.source_bytes) for h in hits])
+            options = {k: args[k] for k in _OPTIONAL[name] if k in args}
+            query = _text(args["query"])
+            preview = store.conversation if name == "memory_conversation" else store.passages
+            hits = preview(query, **options)
+            data = {}
+            data["passages"] = [dict(key=h.key, id=h.id, text=h.text, offset=h.offset,
+                                     source_bytes=h.source_bytes) for h in hits]
         elif name == "memory_find":
             hits = store.recall(_text(args["query"]))
             data = dict(keys=[r.key for r in hits])

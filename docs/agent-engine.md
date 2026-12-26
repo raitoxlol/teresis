@@ -123,6 +123,67 @@ results are outside that guarantee. A caller needing completeness must
 recheck its search. A read receipt is scoped by the open file, branch and
 session. Keep those together with the revision.
 
+## Count events and check dates
+
+Set `TERESIS_AGENT_REASONING=1` when starting the Python or C++ MCP server
+to enable event, conversation and passage tools. The libraries need no flag.
+The default server tool list stays compatible with Blood.
+
+Give each event a stable key under a collection such as `deploy/api`. Put
+the calendar date on the first line in `YYYY-MM-DD` form. Use a newline
+before an optional description. Choose the calendar day at write time.
+The engine never consults the system clock.
+
+```python
+from teresis.agent_store import AgentStore, Entry
+
+with AgentStore("changes.agent") as db:
+    old = db.write("import", [Entry("deploy/api/a", "2024-02-28\nCanary"),
+                              Entry("deploy/api/b", "2024-03-01\nGeneral release")])
+    assert db.interval("deploy/api/a", "deploy/api/b").days == 2
+
+    db.write("correct", [Entry("deploy/api/b", "2024-02-29\nGeneral release")])
+    now = db.timeline("deploy/api", since=old.revision)
+    assert (now.count, now.days, now.delta.corrected) == (2, 1, 1)
+    feb = db.timeline("deploy/api", start="2024-02-01", end="2024-03-01",
+                      since=old.revision)
+    assert (feb.count, feb.delta.added) == (2, 1)
+    assert db.get(now.last.key, at=now.revision).id == now.last.id
+```
+
+* `memory_interval` takes `start_key` and `end_key`. It reads both events in
+  one snapshot and returns the signed day difference and both sources.
+  A negative value means the end came earlier. Either missing key fails
+  the call.
+* `memory_timeline` takes `scope`, with optional `start` (inclusive) and
+  `end` (exclusive). It counts every live key under `scope/`, including
+  subfolders. A malformed date anywhere in the collection fails the call.
+  Keep unrelated notes elsewhere. Erased, superseded and invalidated
+  records are excluded. `first` and `last` are ordered by date then key.
+  `days` measures the gap between those two events. It is zero for a single
+  event. All three fields are null when there are no events.
+* Pass a retained revision as `since` to compare the same window at two
+  snapshots. A new version of a key inside both windows is a correction.
+  Moving across the boundary counts as entering or leaving the window.
+  The result describes the net change between snapshots. Python also
+  accepts `at` to select a historical endpoint.
+
+Each source has a key, record ID and date. The `events` and `delta.changes`
+lists independently become null above 20 items. Narrow the date range
+to inspect a smaller set. Counts remain exact. The handle caches the
+date order of one collection and updates it from visible record changes.
+
+These reads create no receipt. Verify keys with `memory_read` before
+publishing a conclusion. A receipt on existing keys cannot detect a new
+key added later. For a decision that depends on a whole collection,
+a trusted application can update a separate version key in the same
+batch as each change. This must cover every way membership can change,
+including edits to a dependency that invalidate an event. In Python,
+observe the version key, read the timeline at the observed revision
+and include the version key's record ID among the decision's inputs.
+The single-key MCP publish tool cannot maintain this convention by
+itself. Without that guarantee, recheck the collection before acting.
+
 ## Resume from one key
 
 When you know one item in a task, call `memory_suggest` with that key.
@@ -243,6 +304,40 @@ or reading long explanations. The same words can describe different
 events, and more excerpts leave less space per record. Read the sources
 before counting events or applying a correction. The
 [paired evaluation](../bench/coverage.md) reports both gains and losses.
+
+### When the answer is in a reply
+
+Use `memory_conversation` or `db.conversation(query, k=10, budget=4096)`
+for transcripts. Save each turn as a separate record. Give each session
+its own prefix and number the turns consecutively without leading zeros.
+Start the text with `user:` or `assistant:` and a space. A leading date
+and optional time such as `2025-03-09 12:30 user:` also work.
+
+```python
+from teresis.agent_store import AgentStore, Entry
+
+with AgentStore("handoff.agent") as db:
+    db.write("handoff", [Entry("chat/0", "user: Which region is safe for the canary?"),
+                         Entry("chat/1", "assistant: Oslo, after the index rebuild.")])
+    hits = db.conversation("Which region did you recommend for the canary?", speaker_first=True)
+    assert hits[0].key == "chat/1"
+```
+
+The engine starts with 50 text matches. A user turn and the assistant
+reply at the next key each get half the other's original score. A reply
+can enter the list even when it shares no words with the question. This
+works in both directions, within one session and snapshot. Use ordinary
+`memory_passages` for files and unlabelled notes.
+
+The optional `speaker_first` flag prioritizes the speaker inferred from
+the first English pronoun such as “I” or “you”. Leave it off unless that
+speaker is the one you need. For example, “What was I advised to do?”
+mentions the user first but asks for an assistant's advice.
+
+The same byte limits and source checks apply. The tool returns excerpts.
+It can miss an important message or clip a qualification. See the
+[conversation, date and answer tests](../bench/reasoning/README.md)
+for the wins, losses and the two answer readers that failed evaluation.
 
 ## Combine wording and meaning
 

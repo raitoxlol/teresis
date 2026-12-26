@@ -23,6 +23,8 @@ if build_mmap():
             "native/agent/checkpoint.h", "native/agent/work.h", "native/agent/image.h",
             "native/agent/index.h", "native/agent/model.h", "native/agent/unicode.h",
             "native/agent/passages.h",
+            "native/agent/calendar.h", "native/agent/timeline.h",
+            "native/agent/conversation.h",
         ],
         cxx_std=20,
     ))
