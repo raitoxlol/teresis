@@ -257,10 +257,90 @@ async function checkScopeNavigation(p) {
   assert.equal(await picker.locator('option[value="project/westlake"]').count(), 1);
 }
 
+async function checkWorkspace(p) {
+  const query = p.locator("#q");
+  const focused = el => el.evaluate(node => node === document.activeElement);
+  await p.setViewportSize({width: 390, height: 844});
+  await p.locator("#menu").press("Enter");
+  await p.keyboard.press("Tab");
+  assert(await focused(p.locator("nav button").first()));
+  await p.keyboard.press("Escape");
+  assert(await focused(p.locator("#menu")));
+  await p.keyboard.press("/");
+  assert(await focused(query));
+  const missing = 'nonexistent "<note>"';
+  await query.fill(missing);
+  await query.press("Enter");
+  await button(p, "Search with Recall").press("Enter");
+  await ready(p);
+  assert.equal(await query.inputValue(), missing);
+  assert.equal(await p.locator("nav [aria-current]").getAttribute("data-view"), "recall");
+  await view(p, "browse");
+  await p.locator("#kind").selectOption("decision");
+  await query.fill(missing);
+  await button(p, "Clear filters").press("Enter");
+  await ready(p);
+  assert(await focused(query));
+  assert.equal(await p.locator("#scope").inputValue(), "project/atlas");
+  assert.equal(await p.locator("#kind").inputValue(), "");
+  assert.equal(await query.inputValue(), "");
+
+  await view(p, "sessions");
+  await query.fill("zzznosession");
+  await query.press("Enter");
+  await button(p, "Clear search").press("Enter");
+  await ready(p);
+  assert(await focused(query));
+  assert.equal(await query.inputValue(), "");
+  const result = p.locator("[data-session]").filter({hasText: "last sailing"});
+  await result.press("Enter");
+  await ready(p);
+  assert(await focused(button(p, "Results")));
+  const shown = await p.locator(".bubble").count();
+  await button(p, "Later").press("Enter");
+  await ready(p);
+  assert(await focused(p.locator(".bubble").nth(shown)));
+  await button(p, "Results").press("Enter");
+  await ready(p);
+  assert(await focused(result));
+  await query.fill("Friday");
+  await query.press("Enter");
+  await ready(p);
+  const hit = p.locator("[data-session]").filter({hasText: "Friday"}).first();
+  await hit.press("Enter");
+  await ready(p);
+  assert(await focused(p.locator(".bubble.focus")));
+  await button(p, "Results").press("Enter");
+  await ready(p);
+  assert(await focused(hit));
+
+  await view(p, "resume");
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await p.route("**/api/resume?*", release, {times: 1});
+  await button(p, "Refresh").press("Enter");
+  const pending = await held;
+  await p.locator("#results[aria-busy=true] .loading").waitFor();
+  assert.equal(await p.locator("[data-copy]").count(), 0);
+  await pending.fulfill({status: 409, json: {error: "Project changed"}});
+  await p.getByRole("alert").filter({hasText: "Project changed"}).waitFor();
+  await button(p, "Try again").press("Enter");
+  await ready(p);
+  assert(await focused(button(p, "Refresh")));
+  await p.locator(".memory-row").first().press("Enter");
+  await p.locator(".versions").waitFor();
+  await p.locator("#detail #copy").focus();
+  assert(await p.locator("#close").evaluate(el => el.getBoundingClientRect().top >= 0));
+  await p.keyboard.press("Escape");
+  assert(await focused(p.locator(".memory-row").first()));
+  await p.setViewportSize({width: 1260, height: 880});
+}
+
 async function exercise(url) {
   const p = await openTab(url);
   const peer = await openTab(url);
   await checkScopeNavigation(peer);
+  await checkWorkspace(peer);
   // Keep even demo records off the machine's real clipboard.
   await switchWhileCopying(p);
   await p.evaluate(() => Object.defineProperty(navigator, "clipboard", {
@@ -401,7 +481,7 @@ async function exercise(url) {
 
   for (const width of [1440, 1024, 768, 390, 320]) {
     await p.setViewportSize({width, height: 800});
-    for (const name of ["resume", "ask", "browse", "recall", "timeline", "review", "conflicts", "blocks", "graph"]) {
+    for (const name of ["resume", "ask", "browse", "recall", "timeline", "sessions", "review", "conflicts", "blocks", "graph"]) {
       await view(p, name);
       if (name === "resume" && width < 680) {
         await checkCitations(p, citation, "Review changes");
@@ -529,7 +609,7 @@ try {
   browser = await chromium.launch({executablePath: process.env.CHROMIUM});
   await exercise(url);
   assert(!(await readdir(dir)).some(f => f.startsWith("untouched.db")));
-  console.log("Studio OK · 2 sessions, 9 views, 5 widths, stale and successful restores, checkpoints, citations, conflict resolution, merged histories, concurrent block edits, search and review");
+  console.log("Studio OK · 2 sessions, 10 views, 5 widths, keyboard navigation, retry, restores, checkpoints, citations, conflict resolution, merged histories, concurrent block edits, search and review");
 } finally {
   if (browser) await browser.close();
   server.kill("SIGINT");

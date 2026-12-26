@@ -53,15 +53,16 @@
         <button type="button" id="new" class="primary" aria-label="New memory"><span data-icon="plus"></span><span>New memory</span></button>
       </div>
     </header>
-    <p class="summary" id="demo" hidden>Practice project · Changes disappear when Studio stops.</p>
+    <p id="demo" hidden>Practice data resets when Studio stops.</p>
     <div id="controls"></div>
-    <div id="results" aria-busy="true"><p class="subtle">Opening your workspace…</p></div>
+    <div id="results" tabindex="-1" aria-busy="true"></div>
     <div id="notice" class="sr-only" role="status"></div>
   </main>
 </div>
 <dialog id="panel" aria-labelledby="panel-title">
   <div class="dialog-head">
     <h2 id="panel-title"></h2>
+    <span id="saving" class="subtle" role="status"></span>
     <button type="button" class="icon-only" aria-label="Close" id="close"><span data-icon="close"></span></button>
   </div>
   <div id="detail"></div>
