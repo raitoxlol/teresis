@@ -64,10 +64,11 @@ _READ_INDEXES = {
     "ix_mem_timeline": f"(scope, created_at DESC) {_ACTIVE}",
     "ix_mem_browse": f"(scope, {_CONTEXT_KIND}, pinned DESC, importance DESC, updated_at DESC) {_ACTIVE}",
     # Studio pages span scopes and can include expired and superseded memories.
-    "ix_mem_studio_browse": "(pinned DESC, updated_at DESC, id DESC) WHERE deleted_at IS NULL",
+    # Scan backwards and sort only timestamp ties by id, keeping text ids out of both indexes.
+    "ix_mem_studio_browse": "(pinned, updated_at) WHERE deleted_at IS NULL",
     # Unary + preserves the sort key but keeps this index out of dated recall
     # range searches, which must seek by scope even after ANALYZE.
-    "ix_mem_studio_timeline": "(+created_at DESC, id DESC) WHERE deleted_at IS NULL",
+    "ix_mem_studio_timeline": "(+created_at) WHERE deleted_at IS NULL",
     # Count active rows without fetching each memory to check its expiry.
     "ix_mem_studio_active": f"(expires_at) {_ACTIVE}",
     "ix_mem_expiry": "(expires_at) WHERE expires_at IS NOT NULL",

@@ -38,8 +38,8 @@ class StudioIndexTests(unittest.TestCase):
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'example', 'hash')
                 """, [
                     ("a", "one", 1, 1, 1, None, None, None),
-                    ("b", "one", 0, 4, 5, None, None, None),
                     ("c", "two", 0, 4, 5, None, None, None),
+                    ("b", "one", 0, 4, 5, None, None, None),
                     ("d", "one", 0, 2, 6, None, "b", None),
                     ("e", "one", 0, 3, 3, None, None, 1),
                     ("f", "one", 1, 7, 7, 8, None, None),
