@@ -115,18 +115,34 @@ class IncrementalIndexTests(unittest.TestCase):
                     hit = self.s._near_duplicate(c, text, "s", "fact", active, params)
                     return (hit[0]["id"], hit[1]) if hit else None
                 optimized = decision()
-                with patch.object(self.s, "_possible_duplicate", return_value=True), patch.object(
-                        self.s, "_rank_write_candidates", self.baseline_candidates):
+                with patch.object(self.s, "_rank_write_candidates", self.baseline_candidates):
                     self.assertEqual(optimized, decision(), text)
                 decisions.add(optimized[1] if optimized else None)
         self.assertEqual(decisions, {None, "dup", "refine"})
 
     @staticmethod
-    def baseline_candidates(c, query, scope, kind, active, params):
+    def baseline_candidates(c, query, scope, kind, active, params, *, terms=None):
         return c.execute(
             f"SELECT m.* FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
             f"WHERE memories_fts MATCH ? AND m.scope=? AND m.kind=? AND {active} "
             f"ORDER BY bm25(memories_fts) LIMIT 5", [query, scope, kind, *params]).fetchall()
+
+    def test_sparse_probe_only_skips_masks_for_complete_results(self):
+        text = "Café orbital telemetry"
+        active, params = self.s._active_sql()
+        for hidden in (31, 32, 33):
+            with self.subTest(hidden=hidden), self.s.transaction() as c:
+                c.execute("DELETE FROM memories")
+                for i in range(hidden):
+                    self.s.remember(f"{text} {i}", scope="other", key=str(i))
+                target = self.s.remember(text, scope="s", key="target")
+                with patch.object(self.s, "_possible_duplicate", wraps=self.s._possible_duplicate) as masks:
+                    hit = self.s._near_duplicate(c, text + " dashboard", "s", "fact", active, params)
+                    self.assertEqual((hit[0]["id"], hit[1]), (target.id, "refine"))
+                    self.assertEqual(masks.called, hidden >= 32)
+                args = c, T.fts_query("cafe"), "s", "fact", active, params
+                self.assertEqual([r["id"] for r in self.s._rank_write_candidates(*args, recent=True)],
+                                 [target.id])
 
     def test_native_rank_merges_noncontiguous_scoped_runs(self):
         active, params = self.s._active_sql()
@@ -159,6 +175,10 @@ class IncrementalIndexTests(unittest.TestCase):
             c.execute("ANALYZE")
             active, params = self.s._active_sql()
             args = c, T.fts_query("alpha beta gamma novel"), "0", "episode", active, params
+            self.assertEqual([r["id"] for r in self.s._rank_write_candidates(*args)],
+                             [r["id"] for r in self.baseline_candidates(*args)])
+            # The same tied scope with only ten global matches.
+            c.execute("DELETE FROM memories_fts WHERE rowid > 10")
             self.assertEqual([r["id"] for r in self.s._rank_write_candidates(*args)],
                              [r["id"] for r in self.baseline_candidates(*args)])
 
