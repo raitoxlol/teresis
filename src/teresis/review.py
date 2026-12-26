@@ -152,7 +152,7 @@ def describe(rec: dict[str, Any], now: float, *, details: bool = False) -> dict[
         "id": rec["id"],
         "scope": rec.get("scope"),
         "kind": rec.get("kind"),
-        "intended_kind": meta.get("candidate_kind") or rec.get("kind"),
+        "intended_kind": P.proposal(kind, meta)[0],
         "origin": origin,
         "trust": P.trust_of(origin),
         "source": rec.get("source"),
@@ -210,10 +210,18 @@ def promote(store: MemoryStore, memory_id: str, by: str = "review", *,
             raise PermissionError(f"{memory_id} needs review before it is promoted")
         if review_only and P.local_review(mem.meta) and not P.is_candidate(mem.kind):
             return mem
-        kind = mem.meta.get("candidate_kind") or (mem.kind if not P.is_candidate(mem.kind) else "fact")
+        kind, importance, old = P.proposal(mem.kind, mem.meta)
+        if not isinstance(kind, str) or not kind.strip() or P.is_candidate(kind):
+            raise ValueError("expected a standing memory kind")
+        if importance is not None and (type(importance) not in (int, float) or not 0 <= importance <= 1):
+            raise ValueError("proposed importance must be a number from 0 to 1")
+        if old is not None and not isinstance(old, str):
+            raise ValueError("expected the id of a memory to replace")
+        if old == memory_id:
+            raise ValueError("a proposal cannot replace itself")
         changes: dict[str, Any] = {
             "kind": kind, "expires_at": None,
-            "importance": float(mem.meta.get("candidate_importance") or max(mem.importance, 0.6)),
+            "importance": max(mem.importance, 0.6) if importance is None else float(importance),
             "tags": [t for t in mem.tags if t != "candidate"],
             "meta": {"promoted_by": by, "promoted_at": store.clock()},
         }
@@ -231,12 +239,11 @@ def promote(store: MemoryStore, memory_id: str, by: str = "review", *,
             # Approval may run without the profile's embedder (standalone CLI): the owning Hermes
             # profile embeds the row on its next start.
             store.queue_embedding(memory_id, owner)
-        old = mem.meta.get("supersedes")
         prior = store.get(old) if old else None
         # Only within one scope: a link recorded across scopes (by an older version) must not let a
         # profile candidate retire a row in a shared scope.
         if prior is not None and prior.scope == mem.scope:
-            if store.supersede(old, memory_id) and review_only:
+            if store.supersede(prior.id, memory_id) and review_only:
                 c.execute("UPDATE memories SET meta=?, updated_at=? WHERE id=?",
                           [json.dumps({**prior.meta, "local_review_successor": memory_id}), prior.updated_at, old])
     return store.get(memory_id)  # type: ignore[return-value]

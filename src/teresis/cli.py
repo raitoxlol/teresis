@@ -955,6 +955,7 @@ def build_parser() -> argparse.ArgumentParser:
                         parents=[common])
     rv.add_argument("action", nargs="?", default="list", choices=["list", "promote", "reject"])
     rv.add_argument("ids", nargs="*", help="memory ids (or unique prefixes of 6+ characters)")
+    rv.add_argument("--expected-revision", help="approve or reject only the version shown by review --json")
 
     ui = sub.add_parser("ui", help="open Teresis Studio, the local memory inspector", parents=[common])
     ui.add_argument("--host", default="127.0.0.1")
@@ -1422,6 +1423,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "review":
             from . import review as _review
 
+            if args.expected_revision is not None and (args.action == "list" or len(args.ids) != 1):
+                raise ValueError("--expected-revision requires a single proposal to promote or reject")
             items = _review.queue(store, allowed=can_read)
             if args.action == "list":
                 if args.json:
@@ -1442,17 +1445,15 @@ def main(argv: list[str] | None = None) -> int:
                     print("promote: teresis review promote <id>…   reject: teresis review reject <id>…")
             else:
                 known = {it["id"]: it["revision"] for it in items}
+                apply_review = _review.promote if args.action == "promote" else _review.reject
                 done, missing = [], []
                 for raw in args.ids:
                     hits = [i for i in known if i == raw or (len(raw) >= 6 and i.startswith(raw))]
                     if len(hits) != 1:
                         missing.append(raw)
                         continue
-                    if args.action == "promote":
-                        _review.promote(store, hits[0], by="review", allowed=can_write,
-                                        expected_revision=known[hits[0]])
-                    else:
-                        _review.reject(store, hits[0], allowed=can_write, expected_revision=known[hits[0]])
+                    expected = known[hits[0]] if args.expected_revision is None else args.expected_revision
+                    apply_review(store, hits[0], allowed=can_write, expected_revision=expected)
                     done.append(hits[0])
                 payload = {"action": args.action, "done": done, "not_found": missing}
                 print(json.dumps(payload) if args.json else

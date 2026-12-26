@@ -700,10 +700,10 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                         if isinstance(e, (int, float)) and math.isfinite(e)]
             if expiries:
                 pending["expires_at"] = min(expiries)
-            if local_review and not m.retired \
+            if prior is not None and local_review and not m.retired \
                     and prior.content == m.content and prior.key == m.key \
-                    and all(prior.meta.get(k) == meta.get(k)
-                            for k in ("candidate_kind", "lesson", "supersedes", SEARCH_PROJECTION)) \
+                    and _prov.proposal(prior.kind, prior.meta) == _prov.proposal(pending["kind"], meta) \
+                    and all(prior.meta.get(k) == meta.get(k) for k in ("lesson", SEARCH_PROJECTION)) \
                     and not covers_review(m.id, m.scope, local_review):
                 state = {**local_review, "expires_at": pending["expires_at"]}
                 approved = {**meta, "local_review": state, "promoted_by": prior.meta["promoted_by"],

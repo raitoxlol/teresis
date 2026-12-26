@@ -239,6 +239,17 @@ class UiTests(unittest.TestCase):
         self.assertEqual(self._post_status(f"/api/memories/{mid}/promote", {}), 404)
         self.assertEqual(self._post_status("/api/memories/not-a-memory/promote", {}), 404)
 
+    def test_promote_checks_only_the_selected_proposal_and_refuses_a_changed_target(self):
+        mid = self.candidate()
+        path = f"/api/memories/{mid}/promote"
+        _, rows = self.get("/api/review")
+        self.store.update(mid, meta={"supersedes": self.mem.id})
+        with patch("teresis.review.queue", side_effect=AssertionError("listed the entire queue")):
+            self.assertEqual(self._post_status(path, {"expected_revision": rows[0]["revision"]}), 409)
+            self.assertFalse(self.store.get(self.mem.id).retired)
+            self.assertEqual(self.post(path, {"expected_revision": self.store.get(mid).revision})[0], 200)
+        self.assertEqual(self.store.get(self.mem.id).superseded_by, mid)
+
     def test_review_displays_lesson_and_compares_current_revision(self):
         fields = {"when": "Amber indicator flashes", "how": ["Open the return valve"],
                   "check": ["Confirm pressure is steady"], "source": "Pump log"}
