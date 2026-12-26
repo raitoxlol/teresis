@@ -19,11 +19,38 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from . import lessons
 from . import provenance as P
+from .schema import _ACTIVE
 from .store import DAY, Memory, MemoryStore, RevisionConflict
 from .text import containment, polarity, same_order, term_seq, term_set
 
 MIN_SESSIONS = 2
 MIN_DAYS = 2
+
+# Only provenance constants enter this SQL. Escapes can hide an origin, and
+# malformed JSON must reach pending() just as it does in the full report.
+_EXTRACT_SQL = ", ".join(f"'{source}'" for source in P.EXTRACT_SOURCES)
+_REVIEW_SQL = (
+    f"kind != 'episode' AND (kind = '{P.CANDIDATE_KIND}' OR source IN ({_EXTRACT_SQL})"
+    f" OR (meta != '{{}}' AND (instr(meta, '{P.AUTO_CANDIDATE}') OR instr(meta, char(92))"
+    " OR typeof(meta) != 'text' OR NOT json_valid(meta))))"
+)
+
+
+def prepare_index(store: MemoryStore) -> None:
+    """Only Studio pays to build this optional index. Never wait for a writer."""
+    with store._lock:
+        store._ensure_fresh()
+        conn = store._conn
+        if store.read_only or conn.in_transaction:
+            return
+        timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        try:
+            conn.execute("PRAGMA busy_timeout=0")
+            conn.execute(f"CREATE INDEX IF NOT EXISTS ix_mem_review ON memories(scope) {_ACTIVE} AND {_REVIEW_SQL}")
+        except sqlite3.OperationalError:
+            pass  # The same query also works without the index.
+        finally:
+            conn.execute(f"PRAGMA busy_timeout={timeout}")
 
 
 def day_of(ts: float) -> str:
@@ -90,7 +117,7 @@ def _active_rows(store: MemoryStore, *, include_episodes: bool,
     else:
         # Reviewers need the revision, including the key, tags, importance and pin.
         fields = "content, key, tags, importance, pinned"
-        active += " AND m.kind != 'episode'"
+        active += f" AND {_REVIEW_SQL}"
     if allowed is not None:
         where, scopes = scope_filter(store, None, allowed)
         active += f" AND {where}"

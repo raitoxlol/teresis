@@ -593,6 +593,37 @@ class EmbedBackfillTests(unittest.TestCase):
 
 
 class HttpTests(unittest.TestCase):
+    def test_agent_burst_can_connect_before_first_accept(self):
+        from contextlib import ExitStack
+        from http.client import HTTPConnection
+        from unittest.mock import patch
+        from teresis.http import serve
+
+        def burst(server):
+            # Hold the accept loop still so the test doesn't depend on thread scheduling.
+            with ExitStack() as clients:
+                pending = []
+                for _ in range(16):
+                    client = HTTPConnection(*server.server_address, timeout=3)
+                    clients.callback(client.close)
+                    client.connect()
+                    pending.append(client)
+                for client in pending[:4]:
+                    client.close()
+                for client in pending[4:]:
+                    client.request("GET", "/health")
+                server.timeout = 1
+                for _ in pending:
+                    server.handle_request()
+                for client in pending[4:]:
+                    with client.getresponse() as response:
+                        self.assertEqual(response.status, 200)
+                        self.assertTrue(json.load(response)["ok"])
+
+        with MemoryStore(":memory:", embedder=None) as store, \
+                patch.object(ThreadingHTTPServer, "serve_forever", burst):
+            serve(store, port=0)
+
     def test_port_zero_reports_the_bound_address(self):
         import io
         from contextlib import redirect_stdout

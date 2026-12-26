@@ -1,0 +1,948 @@
+namespace inspect
+
+// Writes the index image as Store::Impl::save_image in native/agent/store.cpp
+// does, byte for byte. The journal is the source of truth, so a failure here
+// only costs the next session speed.
+
+// The parts go to the file as they are finished, from byte 4096, through one
+// buffer. at counts the bytes written since, sums holds the checksum of each
+// MiB of the part being written, and failed ends the writing.
+struct Parts { fd: i32, at: u64, buffer: std.bytes.Bytes, sums: std.bytes.Bytes, start: u64, table: Vec<u64>, failed: bool }
+
+const CHUNK: u64 = 1048576
+
+fn open_part(mut out: Parts) {
+    out.sums.clear()
+    out.start = out.at
+}
+
+// Write what the buffer holds. Every chunk but a part's last is a MiB, so
+// pushes must end on that boundary.
+fn drain(mut out: Parts) needs { std.os.FdAtSys } {
+    if out.buffer.is_empty() { return }
+    out.sums.push_u32_le(std.hash.crc32c(out.buffer.view_of()))
+    if !out.failed {
+        try { write_at(out.fd, out.buffer.view_of(), 4096 + out.at)? } catch {
+            std.os.Errno { .. } => out.failed = true,
+            Denied.Usage | Denied.Path | Denied.Reused | Denied.Expired | Denied.Damaged | Denied.Short | Denied.Refused(_) => out.failed = true,
+        }
+    }
+    out.at += out.buffer.len()
+    out.buffer.clear()
+}
+
+fn add_bytes(data: [u8], mut out: Parts) needs { std.os.FdAtSys } {
+    let from = 0u64
+    while from < data.len() {
+        let to = from + std.num.min(data.len() - from, CHUNK - out.buffer.len())
+        out.buffer.push_bytes(data[from..to])
+        from = to
+        if out.buffer.len() == CHUNK { drain(mut out) }
+    }
+}
+
+fn close_part(p: u64, mut out: Parts) needs { std.os.FdAtSys } {
+    drain(mut out)
+    out.table[p * 3] = 4096 + out.start
+    out.table[p * 3 + 1] = out.at - out.start
+    out.table[p * 3 + 2] = crc(out.sums.view_of())
+    // The padding is never written: the file reads as zeros there.
+    out.at = (out.at + 63) / 64 * 64
+}
+
+fn part(p: u64, data: [u8], mut out: Parts) needs { std.os.FdAtSys } {
+    open_part(mut out)
+    add_bytes(data, mut out)
+    close_part(p, mut out)
+}
+
+// Str: a string's place in the strings part.
+fn put_str(word: [u8], extra: u64, mut strings: std.bytes.Bytes, mut row: std.bytes.Bytes) {
+    row.push_u64_le(strings.len())
+    row.push_u32_le(word.len().to_u32())
+    row.push_u32_le(extra.to_u32())
+    strings.push_bytes(word)
+}
+
+fn put_u32(x: u64, mut row: std.bytes.Bytes) { row.push_u32_le(x.to_u32()) }
+
+// slots in image.h: a hash index over rows with these hashes.
+fn slot_table(hashes: [u64]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if hashes.len() == 0 { return out }
+    let size = 1u64
+    while size < hashes.len() * 2 { size *= 2 }
+    let table: Vec<u64> = []
+    for _i in 0..size { table.push(0) }
+    for i in 0..hashes.len() {
+        let at = hashes[i] & (size - 1)
+        while table[at] != 0 { at = (at + 1) & (size - 1) }
+        table[at] = i + 1
+    }
+    for n in table { out.push_u32_le(n.to_u32()) }
+    out
+}
+
+// Journal::Marks: some frames' places and header sums, thinned as they grow.
+struct Marks { at: Vec<u64>, sum: Vec<u64>, last_at: u64, last_sum: u64, seen: u64, stride: u64 }
+
+fn mark(at: u64, sum: u64, mut marks: Marks) {
+    marks.last_at = at
+    marks.last_sum = sum
+    let skip = marks.seen % marks.stride != 0
+    marks.seen += 1
+    if skip { return }
+    marks.at.push(at)
+    marks.sum.push(sum)
+    if marks.at.len() < 16 { return }
+    for i in 0..8u64 {
+        marks.at[i] = marks.at[2 * i]
+        marks.sum[i] = marks.sum[2 * i]
+    }
+    marks.at.truncate(8)
+    marks.sum.truncate(8)
+    marks.stride *= 2
+}
+
+// One branch as the Store holds it. old lists the keys an image holds, in its
+// order, and keys those set since, in the order first set; each names its
+// versions, which are revision and record ID in turn. A page number is 0 for a
+// page with no bits.
+struct Arm {
+    parent: u64,
+    base: u64,
+    log: Vec<u64>,
+    changes: Vec<u64>,
+    words: u64,
+    length: u64,
+    count: u64,
+    pages: Vec<u64>,
+    old: Map<u64, u64>,
+    keys: Map<u64, u64>,
+}
+
+// Bitmap pages, shared by forks until one of them writes: page n is
+// bits[(n - 1) * 32..n * 32] and held by users[n - 1] branches.
+struct Store {
+    names: Vec<Vec<u8>>,
+    numbers: Map<Vec<u8>, u64>,
+    lines: Vec<Arm>,
+    bits: Vec<u64>,
+    users: Vec<u64>,
+    versions: Vec<Vec<u64>>,
+    lengths: Vec<u64>,
+}
+
+fn arm(name: [u8], mut store: Store) -> u64 {
+    if store.numbers.index_of_slice_opt(name) is .Some(i) { return store.numbers.values_view()[i] }
+    let n = store.lines.len()
+    store.numbers.insert(name.to_vec(), n)
+    store.names.push(name.to_vec())
+    store.lines.push(Arm {
+        parent: 0, base: 0, log: [], changes: [], words: 0, length: 0, count: 0, pages: [],
+        old: Map.new(), keys: Map.new(),
+    })
+    n
+}
+
+// View::set for a record number.
+fn flip(b: u64, n: u64, add: bool, mut store: Store) {
+    let at = n / 64
+    if at + 1 > store.lines[b].words { store.lines[b].words = at + 1 }
+    while store.lines[b].pages.len() <= at / 32 { store.lines[b].pages.push(0) }
+    let page = store.lines[b].pages[at / 32]
+    if page == 0 || store.users[page - 1] > 1 {
+        let copy = store.users.len() + 1
+        for i in 0..32u64 {
+            let value = if page == 0 { 0u64 } else { store.bits[(page - 1) * 32 + i] }
+            store.bits.push(value)
+        }
+        store.users.push(1)
+        if page != 0 { store.users[page - 1] -= 1 }
+        store.lines[b].pages[at / 32] = copy
+        page = copy
+    }
+    store.bits[(page - 1) * 32 + at % 32] ^= 1u64 << (n % 64).to_u32()
+    if add {
+        store.lines[b].count += 1
+        store.lines[b].length += store.lengths[n - 1]
+    } else {
+        store.lines[b].count -= 1
+        store.lines[b].length -= store.lengths[n - 1]
+    }
+}
+
+fn logged(b: u64, revision: u64, mut store: Store) {
+    let end = store.lines[b].changes.len()
+    store.lines[b].log.push(revision)
+    store.lines[b].log.push(end)
+}
+
+fn set_version(b: u64, slot: u64, revision: u64, id: u64, mut store: Store) {
+    let v = store.lines[b].keys.lookup(slot) ?? store.versions.len()
+    if v == store.versions.len() {
+        store.lines[b].keys.insert(slot, v)
+        store.versions.push([])
+    }
+    store.versions[v].push(revision)
+    store.versions[v].push(id)
+}
+
+// The branches as an image holds them.
+fn from_image(img: [u8], image: Image, state: State, mut store: Store) fails { Refusal } {
+    for p in 0..row_count(image, PAGES, 256) {
+        for i in 0..32u64 { store.bits.push(long(img, image.parts[PAGES].start + p * 256 + i * 8)) }
+        store.users.push(0)
+    }
+    for i in 0..row_count(image, BRANCHES, BRANCH_ROW) {
+        let row = img[image.parts[BRANCHES].start + i * BRANCH_ROW..image.parts[BRANCHES].start + (i + 1) * BRANCH_ROW]
+        let name = named(img, image, row, 0)?
+        let b = arm(img[name.start..name.end], mut store)
+        store.lines[b].parent = half(row, 104)
+        store.lines[b].base = long(row, 16)
+        let log = slice(img, image, LOG, 16, long(row, 24), long(row, 40))?
+        for r in 0..long(row, 40) * 2 { store.lines[b].log.push(long(img, log.start + r * 8)) }
+        let changes = slice(img, image, CHANGES, 4, long(row, 32), long(row, 48))?
+        for r in 0..long(row, 48) { store.lines[b].changes.push(half(img, changes.start + r * 4)) }
+        store.lines[b].words = long(row, 72)
+        store.lines[b].length = long(row, 80)
+        store.lines[b].count = half(row, 112)
+        let pages = slice(img, image, DIRECTORY, 4, long(row, 56), long(row, 64))?
+        for p in 0..long(row, 64) {
+            let page = half(img, pages.start + p * 4)
+            need(page <= store.users.len())?
+            if page > 0 { store.users[page - 1] += 1 }
+            store.lines[b].pages.push(page)
+        }
+        let keys = slice(img, image, KEYS, 32, long(row, 88), long(row, 96))?
+        for k in 0..long(row, 96) {
+            let entry = img[keys.start + k * 32..keys.start + (k + 1) * 32]
+            let key = named(img, image, entry, 0)?
+            let held = slice(img, image, HISTORY, 16, long(entry, 16), half(entry, 24))?
+            let versions: Vec<u64> = []
+            for v in 0..half(entry, 24) {
+                versions.push(long(img, held.start + v * 16))
+                versions.push(half(img, held.start + v * 16 + 8))
+            }
+            let slot = state.slots.index_of_slice_opt(img[key.start..key.end]) ?? state.names.len()
+            need(slot < state.names.len())?
+            store.lines[b].old.insert(slot, store.versions.len())
+            store.versions.push(move versions)
+        }
+    }
+}
+
+// The branches as Store::Impl::restore makes them from a compacted file, whose
+// first frame has its body in s[start..end].
+fn from_snapshot(s: [u8], start: u64, end: u64, state: State, mut store: Store) fails { Refusal } {
+    let r = Reader { at: start + 8, end }
+    number(s, mut r, std.u64.MAX)?
+    small(s, mut r)?
+    small(s, mut r)?
+    text(s, mut r)?
+    for _n in 0..number(s, mut r, std.u64.MAX)? {
+        small(s, mut r)?
+        text(s, mut r)?
+        text(s, mut r)?
+        for _j in 0..number(s, mut r, 65536)? { small(s, mut r)? }
+        let size = small(s, mut r)?
+        if size > 0 {
+            small(s, mut r)?
+            need(size <= r.end - r.at)?
+            r.at += size
+        }
+    }
+    for _n in 0..number(s, mut r, std.u64.MAX)? {
+        let name = text(s, mut r)?
+        let b = arm(s[name.start..name.end], mut store)
+        let parent = text(s, mut r)?
+        if !empty(parent) {
+            let p = arm(s[parent.start..parent.end], mut store)
+            store.lines[b].parent = p + 1
+        }
+        store.lines[b].base = number(s, mut r, std.u64.MAX)?
+        small(s, mut r)?
+        for _m in 0..number(s, mut r, std.u64.MAX)? { text(s, mut r)? }
+        for _m in 0..number(s, mut r, std.u64.MAX)? {
+            let key = text(s, mut r)?
+            let slot = state.slots.index_of_slice_opt(s[key.start..key.end]) ?? state.names.len()
+            need(slot < state.names.len())?
+            while true {
+                let revision = number(s, mut r, std.u64.MAX)?
+                if revision == 0 { break }
+                let id = small(s, mut r)?
+                set_version(b, slot, revision, id, mut store)
+            }
+        }
+        store.lines[b].log.clear()
+        for m in 0..number(s, mut r, std.u64.MAX)? {
+            let revision = number(s, mut r, std.u64.MAX)?
+            let add: Vec<u64> = []
+            let remove: Vec<u64> = []
+            while true {
+                let id = small(s, mut r)?
+                if id == 0 { break }
+                let n = ordinal(state, id)
+                need(n > 0)?
+                if small(s, mut r)? != 0 { add.push(n) } else { remove.push(n) }
+            }
+            for n in remove {
+                flip(b, n, false, mut store)
+                store.lines[b].changes.push(n | 2147483648)
+            }
+            for n in add {
+                flip(b, n, true, mut store)
+                store.lines[b].changes.push(n)
+            }
+            logged(b, revision, mut store)
+            // The oldest retained view has no earlier state to return to.
+            if m == 0 {
+                store.lines[b].changes.clear()
+                store.lines[b].log[1] = 0
+            }
+        }
+    }
+}
+
+// The revisions after cut, applied in order as Store::Impl::apply does.
+fn replayed_rows(state: State, cut: u64, mut store: Store) fails { Refusal } {
+    let found: Map<u64, u64> = Map.new()
+    let revisions: Vec<u64> = []
+    for b in 0..state.history.len() {
+        for r in 0..state.history[b].len() {
+            let revision = state.history[b][r].revision
+            if revision <= cut { continue }
+            found.insert(revision, b * 4294967296 + r)
+            revisions.push(revision)
+        }
+    }
+    revisions.sort_u64()
+    for revision in revisions {
+        let place = found.lookup(revision) ?? 0
+        let sb = place / 4294967296
+        let r = place % 4294967296
+        let name = branch_name(state, sb)
+        let made = store.numbers.index_of_slice_opt(name.view_of()).is_none()
+        let b = arm(name.view_of(), mut store)
+        if made {
+            // A fork: the child sees what its parent does.
+            let above = branch_name(state, state.branches[sb].parent)
+            let p = arm(above.view_of(), mut store)
+            need(p != b && store.lines[p].log.len() > 1)?
+            store.lines[b].parent = p + 1
+            store.lines[b].base = store.lines[p].log[store.lines[p].log.len() - 2]
+            store.lines[b].words = store.lines[p].words
+            store.lines[b].length = store.lines[p].length
+            store.lines[b].count = store.lines[p].count
+            for i in 0..store.lines[p].pages.len() {
+                let page = store.lines[p].pages[i]
+                if page > 0 { store.users[page - 1] += 1 }
+                store.lines[b].pages.push(page)
+            }
+            logged(b, revision, mut store)
+            continue
+        }
+        // Keys are taken in the order of their names.
+        let order: Vec<u64> = []
+        for k in 0..state.history[sb][r].keyed.len() { order.push(k) }
+        order.sort_by { x, y => state.names[state.history[sb][r].keyed[x].slot].view_of().cmp(
+            state.names[state.history[sb][r].keyed[y].slot].view_of()) }
+        let added: Set<u64> = Set.new()
+        for k in order {
+            let n = state.history[sb][r].keyed[k].n
+            if n > 0 { added.insert(n) }
+        }
+        let removed: Vec<u64> = []
+        for n in state.history[sb][r].toggled {
+            if !added.contains(n) { removed.push(n) }
+        }
+        removed.sort_u64()
+        for n in removed {
+            flip(b, n, false, mut store)
+            store.lines[b].changes.push(n | 2147483648)
+        }
+        for k in order {
+            let slot = state.history[sb][r].keyed[k].slot
+            let n = state.history[sb][r].keyed[k].n
+            set_version(b, slot, revision, public(state, n), mut store)
+            if n > 0 {
+                flip(b, n, true, mut store)
+                store.lines[b].changes.push(n)
+            }
+        }
+        logged(b, revision, mut store)
+    }
+}
+
+fn branch_name(state: State, b: u64) -> Vec<u8> {
+    if b == 0 { [109u8, 97, 105, 110] } else { state.branches[b].name.clone() }
+}
+
+fn doc_rows(s: [u8], state: State, mut strings: std.bytes.Bytes, mut out: Parts) needs { std.os.FdAtSys } {
+    let docs = std.bytes.Bytes.new()
+    let pool = std.bytes.Bytes.new()
+    let children = std.bytes.Bytes.new()
+    for i in 0..state.public.len() {
+        let value = state.docs[i]
+        let id = state.public[i]
+        docs.push_u64_le(value.start)
+        put_u32(value.end - value.start, mut docs)
+        put_u32(crc(s[value.start..value.end]), mut docs)
+        put_u32(id, mut docs)
+        put_u32(state.identity[i], mut docs)
+        let slot = state.owners[i]
+        let at = strings.len()
+        strings.push_bytes(state.names[slot].view_of())
+        put_u32(state.names[slot].len(), mut docs)
+        put_u32(pool.len() / 4, mut docs)
+        docs.push_u64_le(at)
+        put_u32(state.inputs[i].len(), mut docs)
+        put_u32(children.len() / 4, mut docs)
+        for n in state.inputs[i] { put_u32(public(state, n), mut pool) }
+        for n in state.children[i] { put_u32(public(state, n), mut children) }
+    }
+    part(DOCS, docs.view_of(), mut out)
+    part(INPUTS, pool.view_of(), mut out)
+    part(CHILDREN, children.view_of(), mut out)
+}
+
+// The words in the order Index::each lists them: the image's, then the new ones
+// as the Store's map of words touched since would.
+fn word_order(s: [u8], state: State, corpus: Corpus, locale: u64) -> Vec<Vec<u8>> needs { Clib } {
+    if corpus.base_terms == 0 {
+        let words: Vec<Vec<u8>> = []
+        let names = corpus.terms.keys_view()
+        for i in platform_stem_order(names) { words.push(names[i].clone()) }
+        return words
+    }
+    let touched: Set<Vec<u8>> = Set.new()
+    let listed: Vec<Vec<u8>> = []
+    for doc in row_count(corpus.image, DOCS, DOC_ROW)..state.docs.len() {
+        let value = state.docs[doc]
+        for word in tokenize(s[value.start..value.end], locale) {
+            if !touched.contains(word) {
+                touched.insert(word.clone())
+                listed.push(word.clone())
+            }
+        }
+    }
+    let words: Vec<Vec<u8>> = []
+    for i in platform_stem_order(listed.view_of()) {
+        if base_term(corpus, listed[i].view_of()).is_none() { words.push(listed[i].clone()) }
+    }
+    words
+}
+
+fn put_block(mask: u64, index: u64, at: u64, mut out: Parts) needs { std.os.FdAtSys } {
+    out.buffer.push_u64_le(mask)
+    put_u32(index, mut out.buffer)
+    put_u32(at, mut out.buffer)
+    if out.buffer.len() == CHUNK { drain(mut out) }
+}
+
+// Index::save: the postings of every word, and the words of every stem.
+fn index_parts(s: [u8], state: State, corpus: Corpus, locale: u64, mut strings: std.bytes.Bytes, mut out: Parts) needs { std.os.FdAtSys, Clib } fails { Refusal } {
+    let terms = std.bytes.Bytes.new()
+    let blocks = 0u64
+    open_part(mut out)
+    let narrow = std.bytes.Bytes.new()
+    let wide = std.bytes.Bytes.new()
+    let hashes: Vec<u64> = []
+    let stems: Map<Vec<u8>, u64> = Map.new()
+    let members: Vec<Vec<u64>> = []
+    let fresh = word_order(s, state, corpus, locale)
+    let held = corpus.base_terms
+    for row in 0..held + fresh.len() {
+        let word: Vec<u8> = []
+        let stem: Vec<u8> = []
+        let t = row
+        if row < held {
+            let base = corpus.held.view_of()
+            let name = named(base, corpus.image, base[corpus.image.parts[TERMS].start + row * TERM_ROW..corpus.image.parts[TERMS].start + (row + 1) * TERM_ROW], 0)?
+            word = base[name.start..name.end].to_vec()
+            stem = porter(word.clone())
+        } else {
+            word = fresh[row - held].clone()
+            t = corpus.terms.lookup(word.clone()) ?? 0
+            stem = corpus.stemmed[t - held].clone()
+        }
+        let postings: Vec<Posting> = []
+        each_posting(corpus, t) { doc, count => postings.push(Posting { doc, count }) }
+        let large = false
+        for p in postings { if p.count > 255 { large = true } }
+        put_str(word.view_of(), 0, mut strings, mut terms)
+        terms.push_u64_le(blocks)
+        terms.push_u64_le(if large { wide.len() / 4 } else { narrow.len() })
+        let first = blocks
+        let mask = 0u64
+        let index = 0u64
+        let at = 0u64
+        for n in 0..postings.len() {
+            let id = postings[n].doc + 1
+            if mask != 0 && index != id / 64 {
+                put_block(mask, index, at, mut out)
+                blocks += 1
+                mask = 0
+            }
+            if mask == 0 {
+                index = id / 64
+                at = n
+            }
+            mask |= 1u64 << (id % 64).to_u32()
+            if large { put_u32(postings[n].count, mut wide) } else { narrow.push_byte(postings[n].count.to_u8()) }
+        }
+        if mask != 0 {
+            put_block(mask, index, at, mut out)
+            blocks += 1
+        }
+        put_u32(blocks - first, mut terms)
+        put_u32(if large { 1u64 } else { 0 }, mut terms)
+        hashes.push(image_hash(word.view_of(), 0))
+        let f = stems.lookup(stem.clone()) ?? members.len()
+        if f == members.len() {
+            stems.insert(move stem, f)
+            members.push([])
+        }
+        members[f].push(row)
+    }
+    close_part(BLOCKS, mut out)
+    part(NARROW, narrow.view_of(), mut out)
+    part(WIDE, wide.view_of(), mut out)
+    part(TERM_SLOTS, slot_table(hashes.view_of()).view_of(), mut out)
+    part(TERMS, terms.view_of(), mut out)
+    let forms = std.bytes.Bytes.new()
+    let listed = std.bytes.Bytes.new()
+    let form_hashes: Vec<u64> = []
+    let names = stems.keys_view()
+    let order: Vec<u64> = []
+    for i in 0..names.len() { order.push(i) }
+    order.sort_by { a, b => names[a].view_of().cmp(names[b].view_of()) }
+    for i in order {
+        let f = stems.values_view()[i]
+        put_str(names[i].view_of(), 0, mut strings, mut forms)
+        forms.push_u64_le(listed.len() / 4)
+        put_u32(members[f].len(), mut forms)
+        put_u32(0, mut forms)
+        for row in members[f] { put_u32(row, mut listed) }
+        form_hashes.push(image_hash(names[i].view_of(), 0))
+    }
+    part(FORM_SLOTS, slot_table(form_hashes.view_of()).view_of(), mut out)
+    part(FORMS, forms.view_of(), mut out)
+    part(FORM_TERMS, listed.view_of(), mut out)
+    let lengths = std.bytes.Bytes.new()
+    put_u32(0, mut lengths)
+    for length in corpus.lengths { put_u32(length, mut lengths) }
+    part(LENGTHS, lengths.view_of(), mut out)
+}
+
+fn vector_parts(s: [u8], state: State, corpus: Corpus, mut out: Parts) needs { std.os.FdAtSys, Clib } fails { Refusal } {
+    let added = collect(s, state)?
+    let held = corpus.held.view_of()
+    let image = corpus.image
+    let old = corpus.held.len() > 0
+    open_part(mut out)
+    if old { add_bytes(held[image.parts[VECTORS].start..image.parts[VECTORS].end], mut out) }
+    for x in added.bytes {
+        out.buffer.push_byte((x.to_i32() & 255).to_u8())
+        if out.buffer.len() == CHUNK { drain(mut out) }
+    }
+    close_part(VECTORS, mut out)
+    let ordinals = std.bytes.Bytes.new()
+    for doc in added.docs { put_u32(doc + 1, mut ordinals) }
+    open_part(mut out)
+    if old { add_bytes(held[image.parts[ORDINALS].start..image.parts[ORDINALS].end], mut out) }
+    add_bytes(ordinals.view_of(), mut out)
+    close_part(ORDINALS, mut out)
+    let inverses = std.bytes.Bytes.new()
+    for x in added.inverses { inverses.push_u32_le(std.f32.to_bits(x)) }
+    open_part(mut out)
+    if old { add_bytes(held[image.parts[INVERSES].start..image.parts[INVERSES].end], mut out) }
+    add_bytes(inverses.view_of(), mut out)
+    close_part(INVERSES, mut out)
+}
+
+fn branch_parts(state: State, store: Store, mut strings: std.bytes.Bytes, mut out: Parts) needs { std.os.FdAtSys, Clib } fails { Refusal } {
+    let table = std.bytes.Bytes.new()
+    let log = std.bytes.Bytes.new()
+    let changes = std.bytes.Bytes.new()
+    let directory = std.bytes.Bytes.new()
+    let pages = std.bytes.Bytes.new()
+    let keys = std.bytes.Bytes.new()
+    let history = std.bytes.Bytes.new()
+    let hashes: Vec<u64> = []
+    // The number each shared page is written under.
+    let shared: Vec<u64> = []
+    for _i in 0..store.users.len() { shared.push(0) }
+    let written = 0u64
+    for b in 0..store.lines.len() {
+        put_str(store.names[b].view_of(), 0, mut strings, mut table)
+        table.push_u64_le(store.lines[b].base)
+        table.push_u64_le(log.len() / 16)
+        table.push_u64_le(changes.len() / 4)
+        table.push_u64_le(store.lines[b].log.len() / 2)
+        table.push_u64_le(store.lines[b].changes.len())
+        table.push_u64_le(directory.len() / 4)
+        table.push_u64_le(store.lines[b].pages.len())
+        table.push_u64_le(store.lines[b].words)
+        table.push_u64_le(store.lines[b].length)
+        for x in store.lines[b].log { log.push_u64_le(x) }
+        for x in store.lines[b].changes { put_u32(x, mut changes) }
+        for page in store.lines[b].pages {
+            let at = 0u64
+            if page > 0 {
+                if shared[page - 1] == 0 {
+                    written += 1
+                    shared[page - 1] = written
+                    for i in 0..32u64 { pages.push_u64_le(store.bits[(page - 1) * 32 + i]) }
+                }
+                at = shared[page - 1]
+            }
+            put_u32(at, mut directory)
+        }
+        let first = keys.len() / 32
+        // Keys an image holds come first, then those new since, in map order.
+        let names: Vec<Vec<u8>> = []
+        for slot in store.lines[b].keys.keys_view() { names.push(state.names[slot].clone()) }
+        let slots: Vec<u64> = []
+        let olds = store.lines[b].old.keys_view()
+        for slot in olds { slots.push(slot) }
+        let kept = slots.len()
+        for i in platform_stem_order(names.view_of()) {
+            let slot = store.lines[b].keys.keys_view()[i]
+            if !store.lines[b].old.contains(slot) { slots.push(slot) }
+        }
+        for k in 0..slots.len() {
+            let slot = slots[k]
+            let name: view [u8] = state.names[slot].view_of()
+            put_str(name, 0, mut strings, mut keys)
+            keys.push_u64_le(history.len() / 16)
+            let count = 0u64
+            let lists: Vec<u64> = []
+            if k < kept { lists.push(store.lines[b].old.lookup(slot) ?? 0) }
+            if store.lines[b].keys.lookup(slot) is .Some(v) { lists.push(v) }
+            for v in lists {
+                for i in 0..store.versions[v].len() / 2 {
+                    history.push_u64_le(store.versions[v][2 * i])
+                    put_u32(store.versions[v][2 * i + 1], mut history)
+                    put_u32(0, mut history)
+                    count += 1
+                }
+            }
+            put_u32(count, mut keys)
+            put_u32(b, mut keys)
+            hashes.push(image_hash(name, b))
+        }
+        table.push_u64_le(first)
+        table.push_u64_le(keys.len() / 32 - first)
+        put_u32(store.lines[b].parent, mut table)
+        let sb = state.branch_names.index_of_slice_opt(store.names[b].view_of())
+        need(sb.is_some())?
+        let merged = state.branches[state.branch_names.values_view()[sb ?? 0]].merged
+        put_u32(if merged { 1u64 } else { 0 }, mut table)
+        put_u32(store.lines[b].count, mut table)
+        put_u32(0, mut table)
+    }
+    part(BRANCHES, table.view_of(), mut out)
+    part(LOG, log.view_of(), mut out)
+    part(CHANGES, changes.view_of(), mut out)
+    part(DIRECTORY, directory.view_of(), mut out)
+    part(PAGES, pages.view_of(), mut out)
+    part(KEY_SLOTS, slot_table(hashes.view_of()).view_of(), mut out)
+    part(KEYS, keys.view_of(), mut out)
+    part(HISTORY, history.view_of(), mut out)
+}
+
+// A session as all_sessions lists it: those of branches, and those a compacted
+// file saved for a branch not made yet.
+struct Person { branch: Vec<u8>, agent: Vec<u8>, receipt: u64, slots: Vec<u64>, ids: Vec<u64> }
+
+fn people(state: State) -> Vec<Person> {
+    let out: Vec<Person> = []
+    for b in 0..state.branches.len() {
+        let agents = state.branches[b].agents.keys_view()
+        for a in 0..agents.len() {
+            let who = state.branches[b].agents.values_view()[a]
+            let person = Person { branch: branch_name(state, b), agent: agents[a].clone(), receipt: state.receipts[who], slots: [], ids: [] }
+            for slot in state.seen[who].keys_view() {
+                person.slots.push(slot)
+                person.ids.push(state.seen[who].lookup(slot) ?? 0)
+            }
+            out.push(move person)
+        }
+    }
+    for k in 0..state.saved.len() {
+        if state.branch_names.index_of_slice_opt(state.saved[k].branch.view_of()).is_some() { continue }
+        let person = Person { branch: state.saved[k].branch.clone(), agent: state.saved[k].agent.clone(), receipt: state.saved[k].receipt, slots: [], ids: [] }
+        for m in 0..state.saved[k].keys.len() {
+            person.slots.push(state.saved[k].keys[m])
+            person.ids.push(state.saved[k].ids[m])
+        }
+        out.push(move person)
+    }
+    out
+}
+
+fn session_parts(state: State, mut strings: std.bytes.Bytes, mut out: Parts) needs { std.os.FdAtSys } {
+    let rows = std.bytes.Bytes.new()
+    let seen = std.bytes.Bytes.new()
+    let all = people(state)
+    let order: Vec<u64> = []
+    for i in 0..all.len() { order.push(i) }
+    order.sort_by { a, b => match all[a].branch.view_of().cmp(all[b].branch.view_of()) {
+        Ordering.Equal => all[a].agent.view_of().cmp(all[b].agent.view_of()),
+        other => other,
+    } }
+    for p in order {
+        put_str(all[p].branch.view_of(), 0, mut strings, mut rows)
+        put_str(all[p].agent.view_of(), 0, mut strings, mut rows)
+        rows.push_u64_le(all[p].receipt)
+        rows.push_u64_le(seen.len() / 16)
+        rows.push_u64_le(all[p].slots.len())
+        let keys: Vec<u64> = []
+        for i in 0..all[p].slots.len() { keys.push(i) }
+        keys.sort_by { a, b => state.names[all[p].slots[a]].view_of().cmp(state.names[all[p].slots[b]].view_of()) }
+        for i in keys { put_str(state.names[all[p].slots[i]].view_of(), all[p].ids[i], mut strings, mut seen) }
+    }
+    part(SESSIONS, rows.view_of(), mut out)
+    part(SEEN, seen.view_of(), mut out)
+}
+
+fn request_parts(s: [u8], state: State, corpus: Corpus, mut strings: std.bytes.Bytes, mut out: Parts) needs { std.os.FdAtSys, Clib } {
+    let rows = std.bytes.Bytes.new()
+    let ids = std.bytes.Bytes.new()
+    let hashes: Vec<u64> = []
+    let names = state.requests.keys_view()
+    // Those of an image stay in its order. The rest come as the Store's map
+    // lists them.
+    let held = if corpus.held.len() > 0 { row_count(corpus.image, REQUESTS, 56) } else { 0 }
+    let order: Vec<u64> = []
+    for i in 0..held { order.push(i) }
+    for i in platform_stem_order(names[held..names.len()]) { order.push(held + i) }
+    for i in order {
+        let done = state.requests.values_view()[i]
+        put_str(names[i].view_of(), 0, mut strings, mut rows)
+        rows.push_u64_le(done.revision)
+        rows.push_u64_le(done.body.start)
+        rows.push_u64_le(done.body.end - done.body.start)
+        rows.push_u64_le(ids.len() / 4)
+        put_u32(done.ids.len(), mut rows)
+        put_u32(crc(s[done.body.start..done.body.end]), mut rows)
+        for id in done.ids { put_u32(id, mut ids) }
+        hashes.push(image_hash(names[i].view_of(), 0))
+    }
+    part(REQUEST_SLOTS, slot_table(hashes.view_of()).view_of(), mut out)
+    part(REQUESTS, rows.view_of(), mut out)
+    part(REQUEST_IDS, ids.view_of(), mut out)
+}
+
+fn work_parts(state: State, corpus: Corpus, cut: u64, mut strings: std.bytes.Bytes, mut out: Parts) needs { std.os.FdAtSys, Clib } fails { Refusal } {
+    let events = std.bytes.Bytes.new()
+    let members = std.bytes.Bytes.new()
+    // Each identity's first known key, in the order the Store's map takes them.
+    let ids: Vec<u64> = []
+    let keys: Vec<Vec<u8>> = []
+    let known: Set<u64> = Set.new()
+    if corpus.held.len() > 0 {
+        let base = corpus.held.view_of()
+        for i in 0..row_count(corpus.image, WORK_KEYS, 16) {
+            let at = corpus.image.parts[WORK_KEYS].start + i * 16
+            let row = base[at..at + 16]
+            let name = named(base, corpus.image, row, 0)?
+            if known.insert(half(row, 12)) {
+                ids.push(half(row, 12))
+                keys.push(base[name.start..name.end].to_vec())
+            }
+        }
+    }
+    for e in 0..state.actions.len() {
+        events.push_u64_le(state.actions[e].revision)
+        events.push_u64_le(members.len() / 4)
+        events.push_u64_le(state.actions[e].members.len())
+        for m in 0..state.actions[e].members.len() {
+            let member = state.actions[e].members[m]
+            put_u32(member.identity, mut members)
+            if state.actions[e].revision > cut || corpus.held.len() == 0 {
+                if known.insert(member.identity) {
+                    ids.push(member.identity)
+                    keys.push(state.names[member.slot].clone())
+                }
+            }
+        }
+    }
+    let names = std.bytes.Bytes.new()
+    for i in platform_id_order(ids.view_of()) { put_str(keys[i].view_of(), ids[i], mut strings, mut names) }
+    part(EVENTS, events.view_of(), mut out)
+    part(MEMBERS, members.view_of(), mut out)
+    part(WORK_KEYS, names.view_of(), mut out)
+}
+
+// When C++ would write an image: what was replayed, with the marks its header
+// holds. An image is the base, or a compacted file's first frame, or nothing.
+struct Due { marks: Marks, cut: u64, imaged: bool, snapshot: bool }
+
+fn due(s: [u8], end: u64, revision: u64, corpus: Corpus) -> Option<Due> {
+    let imaged = corpus.held.len() > 0
+    let snapshot = !imaged && s[7] == '2'
+    let cut = if imaged { corpus.image.sequence } else if snapshot { word(s, 8) } else { 0 }
+    let marks = Marks { at: [], sum: [], last_at: 0, last_sum: 0, seen: 0, stride: 1 }
+    let at = 8u64
+    if imaged {
+        let base = corpus.held.view_of()
+        for i in 0..long(base, 72) { mark(long(base, 80 + i * 16), long(base, 88 + i * 16), mut marks) }
+        at = corpus.image.end
+    }
+    // Commands replayed now: every revision, or those past the image.
+    let replayed = revision - if imaged { cut } else { 0 }
+    while at < end {
+        mark(at, crc(s[at..at + 32]), mut marks)
+        let n = word(s, at + 8)
+        let magic = if n >= 8 { word(s, at + 32) } else { 0 }
+        if imaged && (magic == 3544385890871889744 || magic == 3616443484909817680) { replayed -= 1 }
+        at += 40 + n
+    }
+    let limit = std.num.clamp((revision - replayed) / 16, 256, 2048)
+    if replayed < limit { return .None }
+    .Some(Due { marks, cut, imaged, snapshot })
+}
+
+// The branches as the Store holds them, needed only for their own parts.
+fn branches_of(s: [u8], state: State, corpus: Corpus, cut: u64, imaged: bool, snapshot: bool) -> Store fails { Refusal } {
+    let store = Store { names: [], numbers: Map.new(), lines: [], bits: [], users: [], versions: [], lengths: [] }
+    for length in corpus.lengths { store.lengths.push(length) }
+    need(store.lengths.len() == state.docs.len())?
+    if imaged {
+        from_image(corpus.held.view_of(), corpus.image, state, mut store)?
+    } else {
+        let main = arm(bytes("main").view_of(), mut store)
+        if snapshot { from_snapshot(s, 40, base_end(s)?, state, mut store)? }
+        else {
+            logged(main, 0, mut store)
+        }
+    }
+    replayed_rows(state, cut, mut store)?
+    store
+}
+
+// Write every part to the file and return the header: its 1128 bytes.
+fn write_parts(s: [u8], end: u64, revision: u64, state: State, corpus: Corpus, locale: u64, due: Due, mut out: Parts)
+    -> std.bytes.Bytes needs { Clib, std.os.FdAtSys } fails { Refusal }
+{
+    let strings = std.bytes.Bytes.new()
+    strings.push_bytes(state.model.view_of())
+    doc_rows(s, state, mut strings, mut out)
+    index_parts(s, state, corpus, locale, mut strings, mut out)?
+    vector_parts(s, state, corpus, mut out)?
+    branch_parts(state, branches_of(s, state, corpus, due.cut, due.imaged, due.snapshot)?, mut strings, mut out)?
+    session_parts(state, mut strings, mut out)
+    request_parts(s, state, corpus, mut strings, mut out)
+    work_parts(state, corpus, due.cut, mut strings, mut out)?
+    part(STRINGS, strings.view_of(), mut out)
+
+    let header = std.bytes.Bytes.new()
+    header.push_str("TRIX0002")
+    header.push_u64_le(4096 + out.at)
+    header.push_u64_le(end)
+    header.push_u64_le(revision)
+    header.push_u64_le(state.floor)
+    put_u32(state.high, mut header)
+    put_u32(state.dimension, mut header)
+    put_u32(state.checkpointed, mut header)
+    put_u32(0, mut header)
+    header.push_u64_le(0)
+    put_u32(state.model.len(), mut header)
+    put_u32(0, mut header)
+    header.push_u64_le(due.marks.at.len() + 1)
+    for i in 0..17u64 {
+        let used = i <= due.marks.at.len()
+        let last = i == due.marks.at.len()
+        header.push_u64_le(if last { due.marks.last_at } else if used { due.marks.at[i] } else { 0 })
+        header.push_u64_le(if last { due.marks.last_sum } else if used { due.marks.sum[i] } else { 0 })
+    }
+    for x in out.table { header.push_u64_le(x) }
+    let whole: Vec<u8> = []
+    for x in header.view_of() { whole.push(x) }
+    for _i in 0..8u64 { whole.push(0) }
+    header.push_u64_le(crc(whole.view_of()))
+    header
+}
+
+// Pay for a new image when the next session would replay enough to notice, as
+// the Store does when it opens. The file is written aside, flushed and renamed
+// over the old image, and only while the journal it was made from still has its
+// name. Nothing here matters to the answer of the command that asked.
+fn save_image(path: [u8], journal: i32, s: [u8], end: u64, revision: u64, state: State, corpus: Corpus, locale: u64) needs { Clib, std.os.FdAtSys, std.os.Libc, std.sys.FsSys, std.mem.Arena } {
+    let .Some(wanted) = due(s, end, revision, corpus) else { return }
+    let name: Vec<u8> = path.to_vec()
+    for c in bytes("-index") { name.push(c) }
+    let temp: Vec<u8> = name.clone()
+    temp.push('.')
+    let clock = Time { seconds: 0, nanoseconds: 0 }
+    Clib.clock_gettime(if std.os.target() is .MacOs { 6 } else { 1 }, mut clock)
+    let seed = std.u64.wrapping_mul((std.i64.cast_unsigned(clock.seconds) ^ (std.i64.cast_unsigned(clock.nanoseconds) << 20)) ^ (journal.to_u64() << 50), 0x9E3779B97F4A7C15u64)
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    let stem = temp.len()
+    let fd = -1
+    let made_temp = false
+    try {
+        let c_name = std.ffi.CStr.from_bytes(name.view_of())?
+        for attempt in 0..100u64 {
+            temp.truncate(stem)
+            let x = std.u64.wrapping_mul(std.u64.wrapping_add(seed, attempt), 0xD6E8FEB86659FD93u64)
+            for _i in 0..6 {
+                temp.push(letters.byte(x % 62))
+                x /= 62
+            }
+            try {
+                fd = open_at(std.os.AT_FDCWD, temp.view_of(), std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | platform_no_follow())?
+                made_temp = true
+            } catch {
+                std.os.Errno { code } => { if code != 17 { fail std.os.Errno { code } } } // EEXIST
+                _ => ?,
+            }
+            if made_temp { break }
+        }
+        if made_temp {
+            let c_temp = std.ffi.CStr.from_bytes(temp.view_of())?
+            let out = Parts {
+                fd, at: 0, buffer: std.bytes.Bytes.with_capacity(CHUNK), sums: std.bytes.Bytes.new(), start: 0,
+                table: [], failed: false,
+            }
+            for _i in 0..PARTS * 3 { out.table.push(0) }
+            let header = write_parts(s, end, revision, state, corpus, locale, wanted, mut out)?
+            if !out.failed {
+                write_at(fd, header.view_of(), 0)?
+                cut(fd, 4096 + out.at)?
+                flush_file(fd)?
+                lock(journal, 1)? // LOCK_SH
+                let mine = std.sys.zero_stat()
+                let now = std.sys.zero_stat()
+                let same = false
+                try {
+                    std.os.FdAtSys.fstat(journal, mut mine)?
+                    let c_journal = std.ffi.CStr.from_bytes(path)?
+                    std.os.FdAtSys.fstatat(std.os.AT_FDCWD, c_journal, mut now, std.os.AT_SYMLINK_NOFOLLOW)?
+                    same = std.sys.stat_dev(mine) == std.sys.stat_dev(now) && std.sys.stat_ino(mine) == std.sys.stat_ino(now)
+                } catch {
+                    std.os.Errno { .. } => {}
+                    std.Malformed { .. } => {}
+                }
+                if same && Clib.rename(c_temp, c_name) == 0 { made_temp = false }
+                lock(journal, 8)?
+            }
+        }
+    } catch {
+        std.os.Errno { .. } => {}
+        std.Malformed { .. } => {}
+        Refusal.Invalid | Refusal.Unsupported => {}
+        Denied.Usage | Denied.Path | Denied.Reused | Denied.Expired | Denied.Damaged | Denied.Short | Denied.Refused(_) => {}
+    }
+    if fd >= 0 { close(fd) }
+    if made_temp {
+        try {
+            let c_temp = std.ffi.CStr.from_bytes(temp.view_of())?
+            let _gone = Clib.unlink(c_temp)
+        } catch {
+            std.Malformed { .. } => {}
+        }
+    }
+}

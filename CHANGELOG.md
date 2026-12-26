@@ -3,10 +3,55 @@
 ## Unreleased
 
 ### Added
-- **Memory that takes things back (native store).** A briefing tracks what one agent was told and corrects it when a fact is replaced, disputed, or pulled out from under a conclusion. Guarded writes refuse to commit on a retracted premise or over a value the agent has not seen, across processes. `rewind` reopens memory as it stood at any earlier commit, with its original ranking. Run `teresis mmap serve` to share one `.teresis` file between MCP agents. See [Briefings](docs/mmap-engine.md#briefings-memory-that-takes-things-back).
-- **Opt-in C++ mmap v1 engine.** Compatible Linux wheels include the C++20 extension for `teresis mmap` and the Python `MmapStore` API. Source builds can opt in with `TERESIS_BUILD_MMAP=1`; SQLite remains the default. The separate episodic v2 engine is experimental and Python-only.
+- `AgentStore.context` returns text for a model to answer from: the best 10 results whole, then only the user's words from results 11 to 60. On LongMemEval_s it answered 464 of 500 questions correctly instead of 438, with the same number of input tokens. The settings were chosen on the same questions. `memory_context` offers it over MCP, in `teresis agent` and `teresis-agent`. [Guide](docs/agent-engine.md#give-a-model-more-to-answer-from).
+
+### Fixed
+- A compacted `.agent` file that was altered and given valid checksums could crash the engine on open. A key with no history, or with another key's record, is now refused as a damaged journal.
+
+## [v0.8.5](https://github.com/raitoxlol/teresis/releases/tag/v0.8.5) (2026-12-23)
+
+### Fixed
+- **Hermes checkpoint privacy.** The original checkpoint option again saves counts and session metadata only. Saving messages requires a [separate opt-in](docs/guide.md#upgrading-hermes-checkpoints-to-085). Existing records stay in place.
+- **Past sessions.** Recall follows replacement decisions across pages. A successful sync retires deleted and rewound quotes. Unavailable sources keep their last snapshot. See [past sessions](docs/past-sessions.md).
+
+## [v0.8.4](https://github.com/raitoxlol/teresis/releases/tag/v0.8.4) (2026-12-23)
+
+### Added
+- **Agent memory without Python.** `teresis-agent` is the `teresis agent` MCP server as one small program. It gives the same replies, applies the same safety checks and shares the same files. Download it for Linux or Apple Silicon from the release, or build it from source. [Guide](docs/agent-engine.md#run-it-without-python).
+
+## [v0.8.3](https://github.com/raitoxlol/teresis/releases/tag/v0.8.3) (2026-12-23)
+
+### Added
+- **Models for agent recall.** `teresis agent-models` downloads small, checksummed models, about 240 MB. The engine runs them itself. Use them with `teresis agent --models`, or pass `embedder=` and `reader=` to `AgentStore`. [Guide](docs/agent-engine.md#use-the-built-in-models).
+
+### Changed
+- **Agent recall ranks differently.** With an embedder or a reader, `AgentStore.recall` and `memory_find` combine words and meaning in a new way. Keys such as `chat/7:12` and `chat/7:13` form a thread, and live neighbors inform each other. A reader can reread the best 20. `search` results are unchanged. The reader did not help on SciFact and NFCorpus. [Method and measurements](bench/agent_recall.md).
+- **Agent sessions open in milliseconds.** The `.agent` engine keeps a derived `-index` file that every process maps. At 250,000 memories an open drops from about 5 s to 11–18 ms, and memory per process from about 1.2 GB to 61 MB. Rankings are unchanged. The first open after enough new writes builds the file and takes slightly longer than before. [Measurements and limits](bench/agent_fleet.md).
+- `AgentStore.recall` with an embedder or a reader can give fifth place to the next numbered line in a top result's thread, if it already ranks in the best 20. On the tuning half of LoCoMo, questions with every needed line in the top five rose from 62.11% to 64.21% with the reader. `search` is unchanged. [Numbers and limits](bench/agent_recall_multi.md).
+- `AgentStore.recall` no longer lets several long messages from one conversation fill the top places. On LongMemEval, that had left out other conversations a question needed. [Numbers and limits](bench/agent_recall_multi.md#one-conversation-must-not-fill-every-place).
+- `AgentStore.recall` no longer pushes out a long answer because its question was found too. On 100 ShareGPT questions the answer is in the first eight results for 95% instead of 79%. Other sets barely moved. [Numbers and limits](bench/agent_recall_multi.md#an-answer-next-to-its-question).
+- **Agent memory finds Chinese and Japanese.** The `.agent` engine splits them into pairs of characters, and the English built-in models no longer reorder such questions. The answer is in the first eight results for 52% instead of 24.5% of 200 Chinese questions, and 58% instead of 37% of 200 Japanese ones. Existing files convert when opened. [Numbers and limits](bench/agent_chinese_japanese.md).
+- The built-in models run about four times as fast on x86 with AVX-512 and about three times with AVX2, with the same results bit for bit. That makes room for a better default reader. `teresis agent --models --fast` uses the smaller one. [Measurements](bench/agent_recall.md#the-readers).
+- Threads sharing one `AgentStore` share flushes. 32 concurrent writers go from about 157 to 2,400 durable writes per second. Upgrade every process using a file first: 0.8.0 refuses a journal that contains a shared flush.
+- `AgentStore.index()` refreshes the open index at a time you choose. `AgentStore.verify()` replays and checks the whole journal.
+
+### Fixed
+- Agents that keep searching no longer starve one that saves through the same `AgentStore`.
+- Opening an `AgentStore` while other processes compact it no longer fails with `journal replaced, reopen store`.
+
+## [v0.8.0](https://github.com/raitoxlol/teresis/releases/tag/v0.8.0) (2026-12-20)
+
+### Added
+- **Native wheels.** CPython 3.10–3.14 wheels for Linux x86_64 and aarch64 and macOS arm64 include the C++20 extension. SQLite remains the default. Use `teresis mmap` or Python’s `MmapStore` to open a separate `.teresis` file. Source builds can opt in with `TERESIS_BUILD_MMAP=1`.
+- **[Agent memory](docs/agent-engine.md).** The opt-in `teresis agent` MCP server keeps branch-local recall and durable read receipts in a separate `.agent` journal. Working-set prediction suggests facts an agent may need together. Suggestions alone do not create read receipts.
+- **[Briefings and guarded writes](docs/mmap-engine.md#briefings-memory-that-takes-things-back).** A briefing tells an agent when a fact it saw changes or a conclusion loses support. Guarded writes reject retracted premises and unseen changes, even across processes. Use `rewind` to read an earlier commit with its original ranking or `teresis mmap serve` to share one file over MCP.
+- **[Single-fact lookups](docs/mmap-engine.md#experimental-single-fact-reader).** Python callers can use the experimental `FactReader` with a local verifier to return a record ID or abstain when the evidence is weak.
+- **[Long-horizon benchmarks](bench/memory_reliability.md).** Synthetic histories test recall and evidence over a simulated year. Separate process-crash tests check native recovery.
 - **Resume from transcripts.** `teresis sessions recall --project "$PWD"` and `memory_sessions` with `op=recall` return recent requests and replies. Ask a question to include nearby turns and later mentions of the same ticket or file in another agent's session. Every quote has a message reference.
 - **Past sessions.** `teresis sessions sync` indexes the Claude Code, Codex and Hermes sessions already on this machine into the same local memory file. Only what you and the assistant wrote is kept — no tool output and no hidden instructions — secrets are redacted, the transcripts and the Hermes database are never changed and nothing leaves the machine. Agents search with `memory_sessions` and open the conversation around a hit; named clients need a read grant on `sessions`. Studio's Sessions page searches and shows the conversations, and its button runs the same sync. After the first sync, the `memory_sessions` tool and Studio's Sessions page pick up new sessions by themselves, at most once a minute. When saved memory has no answer, `ask` points to matching past sessions.
+
+### Changed
+- Native mmap v1 batches vector scoring with SIMD, uses a striped reader-writer lock for concurrent reads and packs postings and visibility data into the `TRSREAD3` checkpoint layout.
 
 ## [v0.7.0](https://github.com/raitoxlol/teresis/releases/tag/v0.7.0) (2026-12-13)
 

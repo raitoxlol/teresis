@@ -20,19 +20,20 @@ if (!process.argv[2]) {
 }
 await page.goto(base, {waitUntil: 'networkidle'});
 await page.addStyleTag({content: `
-  :root{--nav:0px;--padt:44px;--padb:0px}
-  header.nav,.hero__lead,.hero .btn-row,.meadow-pause,.meadow-plant,.season{display:none}
-  .hero h1{margin-top:40px;font-size:124px}
-  .og-lockup{height:38px;width:auto;margin-inline:auto}
+  :root{--nav:0px}
+  header.nav,.garland,.opening__side,.opening__controls{display:none!important}
+  main>section.opening{min-height:0}
+  .opening__agent{margin-top:0!important;top:44px;font-size:112px}
+  .og-lockup{position:absolute;z-index:3;top:52px;right:64px;height:40px;width:auto}
 `});
 await page.evaluate((src) => {
   const logo = new Image();
   logo.src = src;
   logo.className = 'og-lockup';
-  document.querySelector('.hero h1').before(logo);
+  document.querySelector('.opening').append(logo);
 }, `${base}logos/teresis-lockup.svg`);
 await page.waitForTimeout(1500);
-const winter = await page.locator('.hero[data-winter]').count();
+const winter = await page.locator('.opening[data-winter]').count();
 await page.screenshot({path: resolve(import.meta.dirname, winter ? '../../public/og-winter.png' : '../../public/og-card.png')});
 if (winter) {
   const poster = await page.evaluate(async (base) => {

@@ -45,6 +45,43 @@ Sync before relying on a replayed result. These guarantees cover journal
 commits. Sending a message, running a deployment or calling another external
 tool requires separate handling.
 
+## Run it without Python
+
+`teresis-agent` is the same MCP server as one program, with no Python. It
+reads and writes the same `.agent` journals, and both kinds of server can use
+one file at the same time.
+
+Download the archive for your system and its `.sha256` file from the
+[latest release](https://github.com/raitoxlol/teresis/releases/latest). There
+is one for Linux x86_64, Linux arm64 and Apple Silicon. Linux needs glibc 2.28
+or newer, and a Mac needs macOS 11 or newer:
+
+```sh
+shasum -a 256 -c teresis-agent-*.tar.gz.sha256
+tar xzf teresis-agent-*.tar.gz --strip-components 1
+./teresis-agent --db team.agent --session release-planner
+```
+
+Or build it from a source checkout with a C++20 compiler:
+
+```sh
+c++ -std=c++20 -O3 -pthread native/agent/main.cpp native/agent/store.cpp \
+  native/agent/model.cpp native/engine.cpp -o teresis-agent
+./teresis-agent --db team.agent --session release-planner
+```
+
+`--branch`, `--models` and `--fast` work as in `teresis agent`.
+`teresis-agent compact --db team.agent --keep-revisions 100` replaces
+`teresis agent-compact`. It cannot download the built-in models yet, so fetch
+them once with `teresis agent-models`. It has no `--embed-model` for Ollama.
+
+Every tool gives the same reply as the Python server, byte for byte, and the
+same text is refused. The rules come from the Python source through
+`scripts/build_agent_guard.py`. The tests send both servers the same messages,
+including thousands of randomly altered secrets and instructions. The program
+is stricter about broken input: it answers invalid UTF-8, lines over 8 MiB and
+nesting deeper than 64 levels with a parse error.
+
 ## Work on a branch
 
 Run this example on a new file. Import records in one transaction from a
@@ -87,6 +124,10 @@ recheck its search. A read receipt is scoped by the open file, branch and
 session. Keep those together with the revision.
 
 ## Count events and check dates
+
+Set `TERESIS_AGENT_REASONING=1` when starting the Python or C++ MCP server
+to enable event, conversation and passage tools. The libraries need no flag.
+The default server tool list stays compatible with Blood.
 
 Give each event a stable key under a collection such as `deploy/api`. Put
 the calendar date on the first line in `YYYY-MM-DD` form. Use a newline
@@ -203,6 +244,10 @@ Upgrade all readers before the first work receipt. See the
 
 ## Read bounded evidence without a model
 
+Set `TERESIS_AGENT_PASSAGES=1` when starting the Python or standalone C++
+server to enable `memory_passages`. The default tool list stays compatible
+with the experimental Blood server. The Python and C++ libraries need no flag.
+
 Use `memory_passages` with a query to preview matching excerpts. It defaults
 to five excerpts within 4,096 bytes of source text. Hermes can set `k`
 from 1 to 20 and `budget` from 1 to 4,096. The native code runs locally and skips
@@ -309,8 +354,9 @@ teresis agent --db search.agent --session planner --embed-model all-minilm
 
 This sends new published text and search queries to the Ollama service on
 127.0.0.1, port 11434. Use an installed local model and a service you trust.
-The client bypasses proxies and rejects redirects. Without the flag the
-server uses expanded text alone. An unavailable encoder fails the operation.
+The client bypasses proxies and rejects redirects. Without this flag or
+`--models` the server uses expanded text alone. An unavailable encoder fails
+the operation.
 Retried publications with retained results work even when the encoder is down.
 
 In Python, pass a named embedder to have the store encode writes and queries.
@@ -325,11 +371,18 @@ with AgentStore("example.agent", embedder=encoder) as store:
     print([r.key for r in store.recall("car repair")])
 ```
 
-`recall` runs expanded text retrieval and vector search over the same view.
-Each ranking contributes 1 / (60 + rank) for each of its first k results.
-A hit on both lists gets both contributions. Equal scores favor the earlier
-record ID. This can demote a good exact match. Use `search(text, expanded=True)`
-for the text-only control. The MCP server uses `recall` for `memory_find`.
+The MCP server uses `recall` for `memory_find`.
+
+With an embedder or a reader, `recall` then moves at most one result. An
+answer is often the line after the one that matches the question. Keys that
+differ only in a final number after `:`, `/` or `#` form a thread. For each
+of the top three results in turn, `recall` takes the next live line of its
+thread by number, skipping up to seven missing numbers. The first such line
+that already ranks 5th to 20th moves to 5th place and takes that place's
+score. The top four results never change. Without an embedder or a reader,
+`recall` is plain expanded search. On the tuning half of LoCoMo this raised the share of
+questions with every needed line in the top five from 62.11% to 64.21%.
+[Numbers and limits](../bench/agent_recall_multi.md).
 
 The first vector binds a file to its dimension and model name. Keep the
 model weights fixed. Model names alone cannot detect a tag changing upstream.
@@ -338,12 +391,123 @@ automatically generated vectors. Old text-only records remain searchable
 by words. Enabling embeddings only encodes future writes. Existing histories
 are never sent to a provider for automatic backfill.
 
+## Give a model more to answer from
+
+`context` returns text instead of a short list of records:
+
+```python
+for piece in store.context("Which concerts did I go to this spring?"):
+    print(piece.key, piece.text)
+```
+
+The best 10 results come whole. From results 11 to 60 it keeps only the user's
+words, because long assistant replies take most of the space and the facts are
+usually in what the user said. Change this with `full=` and `wide=`.
+
+Save each chat round as one record that reads `user: ...`, a line break, then
+`assistant: ...`. After the first `full` results, everything from the first
+assistant line on is dropped, and records that open with `assistant: ` are left
+out. Text without these labels stays whole, so set a smaller `wide` for long
+notes or a `limit` in bytes. There is no limit on total length by default.
+
+Over MCP, `memory_context` does the same with a limit of 48,000 bytes. Its
+records have a `key`, `id`, `text` and `whole`, which is false when the
+assistant's words were left out. It gives no receipt, so use `memory_read`
+before you publish.
+
+On LongMemEval_s (500 questions, all-minilm vectors, answers and grades by
+gpt-6.1-terra) this answered 464 correctly, against 438 for the best 20 results
+whole, with the same number of input tokens. The settings were chosen by looking
+at which messages were found on the same questions, so expect a smaller gain
+elsewhere. Preference questions did not improve (24 of 30, from 25).
+
+## Use the built-in models
+
+The engine can also run small models itself, with no other package. Get
+them once.
+
+```sh
+teresis agent-models
+teresis agent --db recall.agent --session planner --models
+```
+
+`agent-models` downloads about 240 MB. Each model is pinned to one revision
+and every file is checked against its checksum. The encoder is
+`BAAI/bge-small-en-v1.5`. The reader is
+`cross-encoder/ms-marco-MiniLM-L6-v2`. They are kept in
+`~/.cache/teresis/agent-models`, or in `teresis/agent-models` under
+`XDG_CACHE_HOME`. Only this command downloads them. Loading and running them
+never uses the network.
+
+There is a second, smaller reader, `cross-encoder/ms-marco-TinyBERT-L2-v2`.
+It takes a few milliseconds and finds a little less. Use `--models --fast` for
+it, or `load(fast=True)`.
+
+To keep them elsewhere, use `teresis agent-models --dir DIR` and then
+`--models DIR`. `--models` cannot be combined with `--embed-model`. A file
+binds to its first embedding model, as described above, so start a new
+journal when you change encoders. Old text-only records get no vectors.
+
+In Python, `load` returns the encoder and one reader. Give them to the store as `embedder=` and
+`reader=`.
+
+```python
+from teresis.agent_models import load
+from teresis.agent_store import AgentStore, Entry
+
+encoder, reader = load()  # or load("DIR"), load(fast=True)
+with AgentStore("recall.agent", embedder=encoder, reader=reader) as store:
+    store.write("import", [Entry("chat/7:12", "When is the car due for service?"),
+                           Entry("chat/7:13", "Friday at nine.")])
+    print([r.key for r in store.recall("automobile maintenance")])
+```
+
+## How recall ranks
+
+`recall` works on one view of the branch.
+
+1. It takes up to 50 candidates by words and 50 by meaning, or `k` of each if
+   `k` is larger.
+2. It subtracts the average similarity to the query. Every record is a little
+   like any question, and this removes that part.
+3. A strong match supports the live records around it in the same thread. A
+   neighbor gains only as far as it matches the query itself. This step needs
+   vectors.
+4. The reader, if there is one, rereads the best 20. It sees each one with the
+   previous live line of its thread.
+5. It spreads the best 20 over threads. Each result costs the lines within 16
+   numbers of it some score. Long texts pay more than short ones, because a
+   short line often needs its neighbors to make sense. However many results are
+   near a line, it loses at most 0.3, so an answer can follow its question.
+6. If the line after a top-3 result is short and already in the best 20, it
+   gets fifth place.
+
+The reader works after the store releases its lock, so it never delays a
+writer. With neither an embedder nor a reader, `recall` is the same as
+`search(text, expanded=True)`. With a reader alone it ranks by words and then
+rereads. `search` results are unchanged.
+
+A thread is a run of keys that differ only in a final number after `:`, `/` or
+`#`, such as `chat/7:12` and `chat/7:13`. Other keys have no thread. Neighbors
+follow the numbers, so edits and other writers never separate them. Gaps of up
+to seven numbers are skipped. Erased or invalidated neighbors stop counting at
+once. A read with `at=` uses the neighbors as they stood then.
+
+Chinese and Japanese have no spaces, so they are indexed as pairs of
+characters. The built-in models are English and sit out a question that is
+mostly in those languages. Words alone rank it.
+[Measurements](../bench/agent_chinese_japanese.md).
+
+The reader adds time to each query. It did not help on SciFact and NFCorpus,
+which are sets of separate documents. To go without it, pass only
+`embedder=`. See the [method and measurements](../bench/agent_recall.md).
+
 ## Retrieval and storage
 
 * `search(text)` uses BM25. `expanded=True` applies Teresis's native query
   parsing, stemming, phrase and relevance feedback to visible text. The
-  agent engine indexes text only. Use `get` for exact keys. Agent records
-  have no implicit conversation-neighbor boost.
+  agent engine indexes text only. Use `get` for exact keys. `search` gives no
+  boost to conversation neighbors. `recall` does, within a thread.
 * `Entry(key, text, vector=...)` accepts one nonzero finite vector. Use the
   same encoder and dimension for the file. `search(vector=...)` scans visible
   int8 vectors with SIMD where available. Giving both text and vector fuses
@@ -360,12 +524,41 @@ are never sent to a provider for automatic backfill.
   local filesystem locking and working fsync. Never replace or edit a live
   journal. Open a separate handle after a process fork.
 * `checkpoint()` appends incremental term frequencies and packed int8
-  vectors. Recovery validates checksums, reconstructs branch and session
-  state and scores covered vectors directly from the mapped file. The
-  reader can release read-only command pages after verification and replay.
+  vectors to the journal itself. They speed up a full replay when there is no
+  open index. Recovery validates checksums, reconstructs branch and session
+  state and reuses the packed vectors. The reader can release read-only
+  command pages after verification and replay.
   Older term-only segments still work. They require repacking their vectors.
-  Writers and tail replay take an exclusive handle lock. Caught-up readers
-  share the handle and unchanged bitmap pages.
+  Tail replay takes an exclusive handle lock. Caught-up readers share the
+  handle and unchanged bitmap pages, and step aside for a waiting writer.
+
+## Open many sessions at once
+
+Every agent process opens the journal for itself. To keep that cheap the
+engine writes a derived index next to it, named `team.agent-index`. All
+processes map the same file. Opening checks its checksums, matches it to the
+journal and replays only what was added since. The first open that would
+replay more than 256 to 2048 revisions refreshes it. That one open is slower
+than a plain replay. Call `store.index()` to do it at a time you choose.
+
+The journal stays the only source of truth. You can delete the index or
+leave it out of a backup. One that is missing, stale, from another file or
+damaged is rebuilt. If damage is found partway through a search, the call
+fails, removes the index and asks you to reopen. The index holds keys, words,
+packed vectors and offsets with the same permissions as the journal. Record
+bodies stay in the journal. Compaction deletes the index first.
+
+An indexed open does not reread the covered part of the journal. Each record
+body and saved request is checked when it is used, and damage fails closed
+at that point. Run `store.verify()` to replay and check every byte.
+
+Threads sharing one `AgentStore` also share flushes. Commands that arrive
+during a flush go into the next one together, each with its own revision,
+checks and error. Readers continue on the last durable revision meanwhile.
+Separate processes still flush separately. A shared flush writes a group
+frame that version 0.8.0 refuses to open, so upgrade every process that uses
+a file before sharing a store between threads. See the
+[measurements](../bench/agent_fleet.md).
 
 ## Limit revision history
 

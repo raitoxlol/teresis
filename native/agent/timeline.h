@@ -1,7 +1,8 @@
 #pragma once
 #include "calendar.h"
 #include "store.h"
-#include "../experimental/snapshots.h"
+#include "index.h"
+#include <bit>
 #include <algorithm>
 #include <mutex>
 
@@ -11,10 +12,28 @@ namespace teresis::agent {
 // pins ordinals while we use them. A different view (including an old one)
 // never consumes a list compiled for another snapshot.
 class EventIndex {
-    using Index = experimental::Index;
+public:
+    struct Row { Id id; std::string_view key, text; };
+
+private:
+    // View shares immutable pages with the branch until the next edit.
+    template<class Emit>
+    static void difference(const View& old, const View& view, Emit emit) {
+        for (std::size_t i = 0; i < std::max(old.words, view.words); ++i) {
+            const auto before = i < old.words ? old.word(i) : 0;
+            const auto now = i < view.words ? view.word(i) : 0;
+            for (auto changed = before ^ now; changed; changed &= changed - 1) {
+                const auto bit = std::countr_zero(changed);
+                emit(static_cast<Id>(64 * i + bit), bool((now >> bit) & 1));
+            }
+        }
+    }
+
     using Text = std::string_view;
     struct Collection {
-        Index::Snapshot view;
+        View view;
+        Id branch;
+        Revision revision;
         std::string scope;
         std::vector<Id> ordinals;
     };
@@ -22,37 +41,38 @@ class EventIndex {
     std::shared_ptr<const Collection> cached_;
     static constexpr std::size_t evidence_limit = 20; // Maximum keys in memory_read.
 
-    static Text date(const Record& r) { return Text(r.text).substr(0, 10); }
-    static calendar::Day day(const Record& r) {
+    static Text date(const auto& r) { return Text(r.text).substr(0, 10); }
+    static calendar::Day day(const auto& r) {
         if (r.text.size() > 10 && r.text[10] != '\n')
             throw std::invalid_argument("each event needs a YYYY-MM-DD first line");
         return calendar::require_day(date(r));
     }
-    static bool member(const Record& r, Text prefix) {
+    static bool member(const auto& r, Text prefix) {
         if (!r.key.starts_with(prefix)) return false;
         if (r.key.size() == prefix.size()) throw std::invalid_argument("expected a key below the collection");
         day(r);
         return true;
     }
-    static Event event(const Record& r) { return {r.id, r.key, std::string(date(r))}; }
+    static Event event(const auto& r) { return {r.id, std::string(r.key), std::string(date(r))}; }
 
     template<class Read>
-    std::shared_ptr<const Collection> collect(const Index& index, Index::Snapshot view,
+    std::shared_ptr<const Collection> collect(const View& view, Id branch, Revision revision,
                                               const std::string& scope, Read read) {
         std::shared_ptr<const Collection> base;
         {
             std::lock_guard guard(mutex_);
             if (cached_ && cached_->scope == scope) base = cached_;
         }
-        if (base && base->view == view) return base;
-        auto result = std::make_shared<Collection>(Collection{view, scope, {}});
+        if (base && base->branch == branch && base->revision == revision) return base;
+        auto result = std::make_shared<Collection>(Collection{view, branch, revision, scope, {}});
         const auto prefix = scope + "/";
         // Every retained ordinal is immutable. XOR works in both directions,
         // including reads of an older revision or another branch. Validate
         // and sort only the records entering this collection.
         bool retired = false;
         std::vector<Id> added;
-        index.difference(base ? base->view : 0, view, [&](Id id, bool entering) {
+        const View empty;
+        difference(base ? base->view : empty, view, [&](Id id, bool entering) {
             if (entering) {
                 if (member(read(id), prefix)) added.push_back(id);
             } else if (!retired && read(id).key.starts_with(prefix)) retired = true;
@@ -69,7 +89,7 @@ class EventIndex {
             ids.reserve(base->ordinals.size() + added.size());
             if (retired) {
                 for (Id id : base->ordinals)
-                    if (index.contains(view, id)) ids.push_back(id);
+                    if (view.contains(id)) ids.push_back(id);
             } else ids.assign(base->ordinals.begin(), base->ordinals.end());
             if (added.size() == 1) {
                 ids.insert(std::lower_bound(ids.begin(), ids.end(), added.front(), less), added.front());
@@ -92,9 +112,9 @@ public:
     }
 
     template<class Read>
-    Timeline query(const Index& index, Index::Snapshot view, Revision revision, const std::string& scope,
+    Timeline query(const View& view, Id branch, Revision revision, const std::string& scope,
                    const std::string& start, const std::string& end, Read read) {
-        const auto collection = collect(index, view, scope, read);
+        const auto collection = collect(view, branch, revision, scope, read);
         const auto& ids = collection->ordinals;
         auto before = [&](Id id, Text day) { return date(read(id)) < day; };
         const auto lo = start.empty() ? ids.begin() : std::lower_bound(ids.begin(), ids.end(), start, before);
@@ -114,15 +134,15 @@ public:
     // The bitmap reports old and new versions separately. Join replacements
     // by key so a corrected timestamp does not inflate the number of events.
     template<class Read, class Lookup>
-    static EventDelta changes(const Index& index, Index::Snapshot old, Index::Snapshot view, Revision since,
+    static EventDelta changes(const View& old, const View& view, Revision since,
                               const std::string& scope, Text start, Text end, Read read, Lookup counterpart) {
         EventDelta out;
         out.since = since;
         const auto prefix = scope + "/";
-        auto inside = [&](const Record& r) {
+        auto inside = [&](const auto& r) {
             return member(r, prefix) && date(r) >= start && (end.empty() || date(r) < end);
         };
-        index.difference(old, view, [&](Id id, bool added) {
+        difference(old, view, [&](Id id, bool added) {
             const auto& r = read(id);
             if (!inside(r)) return;
             const auto other = counterpart(r.key, added);

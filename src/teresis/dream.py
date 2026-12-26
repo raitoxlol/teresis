@@ -39,7 +39,7 @@ def _duplicates(rows: list[sqlite3.Row], limit: int,
 
     counts = Counter(map(group, rows))
     rows = [row for row in rows if counts[group(row)] > 1]
-    postings: dict[tuple[str, str, str | None, frozenset[str], str], list[int]] = defaultdict(list)
+    postings: dict[tuple[str, str, str | None, frozenset[str], str], dict[int, list[int]]] = defaultdict(dict)
     sequences = [term_seq(row["content"]) for row in rows]
     terms = [set(seq) for seq in sequences]
     frequency = Counter(term for words in terms for term in words)
@@ -49,7 +49,16 @@ def _duplicates(rows: list[sqlite3.Row], limit: int,
         # other. Their first common term in rarest-first order must be in both prefixes.
         prefix = sorted(terms[i], key=lambda t: (frequency[t], t))[:len(terms[i]) // 10 + 1]
         slot = (*group(row), review.numbered_terms(terms[i]))
-        matches = {j for term in prefix for j in postings[(*slot, term)]}
+        size = len(terms[i])
+        matches = set()
+        for pos, term in enumerate(prefix):
+            by_size = postings[(*slot, term)]
+            for other, indices in by_size.items():
+                # At the first shared term, at most size-pos terms can overlap.
+                # Jaccard >= 9/10 requires 19 * overlap >= 9 * (size + other).
+                if 19 * min(size - pos, other) >= 9 * (size + other):
+                    matches.update(indices)
+            by_size.setdefault(size, []).append(i)
         for j in sorted(matches):
             newer = rows[j]
             similarity = jaccard(terms[i], terms[j])
@@ -60,8 +69,6 @@ def _duplicates(rows: list[sqlite3.Row], limit: int,
                               "next_command": command("forget", "--", row["id"])})
                 if len(found) == limit:
                     return found
-        for term in prefix:
-            postings[(*slot, term)].append(i)
     return found
 
 

@@ -1,7 +1,7 @@
 """Measure local memory operations with synthetic records and no model downloads.
 
 Run from the checkout with PYTHONPATH=src python bench/local_workloads.py.
-Use --case project, concurrent, digest, conflicts, transfer, backfill or vectors for the other workloads.
+Use --case project, concurrent, digest, templates, conflicts, transfer, backfill or vectors for the other workloads.
 Each case creates a temporary store. Timings exclude setup and one warm-up.
 """
 
@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import platform
 import sqlite3
 import statistics
+import string
 import sys
 import tempfile
 import time
@@ -41,6 +43,7 @@ def timed(fn, repeats, *, prepare=None):
 
 
 def records(n, case):
+    tenants = itertools.product(string.ascii_lowercase, repeat=6)
     for i in range(n):
         scope = SCOPE
         kind = "fact"
@@ -50,6 +53,10 @@ def records(n, case):
             text = f"Station {i} has {i % 12 + 1} electric wagons for sample transport."
         elif case == "vectors":
             text = f"Station {i}"
+        elif case == "templates":
+            tenant = "acme" + "".join(next(tenants)) + "x"
+            text = ("Deploy the nightly backup job to the staging cluster after verifying "
+                    f"database migrations for tenant {tenant}.")
         elif case == "conflicts":
             text = f"Queued Atlas server status changed last night to build {i}"
         elif case in ("backfill", "transfer"):
@@ -118,7 +125,7 @@ def project_reads(store, n, repeats):
 
 def maintenance(store, case, repeats):
     store.dismiss_conflict("mem001999", "mem001998")
-    if case == "digest":
+    if case in ("digest", "templates"):
         result, metrics = timed(lambda: dream.digest(store, scope=SCOPE, limit=20), repeats)
     else:
         result, metrics = timed(lambda: store.conflicts(SCOPE, limit=20), repeats)
@@ -272,13 +279,13 @@ def run(n, case, repeats):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    cases = ("reads", "project", "concurrent", "digest", "conflicts", "transfer", "backfill", "vectors")
+    cases = ("reads", "project", "concurrent", "digest", "templates", "conflicts", "transfer", "backfill", "vectors")
     parser.add_argument("--case", choices=cases, default="reads")
     parser.add_argument("--rows", type=int)
     parser.add_argument("--repeats", type=int, default=3)
     args = parser.parse_args()
     if args.rows is None:
-        args.rows = 2000 if args.case == "conflicts" else 20_000
+        args.rows = 2000 if args.case in ("conflicts", "templates") else 20_000
     if args.rows < 100 or args.repeats < 1:
         parser.error("use at least 100 rows and 1 repeat")
     print(json.dumps(run(args.rows, args.case, args.repeats), indent=2))

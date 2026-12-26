@@ -1,0 +1,747 @@
+namespace inspect
+
+// The server of native/agent/main.cpp: the MCP line protocol and the tools.
+// writer.blood holds its journal.
+
+const LINE_LIMIT: u64 = 8388608
+
+const HELP: str = """
+    usage: teresis-agent --db PROJECT.agent --session NAME [--branch NAME] [--models [DIR]] [--fast]
+           teresis-agent compact --db PROJECT.agent --keep-revisions N
+
+    Agent memory over MCP stdio, in one program.
+
+      --session NAME      unique, stable name for one context
+      --branch NAME       work on this branch (default: main)
+      --models [DIR]      search by meaning and reread results with local models
+                          (default: ~/.cache/teresis/agent-models)
+      --fast              with --models: use the smaller, faster reader
+      --keep-revisions N  expire older history and keep this many recent revisions
+      --version, --help
+
+    """
+
+// What a tool call comes to: its data, a refusal the model may read, a name
+// that is no tool, or a failure of the server.
+enum Outcome { Data(Json), Refused(str), Unknown, Broken(str) }
+
+// `models` is empty, or an encoder and a reader.
+struct Served { path: Vec<u8>, branch: Vec<u8>, session: Vec<u8>, guard: Guard, locale: u64, models: Vec<Model> }
+
+const QUERY_PREFIX: str = "Represent this sentence for searching relevant passages: "
+
+// The served branch, or the number of branches.
+fn served_branch(served: Served, state: State) -> u64 {
+    state.branch_names.lookup(served.branch.clone()) ?? state.branches.len()
+}
+
+// A record as the tools show it. Number 0 is a key with no value.
+fn record_json(s: [u8], state: State, n: u64, key: [u8]) -> Json {
+    let out = object()
+    let inputs: Vec<Json> = []
+    if n == 0 {
+        put(mut out, "id", whole_number(0))
+        put(mut out, "key", string(key.to_vec()))
+        put(mut out, "text", string([]))
+    } else {
+        let slot = state.owners[n - 1]
+        let text = state.docs[n - 1]
+        put(mut out, "id", whole_number(public(state, n)))
+        put(mut out, "key", string(state.names[slot].clone()))
+        put(mut out, "text", string(s[text.start..text.end].to_vec()))
+        for input in state.inputs[n - 1] { inputs.push(whole_number(public(state, input))) }
+    }
+    put(mut out, "inputs", array(inputs))
+    out
+}
+
+// Why a record this session read no longer holds, when its own key did not
+// change: the records it was built from that did.
+fn causes(s: [u8], state: State, b: u64, before: u64) -> Vec<Json> {
+    let out: Vec<Json> = []
+    let visited: Set<u64> = Set.new()
+    let stack: Vec<u64> = [before]
+    while !stack.is_empty() {
+        let old = stack.pop() ?? 0
+        let n = ordinal(state, old)
+        if !visited.insert(old) || alive(state, b, n) || n == 0 { continue }
+        let slot = state.owners[n - 1]
+        if state.branches[b].ids[slot] != n {
+            let cause = object()
+            put(mut cause, "before", whole_number(old))
+            put(mut cause, "now", record_json(s, state, visible(state, b, slot), state.names[slot].view_of()))
+            out.push(cause)
+        } else {
+            for input in state.inputs[n - 1] { stack.push(public(state, input)) }
+        }
+    }
+    out
+}
+
+// memory_sync: Store::status. Each key this session read that has changed.
+fn sync(served: Served, memory: Memory) -> Json {
+    let s = held_bytes(memory.log.mapping, memory.log.map.view_of(), memory.log.data.view_of())
+    let state = memory.log.state
+    let b = served_branch(served, state)
+    let head = state.branches[b].head
+    let receipt = 0u64
+    let corrections: Vec<Json> = []
+    if state.branches[b].agents.lookup(served.session.clone()) is .Some(who) {
+        receipt = state.receipts[who]
+        let slots: Vec<u64> = []
+        for slot in state.seen[who].keys_view() { slots.push(slot) }
+        slots.sort_by { x, y => state.names[x].view_of().cmp(state.names[y].view_of()) }
+        for slot in slots {
+            let before = state.seen[who].lookup(slot) ?? 0
+            let now = visible(state, b, slot)
+            if public(state, now) == before { continue }
+            let change = object()
+            put(mut change, "before", whole_number(before))
+            put(mut change, "now", record_json(s, state, now, state.names[slot].view_of()))
+            // The same record still the key's latest, so something it was built from changed.
+            let latest = state.branches[b].ids[slot]
+            let why: Vec<Json> = if before != 0 && latest != 0 && ordinal(state, before) == latest {
+                causes(s, state, b, before)
+            } else { [] }
+            put(mut change, "causes", array(why))
+            corrections.push(change)
+        }
+    }
+    let out = object()
+    put(mut out, "version", whole_number(std.num.max(head, receipt)))
+    put(mut out, "receipt", whole_number(receipt))
+    put(mut out, "corrections", array(corrections))
+    out
+}
+
+// The best k records for a question, or why there are none to give.
+fn best(served: Served, memory: Memory, query: [u8], k: u64) -> Result<Vec<Hit>, str> needs { Clib, Tanh, std.tasks.Tasks } {
+    let s = held_bytes(memory.log.mapping, memory.log.map.view_of(), memory.log.data.view_of())
+    let state = memory.log.state
+    let seen = view(memory.corpus, state, served_branch(served, state))
+    if served.models.is_empty() { return .Ok(expanded(s, state, memory.corpus, seen, query, k, served.locale)) }
+    let packed = Query { bytes: [], norm: 0.0 }
+    // A model that cannot read the question would shuffle good word matches.
+    if understands(served.models[0], query, served.locale) {
+        let asked = bytes(QUERY_PREFIX)
+        for c in query { asked.push(c) }
+        let vector = embed(served.models[0], asked.view_of())
+        if vector.is_empty() { return .Err(NOT_FINITE) }
+        let data = std.bytes.Bytes.with_capacity(vector.len() * 4)
+        for x in vector { data.push_u32_le(std.f32.to_bits(x)) }
+        match quantize(data.view_of(), mut packed.bytes) {
+            .Ok(norm) => packed.norm = norm,
+            .Err(why) => return .Err(why),
+        }
+        if state.dimension != 0 {
+            if served.models[0].name.view_of().cmp(state.model.view_of()) != Ordering.Equal { return .Err("embedding model mismatch") }
+            if packed.bytes.len() != state.dimension { return .Err("vector dimension mismatch") }
+        }
+    }
+    let found = found_for(s, state, memory.corpus, memory.vectors, seen, query, packed, k, served.locale)
+    if found.hits.len() > 1 && understands(served.models[1], query, served.locale) {
+        let read = judge_all(served.models[1], query, passages(s, state, seen, found.hits).view_of())
+        for x in read { if !std.f32.is_finite(x) { return .Err("unsupported model: it produced a non-finite score") } }
+        reread(read, mut found.hits)
+    }
+    .Ok(arranged(s, state, move found, k))
+}
+
+// memory_find: the keys of the best five.
+fn find_keys(memory: Memory, hits: Vec<Hit>) -> Json {
+    let state = memory.log.state
+    let keys: Vec<Json> = []
+    for hit in hits { keys.push(string(state.names[state.owners[hit.doc]].clone())) }
+    let out = object()
+    put(mut out, "keys", array(keys))
+    out
+}
+
+fn starts_at(a: [u8], at: u64, want: str) -> bool {
+    let w = bytes(want)
+    if at + w.len() > a.len() { return false }
+    for i in 0..w.len() {
+        if a[at + i] != w[i] { return false }
+    }
+    true
+}
+
+// memory_context: text to answer from. The best 10 whole, then only the user's
+// words, from the best 60 of 100.
+fn find_context(memory: Memory, hits: Vec<Hit>) -> Json {
+    let s = held_bytes(memory.log.mapping, memory.log.map.view_of(), memory.log.data.view_of())
+    let state = memory.log.state
+    let records: Vec<Json> = []
+    let rank = 0u64
+    let left = 48000u64
+    for hit in hits {
+        if rank == 60 { break }
+        rank = rank + 1
+        let span = state.docs[hit.doc]
+        let text = s[span.start..span.end]
+        let end = text.len()
+        if rank > 10 {
+            if starts_at(text, 0, "assistant: ") { continue }
+            if starts_at(text, 0, "user: ") {
+                for at in 0..text.len() {
+                    if text[at] == '\n' && starts_at(text, at + 1, "assistant: ") {
+                        end = at
+                        break
+                    }
+                }
+            }
+        }
+        if end > left { break }
+        left = left - end
+        let item = object()
+        put(mut item, "key", string(state.names[state.owners[hit.doc]].clone()))
+        put(mut item, "id", whole_number(public(state, hit.doc + 1)))
+        put(mut item, "text", string(text[0..end].to_vec()))
+        put(mut item, "whole", boolean(end == text.len()))
+        records.push(item)
+    }
+    let out = object()
+    put(mut out, "records", array(records))
+    out
+}
+
+fn suggestions(served: Served, memory: Memory, key: [u8]) -> Json {
+    let s = held_bytes(memory.log.mapping, memory.log.map.view_of(), memory.log.data.view_of())
+    let state = memory.log.state
+    let b = served_branch(served, state)
+    let seen = holding(state, b)
+    let items: Vec<Json> = []
+    for found in suggested(s, state, memory.work, seen, b, memory.log.revision, key, 5) {
+        let item = object()
+        put(mut item, "key", string(state.names[memory.work.keys.lookup(found.identity) ?? 0].clone()))
+        put(mut item, "exact", boolean(found.exact))
+        put(mut item, "depth", whole_number(found.depth))
+        put(mut item, "support", whole_number(found.support))
+        put(mut item, "latest", whole_number(found.latest))
+        items.push(item)
+    }
+    let out = object()
+    put(mut out, "suggestions", array(items))
+    out
+}
+
+// The arguments each tool declares.
+fn declared(name: [u8]) -> Option<Vec<str>> {
+    let wanted: Vec<str> = if is_text(name, "memory_sync") { [] }
+        else if is_text(name, "memory_find") || is_text(name, "memory_context") { ["query"] }
+        else if is_text(name, "memory_read") || is_text(name, "memory_work") { ["request", "version", "keys"] }
+        else if is_text(name, "memory_suggest") { ["key"] }
+        else if is_text(name, "memory_ack") { ["request", "version"] }
+        else if is_text(name, "memory_publish") { ["request", "receipt", "key", "text", "inputs"] }
+        else { return .None }
+    .Some(wanted)
+}
+
+// A whole number from 0 to limit, written without a fraction or exponent.
+fn whole(v: Json, limit: u64) -> Option<u64> {
+    if v.kind != .Number { return .None }
+    if is_text(v.text.view_of(), "-0") { return .Some(0) }
+    let n = 0u64
+    if v.text.is_empty() { return .None }
+    for c in v.text {
+        if c < '0' || c > '9' { return .None }
+        let digit = c.to_u64() - 48
+        if n > (limit - std.num.min(digit, limit)) / 10 || (digit > limit) { return .None }
+        n = n * 10 + digit
+    }
+    .Some(n)
+}
+
+// A text the safety checks accept, or why not.
+fn checked(guard: Guard, v: Json) -> Result<Vec<u8>, str> {
+    if v.kind != .Text { return .Err("expected 1 to 4000 characters") }
+    let why = refusal(guard, v.text.view_of())
+    if why.is_empty() { .Ok(v.text.clone()) } else { .Err(why) }
+}
+
+// Server::call.
+fn call(served: Served, mut memory: Memory, name: [u8], args: Json) -> Outcome needs { Clib, Tanh, std.tasks.Tasks, std.os.FdAtSys, std.os.Libc, std.sys.FsSys } {
+    let known = declared(name)
+    let .Some(fields) = known else { return .Unknown }
+    let complete = args.kind == .Object && args.names.len() == fields.len()
+    for i in 0..fields.len() {
+        if field_at(args, fields[i]) == args.names.len() { complete = false }
+    }
+    if !complete { return .Refused("expected exactly the declared arguments") }
+    let revision = 0u64
+    for field in ["version", "receipt"] {
+        let at = field_at(args, field)
+        if at == args.names.len() { continue }
+        let number = whole(args.items[at], 9223372036854775807)
+        let .Some(n) = number else { return .Refused("invalid version or receipt") }
+        revision = n
+    }
+    if is_text(name, "memory_sync") {
+        let failed = reading(mut memory)
+        if !failed.is_empty() { return .Broken(failed) }
+        return .Data(sync(served, memory))
+    }
+    if is_text(name, "memory_suggest") {
+        match move checked(served.guard, args.items[field_at(args, "key")]) {
+            .Err(why) => return .Refused(why),
+            .Ok(key) => {
+                if !valid_name(key.view_of()) { return .Refused("invalid name") }
+                let failed = reading(mut memory)
+                if !failed.is_empty() { return .Broken(failed) }
+                reindex(mut memory, served.locale)
+                return .Data(suggestions(served, memory, key.view_of()))
+            }
+        }
+    }
+    if is_text(name, "memory_find") || is_text(name, "memory_context") {
+        match move checked(served.guard, args.items[field_at(args, "query")]) {
+            .Err(why) => return .Refused(why),
+            .Ok(query) => {
+                let failed = reading(mut memory)
+                if !failed.is_empty() { return .Broken(failed) }
+                reindex(mut memory, served.locale)
+                if !served.models.is_empty() && !revector(mut memory) { return .Broken("damaged agent journal") }
+                let context = is_text(name, "memory_context")
+                match move best(served, memory, query.view_of(), if context { 100 } else { 5 }) {
+                    .Err(why) => return .Refused(why),
+                    .Ok(hits) => return .Data(if context { find_context(memory, hits) } else { find_keys(memory, hits) }),
+                }
+            }
+        }
+    }
+    write_tool(served, mut memory, name, args, revision)
+}
+
+const NOT_FINITE: str = "unsupported model: it produced a non-finite vector"
+
+// Read the vectors that are new. False if the file holds one it should not.
+fn revector(mut memory: Memory) -> bool needs { Clib } {
+    if memory.vectors.read == 0 {
+        match move image_vectors(memory.corpus) {
+            .None => return false,
+            .Some(held) => memory.vectors = held,
+        }
+    }
+    try {
+        extend_vectors(held_bytes(memory.log.mapping, memory.log.map.view_of(), memory.log.data.view_of()), memory.log.state, mut memory.vectors)?
+        true
+    } catch { Refusal.Invalid | Refusal.Unsupported => false }
+}
+
+// Give what is published a vector. A retry gets the first answer without
+// running the model again.
+fn vectorize(served: Served, mut memory: Memory, mut command: WriteCommand) -> Option<Outcome> needs { Clib, std.os.FdAtSys, std.os.Libc, std.sys.FsSys } {
+    command.target = served.models[0].name.clone()
+    let failed = reading(mut memory)
+    if !failed.is_empty() { return .Some(.Broken(failed)) }
+    let state = memory.log.state
+    if state.requests.index_of_slice_opt(command.request.view_of()).is_some() { return .None }
+    if state.dimension != 0 && state.model.view_of().cmp(command.target.view_of()) != Ordering.Equal {
+        return .Some(.Refused("embedding model mismatch"))
+    }
+    command.entries[0].vector = embed(served.models[0], command.entries[0].text.view_of())
+    if command.entries[0].vector.is_empty() { return .Some(.Refused(NOT_FINITE)) }
+    .None
+}
+
+// The arguments of the four tools that write, checked in the order main.cpp
+// checks them.
+fn write_tool(served: Served, mut memory: Memory, name: [u8], args: Json, revision: u64) -> Outcome needs { Clib, std.os.FdAtSys, std.os.Libc, std.sys.FsSys } {
+    let command = WriteCommand {
+        op: "ack", request: [], branch: served.branch.clone(), session: served.session.clone(),
+        target: [], expected: revision, entries: [],
+    }
+    match move checked(served.guard, args.items[field_at(args, "request")]) {
+        .Err(why) => return .Refused(why),
+        .Ok(request) => command.request = request,
+    }
+    if is_text(name, "memory_ack") { return commit(served, mut memory, command) }
+    if is_text(name, "memory_publish") {
+        let entry = NewEntry { key: [], text: [], inputs: [], vector: [] }
+        let inputs = field_at(args, "inputs")
+        let good = args.items[inputs].kind == .Array && args.items[inputs].items.len() <= 100
+        if good {
+            for i in 0..args.items[inputs].items.len() {
+                let number = whole(args.items[inputs].items[i], 4294967295)
+                let n = number ?? 0
+                if n == 0 {
+                    good = false
+                    break
+                }
+                entry.inputs.push(n.to_u32())
+            }
+        }
+        if !good { return .Refused("expected up to 100 input IDs") }
+        match move checked(served.guard, args.items[field_at(args, "key")]) {
+            .Err(why) => return .Refused(why),
+            .Ok(key) => entry.key = key,
+        }
+        match move checked(served.guard, args.items[field_at(args, "text")]) {
+            .Err(why) => return .Refused(why),
+            .Ok(text) => entry.text = text,
+        }
+        command.op = "publish"
+        command.entries.push(entry)
+        if !served.models.is_empty() {
+            if vectorize(served, mut memory, mut command) is .Some(why) { return why }
+        }
+        return commit(served, mut memory, command)
+    }
+    let keys = field_at(args, "keys")
+    if args.items[keys].kind != .Array || args.items[keys].items.is_empty() || args.items[keys].items.len() > 20 {
+        return .Refused("expected 1 to 20 keys")
+    }
+    for i in 0..args.items[keys].items.len() {
+        match move checked(served.guard, args.items[keys].items[i]) {
+            .Err(why) => return .Refused(why),
+            .Ok(key) => command.entries.push(NewEntry { key, text: [], inputs: [], vector: [] }),
+        }
+    }
+    command.op = if is_text(name, "memory_work") { "work" } else { "observe" }
+    commit(served, mut memory, command)
+}
+
+fn response(move id: Json, kind: str, move body: Json) -> std.bytes.Bytes {
+    let message = object()
+    put(mut message, "jsonrpc", literal("2.0"))
+    put(mut message, "id", id)
+    put(mut message, kind, body)
+    let out = std.bytes.Bytes.with_capacity(256)
+    json_write(message, false, mut out)
+    out
+}
+
+fn failure(move id: Json, code: str, move text: Vec<u8>) -> std.bytes.Bytes {
+    let body = object()
+    put(mut body, "code", plain(.Number, bytes(code)))
+    put(mut body, "message", string(text))
+    response(id, "error", body)
+}
+
+fn content(move text: Vec<u8>) -> Json {
+    let block = object()
+    put(mut block, "type", literal("text"))
+    put(mut block, "text", string(text))
+    array([block])
+}
+
+fn hello(params: Json) -> Json {
+    let known = protocols()
+    let chosen: u64 = 0
+    let want = field_at(params, "protocolVersion")
+    if want < params.names.len() && params.items[want].kind == .Text {
+        for i in 0..known.len() {
+            if is_text(params.items[want].text.view_of(), known[i]) { chosen = i }
+        }
+    }
+    let changed = object()
+    put(mut changed, "listChanged", boolean(false))
+    let capabilities = object()
+    put(mut capabilities, "tools", changed)
+    let info = object()
+    put(mut info, "name", literal("teresis"))
+    put(mut info, "version", literal(SHARED_VERSION))
+    let out = object()
+    put(mut out, "protocolVersion", literal(known[chosen]))
+    put(mut out, "capabilities", capabilities)
+    put(mut out, "serverInfo", info)
+    put(mut out, "instructions", literal(INSTRUCTIONS))
+    out
+}
+
+// Python's `value or {}` treats these as missing.
+fn blank(v: Json) -> bool {
+    if v.kind == .Nothing { return true }
+    if v.kind == .Boolean { return is_text(v.text.view_of(), "false") }
+    if v.kind == .Text { return v.text.is_empty() }
+    if v.kind == .Array || v.kind == .Object { return v.items.is_empty() }
+    for c in v.text {
+        if c >= '1' && c <= '9' { return false }
+    }
+    true
+}
+
+fn one_key(move name: str, move value: Json) -> Json {
+    let out = object()
+    put(mut out, name, value)
+    out
+}
+
+// The reply to one line, or nothing when none is owed.
+fn answer_line(served: Served, mut memory: Memory, line: [u8]) -> std.bytes.Bytes needs { Clib, Tanh, std.tasks.Tasks, std.os.FdAtSys, std.os.Libc, std.sys.FsSys } {
+    let message = nothing()
+    try { message = json_read(line)? } catch {
+        BadJson.Parse => return failure(nothing(), "-32700", bytes("parse error")),
+    }
+    let n = message.names.len()
+    let id_at = field_at(message, "id")
+    let wants = id_at < n && message.items[id_at].kind != .Nothing
+    let id = if wants { message.items[id_at].clone() } else { nothing() }
+    let version = field_at(message, "jsonrpc")
+    let method = field_at(message, "method")
+    if message.kind != .Object || version == n || message.items[version].kind != .Text ||
+        !is_text(message.items[version].text.view_of(), "2.0") || method == n || message.items[method].kind != .Text
+    {
+        if message.kind == .Object && !wants { return std.bytes.Bytes.with_capacity(0) }
+        return failure(id, "-32600", bytes("invalid request"))
+    }
+    if !wants { return std.bytes.Bytes.with_capacity(0) }
+    let at = field_at(message, "params")
+    let params = if at < n && !blank(message.items[at]) { message.items[at].clone() } else { nothing() }
+    if params.kind != .Nothing && params.kind != .Object {
+        return failure(id, "-32602", bytes("params must be an object"))
+    }
+    let what = message.items[method].text.clone()
+    if is_text(what.view_of(), "initialize") { return response(id, "result", hello(params)) }
+    if is_text(what.view_of(), "ping") { return response(id, "result", object()) }
+    if is_text(what.view_of(), "tools/list") { return response(id, "result", one_key("tools", ready(TOOLS))) }
+    if is_text(what.view_of(), "resources/list") { return response(id, "result", one_key("resources", array([]))) }
+    if is_text(what.view_of(), "prompts/list") { return response(id, "result", one_key("prompts", array([]))) }
+    if !is_text(what.view_of(), "tools/call") {
+        let why = bytes("method not found: ")
+        for c in what { why.push(c) }
+        return failure(id, "-32601", why)
+    }
+    let name = field_at(params, "name")
+    if name == params.names.len() || params.items[name].kind != .Text || params.items[name].text.is_empty() {
+        return failure(id, "-32602", bytes("tools/call needs a tool name"))
+    }
+    let given = field_at(params, "arguments")
+    let args = if given < params.names.len() && !blank(params.items[given]) { params.items[given].clone() }
+        else { object() }
+    match move call(served, mut memory, params.items[name].text.view_of(), args) {
+        .Unknown => {
+            let why = bytes("unknown tool: ")
+            for c in params.items[name].text { why.push(c) }
+            failure(id, "-32602", why)
+        }
+        .Broken(why) => failure(id, "-32603", bytes(why)),
+        .Refused(why) => {
+            let text = bytes("error: ")
+            for i in 0..why.len() { text.push(why.byte(i)) }
+            let body = object()
+            put(mut body, "content", content(text))
+            put(mut body, "isError", boolean(true))
+            response(id, "result", body)
+        }
+        .Data(data) => {
+            let text = std.bytes.Bytes.with_capacity(256)
+            json_write(data, true, mut text)
+            let body = object()
+            put(mut body, "content", content(text.into_vec()))
+            put(mut body, "structuredContent", data)
+            put(mut body, "isError", boolean(false))
+            response(id, "result", body)
+        }
+    }
+}
+
+// Answer a finished line, if it owes a reply. False if the client is gone.
+fn finish_line(served: Served, mut memory: Memory, mut line: Vec<u8>) -> bool needs { Clib, Tanh, std.tasks.Tasks, std.os.FdAtSys, std.os.Libc, std.sys.FsSys } {
+    // One byte over the limit marks a line whose rest was dropped. It cannot parse.
+    let empty = true
+    for c in line {
+        if c != ' ' && c != '\t' && c != '\r' && c != 12 && c != 11 { empty = false }
+    }
+    if empty {
+        line.clear()
+        return true
+    }
+    let reply = if line.len() > LINE_LIMIT { answer_line(served, mut memory, line.view_of()[0..0]) }
+        else { answer_line(served, mut memory, line.view_of()) }
+    line.clear()
+    if reply.is_empty() { return true }
+    reply.push_byte('\n')
+    try { std.os.write_raw_all(1, reply.view_of())? } catch { std.os.Errno { .. } => return false }
+    release(mut memory.log)
+    true
+}
+
+// The line loop over stdin. Returns why it stopped, or nothing at its end.
+fn serve(served: Served, mut memory: Memory) -> str needs { Clib, Tanh, std.tasks.Tasks, std.os.FdAtSys, std.os.Libc, std.sys.FsSys } {
+    let line: Vec<u8> = []
+    let block: Vec<u8> = []
+    for _i in 0..65536 { block.push(0) }
+    let input = std.os.from_raw(0)
+    let failed = ""
+    while failed.is_empty() {
+        let got = try { std.os.read(input, mut block)? } catch {
+            std.os.Errno { code, .. } => {
+                if code != std.os.EINTR { failed = "cannot read from the client" }
+                continue
+            }
+        }
+        if got == 0 { break }
+        for i in 0..got {
+            if block[i] != '\n' {
+                if line.len() <= LINE_LIMIT { line.push(block[i]) }
+                continue
+            }
+            if !finish_line(served, mut memory, mut line) {
+                failed = "cannot write to the client"
+                break
+            }
+        }
+    }
+    let _raw = std.os.into_raw(input)
+    if failed.is_empty() && !finish_line(served, mut memory, mut line) { failed = "cannot write to the client" }
+    failed
+}
+
+fn complain(why: str, usage: bool) -> u8 needs { std.os.Libc } {
+    std.os.write_stderr(bytes("teresis-agent: "))
+    std.os.write_stderr(bytes(why))
+    std.os.write_stderr(bytes("\n"))
+    if usage { std.os.write_stderr(bytes(HELP)) }
+    if usage { 2 } else { 1 }
+}
+
+// The value of an option, or nothing.
+fn option(names: Vec<str>, values: Vec<Vec<u8>>, name: str) -> Option<Vec<u8>> {
+    for i in 0..names.len() {
+        if names[i] == name { return .Some(values[i].clone()) }
+    }
+    .None
+}
+
+fn ends_with(a: [u8], tail: str) -> bool {
+    a.len() >= tail.len() && is_text(a[a.len() - tail.len()..a.len()], tail)
+}
+
+// `args` are the program's, without its name. `home` is where models are when
+// --models names no folder, if there is such a place.
+fn serve_command(args: Vec<Vec<u8>>, home: Option<Vec<u8>>) -> u8 needs { Clib, Tanh, std.tasks.Tasks, std.os.FdAtSys, std.os.Libc, std.sys.FsSys } {
+    let compact = !args.is_empty() && is_text(args[0].view_of(), "compact")
+    let names: Vec<str> = []
+    let values: Vec<Vec<u8>> = []
+    let i = if compact { 1u64 } else { 0 }
+    while i < args.len() {
+        let equals = 0u64
+        while equals < args[i].len() && args[i][equals] != '=' { equals += 1 }
+        let joined = equals < args[i].len()
+        let raw = args[i].view_of()[0..equals]
+        if is_text(raw, "--help") || is_text(raw, "-h") {
+            try { std.os.write_raw_all(1, bytes(HELP).view_of())? } catch { std.os.Errno { .. } => return 1 }
+            return 0
+        }
+        if is_text(raw, "--version") {
+            try { std.os.write_raw_all(1, bytes("teresis-agent $SHARED_VERSION\n").view_of())? } catch {
+                std.os.Errno { .. } => return 1,
+            }
+            return 0
+        }
+        let allowed: Vec<str> = if compact { ["--db", "--keep-revisions"] }
+            else { ["--db", "--session", "--branch", "--models", "--fast"] }
+        let name = ""
+        for known in allowed {
+            if is_text(raw, known) { name = known.clone() }
+        }
+        if name.is_empty() {
+            std.os.write_stderr(bytes("teresis-agent: unknown option "))
+            std.os.write_stderr(raw)
+            std.os.write_stderr(bytes("\n"))
+            std.os.write_stderr(bytes(HELP))
+            return 2
+        }
+        for seen in names {
+            if seen == name { return complain("$name was given twice", true) }
+        }
+        let flag = name == "--fast"
+        let optional = name == "--models"
+        let follows = i + 1 < args.len() && !(args[i + 1].len() >= 2 && args[i + 1][0] == '-' && args[i + 1][1] == '-')
+        let value: Vec<u8> = []
+        if joined && !flag {
+            value = args[i].view_of()[equals + 1..args[i].len()].to_vec()
+        } else if joined {
+            return complain("$name takes no value", true)
+        } else if !flag && follows {
+            i += 1
+            value = args[i].clone()
+        } else if !flag && !optional {
+            return complain("$name needs a value", true)
+        }
+        names.push(name)
+        values.push(value)
+        i += 1
+    }
+    let db = option(names, values, "--db") ?? []
+    if db.is_empty() { return complain("--db is required", true) }
+    if !ends_with(db.view_of(), ".agent") { return complain("use a separate .agent journal", false) }
+    if compact {
+        let keep = option(names, values, "--keep-revisions") ?? []
+        if keep.is_empty() { return complain("--keep-revisions is required", true) }
+        let count = whole(plain(.Number, keep), 18446744073709551615) ?? 0
+        if count == 0 { return complain("retain at least one revision", false) }
+        return compact_command(normal_path(db.view_of()).view_of(), count)
+    }
+    let session = option(names, values, "--session") ?? []
+    if session.is_empty() { return complain("--session is required", true) }
+    let fast = option(names, values, "--fast").is_some()
+    let locale = platform_locale()
+    let models: Vec<Model> = []
+    if option(names, values, "--models") is .Some(given) {
+        if given.is_empty() {
+            if home.is_none() { return complain("--models needs a folder when HOME is not set", true) }
+            given = home ?? []
+        }
+        try { models = load_models(given.view_of(), fast, locale)? } catch {
+            BadModel.Why(why) => return complain(why, false),
+        }
+    } else if fast {
+        return complain("--fast needs --models", true)
+    }
+    let loaded_guard = load_guard()
+    let .Some(guard) = loaded_guard else { return complain("a safety rule cannot be compiled", false) }
+    let why = refusal(guard, session.view_of())
+    if !why.is_empty() { return complain(why, false) }
+    let served = Served {
+        path: normal_path(db.view_of()), branch: option(names, values, "--branch") ?? bytes("main"), session, guard, locale, models,
+    }
+    match move open_memory(served.path.view_of(), locale) {
+        .Err(failed) => return complain(failed, false),
+        .Ok(memory) => {
+            defer { close_memory(move memory) }
+            // As std::map::at says it when the branch is unknown.
+            if served_branch(served, memory.log.state) == memory.log.state.branches.len() {
+                let why = if std.os.target() is .MacOs { "map::at:  key not found" } else { "map::at" }
+                return complain(why, false)
+            }
+            // Ready before the first question, as the C++ is.
+            if !served.models.is_empty() && !revector(mut memory) { return complain("damaged agent journal", false) }
+            let failed = serve(served, mut memory)
+            if !failed.is_empty() { return complain(failed, false) }
+        }
+    }
+    0
+}
+
+// The encoder and the reader in a folder that `teresis agent-models` filled.
+fn load_models(folder: [u8], fast: bool, locale: u64) -> Vec<Model> needs { Clib, std.os.FdAtSys, std.os.Libc } fails { BadModel } {
+    let encoder = joined(folder, "embed")
+    let reader = joined(folder, if fast { "fast" } else { "reader" })
+    if !is_folder(encoder.view_of()) || !is_folder(reader.view_of()) {
+        let shown = std.text.from_utf8_slice(folder) ?? printable(folder)
+        fail BadModel.Why("no models in $shown. Run: teresis agent-models --dir $shown")
+    }
+    let out = [load_model(encoder.view_of(), locale)?, load_model(reader.view_of(), locale)?]
+    if scores(out[0]) { fail BadModel.Why("this model scores passages. Use it as the reader") }
+    if !scores(out[1]) { fail BadModel.Why("the reader must be a model that scores passages") }
+    out
+}
+
+fn default_models() -> Option<Vec<u8>> needs { std.sys.Env } {
+    let cache = std.sys.Env.var_bytes("XDG_CACHE_HOME") ?? std.bytes.Bytes.new()
+    if cache.len() > 0 { return .Some(joined(cache.view_of(), "teresis/agent-models")) }
+    let home = std.sys.Env.var_bytes("HOME") ?? std.bytes.Bytes.new()
+    if home.len() > 0 { .Some(joined(home.view_of(), ".cache/teresis/agent-models")) } else { .None }
+}
+
+// Only a function named main may start threads.
+pub fn main() -> u8 {
+    provide { std.tasks.PoolTasks, std.sys.Host, std.os.FdAtSys, std.os.Libc, std.sys.FsSys, Clib, Tanh } {
+        // Raw bytes: a path need not be UTF-8.
+        let args: Vec<Vec<u8>> = []
+        while std.sys.Env.arg_bytes(args.len()) is .Some(arg) { args.push(arg.into_vec()) }
+        serve_command(args, default_models())
+    }
+}

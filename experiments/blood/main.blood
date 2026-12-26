@@ -1,0 +1,77 @@
+namespace inspect
+
+fn word(s: [u8], p: u64) -> u64 {
+    loop (i: u64 = 8, v: u64 = 0) {
+        if i == 0 { break v }
+        continue(i - 1, (v << 8) | s[p + i - 1].to_u64())
+    }
+}
+
+// CRC32C, in hardware where the machine has it.
+fn crc(s: [u8]) -> u64 { std.hash.crc32c(s).to_u64() }
+
+// Commands in the group body s[start..end], or 0 if it is malformed.
+// Matches ungroup in native/agent/journal.h.
+fn group(s: [u8], start: u64, end: u64) -> u64 {
+    if end - start < 16 { return 0 }
+    let n = word(s, start + 8)
+    if n == 0 || n > 65536 { return 0 }
+    loop (i: u64 = 0, p: u64 = start + 16) {
+        if i == n {
+            if p == end { break n }
+            break 0
+        }
+        if end - p < 8 { break 0 }
+        let len = word(s, p)
+        if len > 67108864 || len > end - p - 8 { break 0 }
+        continue(i + 1, p + 8 + len)
+    }
+}
+
+// End of the committed body at s[p..], 0 for a torn tail, or 1 if it is damaged.
+fn body_end(s: [u8], p: u64, revision: u64) -> u64 {
+    let left = s.len() - p
+    if left < 32 { return 0 }
+    let n = word(s, p + 8)
+    let start = p + 32
+    if word(s, p) != revision + 1 || n > 67108864 || word(s, p + 24) != crc(s[p..p + 24]) { return 1 }
+    if left < n + 40 { return 0 }
+    let end = start + n
+    if word(s, end) != 4048828738812333891 || crc(s[start..end]) != word(s, p + 16) || (n >= 8 && word(s, start) == 3544385890620227906) { return 1 }
+    end
+}
+
+fn scan(s: [u8], mut out: std.bytes.Bytes) {
+    if s.len() < 8 || word(s, 0) != 3544385890652607060 {
+        out.push_str("invalid\n")
+        return
+    }
+    loop (p: u64 = 8, count: u64 = 0, revision: u64 = 0) {
+        let end = body_end(s, p, revision)
+        if end == 0 {
+            out.push_u64(count)
+            out.push_byte(' ')
+            out.push_u64(s.len() - p)
+            out.push_byte('\n')
+            break
+        }
+        let start = p + 32
+        let grouped = end > 1 && end - start >= 8 && word(s, start) == 3544385890804912711
+        let used = if grouped { group(s, start, end) } else { 1 }
+        if end == 1 || used == 0 {
+            out.push_str("invalid\n")
+            break
+        }
+        continue(end + 8, count + 1, revision + used)
+    }
+}
+
+pub fn scan_main() -> u8 needs { std.os.Libc } fails { std.os.Errno } {
+    std.os.filter { s, mut o => scan(s, mut o) }?
+    0
+}
+
+test "CRC32C check vector" {
+    let data = [49u8, 50, 51, 52, 53, 54, 55, 56, 57]
+    assert crc(data[0..9]) == 0xe3069283
+}

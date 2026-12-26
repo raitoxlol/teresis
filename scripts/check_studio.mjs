@@ -234,9 +234,33 @@ async function checkBlocks(p, peer) {
   await click(p, "Cancel");
 }
 
+async function checkScopeNavigation(p) {
+  const picker = p.locator("#scope");
+  const all = picker.locator('option[value=""]');
+  const atlas = await picker.locator('option[value="project/atlas"]').elementHandle();
+  await view(p, "ask");
+  await view(p, "recall");
+  assert.equal(await all.count(), 1);
+  assert(await atlas.evaluate(option => option.isConnected), "Navigation rebuilt the scope list");
+  await picker.selectOption({value: ""});
+  await view(p, "resume");
+  assert.equal(await all.count(), 0);
+  assert.equal(await picker.inputValue(), "project/atlas");
+
+  // A refresh must replace the choices even if the selection hasn't changed.
+  await p.route("**/api/scopes", route => route.fulfill({json: [{scope: "project/atlas", n: 1}]}), {times: 1});
+  await click(p, "Refresh");
+  await ready(p);
+  assert.equal(await picker.locator("option").count(), 1);
+  await click(p, "Refresh");
+  await ready(p);
+  assert.equal(await picker.locator('option[value="project/westlake"]').count(), 1);
+}
+
 async function exercise(url) {
   const p = await openTab(url);
   const peer = await openTab(url);
+  await checkScopeNavigation(peer);
   // Keep even demo records off the machine's real clipboard.
   await switchWhileCopying(p);
   await p.evaluate(() => Object.defineProperty(navigator, "clipboard", {

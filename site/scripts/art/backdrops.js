@@ -142,6 +142,8 @@ const winterScenes = {
   night: {sky: ['#08211b', '#1f5347'], shade: .7, grove: [[.03,.5,.2],[.93,.42,.22],[.83,.64,0],[.13,.72,0]], lit: [2, 3], homes: [[.47,.735,.1]]},
   meadow: {sky: ['#a9c6c4', '#fbeccb'], grove: [[.2,.36,.42],[.78,.38,.34],[.99,.5,.08],[.065,.74,0],[.935,.8,0]], lit: [3, 4], homes: [[.27,.73,.12]]},
   portrait: {sky: ['#a9c6c4', '#fbeccb'], grove: [[.19,.43,.4],[.02,.62,.06],[.9,.66,0]], lit: [2], homes: [[.42,.735,.11]]},
+  'night-wide': {sky: ['#08211b', '#1f5347'], shade: .7, grove: [[.16,.4,.3],[.8,.42,.26],[.045,.72,0],[.955,.8,0],[.26,.5,.06]], lit: [2, 3], homes: [[.36,.735,.1]]},
+  'dusk-wide': {sky: ['#1f4347', '#e39d5f'], shade: .2, grove: [[.2,.4,.32],[.76,.36,.26],[.05,.74,0],[.95,.78,0]], lit: [2, 3], homes: [[.3,.73,.11]]},
   faq: {sky: ['#5b8283', '#ffd293'], shade: .1, grove: [[.5,.3,.4],[.96,.5,.12],[.04,.4,.1],[.79,.74,0]], lit: [3], homes: [[.34,.75,.19]], gifts: [[.64,.87,.09,.075,0],[.695,.885,.065,.105,1]]},
 };
 
@@ -155,8 +157,8 @@ function winterBackdrop(canvas, name, W, H, seed) {
   g.fillStyle = sky;
   g.fillRect(0, 0, W, H);
   setSeed(seed);
-  layer(g, W, H, 24, c => clouds(c, W, H, MOODS[name] ?? MOODS.meadow, name), .34);
-  if (name === 'dusk' || name === 'faq') {
+  layer(g, W, H, 24, c => clouds(c, W, H, MOODS[name.replace('-wide', '')] ?? MOODS.meadow, name), .34);
+  if (name.startsWith('dusk') || name === 'faq') {
     g.fillStyle = '#fff2c9';
     g.beginPath();
     g.arc(W * (name === 'faq' ? .29 : .76), H * .36, H * .052, 0, 2 * Math.PI);
@@ -177,6 +179,7 @@ function winterBackdrop(canvas, name, W, H, seed) {
 }
 
 function backdrop(canvas, name, W, H, seed) {
+  name = name.replace('-wide', '');
   const mood = MOODS[name];
   setSeed(seed);
   canvas.width = W; canvas.height = H;

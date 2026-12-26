@@ -1,6 +1,5 @@
 #pragma once
-#include "journal.h"
-#include "../experimental/snapshots.h"
+#include "index.h"
 
 namespace teresis::agent {
 // Reserved prefix cannot be a valid command field length. Every segment
@@ -35,7 +34,7 @@ inline VectorView unpack_view(Decoder& in) {
 }
 
 template<class Read>
-inline std::string segment(const experimental::Index& index, Id after, Id through, Read vector) {
+inline std::string segment(const Index& index, Id after, Id through, Read vector) {
     Encoder out;
     out.bytes = packed_magic;
     out.small(after);
@@ -44,24 +43,23 @@ inline std::string segment(const experimental::Index& index, Id after, Id throug
         pack_view(out, vector(i + 1));
         if (out.bytes.size() > max_frame) throw std::length_error("checkpoint segment too large");
     }
-    const std::string* previous = nullptr;
-    index.postings(after, through, [&](const std::string& word, Id id, Id tf) {
-        if (previous != &word) {
-            if (previous) out.small(0);
-            out.text(word);
-            previous = &word;
-        }
-        out.small(id);
-        out.small(tf);
+    index.each([&](const std::string& word, const Index::Term& term) {
+        bool open = false;
+        Index::all(term, [&](Id id, Id tf) {
+            if (id <= after || id > through) return;
+            if (!open) out.text(word);
+            open = true;
+            out.small(id);
+            out.small(tf);
+        });
+        if (open) out.small(0);
         if (out.bytes.size() > max_frame) throw std::length_error("checkpoint segment too large");
     });
-    if (previous) out.small(0);
-    if (out.bytes.size() > max_frame) throw std::length_error("checkpoint segment too large");
     return std::move(out.bytes);
 }
 
 constexpr Id max_segment_docs = 65536;
-inline Id restore_segment(Bytes body, Id after, experimental::Index* index,
+inline Id restore_segment(Bytes body, Id after, Index* index,
                           std::vector<VectorView>* packed = nullptr) {
     Decoder input{body.substr(checkpoint_magic.size())};
     if (input.small() != after) corrupt();
@@ -73,14 +71,54 @@ inline Id restore_segment(Bytes body, Id after, experimental::Index* index,
             packed->resize(through);
             for (Id i = after; i < through; ++i) (*packed)[i] = unpack_view(input);
         }
-        while (!input.bytes.empty()) {
-            auto word = input.text();
-            if (word.empty()) corrupt();
-            while (auto id = input.small()) {
-                if (id <= after || id > through) corrupt();
-                index->restore_term(word, id, input.small());
+        // Older segments hold unspaced Chinese and Japanese as whole runs. The
+        // same pieces come out of a run now as from its text, so convert here.
+        // Runs and plain words can share a piece: gather those before publishing.
+        std::map<std::string, std::map<Id, std::uint64_t>> shared;
+        const auto each = [&](auto use) {
+            for (Decoder in = input; !in.bytes.empty();) {
+                auto word = in.text();
+                if (word.empty()) corrupt();
+                use(word, in);
             }
-        }
+        };
+        const auto postings = [&](Decoder& in, auto use) {
+            Id last = after;
+            while (auto id = in.small()) {
+                if (id <= last || id > through) corrupt();
+                last = id;
+                const auto tf = in.small();
+                if (!tf) corrupt();
+                use(id, tf);
+            }
+        };
+        const auto whole = [](const std::string& word) {
+            std::map<std::string, Id> parts;
+            if (std::any_of(word.begin(), word.end(), [](char c) { return static_cast<unsigned char>(c) >= 0xe3; }))
+                pieces(word, [&](std::string&& piece) { ++parts[std::move(piece)]; });
+            if (parts.size() == 1 && parts.begin()->first == word) parts.clear();
+            return parts;
+        };
+        each([&](const std::string& word, Decoder& in) {
+            const auto parts = whole(word);
+            postings(in, [&](Id id, Id tf) {
+                for (const auto& [piece, times] : parts) shared[piece][id] += std::uint64_t{tf} * times;
+            });
+        });
+        each([&](const std::string& word, Decoder& in) {
+            const bool split = !whole(word).empty();
+            const auto gathered = shared.find(word);
+            postings(in, [&](Id id, Id tf) {
+                if (split) return;
+                if (gathered != shared.end()) gathered->second[id] += tf;
+                else index->restore_term(word, id, tf);
+            });
+        });
+        for (const auto& [piece, list] : shared)
+            for (const auto& [id, tf] : list) {
+                if (tf > UINT32_MAX) corrupt();
+                index->restore_term(piece, id, static_cast<Id>(tf));
+            }
     }
     return through;
 }

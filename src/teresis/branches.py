@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import logging
 import re
@@ -203,7 +204,10 @@ class MemoryBranches:
             _execute_schema(c, _SCHEMA)
             if c.execute("SELECT 1 FROM memory_branches WHERE scope=? AND name=?", (self.scope, name)).fetchone():
                 raise ValueError(f"branch already exists: {name}")
-            snap = _dump(self._head(c, parent, writable=True))
+            if parent == "main":
+                snap = _dump(_rows(c, self.scope))
+            else:
+                snap = self._branch(c, parent, writable=True)["head"]
             c.execute("INSERT INTO memory_branches(scope, name, parent, base, head) VALUES (?,?,?,?,?)",
                       (self.scope, name, parent, snap, snap))
         return {"name": name, "parent": parent, "merged": False}
@@ -258,6 +262,16 @@ class MemoryBranches:
         with self.store._snapshot() as c:
             rows = self._head(c, name)
             now = self.store._read_time()
+        if isinstance(query, str) and not query.strip():
+            # Worktree rowids follow head order, which nsmallest preserves on ties.
+            visible = (r for r in rows.values()
+                       if r["scope"] == self.scope and r["source"] != NATIVE and _active(r, now))
+            try:
+                best = heapq.nsmallest(k, visible, key=lambda r: (-r["pinned"], -r["importance"], -r["updated_at"]))
+                return [Memory.from_row(r) for r in best]
+            except (KeyError, TypeError):
+                # Let SQLite apply column defaults and type conversions to irregular snapshots.
+                pass
         with self._worktree(rows, now) as work:
             return self._recall(work, query, k)
 
@@ -270,6 +284,9 @@ class MemoryBranches:
         _name(name, main=False)
         with self.store._snapshot() as c:
             branch = self._branch(c, name)
+            # fork() stores the same serialized snapshot in both columns.
+            if branch["base"] == branch["head"]:
+                return {"name": name, "parent": branch["parent"], "changes": []}
             base, head = json.loads(branch["base"]), json.loads(branch["head"])
         return {"name": name, "parent": branch["parent"],
                 "changes": [{"id": i, "before": Memory.from_row(base[i]).to_dict(compact=True) if i in base else None,

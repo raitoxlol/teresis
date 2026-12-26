@@ -199,12 +199,27 @@ def _candidates(store, query, terms, scopes, shadow):
             if folded != word.lower():
                 spellings[folded] = word
     probes = [_match_term(t, spellings) for t in terms]
+    # Bound every FTS scan when the requested scopes are small. The range can
+    # contain unrelated rows, so keep the full visibility check after the join.
+    scope_sql, scope_params = store._scope_filter(scopes, False)
+    count, first, last = store._conn.execute(f"""
+        SELECT count(*), min(rid), max(rid) FROM (
+            SELECT m.rowid AS rid FROM memories m WHERE {scope_sql} LIMIT 65
+        )""", scope_params).fetchone()
+    if not count:
+        return
+    match = "FROM memories_fts WHERE memories_fts MATCH ?"
+    bounds = ()
+    if count <= 64:
+        match += " AND rowid BETWEEN ? AND ?"
+        bounds = (first, last)
     if len(probes) <= 2:
-        hits = f"SELECT rowid AS rid, {len(probes)} AS coverage FROM memories_fts WHERE memories_fts MATCH ?"
+        hits = f"SELECT rowid AS rid, {len(probes)} AS coverage {match}"
         probes = [" AND ".join(probes)]
     else:
-        rows = " UNION ALL ".join("SELECT rowid AS rid FROM memories_fts WHERE memories_fts MATCH ?" for _ in probes)
+        rows = " UNION ALL ".join(f"SELECT rowid AS rid {match}" for _ in probes)
         hits = f"SELECT rid, count(*) AS coverage FROM ({rows}) GROUP BY rid HAVING count(*)>=2"
+    match_params = [value for probe in probes for value in (probe, *bounds)]
     active, times = store._active_sql()
     allowed, params = store._scope_filter(scopes, False, shadowed_user_keys=shadow)
     # Sort row addresses, not the entire contents of a large project.
@@ -212,7 +227,7 @@ def _candidates(store, query, terms, scopes, shadow):
         SELECT m.rowid, f.coverage FROM ({hits}) f CROSS JOIN memories m ON m.rowid=f.rid
         WHERE {active} AND {allowed} AND m.kind NOT IN ('episode','candidate','capture') AND m.source IS NOT ?
         ORDER BY f.coverage DESC, m.pinned DESC, m.importance DESC, m.created_at DESC, m.rowid""",
-        [*probes, *times, *params, hermes_capture.NATIVE])
+        [*match_params, *times, *params, hermes_capture.NATIVE])
     while page := rows.fetchmany(50):
         ids = json.dumps([rid for rid, _ in page])
         loaded = {r["rowid"]: r for r in store._conn.execute(
