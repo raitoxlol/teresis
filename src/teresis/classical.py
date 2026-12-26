@@ -20,6 +20,16 @@ _INDEX_MAX_ROWS = 25_000
 _GRAM_LIMIT = 192
 
 
+@lru_cache(maxsize=1)
+def _native_columns():
+    # Keep small and pure Python installs independent of the optional wheel.
+    try:
+        from ._mmap_native import _trigram_columns
+    except ImportError:
+        return None
+    return _trigram_columns
+
+
 def _smooth_idf(total: int, df: int) -> float:
     """Smooth always-positive Lucene IDF strictly over visible rows."""
     return math.log(1.0 + (total - df + 0.5) / (df + 0.5))
@@ -159,11 +169,19 @@ class ScopeIndex:
                     self._native.append((rid, doc.mid))
                 else:
                     self._ascii.append((rid, doc.ascii_lower))
+        built = {}
+        if len(self._ascii) >= 512 and 4 <= len(needles) <= 24:
+            missing = [g for g in needles if g not in self._gram_votes]
+            if len(missing) >= 4 and (scan := _native_columns()) is not None:
+                built = dict(zip(missing, scan(self._ascii, missing)))
         votes = 0
         for gram in needles:
             column = self._gram_votes.get(gram)
             if column is None:
-                column = int.from_bytes(bytes([gram in s for _, s in self._ascii]), "little")
+                bits = built.get(gram)
+                if bits is None:
+                    bits = bytes([gram in s for _, s in self._ascii])
+                column = int.from_bytes(bits, "little")
                 self._gram_votes[gram] = column
                 if len(self._gram_votes) > _GRAM_LIMIT:
                     self._gram_votes.popitem(last=False)

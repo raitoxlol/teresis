@@ -18,6 +18,10 @@ namespace teresis {
 using Id = std::uint64_t;
 using Vectors = std::vector<std::vector<float>>;
 
+// Create a new, private snapshot. The caller must checkpoint and verify before publication.
+void stage_migration_log(const std::string& directory,
+                         const std::function<bool(std::string&, std::string&)>& next);
+
 struct VectorView {
     const float* data = nullptr;
     std::size_t count = 0;
@@ -84,6 +88,8 @@ public:
                 bool infer = false);
     Node get(Id id) const;
     std::vector<Node> get_many(std::span<const Id> ids) const;
+    std::vector<Hit> trigram_search(const std::vector<std::string>& grams, std::size_t k) const;
+    std::vector<Hit> literal_search(std::string_view text, std::size_t k) const;
     std::vector<Hit> search(const Vectors& query, std::size_t k, bool include_stale = false) const;
     std::vector<Hit> search_view(VectorView query, std::size_t k, bool include_stale = false) const;
     std::vector<Hit> hybrid(const std::string& text, const Vectors& query, std::size_t k,

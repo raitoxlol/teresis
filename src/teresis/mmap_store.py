@@ -33,6 +33,20 @@ __all__ = [
 ]
 
 
+def _one_typo(a: str, b: str) -> bool:
+    """A single ASCII insertion, deletion, substitution or adjacent swap."""
+    if len(a) < 5 or not a.isascii() or not b.isascii() or abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) > len(b):
+        a, b = b, a
+    i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), len(a))
+    if len(a) < len(b):
+        return not b[i].isdigit() and a[i:] == b[i+1:]
+    if i == len(a) or (a[i].isdigit() and b[i].isdigit()):
+        return False
+    return a[i+1:] == b[i+1:] or (a[i:i+2] == b[i:i+2][::-1] and a[i+2:] == b[i+2:])
+
+
 class MmapStore:
     """A vector and evidence store with concurrent opens and caller-provided embeddings."""
 
@@ -109,6 +123,89 @@ class MmapStore:
     ) -> list[Hit]:
         """Fuse native lexical scores with MaxSim; included stale hits lose rank."""
         return self._open().hybrid(text, query, k, include_stale=include_stale)
+
+    def recall(self, text: str, k: int = 5) -> list[Hit]:
+        """Lexical recall with bounded reranking for explicit constraints and typos."""
+        text = text.strip()
+        short = 0 < k <= 50 and len(text) <= 256 and text.isascii()
+        multi = short and " " in text
+        versions = set()
+        if "." in text:
+            from .text import tokens
+
+            versions = {t for t in tokens(text) if "." in t and t.removeprefix("v").replace(".", "").isdigit()}
+        pool = max(k, 16) if multi or (k and versions) else k
+        hits = self.hybrid(text, k=pool)
+        if not k or (hits and not multi and not versions):
+            return hits
+
+        from .text import polarity, tokens, trigram_query
+
+        # BM25 splits version strings on periods. Matching only the shared
+        # major version must not make a different release look like a typo.
+        if versions:
+            return [h for h, node in zip(hits, self.get_many([h.id for h in hits]))
+                    if not node.superseded_by and not node.stale_hops
+                    and (versions.intersection(tokens(node.key)) or versions.intersection(tokens(node.content)))][:k]
+
+        # Unsegmented scripts can have an entire sentence indexed as one
+        # word. Only scan a short, meaningful literal on a lexical miss.
+        if not hits and not text.isascii() and len(text) <= 256 and sum(c.isalnum() for c in text) >= 2:
+            return self._open()._literal_search(text, min(k, 50))
+
+        def fuzzy(value):
+            query = trigram_query(value, max_grams=24)
+            if not query or not query.isascii():
+                return []
+            return self._open().trigram_search([g[1:-1] for g in query.split(" OR ")], pool)
+
+        terms = tokens(text)
+        numbers = {t for t in terms if t.removeprefix("v").replace(".", "").isdigit()}
+        if not hits:
+            return [] if numbers else fuzzy(text)[:k]
+        required = polarity(text)
+        wanted = set(terms)
+        if not wanted or len(terms) > 8 or (len(wanted) < 2 and not required):
+            return hits[:k]
+
+        # The lexical engine drops negations and can rank a shared noun above
+        # the number attached to it. Keep its order when the first hit fits.
+        pairs = {(a, b) for a, b in zip(terms, terms[1:]) if b in numbers and a not in numbers}
+        top = self.get(hits[0].id)
+        words = tokens(top.content)
+        missing = wanted.difference(words)
+        wrong_pair = bool(pairs) and not pairs.issubset(zip(words, words[1:]))
+        if not missing and not wrong_pair and (not required or required <= polarity(top.content)):
+            return hits[:k]
+
+        typo = next(iter(missing)) if len(missing) == 1 and not numbers.intersection(missing) else ""
+        if len(typo) < 5 and not numbers and not required:
+            return hits[:k]
+        # A common exact word can bury the intended record outside the pool.
+        # One changed character destroys up to three trigrams, so use the
+        # half-overlap scan only for long enough words.
+        candidates = {h.id: h for h in hits}
+        lexical = set(candidates)
+        if len(typo) >= 8 and len(hits) == pool:
+            for hit in fuzzy(typo):
+                candidates.setdefault(hit.id, hit)
+        nodes = self.get_many(list(candidates))
+        ranked = []
+        for node in nodes:
+            if node.superseded_by or node.stale_hops:
+                continue
+            words = tokens(node.content)
+            absent = wanted.difference(words)
+            anchored = (not numbers.intersection(absent) and pairs.issubset(zip(words, words[1:]))
+                        and (not required or required <= polarity(node.content)))
+            corrected = (typo and absent == {typo} and any(_one_typo(typo, word) for word in words))
+            hit = candidates[node.id]
+            if anchored and (not absent or corrected or (wrong_pair and len(absent) <= len(missing))):
+                ranked.append(Hit(hit.id, hit.score + hits[0].score))
+            elif hit.id in lexical:
+                ranked.append(hit)
+        ranked.sort(key=lambda h: -h.score)
+        return ranked[:k]
 
     def context(self, content: str, session: str, *, key: str = "", replaces: int = 0) -> str:
         """Prefix content with up to two active preceding turns before encoding."""

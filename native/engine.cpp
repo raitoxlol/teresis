@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "trigrams.h"
 #include "kernels.h"
 #include "agent/ranking.h"
 
@@ -2298,6 +2299,18 @@ struct Engine::Impl {
         if (running_tool) throw std::runtime_error("cannot write from a tool callback");
         const auto count = record_count();
         if (quarantined || count == checkpoint_records || count > std::numeric_limits<std::uint32_t>::max()) return;
+        // A shared mapping can change after the initial open without a size
+        // change. Never use a damaged index to construct a new, trusted one.
+        const auto damaged = [&] {
+            healthy = false;
+            corrupt();
+        };
+        std::optional<Snapshot> previous;
+        if (mapped_index) {
+            previous = snapshot_header_at({map.data + mapped_prefix, snapshot_header});
+            if (!previous || previous->size != mapped_index_size ||
+                snapshot_checksum(snapshot()) != previous->index_crc) damaged();
+        }
         // Drop old recovery indexes, not log records. Relocate the offsets
         // stored in the new index using the skipped byte ranges.
         struct Gap { std::size_t start, end, removed; };
@@ -2308,23 +2321,24 @@ struct Engine::Impl {
             if (remaining.starts_with(snapshot_magic)) {
                 const auto header = snapshot_header_at(remaining);
                 if (!header || remaining.size() < snapshot_header + snapshot_footer ||
-                    header->size > remaining.size() - snapshot_header - snapshot_footer) corrupt();
+                    header->size > remaining.size() - snapshot_header - snapshot_footer) damaged();
                 const auto next = cursor + snapshot_header + header->size + snapshot_footer;
                 removed += next - cursor;
                 gaps.push_back({cursor, next, removed});
                 cursor = next;
             } else {
-                const auto payload = Reader{remaining}.number<std::uint32_t>();
-                const auto length = frame_header + payload + commit.size();
-                if (length > remaining.size()) corrupt();
-                cursor += length;
+                const auto overhead = frame_header + commit.size();
+                if (remaining.size() < overhead) damaged();
+                const auto payload = read_le<std::uint32_t>(remaining.data());
+                if (payload > remaining.size() - overhead) damaged();
+                cursor += overhead + payload;
             }
         }
         const auto relocate = [&](std::uint64_t offset) {
             if (gaps.empty()) return offset;
             const auto it = std::upper_bound(gaps.begin(), gaps.end(), offset,
                 [](std::uint64_t value, const Gap& gap) { return value < gap.end; });
-            if (it != gaps.end() && offset >= it->start) corrupt();
+            if (it != gaps.end() && offset >= it->start) damaged();
             return offset - (it == gaps.begin() ? 0 : std::prev(it)->removed);
         };
         const auto prefix_end = end - removed;
@@ -2448,7 +2462,7 @@ struct Engine::Impl {
                         const char* p = mapped.data();
                         for (std::uint32_t i = 0; i < mapped_n; ++i, p += 8) {
                             const auto hid = read_le<std::uint32_t>(p);
-                            if (!hid || hid > count) corrupt();
+                            if (!hid || hid > count) damaged();
                             const auto f = new_flags[hid - 1];
                             df_active += (f & 1u);
                             df_current += ((f >> 1) & 1u);
@@ -2465,7 +2479,7 @@ struct Engine::Impl {
                     const char* p = mapped.data();
                     for (std::uint32_t i = 0; i < mapped_n; ++i, p += 12) {
                         const auto hid = read_le<std::uint32_t>(p);
-                        if (!hid || hid > count) corrupt();
+                        if (!hid || hid > count) damaged();
                         const auto tc = read_le<std::uint32_t>(p + 4);
                         const auto tk = read_le<std::uint32_t>(p + 8);
                         if (tc > 65535u || tk > 65535u) can_p8 = false;
@@ -2599,7 +2613,7 @@ struct Engine::Impl {
             std::uint64_t written = 0;
             while (bi < n && hi < delta_heads.size()) {
                 const auto bid = entry(dir + bi * 8);
-                if (!bid || !base(bid)) corrupt();
+                if (!bid || !base(bid)) damaged();
                 const auto bname = label(bid, session);
                 if (bname < delta_heads[hi].first) { put(index, bid); ++bi; }
                 else if (delta_heads[hi].first < bname) { put(index, delta_heads[hi].second); ++hi; }
@@ -2608,7 +2622,7 @@ struct Engine::Impl {
             }
             for (; bi < n; ++bi) {
                 const auto bid = entry(dir + bi * 8);
-                if (!bid || !base(bid)) corrupt();
+                if (!bid || !base(bid)) damaged();
                 put(index, bid);
                 ++written;
             }
@@ -2649,9 +2663,29 @@ struct Engine::Impl {
 #endif
             Mapping prefix;
             prefix.grow(fd, prefix_end);
+            // Check the copied log against *existing* checksums before
+            // sealing it. A contiguous old prefix needs just one fast CRC.
+            // Legacy logs with intervening indexes require frame validation.
+            const std::string_view log(prefix.data, prefix_end);
+            if (!log.starts_with(frame_header == checked_header ? magic : legacy_magic)) damaged();
+            auto remaining = log.substr(magic.size());
+            std::size_t verified = 0;
+            if (previous && !gaps.empty() && gaps.front().start == mapped_prefix) {
+                if (mapped_prefix > log.size() ||
+                    snapshot_checksum(log.substr(0, mapped_prefix)) != previous->prefix_crc) damaged();
+                remaining = log.substr(mapped_prefix);
+                verified = checkpoint_records;
+            }
+            while (!remaining.empty()) {
+                if (!committed_frame(remaining, frame_header)) damaged();
+                const auto size = read_le<std::uint32_t>(remaining.data());
+                remaining.remove_prefix(frame_header + size + commit.size());
+                ++verified;
+            }
+            if (verified != count) damaged();
             std::string header(snapshot_magic);
             put(header, static_cast<std::uint64_t>(index.size()));
-            put(header, snapshot_checksum({prefix.data, prefix_end}));
+            put(header, snapshot_checksum(log));
             put(header, index_crc.get());
             put(header, snapshot_checksum(header));
             put(header, std::uint32_t{0});
@@ -3982,6 +4016,54 @@ Engine::Engine(const std::string& path, bool read_only, Id horizon)
     : impl_(std::make_unique<Impl>(path, read_only, horizon)) {}
 Engine::~Engine() = default;
 
+// Only the unpublished migration log may defer its flush until the final record.
+// No existing store or live Engine can enter this path.
+void stage_migration_log(const std::string& directory,
+                         const std::function<bool(std::string&, std::string&)>& next) {
+    if (directory.find('\0') != std::string::npos) throw std::invalid_argument("invalid staging path");
+    File dir(open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    struct stat info{};
+    if (fstat(dir.fd, &info) < 0) io_error("stat migration directory");
+    if (info.st_uid != geteuid() || (info.st_mode & 077))
+        throw std::invalid_argument("migration requires a private directory");
+    constexpr auto name = "snapshot.teresis";
+    File out(openat(dir.fd, name, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600));
+    try {
+        if (!lock_file(out.fd, LOCK_EX | LOCK_NB)) throw std::runtime_error("migration file busy");
+        write_at(out.fd, magic, 0);
+        std::size_t offset = magic.size();
+        std::string content, key, frame;
+        while (next(content, key)) {
+            if (content.empty() || content.size() > max_payload || key.size() > max_payload ||
+                    content.size() + key.size() + payload_header > max_payload)
+                throw std::invalid_argument("empty content or .teresis record too large");
+            // Plain fact with no vectors, edges, session or predecessor.
+            frame.assign(checked_header + payload_header, '\0');
+            patch(frame, checked_header, static_cast<std::uint32_t>(content.size()));
+            patch(frame, checked_header + sizeof(std::uint32_t), static_cast<std::uint32_t>(key.size()));
+            frame.append(content);
+            frame.append(key);
+            const auto body = std::string_view(frame).substr(checked_header);
+            patch(frame, 0, static_cast<std::uint32_t>(body.size()));
+            patch(frame, 4, checksum(body));
+            patch(frame, 8, checksum(std::string_view(frame).substr(0, legacy_header)));
+            frame.append(commit);
+            if (offset > static_cast<std::size_t>(std::numeric_limits<off_t>::max()) - frame.size())
+                throw std::overflow_error("migration log too large");
+            write_at(out.fd, frame, offset);
+            offset += frame.size();
+        }
+        if (offset == magic.size()) throw std::invalid_argument("empty migration");
+        flush(out.fd);
+    } catch (...) {
+        struct stat own{}, current{};
+        if (fstat(out.fd, &own) == 0 && fstatat(dir.fd, name, &current, AT_SYMLINK_NOFOLLOW) == 0 &&
+                own.st_dev == current.st_dev && own.st_ino == current.st_ino)
+            unlinkat(dir.fd, name, 0);
+        throw;
+    }
+}
+
 void Engine::checkpoint() {
     Impl::Access access(*impl_, true);
     impl_->checkpoint();
@@ -4293,6 +4375,47 @@ Node Engine::get_locked(Id id) const {
     const auto& r = s.tail(id);
     return {id, std::string(s.map.data + r.text_offset, r.text_size),
             std::string(s.map.data + r.key_offset, r.key_size), r.superseded_by, r.stale_hops};
+}
+
+std::vector<Hit> Engine::literal_search(std::string_view text, std::size_t k) const {
+    // The caller supplies a short UTF-8 phrase. Keep mapped views inside
+    // this snapshot, including the visibility check after a correction.
+    if (!k || text.empty() || text.size() > 1024) return {};
+    auto& s = *impl_;
+    Impl::Access access(s);
+    std::vector<Hit> hits;
+    const auto count = s.record_count();
+    for (Id id = 1; id <= count && hits.size() < k; ++id) {
+        if (!s.visible(id, false)) continue;
+        if (s.content(id).find(text) != std::string_view::npos ||
+            s.label(id, false).find(text) != std::string_view::npos)
+            hits.push_back({id, 1.0f});
+    }
+    return hits;
+}
+
+std::vector<Hit> Engine::trigram_search(const std::vector<std::string>& grams, std::size_t k) const {
+    if (!k || grams.empty()) return {};
+    const AsciiTrigrams query(grams);
+    auto& s = *impl_;
+    Impl::Access access(s);
+    std::vector<Hit> hits;
+    const auto count = s.record_count();
+    for (Id id = 1; id <= count; ++id) {
+        if (!s.visible(id, false)) continue;
+        const auto votes = static_cast<std::size_t>(std::popcount(query.matches(s.content(id))));
+        if (2 * votes < grams.size()) continue;
+        Hit hit{id, static_cast<float>(votes) / grams.size()};
+        if (hits.size() == k) {
+            if (!lexical_order(hit, hits.front())) continue;
+            std::pop_heap(hits.begin(), hits.end(), lexical_order);
+            hits.pop_back();
+        }
+        hits.push_back(hit);
+        std::push_heap(hits.begin(), hits.end(), lexical_order);
+    }
+    std::sort_heap(hits.begin(), hits.end(), lexical_order);
+    return hits;
 }
 
 std::vector<Hit> Engine::search(const Vectors& query, std::size_t k, bool include_stale) const {

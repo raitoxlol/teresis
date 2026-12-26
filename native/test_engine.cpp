@@ -7,6 +7,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <random>
 #include <stdexcept>
@@ -142,6 +143,52 @@ static void check_kernels() {
 }
 
 static void pause_writer(int) { kill(getpid(), SIGSTOP); }
+
+// Inject a same-size byte fault while the writer has a live mapping. A
+// checkpoint must never give this damage a fresh, valid checksum.
+static void checkpoint_damage_test(const std::filesystem::path& dir) {
+    for (const auto& part : {"first", "base", "delta", "index"}) {
+        const std::string_view area(part);
+        const auto path = dir / (std::string(part) + ".teresis");
+        const auto image = [&] {
+            std::ifstream in(path, std::ios::binary);
+            in.exceptions(std::ios::badbit | std::ios::failbit);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        const auto poke = [&](std::size_t offset, char value) {
+            std::fstream out(path, std::ios::in | std::ios::out | std::ios::binary);
+            out.exceptions(std::ios::badbit | std::ios::failbit);
+            out.seekp(offset);
+            out.put(value);
+            out.close();
+        };
+        Engine writer(path.string());
+        writer.add("base", {});
+        const auto first_end = std::filesystem::file_size(path);
+        if (area != "first") writer.checkpoint();
+        writer.add("delta", {});
+        const auto original = image();
+        // The final eight bytes of each frame are its commit marker.
+        const auto offset = area == "index" ? first_end + 32 :
+                            area == "delta" ? original.size() - 9 : first_end - 9;
+        auto damaged = original;
+        damaged.at(offset) ^= 1;
+        poke(offset, damaged[offset]);
+        bool refused = false;
+        try { writer.checkpoint(); } catch (const std::runtime_error&) { refused = true; }
+        check(refused && image() == damaged && !std::filesystem::exists(path.string() + ".pending"));
+        refused = false;
+        try { writer.add("must reopen", {}); } catch (const std::runtime_error&) { refused = true; }
+        check(refused && image() == damaged);
+        // With a damaged index the original log alone still serves every
+        // committed record. For payload damage restore only the injected byte.
+        if (area != "index") poke(offset, original[offset]);
+        Engine reopened(path.string());
+        check(reopened.size() == 2 && reopened.get(1).content == "base" && reopened.get(2).content == "delta");
+        reopened.checkpoint();
+        check(reopened.add("continued", {}) == 3);
+    }
+}
 
 static void crash_test(const std::filesystem::path& path, bool during_checkpoint) {
     Engine writer(path.string());
@@ -440,6 +487,7 @@ int main(int argc, char** argv) {
         }
         crash_test(std::filesystem::path(directory) / "append.teresis", false);
         crash_test(std::filesystem::path(directory) / "checkpoint.teresis", true);
+        checkpoint_damage_test(std::filesystem::path(directory));
         randomized_equivalence_test(std::filesystem::path(directory));
         briefing_test(std::filesystem::path(directory) / "briefing.teresis");
         concurrent_shared_handle_test(std::filesystem::path(directory) / "concurrent.teresis");

@@ -6,8 +6,88 @@ acknowledged corrections and guarded publication, see [Agent memory](agent-engin
 The opt-in C++20 mmap v1 engine runs on Linux and Apple Silicon. It stores
 text, vectors and graph edges in one `.teresis` file, without a background
 worker, model or network access. SQLite remains the default for
-`teresis.MemoryStore`, normal CLI commands, Studio, MCP and Hermes. A
-`.teresis` file is not a SQLite database or a migration format.
+`teresis.MemoryStore`, normal CLI commands, Studio, MCP and Hermes. Native
+installs can accelerate ASCII typo matching on scoped SQLite reads. The
+same visibility rules, ranking and database format apply.
+
+## Run without SQLite
+
+Install the native wheel on Linux or Apple Silicon. Put `mmap` first and give
+it a fresh file for each trust boundary. The following commands run without
+the Python SQLite modules or an SQLite database.
+
+```sh
+teresis mmap remember "Atlas meets on Friday" --key day --db demo.teresis
+teresis mmap remember "Atlas meets on Tuesday" --key day --db demo.teresis
+teresis mmap recall "Atlas" --db demo.teresis
+teresis mmap serve --db demo.teresis
+```
+
+The last command starts the native MCP server on standard input and output.
+This trial uses Python for the CLI and MCP transport and C++ for storage.
+Importing from SQLite requires SQLite on the source machine. The native
+file can then be used independently. The general CLI, Hermes provider and
+Studio still need SQLite. Keep using those for client grants, expiration,
+hard deletion and sync. For unkeyed facts, `mmap remember --infer` can
+recognize some corrections from text. Use a stable key when possible.
+Inferred corrections can miss a change or retire the wrong fact.
+
+## Try one scope in a separate native file
+
+As the database owner, check the scope first. Use a private directory and
+a new filename. The first command checks eligibility and works with a
+read-only source. The second creates a snapshot, reopens it and verifies
+every fact and key.
+
+```sh
+teresis mmap migrate --from-sqlite memory.db --scope project/atlas --db atlas.teresis --dry-run
+teresis mmap migrate --from-sqlite memory.db --scope project/atlas --db atlas.teresis
+teresis mmap recall "ticket abc12345" --db atlas.teresis --typos
+```
+
+The copy needs write permission on the source so SQLite can lock out
+other writers while Teresis rechecks the selected facts and the staged
+file's identity and checksum. This final check reads the snapshot once,
+so larger files can hold the lock longer. Keep the directory private and
+leave the files untouched until the command finishes. The source data
+stays unchanged. If the database was replaced or the selected facts
+changed during the copy, check the scope again before retrying.
+
+The migration streams facts into a new owner-only file and flushes the
+log once before building its search index. Ordinary writes still flush
+each record. After verification, a single rename publishes the file
+without overwriting an existing destination. The copy fails if the
+filesystem cannot guarantee that operation. An interruption before the
+rename can leave a private temporary directory beside the destination.
+
+Only current fact text and keys in the exact scope go into the snapshot.
+Both commands refuse `hermes` and all `hermes/…` scopes because the
+native file cannot enforce profile isolation.
+Native IDs start at 1. Parent and child scopes, history, tags, other metadata,
+embeddings, episodes, relations and client grants stay in SQLite. An active
+fact with a future expiry blocks the copy because the file cannot enforce
+that deadline. Duplicate live keys, profile references, detected secrets and
+unsafe instructions also stop the copy.
+
+**Anyone with access to the new file can read every copied fact.** Keep it
+within one trust boundary. Changes and deletions on either side stay there.
+Keep the original database for Hermes and recovery. To abandon the trial,
+stop using the new file and remove it once any new writes are accounted for.
+
+`--typos` can reorder partial matches for short multiword ASCII queries.
+It checks negation, numbers paired with labels such as “team 2”, and a
+single mistyped word when the other words match. It can scan the whole
+file for shared three-character fragments after a miss or when partial
+matches crowd out a long mistyped word. Dotted versions such as `v1.2.31`
+must match a whole token in the text or key. On a non-ASCII lexical miss,
+the engine can scan current text and keys for the literal phrase, so
+`データベース` finds `データベース更新`. This fallback requires two or more
+letters or digits, accepts up to 256 characters, and returns at most 50
+matches. Check approximate results before relying on them. Python callers
+can use `MmapStore.recall(text, k=5)`.
+The default native `hybrid` method keeps its existing behavior.
+Use [the comparison script](../bench/native_migration.py) to measure both
+paths on generated data and check the order of scoped results.
 
 ## Briefings: memory that takes things back
 
