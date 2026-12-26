@@ -1324,6 +1324,37 @@ class RetentionTests(Base):
         self.sync()
         self.assertTrue(sessions.search(self.s, "avocet"))
 
+    def test_hermes_rechecks_shared_alias_after_retarget(self):
+        self.sync(only=["hermes"])
+        alias = self.home / "legacy.db"
+        alias.symlink_to(self.home / "offline.db")
+        with self.s.transaction() as conn:
+            conn.execute("UPDATE past_sessions SET path=? WHERE harness='hermes'", (str(alias),))
+        self.edit_hermes("DELETE FROM sessions;")
+        with patch.object(sessions, "_source_path", wraps=sessions._source_path) as resolve:
+            self.sync(only=["hermes"])
+            self.assertEqual([args[0] for args, _ in resolve.call_args_list].count(alias), 1)
+        self.assertTrue(sessions.search(self.s, "puffin"))
+        self.assertTrue(sessions.search(self.s, "rotated"))
+
+        alias.unlink()
+        alias.symlink_to(self.state)
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "puffin"))
+        self.assertFalse(sessions.search(self.s, "rotated"))
+
+    def test_hermes_forget_survives_profile_move(self):
+        self.sync(only=["hermes"])
+        sessions.forget(self.s, session_id="hermes-ferry-002")
+        moved = self.state.parent / "profiles/other/state.db"
+        moved.parent.mkdir(parents=True)
+        self.state = self.state.rename(moved)
+        self.edit_hermes("""INSERT INTO messages(session_id,role,content,timestamp)
+                            VALUES('hermes-ferry-002','user','new oriole',1768000201.0);""")
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "puffin"))
+        self.assertTrue(sessions.search(self.s, "oriole"))
+
     def test_hermes_unchanged_profile_move_then_delete(self):
         self.sync()
         moved = self.state.parent / "profiles/other/state.db"
