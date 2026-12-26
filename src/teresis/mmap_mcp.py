@@ -9,7 +9,7 @@ from typing import Any
 from . import secrets as _secrets
 from . import threats as _threats
 from .briefing import Briefing, quote, render
-from .mcp import Server, UnknownTool
+from .mcp_stdio import StdioServer, UnknownTool
 from .mmap_store import Evidence, MmapStore, Relation
 
 _MAX_CONTENT = 4000
@@ -109,7 +109,7 @@ def _ids(args: dict, name: str) -> list[int]:
     return list(dict.fromkeys(value))
 
 
-class NativeServer(Server):
+class NativeServer(StdioServer):
     instructions = _INSTRUCTIONS
     arg_names = {tool["name"]: set(tool["inputSchema"]["properties"]) for tool in _TOOLS}
 

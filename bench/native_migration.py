@@ -16,6 +16,37 @@ from teresis.mmap_migrate import migrate_facts
 from teresis.mmap_store import MmapStore
 
 
+def correction_trials():
+    """Reuse the existing correction and look-alike cases, including both holdouts."""
+    import corrections
+    from corrections_holdout import HOLDOUT
+    from corrections_holdout2 import H2
+
+    cases = corrections.CASES + HOLDOUT + H2
+
+    class Native:
+        def __init__(self, path, **_):
+            self.db = MmapStore(path.with_suffix(".teresis"))
+
+        def remember(self, text, *, scope, key=""):
+            assert scope == "bench"
+            self.db.add(text, key=key, infer=infer)
+
+        def recall(self, query, *, scope, k, touch):
+            assert scope == "bench" and not touch
+            return self.db.get_many([h.id for h in self.db.recall(query, k=k)])
+
+        def close(self):
+            self.db.close()
+
+    for label, factory, infer in (("sqlite", MemoryStore, False), ("native", Native, False),
+                                  ("native_infer", Native, True)):
+        with patch.object(corrections, "MemoryStore", factory):
+            report = corrections.run(cases)
+        print(json.dumps({"corrections": label, "passed": report["passed"], "n": report["n"],
+                          "groups": report["by_group"], "failures": report["failures"]}), flush=True)
+
+
 def trial(n, rounds):
     rng = random.Random(99)
     scope = "project/sample"
@@ -27,7 +58,10 @@ def trial(n, rounds):
         for _ in range(rounds + 1):
             text = rng.choice(rows)["content"]
             key = text.split()[2]
-            query = {"id": key, "typo": key[:5]+"x"+key[6:], "broad": "account ticket region Friday"}[kind]
+            if kind == "broad":
+                query = f"team {rng.randrange(20)} region {rng.randrange(9)} Friday"
+            else:
+                query = key if kind == "id" else key[:5] + "x" + key[6:]
             questions.append((kind, query, text))
 
     with tempfile.TemporaryDirectory() as folder:
@@ -82,5 +116,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rows", type=int, default=2000)
     parser.add_argument("--rounds", type=int, default=40)
+    parser.add_argument("--corrections", action="store_true", help="also compare both engines on corrections")
     args = parser.parse_args()
     trial(args.rows, args.rounds)
+    if args.corrections:
+        correction_trials()

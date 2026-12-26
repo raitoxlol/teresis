@@ -38,7 +38,7 @@ Issues = "https://github.com/raitoxlol/teresis/issues"
 Documentation = "https://github.com/raitoxlol/teresis/blob/main/docs/guide.md"
 
 [project.scripts]
-teresis = "teresis.cli:main"
+teresis = "teresis.__main__:main"
 
 [project.entry-points."hermes_agent.memory_providers"]
 teresis = "teresis.hermes"

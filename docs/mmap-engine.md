@@ -10,6 +10,28 @@ worker, model or network access. SQLite remains the default for
 installs can accelerate ASCII typo matching on scoped SQLite reads. The
 same visibility rules, ranking and database format apply.
 
+## Run without SQLite
+
+Install the native wheel on Linux or Apple Silicon. Put `mmap` first and give
+it a fresh file for each trust boundary. The following commands run without
+the Python SQLite modules or an SQLite database.
+
+```sh
+teresis mmap remember "Atlas meets on Friday" --key day --db demo.teresis
+teresis mmap remember "Atlas meets on Tuesday" --key day --db demo.teresis
+teresis mmap recall "Atlas" --db demo.teresis
+teresis mmap serve --db demo.teresis
+```
+
+The last command starts the native MCP server on standard input and output.
+This trial uses Python for the CLI and MCP transport and C++ for storage.
+Importing from SQLite requires SQLite on the source machine. The native
+file can then be used independently. The general CLI, Hermes provider and
+Studio still need SQLite. Keep using those for client grants, expiration,
+hard deletion and sync. For unkeyed facts, `mmap remember --infer` can
+recognize some corrections from text. Use a stable key when possible.
+Inferred corrections can miss a change or retire the wrong fact.
+
 ## Try one scope in a separate native file
 
 As the database owner, check the scope first. Use a private directory and

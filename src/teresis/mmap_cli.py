@@ -3,7 +3,6 @@
 import argparse
 import json
 import os
-import sqlite3
 import sys
 from pathlib import Path
 
@@ -23,8 +22,10 @@ def add_parser(sub):
     remember = actions.add_parser("remember", parents=[options], help="save text to the mmap file")
     remember.add_argument("content")
     remember.add_argument("--key", default="", help="supersede the previous record with this key")
-    remember.add_argument("--contradicts", type=_id, action="append", default=[], metavar="ID",
+    evidence = remember.add_mutually_exclusive_group()
+    evidence.add_argument("--contradicts", type=_id, action="append", default=[], metavar="ID",
                           help="flag conflicting evidence without replacing it (repeatable)")
+    evidence.add_argument("--infer", action="store_true", help="infer corrections and dependencies from text")
     derive = actions.add_parser("derive", parents=[options], help="commit a result from checked inputs")
     derive.add_argument("content")
     derive.add_argument("--input", type=_id, action="append", required=True, metavar="ID",
@@ -84,9 +85,13 @@ def run(args):
         if not path or not path.strip():
             raise ValueError("specify a .teresis file with --db or TERESIS_MMAP_DB")
         if args.mmap_cmd == "migrate":
+            from sqlite3 import Error as SQLiteError
             from .mmap_migrate import migrate_facts
 
-            result = migrate_facts(args.from_sqlite, Path(path), args.scope, dry_run=args.dry_run)
+            try:
+                result = migrate_facts(args.from_sqlite, Path(path), args.scope, dry_run=args.dry_run)
+            except SQLiteError as exc:
+                raise ValueError(f"cannot read the SQLite source: {exc}") from exc
             action = "eligible" if args.dry_run else "copied and verified"
             print(json.dumps(result) if args.json else
                   f"{result['facts']} facts {action} (text and keys only). "
@@ -113,7 +118,7 @@ def run(args):
                     if args.contradicts and args.key and store.lookup(args.key) in args.contradicts:
                         raise ValueError("cannot replace and dispute the same record; use a different key")
                     evidence = [Evidence(source, Relation.CONTRADICTS) for source in args.contradicts]
-                    record_id = store.add(args.content, key=args.key, evidence=evidence)
+                    record_id = store.add(args.content, key=args.key, evidence=evidence, infer=args.infer)
                 result, lines = {"id": record_id}, [f"saved {record_id}"]
             elif args.mmap_cmd == "resume":
                 result, lines = _resume(store, args)
@@ -130,7 +135,7 @@ def run(args):
                     raise RuntimeError(".teresis store is read-only after quarantine")
                 store.checkpoint()
                 result, lines = {"status": "checkpointed"}, ["checkpointed"]
-    except (ImportError, IndexError, OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+    except (ImportError, IndexError, OSError, ValueError, RuntimeError) as exc:
         print(f"teresis mmap: {exc}", file=sys.stderr)
         return 1
     if args.json:
