@@ -8,6 +8,7 @@ pin / edit / forget without touching sqlite3 by hand.
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import hmac
 import importlib.resources
@@ -418,8 +419,19 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
                 super().log_message(fmt, *args)
 
         # -- helpers ------------------------------------------------------
-        def _send(self, code: int, body: bytes, ctype: str) -> None:
+        def _send(self, code: int, body: bytes, ctype: str, *, compress: bool = False) -> None:
+            # Only opt in for large scope lists. Browsers advertise gzip as a bare token.
+            vary = compress and len(body) >= 4096
+            encoded = vary and "gzip" in {
+                item.strip().lower() for item in self.headers.get("Accept-Encoding", "").split(",")
+            }
+            if encoded:
+                body = gzip.compress(body, compresslevel=1)
             self.send_response(code)
+            if vary:
+                self.send_header("Vary", "Accept-Encoding")
+            if encoded:
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "private, max-age=3600" if ctype in _ASSETS.values() else "no-store")
@@ -435,8 +447,9 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
             self.end_headers()
             self.wfile.write(body)
 
-        def _json(self, data: Any, code: int = 200) -> None:
-            self._send(code, json.dumps(data, default=str).encode(), "application/json; charset=utf-8")
+        def _json(self, data: Any, code: int = 200, *, compress: bool = False) -> None:
+            self._send(code, json.dumps(data, default=str).encode(), "application/json; charset=utf-8",
+                       compress=compress)
 
         def _error(self, code: int, msg: str) -> None:
             self._json({"error": msg}, code)
@@ -530,7 +543,7 @@ def make_handler(store: MemoryStore, token: str | None = None, *, demo: bool = F
                     for choice in choices:
                         if not clients.is_project_scope(choice["scope"]):
                             choice["resumable"] = False
-                    self._json(choices)
+                    self._json(choices, compress=True)
                 elif path == "/api/predecessors":
                     _only_fields(qs, "id", "scope", "limit", "offset")
                     offset = int(qs.get("offset", 0))

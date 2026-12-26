@@ -1,6 +1,7 @@
 """Exercise the owner inspector over loopback with a disposable store and a controllable clock."""
 
 import base64
+import gzip
 import hashlib
 import json
 import tempfile
@@ -52,6 +53,39 @@ class StudioApiTests(unittest.TestCase):
 
     def add(self, content, scope=SCOPE, **fields):
         return self.store.remember(content, scope=scope, **fields).id
+
+    def test_scope_transfer_negotiates_gzip_without_caching(self):
+        def fetch(encoding):
+            with closing(HTTPConnection(*self.server.server_address, timeout=10)) as conn:
+                conn.request("GET", "/api/scopes", headers={
+                    "Authorization": "Bearer owner", "Accept-Encoding": encoding,
+                })
+                response = conn.getresponse()
+                body = response.read()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                self.assertEqual(int(response.getheader("Content-Length")), len(body))
+                return response.headers, body
+
+        self.add("First")
+        headers, small = fetch("gzip")
+        self.assertNotIn("Content-Encoding", headers)
+        self.assertEqual(json.loads(small), [{"scope": SCOPE, "n": 1}])
+        for i in range(150):
+            self.add(f"Note {i}", scope=f"project/client-{i:06}")
+
+        headers, plain = fetch("br, gzip;q=0")
+        self.assertNotIn("Content-Encoding", headers)
+        self.assertEqual(headers["Vary"], "Accept-Encoding")
+        headers, compressed = fetch("GZip, deflate, br")
+        self.assertEqual(headers["Content-Encoding"], "gzip")
+        self.assertEqual(headers["Vary"], "Accept-Encoding")
+        self.assertLess(len(compressed), len(plain))
+        self.assertEqual(gzip.decompress(compressed), plain)
+
+        self.add("Another")
+        _, updated = fetch("gzip")
+        self.assertEqual(json.loads(gzip.decompress(updated))[0], {"scope": SCOPE, "n": 2})
 
     def test_goal_progress_and_review_live_in_the_same_project(self):
         info = {"scope": SCOPE, "operation": "create", "outcome": "Keep guides readable", "learning": True}
