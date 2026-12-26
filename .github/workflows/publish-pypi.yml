@@ -7,6 +7,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
+  workflow_dispatch:  # Rehearse every release wheel without publishing.
   push:
     tags: ["v*"]
   pull_request:
@@ -63,8 +64,13 @@ jobs:
           if-no-files-found: error
 
   build-native:
+    name: build-native (${{ matrix.runner }}, ${{ matrix.arch }}, ${{ matrix.wheel-platform }}${{ matrix.python != 'all' && format(', cp{0}', matrix.python) || '' }})
     strategy:
       matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm, macos-15]
+        # Keep one runner per platform on PRs. On tags and manual rehearsals
+        # a slow interpreter should not hold up the other four builds.
+        python: ${{ fromJSON(github.event_name == 'pull_request' && '["all"]' || '["310","311","312","313","314"]') }}
         include:
           - runner: ubuntu-latest
             arch: x86_64
@@ -91,7 +97,7 @@ jobs:
       - name: Build and smoke-test native wheels
         env:
           CIBW_ARCHS: ${{ matrix.arch }}
-          CIBW_BUILD: "cp3{10,11,12,13,14}-${{ matrix.wheel-platform }}_*"
+          CIBW_BUILD: "cp${{ matrix.python == 'all' && '3{10,11,12,13,14}' || matrix.python }}-${{ matrix.wheel-platform }}_*"
           CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
           CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
           CIBW_ENVIRONMENT_LINUX: TERESIS_BUILD_MMAP=1 TERESIS_PARALLEL_BUILD=1
@@ -104,7 +110,7 @@ jobs:
           python -m twine check --strict wheelhouse/*
       - uses: actions/upload-artifact@v4
         with:
-          name: pypi-native-${{ matrix.arch }}
+          name: pypi-native-${{ matrix.arch }}${{ matrix.python != 'all' && format('-cp{0}', matrix.python) || '' }}
           path: wheelhouse/
           if-no-files-found: error
 
