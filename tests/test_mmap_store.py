@@ -216,6 +216,36 @@ class MmapStoreTests(unittest.TestCase):
                     store.add("invalid", [vector])
             self.assertEqual(len(store), 5)
 
+    def test_repeated_broad_search_tracks_writes_and_replaced_files(self):
+        with MmapStore(self.path) as store:
+            for i in range(75):
+                store.add("deployment", key=f"ticket{i}")
+            with MmapStore(self.path, read_only=True) as reader:
+                for handle in (store, reader):
+                    self.assertEqual(len(handle.hybrid("deployment", k=50)), 50)
+                store.add("retired", key="ticket0")
+                for handle in (store, reader):
+                    self.assertNotIn(1, [h.id for h in handle.hybrid("deployment", k=50)])
+                store.add("retired", key="ticket1")
+                store.checkpoint()
+                self.assertNotIn(2, [h.id for h in reader.hybrid("deployment", k=50)])
+
+    def test_repeated_broad_search_reranks_for_each_request(self):
+        with MmapStore(self.path) as store:
+            source = store.add("original", key="source")
+            store.derive("deployment deployment deployment", [source])
+            store.add("replacement", key="source")
+            for i in range(75):
+                store.add("deployment", [[i % 2, 1 - i % 2]])
+
+            def results(handle, vectors, k, stale):
+                return [(h.id, h.score) for h in handle.hybrid("deployment", vectors, k, include_stale=stale)]
+
+            for args in [((), 5, True), ((), 50, False), ([[1, 0]], 10, False),
+                         ([[0, 1]], 20, False), ((), 60, False), ((), 50, True)]:
+                with MmapStore(self.path, read_only=True) as fresh:
+                    self.assertEqual(results(store, *args), results(fresh, *args))
+
     def test_native_lexical_and_hybrid_after_replay(self):
         with MmapStore(self.path) as store:
             exact = store.add("The cafés are connecting", [[0, 1]], key="wire")

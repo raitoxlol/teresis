@@ -2657,6 +2657,7 @@ struct Engine::Impl {
     }
 
     void clear_index() {
+        recent_queries.clear();
         records = std::vector<Record>(1);
         std::vector<float>{}.swap(extra_norms);
         std::vector<std::uint8_t>{}.swap(live_flags);
@@ -2918,6 +2919,9 @@ struct Engine::Impl {
     }
 
     void index(Id id) {
+        // Both local writes and replay of another writer's tail pass here
+        // under exclusive access. Even unrelated records can change IDF.
+        recent_queries.clear();
         index_buf_c.clear();
         index_buf_k.clear();
         scan_words(content(id), false, [&](std::string&& w) { index_buf_c.push_back(porter(std::move(w))); });
@@ -3817,11 +3821,43 @@ struct Engine::Impl {
         return top;
     }
 
+    struct LexicalPool {
+        std::string text;
+        bool stale;
+        std::vector<Hit> hits;
+    };
+    mutable std::mutex query_mutex;
+    mutable std::vector<LexicalPool> recent_queries;
+
+    static constexpr std::size_t pool = 50;
+
+    std::vector<Hit> hybrid_candidates(std::string_view text, std::size_t k, bool stale) const {
+        if (k > pool || text.size() > 512) return lexical(text, std::max(k, pool), stale, true);
+
+        // Access pins the index throughout. Only concurrent readers need
+        // coordination, and a busy cache must never serialize ranking.
+        {
+            std::unique_lock lock(query_mutex, std::try_to_lock);
+            if (lock) {
+                for (const auto& entry : recent_queries)
+                    if (entry.stale == stale && entry.text == text) return entry.hits;
+            }
+        }
+        auto hits = lexical(text, pool, stale, true);
+        if (hits.size() == pool) {
+            std::unique_lock lock(query_mutex, std::try_to_lock);
+            if (lock) {
+                if (recent_queries.size() == 8) recent_queries.erase(recent_queries.begin());
+                recent_queries.push_back({std::string(text), stale, hits});
+            }
+        }
+        return hits;
+    }
+
     std::vector<Hit> hybrid_packed(std::string_view text, const PackedQuery& packed,
                                    std::size_t k, bool include_stale) const {
         if (!k) return {};
-        constexpr std::size_t pool = 50;
-        auto lex = lexical(text, std::max(k, pool), include_stale, true);
+        auto lex = hybrid_candidates(text, k, include_stale);
         const auto finish = [&](std::vector<Hit> hits) {
             if (include_stale) {
                 rank_revised(hits, true);
