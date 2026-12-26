@@ -180,7 +180,7 @@ fn dump_rest(s: [u8], image: Image, mut out: std.bytes.Bytes) fails { Refusal } 
     }
 }
 
-fn dump_image(s: [u8], image: Image, mut out: std.bytes.Bytes) -> bool {
+fn dump_image(s: [u8], image: Image, mut out: std.bytes.Bytes) -> bool needs { Clib } {
     for p in VECTORS..PARTS {
         if !sound(s, image, p) { return false }
     }
@@ -303,7 +303,7 @@ fn canon(s: [u8], state: State) -> std.bytes.Bytes {
 // The state taken from the image and followed to the end of the journal, or
 // that of a full replay.
 fn state_dump(path: [u8], s: [u8], restored: bool, mut out: std.bytes.Bytes)
-    needs { std.os.FdAtSys, std.os.Libc, std.mem.Arena }
+    needs { Clib, std.os.FdAtSys, std.os.Libc, std.mem.Arena }
 {
     try {
         if restored {
@@ -326,7 +326,7 @@ fn state_dump(path: [u8], s: [u8], restored: bool, mut out: std.bytes.Bytes)
     }
 }
 
-pub fn image_main() -> u8 needs { std.os.FdAtSys, std.os.Libc, std.mem.Arena, DarwinArgs } fails { std.os.Errno, std.Malformed, Denied } {
+pub fn image_main() -> u8 needs { Clib, std.os.FdAtSys, std.os.Libc, std.mem.Arena, DarwinArgs } fails { std.os.Errno, std.Malformed, Denied } {
     let args = platform_arguments()?
     let journal: Vec<u8> = []
     let fd = open_at(std.os.AT_FDCWD, args[0].view_of(), std.os.O_RDONLY)?

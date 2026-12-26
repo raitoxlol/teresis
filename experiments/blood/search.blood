@@ -8,6 +8,7 @@ namespace inspect
 struct Time { seconds: i64, nanoseconds: i64 }
 
 extern service Clib {
+    @target(os: "linux") fn image_crc(data: [u8]) -> u64 = "teresis_image_crc";
     fn newlocale(mask: i32, name: std.ffi.CStr, base: u64) -> u64 = "newlocale";
     fn iswalnum_l(c: u32, locale: u64) -> i32 = "iswalnum_l";
     fn towlower_l(c: u32, locale: u64) -> u32 = "towlower_l";
@@ -351,7 +352,7 @@ fn collect(s: [u8], state: State) -> Vectors needs { Clib } fails { Refusal } {
 }
 
 // The vectors an image holds, or none if it is damaged.
-fn image_vectors(corpus: Corpus) -> Option<Vectors> {
+fn image_vectors(corpus: Corpus) -> Option<Vectors> needs { Clib } {
     let vectors = no_vectors()
     if corpus.held.len() == 0 { return .Some(vectors) }
     let s = corpus.held.view_of()
