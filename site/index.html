@@ -21,32 +21,12 @@
 <meta name="theme-color" content="#ffffff">
 <meta name="site-kind" content="software">
 <meta name="page-type" content="software">
-<link rel="stylesheet" href="%BASE_URL%assets/system.css">
-<link rel="stylesheet" href="%BASE_URL%assets/ui/cards.css">
-<link rel="stylesheet" href="%BASE_URL%assets/motion/motion.css">
-<link rel="stylesheet" href="%BASE_URL%assets/layout/layout.css">
-<link rel="stylesheet" href="%BASE_URL%assets/icons/icon.css">
-<style>
-:root {
-  --p-bg: #ffffff; --p-surface: #f3f6f1; --p-ink: #0c2b1f; --p-muted: #40574a;
-  --p-accent: #123a2a; --p-accent-ink: #ffffff; --p-action: #123a2a; --p-action-ink: #ffffff;
-  --p-inv-bg: #0c2b1f; --p-inv-surface: #123a2a; --p-inv-ink: #f1e9d6; --p-inv-muted: #b8cbb4;
-  --p-inv-accent: #d9af5b; --p-inv-accent-ink: #0c2b1f; --p-inv-action: #d9af5b; --p-inv-action-ink: #0c2b1f;
-  --font-display: Cormorant, "Iowan Old Style", Georgia, serif;
-  --font-text: Allo, system-ui, sans-serif;
-  --font-mono: "Fragment Mono", ui-monospace, monospace;
-  --display-weight: 400;
-  --display-tracking: -0.018em;
-  --display-tracking-xl: -0.028em;
-  --display-stretch: 100%;
-  --ly-scale: 1;
-}
-</style>
+<link rel="stylesheet" href="/src/styles.css" fetchpriority="high">
+<link rel="preload" as="font" type="font/woff2" href="/src/fonts/cormorant-garamond.woff2" crossorigin>
+<link rel="preload" as="font" type="font/woff2" href="/src/fonts/cormorant-garamond-italic.woff2" crossorigin>
+<link rel="preload" as="font" type="font/woff2" href="/src/fonts/allo.woff2" crossorigin>
 <script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
 <script>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
-<link rel="modulepreload" href="%BASE_URL%assets/moments/moments.js">
-<link rel="modulepreload" href="%BASE_URL%assets/moments/lib.js">
-<link rel="modulepreload" href="%BASE_URL%assets/moments/letters-assemble/moment.js">
 </head>
 <body>
 <div id="root"></div>

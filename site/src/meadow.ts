@@ -18,7 +18,7 @@ export type MeadowOptions = {
   onCount: (count: number) => void;
 };
 
-export type Meadow = {plant: () => void; setPaused: (paused: boolean) => void; destroy: () => void};
+export type Meadow = {plant: (buttonTop: number) => void; setPaused: (paused: boolean) => void; destroy: () => void};
 
 const GLYPHS = ['\'', ',', ':', ';', '|', '/', '\\', '!', '(', ')', '*', '@', '&', '%', 'o', '8'];
 const FLOWERS_KEY = 'teresis.flowers.v1';
@@ -487,9 +487,12 @@ export async function mountMeadow(canvas: HTMLCanvasElement, options: MeadowOpti
   start();
 
   return {
-    plant() {
-      // Keep button-grown flowers above the controls and inside both crops.
-      plant(.23 + Math.random() * .54, .6 + Math.random() * .18);
+    plant(buttonTop) {
+      // Leave room for the petals above the button even on a short phone.
+      const top = canvas.getBoundingClientRect().top + rect[1];
+      const limit = (buttonTop - top - view.cw * 3.5) / rect[3];
+      const bottom = Math.max(.6, Math.min(.78, limit));
+      plant(.23 + Math.random() * .54, .6 + Math.random() * (bottom - .6));
     },
     setPaused(next: boolean) {
       paused = next;
