@@ -18,7 +18,7 @@ from weakref import WeakValueDictionary
 from bisect import bisect_right
 from collections import Counter, OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from contextvars import copy_context
 from copy import copy
 from dataclasses import dataclass, field, replace
@@ -4597,26 +4597,47 @@ class MemoryStore:
     def export(self, *, scope: str | Sequence[str] | None = None, portable: bool = False) -> Iterator[dict[str, Any]]:
         where, params = self._scope_filter(scope, False)
         keys_by_id: dict[str, list[str]] = {}
-        with self._lock:
-            self._ensure_fresh()
-            c = self._conn
-            if c.execute("SELECT 1 FROM sqlite_master WHERE name='hermes_source_keys'").fetchone():
-                for mid, key in c.execute(
-                    f"SELECT h.memory_id, h.key FROM hermes_source_keys h JOIN memories m ON m.id=h.memory_id WHERE {where}",
-                    params,
-                ):
-                    keys_by_id.setdefault(mid, []).append(key)
-            cursor = c.execute(
-                f"SELECT m.* FROM memories m WHERE {where} ORDER BY m.created_at, m.rowid", params)
-            # A caller-owned snapshot keeps the cursor valid. Standalone callers
-            # can pause iteration across writes or even close the store.
-            rows = cursor if self._snapshot_depth else cursor.fetchall()
-        for row in rows:
-            # Each row owns newly decoded tags and metadata. No deep copy needed.
-            d = vars(Memory.from_row(row))
-            if keys := keys_by_id.get(d["id"]):
-                d["hermes_source_keys"] = keys
-            yield _prov.portable_record(d) if portable else d
+        query = f"SELECT m.* FROM memories m WHERE {where} ORDER BY m.created_at, m.rowid"
+        with ExitStack() as resources:
+            with self._lock, ExitStack() as selection:
+                self._ensure_fresh()
+                c = self._conn
+                streaming = bool(self._snapshot_depth)
+                # Only reopen ordinary file stores outside a transaction. A separate
+                # connection cannot see uncommitted rows or an in-memory database.
+                if self._ident and not self.read_only and not streaming and not c.in_transaction:
+                    # Keep the small result and its size probe in one snapshot.
+                    c = selection.enter_context(self._snapshot())
+                    if c.execute(f"SELECT 1 FROM memories m WHERE {where} LIMIT 1 OFFSET 128", params).fetchone():
+                        selection.close()
+                        c = self._reader()
+                        resources.callback(c.close)
+                        c.execute("BEGIN")
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name='hermes_source_keys'").fetchone():
+                    for mid, key in c.execute(
+                        f"SELECT h.memory_id, h.key FROM hermes_source_keys h JOIN memories m ON m.id=h.memory_id WHERE {where}",
+                        params,
+                    ):
+                        keys_by_id.setdefault(mid, []).append(key)
+                if c is not self._conn:
+                    # Copy in rowid order to preserve ties. Sort only the narrow
+                    # timestamp index instead of spilling the full payload twice.
+                    selected = ""
+                    if scope is not None:
+                        selected = f"WHERE rowid IN (SELECT m.rowid FROM memories m WHERE {where})"
+                    c.execute(f"CREATE TEMP TABLE exported AS SELECT * FROM memories {selected} ORDER BY rowid", params)
+                    c.execute("COMMIT")
+                    c.execute("CREATE INDEX temp.export_order ON exported(created_at)")
+                    rows = c.execute("SELECT * FROM temp.exported ORDER BY created_at, rowid")
+                else:
+                    cursor = c.execute(query, params)
+                    rows = cursor if streaming else cursor.fetchall()
+            for row in rows:
+                # Each row owns newly decoded tags and metadata. No deep copy needed.
+                d = vars(Memory.from_row(row))
+                if keys := keys_by_id.get(d["id"]):
+                    d["hermes_source_keys"] = keys
+                yield _prov.portable_record(d) if portable else d
 
     def import_(self, records: Iterable[dict[str, Any]]) -> int:
         """Restore an export, preserving ids and history. Learned proposals need local approval."""
