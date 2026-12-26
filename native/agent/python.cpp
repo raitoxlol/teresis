@@ -119,7 +119,8 @@ void bind_agent(py::module_& m) {
         .def("get", &Store::get, Release{})
         .def("status", &Store::status, Release{})
         .def("suggest", &Store::suggest, Release{})
-        .def("passages", &Store::passages, Release{})
+        .def("passages", &Store::passages, py::arg("branch"), py::arg("query"), py::arg("k"),
+             py::arg("budget"), py::arg("at"), py::arg("prefer_complete") = false, Release{})
         .def("search", &Store::search, Release{})
         .def("recall", &Store::recall, py::arg("branch"), py::arg("text"), py::arg("vector"), py::arg("k"),
              py::arg("as_of") = 0, py::arg("model") = "", py::arg("reader") = nullptr, py::arg("threads") = 0,

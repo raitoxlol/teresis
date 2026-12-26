@@ -154,7 +154,12 @@ private:
             {"memory_ack", {"request", "version"}}, {"memory_publish", {"request", "receipt", "key", "text", "inputs"}}};
         const auto known = fields.find(name);
         if (known == fields.end() || (name == "memory_passages" && !passages_)) throw UnknownTool{};
-        if (args.kind != Json::object || args.fields.size() != known->second.size()
+        const auto allowed = [&](const auto& field) {
+            if (name == "memory_passages" && (field.first == "k" || field.first == "budget" ||
+                                             field.first == "prefer_complete")) return true;
+            return std::find(known->second.begin(), known->second.end(), field.first) != known->second.end();
+        };
+        if (args.kind != Json::object || !std::all_of(args.fields.begin(), args.fields.end(), allowed)
             || !std::all_of(known->second.begin(), known->second.end(), [&](const auto& f) { return args.find(f); }))
             throw std::invalid_argument("expected exactly the declared arguments");
         Revision revision = 0;
@@ -176,11 +181,21 @@ private:
                 return Json{{"key", h.key}, {"exact", h.exact}, {"depth", std::uint64_t{h.depth}},
                             {"support", std::uint64_t{h.support}}, {"latest", h.latest}};
             })}};
-        if (name == "memory_passages")
-            return {{"passages", each(store_.passages(branch_, checked(*args.find("query")), 5, 4096), [](const Passage& h) {
+        if (name == "memory_passages") {
+            std::uint64_t k = 5, budget = 4096;
+            if (auto v = args.find("k"); v && (!v->whole(20, k) || !k)) throw std::invalid_argument("invalid k");
+            if (auto v = args.find("budget"); v && (!v->whole(4096, budget) || !budget))
+                throw std::invalid_argument("invalid budget");
+            const auto& query = checked(*args.find("query"));
+            const auto* prefer = args.find("prefer_complete");
+            if (prefer && prefer->kind != Json::boolean)
+                throw std::invalid_argument("prefer_complete must be a boolean");
+            const auto hits = store_.passages(branch_, query, k, budget, 0, prefer && prefer->text == "true");
+            return {{"passages", each(hits, [](const Passage& h) {
                 return Json{{"key", h.key}, {"id", h.id}, {"text", h.text},
                             {"offset", std::uint64_t{h.offset}}, {"source_bytes", std::uint64_t{h.source_bytes}}};
             })}};
+        }
         if (name == "memory_find")
             return {{"keys", each(find(checked(*args.find("query")), 5), [](const Record& r) { return Json(r.key); })}};
         if (name == "memory_context")

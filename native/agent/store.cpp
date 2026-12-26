@@ -1600,7 +1600,7 @@ std::vector<Suggestion> Store::suggest(const std::string& branch, const std::str
     });
 }
 std::vector<Passage> Store::passages(const std::string& branch, const std::string& query,
-                                      std::size_t k, std::size_t budget, Revision rev) {
+                                      std::size_t k, std::size_t budget, Revision rev, bool prefer_complete) {
     auto& s = *impl_;
     return s.reading([&] {
         const Pinned pinned(s.branches.at(branch), s.horizon(rev), s.index);
@@ -1609,22 +1609,35 @@ std::vector<Passage> Store::passages(const std::string& branch, const std::strin
         if (!budget || !k || query.empty()) return out;
         s.index.ready();
         auto content = [&](teresis::Id id) { return s.text(static_cast<Id>(id)); };
-        const auto hits = rank(s.index, view, content, query, std::min(k, budget));
+        const auto limit = std::min(k, budget);
+        const auto pool = prefer_complete && limit > 1 ? std::max(ranking_pool, limit) : limit;
+        auto hits = rank(s.index, view, content, query, pool);
         if (hits.empty()) return out;
         Focus focus(s.index, view, query);
-        // Allocate short records first. Their unused share goes to longer
-        // records. Visit in rank order afterward for a deterministic reply.
-        std::vector<std::pair<std::size_t, std::size_t>> sizes;
-        for (auto h : hits) sizes.emplace_back(content(h.id).size(), sizes.size());
-        std::sort(sizes.begin(), sizes.end());
-        std::vector<std::size_t> limits(hits.size());
-        auto remaining = hits.size();
-        for (auto [size, pos] : sizes) {
-            limits[pos] = std::min(size, budget / remaining);
-            budget -= limits[pos];
-            --remaining;
+        std::vector<std::size_t> limits(std::min(limit, hits.size()));
+        // After substitution share only the freed bytes. Reallocating from
+        // scratch could take a rounding byte away from a complete record.
+        auto distribute = [&](std::size_t available) {
+            if (!available) return;
+            std::vector<std::pair<std::size_t, std::size_t>> sizes;
+            for (std::size_t i = 0; i < limits.size(); ++i) {
+                const auto size = content(hits[i].id).size();
+                if (size > limits[i]) sizes.emplace_back(size - limits[i], i);
+            }
+            std::sort(sizes.begin(), sizes.end());
+            auto remaining = sizes.size();
+            for (auto [size, pos] : sizes) {
+                auto bytes = std::min(size, available / remaining);
+                limits[pos] += bytes;
+                available -= bytes;
+                --remaining;
+            }
+        };
+        distribute(budget);
+        if (prefer_complete) {
+            distribute(focus.prefer_complete(s.index, view, hits, limits, content));
         }
-        for (std::size_t i = 0; i < hits.size(); ++i) {
+        for (std::size_t i = 0; i < limits.size(); ++i) {
             const auto local = static_cast<Id>(hits[i].id);
             const auto body = s.text(local);
             auto [offset, length] = focus.select(body, limits[i]);

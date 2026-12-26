@@ -84,11 +84,19 @@ class AgentStore:
                expanded: bool = False) -> list[Record]:
         return self._open().search(self.branch, text, vector, k, at, expanded, "")
 
-    def passages(self, query: str, *, k: int = 5, budget: int = 4096, at: int = 0) -> list[Passage]:
-        """Verbatim native excerpts. Budget, offset and source_bytes count UTF-8 bytes."""
+    def passages(self, query: str, *, k: int = 5, budget: int = 4096, at: int = 0,
+                 prefer_complete: bool = False) -> list[Passage]:
+        """Verbatim excerpts. Budget, offset and source_bytes count UTF-8 bytes.
+
+        prefer_complete keeps the top match and every record that fits. A
+        clipped secondary match may yield to a whole record covering the same
+        query stems. Leave this off when looking for keys to read in full.
+        """
         if not query.strip() or type(k) is not int or type(budget) is not int or min(k, budget) < 0:
             raise ValueError("expected a query and nonnegative integer limits")
-        return self._open().passages(self.branch, query, k, budget, at)
+        if type(prefer_complete) is not bool:
+            raise ValueError("prefer_complete must be a boolean")
+        return self._open().passages(self.branch, query, k, budget, at, prefer_complete)
 
     def recall(self, query: str, *, k: int = 5, at: int = 0) -> list[Record]:
         """Rank by words, plus meaning with an embedder, plus a close read of the best 20 with a reader.

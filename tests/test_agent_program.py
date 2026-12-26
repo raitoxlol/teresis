@@ -161,6 +161,10 @@ class AgentProgram(unittest.TestCase):
             '{"jsonrpc":"2.0","id":71,"method":"tools/call","params":{"name":"memory_ack","arguments":{"request":"z","version":-0}}}',
             call(72, "memory_sync"),
             call(73, "memory_passages", query="Oslo"), call(74, "memory_passages", query=" "),
+            call(75, "memory_passages", query="Oslo", k=1, budget=8, prefer_complete=True),
+            call(76, "memory_passages", query="Oslo", k=21),
+            call(77, "memory_passages", query="Oslo", budget=False),
+            call(78, "memory_passages", query="Oslo", prefer_complete=1),
         ])
         by_id = {r["id"]: r for r in replies}
         self.assertEqual(by_id[4]["result"], by_id[3]["result"])
@@ -168,6 +172,9 @@ class AgentProgram(unittest.TestCase):
         self.assertTrue(by_id[5]["result"]["isError"])
         self.assertEqual(len(by_id[73]["result"]["structuredContent"]["passages"]), 2)
         self.assertTrue(by_id[74]["result"]["isError"])
+        self.assertEqual(len(by_id[75]["result"]["structuredContent"]["passages"]), 1)
+        for i in (76, 77, 78):
+            self.assertTrue(by_id[i]["result"]["isError"])
 
     def test_context(self):
         rng = random.Random(9)

@@ -165,6 +165,21 @@ public:
         return out;
     }
 
+    // A posting can span the mapped base and the live tail.
+    static bool matches(const View& view, Id id, const Terms& terms) {
+        if (!view.contains(id)) return false;
+        const auto block = id / 64;
+        const auto bit = std::uint64_t{1} << (id % 64);
+        const auto has = [&](std::span<const Block> blocks) {
+            auto it = std::lower_bound(blocks.begin(), blocks.end(), block,
+                                       [](const Block& b, Id n) { return b.index < n; });
+            return it != blocks.end() && it->index == block && (it->mask & bit);
+        };
+        for (const auto& term : terms)
+            if (has(term.base) || (term.tail && has(term.tail->blocks))) return true;
+        return false;
+    }
+
     template<class Emit> static void visit(const View& view, const Term& term, Emit emit) {
         auto walk = [&](std::span<const Block> blocks, const auto* frequency) {
             for (const auto& b : blocks) {
