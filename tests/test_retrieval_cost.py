@@ -13,6 +13,39 @@ class RetrievalCost(unittest.TestCase):
         self.store = MemoryStore(":memory:", embedder=None, reranker=None, clock=lambda: 1000)
         self.addCleanup(self.store.close)
 
+    def test_fallback_miss_does_not_probe_fts_per_visible_row(self):
+        s = self.store
+        s.import_({"id": str(i), "scope": "p", "content": f"note {i}",
+                   "created_at": 1} for i in range(1000))
+        # A write transaction uses the same SQL fallback as oversized scopes.
+        with s.transaction() as db:
+            db.set_progress_handler(lambda: 1, 5000)
+            try:
+                self.assertEqual(s.recall("qx", scope="p", inherit=False, touch=False), [])
+            finally:
+                db.set_progress_handler(None, 0)
+
+    def test_fallback_hidden_hits_do_not_change_visible_ties(self):
+        s = self.store
+        s.import_([{"id": mid, "scope": "p", "content": "qx " + word, "created_at": 1}
+                   for mid, word in (("z", "one"), ("a", "two"))])
+
+        def hits():
+            rows = s.recall("qx", scope="p", inherit=False, touch=False, explain=True)
+            return [(m.id, m.score, m.why) for m in rows]
+
+        expected = hits()
+        self.assertEqual([r[0] for r in expected], ["z", "a"])
+        self.assertEqual(expected[0][1], expected[1][1])
+        # Cross the probe boundary with hidden matches, including an expired row.
+        s.import_({"id": str(i), "scope": "q" if i else "p", "content": f"qx {i}",
+                   "created_at": 1, "expires_at": 10 if not i else None} for i in range(14))
+        self.assertEqual(hits(), expected)
+        s.remember("qx extra", scope="q")
+        self.assertEqual(hits(), expected)
+        s._conn.execute("ANALYZE")
+        self.assertEqual(hits(), expected)
+
     def test_standing_reads_only_pins_and_keyed_user_rows(self):
         s = self.store
         s.import_({"id": str(i), "scope": "p", "content": f"note {i}",

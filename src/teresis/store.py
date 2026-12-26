@@ -2505,8 +2505,16 @@ class MemoryStore:
         return scored
 
     def _fallback_bm25(self, where, params, n, fq, query):
+        # Without statistics SQLite may run MATCH once per visible row.
+        # Drive from FTS only for short posting lists. A tiny scope
+        # can otherwise end up visiting every hidden match.
+        many = self._conn.execute(
+            "SELECT rowid FROM memories_fts WHERE memories_fts MATCH ? LIMIT 1 OFFSET 16",
+            (fq,),
+        ).fetchone()
+        join = "JOIN" if many else "CROSS JOIN"
         rows = self._q(
-            "SELECT m.id, m.rowid, m.content, m.tags, m.key FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
+            f"SELECT m.id, m.rowid, m.content, m.tags, m.key FROM memories_fts f {join} memories m ON m.rowid=f.rowid "
             f"WHERE memories_fts MATCH ? AND {where} ORDER BY m.rowid", [fq, *params])
         if not rows:
             return {}
