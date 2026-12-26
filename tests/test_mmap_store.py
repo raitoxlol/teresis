@@ -135,6 +135,44 @@ class MmapStoreTests(unittest.TestCase):
             changed = store.add("Lima", key="city")
             self.assertEqual(store.get(store.compute("route", [changed], join)).content, "Lima")
 
+    def test_compute_validation_before_and_after_checkpoint(self):
+        with MmapStore(self.path) as store, MmapStore(self.path) as other:
+            a = store.add("a")
+            b = store.add("b")
+            goal = store.add("result", key="goal", evidence=[
+                Evidence(b, Relation.DERIVES), Evidence(a, Relation.SUPPORTS),
+                Evidence(a, Relation.DERIVES),
+            ])
+            for checkpoint in (False, True):
+                if checkpoint:
+                    store.checkpoint()
+                self.assertEqual(store.compute("goal", [b, a], self.fail), goal)
+                for inputs in ([], [b], [a, b], [b, a, b]):
+                    with self.assertRaisesRegex(ValueError, "inputs differ"):
+                        store.compute("goal", inputs, self.fail)
+                dispute = other.add("dispute", evidence=[Evidence(a, Relation.CONTRADICTS)])
+                if checkpoint:
+                    other.checkpoint()
+                self.assertEqual(store.resume([goal]).steps[-1].state, StepState.BLOCKED)
+                with self.assertRaisesRegex(ValueError, "blocked"):
+                    store.compute("goal", [b, a], self.fail)
+                with self.assertRaisesRegex(ValueError, "blocked"):
+                    store.compute("next", [goal], self.fail)
+                other.add("withdrawn", replaces=dispute)
+
+    def test_derive_rejects_stale_and_superseded_inputs_before_tool(self):
+        with MmapStore(self.path) as store:
+            root = store.add("old")
+            child = store.derive("child", [root])
+            goal = store.derive("goal", [child])
+            store.add("new", replaces=root)
+            with self.assertRaisesRegex(ValueError, "stale"):
+                store.compute("next", [goal], self.fail)
+            with self.assertRaisesRegex(ValueError, "superseded"):
+                store.derive("next", [goal, root])
+            with self.assertRaisesRegex(IndexError, "unknown node"):
+                store.derive("next", [root, 99])
+
     def test_conflicting_basis_blocks_both_directions_and_transitive_use(self):
         with MmapStore(self.path) as store:
             a = store.add("one")

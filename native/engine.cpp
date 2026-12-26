@@ -2074,6 +2074,11 @@ struct Engine::Impl {
     std::array<Stats, 3> stats{};  // history, active (including stale), current
     bool healthy = true;
     bool running_tool = false;
+    // Staleness propagates through derives at replay time. Contradictions
+    // are the only additional blocker for a current node. A mapped checkpoint
+    // doesn't summarize them, so conservatively use the full planner there.
+    bool may_have_conflicts() const { return checkpoint_records || tail_contradiction; }
+    bool tail_contradiction = false;
     bool quarantine_saved = false;
     std::vector<Record> records{1};  // tail IDs are relative to checkpoint_records
     std::vector<float> extra_norms;
@@ -2699,6 +2704,7 @@ struct Engine::Impl {
     }
 
     void clear_index() {
+        tail_contradiction = false;
         recent_queries.clear();
         records = std::vector<Record>(1);
         std::vector<float>{}.swap(extra_norms);
@@ -3539,6 +3545,7 @@ struct Engine::Impl {
     }
 
     void add_edge(Id source, Id target, Relation relation) {
+        if (relation == Relation::contradicts) tail_contradiction = true;
         const Edge edge{source, target, relation};
         new_outgoing[source].push_back(edge);
         tail_incoming[target].push_back(edge);
@@ -4146,10 +4153,12 @@ Plan Engine::resume(const std::vector<Id>& goals, std::size_t limit) const {
                 step.conflicts.push_back(edge.source);
             }
         });
-        s.each_edge(id, false, [&](const Edge& edge) {
-            if (edge.relation == Relation::contradicts && s.visible(edge.target, false))
-                step.conflicts.push_back(edge.target);
-        });
+        if (s.may_have_conflicts()) {
+            s.each_edge(id, false, [&](const Edge& edge) {
+                if (edge.relation == Relation::contradicts && s.visible(edge.target, false))
+                    step.conflicts.push_back(edge.target);
+            });
+        }
         if (!step.conflicts.empty()) step.state = StepState::blocked;
     }
 
@@ -4227,6 +4236,14 @@ void Engine::check_inputs(const std::vector<Id>& inputs, const std::string& key,
         if (expected != inputs) throw std::invalid_argument("repair inputs changed; resume again");
     } else {
         if (!key.empty() && s.head(key)) throw std::invalid_argument("derive requires a new key");
+        if (!s.may_have_conflicts()) {
+            for (const auto id : inputs) s.require(id);
+            for (const auto id : inputs)
+                if (s.revision(id).by) throw std::invalid_argument("input superseded; resume again");
+            for (const auto id : inputs)
+                if (s.revision(id).hops) throw std::invalid_argument("input stale or blocked; resume again");
+            return;
+        }
         const auto plan = resume(inputs, size());
         for (const auto& [original, current] : plan.goals)
             if (original != current) throw std::invalid_argument("input superseded; resume again");
@@ -4293,11 +4310,17 @@ Id Engine::compute(const std::string& key, const std::vector<Id>& inputs, const 
     if (key.empty()) throw std::invalid_argument("compute requires a key");
     const auto existing = lookup(key);
     if (existing && !impl_->revision(existing).hops) {
-        const auto plan = resume({existing}, size());
-        const auto& step = plan.steps.back();
-        if (step.state != StepState::current) throw std::invalid_argument("cached result blocked");
         std::vector<Id> expected;
-        for (const auto& input : step.inputs) expected.push_back(input.first);
+        if (impl_->may_have_conflicts()) {
+            const auto plan = resume({existing}, size());
+            const auto& step = plan.steps.back();
+            if (step.state != StepState::current) throw std::invalid_argument("cached result blocked");
+            for (const auto& input : step.inputs) expected.push_back(input.first);
+        } else {
+            impl_->each_edge(existing, true, [&](const Edge& edge) {
+                if (edge.relation == Relation::derives) expected.push_back(edge.source);
+            });
+        }
         if (inputs.empty() || inputs != expected) throw std::invalid_argument("cached inputs differ");
         return existing;
     }
