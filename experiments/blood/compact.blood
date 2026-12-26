@@ -23,11 +23,11 @@ fn compact_branch(state: State, store: Store, b: u64, cutoff: u64, mut keep: Vec
     let slots = store.lines[b].keys.keys_view()
     out.push_u64_le(if parent > 0 { slots.len() } else { 0 })
     if parent > 0 {
-        for slot in slots { put_field(mut out, state.names[slot].view_of()) }
+        for slot in slots { put_field(mut out, state.names.at(slot)) }
     }
     out.push_u64_le(slots.len())
     for k in 0..slots.len() {
-        put_field(mut out, state.names[slots[k]].view_of())
+        put_field(mut out, state.names.at(slots[k]))
         let v = store.lines[b].keys.values_view()[k]
         let versions = store.versions[v].view_of()
         let pin = 0u64
@@ -93,7 +93,7 @@ fn compact_body(s: [u8], state: State, cutoff: u64) -> std.bytes.Bytes needs { C
         views.push_u64_le(person.receipt)
         views.push_u64_le(person.slots.len())
         for j in 0..person.slots.len() {
-            put_field(mut views, state.names[person.slots[j]].view_of())
+            put_field(mut views, state.names.at(person.slots[j]))
             let id = person.ids[j]
             put_u32(id, mut views)
             if id > 0 {
@@ -124,7 +124,7 @@ fn compact_body(s: [u8], state: State, cutoff: u64) -> std.bytes.Bytes needs { C
     for i in 0..keep.len() {
         if !keep[i] { continue }
         put_u32(state.public[i], mut out)
-        put_field(mut out, state.names[state.owners[i]].view_of())
+        put_field(mut out, state.names.at(state.owners[i]))
         let doc = state.docs[i]
         put_field(mut out, s[doc.start..doc.end])
         out.push_u64_le(state.inputs[i].len())

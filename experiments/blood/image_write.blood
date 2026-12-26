@@ -224,7 +224,7 @@ fn from_image(img: [u8], image: Image, state: State, mut store: Store) fails { R
                 versions.push(long(img, held.start + v * 16))
                 versions.push(half(img, held.start + v * 16 + 8))
             }
-            let slot = state.slots.index_of_slice_opt(img[key.start..key.end]) ?? state.names.len()
+            let slot = state.names.find(img[key.start..key.end]) ?? state.names.len()
             need(slot < state.names.len())?
             store.lines[b].old.insert(slot, store.versions.len())
             store.versions.push(move versions)
@@ -265,7 +265,7 @@ fn from_snapshot(s: [u8], start: u64, end: u64, state: State, mut store: Store) 
         for _m in 0..number(s, mut r, std.u64.MAX)? { text(s, mut r)? }
         for _m in 0..number(s, mut r, std.u64.MAX)? {
             let key = text(s, mut r)?
-            let slot = state.slots.index_of_slice_opt(s[key.start..key.end]) ?? state.names.len()
+            let slot = state.names.find(s[key.start..key.end]) ?? state.names.len()
             need(slot < state.names.len())?
             while true {
                 let revision = number(s, mut r, std.u64.MAX)?
@@ -345,8 +345,8 @@ fn replayed_rows(state: State, cut: u64, mut store: Store) fails { Refusal } {
         // Keys are taken in the order of their names.
         let order: Vec<u64> = []
         for k in 0..state.history[sb][r].keyed.len() { order.push(k) }
-        order.sort_by { x, y => state.names[state.history[sb][r].keyed[x].slot].view_of().cmp(
-            state.names[state.history[sb][r].keyed[y].slot].view_of()) }
+        order.sort_by { x, y => state.names.at(state.history[sb][r].keyed[x].slot).cmp(
+            state.names.at(state.history[sb][r].keyed[y].slot)) }
         let added: Set<u64> = Set.new()
         for k in order {
             let n = state.history[sb][r].keyed[k].n
@@ -392,8 +392,8 @@ fn doc_rows(s: [u8], state: State, mut strings: std.bytes.Bytes, mut out: Parts)
         put_u32(state.identity[i], mut docs)
         let slot = state.owners[i]
         let at = strings.len()
-        strings.push_bytes(state.names[slot].view_of())
-        put_u32(state.names[slot].len(), mut docs)
+        strings.push_bytes(state.names.at(slot))
+        put_u32(state.names.at(slot).len(), mut docs)
         put_u32(pool.len() / 4, mut docs)
         docs.push_u64_le(at)
         put_u32(state.inputs[i].len(), mut docs)
@@ -602,7 +602,7 @@ fn branch_parts(state: State, store: Store, mut strings: std.bytes.Bytes, mut ou
         let first = keys.len() / 32
         // Keys an image holds come first, then those new since, in map order.
         let names: Vec<Vec<u8>> = []
-        for slot in store.lines[b].keys.keys_view() { names.push(state.names[slot].clone()) }
+        for slot in store.lines[b].keys.keys_view() { names.push(state.names.at(slot).to_vec()) }
         let slots: Vec<u64> = []
         let olds = store.lines[b].old.keys_view()
         for slot in olds { slots.push(slot) }
@@ -613,7 +613,7 @@ fn branch_parts(state: State, store: Store, mut strings: std.bytes.Bytes, mut ou
         }
         for k in 0..slots.len() {
             let slot = slots[k]
-            let name: view [u8] = state.names[slot].view_of()
+            let name: view [u8] = state.names.at(slot)
             put_str(name, 0, mut strings, mut keys)
             keys.push_u64_le(history.len() / 16)
             let count = 0u64
@@ -700,8 +700,8 @@ fn session_parts(state: State, mut strings: std.bytes.Bytes, mut out: Parts) nee
         rows.push_u64_le(all[p].slots.len())
         let keys: Vec<u64> = []
         for i in 0..all[p].slots.len() { keys.push(i) }
-        keys.sort_by { a, b => state.names[all[p].slots[a]].view_of().cmp(state.names[all[p].slots[b]].view_of()) }
-        for i in keys { put_str(state.names[all[p].slots[i]].view_of(), all[p].ids[i], mut strings, mut seen) }
+        keys.sort_by { a, b => state.names.at(all[p].slots[a]).cmp(state.names.at(all[p].slots[b])) }
+        for i in keys { put_str(state.names.at(all[p].slots[i]), all[p].ids[i], mut strings, mut seen) }
     }
     part(SESSIONS, rows.view_of(), mut out)
     part(SEEN, seen.view_of(), mut out)
@@ -764,7 +764,7 @@ fn work_parts(state: State, corpus: Corpus, cut: u64, mut strings: std.bytes.Byt
             if state.actions[e].revision > cut || corpus.held.len() == 0 {
                 if known.insert(member.identity) {
                     ids.push(member.identity)
-                    keys.push(state.names[member.slot].clone())
+                    keys.push(state.names.at(member.slot).to_vec())
                 }
             }
         }

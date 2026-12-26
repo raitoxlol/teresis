@@ -391,7 +391,7 @@ fn catch_replay(mut j: Journal, size: u64, writer: bool) needs { std.os.FdAtSys,
     try {
         if j.end == 0 { reload(mut j)? }
         else {
-            let followed = follow(held_bytes(j.mapping, j.map.view_of(), j.data.view_of()), j.end, j.revision, true, mut j.state)?
+            let followed = follow(held_bytes(j.mapping, j.map.view_of(), j.data.view_of()), j.end, j.revision, mut j.state)?
             j.end = followed.0
             j.revision = followed.1
         }

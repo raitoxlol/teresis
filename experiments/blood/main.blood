@@ -1,11 +1,6 @@
 namespace inspect
 
-fn word(s: [u8], p: u64) -> u64 {
-    loop (i: u64 = 8, v: u64 = 0) {
-        if i == 0 { break v }
-        continue(i - 1, (v << 8) | s[p + i - 1].to_u64())
-    }
-}
+fn word(s: [u8], p: u64) -> u64 { std.bytes.load_u64_le(s, p) }
 
 // CRC32C, in hardware where the machine has it.
 fn crc(s: [u8]) -> u64 { std.hash.crc32c(s).to_u64() }

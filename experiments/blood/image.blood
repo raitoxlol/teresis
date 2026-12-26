@@ -91,6 +91,7 @@ fn sound(s: [u8], image: Image, p: u64) -> bool { image_sum(s[image.parts[p].sta
 fn row_count(image: Image, p: u64, size: u64) -> u64 { (image.parts[p].end - image.parts[p].start) / size }
 
 // Where rows first..first+count of a part are, or damage.
+@inline(always)
 fn slice(s: [u8], image: Image, p: u64, size: u64, first: u64, count: u64) -> Span fails { Refusal } {
     let all = row_count(image, p, size)
     need(first <= all && count <= all - first)?
@@ -99,6 +100,7 @@ fn slice(s: [u8], image: Image, p: u64, size: u64, first: u64, count: u64) -> Sp
 }
 
 // Where the string a Str at this place of a row names is.
+@inline(always)
 fn named(s: [u8], image: Image, row: [u8], at: u64) -> Span fails { Refusal } {
     slice(s, image, STRINGS, 1, long(row, at), half(row, at + 8))?
 }
@@ -188,9 +190,11 @@ fn accepted(s: [u8], mut image: Image, journal: [u8]) -> bool fails { Refusal } 
     image.high = half(s, 40)
     image.dimension = half(s, 44)
     image.checkpointed = half(s, 48)
-    let model = Span { start: long(s, 56), end: long(s, 56) + half(s, 64) }
-    if model.end > image.parts[STRINGS].end - image.parts[STRINGS].start { return false }
-    image.model = model
+    let offset = long(s, 56)
+    let length = half(s, 64)
+    let strings = image.parts[STRINGS].end - image.parts[STRINGS].start
+    if offset > strings || length > strings - offset { return false }
+    image.model = Span { start: offset, end: offset + length }
     covers(s, image, header.view_of(), journal)?
 }
 
@@ -200,13 +204,13 @@ fn open_image(journal_path: [u8], journal: [u8]) -> Option<Mapped> needs { std.o
     for c in bytes("-index") { path.push(c) }
     try {
         let fd = open_at(std.os.AT_FDCWD, path.view_of(), std.os.O_RDONLY | platform_no_follow())?
+        defer close(fd)
         let st = std.sys.zero_stat()
         std.os.FdAtSys.fstat(fd, mut st)?
-        close(fd)
         let size = std.sys.stat_size(st).to_u64()
         // The open above refuses a symbolic link; only a regular file is mapped.
         if (std.sys.stat_mode(st).to_u64() & 61440) != 32768 || size < 4096 { return .None }
-        let map = std.os.mmap_ro_bytes(path.view_of())?
+        let map = mapped(fd, size)?
         let image = Image {
             parts: [], sums: [], end: 0, sequence: 0, floor: 0, high: 0, dimension: 0, checkpointed: 0,
             model: Span { start: 0, end: 0 },

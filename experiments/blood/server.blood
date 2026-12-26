@@ -47,7 +47,7 @@ fn record_json(s: [u8], state: State, n: u64, key: [u8]) -> Json {
         let slot = state.owners[n - 1]
         let text = state.docs[n - 1]
         put(mut out, "id", whole_number(public(state, n)))
-        put(mut out, "key", string(state.names[slot].clone()))
+        put(mut out, "key", string(state.names.at(slot).to_vec()))
         put(mut out, "text", string(s[text.start..text.end].to_vec()))
         for input in state.inputs[n - 1] { inputs.push(whole_number(public(state, input))) }
     }
@@ -69,7 +69,7 @@ fn causes(s: [u8], state: State, b: u64, before: u64) -> Vec<Json> {
         if state.branches[b].ids[slot] != n {
             let cause = object()
             put(mut cause, "before", whole_number(old))
-            put(mut cause, "now", record_json(s, state, visible(state, b, slot), state.names[slot].view_of()))
+            put(mut cause, "now", record_json(s, state, visible(state, b, slot), state.names.at(slot)))
             out.push(cause)
         } else {
             for input in state.inputs[n - 1] { stack.push(public(state, input)) }
@@ -90,14 +90,14 @@ fn sync(served: Served, memory: Memory) -> Json {
         receipt = state.receipts[who]
         let slots: Vec<u64> = []
         for slot in state.seen[who].keys_view() { slots.push(slot) }
-        slots.sort_by { x, y => state.names[x].view_of().cmp(state.names[y].view_of()) }
+        slots.sort_by { x, y => state.names.at(x).cmp(state.names.at(y)) }
         for slot in slots {
             let before = state.seen[who].lookup(slot) ?? 0
             let now = visible(state, b, slot)
             if public(state, now) == before { continue }
             let change = object()
             put(mut change, "before", whole_number(before))
-            put(mut change, "now", record_json(s, state, now, state.names[slot].view_of()))
+            put(mut change, "now", record_json(s, state, now, state.names.at(slot)))
             // The same record still the key's latest, so something it was built from changed.
             let latest = state.branches[b].ids[slot]
             let why: Vec<Json> = if before != 0 && latest != 0 && ordinal(state, before) == latest {
@@ -151,7 +151,7 @@ fn best(served: Served, memory: Memory, query: [u8], k: u64) -> Result<Vec<Hit>,
 fn find_keys(memory: Memory, hits: Vec<Hit>) -> Json {
     let state = memory.log.state
     let keys: Vec<Json> = []
-    for hit in hits { keys.push(string(state.names[state.owners[hit.doc]].clone())) }
+    for hit in hits { keys.push(string(state.names.at(state.owners[hit.doc]).to_vec())) }
     let out = object()
     put(mut out, "keys", array(keys))
     out
@@ -194,7 +194,7 @@ fn find_context(memory: Memory, hits: Vec<Hit>) -> Json {
         if end > left { break }
         left = left - end
         let item = object()
-        put(mut item, "key", string(state.names[state.owners[hit.doc]].clone()))
+        put(mut item, "key", string(state.names.at(state.owners[hit.doc]).to_vec()))
         put(mut item, "id", whole_number(public(state, hit.doc + 1)))
         put(mut item, "text", string(text[0..end].to_vec()))
         put(mut item, "whole", boolean(end == text.len()))
@@ -213,7 +213,7 @@ fn suggestions(served: Served, memory: Memory, key: [u8]) -> Json {
     let items: Vec<Json> = []
     for found in suggested(s, state, memory.work, seen, b, memory.log.revision, key, 5) {
         let item = object()
-        put(mut item, "key", string(state.names[memory.work.keys.lookup(found.identity) ?? 0].clone()))
+        put(mut item, "key", string(state.names.at(memory.work.keys.lookup(found.identity) ?? 0).to_vec()))
         put(mut item, "exact", boolean(found.exact))
         put(mut item, "depth", whole_number(found.depth))
         put(mut item, "support", whole_number(found.support))

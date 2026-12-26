@@ -218,7 +218,7 @@ fn canon(s: [u8], state: State) -> std.bytes.Bytes {
     for n in 0..state.public.len() {
         let line = std.bytes.Bytes.new()
         row_line(mut line, "record", [n, state.public[n], state.identity[n]])
-        hex_word(mut line, state.names[state.owners[n]].view_of())
+        hex_word(mut line, state.names.at(state.owners[n]))
         hex_word(mut line, s[state.docs[n].start..state.docs[n].end])
         for i in state.inputs[n] { row_line(mut line, "", [i]) }
         line.push_str(" below")
@@ -253,7 +253,7 @@ fn canon(s: [u8], state: State) -> std.bytes.Bytes {
             let line = std.bytes.Bytes.new()
             row_line(mut line, "key", [b, branch.ids[i], branch.revisions[i], forked, if edited { 1u64 } else { 0 }])
             if edited { row_line(mut line, "", [branch.tips.lookup(i) ?? branch.ids[i]]) }
-            hex_word(mut line, state.names[i].view_of())
+            hex_word(mut line, state.names.at(i))
             lines.push(line)
         }
         for agent in branch.agents.keys_view() {
@@ -264,7 +264,7 @@ fn canon(s: [u8], state: State) -> std.bytes.Bytes {
             let seen: Vec<std.bytes.Bytes> = []
             for i in state.seen[who].keys_view() {
                 let one = std.bytes.Bytes.new()
-                hex_word(mut one, state.names[i].view_of())
+                hex_word(mut one, state.names.at(i))
                 row_line(mut one, "", [state.seen[who].lookup(i) ?? 0])
                 seen.push(one)
             }
@@ -287,7 +287,7 @@ fn canon(s: [u8], state: State) -> std.bytes.Bytes {
         row_line(mut line, "work", [action.revision])
         for m in action.members {
             row_line(mut line, "", [m.identity])
-            hex_word(mut line, state.names[m.slot].view_of())
+            hex_word(mut line, state.names.at(m.slot))
         }
         lines.push(line)
     }
@@ -313,7 +313,7 @@ fn state_dump(path: [u8], s: [u8], restored: bool, mut out: std.bytes.Bytes)
                     let Mapped { map, image } = move found
                     defer { unmap(move map) }
                     let state = state_from_image(map.view_of(), image)?
-                    let _end = follow(s, image.end, image.sequence, true, mut state)?
+                    let _end = follow(s, image.end, image.sequence, mut state)?
                     out.push_bytes(canon(s, state).view_of())
                 }
             }
