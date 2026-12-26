@@ -12,6 +12,37 @@ from teresis.store import MemoryStore
 
 
 class IncrementalIndexTests(unittest.TestCase):
+    def test_sparse_cosine_matches_full_norms_after_changes_and_dense_queries(self):
+        def row(rid, content):
+            return dict(rowid=rid, id=str(rid), content=content, tags="tag", key="", expires_at=None)
+
+        index = classical.ScopeIndex()
+        rows = {i: row(i, f"shared region {i} common") for i in range(1, 101)}
+        rows[1] = row(1, "shared amber common")
+        rows[2] = row(2, "shared amber amber orchid rare common")
+        rows[3] = row(3, "shared violet rare common")
+        index.update((), rows.values(), None, {})
+
+        def check():
+            full = classical.ScopeIndex()
+            full.update((), rows.values(), None, {})
+            full.tfidf_cosine({"common": 1.0})
+            self.assertEqual(len(full.doc_l2), len(rows))
+            for term, expected in (("orchid", {2}), ("violet", {2, 3}), ("rare", {2, 3})):
+                query = {term: 1.25}
+                self.assertEqual(index.tfidf_cosine(query), full.tfidf_cosine(query))
+                self.assertEqual(index.doc_l2, {i: full.doc_l2[i] for i in expected})
+            self.assertEqual(index.tfidf_cosine({"common": 1.0}), full.tfidf_cosine({"common": 1.0}))
+            self.assertEqual(index.doc_l2, full.doc_l2)
+
+        check()
+        rows[101] = row(101, "shared amber common")
+        index.update({101}, [rows[101]], None, {})
+        check()
+        del rows[1]
+        index.update({1}, [], None, {})
+        check()
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
