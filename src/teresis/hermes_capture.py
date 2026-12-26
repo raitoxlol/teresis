@@ -55,15 +55,22 @@ def dialogue_text(role, text):
 
 def current_turn(messages, user_text):
     """Isolate this user's slice when the hook carries the whole conversation."""
-    msgs = [m for m in (messages or ()) if isinstance(m, dict)]
-    start = next((i for i in reversed(range(len(msgs))) if msgs[i].get("role") == "user"), None)
-    if start is None:
-        return {}, msgs, None
-    user = msgs[start]
-    if dialogue_text("user", user.get("content")) != dialogue_text("user", user_text):
-        return {}, [], None
-    prior = next((m for m in reversed(msgs[:start]) if m.get("role") == "assistant"), {})
-    return user, msgs[start + 1:], prior.get("message_uid") or prior.get("id")
+    if not isinstance(messages, (list, tuple)):
+        messages = list(messages or ())
+    # Keep the reverse iterator positioned just before the latest user so a
+    # refusal can find its parent without copying the conversation prefix.
+    history = (m for m in reversed(messages) if isinstance(m, dict))
+    current = []
+    for msg in history:
+        if msg.get("role") == "user":
+            if dialogue_text("user", msg.get("content")) != dialogue_text("user", user_text):
+                return {}, [], None
+            prior = next((m for m in history if m.get("role") == "assistant"), {})
+            current.reverse()
+            return msg, current, prior.get("message_uid") or prior.get("id")
+        current.append(msg)
+    current.reverse()
+    return {}, current, None
 
 
 class _ResolvedDialogue(Memory):
