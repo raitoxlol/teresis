@@ -69,6 +69,43 @@ class IncrementalIndexTests(unittest.TestCase):
                 hits = self.open().recall(query, scope="a", touch=False)
                 self.assertEqual([m.id for m in hits], [target.id])
 
+    def test_cached_miss_does_not_survive_restore_or_replacement(self):
+        def search(query):
+            return [m.id for m in self.s.recall(query, scope=query, touch=False)]
+
+        for query, replace in (("kubernetes", False), ("orchids", True)):
+            other = self.path.with_name(query + ".db")
+            with MemoryStore(other, clock=lambda: self.now, embedder=None, reranker=None) as writer:
+                target = writer.remember(query, scope=query)
+            self.assertEqual(search(query), [])
+            self.assertIsNotNone(self.s._last_lexical_miss)
+            if replace:
+                # Replace a complete database without replaying the old file's WAL.
+                self.s._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+                other.replace(self.path)
+            else:
+                with closing(sqlite3.connect(other)) as source, closing(sqlite3.connect(self.path)) as dest:
+                    source.backup(dest)
+            self.assertEqual(search(query), [target.id])
+
+    def test_purge_discards_cached_miss(self):
+        target = self.s.remember("Garden plans", scope="a")
+        self.assertEqual(self.s.recall("kubernetes", scope="a", touch=False), [])
+        self.assertIsNotNone(self.s._last_lexical_miss)
+        self.s.forget(target.id, hard=True)
+        self.assertIsNone(self.s._last_lexical_miss)
+
+    def test_many_hidden_postings_fall_back_without_losing_later_visible_hit(self):
+        for i in range(34):
+            self.s.remember(f"Kubernetes deployment {i}", scope="hidden", key=str(i))
+        for i in range(23):
+            self.s.remember(f"Garden plans {i}", scope="a", key=str(i))
+        self.assertEqual(self.s.recall("kubernetes", scope="a", touch=False), [])
+        self.assertTrue(self.s._scope_index_cache)
+        target = self.s.remember("Kubernetes cluster", scope="a")
+        hits = self.open().recall("kubernetes", scope="a", touch=False)
+        self.assertEqual([m.id for m in hits], [target.id])
+
     def test_committed_deltas_match_rebuild_through_mutations_and_clock_changes(self):
         writer = self.open()
         for i in range(32):

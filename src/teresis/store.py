@@ -2556,14 +2556,19 @@ class MemoryStore:
         key = (slot, head, hashlib.sha256(query.encode("ascii")).digest())
         if key == self._last_lexical_miss:
             return True
-        # Drive the join from postings, even for a long list of visible scopes.
-        # Any visible gram suffices to defer to the ordinary fuzzy scorer.
+        # Bound the work even if a common term occurs only in hidden scopes.
+        # An incomplete probe cannot establish absence, so use normal ranking.
         for table, match in (("memories_fts", fq), ("memories_tri", T.trigram_query(query, max_grams=24))):
-            if match and self._conn.execute(
-                f"SELECT 1 FROM {table} f CROSS JOIN memories m ON m.rowid=f.rowid "
-                f"WHERE {table} MATCH ? AND {where} LIMIT 1", [match, *params],
-            ).fetchone():
-                return False
+            if not match:
+                continue
+            # LEFT JOIN counts hidden postings against the limit as well.
+            rows = self._conn.execute(
+                f"SELECT m.rowid FROM {table} f LEFT JOIN memories m ON m.rowid=f.rowid AND {where} "
+                f"WHERE {table} MATCH ? LIMIT 33", [*params, match],
+            )
+            for count, row in enumerate(rows, 1):
+                if row[0] is not None or count > 32:
+                    return False
         self._last_lexical_miss = key
         return True
 
