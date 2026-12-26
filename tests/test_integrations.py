@@ -18,6 +18,16 @@ from teresis.secrets import contains_secret, redact_secrets
 
 
 class ExtractTests(unittest.TestCase):
+    def test_padded_columns_and_compound_preferences(self):
+        padding = " \t\u2003" * 8192
+        expected = extract("I prefer dark themes, and I prefer quiet alerts.")
+        self.assertEqual(len(expected), 2)
+        for separator in (",", " ,", ""):
+            with self.subTest(separator=separator):
+                text = (f"amount{padding}USD; I prefer dark themes{separator}"
+                        f"{padding}and I prefer quiet alerts.")
+                self.assertEqual(extract(text), expected)
+
     def test_extracts_preferences_rules_decisions(self):
         text = ("I prefer pnpm over npm. Can you fix the build? We decided to use SSE for live updates.\n"
                 "Never force-push to main. What if we used Redis?")
