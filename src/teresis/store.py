@@ -183,6 +183,19 @@ def _session_id(meta: dict[str, Any] | None) -> str | None:
     return str(sid) if type(sid) in (int, str) and sid != "" else None
 
 
+def _tag_name(value: str) -> str:
+    # The database uses spaces to separate distinct tags.
+    return re.sub(r"\s", "-", value.strip())
+
+
+def _tag_text(tags: Iterable[str]) -> str:
+    unique: dict[str, str] = {}
+    for value in tags:
+        if name := _tag_name(value):
+            unique.setdefault(name.lower(), name)
+    return " ".join(unique.values())
+
+
 _ASCII_WORDS = re.compile(r"[a-z0-9]+", re.ASCII)
 _BAD_SCOPE = re.compile('[\x00-\x1f\x7f"<>]')
 
@@ -791,7 +804,7 @@ class MemoryStore:
             raise ValueError("ttl_days must be a finite number")
         if _expires_specified and _expires_at is not None and not math.isfinite(float(_expires_at)):
             raise ValueError("expires_at must be a finite number")
-        tag_str = " ".join(dict.fromkeys(t.strip().lower().replace(" ", "-") for t in tags if t.strip()))
+        tag_str = _tag_text(tags).lower()
         lesson = _lessons.fields(kind, meta)
         indexed = _lessons.search_content(content, lesson)
         if _lessons.lesson_kind(kind, meta) == "lesson" and meta is not None:
@@ -1225,7 +1238,7 @@ class MemoryStore:
                             sets.append(f"{k}=?")
                             params.append(value)
                     if "tags" in changes:
-                        tag_str = " ".join(changes["tags"])
+                        tag_str = _tag_text(changes["tags"])
                         if tag_str.split() != cur.tags:
                             sets.append("tags=?")
                             params.append(tag_str)
@@ -2031,8 +2044,8 @@ class MemoryStore:
             extra += f" AND m.kind NOT IN ({','.join('?' * len(exclude_kinds))})"
             eparams += list(exclude_kinds)
         for tag in tags or ():
-            extra += " AND (' ' || m.tags || ' ') LIKE ?"
-            eparams.append(f"% {tag.lower()} %")
+            extra += " AND instr(' ' || lower(m.tags) || ' ', ?) > 0"
+            eparams.append(f" {_tag_name(tag).lower()} ")
         base_where = f"{active} AND {scope_sql}{extra}"
         base_params = [*aparams, *sparams, *eparams]
         n = max(w.candidates, k * 3)
