@@ -75,6 +75,48 @@ class Document:
         self.top = tuple(term for term, _ in cs.most_common(48))
 
 
+def _documents(rows, tokenize, shared_docs):
+    """Batch non-ASCII fields in the scratch FTS table, retaining row and field order."""
+    pending, texts = [], []
+    chars = 0
+
+    def flush():
+        tokens = iter(tokenize(texts))
+        for row, fields, doc in pending:
+            if doc is None:
+                words = [_ascii_fts_terms(t) if t.isascii() else next(tokens) for t in fields]
+                doc = shared_docs[row["rowid"]] = Document(row["id"], fields, words)
+            yield row, doc
+        pending.clear()
+        texts.clear()
+
+    for row in rows:
+        rid, mid = row["rowid"], row["id"]
+        fields = (row["content"] or "", row["tags"] or "", row["key"] or "")
+        doc = shared_docs.get(rid)
+        if doc is None or doc.mid != mid or doc.fields != fields:
+            if not fields[1] and not fields[2] and fields[0].isascii():
+                words = (_ascii_fts_terms(fields[0]), (), ())
+                doc = shared_docs[rid] = Document(mid, fields, words)
+            elif all(t.isascii() for t in fields):
+                doc = shared_docs[rid] = Document(mid, fields, [_ascii_fts_terms(t) for t in fields])
+            else:
+                doc = None
+                for t in fields:
+                    if not t.isascii():
+                        texts.append(t)
+                        chars += len(t)
+        if not pending and doc is not None:
+            yield row, doc
+            continue
+        pending.append((row, fields, doc))
+        if len(pending) >= 64 or chars >= 65536:
+            yield from flush()
+            chars = 0
+    if pending:
+        yield from flush()
+
+
 class ScopeIndex:
     """Scope-local postings keyed by stable SQLite rowid."""
 
@@ -122,20 +164,8 @@ class ScopeIndex:
                         del self.postings[term]
                 dirty = True
 
-        for row in rows:
-            rid, mid = row["rowid"], row["id"]
-            fields = (row["content"] or "", row["tags"] or "", row["key"] or "")
-            doc = shared_docs.get(rid)
-            if doc is None or doc.mid != mid or doc.fields != fields:
-                if not fields[1] and not fields[2] and fields[0].isascii():
-                    words = (_ascii_fts_terms(fields[0]), (), ())
-                else:
-                    words = [_ascii_fts_terms(t) if t.isascii() else None for t in fields]
-                    foreign = [i for i, terms in enumerate(words) if terms is None]
-                    if foreign:
-                        for i, terms in zip(foreign, tokenize([fields[i] for i in foreign])):
-                            words[i] = terms
-                doc = shared_docs[rid] = Document(mid, fields, words)
+        for row, doc in _documents(rows, tokenize, shared_docs):
+            rid = row["rowid"]
             self.docs[rid] = doc
             if row["expires_at"] is not None:
                 self.expiries[rid] = row["expires_at"]
