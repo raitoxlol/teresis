@@ -38,6 +38,7 @@ def _install(c):
 
 
 def _queue(c, goal, kind, key, payload, due, cost=0):
+    goals.check_event_fields(key, payload)
     _install(c)
     encoded = json.dumps(payload, sort_keys=True, allow_nan=False, separators=(",", ":"))
     row = c.execute("SELECT * FROM goal_jobs WHERE goal=? AND kind=? AND event_id=?",

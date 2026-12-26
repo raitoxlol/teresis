@@ -109,7 +109,16 @@ def load(project, gid):
     return dict(row)
 
 
+def check_event_fields(key, payload, origin=None):
+    # Replacing credentials would change the identity of a retried event.
+    # Reject the whole event before persisting any nested keys or values.
+    *_, kinds = secrets.redact_fields(key=key, meta=payload, source=origin)
+    if kinds:
+        raise ValueError("goal event failed the memory content checks")
+
+
 def event(project, goal, kind, detail, *, task=None, origin=None, key=None, fingerprint=None):
+    check_event_fields(key, detail, origin)
     eid = uuid.uuid4().hex
     project.store._conn.execute(
         "INSERT INTO goal_events(id,goal,revision,task,kind,actor,origin,event_id,fingerprint,received,detail)"
