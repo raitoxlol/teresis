@@ -4,6 +4,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 from teresis import MemoryStore
 
@@ -111,6 +112,49 @@ class IndexedReads(unittest.TestCase):
         self.s.import_({"id": mid, "scope": "user", "content": f"Entry {mid}", "kind": kind, "created_at": 10}
                        for mid, kind in [("c", "fact"), ("b", "episode"), ("a", "note")])
         self.assertEqual([m.id for m in self.s.recall(scope="user", touch=False)], ["c", "b", "a"])
+
+    def test_unscoped_browse_seeks_past_whole_scopes(self):
+        s = self.s
+        s.import_({"id": str(i), "scope": f"s{i % 4}", "kind": "episode" if i % 10 else "fact",
+                   "content": f"Log {i}", "created_at": i, "updated_at": i} for i in range(1, 3001))
+        s._conn.execute("ANALYZE")
+        s._conn.set_progress_handler(lambda: 1, 10_000)
+        try:
+            got = s.recall("", touch=False)
+        finally:
+            s._conn.set_progress_handler(None, 0)
+        self.assertEqual([m.id for m in got], [str(i) for i in range(3000, 2992, -1)])
+
+    def test_unscoped_browse_matches_global_sort_with_raw_names_and_native_rows(self):
+        s = self.s
+        s.import_({"id": str(i), "scope": "test", "content": f"Log {i}", "created_at": 10, "updated_at": 10,
+                   "kind": "episode" if i % 2 else "fact"} for i in range(1600))
+        c = s._conn
+        c.execute("UPDATE memories SET scope=CASE rowid % 3 WHEN 0 THEN '' WHEN 1 THEN '/a/' ELSE 'a' END")
+        c.execute("UPDATE memories SET source='hermes:native-dialogue', pinned=1 WHERE id='1'")
+        c.execute("UPDATE memories SET expires_at=20, pinned=1 WHERE id='2'")
+        c.execute("UPDATE memories SET deleted_at=20, pinned=1 WHERE id='3'")
+        c.execute("UPDATE memories SET pinned=1 WHERE id='6'")
+
+        def browse(**options):
+            rest = []
+            got = s.recall("", rest=rest, touch=False, **options)
+            return [m.id for m in got], [m.id for m in rest]
+
+        self.assertEqual(browse()[0], ["6", "5", "8", "11", "14", "17", "20", "23"])
+        s.native_dialogue = Mock()
+        s.native_dialogue.read.return_value = [s.get("1000")]
+        cases = [{}, {"kinds": ["fact"]}, {"as_of": 15}, {"since": 1}, {"budget_tokens": 80}]
+        results = [browse(**opts) for opts in cases]
+        c.execute("DROP INDEX ix_mem_browse")
+        self.assertEqual(results, [browse(**opts) for opts in cases])
+
+    def test_unscoped_browse_does_not_truncate_at_scope_cap(self):
+        s = self.s
+        s.import_({"id": str(i), "scope": f"s{i % 17:02}", "content": f"Log {i}",
+                   "created_at": i, "updated_at": i} for i in range(1, 8194))
+        self.assertIsNone(s._browse_scopes(s._conn, 16))
+        self.assertEqual(s.recall("", touch=False)[0].id, "8193")
 
     def test_browse_merges_scopes_before_limiting_and_keeps_filters(self):
         s = self.s
