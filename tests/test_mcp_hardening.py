@@ -311,6 +311,50 @@ class ErrorShapeTests(HardeningCase):
         return self.server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                                    "params": {"name": name, "arguments": arguments or {}}})
 
+    def test_forget_rejects_non_boolean_flags_before_deleting(self):
+        query = "Crimson kestrel launchpad"
+        mid = self.store.remember(query, key="launch").id
+        for field, args in (
+            ("confirm", {"query": query}),
+            ("hard", {"query": query, "confirm": True}),
+            ("hard", {"id": mid}),
+            ("hard", {"scope": "global", "key": "launch"}),
+            ("inherit", {"scope": "project/atlas", "query": query, "confirm": True}),
+        ):
+            for bad in ("false", "true", "", 0, 1, None, [], {"yes": False}):
+                with self.subTest(field=field, args=args, value=bad):
+                    reply = self.tool_call("memory_forget", {**args, field: bad})["result"]
+                    self.assertTrue(reply["isError"])
+                    self.assertIn(field, reply["content"][0]["text"])
+                    self.assertFalse(self.store.get(mid).retired)
+        for flags in ({}, {"confirm": False}, {"scope": "project/atlas", "inherit": False, "confirm": True}):
+            reply = self.tool_call("memory_forget", {"query": query, **flags})["result"]
+            self.assertEqual(reply["structuredContent"]["forgotten"], 0)
+        reply = self.tool_call("memory_forget", {"query": query, "confirm": True, "hard": False})["result"]
+        self.assertEqual(reply["structuredContent"]["forgotten"], 1)
+        self.assertIsNotNone(self.store.get(mid).deleted_at)
+
+    def test_a_query_preview_cannot_turn_into_a_direct_delete(self):
+        mid = self.store.remember("Unrelated project plan", key="plan").id
+        for target in ({"id": mid}, {"scope": "global", "key": "plan"}):
+            args = {**target, "query": "Crimson kestrel launchpad", "confirm": False}
+            reply = self.tool_call("memory_forget", args)["result"]
+            self.assertTrue(reply["isError"])
+            self.assertFalse(self.store.get(mid).retired)
+
+    def test_flags_do_not_pin_or_reinforce_by_truthiness(self):
+        mid = self.store.remember("Kept unchanged").id
+        before = self.store.get(mid)
+        for name, args in (
+            ("memory_remember", {"content": "Another note", "pinned": "false"}),
+            ("memory_update", {"id": mid, "pinned": 1}),
+            ("memory_feedback", {"id": mid, "helpful": "false"}),
+        ):
+            with self.subTest(tool=name):
+                self.assertTrue(self.tool_call(name, args)["result"]["isError"])
+        self.assertEqual(self.store.get(mid), before)
+        self.assertEqual(self.store.stats()["total"], 1)
+
     def test_unknown_tool_is_invalid_params(self):
         resp = self.tool_call("bogus_tool")
         err = resp["error"]

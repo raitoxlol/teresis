@@ -316,6 +316,8 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {"id": {"type": "string"}, "scope": _SCOPE, "key": {"type": "string"},
                            "hard": {"type": "boolean", "default": True},
                            "expected_revision": _EXPECTED,
+                           "inherit": {"type": "boolean", "default": True,
+                                       "description": "With query, include authorized parent scopes."},
                            "query": {"type": "string", "description": "Describe what to forget instead of an id. "
                                      "Without confirm nothing is deleted; the matching candidates are listed."},
                            "confirm": {"type": "boolean", "default": False,
@@ -491,6 +493,11 @@ for _t in TOOLS:
     _t["annotations"] = {"readOnlyHint": _t["name"] in _READONLY, "destructiveHint": _t["name"] == "memory_forget"}
 
 _ARG_NAMES = {t["name"]: set(t["inputSchema"].get("properties") or ()) for t in [*TOOLS, BRANCH_TOOL]}
+_BOOLEAN_ARGS = {
+    tool["name"]: tuple(key for key, field in tool["inputSchema"]["properties"].items()
+                        if field.get("type") == "boolean")
+    for tool in [*TOOLS, BRANCH_TOOL, *WORKFLOW_TOOLS]
+}
 
 
 MAX_MEMORY_CHARS = 4000        # one memory is one self-contained statement, not a document
@@ -1089,8 +1096,12 @@ class Server:
         are listed. A query of one meaningful word, or of common words only, never deletes. With
         ``expected_revision`` (from the preview) the match must still be that exact revision.
         """
-        query = str(a.get("query") or "").strip()
-        scope, inherit = self._guarded_read(a)
+        if a.get("id") or a.get("key"):
+            raise ValueError("use a query or a direct delete target, not both")
+        if not isinstance(a["query"], str) or not a["query"].strip():
+            raise ValueError("query must be nonempty text")
+        query = a["query"].strip()
+        confirm = a.get("confirm", False)
         q_terms = _text.term_set(query)
         # Distinctive query terms: not everyday words (in any inflection), at least 4 letters. A strong
         # match must hold more than half of them (and at least two), so overlap on generic words
@@ -1098,33 +1109,30 @@ class Server:
         distinct = {t for t in q_terms
                     if len(t) >= 4 and t not in PREFETCH_WEAK and _text._stem(t) not in _WEAK_STEMS}
 
-        def analyse() -> tuple[list[dict], list]:
+        with self.store.transaction() if confirm else self.store._snapshot():
+            self._grants = None
+            scope, inherit = self._guarded_read(a)
             cands, strong = [], []
             for m in self.store.active_lexical_matches(query, scope=scope, inherit=inherit, exclude_kinds=("episode",)):
                 terms = _text.term_set(m.content)
-                cover = len(q_terms & terms) / len(q_terms) if q_terms else 0.0
-                if cover <= 0:
+                overlap = len(q_terms & terms)
+                if not overlap:
                     continue  # fuzzy-only hits never count as a description match
+                cover = overlap / len(q_terms)
                 cands.append({"id": m.id, "content": _clip(m.content), "scope": m.scope,
                               "revision": m.revision, "match": round(cover, 2)})
                 held = len(distinct & terms)
-                if cover >= 0.5 and len(q_terms & terms) >= 2 and held >= 2 and held * 2 > len(distinct):
+                if cover >= 0.5 and held >= 2 and held * 2 > len(distinct):
                     strong.append(m)
             if len(cands) > 10:
                 sid = {m.id for m in strong} if len(strong) > 1 else set()
                 cands = [c for i, c in enumerate(cands) if i < 10 or c["id"] in sid]
-            return cands, strong
-
-        if not a.get("confirm"):
-            cands, _ = analyse()
             listing = "\n".join(f"[{c['id']}] ({c['scope']}) {c['content']}" for c in cands)
-            text = (f"nothing deleted: {len(cands)} candidate(s). Forget one by id, or repeat with "
-                    f"confirm=true to delete a single clear match.\n{listing}" if cands else
-                    "nothing deleted: no memory matches that description.")
-            return text, {"forgotten": 0, "candidates": cands}
-        with self.store.transaction():
-            cands, strong = analyse()
-            listing = "\n".join(f"[{c['id']}] ({c['scope']}) {c['content']}" for c in cands)
+            if not confirm:
+                text = (f"nothing deleted: {len(cands)} candidate(s). Forget one by id, or repeat with "
+                        f"confirm=true to delete a single clear match.\n{listing}" if cands else
+                        "nothing deleted: no memory matches that description.")
+                return text, {"forgotten": 0, "candidates": cands}
             if len(strong) != 1:
                 why = "no memory clearly matches" if not strong else f"{len(strong)} memories match about equally"
                 text = f"nothing deleted: {why}. Forget one by id.\n{listing}".rstrip()
@@ -1135,9 +1143,9 @@ class Server:
                 text = (f"nothing deleted: [{target.id}] is not the revision you previewed ({expected}); it was "
                         f"changed or replaced since. Preview again.\n{listing}").rstrip()
                 return text, {"forgotten": 0, "candidates": cands}
-            hard = bool(a.get("hard", True))
             self._require_write(target.scope)
-            n = self.store.forget(target.id, hard=hard, expected_revision=target.revision, allowed=self._write_ok)
+            n = self.store.forget(target.id, hard=a.get("hard", True), expected_revision=target.revision,
+                                  allowed=self._write_ok)
         return (f"forgot {n} memor{'y' if n == 1 else 'ies'}: [{target.id}] {_clip(target.content)}",
                 {"forgotten": n, "id": target.id, "candidates": cands})
 
@@ -1229,8 +1237,6 @@ class Server:
 
         if not self.client:
             raise PermissionError("this operation requires a launcher-configured client")
-        if not isinstance(args, dict):
-            raise ValueError("expected an object of workflow arguments")
         op = args.get("operation")
         if not isinstance(op, str) or op not in _WORKFLOW_ARGS[name]:
             raise ValueError("unknown operation")
@@ -1304,6 +1310,10 @@ class Server:
         self._grants = None  # read the owner's grants again: a revoke applies to this call
         if not isinstance(a, dict):
             raise ValueError("expected a tool argument object")
+        # A nonempty string such as "false" must never authorize a delete.
+        for key in _BOOLEAN_ARGS.get(name, ()):
+            if key in a and type(a[key]) is not bool:
+                raise ValueError(f"{key} must be a boolean")
         try:
             if name == "memory_branch":
                 return self._branch_tool(a)
@@ -1355,7 +1365,7 @@ class Server:
             result = branches.remember(a["name"], content, key=_opt_str(a.get("key")), tags=tags,
                                        kind=_opt_str(a.get("kind")) or "fact",
                                        importance=_importance(a.get("importance", 0.5)),
-                                       pinned=a.get("pinned") is True, ttl_days=_ttl_days(a.get("ttl_days")),
+                                       pinned=a.get("pinned", False), ttl_days=_ttl_days(a.get("ttl_days")),
                                        replaces=_opt_str(a.get("replaces"))).to_dict()
         elif op == "recall":
             rows = branches.recall(a["name"], _opt_str(a.get("query")) or "", k=_clamp_int(a.get("k", 8), 1, MAX_K))
@@ -1405,8 +1415,6 @@ class Server:
             raise ValueError("unexpected argument to memory_ask")
         if "scope" in args and (not isinstance(args["scope"], str) or not args["scope"].strip(" /")):
             raise ValueError("expected a nonempty scope")
-        if type(args.get("inherit", True)) is not bool:
-            raise ValueError("inherit must be a boolean")
         scope, inherit = self._guarded_read(args)
         _, exact = self.store._scope_filter(scope, inherit)
         data = answers.ask(self.store, args["query"], scope=exact, inherit=False, limit=args.get("limit", 5),
@@ -1432,8 +1440,6 @@ class Server:
         if name == "memory_ask":
             return self._ask(a)
         if name == "memory_history":
-            if type(a.get("parents", False)) is not bool:
-                raise ValueError("parents must be a boolean")
             if a.get("parents"):
                 if "key" in a or a.keys() - _ARG_NAMES[name]:
                     raise ValueError("parents requires an id and no key")
@@ -1453,8 +1459,8 @@ class Server:
             elif action == "evaluate":
                 observed = a.get("observed", "")
                 exception_present = a.get("exception_present")
-                if not isinstance(observed, str) or (exception_present is not None and type(exception_present) is not bool):
-                    raise ValueError("observed must be text and exception_present must be a boolean")
+                if not isinstance(observed, str):
+                    raise ValueError("observed must be text")
                 decision = s.evaluate_lesson(a["id"], observed=observed, exception_present=exception_present,
                                              allowed=self._scope_ok)
             else:
@@ -1489,7 +1495,7 @@ class Server:
                 meta["client"] = self.client  # launcher-attested, unlike agent
             r = s.remember(
                 a["content"], scope=self._scope(a), kind=a.get("kind", "fact"), key=a.get("key"),
-                tags=a.get("tags") or (), importance=_importance(a.get("importance", 0.5)), pinned=bool(a.get("pinned")),
+                tags=a.get("tags") or (), importance=_importance(a.get("importance", 0.5)), pinned=a.get("pinned", False),
                 ttl_days=_ttl_days(a.get("ttl_days")), source=a.get("source"), meta=meta,
             )
             msg = f"{r.status}: {r.id}" + (f" (replaced {', '.join(r.replaced)})" if r.replaced else "")
@@ -1585,8 +1591,6 @@ class Server:
                 raise ValueError("expect_new requires set or append")
             if "max_chars" in a and a["max_chars"] is None:
                 raise ValueError("max_chars must be an integer")
-            if type(a.get("inherit", True)) is not bool:
-                raise ValueError("inherit must be a boolean")
             if action == "list":
                 scope, inherit = self._guarded_read(a)
                 blocks = s.list_blocks(scope, inherit=inherit, allowed=self._scope_ok)
@@ -1697,9 +1701,9 @@ class Server:
                          **changes)
             return f"{r.status}: {r.id}", r.to_dict()
         if name == "memory_forget":
-            if not a.get("id") and not (a.get("scope") and a.get("key")) and a.get("query"):
+            if "query" in a:
                 return self._forget_by_query(a)
-            n = s.forget(a.get("id"), scope=a.get("scope"), key=a.get("key"), hard=bool(a.get("hard", True)),
+            n = s.forget(a.get("id"), scope=a.get("scope"), key=a.get("key"), hard=a.get("hard", True),
                          expected_revision=_opt_str(a.get("expected_revision")), allowed=self._write_ok)
             return f"forgot {n} memor{'y' if n == 1 else 'ies'}", {"forgotten": n}
         if name == "memory_history":
@@ -1726,7 +1730,7 @@ class Server:
             agent, session = self.reporter() if self.reporter else (None, None)
             if self.client and a.get("outcome") == "wrong_here":
                 agent = self.client
-            r = s.feedback(a["id"], bool(a.get("helpful", a.get("outcome") == "helped")), by=self._agent(a),
+            r = s.feedback(a["id"], a.get("helpful", a.get("outcome") == "helped"), by=self._agent(a),
                            outcome=a.get("outcome"), agent=agent, session=session, where=self.write_scope,
                            trusted_by=False)
             return f"importance now {r['importance']}" + (" (flagged for review)" if r["flagged"] else ""), r
