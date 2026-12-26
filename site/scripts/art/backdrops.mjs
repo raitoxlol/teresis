@@ -13,7 +13,8 @@ const lotusD = [...mark.matchAll(/ d="([^"]+)"/g)].map((m) => m[1]).join(' ');
 const font = readFileSync(resolve(here, '../../src/fonts/fragment-mono.woff2')).toString('base64');
 
 // name: [width, height, seed]
-const BACKDROPS = {day: [1200, 1200, 7], dusk: [1200, 1200, 41], night: [1200, 1200, 23], meadow: [2000, 900, 17]};
+const BACKDROPS = {day: [1200, 1200, 7], dusk: [1200, 1200, 41], night: [1200, 1200, 23], meadow: [2000, 900, 17],
+  'night-wide': [2000, 900, 23], 'dusk-wide': [2000, 900, 41]};
 
 const browser = await chromium.launch({executablePath: process.env.CHROMIUM || undefined});
 const page = await browser.newPage();
@@ -29,6 +30,12 @@ if (winter) {
   await page.addScriptTag({content: readFileSync(resolve(here, 'winter.js'), 'utf8')});
   BACKDROPS.portrait = [720, 900, 17];
   BACKDROPS.faq = [753, 595, 28];
+  const snow = await page.evaluate(() => {
+    const canvas = document.getElementById('c');
+    window.winterForeground(canvas);
+    return canvas.toDataURL('image/webp', .8);
+  });
+  writeFileSync(resolve(out, 'winter-foreground.webp'), Buffer.from(snow.split(',')[1], 'base64'));
 } else {
   const flowers = await page.evaluate(() => {
     const canvas = document.getElementById('c');
@@ -39,6 +46,7 @@ if (winter) {
 }
 for (const [name, [w, h, seed]] of Object.entries(BACKDROPS)) {
   if (process.argv.includes('--foreground')) break;
+  if (process.argv.includes('--wide') && !name.endsWith('-wide')) continue;
   const url = await page.evaluate(([winter, ...args]) => {
     const canvas = document.getElementById('c');
     const paint = winter ? window.teresisBackdrop.winterBackdrop : window.teresisBackdrop.backdrop;

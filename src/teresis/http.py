@@ -26,6 +26,12 @@ _NAMES = {t["name"] for t in TOOLS}
 _MAX_BODY = 1 << 20
 
 
+class _AgentHTTPServer(ThreadingHTTPServer):
+    # Concurrent agents can fill the stdlib's five pending connections before
+    # the accept loop runs, leaving the rest waiting for TCP retransmission.
+    request_queue_size = max(128, ThreadingHTTPServer.request_queue_size)
+
+
 def _is_loopback(host: str) -> bool:
     host = (host or "").strip().strip("[]")
     if host.lower() == "localhost":
@@ -135,7 +141,7 @@ def serve(store: MemoryStore, *, host: str = "127.0.0.1", port: int = 7077, defa
     if not _is_loopback(host) and not token:
         raise ValueError("refusing to bind non-loopback host without TERESIS_HTTP_TOKEN")
     handler = make_handler(Server(store, default_scope, allow_private=allow_private), token)
-    with ThreadingHTTPServer((host, port), handler) as httpd:
+    with _AgentHTTPServer((host, port), handler) as httpd:
         print(f"teresis http listening on http://{host}:{httpd.server_address[1]}", flush=True)
         try:
             httpd.serve_forever()

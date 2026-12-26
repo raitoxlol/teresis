@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+from itertools import tee
 from pathlib import Path
 from typing import Any, Callable, TextIO
 
@@ -388,11 +389,13 @@ TOOLS: list[dict[str, Any]] = [
                        "themselves after the first sync. Use it for 'what did we decide or try last "
                        "time': hits are quotes from old sessions, not current facts. Use op=recall to "
                        "recover exchanges and later references to tickets or files in one call. Omit query "
-                       "and provide the exact project directory to pick up recent work. op=search finds "
+                       "and provide the exact project directory to pick up recent work. For more quotes, "
+                       "repeat a recall query with cursor set to next_cursor. op=search finds "
                        "messages, op=show opens context around a hit's ref, op=recent lists sessions.",
         "inputSchema": {"type": "object", "properties": {
             "op": {"type": "string", "enum": ["search", "recall", "show", "recent"]},
             "query": {"type": "string", "maxLength": 4000, "description": "A question for recall or keywords for search."},
+            "cursor": {"type": "string", "maxLength": 26, "description": "Recall only. Keep the same query, filters, limit and budget."},
             "ref": {"type": "string", "description": "show: a ref from a hit, session://<harness>/<session_id>[#<seq>]."},
             "harness": {"type": "string", "enum": ["claude-code", "codex", "hermes"]},
             "project": {"type": "string", "description": "Exact working directory for recall, substring for search and recent."},
@@ -577,11 +580,14 @@ def _clip_dicts(mems, *, store: MemoryStore | None = None, allowed=None) -> list
     return out
 
 
-def _memory_results(mems, field: str = "memories", *, store: MemoryStore | None = None, allowed=None) -> dict:
+def _memory_results(mems, field: str = "memories", *, store: MemoryStore | None = None, allowed=None,
+                    total: int | None = None) -> dict:
     rows = _clip_dicts(mems, store=store, allowed=allowed)
     result = {field: rows}
-    if len(rows) < len(mems):
-        result["omitted"] = len(mems) - len(rows)
+    if total is None:
+        total = len(mems)
+    if len(rows) < total:
+        result["omitted"] = total - len(rows)
     return result
 
 
@@ -713,14 +719,19 @@ def _memory_line(m: Memory, max_chars: int) -> str:
     return f"[{_rendering.prompt_label(m.id)}] ({', '.join(bits)}) {content}"
 
 
-def _fmt(mems) -> str:
-    if not mems:
-        return "No memories found."
-    lines = [_memory_line(m, MAX_TOOL_ITEM_CHARS) for m in mems]
-    text = "\n".join(lines)
-    if len(text) > MAX_TOOL_OUTPUT_CHARS:
-        text = text[:MAX_TOOL_OUTPUT_CHARS] + f"\n... [truncated, {len(lines)} results; narrow the query or lower k]"
-    return text
+def _fmt(mems, *, total: int | None = None) -> str:
+    lines = []
+    used = 0
+    for m in mems:
+        line = _memory_line(m, MAX_TOOL_ITEM_CHARS)
+        used += len(line) + bool(lines)
+        lines.append(line)
+        if used > MAX_TOOL_OUTPUT_CHARS:
+            if total is None:
+                total = len(mems)
+            return ("\n".join(lines)[:MAX_TOOL_OUTPUT_CHARS]
+                    + f"\n... [truncated, {total} results; narrow the query or lower k]")
+    return "\n".join(lines) if lines else "No memories found."
 
 
 INDEX_SUMMARY_CHARS = 80
@@ -1047,6 +1058,26 @@ class Server:
             m = copy(m)
             m._hide_successor = True
         return m
+
+    def _key_history(self, scope: str, key: str) -> tuple[str, dict]:
+        # _check_ids checked the supplied spelling. A custom guard can distinguish
+        # it from the stored scope, which must be readable even to reveal the count.
+        scope = scope.strip("/")
+        if not self._scope_ok(scope):
+            return _fmt([]), {"versions": []}
+        total, batches = self.store._key_history_batches(scope, key)
+
+        def versions():
+            for batch in batches:
+                decisions.mark_results(self.store, batch)
+                for m in batch:
+                    yield self._hide_successor(m)
+
+        # Each format stops independently. Only the longer prefix is read.
+        lines, rows = tee(versions())
+        allowed = self._scope_ok if self._restricted() else None
+        return _fmt(lines, total=total), _memory_results(rows, "versions", store=self.store,
+                                                        allowed=allowed, total=total)
 
     def _forget_by_query(self, a: dict) -> tuple[str, dict]:
         """Forget by description, safely.
@@ -1672,6 +1703,8 @@ class Server:
                          expected_revision=_opt_str(a.get("expected_revision")), allowed=self._write_ok)
             return f"forgot {n} memor{'y' if n == 1 else 'ies'}", {"forgotten": n}
         if name == "memory_history":
+            if a.get("scope") and a.get("key"):
+                return self._key_history(a["scope"], a["key"])
             mems = s.history(a.get("id"), scope=a.get("scope"), key=a.get("key"), allowed=self._scope_ok)
             mems = [self._hide_successor(m) for m in mems]
             decisions.mark_results(s, mems)
@@ -1803,6 +1836,8 @@ class Server:
         if op not in ("search", "recall", "show", "recent"):
             raise ValueError("memory_sessions op must be search, recall, show or recent")
         can_read = self._scope_ok
+        if "cursor" in a and op != "recall":
+            raise ValueError("cursor is only for session recall")
         if not any(can_read(f"sessions/{h}") for h in sessions.HARNESSES):
             return ("no read grant covers past sessions; the owner grants one with "
                     "`teresis clients grant <client> sessions`", {"sessions": [], "denied": True})
@@ -1813,6 +1848,7 @@ class Server:
             from . import session_recall
 
             return session_recall.recall(self.store, a.get("query"), since=a.get("since"), until=a.get("until"),
+                                         cursor=a.get("cursor"),
                                          budget_tokens=_clamp_int(a.get("budget_tokens", 1200), 1, MAX_BUDGET_TOKENS),
                                          **common)
         if op == "search":
@@ -1867,7 +1903,7 @@ class Server:
         later = [m for m in msgs if m["seq"] > shown[-1]["seq"]]
         data["more_after"] = data["more_after"] or bool(later)
         if data["more_after"]:
-            next_ref = f"{base_ref}#{shown[-1]['seq'] + 1}"
+            next_ref = f"{base_ref}#{later[0]['seq']}" if later else data["next_ref"]
             data["next_ref"] = next_ref
             text += f"\n... [more; continue with ref {next_ref} and before=0]"
         return text, data

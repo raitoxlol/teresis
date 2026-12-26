@@ -57,12 +57,18 @@ struct Result {
     Revision revision;
     std::vector<Id> ids;
 };
+class Model;
 class Store {
 public:
     explicit Store(const std::string& path);
     ~Store();
     std::size_t checkpoint();
     Revision compact(Revision keep);
+    // Write the derived image now, so the next open maps it. False if the
+    // folder refuses the file. Opening does this when enough has changed.
+    bool index();
+    // Replay and check the whole journal, ignoring any image. Throws on damage.
+    void verify();
     std::optional<Result> prior(const Command& command);
     Result commit(const Command& command);
     Status status(const std::string& branch, const std::string& session);
@@ -74,6 +80,11 @@ public:
     std::vector<Record> search(const std::string& branch, const std::string& text,
                                const std::vector<float>& vector, std::size_t k, Revision as_of = 0,
                                bool expanded = false, const std::string& model = {});
+    // Finds candidates by words, meaning and position in a thread, then lets a
+    // local cross-encoder read the best of them. Vector and reader are optional.
+    std::vector<Record> recall(const std::string& branch, const std::string& text,
+                               const std::vector<float>& vector, std::size_t k, Revision as_of = 0,
+                               const std::string& model = {}, const Model* reader = nullptr, std::size_t threads = 0);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

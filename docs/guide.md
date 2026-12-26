@@ -11,7 +11,7 @@ Contents: [CLI basics](#using-teresis) · [Resume and Ask](#return-to-a-project)
 [Everett](#everett--teresis) · [Maintenance](#maintenance)
 
 
-After [installing the 0.7 CLI](../README.md#quickstart), try these commands.
+After [installing the 0.8 CLI](../README.md#quickstart), try these commands.
 
 ```bash
 teresis remember "Atlas uses PostgreSQL 16" -s project/atlas --key atlas.database
@@ -304,7 +304,7 @@ Use the explicit profile command below to select Teresis and pin the same absolu
 exits nonzero if any selected client failed or is partial. Use `--only claude-code,cursor,codex`
 for desktop MCP wiring alone.
 
-`doctor` writes and recalls a temporary fact. The 0.7 probe rolls back the transaction,
+`doctor` writes and recalls a temporary fact. The probe rolls back the transaction,
 leaving no fact or deletion record. The v0.6.5 CLI removes the test fact with a hard delete.
 Add `--proof` to see the write and recall times.
 The command also checks the graph, the optional embedder and the saved desktop launcher.
@@ -408,8 +408,11 @@ If you pass `--in PATH` to `pull`, Teresis saves the downloaded bundle there aft
 it, even during a dry run. Backup and sync refuse to write through a symlink or over the
 active database or its SQLite sidecar files.
 
-Bundles are PBKDF2-HMAC-SHA256 -> ChaCha20 -> HMAC-SHA256 (encrypt-then-MAC), implemented on the
-standard library alone; a wrong passphrase or a single flipped byte fails the MAC. Merging is
+Bundles use PBKDF2-HMAC-SHA256 -> ChaCha20 -> HMAC-SHA256 (encrypt-then-MAC).
+Sync works with the standard library alone. For faster exports and reads of large bundles,
+install `cryptography` in the same Python environment as Teresis. Sync uses its ChaCha20
+implementation when available. Both paths read and write the same bundle format.
+A wrong passphrase or a change to the ciphertext fails the MAC. Merging is
 deterministic and idempotent: memories match by `id` and resolve by `updated_at`, and a keyed slot
 that exists under two ids keeps the newer value while both histories survive. A bundle is untrusted input even when the MAC passes: credential-shaped spans are
 redacted before anything is stored, and human-tier provenance (`user-typed`, `user-explicit-tool`)
@@ -491,6 +494,10 @@ For an Obsidian vault or another directory of Markdown notes, use the separate
 Review the proposed changes and scopes before removing `--dry-run`. A note under
 `clientA/estimate.md` imports into `clientA`. Hermes needs access to that scope to recall it.
 
+### Upgrading Hermes checkpoints to 0.8.5
+
+On 0.7.1 and 0.8.0 through 0.8.5, enabling `pre_compress_checkpoint` could save messages even with turn capture off. In 0.8.5 it saves counts and session metadata only. Existing records stay in place. To preserve dialogue before compression, explicitly enable `plugins.teresis.pre_compress_dialogue` and restart Hermes. Turn capture and candidate extraction have their own settings.
+
 ### What happens on each Hermes hook
 
 | Hook | Behavior |
@@ -498,7 +505,7 @@ Review the proposed changes and scopes before removing `--dry-run`. A note under
 | `prefetch` | Recall over `hermes/<profile>`, `hermes/<profile>/user`, `global`, and explicitly selected shared scopes, injected before each turn. Trivial prompts ("ok", "thanks", slash commands) skip recall. |
 | `sync_turn` | `capture_turns` saves episodes (on after a first `teresis hermes install --activate`, otherwise off); opt-in `auto_extract` extracts stated preferences, rules and decisions from qualifying human turns. |
 | `on_memory_write` | Mirrors Hermes' built-in `memory` tool. `add` → remember, `replace` → new version of the matching memory, `remove` → forget. |
-| `on_pre_compress` | Off by default. `pre_compress_checkpoint` saves direct user and assistant evidence. Required API v2 checkpoints commit together or raise so Hermes keeps the transcript. |
+| `on_pre_compress` | Off by default. `pre_compress_checkpoint` saves counts and session metadata. Only `pre_compress_dialogue` enables durable dialogue checkpoints. Required API v2 checkpoints commit together or raise so Hermes keeps the transcript. |
 | `on_delegation` | Off by default; `capture_delegations` opts into recording task and result as an episode. |
 | subagent / cron / flush | Read-only. Write tools return an error, and the hooks do not save anything. |
 
@@ -517,7 +524,8 @@ Config goes under `plugins.teresis` in `config.yaml`:
 | `capture_turns` | `false`, or `true` after a first `install --activate` | Save turns as episodes. Needed for recall and prefetch of past conversation, including the reply after a question. Turn on with `teresis hermes install --activate --profile <name> --capture-turns`. |
 | `tool_receipt_names` | `""` | Comma-separated exact tool names, e.g. `check_suite`. A matching tool call and result can save one unambiguous outcome line (up to 512 UTF-8 bytes) with the session, call ID, tool and observation time. Secret-bearing lines are skipped. |
 | `capture_delegations` | `false` | Save delegation tasks and results as episodes |
-| `pre_compress_checkpoint` | `false` | Save permitted direct dialogue before compression. Tool results are available through the separate turn hook. |
+| `pre_compress_checkpoint` | `false` | Save message counts and session metadata only. |
+| `pre_compress_dialogue` | `false` | Save direct user and assistant messages before compression, excluding tool results and marked summaries. |
 | `episode_ttl_days` | `0` | Days to keep saved turns. `0` keeps them until you delete them. |
 | `auto_extract` | `false` | Rule-based; precision over recall. See [Auto-capture trust](#auto-capture-trust). |
 | `extract_on_pre_compress` | `false` | Compaction summaries are model-written, so extraction there is off. If you turn it on, rows land in the candidate quarantine only. |
@@ -671,7 +679,7 @@ claude mcp add teresis -- env PYTHONPATH=/path/to/teresis/src python3 -m teresis
 Repeat `--scope` as needed: writes go to the first scope, and recall searches all of them plus their parents.
 
 The server sends usage instructions in `initialize`. Use `tools/list` for the tools and schemas
-available to this launch. The 0.7 server includes `memory_lesson`,
+available to this launch. The server includes `memory_lesson`,
 `memory_remember`, `memory_recall`, `memory_get`, `memory_timeline`, `memory_blocks`, `memory_graph`,
 `memory_context`, `memory_update`, `memory_forget`, `memory_history`, `memory_why`, `memory_feedback`,
 `memory_conflicts`, `memory_dream` and `memory_stats`.
@@ -970,9 +978,9 @@ Direct Python and CLI access uses the database owner's permissions. For agents t
 configure [client grants](#owner-control-which-agents-may-read-or-write-what).
 Use separate database files when agents can open the SQLite file directly.
 
-### Project tools in 0.7
+### Project tools in 0.8
 
-Run this in-memory example in the virtual environment where you installed Teresis 0.7.
+Run this in-memory example in the virtual environment where you installed Teresis 0.8.
 
 ```python
 from time import time

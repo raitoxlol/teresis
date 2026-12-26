@@ -19,7 +19,7 @@ export const VS_MEM0_FAQ = [
 ];
 
 export const ALTERNATIVES_FAQ = [
-  {q: 'What are open-source alternatives to Mem0, Zep and Basic Memory?', a: 'Teresis is an option for local, versioned facts in SQLite. Holographic is a Hermes plugin with associative recall. HBarefoot’s Engram offers local embeddings, and the MCP reference memory server uses a simple JSONL graph. Consider self-run Mem0 OSS for model-based extraction, Graphiti for temporal graphs or Basic Memory for editable Markdown.'},
+  {q: 'What are open-source alternatives to Mem0, Zep and Basic Memory?', a: 'Teresis is an option for local, versioned facts in SQLite. Holographic is a Hermes plugin with associative recall. HBarefoot’s Engram offers local embeddings, and the MCP reference memory server uses a simple JSONL graph. Consider self-run Hindsight or Mem0 OSS for model-based extraction, Graphiti for temporal graphs or Basic Memory for editable Markdown.'},
   {q: 'Did Mem0 and Basic Memory run in the offline benchmark?', a: 'No. The tested Mem0 generation mode required Ollama, its hybrid mode required Ollama and Qdrant, and the Basic Memory hybrid mode required Ollama. “Not run” is not a zero score and does not describe every configuration.'},
 ];
 
@@ -148,12 +148,13 @@ const localOptions = [
   {name: 'Engram by HBarefoot', body: 'For local embeddings and contradiction review. This is not the engram-search Python project in the benchmarks.'},
   {name: 'MCP reference memory server', body: 'For a simple graph of named entities, relations and observations in JSONL.'},
   {name: 'Graphiti', body: 'For temporal graphs you run yourself. You choose and operate the database and model. Zep is the hosted option.'},
+  {name: 'Hindsight', body: 'For a self-run memory server that uses a model to extract and reflect on what it saves. It supports local models through Ollama, LM Studio and llama.cpp.'},
   {name: 'Mem0 OSS', body: 'For self-run model-based extraction from conversations. This is separate from hosted Mem0.'},
 ];
 
 function TeresisOnlyResults() {
   return (
-    <p className="compare-source-note">In separate Teresis-only runs, <a href={`${BASE}benchmarks#calibrated-hybrid`}>calibrated SQLite hybrid</a> reached 75.52% top-five recall on LoCoMo10. The <a href={`${BASE}benchmarks#mmap-scale`}>experimental mmap engine</a> is a source-only option on <code>main</code>, not part of 0.7.1. Neither run is a head-to-head provider comparison.</p>
+    <p className="compare-source-note">In separate Teresis-only runs, <a href={`${BASE}benchmarks#calibrated-hybrid`}>calibrated SQLite hybrid</a> reached 75.52% top-five recall on LoCoMo10. The <a href={`${BASE}benchmarks#mmap-scale`}>experimental mmap engine</a> is optional in 0.8.0. Neither run is a head-to-head provider comparison.</p>
   );
 }
 

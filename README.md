@@ -22,10 +22,10 @@ and an MCP server for coding assistants. It saves facts in **one SQLite file on 
 Give a changing fact a key and Teresis recalls the latest value while keeping its history.
 No API key, cloud account or model download is required. Saving a memory never calls an LLM.
 
-[Quickstart](#quickstart) · [Python](#python) · [Try 0.7](#try-07) · [How it works](#how-it-works) · [Memory Studio](#see-what-your-agents-remember) ·
+[Quickstart](#quickstart) · [Python](#python) · [Try 0.8](#try-08) · [How it works](#how-it-works) · [Memory Studio](#see-what-your-agents-remember) ·
 [Benchmarks](#benchmarks) · [Guide](docs/guide.md) · [Compare](https://www.raitox.tech/teresis/compare)
 
-**[What’s new in 0.7](https://www.raitox.tech/teresis#release)** · Ten new CLI commands cover project checkpoints, cited answers, version restore and agent collaboration. On the same 20,000 synthetic records, a timeline lookup returned the same seven IDs in 0.41 ms versus 38.10 ms in 0.6.5. [Method and limits](docs/benchmarks.md#release-comparison) · [Raw results](bench/results/local-0.7.0.json)
+**[What’s new in 0.8.5](CHANGELOG.md)** · Hermes checkpoints now save counts and session metadata only unless you [enable dialogue capture](docs/guide.md#upgrading-hermes-checkpoints-to-085).
 
 ## Quickstart
 
@@ -53,7 +53,7 @@ Start a new Hermes session. [See the profile settings](docs/guide.md#hermes-agen
 
 **Claude Code, Codex and Cursor** can share one local file through MCP. Run setup for the
 installed clients and restart them. The proof checks the saved launchers and reports how long
-it takes to save and recall a test fact. In 0.7, the probe rolls back without
+it takes to save and recall a test fact. The probe rolls back without
 leaving a memory or a deletion record.
 
 ```bash
@@ -94,7 +94,7 @@ store.close()
 
 The [Python guide](docs/guide.md#python) shows how to reopen the file and inspect both versions.
 
-## Try 0.7
+## Try 0.8
 
 [Watch the 33-second Studio walkthrough](https://www.raitox.tech/teresis#release) or open the same practice project with the installed CLI.
 
@@ -112,7 +112,7 @@ For a real project, [save a checkpoint and compare changes](docs/guide.md#return
 [review a draft from another agent](docs/guide.md#handing-a-task-to-another-client) or
 [check which decisions depend on a source](docs/guide.md#rechecking-decisions-after-a-source-changes).
 
-**Switch agents mid-task.** In a source checkout after 0.7.0, run
+**Switch agents mid-task.** Run
 `teresis sessions sync` to index local Hermes, Claude Code and Codex conversations.
 Then use `teresis sessions recall --project "$PWD"` for recent requests and replies,
 or add a question to [follow the exchange across agents](docs/past-sessions.md#pick-up-work-in-another-agent).
@@ -242,6 +242,36 @@ Claude Code, Codex and Hermes can stage writes independently in
 For Python hosts, [experimental idle consolidation and ranking feedback](bench/locomo_consolidation.md)
 can use locally staged embeddings, without changing the default SQLite recall path.
 
+## Common questions
+
+**Which memory MCP server can Claude Code and Codex share?** Teresis is one option. Both read and
+write one SQLite file on your machine, set up with `teresis setup --only claude-code,codex`.
+[Check it across two clients](https://www.raitox.tech/teresis/claude-code-codex-shared-memory).
+
+**Is there an alternative to claude-mem?** It depends on what you want.
+[claude-mem](https://github.com/thedotmack/claude-mem) records sessions on its own and has a model
+write observations from them. With Teresis, MCP clients such as Claude Code choose what to save, and
+saving calls no model. Choose claude-mem if you want capture without asking. Choose Teresis if you
+want exact facts you can correct.
+[More on the difference](https://www.raitox.tech/teresis/claude-mem-alternative).
+
+**Is there free agent memory with no account or API key?** Yes. Teresis is Apache 2.0, has no hosted
+tier, and its default search needs no key or model download. Your agent's own model still costs what
+it costs.
+
+**Is it really one SQLite file?** The default store is one SQLite database (SQLite may keep its
+`-wal` and `-shm` files beside it). The native `.teresis` engine is opt-in.
+
+**What happens when a fact changes?** Save it under the same key and scope. Recall returns the new
+value and `teresis history --key atlas.port -s project/atlas` shows the old one.
+
+**Can I use it on two machines without a cloud service?** Yes. [`teresis sync`](docs/guide.md#sync-between-machines-teresis-sync)
+moves encrypted bundles over SSH or as files you copy yourself.
+
+**How does it compare with Mem0, Zep, Letta and Basic Memory?** See the
+[side-by-side comparison](https://www.raitox.tech/teresis/compare) and
+[the benchmarks](#benchmarks), including what they don't measure.
+
 ## Limits
 
 - Corrections need a shared `key` or a cue. "Actually, the port is 6600" replaces the old value; a
@@ -252,6 +282,12 @@ can use locally staged embeddings, without changing the default SQLite recall pa
   `fast` extra for NumPy acceleration. Only vector searches load NumPy.
 - No LLM in the loop, so no automatic summarization. The agent decides what is worth keeping, which
   keeps writes deterministic and fast.
+
+## Listing
+
+[![Teresis on Glama](https://glama.ai/mcp/servers/raitoxlol/teresis/badges/score.svg)](https://glama.ai/mcp/servers/raitoxlol/teresis)
+
+Browse the server's tools and checks on [its Glama page](https://glama.ai/mcp/servers/raitoxlol/teresis).
 
 ## Development
 

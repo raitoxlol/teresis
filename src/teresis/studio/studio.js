@@ -101,17 +101,26 @@ function canResume(name) {
   return !scopes.some(s => s.scope === name && s.resumable === false);
 }
 
+let renderedScopes, renderedScope;
 function scopeOptions() {
   if (!state.scope && state.view === "resume") {
     state.scope = scopes.find(s => s.resumable !== false)?.scope || scopes[0]?.scope || "global";
   }
-  const choices = new Set(scopes.map(r => r.scope));
-  if (state.scope) choices.add(state.scope);
   const picker = $("#scope");
-  picker.replaceChildren();
-  if (state.view !== "resume") picker.add(new Option("All scopes", ""));
-  choices.forEach(name => picker.add(new Option(name, name)));
-  picker.value = state.scope;
+  // Refresh replaces scopes. A new selection can add or retire a missing scope.
+  if (scopes !== renderedScopes || state.scope !== renderedScope) {
+    const choices = new Set(scopes.map(r => r.scope));
+    if (state.scope) choices.add(state.scope);
+    picker.replaceChildren();
+    choices.forEach(name => picker.add(new Option(name, name)));
+    renderedScopes = scopes;
+    renderedScope = state.scope;
+  }
+  const hasAll = picker.firstElementChild?.value === "";
+  if (state.view === "resume") {
+    if (hasAll) picker.firstElementChild.remove();
+  } else if (!hasAll) picker.prepend(new Option("All scopes", ""));
+  if (picker.value !== state.scope) picker.value = state.scope;
   picker.title = state.scope || "All scopes";
 }
 

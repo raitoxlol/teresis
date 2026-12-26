@@ -1,0 +1,596 @@
+namespace inspect
+
+// Store::search with expanded=true: rank in native/engine.cpp, which calls
+// lexical_rank with pairs, expansion, no stale records and no neighbors.
+
+fn ends(w: [u8], suffix: str) -> bool {
+    if w.len() < suffix.len() { return false }
+    for i in 0..suffix.len() {
+        if w[w.len() - suffix.len() + i] != suffix.byte(i) { return false }
+    }
+    true
+}
+
+fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+fn vowel(c: u8) -> bool { c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' }
+
+// Porter's measure of a word, whether it has a vowel, and whether it ends
+// consonant, vowel, consonant other than w, x and y.
+@derive(Copy)
+struct Shape { m: u64, vowels: bool, cvc: bool }
+
+fn shape(word: [u8]) -> Shape {
+    let tail = 0u64
+    let consonant = false
+    let previous = false
+    let m = 0u64
+    let vowels = false
+    for c in word {
+        let here = vowel(c) || (c == 'y' && consonant)
+        if here { vowels = true }
+        if previous && !here { m += 1 }
+        previous = here
+        tail = ((tail << 1) | (if here { 1u64 } else { 0 })) & 7
+        consonant = !here
+    }
+    let cvc = false
+    if word.len() >= 3 && tail == 2 {
+        let back = word[word.len() - 1]
+        cvc = back != 'w' && back != 'x' && back != 'y'
+    }
+    Shape { m, vowels, cvc }
+}
+
+// Replace the longest matching suffix when what is left has a measure.
+fn replace(mut w: Vec<u8>, suffixes: [str], others: [str]) {
+    let length = 0u64
+    let chosen = 0u64
+    for i in 0..suffixes.len() {
+        let n = suffixes[i].len()
+        if n > length && w.len() > n && ends(w.view_of(), suffixes[i]) {
+            length = n
+            chosen = i
+        }
+    }
+    if length == 0 { return }
+    let base = w.len() - length
+    if shape(w.view_of()[0..base]).m == 0 { return }
+    while w.len() > base { w.pop() ?? 0 }
+    for i in 0..others[chosen].len() { w.push(others[chosen].byte(i)) }
+}
+
+fn shorten(mut w: Vec<u8>, n: u64) {
+    for _i in 0..n { w.pop() ?? 0 }
+}
+
+// Porter's suffix tables, constant so that no word allocates them.
+const STEP2: [str; 21] = ["ational", "tional", "enci", "anci", "izer", "logi", "bli", "alli", "entli", "eli", "ousli",
+    "ization", "ation", "ator", "alism", "iveness", "fulness", "ousness", "aliti", "iviti", "biliti"]
+const STEP2_TO: [str; 21] = ["ate", "tion", "ence", "ance", "ize", "log", "ble", "al", "ent", "e", "ous", "ize", "ate",
+    "ate", "al", "ive", "ful", "ous", "al", "ive", "ble"]
+const STEP3: [str; 7] = ["icate", "ative", "alize", "iciti", "ical", "ful", "ness"]
+const STEP3_TO: [str; 7] = ["ic", "", "al", "ic", "ic", "", ""]
+const STEP4: [str; 19] = ["al", "ance", "ence", "er", "ic", "able", "ible", "ant", "ement", "ment", "ent", "ion", "ou",
+    "ism", "ate", "iti", "ous", "ive", "ize"]
+
+fn porter(move w: Vec<u8>) -> Vec<u8> {
+    if w.len() < 3 || w.len() > 64 || digit(w[w.len() - 1]) { return w }
+    if (w.len() > 4 && ends(w.view_of(), "sses")) || (w.len() > 3 && ends(w.view_of(), "ies")) {
+        shorten(mut w, 2)
+    } else if ends(w.view_of(), "s") && !ends(w.view_of(), "ss") {
+        shorten(mut w, 1)
+    }
+    if ends(w.view_of(), "eed") && w.len() > 3 {
+        if shape(w.view_of()[0..w.len() - 3]).m > 0 { shorten(mut w, 1) }
+    } else {
+        for suffix in ["ed", "ing"] {
+            if !ends(w.view_of(), suffix) { continue }
+            if !shape(w.view_of()[0..w.len() - suffix.len()]).vowels { continue }
+            shorten(mut w, suffix.len())
+            let n = w.len()
+            if ends(w.view_of(), "at") || ends(w.view_of(), "bl") || ends(w.view_of(), "iz") {
+                w.push('e')
+            } else if n > 1 && w[n - 1] == w[n - 2] && !vowel(w[n - 1]) && w[n - 1] != 'l' && w[n - 1] != 's' && w[n - 1] != 'z' {
+                shorten(mut w, 1)
+            } else {
+                let form = shape(w.view_of())
+                if form.m == 1 && form.cvc { w.push('e') }
+            }
+            break
+        }
+    }
+    if ends(w.view_of(), "y") && shape(w.view_of()[0..w.len() - 1]).vowels { w[w.len() - 1] = 'i' }
+    replace(mut w,
+        STEP2, STEP2_TO)
+    replace(mut w, STEP3, STEP3_TO)
+    let length = 0u64
+    let ion = false
+    for i in 0..STEP4.len() {
+        let n = STEP4[i].len()
+        if n > length && w.len() > n && ends(w.view_of(), STEP4[i]) {
+            length = n
+            ion = STEP4[i] == "ion"
+        }
+    }
+    if length > 0 {
+        let base = w.len() - length
+        if shape(w.view_of()[0..base]).m > 1 && (!ion || w[base - 1] == 's' || w[base - 1] == 't') {
+            shorten(mut w, length)
+        }
+    }
+    if ends(w.view_of(), "e") {
+        let form = shape(w.view_of()[0..w.len() - 1])
+        if form.m > 1 || (form.m == 1 && !form.cvc) { shorten(mut w, 1) }
+    }
+    if ends(w.view_of(), "ll") && shape(w.view_of()[0..w.len() - 1]).m > 1 { shorten(mut w, 1) }
+    w
+}
+
+// Whether a word is one of a list's, which single spaces part. Nothing is
+// allocated: this runs for every word of every passage that is read.
+fn listed(list: str, word: [u8]) -> bool {
+    if word.is_empty() { return false }
+    let at = 0u64
+    let same = true
+    for i in 0..list.len() {
+        let c = list.byte(i)
+        if c == ' ' {
+            if same && at == word.len() { return true }
+            at = 0
+            same = true
+            continue
+        }
+        if same && (at >= word.len() || word[at] != c) { same = false }
+        at += 1
+    }
+    same && at == word.len()
+}
+
+// A word that says something: not a contraction or stop word, and without its
+// possessive. `raw` keeps the possessive off, as the fallback wants it.
+fn content_word(mut raw: Vec<u32>) -> Option<Vec<u32>> {
+    let stop = "a an and are as at be been but by can could did do does doing for from had has have having he her here hers him his how i if in into is it its itself just me my of on or our ours she should so some such than that the their them then there these they this those to too us was we were what when where which while who whom why will with would you your yours about after again all also am any because before being below between both down during each few further more most no nor not now off once only other out over own same under until up very"
+    let contractions = "aren't can't couldn't didn't doesn't don't hadn't hasn't haven't he'd he'll he's i'd i'll i'm i've isn't it's let's mightn't mustn't shan't she'd she'll she's shouldn't that's there's they'd they'll they're they've wasn't we'd we'll we're we've weren't what's where's who's won't wouldn't you'd you'll you're you've"
+    let possessive = raw.len() >= 2 && raw[raw.len() - 2] == '\'' && raw[raw.len() - 1] == 's'
+    // Every contraction has an apostrophe, so most words need not be looked up.
+    let apostrophe = false
+    for c in raw {
+        if c == '\'' { apostrophe = true }
+    }
+    let spelled = utf8(raw.view_of())
+    if apostrophe && listed(contractions, spelled.view_of()) {
+        if possessive { raw = raw.slice(0, raw.len() - 2) }
+        return .None
+    }
+    if possessive && raw.len() > 2 {
+        raw = raw.slice(0, raw.len() - 2)
+        spelled = utf8(raw.view_of())
+    }
+    if listed(stop, spelled.view_of()) { .None } else { .Some(raw.clone()) }
+}
+
+// query_words: a query's words without contractions, possessives and stop
+// words. With nothing left, `fallback` gives them all back.
+fn query_words(s: [u8], fallback: bool, locale: u64) -> Vec<Vec<u32>> needs { Clib } {
+    let raw = scan_words(s, true, locale)
+    let terms: Vec<Vec<u32>> = []
+    for i in 0..raw.len() {
+        if content_word(mut raw[i]) is .Some(word) { terms.push(word) }
+    }
+    if terms.is_empty() && fallback { return raw }
+    terms
+}
+
+// Words cut into the pieces the index holds.
+fn split_words(words: Vec<Vec<u32>>) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for word in words { pieces(word.view_of(), mut out) }
+    out
+}
+
+// The stems of a piece, split again as a document word.
+fn stems(word: [u8], locale: u64) -> Vec<Vec<u8>> needs { Clib } {
+    let out: Vec<Vec<u8>> = []
+    for part in scan_words(word, false, locale) { out.push(porter(utf8(part.view_of()))) }
+    out
+}
+
+fn framing(term: [u8]) -> bool {
+    listed("recent late mention talk said told say tell ask happen wai activ particip partak thing exampl", term)
+}
+
+// std::_Hash_bytes of libstdc++, which places a term in a std::unordered_map.
+@overflow(wrap)
+fn hash(s: [u8]) -> u64 {
+    let mul = 0xc6a4a7935bd1e995u64
+    let h = 0xc70f6907u64 ^ (s.len() * mul)
+    let whole = s.len() & ~7u64
+    for i in 0..whole / 8 {
+        let data = word(s, i * 8) * mul
+        data = (data ^ (data >> 47)) * mul
+        h = (h ^ data) * mul
+    }
+    if (s.len() & 7) != 0 {
+        let data = 0u64
+        for i in 0..(s.len() & 7) { data |= s[whole + i].to_u64() << (8 * i) }
+        h = (h ^ data) * mul
+    }
+    h = (h ^ (h >> 47)) * mul
+    h ^ (h >> 47)
+}
+
+// The order a std::unordered_map lists terms inserted in the order given. The
+// float scores are added in this order, so it decides their last bits.
+fn hashed_order(terms: [Vec<u8>]) -> Vec<u64> {
+    let hashes: Vec<u64> = []
+    for term in terms { hashes.push(hash(term.view_of())) }
+    linked_order(hashes.view_of())
+}
+
+// The nodes of a libstdc++ hash table are one list, with the nodes of a bucket
+// together. A bucket remembers the node before its first: 0 is an empty bucket,
+// 1 the start of the list and k + 2 node k.
+struct Table { next: Vec<u64>, head: u64, before: Vec<u64> }
+
+// Put a node first of its bucket, or first of all when the bucket is empty.
+fn place(mut table: Table, i: u64, hashes: [u64]) {
+    let buckets = table.before.len()
+    let at = hashes[i] % buckets
+    let before = table.before[at]
+    if before > 1 {
+        table.next[i] = table.next[before - 2]
+        table.next[before - 2] = i
+        return
+    }
+    table.next[i] = table.head
+    table.head = i
+    if before == 1 { return }
+    if table.next[i] != std.u64.MAX { table.before[hashes[table.next[i]] % buckets] = i + 2 }
+    table.before[at] = 1
+}
+
+// The order it lists nodes with these hashes, inserted one after another.
+fn linked_order(hashes: [u64]) -> Vec<u64> {
+    let table = Table { next: [], head: std.u64.MAX, before: [] }
+    for _bucket in 0..13 { table.before.push(0) }
+    for n in 0..hashes.len() {
+        table.next.push(std.u64.MAX)
+        // The bucket counts libstdc++ grows through.
+        if n + 1 > table.before.len() {
+            let buckets = match table.before.len() {
+                13u64 => 29u64, 29u64 => 59, 59u64 => 127, 127u64 => 257, 257u64 => 541, 541u64 => 1109,
+                1109u64 => 2357, 2357u64 => 5087, 5087u64 => 10273, 10273u64 => 20753, 20753u64 => 42043,
+                42043u64 => 85229, 85229u64 => 172933, 172933u64 => 351061, 351061u64 => 712697,
+                712697u64 => 1447153, 1447153u64 => 2938679, _ => 5967347,
+            }
+            let at = table.head
+            table.head = std.u64.MAX
+            table.before.clear()
+            for _bucket in 0..buckets { table.before.push(0) }
+            while at != std.u64.MAX {
+                let after = table.next[at]
+                place(mut table, at, hashes)
+                at = after
+            }
+        }
+        place(mut table, n, hashes)
+    }
+    let order: Vec<u64> = []
+    let at = table.head
+    while at != std.u64.MAX {
+        order.push(at)
+        at = table.next[at]
+    }
+    order
+}
+
+// The statistics of one view that every score uses.
+@derive(Copy)
+struct Weights { total: u64, c0: f64, c1: f64 }
+
+fn weights(seen: View) -> Weights {
+    let total = seen.stats.count
+    let average = if seen.stats.length > 0 { seen.stats.length.to_f64() / total.to_f64() } else { 1.0 }
+    let b = std.f64.clamp(0.35 + 0.35 * (average - 50.0) / 100.0, 0.35, 0.70)
+    Weights { total, c0: 1.2 * (1.0 - b), c1: 1.2 * b / average }
+}
+
+// How many visible records hold a term: a block of the image at a time.
+fn visible_count(corpus: Corpus, seen: View, term: u64) -> u64 {
+    let count = 0u64
+    if term < corpus.base_terms {
+        let s = corpus.held.view_of()
+        let row = corpus.image.parts[TERMS].start + term * TERM_ROW
+        let block = corpus.image.parts[BLOCKS].start + long(s, row + 16) * 16
+        for i in 0..half(s, row + 32) {
+            count += std.u64.popcount(long(s, block + i * 16) & seen.bits[half(s, block + i * 16 + 8)])
+        }
+    }
+    for p in corpus.postings[term] {
+        if seen.live[p.doc] { count += 1 }
+    }
+    count
+}
+
+// How many visible records hold any spelling of a stem.
+fn document_count(corpus: Corpus, seen: View, stem: [u8]) -> u64 {
+    let spelled = spellings_of(corpus, stem)
+    // A record is listed once per spelling, so one spelling needs no marks.
+    if spelled.len() == 1 { return visible_count(corpus, seen, spelled[0]) }
+    let marks: Vec<u64> = []
+    for _word in 0..seen.bits.len() { marks.push(0) }
+    let s = corpus.held.view_of()
+    for term in spelled {
+        if term < corpus.base_terms {
+            let row = corpus.image.parts[TERMS].start + term * TERM_ROW
+            let block = corpus.image.parts[BLOCKS].start + long(s, row + 16) * 16
+            for i in 0..half(s, row + 32) { marks[half(s, block + i * 16 + 8)] |= long(s, block + i * 16) }
+        }
+        for p in corpus.postings[term] { marks[(p.doc + 1) / 64] |= 1u64 << ((p.doc + 1) % 64).to_u32() }
+    }
+    let count = 0u64
+    for i in 0..marks.len() { count += std.u64.popcount(marks[i] & seen.bits[i]) }
+    count
+}
+
+// The visible records that hold a spelling of a stem, with how often they hold
+// any of them in `sums`.
+fn gather(corpus: Corpus, seen: View, stem: [u8], mut sums: Vec<u64>, mut found: Vec<u64>) {
+    found.clear()
+    for term in spellings_of(corpus, stem) {
+        each_posting(corpus, term) { doc, times =>
+            if seen.live[doc] {
+                if sums[doc] == 0 { found.push(doc) }
+                sums[doc] += times
+            }
+        }
+    }
+}
+
+// Add one stem's score to every record gathered for it, counting all its
+// spellings together.
+fn accumulate(corpus: Corpus, w: Weights, rarity: f64, found: Vec<u64>, mut scores: Vec<f32>, mut sums: Vec<u64>,
+    mut touched: Vec<u64>)
+{
+    for doc in found {
+        let count = sums[doc].to_u32().to_f64()
+        sums[doc] = 0
+        let delta = (rarity * 2.2 * count / (count + (score_add(w.c1, corpus.lengths[doc].to_f64(), w.c0)))).to_f32()
+        if scores[doc] == 0.0 && delta > 0.0 { touched.push(doc) }
+        scores[doc] += delta
+    }
+}
+
+fn idf(total: u64, found: f64) -> f64 needs { Clib } {
+    if total < 100 { return Clib.log1p((total + 1).to_f64() / (found + 0.5)) }
+    std.f64.max(0.01, Clib.log((total.to_f64() - found + 0.5) / (found + 0.5)))
+}
+
+// A score kept as a float, in Hit's order: higher first, then the older record.
+fn positive(scores: Vec<f32>, touched: Vec<u64>) -> Vec<Hit> {
+    let hits: Vec<Hit> = []
+    for doc in touched {
+        if scores[doc] > 0.0 { hits.push(Hit { doc, score: scores[doc].to_f64() }) }
+    }
+    hits
+}
+
+@derive(Copy)
+struct Phrase { first: u64, second: u64, weight: f64 }
+
+// The stem pairs next to each other in the query, weighted by rarity. Each
+// stem is an index into `parts`.
+fn phrases(corpus: Corpus, seen: View, tokens: Vec<Vec<u8>>, mut parts: Map<Vec<u8>, u64>, locale: u64)
+    -> Vec<Phrase> needs { Clib }
+{
+    let pairs: Vec<Phrase> = []
+    let met: Set<(u64, u64)> = Set.new()
+    let previous = std.u64.MAX
+    let rarity: Map<u64, f64> = Map.new()
+    for token in tokens {
+        let found = stems(token.view_of(), locale)
+        if found.is_empty() { continue }
+        let part = parts.index_of_slice_opt(found[0].view_of()) ?? parts.len()
+        if part == parts.len() { parts.insert(found[0].clone(), part) }
+        if !rarity.contains(part) {
+            let count = document_count(corpus, seen, found[0].view_of())
+            rarity.insert(part, 1.0 + Clib.log((seen.stats.count + 1).to_f64() / (count.to_f64() + 1.0)))
+        }
+        if previous != std.u64.MAX && previous != part && met.insert((previous, part)) {
+            pairs.push(Phrase { first: previous, second: part, weight: (rarity.lookup(previous) ?? 0.0) + (rarity.lookup(part) ?? 0.0) })
+        }
+        previous = part
+        if pairs.len() == 24 { break }
+    }
+    pairs
+}
+
+// How close each pair comes in a passage, within 12 words either way.
+fn nearness(sequence: Vec<u64>, pairs: Vec<Phrase>) -> f32 needs { Clib } {
+    let total = 0.0f32
+    for pair in pairs {
+        let gap = 12u64
+        let at = 0u64
+        while at < sequence.len() && gap > 0 {
+            if sequence[at] == pair.first {
+                let d = 1u64
+                while d <= gap {
+                    if (at + d < sequence.len() && sequence[at + d] == pair.second) ||
+                        (at >= d && sequence[at - d] == pair.second)
+                    {
+                        gap = d - 1
+                        break
+                    }
+                    d += 1
+                }
+            }
+            at += 1
+        }
+        if gap < 12 { total = (score_add(pair.weight, Clib.exp(-0.5 * gap.to_f64()), total.to_f64())).to_f32() }
+    }
+    total
+}
+
+struct Candidate { weight: f64, term: Vec<u8> }
+
+fn expanded(s: [u8], state: State, corpus: Corpus, seen: View, query: [u8], k: u64, locale: u64) -> Vec<Hit> needs { Clib } {
+    let w = weights(seen)
+    if w.total == 0 || k == 0 { return [] }
+    let keep = std.num.max(50u64, k)
+    let tokens = split_words(query_words(query, true, locale))
+    if tokens.is_empty() { return [] }
+    let terms: Map<Vec<u8>, u64> = Map.new()
+    let names: Vec<Vec<u8>> = []
+    let counts: Vec<u64> = []
+    let subject = false
+    for token in tokens {
+        for stem in stems(token.view_of(), locale) {
+            let i = terms.index_of_slice_opt(stem.view_of()) ?? names.len()
+            if i == names.len() {
+                if !framing(stem.view_of()) { subject = true }
+                terms.insert(stem.clone(), i)
+                names.push(stem.clone())
+                counts.push(0)
+            }
+            counts[i] += 1
+        }
+    }
+    let n = corpus.lengths.len()
+    let scores: Vec<f32> = []
+    let extra: Vec<f32> = []
+    let sums: Vec<u64> = []
+    for _i in 0..n {
+        scores.push(0.0)
+        extra.push(0.0)
+        sums.push(0)
+    }
+    let touched: Vec<u64> = []
+    let holders: Vec<u64> = []
+    for i in platform_stem_order(names.view_of()) {
+        gather(corpus, seen, names[i].view_of(), mut sums, mut holders)
+        let rarity = idf(w.total, holders.len().to_f64())
+        if subject && framing(names[i].view_of()) { rarity *= 0.25 }
+        if names.len() >= 8 && counts[i] > 1 {
+            let repeat = std.num.min(counts[i], 3u64)
+            rarity *= 8.0 * repeat.to_f64() / (7 + repeat).to_f64()
+        }
+        accumulate(corpus, w, rarity, holders, mut scores, mut sums, mut touched)
+    }
+    let ranked = top(positive(scores, touched).view_of(), keep)
+    if ranked.is_empty() { return ranked }
+
+    // Every stem met from here on gets a number; the query's keep theirs.
+    let parts: Map<Vec<u8>, u64> = Map.new()
+    for i in 0..names.len() { parts.insert(names[i].clone(), i) }
+    let pairs = phrases(corpus, seen, tokens, mut parts, locale)
+    let head = std.num.min(40u64, ranked.len())
+    let phrase: Vec<f32> = []
+    for _i in 0..head { phrase.push(0.0) }
+    // Feedback: the stems of the best passages, weighted by how well they did.
+    let mass: Map<Vec<u8>, u64> = Map.new()
+    let masses: Vec<f64> = []
+    // What each word of the feedback passages adds to, worked out once.
+    let seen_words: Map<Vec<u8>, u64> = Map.new()
+    let gives: Vec<Vec<u64>> = []
+    let peak = ranked[0].score.to_f32()
+    let feedback = std.num.min(8u64, head)
+    let learn = w.total >= 20 && feedback >= 2
+    // The stem of each indexed word, for those that have one of the parts.
+    let spelled_part: Map<u64, u64> = Map.new()
+    let part_names = parts.keys_view()
+    for i in 0..part_names.len() {
+        for term in spellings_of(corpus, part_names[i].view_of()) { spelled_part.insert(term, parts.values_view()[i]) }
+    }
+    for i in 0..head {
+        if pairs.is_empty() && (i >= feedback || !learn) { break }
+        let value = state.docs[ranked[i].doc]
+        let body = s[value.start..value.end]
+        let sequence: Vec<u64> = []
+        for piece in tokenize(body, locale) {
+            // A word of a passage is an indexed term, unless a checkpoint's
+            // postings left it out.
+            let part = if term_of(corpus, piece.view_of()) is .Some(t) { spelled_part.lookup(t) }
+                else { parts.lookup(porter(piece.clone())) }
+            sequence.push(part ?? std.u64.MAX)
+        }
+        if i < feedback && learn {
+            let weight = Clib.expf((ranked[i].score.to_f32() - peak) / std.f32.max(1.0, peak * 0.25)) /
+                std.num.max(1u64, sequence.len()).to_f32()
+            for raw in scan_words(body, true, locale) {
+                let spelled = utf8(raw.view_of())
+                let n = seen_words.index_of_slice_opt(spelled.view_of()) ?? gives.len()
+                if n == gives.len() {
+                    seen_words.insert(spelled, n)
+                    let fed: Vec<u64> = []
+                    let word = raw.clone()
+                    if content_word(mut word) is .Some(kept) {
+                        for term in split_words([kept]) {
+                            for stem in stems(term.view_of(), locale) {
+                                let all_digits = true
+                                for c in stem { if !digit(c) { all_digits = false } }
+                                if stem.len() >= 3 && terms.index_of_slice_opt(stem.view_of()).is_none() && !framing(stem.view_of()) && !all_digits {
+                                    let m = mass.index_of_slice_opt(stem.view_of()) ?? mass.len()
+                                    if m == mass.len() {
+                                        mass.insert(stem.clone(), m)
+                                        masses.push(0.0)
+                                    }
+                                    fed.push(m)
+                                }
+                            }
+                        }
+                    }
+                    gives.push(fed)
+                }
+                for m in gives[n] { masses[m] += weight.to_f64() }
+            }
+        }
+        phrase[i] = nearness(sequence, pairs)
+    }
+    let expansion: Vec<Candidate> = []
+    for term in mass.keys_view() {
+        let count = document_count(corpus, seen, term.view_of())
+        if count >= 2 && count.to_f64() <= w.total.to_f64() * 0.4 {
+            let weight = masses[mass.lookup(term.clone()) ?? 0]
+            expansion.push(Candidate { weight: weight * idf(w.total, count.to_f64()), term: term.clone() })
+        }
+    }
+    expansion.sort_by { a, b =>
+        if a.weight > b.weight { Ordering.Less }
+        else if a.weight < b.weight { Ordering.Greater }
+        else { b.term.view_of().cmp(a.term.view_of()) }
+    }
+    let found: Vec<u64> = []
+    for i in 0..std.num.min(10u64, expansion.len()) {
+        gather(corpus, seen, expansion[i].term.view_of(), mut sums, mut holders)
+        accumulate(corpus, w, expansion[i].weight, holders, mut extra, mut sums, mut found)
+    }
+    let extra_top = 0.0f32
+    for doc in found { extra_top = std.f32.max(extra_top, extra[doc]) }
+    let phrase_top = 0.0f32
+    for value in phrase { phrase_top = std.f32.max(phrase_top, value) }
+
+    // The first pass counts as at most 1, then nearness and feedback add to it.
+    for doc in touched { scores[doc] = 0.0 }
+    let all: Vec<u64> = []
+    for hit in ranked {
+        scores[hit.doc] = hit.score.to_f32() / peak
+        all.push(hit.doc)
+    }
+    if phrase_top > 0.0 {
+        let share = 0.14f32 / phrase_top
+        for i in 0..head { scores[ranked[i].doc] = score_add_float(phrase[i], share, scores[ranked[i].doc]) }
+    }
+    if extra_top > 0.0 {
+        let share = 0.20f32 / extra_top
+        for doc in found {
+            let add = extra[doc] * share
+            if add > 0.0 {
+                if scores[doc] == 0.0 { all.push(doc) }
+                scores[doc] += add
+            }
+        }
+    }
+    let hits = top(positive(scores, all).view_of(), keep)
+    if hits.len() > k { return hits.slice(0, k) }
+    hits
+}

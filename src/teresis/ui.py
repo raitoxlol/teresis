@@ -226,6 +226,12 @@ def _browse(store, qs, limit, offset, *, timeline=False):
     order = "m.created_at DESC" if timeline else "m.pinned DESC, m.updated_at DESC"
     with store._snapshot() as conn:
         where, params = store._active_sql() if qs.get("active") == "1" else ("m.deleted_at IS NULL", [])
+        # ix_mem_timeline starts with scope and omits superseded rows. Studio
+        # includes history, so check for it in the same snapshot as the page.
+        if (timeline and qs.get("scope") and qs.get("active") != "1"
+                and not qs.get("kind") and not qs.get("q", "").strip()):
+            if not conn.execute("SELECT 1 FROM memories WHERE superseded_by IS NOT NULL LIMIT 1").fetchone():
+                where += " AND m.superseded_by IS NULL"
         for field in ("scope", "kind"):
             if qs.get(field):
                 where += f" AND m.{field} = ?"
@@ -719,6 +725,7 @@ def serve(store: MemoryStore, *, host: str = "127.0.0.1", port: int = 7878,
     print(f"teresis ui on {url}  (db: {store.path})", flush=True)
     if demo:
         print("Practice project. Changes disappear when Studio closes.", flush=True)
+    _review.prepare_index(store)
     waiting = len(_review.queue(store))
     if waiting:
         noun = "memory" if waiting == 1 else "memories"

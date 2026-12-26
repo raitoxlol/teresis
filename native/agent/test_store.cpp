@@ -114,6 +114,54 @@ int main() {
         assert(Store(path).suggest("main", "1").empty());
     }
     {
+        // Eight writers share flushes while readers use both the mapped base
+        // and the live tail. A reader never sees a revision before it is durable
+        // and never sees one of its own acknowledged writes disappear.
+        const auto shared = std::string(directory) + "/group.agent";
+        {
+            Store seed(shared);
+            for (int i = 0; i < 300; ++i)
+                seed.commit({"write", "seed" + std::to_string(i), "main", "", "", 0,
+                             {Entry{"seed" + std::to_string(i % 50), "common text " + std::to_string(i), {},
+                                    {1, static_cast<float>(i)}, false}}});
+        }
+        Store store(shared);
+        assert(std::filesystem::exists(shared + "-index"));
+        const auto old = store.search("main", "common text", {1, 0}, 9, 200, true);
+        std::atomic<int> running{8};
+        std::vector<std::thread> threads;
+        for (int t = 0; t < 8; ++t)
+            threads.emplace_back([&, t] {
+                for (int i = 0; i < 40; ++i) {
+                    const auto text = "common step " + std::to_string(i);
+                    const auto done = store.commit({"write", std::to_string(t) + "-" + std::to_string(i), "main", "", "", 0,
+                                                    {Entry{"writer" + std::to_string(t), text, {}, {2, 1}, false}}});
+                    assert(store.get("main", "writer" + std::to_string(t)).text == text);
+                    assert(store.get("main", "writer" + std::to_string(t), done.revision).id == done.ids[0]);
+                }
+                --running;
+            });
+        for (int t = 0; t < 4; ++t)
+            threads.emplace_back([&] {
+                Revision last = 0;
+                while (running) {
+                    const auto now = store.status("main", "nobody").head;
+                    assert(now >= last);
+                    last = now;
+                    assert(store.search("main", "common text", {1, 1}, 5, 0, true).size() == 5);
+                    assert(store.recall("main", "common text", {1, 1}, 5).size() == 5);
+                    const auto again = store.search("main", "common text", {1, 0}, 9, 200, true);
+                    assert(again.size() == old.size());
+                    for (std::size_t i = 0; i < old.size(); ++i)
+                        assert(again[i].id == old[i].id && again[i].score == old[i].score);
+                }
+            });
+        threads.emplace_back([&] { for (int i = 0; i < 5; ++i) { store.index(); Store(shared).verify(); } });
+        for (auto& t : threads) t.join();
+        assert(store.status("main", "nobody").head == 620);
+        assert(Store(shared).status("main", "nobody").head == 620);
+    }
+    {
         Store store(std::string(directory) + "/passages.agent");
         const std::string body = std::string(100, 'x') + ". Café deployment moved to Oslo. " + std::string(100, 'z');
         auto first = store.commit({"write", "record", "main", "", "", 0,

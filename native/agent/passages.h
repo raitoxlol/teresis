@@ -16,13 +16,14 @@ class Focus {
     }
 
 public:
-    Focus(const experimental::Index& index, std::size_t view, const Forms& forms, std::string_view query) {
-        const auto total = index.statistics(view).first;
+    Focus(const Index& index, const View& view, std::string_view query) {
+        const auto total = view.count;
         std::vector<std::uint64_t> masks;
         for (const auto& stem : query_stems(query)) {
-            auto it = forms.find(stem);
-            if (it == forms.end() || terms_.contains(stem)) continue;
-            auto df = index.document_count(view, it->second, masks);
+            if (terms_.contains(stem)) continue;
+            const auto spellings = index.spellings(stem);
+            if (spellings.empty()) continue;
+            auto df = index.document_count(view, spellings, masks);
             if (df) terms_.emplace(stem, Term{static_cast<std::size_t>(std::bit_width(std::size_t(total) / df)), 0});
         }
     }

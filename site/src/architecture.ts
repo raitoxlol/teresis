@@ -80,7 +80,7 @@ export const ARCH_TABLES: ArchTable[] = [
       {label: 'SQLite NORMAL', cells: ['1,280.668 / 1,575.050 ms', '133.39 MiB', '2.34 ms']},
       {label: 'Native hybrid mmap', teresis: true, cells: ['24.5 / 53.0 ms', '23.9 MiB', '732.58 ms']},
     ],
-    note: 'The opt-in Linux/C++20 engine stores text, vectors and evidence edges in one `.teresis` file. This run used 50,000 synthetic records with shared lexical terms and deterministic fixture vectors. Latency is end to end on this workload, not a general speedup. mmap rebuilds metadata and postings on open; recovery measured a process crash, not power loss. Build from main: the 0.7.1 package does not include this engine and SQLite remains the default.',
+    note: 'The opt-in C++20 engine stores text, vectors and evidence edges in one `.teresis` file. This run used 50,000 synthetic records with shared lexical terms and deterministic fixture vectors. Latency is end to end on this workload, not a general speedup. This build rebuilt metadata and postings on open; recovery measured a process crash, not power loss. SQLite remains the default.',
     source: {label: 'bench/mmap_engine.md', href: SOURCES.mmap},
   },
   {
@@ -232,7 +232,7 @@ python -m teresis branch diff codex/task-43 --scope project/atlas
 python -m teresis branch merge codex/task-43 --scope project/atlas
 python -m teresis recall "release checksum" -s project/atlas
 SH`,
-    note: 'The first recall prints only the signed-bundles fact because the checksum is still on the branch. After the merge, recall lists both. Branches are included in 0.7.1.',
+    note: 'The first recall prints only the signed-bundles fact because the checksum is still on the branch. After the merge, recall lists both. Branches are included in 0.8.0.',
     source: SOURCES.branches,
   },
 ];
@@ -253,8 +253,8 @@ export const BENCH_FAQ: QA[] = [
     a: 'In the paired production run with local BGE-small, calibrating the SQLite hybrid scores lifted LoCoMo10 recall_any@5 from 73.24% to 75.52% (1,160 of 1,536 questions). The separate 76.89% result is from the benchmark prototype, not the production store.',
   },
   {
-    q: 'Does Teresis 0.7.1 include the mmap engine?',
-    a: 'No. The experimental Linux/C++20 engine is an opt-in Python API built from a source checkout of main. SQLite remains the default for the CLI, MCP, Hermes and MemoryStore.',
+    q: 'Does Teresis 0.8.5 include the mmap engine?',
+    a: 'Yes. Compatible Linux and Apple Silicon wheels include the opt-in C++20 engine. SQLite remains the default for the CLI, MCP, Hermes and MemoryStore.',
   },
   {
     q: 'Does the evidence graph or belief revision call an LLM?',

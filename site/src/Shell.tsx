@@ -122,7 +122,7 @@ export function FooterLinks({home = false}: {home?: boolean}) {
           <h3>Guides</h3>
           <a href={`${BASE}vs-mem0`}>Teresis vs Mem0</a>
           <a href={`${BASE}alternatives`}>Local memory alternatives</a>
-          {ANSWERS.map((page) => <a href={`${BASE}${page.slug}`} key={page.slug}>{page.title}</a>)}
+          {ANSWERS.map((page) => <a href={`${BASE}${page.slug}`} key={page.slug}>{page.label}</a>)}
         </div>
         <div className="foot__col span-2">
           <h3>Source</h3>

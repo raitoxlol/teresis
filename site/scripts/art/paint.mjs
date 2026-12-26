@@ -16,8 +16,9 @@ const SCENES = {
   wide: {
     W: 2400, H: 900, seed: 11,
     skyline: {far: .47, mid: .6, near: .75},
-    bushesBack: [[.13, .66, 330, 190], [.9, .65, 300, 170], [.31, .66, 120, 62], [.69, .65, 140, 70]],
-    bushes: [[.015, .8, 330, 330], [.1, .8, 230, 190], [.2, .79, 150, 100], [.985, .8, 350, 360], [.89, .8, 220, 180], [.8, .79, 140, 90]],
+    bushesBack: [[.07, .66, 260, 130], [.94, .65, 250, 120], [.31, .66, 120, 62], [.69, .65, 140, 70]],
+    // low enough at the sides for the headline to show over them
+    bushes: [[-.005, .8, 260, 290], [.075, .8, 170, 130], [.16, .79, 120, 66], [1.0, .8, 270, 310], [.925, .8, 170, 120], [.84, .79, 120, 62]],
   },
   tall: {
     W: 1100, H: 900, seed: 29,
@@ -42,7 +43,24 @@ const TALL = {
   homes: [[.4,.735,.13]],
   gifts: [[.71,.85,.07,.06,0], [.765,.862,.052,.082,1]],
 };
-const WINTER = {'snow-wide': WIDE, 'snow-tall': TALL, 'eve-wide': {...WIDE, shade: .7}, 'eve-tall': {...TALL, shade: .7}};
+// The first screen: open in the middle, where the headline stands behind the snow.
+const HERO_WIDE = {
+  W: 2400, H: 900, seed: 11, split: true,
+  behind: [[.27,.26,.42], [.755,.3,.36], [.5,.2,.5]],
+  grove: [[.018,.6,.16], [.985,.66,.12], [.17,.26,.14], [.835,.3,.1], [.055,.8,0,.86], [.948,.84,0,.88]],
+  lit: [4, 5],
+  homes: [[.405,.79,.135], [.7,.75,.075]],
+  gifts: [[.885,.9,.075,.062,0], [.907,.915,.056,.088,1], [.105,.9,.066,.06,0]],
+};
+const HERO_TALL = {
+  W: 1100, H: 900, seed: 29, split: true,
+  behind: [[.24,.26,.42], [.7,.3,.36]],
+  grove: [[.0,.5,.06], [.17,.24,.14], [.93,.66,0,.86]],
+  lit: [2],
+  homes: [[.42,.78,.13]],
+  gifts: [[.76,.88,.07,.06,0], [.815,.892,.052,.082,1]],
+};
+const WINTER = {'snow-wide': HERO_WIDE, 'snow-tall': HERO_TALL, 'eve-wide': {...WIDE, shade: .7}, 'eve-tall': {...TALL, shade: .7}};
 
 const browser = await chromium.launch({executablePath: process.env.CHROMIUM || undefined});
 const page = await browser.newPage();
@@ -55,10 +73,11 @@ for (const [name, scene] of Object.entries(winter ? WINTER : SCENES)) {
   const files = await page.evaluate((s) => {
     const canvas = document.getElementById('c');
     const paint = s.winter ? window.paintWinter : window.teresisPaint.paint;
-    const {flowers, shapes} = paint(canvas, s.W, s.H, s);
+    const {flowers, shapes, front} = paint(canvas, s.W, s.H, s);
     return {
       [`${s.winter ? 'winter' : 'meadow'}-${s.name}.webp`]: canvas.toDataURL('image/webp', .84),
       [`map-${s.name}.webp`]: window.teresisPaint.maps(canvas, flowers, shapes, s.W, s.H).toDataURL('image/webp', 1),
+      ...(front && {[`front-${s.name}.webp`]: window.teresisPaint.mask(front).toDataURL('image/webp', .8)}),
     };
   }, {...scene, name, winter});
   for (const [file, url] of Object.entries(files)) {

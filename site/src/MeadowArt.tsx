@@ -59,7 +59,7 @@ export function useMeadow(sky: 'hero' | 'close', winter: boolean) {
       mountMeadow(node, {
         winter, night, art: art(`${winter ? 'winter' : 'meadow'}-${name}`), map: art(`map-${name}`),
         ratio: tall ? 1100 / 900 : 2400 / 900,
-        reach: phone ? .49 : tall || sky === 'close' ? .66 : .54,
+        reach: sky === 'close' ? (phone ? .49 : .66) : phone ? .62 : tall ? .66 : .6,
         sky, onPlant, onCount: setCount,
       })
         .then((mounted) => {
@@ -91,7 +91,7 @@ export function useMeadow(sky: 'hero' | 'close', winter: boolean) {
   return {
     count,
     butterfly: <span className="butterfly" ref={butterfly} data-active={!paused || undefined} data-flying={planted && !paused || undefined} aria-hidden="true" />,
-    layer: <canvas key={String(winter)} className={`meadow meadow--${sky}`} data-winter={winter || undefined} ref={canvas} aria-hidden="true" />,
+    layer: <canvas key={String(winter)} className={`meadow meadow--${sky === 'hero' ? 'open' : sky}`} data-winter={winter || undefined} ref={canvas} aria-hidden="true" />,
     plant: ready && (
       <button className="meadow-plant" type="button" onClick={() => meadow.current?.plant()}>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">

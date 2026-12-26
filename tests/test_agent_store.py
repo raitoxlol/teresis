@@ -1,15 +1,30 @@
+import fcntl
 import multiprocessing
+import os
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 import random
 import tempfile
+import time
 import unittest
 
 try:
+    from teresis._mmap_native import AgentModel
     from teresis.agent_store import AgentStore, Entry
 except ModuleNotFoundError as exc:
     if exc.name != "teresis._mmap_native":
         raise
     raise unittest.SkipTest("native extension not built") from exc
+
+
+def crc32c(data):
+    crc = 0xFFFFFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = crc >> 1 ^ (0x82F63B78 if crc & 1 else 0)
+    return crc ^ 0xFFFFFFFF
 
 
 def increment(path, name):
@@ -178,6 +193,57 @@ class StoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reused"):
             s.write("save", [Entry("plan", "different")])
 
+    def test_publish_can_invalidate_observations_at_equal_receipt(self):
+        s = self.store
+        source = s.write("source", [Entry("a", "old")]).ids[0]
+        derived = s.write("derived", [Entry("b", "derived", [source])])
+        read = s.observe("read", "reader", ["a", "b"], version=derived.revision)
+        self.assertTrue(s.index())
+        s = self.open()
+        self.assertFalse(s.sync("reader").pending)
+        saved = s.publish("replace", "reader", [Entry("a", "new")], receipt=read.revision)
+        for db in (s, self.open()):
+            state = db.sync("reader")
+            self.assertEqual((state.head, state.receipt), (saved.revision, saved.revision))
+            self.assertEqual([(c.key, c.before, c.now.id) for c in state.pending],
+                             [("b", derived.ids[0], 0)])
+            with self.assertRaisesRegex(ValueError, "pending"):
+                db.observe("partial", "reader", ["a"], version=state.head)
+        ack = s.acknowledge("ack", "reader", version=saved.revision)
+        self.assertFalse(s.sync("reader").pending)
+        with self.assertRaisesRegex(ValueError, "already acknowledged"):
+            s.acknowledge("again", "reader", version=ack.revision)
+        s.verify()
+
+    def test_indexed_observations_survive_partial_reads_and_branch_merge(self):
+        s = self.store
+        first = s.observe("first", "reader", ["missing"], version=0)
+        self.assertTrue(s.index())
+        s = self.open()
+        self.assertEqual(s.sync("reader").receipt, first.revision)
+        with self.assertRaisesRegex(ValueError, "snapshot changed"):
+            s.observe("stale", "reader", ["other"], version=0)
+        with self.assertRaisesRegex(ValueError, "invalid name"):
+            s.observe("long", "reader", ["x" * 4097], version=first.revision)
+        second = s.observe("second", "reader", ["other"], version=first.revision)
+        s.fork("fork", "side")
+        child = self.open("side")
+        child.write("create", [Entry("missing", "present"), Entry("other", "new")])
+        self.assertFalse(s.sync("reader").pending)
+        s.merge("merge", "side")
+        self.assertEqual(s.observe("second", "reader", ["other"], version=first.revision).revision,
+                         second.revision)
+        s.compact(keep_revisions=1)
+        state = self.open().sync("reader")
+        self.assertEqual([c.key for c in state.pending], ["missing", "other"])
+        ack = s.acknowledge("accept", "reader", version=state.head)
+        self.assertTrue(s.index())
+        db = self.open()
+        self.assertFalse(db.sync("reader").pending)
+        db.write("erase", [Entry("missing", erase=True)])
+        self.assertEqual(db.sync("reader").receipt, ack.revision)
+        self.assertEqual([c.key for c in db.sync("reader").pending], ["missing"])
+
     def test_absence_and_unseen_writes(self):
         s = self.store
         v = s.observe("look", "a", ["x"], version=0)
@@ -186,6 +252,42 @@ class StoreTests(unittest.TestCase):
             s.publish("blind", "a", [Entry("y", "yes")], receipt=v.revision)
         s.write("seen", [Entry("x", "new")])
         self.assertEqual(self.open().sync("a").pending[0].before, 0)
+
+    def test_early_views_match_live_scores_and_membership(self):
+        db = self.store
+
+        def snapshot(store, at=0):
+            def scores(hits):
+                return [(h.id, h.score) for h in hits]
+            return (
+                [store.get(key, at=at).id for key in ("a", "b", "derived", "c")],
+                scores(store.search("apple", at=at)),
+                scores(store.recall("apple", at=at)),
+                scores(store.search(vector=[1, 2], at=at)),
+                [(h.key, h.support, h.weight) for h in store.suggest("a", at=at)],
+            )
+
+        seed = db.write("seed", [Entry("a", "apple", vector=[1, 0]), Entry("b", "apples")])
+        claim = db.write("claim", [Entry("derived", "apple pie", [seed.ids[1]], [0, 1])])
+        expected = {claim.revision: snapshot(db)}
+        work = db.work("work", "user", ["a", "b"], version=claim.revision)
+        expected[work.revision] = snapshot(db)
+        fork = db.fork("fork", "side")
+        child = self.open("side")
+        inherited = snapshot(child)
+        child.write("edit", [Entry("b", erase=True), Entry("c", "apple tart", vector=[1, 1])])
+        merged = db.merge("merge", "side")
+        expected[merged.revision] = snapshot(db)
+        self.assertEqual(db.get("derived").id, 0)
+        # Later matches occupy words outside the early view's bitmap.
+        db.write("tail", [Entry(str(i), "apple", vector=[1, 2]) for i in range(150)])
+        self.assertTrue(db.index())
+        for store in (db, self.open()):
+            for rev, state in expected.items():
+                self.assertEqual(snapshot(store, rev), state)
+        self.assertEqual(snapshot(self.open("side"), fork.revision), inherited)
+        self.assertEqual(db.compact(keep_revisions=2), merged.revision)
+        self.assertEqual(snapshot(self.open(), merged.revision), expected[merged.revision])
 
     def test_branch_rewind_and_merge(self):
         s = self.store
@@ -244,6 +346,30 @@ class StoreTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 AgentStore(other)
             self.assertEqual(other.read_bytes(), damaged)
+
+    def test_single_term_ranking_across_views(self):
+        s = self.store
+        old = s.write("seed", [Entry("a", "blue sky"), Entry("b", "blue sea"),
+                               Entry("c", "blue lake")]).revision
+        s.fork("fork", "child")
+        s.checkpoint()
+        s = self.open()
+        s.write("replace", [Entry("a", "green sky"), Entry("d", "blue blue")])
+        child = self.open("child")
+        child.write("edit", [Entry("b", "red sea")])
+
+        def ranked(db, query="blue", **options):
+            return [(h.key, h.score) for h in db.search(query, k=2, **options)]
+
+        # Equal lengths and common terms give a score of 1e-6 for one occurrence.
+        expected = [("d", 1.375e-6), ("b", 1e-6)]
+        self.assertEqual(ranked(s), expected)
+        self.assertEqual(ranked(s, "blue blue red"), expected)
+        self.assertEqual(ranked(s, at=old), [("a", 1e-6), ("b", 1e-6)])
+        self.assertEqual(ranked(child), [("a", 1e-6), ("c", 1e-6)])
+        self.assertEqual(ranked(s, "red"), [])
+        self.assertEqual(ranked(s, ""), [])
+        self.assertEqual([h.key for h in s.search("blue lake", k=2)], ["c", "d"])
 
     def test_checkpointed_prefix_and_live_tail(self):
         first, second = self.store, self.open()
@@ -366,6 +492,7 @@ class StoreTests(unittest.TestCase):
                    "params": {"name": "memory_" + name, "arguments": args}}
             process = subprocess.run(
                 [sys.executable, "-m", "teresis", "agent", "--db", str(self.path), "--session", "worker"],
+                env={**os.environ, "TERESIS_AGENT_PASSAGES": "1"},
                 input=json.dumps(msg) + "\n", text=True, capture_output=True, check=True)
             return json.loads(process.stdout)["result"]
 
@@ -512,6 +639,35 @@ class StoreTests(unittest.TestCase):
         s.acknowledge("ack", "worker", version=s.sync("worker").head)
         self.assertFalse(s.sync("worker").pending)
 
+    def test_compacted_key_history_must_be_its_own(self):
+        """A forged base with valid checksums is refused, not followed."""
+        number = lambda n, size=8: n.to_bytes(size, "little")
+        s = self.store
+        s.write("one", [Entry("mine", "A"), Entry("other", "B")])
+        s.fork("start", "side")
+        side = self.open("side")
+        done = side.write("two", [Entry("mine", "C")])
+        s.compact(keep_revisions=1)
+        data = self.path.read_bytes()
+        size = int.from_bytes(data[16:24], "little")
+        body, rest = data[40:40 + size], data[40 + size:]
+        name = number(4) + b"mine"
+        row = name + number(done.revision) + number(done.ids[0], 4) + number(0)
+        self.assertEqual(body.count(row), 1)
+        copy = self.path.with_name("copy.agent")
+
+        def forged(history):
+            changed = body.replace(row, name + history + number(0))
+            head = data[8:16] + number(len(changed)) + number(crc32c(changed))
+            copy.write_bytes(data[:8] + head + number(crc32c(head)) + changed + rest)
+            return copy
+
+        with AgentStore(forged(number(done.revision) + number(done.ids[0], 4)), branch="side") as db:
+            self.assertEqual(db.get("mine").text, "C")
+        for history in (b"", number(done.revision) + number(2, 4), number(done.revision) + number(99, 4)):
+            with self.assertRaisesRegex(RuntimeError, "damaged agent journal"):
+                AgentStore(forged(history))
+
     def test_compaction_shrinks_and_fails_closed(self):
         s = self.store
         for i in range(40):
@@ -639,6 +795,30 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), {"oldest_revision": 4})
         self.assertEqual(self.open().get("key", at=4).text, "3")
 
+    def test_opening_survives_repeated_compactions(self):
+        self.store.write("seed", [Entry("fact", "kept")])
+        self.store.close()
+        content = self.path.read_bytes()
+        # Swap the file twice, each time while the opener waits for its lock.
+        with ThreadPoolExecutor(1) as pool:
+            files = [self.path.open("rb")]
+            fcntl.flock(files[0], fcntl.LOCK_EX)
+            try:
+                opening = pool.submit(self.open)
+                for i in range(2):
+                    time.sleep(0.3)
+                    staged = self.path.with_name(f"staged{i}")
+                    staged.write_bytes(content)
+                    files.append(staged.open("rb"))
+                    if not i:
+                        fcntl.flock(files[1], fcntl.LOCK_EX)
+                    os.replace(staged, self.path)
+                    files[i].close()
+            finally:
+                for file in files:
+                    file.close()
+            self.assertEqual(opening.result(timeout=30).get("fact").text, "kept")
+
     def test_racing_compaction_never_loses_an_acknowledged_write(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
@@ -666,3 +846,493 @@ class StoreTests(unittest.TestCase):
                     replay = self.store.write(f"edit-{i}", [Entry("counter", str(i))])
                     self.assertEqual(replay.revision, i + 1)
                     self.assertEqual(self.store.get("counter").text, str(i))
+
+
+class Flat:
+    """No memory is close to any question in meaning, so recall ranks by words alone."""
+    name = "local:flat"
+
+    def embed(self, texts):
+        return [[1.0, 0.0] for _ in texts]
+
+    def embed_query(self, texts):
+        return [[0.0, 1.0] for _ in texts]
+
+
+def ranked(place):
+    # One query word each: the shorter the line, the higher it ranks.
+    return "zebra" + " pad" * place
+
+
+class RecallNextLineTests(unittest.TestCase):
+    """The line right after a top-3 result moves to place 5, if it is already in the top 20."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.stores = 0
+
+    def open(self, path=None, **options):
+        if path is None:
+            self.stores += 1
+            path = self.root / f"{self.stores}.agent"
+        options.setdefault("embedder", Flat())
+        store = AgentStore(path, **options)
+        self.addCleanup(store.close)
+        return store
+
+    def layout(self, threads, size=30, **options):
+        """Store `size` lines. threads maps a name to the word-ranking places of its consecutive
+        lines; every other place is taken by a line that belongs to no thread."""
+        rows = [(f"{name}:{n}", place) for name, places in threads.items() for n, place in enumerate(places)]
+        taken = {place for _, place in rows}
+        rows += [(f"f{place}", place) for place in range(size) if place not in taken]
+        db = self.open(**options)
+        db.write("seed", [Entry(key, ranked(place)) for key, place in rows])
+        order = [key for key, _ in sorted(rows, key=lambda row: row[1])]
+        self.assertEqual(self.words(db), order, "fixture: word ranking")
+        return db, order
+
+    def words(self, db, query="zebra", **options):
+        return [h.key for h in db.search(query, k=100, expanded=True, **options)]
+
+    def keys(self, db, query="zebra", k=30, **options):
+        return [h.key for h in db.recall(query, k=k, **options)]
+
+    @staticmethod
+    def moved(order, key):
+        rest = [other for other in order if other != key]
+        return rest[:4] + [key] + rest[4:]
+
+    def test_two_part_question_returns_both_memories(self):
+        db = self.open()
+        query = "who adopted the puppy and what is its name"
+        db.write("seed", [Entry("chat/1:1", "Ana adopted the puppy"),
+                          Entry("chat/1:2", "we settled on Biscuit as a name after a very long week of arguing")]
+                 + [Entry(f"note{i}", "the puppy name" + " filler" * i) for i in range(8)])
+        order = self.words(db, query)
+        self.assertLess(order.index("chat/1:1"), 3)
+        self.assertGreaterEqual(order.index("chat/1:2"), 5)
+        self.assertLess(order.index("chat/1:2"), 20)
+        hits = db.recall(query, k=5)
+        self.assertEqual([h.key for h in hits], self.moved(order, "chat/1:2")[:5])
+        self.assertEqual(hits[4].text, db.get("chat/1:2").text)
+        self.assertEqual(hits[4].id, db.get("chat/1:2").id)
+
+    def test_every_k_keeps_the_top_and_scores_in_order(self):
+        db, order = self.layout({"chat": [0, 10]})
+        expected = self.moved(order, "chat:1")
+        self.assertEqual(db.recall("zebra", k=0), [])
+        for k in (1, 2, 3, 4):
+            self.assertEqual(self.keys(db, k=k), order[:k])
+        for k in (5, 6, 10, 11, 19, 20, 21, 30, 100):
+            with self.subTest(k=k):
+                self.assertEqual(self.keys(db, k=k), expected[:k])
+        hits = db.recall("zebra", k=30)
+        scores = [h.score for h in hits]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        # The moved line takes the score of the line it pushed down.
+        self.assertEqual(scores[4], scores[5])
+        self.assertEqual(len({h.id for h in hits}), len(hits))
+
+    def test_only_places_five_to_twenty_are_promoted(self):
+        for place, moves in ((3, False), (4, False), (5, True), (19, True), (20, False), (25, False)):
+            with self.subTest(place=place):
+                anchor = 0
+                db, order = self.layout({"chat": [anchor, place]})
+                expected = self.moved(order, "chat:1") if moves else order
+                self.assertEqual(self.keys(db), expected)
+                self.assertEqual(self.keys(db, k=5), expected[:5])
+                if place == 19:
+                    self.assertEqual(self.keys(db, k=5)[4], "chat:1")
+
+    def test_anchors_are_the_top_three_and_only_one_line_moves(self):
+        cases = [
+            ("third result anchors", {"a": [2, 9]}, "a:1"),
+            ("fourth result does not", {"a": [3, 9]}, None),
+            ("best anchor wins", {"b": [1, 7], "a": [0, 12]}, "a:1"),
+            ("follower already high", {"a": [0, 3], "b": [1, 9]}, "b:1"),
+            ("follower too low", {"a": [0, 24], "b": [2, 9]}, "b:1"),
+            ("the line before is not promoted", {"a": [9, 0]}, None),
+        ]
+        for label, threads, key in cases:
+            with self.subTest(label):
+                db, order = self.layout(threads)
+                self.assertEqual(self.keys(db), self.moved(order, key) if key else order)
+        db, order = self.layout({"a": [0, 12]})
+        self.assertEqual(self.keys(db)[4], "a:1")
+
+    def test_next_line_means_the_next_number_in_the_same_thread(self):
+        fillers = [Entry(f"f{i}", ranked(i)) for i in range(1, 20) if i != 10]
+        cases = [(f"t{mark}1", f"t{mark}2", True) for mark in ":/#"]
+        # Up to seven missing numbers are skipped. Padding is part of the spelling.
+        cases += [("t:1", "t:9", True), ("t:1", "t:10", False), ("t:009", "t:010", True)]
+        # No final number means no thread, and different prefixes are different threads.
+        cases += [("alpha", "alphb", False), ("t:a", "t:b", False), ("a:1", "b:2", False)]
+        for head, tail, moves in cases:
+            with self.subTest(head=head, tail=tail):
+                db = self.open()
+                # Stored first and far apart: storage order plays no part.
+                db.write("seed", [Entry(tail, ranked(10)), *fillers, Entry(head, ranked(0))])
+                order = self.words(db)
+                self.assertEqual(order.index(tail), 10)
+                self.assertEqual(self.keys(db), self.moved(order, tail) if moves else order)
+
+    def test_erased_and_edited_lines_follow_the_snapshot(self):
+        db, order = self.layout({"chat": [0, 10, 15]})
+        first = db.get("chat:1")
+        start = db.write("noop", [Entry("unrelated", "unrelated")]).revision
+        promoted = self.moved(order, "chat:1")
+        self.assertEqual(self.keys(db), promoted)
+        child = db.fork("fork", "child")
+        branch = self.open(self.root / "1.agent", branch="child")
+
+        erased = db.write("erase", [Entry("chat:1", erase=True)]).revision
+        # The erased line is gone, so the thread's next live line is the next line.
+        now = [key for key in order if key != "chat:1"]
+        self.assertEqual(self.words(db), now)
+        self.assertEqual(self.keys(db), self.moved(now, "chat:2"))
+        self.assertNotIn(first.id, [h.id for h in db.recall("zebra", k=30)])
+        self.assertEqual(self.keys(db, at=start), promoted)
+        self.assertEqual(self.keys(branch), promoted)
+        self.assertEqual(self.keys(db, at=erased), self.moved(now, "chat:2"))
+
+        # An edit that no longer matches the question is not pulled back in.
+        branch.write("edit", [Entry("chat:1", "nothing relevant now")])
+        self.assertEqual(self.words(branch), now)
+        hits = branch.recall("zebra", k=30)
+        self.assertNotIn(first.id, [h.id for h in hits])
+        self.assertNotIn("chat:1", [h.key for h in hits])
+        # It is still the next line, so the one after it does not take its turn.
+        self.assertEqual([h.key for h in hits], now)
+        old = branch.recall("zebra", k=5, at=child.revision)
+        self.assertEqual((old[4].id, old[4].text), (first.id, first.text))
+
+    def test_an_edited_line_is_returned_as_it_reads_now(self):
+        db, _ = self.layout({"chat": [0, 10]})
+        first = db.get("chat:1")
+        db.write("edit", [Entry("chat:1", ranked(10) + " revised")])
+        order = self.words(db)
+        self.assertGreaterEqual(order.index("chat:1"), 5)
+        hit = db.recall("zebra", k=5)[4]
+        self.assertEqual((hit.key, hit.text), ("chat:1", ranked(10) + " revised"))
+        self.assertNotEqual(hit.id, first.id)
+
+    def test_repeat_calls_and_ties_keep_one_order(self):
+        db = self.open()
+        db.write("seed", [Entry("chat:1", ranked(0)), Entry("chat:2", ranked(5))]
+                 + [Entry(f"f{i}", ranked(2)) for i in range(12)])
+        order = self.words(db)
+        self.assertGreaterEqual(order.index("chat:2"), 5)
+        expected = self.moved(order, "chat:2")
+        first = [(h.id, h.score) for h in db.recall("zebra", k=20)]
+        self.assertEqual(self.keys(db, k=20), expected)
+        for _ in range(5):
+            self.assertEqual([(h.id, h.score) for h in db.recall("zebra", k=20)], first)
+        db.checkpoint()
+        db.index()
+        self.assertEqual(self.keys(self.open(self.root / "1.agent"), k=20), expected)
+        # Recall leaves plain search as it was.
+        self.assertEqual(self.words(db), order)
+
+    def test_long_and_non_ascii_text(self):
+        db = self.open()
+        db.write("seed", [Entry("caf\u00e9/\u4e2d:1", ranked(0)), Entry("caf\u00e9/\u4e2d:2", ranked(10) + " \u00df\U0001f993")]
+                 + [Entry(f"f{i}", ranked(i)) for i in range(1, 20) if i != 10])
+        for query in ("zebra", "zebra \u00df\u4e2d\U0001f993 " + "n\u00f6thing " * 5000):
+            with self.subTest(length=len(query)):
+                hits = db.recall(query, k=5)
+                self.assertEqual(len(hits), 5)
+                self.assertIn("caf\u00e9/\u4e2d:2", [h.key for h in hits])
+
+    def test_reader_without_vectors(self):
+        from test_agent_models import write_model
+
+        model = self.root / "reader"
+        write_model(model, scoring=True)
+        weights = model / "model.safetensors"
+        raw = weights.read_bytes()
+        body = 8 + int.from_bytes(raw[:8], "little")
+        # All-zero weights score every passage alike, so the reader keeps the word order.
+        weights.write_bytes(raw[:body] + bytes(len(raw) - body))
+        reader = AgentModel(str(model))
+        for place, moves in ((10, True), (19, True), (22, False)):
+            with self.subTest(place=place):
+                db, order = self.layout({"chat": [0, place]}, embedder=None, reader=reader)
+                expected = self.moved(order, "chat:1") if moves else order
+                self.assertEqual(db.recall("zebra", k=0), [])
+                for k in (1, 4, 5, 20, 30):
+                    self.assertEqual(self.keys(db, k=k), expected[:k])
+                scores = [h.score for h in db.recall("zebra", k=30)]
+                self.assertEqual(scores, sorted(scores, reverse=True))
+
+    def test_context_keeps_the_best_whole_and_then_only_the_users_words(self):
+        with tempfile.TemporaryDirectory() as folder, AgentStore(Path(folder, "c.agent")) as store:
+            chat = [Entry(f"chat{n}/1", f"user: tomato note {n}\nassistant: long tomato reply {n}") for n in range(30)]
+            other = [Entry(f"reply{n}/1", f"assistant: tomato reply part {n}") for n in range(5)]
+            fact = [Entry(f"fact{n}", f"tomato fact {n}\nassistant: is not a label here") for n in range(5)]
+            store.write("add", chat + other + fact)
+            ranked = store.recall("tomato", k=100)
+            self.assertEqual(len(ranked), 40)
+            got = store.context("tomato", full=3, wide=38)
+            want = []
+            for rank, r in enumerate(ranked[:38]):
+                if rank < 3 or r.key.startswith("fact"):
+                    want.append((r.key, r.id, r.text, True))
+                elif r.key.startswith("chat"):
+                    want.append((r.key, r.id, r.text[:r.text.index("\n")], False))
+            self.assertEqual([tuple(e) for e in got], want)
+            self.assertEqual([e.text for e in store.context("tomato", full=40, wide=40)], [r.text for r in ranked])
+            self.assertEqual(len(store.context("tomato")), sum(
+                n < 10 or not r.text.startswith("assistant: ") for n, r in enumerate(ranked)))
+            self.assertEqual(store.context("tomato", full=0, wide=0), [])
+            size = len(ranked[0].text.encode()) + len(ranked[1].text.encode())
+            self.assertEqual(len(store.context("tomato", limit=size)), 2)
+            self.assertEqual(len(store.context("tomato", limit=size - 1)), 1)
+            self.assertEqual(store.context("tomato", limit=0), [])
+            for limit in (-1, 1.5, "9"):
+                with self.assertRaises(ValueError):
+                    store.context("tomato", limit=limit)
+            for full, wide in ((-1, 5), (6, 5), (1.5, 5), (1, "5")):
+                with self.assertRaises(ValueError):
+                    store.context("tomato", full=full, wide=wide)
+
+    def test_context_reads_an_old_revision_and_never_an_erased_text(self):
+        with tempfile.TemporaryDirectory() as folder, AgentStore(Path(folder, "c.agent")) as store:
+            old = store.write("one", [Entry("a/1", "user: my port is 4400\nassistant: noted")])
+            store.write("two", [Entry("a/1", "user: my port is 5500\nassistant: noted")])
+            self.assertEqual([e.text for e in store.context("port", full=0)], ["user: my port is 5500"])
+            self.assertEqual([e.text for e in store.context("port", full=0, at=old.revision)], ["user: my port is 4400"])
+            store.write("three", [Entry("a/1", erase=True)])
+            self.assertEqual(store.context("port"), [])
+
+    def test_without_embedder_or_reader_recall_is_still_search(self):
+        db, order = self.layout({"chat": [0, 10]}, embedder=None)
+        self.assertEqual(self.keys(db), order)
+        with_vectors = self.open(self.root / "1.agent", embedder=None)
+        self.assertEqual(self.keys(with_vectors, k=5), order[:5])
+        other, order = self.layout({"chat": [0, 10]})
+        self.assertEqual(self.keys(other), self.moved(order, "chat:1"))
+
+    def test_random_threads_match_the_written_rule(self):
+        def thread(key):
+            at = max(key.rfind(c) for c in ":/#")
+            return key[:at + 1] if at >= 0 else None
+
+        def spread(hits, live):
+            """Each pick costs lines within 16 of it, by text length, up to 0.2."""
+            top, rest = hits[:20], [h.id for h in hits[20:]]
+            low, high = top[-1].score, top[0].score
+            worth = {h.id: (h.score - low) / (high - low) for h in top}
+            size = {h.id: len(h.text.encode()) for h in top}
+            out = []
+            while worth:
+                best = max(worth, key=worth.get)
+                out.append(best)
+                del worth[best]
+                home = thread(live[best])
+                for n in worth:
+                    if home and thread(live[n]) == home:
+                        if abs(int(live[n][len(home):]) - int(live[best][len(home):])) <= 16:
+                            worth[n] -= 0.2 * min(size[n], 1600) / 1600
+            return out + rest
+
+        rng = random.Random(7)
+        promoted = 0
+        for trial in range(25):
+            db = self.open()
+            keys = [rng.choice(("a:", "b/", "c#", "n")) + str(i) for i in range(45)]
+            written = db.write("seed", [Entry(k, ranked(rng.randrange(40))) for k in keys])
+            live = dict(zip(written.ids, keys))
+            for i, key in enumerate(rng.sample(keys, 6)):
+                db.write(f"erase{i}", [Entry(key, erase=True)])
+                live = {n: k for n, k in live.items() if k != key}
+            base = db.search("zebra", k=100, expanded=True)
+            order = spread(base, live)
+            expected = list(order)
+            ids = {key: n for n, key in live.items()}
+            for anchor in order[:3]:
+                home = thread(live[anchor])
+                number = int(live[anchor][len(home):]) if home else 0
+                after = next((ids[f"{home}{n}"] for n in range(number + 1, number + 9)
+                              if home and f"{home}{n}" in ids), None)
+                if after in order[4:20]:
+                    expected = self.moved(order, after)
+                    break
+            promoted += expected != order
+            for k in (3, 5, 12, 50):
+                with self.subTest(trial=trial, k=k):
+                    self.assertEqual([h.id for h in db.recall("zebra", k=k)], expected[:k])
+        self.assertGreater(promoted, 3, "fixture: the rule should have applied")
+
+
+class ImageTests(unittest.TestCase):
+    """The -index file is derived. It may make opening faster, never different."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "test.agent"
+        self.image = Path(folder.name) / "test.agent-index"
+
+    def populate(self, count=60):
+        with AgentStore(self.path) as db:
+            for i in range(count):
+                db.write(f"w{i}", [Entry(f"area/{i % 40}", f"build number {i} in region {i % 7}", vector=[i + 1, 5])])
+            db.fork("fork", "side")
+            db.work("work", "planner", ["area/1", "area/2"], version=db.sync("planner").head)
+            self.assertTrue(db.index())
+
+    @contextmanager
+    def queued(self):
+        """Hold the journal while callers pile up, so they must share a flush."""
+        with self.path.open("rb") as file:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            yield
+            time.sleep(0.2)
+
+    def facts(self, db):
+        found = db.search("builds region 3", vector=[1, 2], k=20, expanded=True)
+        old = db.search("number", vector=[2, 1], k=20, at=30)
+        return ([(r.id, r.text, r.score) for r in found], [(r.id, r.text, r.score) for r in old],
+                [db.get(f"area/{i}").text for i in range(40)], [(h.key, h.weight) for h in db.suggest("area/1")])
+
+    def test_opening_builds_and_refreshes_an_index(self):
+        with AgentStore(self.path) as db:
+            for i in range(300):
+                db.write(f"w{i}", [Entry(f"k{i}", f"fact {i}")])
+            before = [(r.id, r.score) for r in db.search("fact 7", k=50)]
+        self.assertFalse(self.image.exists())
+        with AgentStore(self.path) as db:
+            self.assertTrue(self.image.exists())
+            self.assertEqual(self.image.stat().st_mode & 0o777, 0o600)
+            self.assertEqual([(r.id, r.score) for r in db.search("fact 7", k=50)], before)
+        # Bodies stay in the journal. The index holds keys, words and offsets.
+        self.assertNotIn(b"fact 123", self.image.read_bytes())
+
+    def test_every_damaged_index_is_refused_or_harmless(self):
+        self.populate()
+        good = self.image.read_bytes()
+        with AgentStore(self.path) as db:
+            expected = self.facts(db)
+        step = max(1, len(good) // 400)
+        for at in [*range(0, 4096, 37), *range(4096, len(good), step)]:
+            for data in (good[:at] + bytes([good[at] ^ 0x41]) + good[at + 1:], good[:at]):
+                self.image.write_bytes(data)
+                try:
+                    with AgentStore(self.path) as db:
+                        self.assertEqual(self.facts(db), expected)
+                except RuntimeError as error:
+                    self.assertIn("damaged agent index", str(error))
+                    # It removes itself, so the next open recovers.
+                    with AgentStore(self.path) as db:
+                        self.assertEqual(self.facts(db), expected)
+
+    def test_index_from_another_journal_is_ignored(self):
+        self.populate()
+        foreign = self.image.read_bytes()
+        self.path.unlink()
+        with AgentStore(self.path) as db:
+            for i in range(80):
+                db.write(f"other{i}", [Entry(f"area/{i}", f"unrelated {i}", vector=[1, i + 1])])
+        self.image.write_bytes(foreign)
+        with AgentStore(self.path) as db:
+            self.assertEqual(db.get("area/3").text, "unrelated 3")
+            self.assertEqual(db.search("region"), [])
+
+    def test_covered_record_damage_fails_closed(self):
+        self.populate()
+        data = bytearray(self.path.read_bytes())
+        data[data.index(b"build number 59")] ^= 1
+        self.path.write_bytes(data)
+        with AgentStore(self.path) as db:
+            self.assertEqual(db.get("area/18").text, "build number 58 in region 2")
+            with self.assertRaisesRegex(RuntimeError, "damaged"):
+                db.get("area/19")
+            with self.assertRaisesRegex(RuntimeError, "damaged"):
+                db.verify()
+
+    def test_unwritable_folder_only_costs_speed(self):
+        if os.geteuid() == 0:
+            self.skipTest("root ignores folder permissions")
+        self.populate()
+        self.image.unlink()
+        os.chmod(self.path.parent, 0o500)
+        try:
+            with AgentStore(self.path) as db:
+                self.assertFalse(db.index())
+                db.write("more", [Entry("late", "still writes")])
+                self.assertEqual(db.get("late").text, "still writes")
+        finally:
+            os.chmod(self.path.parent, 0o700)
+
+    def test_compaction_removes_retired_words(self):
+        with AgentStore(self.path) as db:
+            db.write("old", [Entry("retired-key", "zanzibar")])
+            db.write("gone", [Entry("retired-key", erase=True)])
+            for i in range(5):
+                db.write(f"w{i}", [Entry("k", f"value {i}")])
+            db.index()
+            self.assertIn(b"zanzibar", self.image.read_bytes())
+            db.compact(keep_revisions=1)
+        self.assertFalse(self.image.exists())
+        with AgentStore(self.path) as db:
+            db.index()
+        self.assertNotIn(b"zanzibar", self.image.read_bytes())
+
+    def test_group_commit_keeps_each_result_and_error(self):
+        def write(i):
+            for j in range(10):
+                if i % 5 == 0:
+                    with self.assertRaises(ValueError):
+                        self.db.write(f"bad{i}-{j}", [Entry("k", "x", inputs=[9999999])])
+                    continue
+                first = self.db.write(f"{i}-{j}", [Entry(f"agent{i}", f"step {j}")])
+                self.assertEqual(self.db.get(f"agent{i}").text, f"step {j}")
+                self.assertEqual(self.db.get(f"agent{i}", at=first.revision).id, first.ids[0])
+                again = self.db.write(f"{i}-{j}", [Entry(f"agent{i}", f"step {j}")])
+                self.assertEqual((again.revision, again.ids), (first.revision, first.ids))
+                revisions.append(first.revision)
+
+        revisions = []
+        with AgentStore(self.path) as self.db, ThreadPoolExecutor(20) as pool:
+            with self.queued():
+                jobs = [pool.submit(write, i) for i in range(20)]
+            for job in jobs:
+                job.result()
+            head = self.db.sync("x").head
+        self.assertEqual(sorted(revisions), list(range(1, 161)))
+        self.assertIn(b"GRUP0001", self.path.read_bytes())
+        with AgentStore(self.path) as db:
+            self.assertEqual(db.sync("x").head, head)
+            self.assertEqual({db.get(f"agent{i}").text for i in range(20) if i % 5}, {"step 9"})
+            again = db.write("7-3", [Entry("agent7", "step 3")])
+            self.assertIn(again.revision, revisions)
+
+    def test_torn_group_is_all_or_nothing(self):
+        with AgentStore(self.path) as db:
+            db.write("base", [Entry("base", "kept")])
+            start = self.path.stat().st_size
+            with ThreadPoolExecutor(8) as pool:
+                with self.queued():
+                    for i in range(8):
+                        pool.submit(db.write, f"w{i}", [Entry(f"g{i}", "grouped")])
+            data = self.path.read_bytes()
+        at = data.index(b"GRUP0001", start)
+        frame = at - 32
+        length = int.from_bytes(data[frame + 8:frame + 16], "little")
+        end = at + length + 8
+        first = int.from_bytes(data[frame:frame + 8], "little")
+        for cut in range(frame, end):
+            self.path.write_bytes(data[:cut])
+            with AgentStore(self.path) as db:
+                self.assertEqual(db.sync("x").head, first - 1)
+                self.assertEqual(db.get("base").text, "kept")
+        self.path.write_bytes(data[:end])
+        with AgentStore(self.path) as db:
+            self.assertGreater(db.sync("x").head, first)
+        for at in range(frame, end, 5):
+            self.path.write_bytes(data[:at] + bytes([data[at] ^ 1]) + data[at + 1:end])
+            with self.assertRaises(RuntimeError):
+                AgentStore(self.path)

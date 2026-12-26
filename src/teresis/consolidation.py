@@ -14,6 +14,7 @@ from .schema import CONSOLIDATION_TRIGGERS, _execute_schema
 
 _PEERS = 64
 _EDGE_LIMIT = 6
+_LINK_SCAN_LIMIT = 128
 _MAX_VECTOR_BYTES = 8192 * 4
 _MAX_CLAIM_CHARS = 2000
 _ELIGIBLE = "m.kind NOT IN ('candidate', 'blocked') AND m.source IS NOT ?"
@@ -123,12 +124,19 @@ def conflicts(store, scope, limit):
     scope_where, scope_params = store._scope_filter(scope, False)
     active_m, params_m = store._active_sql("m")
     active_p, params_p = store._active_sql("p")
-    rows = store._q(
-        "SELECT DISTINCT min(l.source, l.target), max(l.source, l.target) FROM consolidation_links l "
-        "JOIN memories m ON m.id=l.source JOIN memories p ON p.id=l.target AND p.scope=m.scope "
-        f"WHERE l.kind='conflict' AND {scope_where} AND {active_m} AND {active_p} ORDER BY 1, 2 LIMIT ?",
-        [*scope_params, *params_m, *params_p, limit],
-    )
+    with store._snapshot() as c:
+        # Without statistics SQLite can walk the entire scope for a handful of links.
+        # Include bridges in the probe so it stops after at most 129 links.
+        large = c.execute("SELECT 1 FROM consolidation_links LIMIT 1 OFFSET ?", (_LINK_SCAN_LIMIT,)).fetchone()
+        # Large graphs can start from the requested scope. Always join the target
+        # after the link to avoid enumerating every same-scope pair.
+        join = "JOIN" if large else "CROSS JOIN"
+        rows = c.execute(
+            "SELECT DISTINCT min(l.source, l.target), max(l.source, l.target) FROM consolidation_links l "
+            f"{join} memories m ON m.id=l.source CROSS JOIN memories p ON p.id=l.target AND p.scope=m.scope "
+            f"WHERE l.kind='conflict' AND {scope_where} AND {active_m} AND {active_p} ORDER BY 1, 2 LIMIT ?",
+            [*scope_params, *params_m, *params_p, limit],
+        ).fetchall()
     return [tuple(row) for row in rows]
 
 
@@ -140,13 +148,18 @@ def expand(store, scored, where, params, explain):
     paths = {}
     edges = {}
     with store._snapshot() as c:
+        # Look up at most five IDs first. Without ANALYZE, SQLite can otherwise
+        # scan the entire scope to check which anchors are visible.
         anchors = {row[0] for row in c.execute(
-            f"SELECT m.id FROM memories m WHERE m.id IN ({','.join('?' * len(head))}) AND {where}",
+            f"WITH head(id) AS (VALUES {','.join('(?)' for _ in head)}) "
+            f"SELECT m.id FROM head CROSS JOIN memories m ON m.id=head.id WHERE {where}",
             [*(m.id for m in head), *params],
         )}
 
         def neighbours(mid):
             if mid not in edges:
+                # Read bridge IDs before looking up peer memories. Without ANALYZE, SQLite can otherwise
+                # scan the whole scope for each neighbour query.
                 edges[mid] = c.execute(
                     "WITH peers AS ("
                     " SELECT target AS id, strength FROM consolidation_links WHERE source=? AND kind='bridge'"
@@ -155,7 +168,8 @@ def expand(store, scored, where, params, explain):
                     " AND m.scope=(SELECT scope FROM memories WHERE id=?)"
                     f" AND {where} ORDER BY l.strength DESC, l.source LIMIT {_EDGE_LIMIT})"
                     ") SELECT m.*, max(peers.strength) AS bridge_strength"
-                    " FROM peers JOIN memories m ON m.id=peers.id JOIN memories a ON a.id=? AND a.scope=m.scope"
+                    " FROM peers CROSS JOIN memories m ON m.id=peers.id"
+                    " JOIN memories a ON a.id=? AND a.scope=m.scope"
                     f" WHERE {where} GROUP BY m.id ORDER BY bridge_strength DESC, m.rowid LIMIT {_EDGE_LIMIT}",
                     [mid, mid, mid, *params, mid, *params],
                 ).fetchall()
