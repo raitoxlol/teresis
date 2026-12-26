@@ -69,6 +69,46 @@ class IncrementalIndexTests(unittest.TestCase):
         writer.remember("Orchid tray for the new cuttings", scope="user", key="cuttings")
         check()
 
+    def test_empty_scope_skips_global_postings_until_visible_rows_change(self):
+        writer = self.open()
+        writer.remember("simple hidden note", scope="project/b")
+
+        def recall():
+            return self.s.recall("simple note", scope="project/a", inherit=False, touch=False, explain=True)
+
+        def check_empty():
+            statements = []
+            self.s._conn.set_trace_callback(statements.append)
+            try:
+                self.assertEqual(recall(), [])
+            finally:
+                self.s._conn.set_trace_callback(None)
+            self.assertFalse([sql for sql in statements if " MATCH " in sql.upper()])
+
+        check_empty()
+        check_empty()
+        visible = writer.remember("simple visible note", scope="project/a", ttl_days=1)
+        hit, = recall()
+        self.assertEqual(hit.id, visible.id)
+        self.now += 86_400
+        check_empty()
+        self.now -= 86_400
+        restored, = recall()
+        self.assertEqual((restored.id, restored.score, restored.why), (hit.id, hit.score, hit.why))
+
+    def test_empty_scope_does_not_hide_uncommitted_writes(self):
+        def ids():
+            return [m.id for m in self.s.recall("simple", scope="project/a", inherit=False, touch=False)]
+
+        self.assertEqual(ids(), [])
+        with self.assertRaises(RuntimeError), self.s.transaction():
+            note = self.s.remember("simple temporary note", scope="project/a")
+            self.assertEqual(ids(), [note.id])
+            raise RuntimeError("roll back")
+        self.assertEqual(ids(), [])
+        note = self.s.remember("simple permanent note", scope="project/a")
+        self.assertEqual(ids(), [note.id])
+
     def test_reader_rechecks_replaced_rowid_and_rebuilds_after_missing_window(self):
         writer = self.open()
         for i in range(24):

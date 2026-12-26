@@ -2387,6 +2387,8 @@ class MemoryStore:
             if w.fts > 0 and (fq := T.fts_query(query)):
                 idx = self._get_scope_index(base_where, base_params)
                 if idx is not None:
+                    if not idx.total:
+                        return []  # Only the lexical pass is empty. Native and vector recall still run.
                     fts_ch, cos_ch, phrase_ch, rm3_ch = self._lexical_scores(fq, query, idx, n)
                     if fts_ch:
                         channels["fts"] = fts_ch
@@ -2651,6 +2653,9 @@ class MemoryStore:
         else:
             total = cached[0][0]
             self._stats_cache.move_to_end(slot)
+        if total == 0:
+            # None would search global postings. Keep this empty index local to the snapshot.
+            return _classical.ScopeIndex()
         if total < 20 or total > _classical._INDEX_MAX_ROWS:
             return None
         idx = _classical.ScopeIndex()
