@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -14,6 +15,11 @@ def add_parser(sub):
     options.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
     parser = sub.add_parser("mmap", parents=[options], help="use the optional C++ mmap v1 store (not SQLite)")
     actions = parser.add_subparsers(dest="mmap_cmd", required=True)
+    migrate = actions.add_parser("migrate", parents=[options],
+                                 help="copy current fact text and keys from one SQLite scope into a new file")
+    migrate.add_argument("--from-sqlite", type=Path, required=True, metavar="SOURCE.db")
+    migrate.add_argument("--scope", required=True, help="exact scope, no inherited facts")
+    migrate.add_argument("--dry-run", action="store_true", help="validate without creating a native file")
     remember = actions.add_parser("remember", parents=[options], help="save text to the mmap file")
     remember.add_argument("content")
     remember.add_argument("--key", default="", help="supersede the previous record with this key")
@@ -34,6 +40,7 @@ def add_parser(sub):
     resume.add_argument("--limit", type=_id, default=10000, help="fail above this many steps (default 10000)")
     recall = actions.add_parser("recall", parents=[options], help="search the mmap file by text")
     recall.add_argument("query")
+    recall.add_argument("--typos", action="store_true", help="try ASCII trigram matches on a lexical miss")
     recall.add_argument("-k", type=int, default=5, help="maximum matches (default 5)")
     actions.add_parser("serve", parents=[options], help="run the MCP server on stdio for one agent; agents sharing "
                        "the file correct each other (embeddings from TERESIS_EMBED)")
@@ -73,11 +80,21 @@ def _resume(store, args):
 
 def run(args):
     try:
-        from .mmap_store import Evidence, MmapStore, Relation
-
         path = args.db if args.db is not None else os.environ.get("TERESIS_MMAP_DB")
         if not path or not path.strip():
             raise ValueError("specify a .teresis file with --db or TERESIS_MMAP_DB")
+        if args.mmap_cmd == "migrate":
+            from .mmap_migrate import migrate_facts
+
+            result = migrate_facts(args.from_sqlite, Path(path), args.scope, dry_run=args.dry_run)
+            action = "eligible" if args.dry_run else "copied and verified"
+            print(json.dumps(result) if args.json else
+                  f"{result['facts']} facts {action} (text and keys only). "
+                  f"{result['other_live_records']} other live records excluded. SQLite remains unchanged.")
+            return 0
+
+        from .mmap_store import Evidence, MmapStore, Relation
+
         if args.mmap_cmd == "recall" and not 0 < args.k <= sys.maxsize:
             raise ValueError("-k must be a positive integer no larger than the platform limit")
         if args.mmap_cmd not in ("remember", "serve") and not Path(path).exists():
@@ -101,8 +118,9 @@ def run(args):
             elif args.mmap_cmd == "resume":
                 result, lines = _resume(store, args)
             elif args.mmap_cmd == "recall":
+                hits = store.recall(args.query, k=args.k) if args.typos else store.hybrid(args.query, k=args.k)
                 result = [{"id": h.id, "score": h.score, "content": store.get(h.id).content}
-                          for h in store.hybrid(args.query, k=args.k)]
+                          for h in hits]
                 lines = [f"{hit['id']}\t{hit['content']}" for hit in result]
             elif args.mmap_cmd == "stats":
                 result = {"records": len(store), "quarantined_bytes": store.quarantined_bytes}
@@ -112,7 +130,7 @@ def run(args):
                     raise RuntimeError(".teresis store is read-only after quarantine")
                 store.checkpoint()
                 result, lines = {"status": "checkpointed"}, ["checkpointed"]
-    except (ImportError, IndexError, OSError, ValueError, RuntimeError) as exc:
+    except (ImportError, IndexError, OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
         print(f"teresis mmap: {exc}", file=sys.stderr)
         return 1
     if args.json:

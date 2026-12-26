@@ -110,6 +110,18 @@ class MmapStore:
         """Fuse native lexical scores with MaxSim; included stale hits lose rank."""
         return self._open().hybrid(text, query, k, include_stale=include_stale)
 
+    def recall(self, text: str, k: int = 5) -> list[Hit]:
+        """Try lexical search, then match half the distinct ASCII trigrams on a miss."""
+        from .text import trigram_query
+
+        hits = self.hybrid(text, k=k)
+        if hits or not k:
+            return hits
+        query = trigram_query(text, max_grams=24)
+        if not query or not query.isascii():
+            return []
+        return self._open().trigram_search([g[1:-1] for g in query.split(" OR ")], k)
+
     def context(self, content: str, session: str, *, key: str = "", replaces: int = 0) -> str:
         """Prefix content with up to two active preceding turns before encoding."""
         return self._open().context(content, session, key=key, replaces=replaces)

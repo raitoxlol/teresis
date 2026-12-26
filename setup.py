@@ -18,7 +18,7 @@ if build_mmap():
         ["native/engine.cpp", "native/python.cpp", "native/agent/store.cpp", "native/agent/model.cpp",
          "native/agent/python.cpp"],
         depends=[
-            "native/engine.h", "native/kernels.h", "native/experimental/snapshots.h",
+            "native/engine.h", "native/kernels.h", "native/trigrams.h", "native/experimental/snapshots.h",
             "native/agent/store.h", "native/agent/ranking.h", "native/agent/journal.h",
             "native/agent/checkpoint.h", "native/agent/work.h", "native/agent/image.h",
             "native/agent/index.h", "native/agent/model.h", "native/agent/unicode.h",

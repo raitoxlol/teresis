@@ -84,6 +84,7 @@ public:
                 bool infer = false);
     Node get(Id id) const;
     std::vector<Node> get_many(std::span<const Id> ids) const;
+    std::vector<Hit> trigram_search(const std::vector<std::string>& grams, std::size_t k) const;
     std::vector<Hit> search(const Vectors& query, std::size_t k, bool include_stale = false) const;
     std::vector<Hit> search_view(VectorView query, std::size_t k, bool include_stale = false) const;
     std::vector<Hit> hybrid(const std::string& text, const Vectors& query, std::size_t k,

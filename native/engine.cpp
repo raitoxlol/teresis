@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "trigrams.h"
 #include "kernels.h"
 #include "agent/ranking.h"
 
@@ -4293,6 +4294,30 @@ Node Engine::get_locked(Id id) const {
     const auto& r = s.tail(id);
     return {id, std::string(s.map.data + r.text_offset, r.text_size),
             std::string(s.map.data + r.key_offset, r.key_size), r.superseded_by, r.stale_hops};
+}
+
+std::vector<Hit> Engine::trigram_search(const std::vector<std::string>& grams, std::size_t k) const {
+    if (!k || grams.empty()) return {};
+    const AsciiTrigrams query(grams);
+    auto& s = *impl_;
+    Impl::Access access(s);
+    std::vector<Hit> hits;
+    const auto count = s.record_count();
+    for (Id id = 1; id <= count; ++id) {
+        if (!s.visible(id, false)) continue;
+        const auto votes = static_cast<std::size_t>(std::popcount(query.matches(s.content(id))));
+        if (2 * votes < grams.size()) continue;
+        Hit hit{id, static_cast<float>(votes) / grams.size()};
+        if (hits.size() == k) {
+            if (!lexical_order(hit, hits.front())) continue;
+            std::pop_heap(hits.begin(), hits.end(), lexical_order);
+            hits.pop_back();
+        }
+        hits.push_back(hit);
+        std::push_heap(hits.begin(), hits.end(), lexical_order);
+    }
+    std::sort_heap(hits.begin(), hits.end(), lexical_order);
+    return hits;
 }
 
 std::vector<Hit> Engine::search(const Vectors& query, std::size_t k, bool include_stale) const {

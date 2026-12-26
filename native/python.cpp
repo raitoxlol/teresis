@@ -3,7 +3,9 @@
 #include <pybind11/stl.h>
 
 #include "engine.h"
+#include "trigrams.h"
 
+#include <bit>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -211,6 +213,26 @@ void bind_agent(py::module_&);
 
 PYBIND11_MODULE(_mmap_native, module) {
     bind_agent(module);
+    // Build missing vote columns together in one pass over already scoped rows.
+    module.def("_trigram_columns", [](const py::list& rows, const std::vector<std::string>& grams) {
+        const AsciiTrigrams query(grams);
+        std::vector<std::string> columns(grams.size(), std::string(rows.size(), '\0'));
+        std::size_t row = 0;
+        for (const auto& item : rows) {
+            if (!PyTuple_Check(item.ptr()) || row >= columns.front().size()) throw py::value_error("invalid row");
+            const auto pair = py::reinterpret_borrow<py::tuple>(item);
+            if (pair.size() != 2) throw py::value_error("expected a row and its text");
+            auto bits = query.matches(as_string_view(pair[1], "content"));
+            while (bits) {
+                columns[std::countr_zero(bits)][row] = 1;
+                bits &= bits - 1;
+            }
+            ++row;
+        }
+        py::list result;
+        for (const auto& column : columns) result.append(py::bytes(column));
+        return result;
+    });
     py::enum_<Relation>(module, "Relation")
         .value("SUPPORTS", Relation::supports)
         .value("CONTRADICTS", Relation::contradicts)
@@ -275,6 +297,7 @@ PYBIND11_MODULE(_mmap_native, module) {
              py::arg("content"), py::arg("vectors") = py::tuple(),
              py::kw_only(), py::arg("key") = "", py::arg("replaces") = Id{0},
              py::arg("evidence") = py::tuple(), py::arg("session") = "", py::arg("infer") = false)
+        .def("trigram_search", &Engine::trigram_search, py::arg("grams"), py::arg("k"), Release{})
         .def("get", &Engine::get, py::arg("id"), Release{})
         .def("get_many", [](const Engine& engine, const std::vector<Id>& ids) {
             return engine.get_many(ids);

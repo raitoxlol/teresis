@@ -6,8 +6,41 @@ acknowledged corrections and guarded publication, see [Agent memory](agent-engin
 The opt-in C++20 mmap v1 engine runs on Linux and Apple Silicon. It stores
 text, vectors and graph edges in one `.teresis` file, without a background
 worker, model or network access. SQLite remains the default for
-`teresis.MemoryStore`, normal CLI commands, Studio, MCP and Hermes. A
-`.teresis` file is not a SQLite database or a migration format.
+`teresis.MemoryStore`, normal CLI commands, Studio, MCP and Hermes. Native
+installs can accelerate ASCII typo matching on scoped SQLite reads. The
+same visibility rules, ranking and database format apply.
+
+## Try one scope in a separate native file
+
+As the database owner, check the scope first. Use a private directory and
+a new filename. The first command only checks eligibility. The second
+creates a snapshot, reopens it and verifies every fact and key.
+
+```sh
+teresis mmap migrate --from-sqlite memory.db --scope project/atlas --db atlas.teresis --dry-run
+teresis mmap migrate --from-sqlite memory.db --scope project/atlas --db atlas.teresis
+teresis mmap recall "ticket abc12345" --db atlas.teresis --typos
+```
+
+Only current fact text and keys in the exact scope move to the snapshot.
+Native IDs start at 1. Parent and child scopes, history, tags, other metadata,
+embeddings, episodes, relations and client grants stay in SQLite. An active
+fact with a future expiry blocks the copy because the file cannot enforce
+that deadline. Duplicate live keys, profile references, detected secrets and
+unsafe instructions also stop the copy.
+
+**Anyone with access to the new file can read every copied fact.** Keep it
+within one trust boundary. Changes and deletions on either side stay there.
+Keep the original database for Hermes and recovery. To abandon the trial,
+stop using the new file and remove it once any new writes are accounted for.
+
+`--typos` tries an ASCII scan when lexical search returns nothing. It looks
+for half or more of the first 24 distinct three-character fragments, skips
+superseded and stale records, and can return approximate matches. This can
+scan the entire file. Python callers can use `MmapStore.recall(text, k=5)`.
+The default native `hybrid` method keeps its existing behavior.
+Use [the comparison script](../bench/native_migration.py) to measure both
+paths on generated data and check the order of scoped results.
 
 ## Briefings: memory that takes things back
 
