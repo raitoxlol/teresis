@@ -243,7 +243,8 @@ def _import_record(d: dict) -> dict:
     out["importance"] = min(1.0, max(0.0, number("importance", default=0.5)))
     out["access_count"] = number("access_count", default=0, integer=True)
     out["created_at"] = number("created_at", required=True)
-    for field in ("updated_at", "accessed_at", "expires_at", "superseded_at", "deleted_at"):
+    out["updated_at"] = number("updated_at", default=out["created_at"])
+    for field in ("accessed_at", "expires_at", "superseded_at", "deleted_at"):
         if field in d:
             out[field] = number(field)
     return out
@@ -4682,10 +4683,7 @@ class MemoryStore:
                     if _record_matches_revisions(d, t_revs, t_rbounds, t_fallback) \
                             or _record_matches_revisions(redacted, t_revs, t_rbounds, t_fallback):
                         continue  # matches a deleted current or bounded legacy revision
-                    try:
-                        upd = float(d.get("updated_at") or d.get("created_at") or 0)
-                    except (TypeError, ValueError):
-                        upd = 0.0
+                    upd = d["updated_at"]
                     rscope = str(d.get("scope") or "global").strip("/") or "global"
                     t_cut = _cutoff_for_scope(t_cuts, rscope)
                     if t_cut is not None and (t_scope is None or rscope in _tomb_scopes(t_scope)):
@@ -4737,7 +4735,7 @@ class MemoryStore:
                         d["id"], d["scope"], d.get("kind", "fact"), d.get("key"), d["content"],
                         " ".join(tags) if isinstance(tags, list) else tags, json.dumps(d.get("meta") or {}),
                         d.get("source"), d.get("importance", 0.5), int(bool(d.get("pinned"))),
-                        T.content_hash(d["content"]), d["created_at"], d.get("updated_at", d["created_at"]),
+                        T.content_hash(d["content"]), d["created_at"], d["updated_at"],
                         d.get("accessed_at"), d.get("access_count", 0), d.get("expires_at"),
                         d.get("superseded_by"), d.get("superseded_at"), d.get("deleted_at"),
                     ],

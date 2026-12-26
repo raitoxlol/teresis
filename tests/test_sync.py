@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from itertools import permutations
 from pathlib import Path
 
 from teresis import MemoryStore
@@ -87,6 +88,99 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(len(history), 2)
         active = [m for m in history if m.superseded_by is None]
         self.assertEqual(active[0].content, "Editor is Neovim")
+
+    def test_competing_keys_preserve_both_histories_in_either_order(self):
+        # The two machines independently chose the same key. One missed an
+        # edit before the two started exchanging records.
+        for left_time, right_time in ((10, 20), (20, 10), (10, 10)):
+            key = f"limit.{left_time}.{right_time}"
+            left = dict(id=key + "a", scope="team", key=key, content="Retry up to 3 times", created_at=left_time)
+            right = dict(id=key + "b", scope="team", key=key, content="Retry up to 4 times", created_at=right_time)
+            winner, loser = (left, right) if left_time >= right_time else (right, left)
+            for db, first, second in ((self.a, left, right), (self.b, right, left)):
+                with self.subTest(key=key, first=first["id"]):
+                    S.merge(db, [first])
+                    before = list(db.export())
+                    plan = S.merge(db, [second], dry_run=True)
+                    self.assertEqual(list(db.export()), before)
+                    self.assertEqual(S.merge(db, [second]), plan)
+                    self.assertEqual((plan["inserted"], plan["superseded"]), (1, 1))
+                    rows = db.history(scope="team", key=key)
+                    self.assertEqual({r.id: r.superseded_by for r in rows},
+                                     {loser["id"]: winner["id"], winner["id"]: None})
+                    self.assertEqual(db.get(loser["id"]).superseded_at, winner["created_at"])
+                    before = list(db.export())
+                    self.assertEqual(S.merge(db, [left, right])["skipped"], 2)
+                    self.assertEqual(list(db.export()), before)
+
+    def test_batch_keeps_older_fact_as_history_and_preserves_other_scopes(self):
+        older = dict(id="before", scope="team", key="port", content="Use port 80", created_at=10)
+        newer = dict(id="after", scope="team", key="port", content="Use port 443", created_at=20)
+        other = dict(older, id="another", scope="archive")
+        for db, rows in ((self.a, [older, newer, other]), (self.b, [newer, older, other])):
+            plan = S.merge(db, rows, dry_run=True)
+            self.assertEqual(S.merge(db, rows), plan)
+            self.assertEqual((plan["inserted"], plan["superseded"]), (3, 1))
+            self.assertEqual([r.id for r in db.history("before")], ["before", "after"])
+            self.assertEqual([r.id for r in db.recall("", scope="team")], ["after"])
+            self.assertEqual([r.id for r in db.recall("", scope="team", as_of=15)], ["before"])
+            self.assertIsNone(db.get("another").superseded_by)
+
+    def test_null_update_time_uses_creation_time_on_restore_and_sync(self):
+        rows = [dict(id=str(i), scope="team", content=f"Note {i}", created_at=10, updated_at=stamp)
+                for i, stamp in enumerate((None, 0, 15))]
+        self.assertEqual(self.a.import_(rows), 3)
+        self.assertEqual(S.merge(self.b, rows)["inserted"], 3)
+        for db in (self.a, self.b):
+            self.assertEqual([db.get(str(i)).updated_at for i in range(3)], [10, 0, 15])
+
+    def test_intermediate_value_has_one_place_in_history_even_if_it_arrives_last(self):
+        rows = [dict(id=name, scope="team", key="color", content=f"Use {name}", created_at=when)
+                for when, name in enumerate(("red", "green", "blue"), 1)]
+        for batch in permutations(rows):
+            for separate in (True, False):
+                with self.subTest(order=[r["id"] for r in batch], separate=separate), \
+                        MemoryStore(":memory:", embedder=None) as db:
+                    for chunk in ([[r] for r in batch] if separate else [batch]):
+                        plan = S.merge(db, chunk, dry_run=True)
+                        self.assertEqual(S.merge(db, chunk), plan)
+                    for when, expected in enumerate(rows, 1):
+                        past = db.recall("", scope="team", as_of=when + 0.5)
+                        self.assertEqual([r.id for r in past], [expected["id"]])
+                    self.assertEqual([r.id for r in db.history("red")], ["red", "green", "blue"])
+
+    def test_late_peer_does_not_redirect_a_local_correction(self):
+        with MemoryStore(":memory:", clock=lambda: 10, embedder=None) as db:
+            old = db.remember("Use red", scope="team", key="color")
+            db.clock = lambda: 30
+            new = db.remember("Use blue", scope="team", key="color")
+            S.merge(db, [dict(id="green", scope="team", key="color", content="Use green", created_at=20)])
+            self.assertEqual(db.get(old.id).superseded_by, new.id)
+            self.assertEqual(db.get("green").superseded_by, new.id)
+
+    def test_peers_with_different_parts_of_a_history_converge_on_exchange(self):
+        rows = [dict(id=name, scope="team", key="color", content=f"Use {name}", created_at=when)
+                for when, name in enumerate(("red", "green", "blue", "pink", "gray"), 1)]
+        S.merge(self.a, rows[::2])
+        S.merge(self.b, rows[1:])
+        left, right = list(self.a.export()), list(self.b.export())
+        for db, peer in ((self.a, right), (self.b, left)):
+            plan = S.merge(db, peer, dry_run=True)
+            self.assertEqual(S.merge(db, peer), plan)
+            self.assertEqual([r.id for r in db.history("red")], [r["id"] for r in rows])
+            for when, expected in enumerate(rows, 1):
+                past = db.recall("", scope="team", as_of=when + 0.5)
+                self.assertEqual([r.id for r in past], [expected["id"]])
+
+    def test_relay_keeps_the_edit_time_distinct_from_when_a_peer_replaced_it(self):
+        rows = [dict(id=name, scope="team", key="color", content=f"Use {name}", created_at=when)
+                for when, name in enumerate(("red", "green", "blue", "pink"), 1)]
+        S.merge(self.a, [rows[0], rows[2]])
+        S.merge(self.b, rows[1:])
+        S.merge(self.a, self.b.export())
+        self.assertEqual(self.a.get("blue").updated_at, 3)
+        self.assertEqual(self.a.get("blue").superseded_at, 4)
+        self.assertEqual([r.id for r in self.a.recall("", scope="team", as_of=2.5)], ["green"])
 
     def test_dry_run_writes_nothing(self):
         self.b.remember("Atlas uses Postgres", scope="p")

@@ -440,6 +440,36 @@ def _row_meta(raw: Any) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+def _slot_order(row: sqlite3.Row | dict[str, Any]) -> tuple[float, str]:
+    # The same edit wins on both peers, even if their clocks agree.
+    return -float(row["updated_at"]), str(row["id"])
+
+
+def _order_peer_history(c: sqlite3.Connection, scope: str, key: str) -> None:
+    """Join competing edits to the same successor in time order after a late arrival."""
+    rows = c.execute(
+        "SELECT id, created_at, updated_at, superseded_by, superseded_at, meta, source FROM memories"
+        " WHERE scope=? AND key=? AND deleted_at IS NULL AND kind<>?", [scope, key, _prov.CANDIDATE_KIND])
+    chains: dict[tuple[str, float], list[sqlite3.Row]] = {}
+    for row in sorted(rows, key=_slot_order):
+        if _prov.requires_review(_row_meta(row["meta"]), row["source"]):
+            continue
+        # Local corrections advance updated_at when retiring their predecessor.
+        # Sync leaves each competing edit's timestamp intact and records the
+        # winning edit's time as the end of the losing edit's visible interval.
+        target = row["superseded_by"]
+        end = row["superseded_at"]
+        chain = chains.get((target, end))
+        if not chain or not (row["updated_at"] < end or row["created_at"] == row["updated_at"] == end):
+            chain = []
+        elif chain[-1]["id"] != target:
+            successor = chain[-1]
+            c.execute("UPDATE memories SET superseded_by=?, superseded_at=? WHERE id=?",
+                      [successor["id"], successor["updated_at"], row["id"]])
+        chain.append(row)
+        chains[row["id"], row["updated_at"]] = chain
+
+
 def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: bool = False) -> dict[str, int]:
     """Deterministic, idempotent merge. Newer ``updated_at`` wins; keyed slots supersede.
 
@@ -765,7 +795,11 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 if rec.get("superseded_by") and local["superseded_by"] is None \
                         and not successor_leads_back(rec["superseded_by"], rec["id"]):
                     changes.update(superseded_by=rec["superseded_by"], superseded_at=rec.get("superseded_at"))
-                    accepted = max(accepted, float(rec.get("superseded_at") or rec["updated_at"] or 0))
+                    # Relaying the same keyed edit must preserve its original
+                    # timestamp. Its successor's arrival is a separate event.
+                    if not (rec.get("key") and rec["key"] == local["key"] and rec["updated_at"] == accepted
+                            and rec["content"] == local["content"]):
+                        accepted = max(accepted, float(rec.get("superseded_at") or rec["updated_at"] or 0))
                 if rec.get("deleted_at") is not None and local["deleted_at"] is None:
                     changes["deleted_at"] = rec["deleted_at"]
                     accepted = max(accepted, float(rec["deleted_at"]))
@@ -866,8 +900,10 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             if not rec.get("id") or not rec.get("content"):
                 return None
             rec.setdefault("kind", "fact")
-            rec.setdefault("created_at", rec.get("updated_at") or store.clock())
-            rec.setdefault("updated_at", rec["created_at"])
+            if rec.get("created_at") is None:
+                rec["created_at"] = store.clock() if rec.get("updated_at") is None else rec["updated_at"]
+            if rec.get("updated_at") is None:
+                rec["updated_at"] = rec["created_at"]
             rec["scope"] = rscope
             if _BAD_SCOPE.search(rec["scope"]):
                 return None
@@ -912,6 +948,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 apply_existing(rec, local)
                 settle_review(rec, local)
         # Pass 2: new ids.
+        late: set[tuple[str, str]] = set()
         for rec in incoming:
             local = local_row(rec["id"])
             if local is not None:  # the same new id twice in one batch
@@ -923,15 +960,20 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                     and not _prov.requires_review(_row_meta(rec["meta"]), rec.get("source")) \
                     and rec.get("deleted_at") is None and not rec.get("superseded_by"):
                 # An in-place edit can move an id onto an already occupied key.
-                clash = min(key_members(rec["scope"], rec["key"]),
-                            key=lambda row: (-float(row["updated_at"] or 0), row["id"]), default=None)
-                if clash is not None and float(clash["updated_at"] or 0) >= float(rec["updated_at"] or 0):
-                    counts["skipped"] += 1
-                    continue
+                current = list(key_members(rec["scope"], rec["key"]))
+                clash = min(current, key=_slot_order, default=None)
                 if clash is not None:
+                    # Only fill in history behind one unambiguous current value.
+                    # A late edit cannot narrow a deletion cutoff or bypass a local approval.
+                    if float(clash["updated_at"]) >= float(rec["updated_at"]) and (
+                            len(current) > 1 or rec["id"] in stored or rec["id"] in peer_tombs
+                            or _prov.local_review(_row_meta(local_row(clash["id"])["meta"]))):
+                        counts["skipped"] += 1
+                        continue
                     counts["superseded"] += 1
-                    rec["superseded_by"] = None
-                    if dry_run:
+                    if _slot_order(clash) < _slot_order(rec):
+                        rec.update(superseded_by=clash["id"], superseded_at=clash["updated_at"])
+                    elif dry_run:
                         stage({**local_row(clash["id"]), "superseded_by": rec["id"],
                                "superseded_at": rec["updated_at"]})
                     else:
@@ -962,9 +1004,13 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                                   _row_meta(rec["meta"]), rec.get("source"), float(rec["updated_at"]))
             clear_written_cutoff(rec)
             settle_review(rec, None)
+            if rec.get("key") and rec.get("superseded_by"):
+                late.add((rec["scope"], rec["key"]))
             counts["inserted"] += 1
         # A tombstone or a covered proposal can supply the mark without an accepted row.
         if not dry_run:
+            for scope, key in late:
+                _order_peer_history(c, scope, key)
             for mid, scope in review_marks | {(mid, "") for mid in peer_tombs}:
                 row = local_row(mid)
                 if row is not None and (not scope or row["scope"] == scope):
