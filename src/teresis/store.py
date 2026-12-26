@@ -3443,14 +3443,25 @@ class MemoryStore:
         """Active keyed rows (not episodes or candidates) readable from ``scope``, newest first.
         Read-only: the packet builder checks past conversation against them (see ``stale``)."""
         active, aparams = self._active_sql("m")
-        scope_sql, sparams = self._scope_filter(scope, inherit, shadowed_user_keys=shadowed_user_keys)
-        rows = self._q(
-            "SELECT * FROM memories m WHERE m.kind NOT IN ('episode', 'candidate')"
-            " AND m.key IS NOT NULL AND m.key != ''"
-            f" AND {active} AND {scope_sql}"
-            " ORDER BY m.created_at DESC, m.id LIMIT ?",
-            [*aparams, *sparams, int(limit)],
-        )
+        scope_sql, scopes = self._scope_filter(scope, inherit)
+        select = ("SELECT m.* FROM memories m WHERE m.kind NOT IN ('episode', 'candidate')"
+                  f" AND m.key IS NOT NULL AND m.key != '' AND {active}")
+        # SQLite can merge ordered timeline ranges and stop at the packet limit.
+        # Keep one statement (one snapshot) and bound the compound query size.
+        limit = int(limit)
+        ranges = [(scope_sql, scopes)]
+        if 1 < len(scopes) <= 16 and limit > 0:
+            ranges = [("m.scope=?", [name]) for name in scopes]
+        parts, params = [], []
+        for predicate, names in ranges:
+            params.extend([*aparams, *names])
+            if "user" in names and shadowed_user_keys:
+                fallback, keys = self._shared_user_fallback_sql(shadowed_user_keys)
+                predicate += " AND " + fallback
+                params.extend(keys)
+            parts.append(select + " AND " + predicate)
+        sql = " UNION ALL ".join(parts)
+        rows = self._q(sql + " ORDER BY created_at DESC, id LIMIT ?", [*params, limit])
         return [Memory.from_row(r) for r in rows]
 
     def context(

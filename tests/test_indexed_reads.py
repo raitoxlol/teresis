@@ -49,6 +49,62 @@ class IndexedReads(unittest.TestCase):
                 finally:
                     s._conn.set_progress_handler(None, 0)
 
+    def test_keyed_facts_merge_inherited_scopes_before_limit(self):
+        s = self.s
+        s.import_({"id": f"r{i:04}", "scope": "project", "content": f"Reading {i}",
+                   "key": f"item.{i}", "created_at": i + 1} for i in range(3000))
+        s.import_({"id": mid, "scope": "project/a", "content": mid, "key": mid,
+                   "created_at": 3000, **attrs} for mid, attrs in (
+                       ("a", {}), ("b", {"scope": "global"}), ("c", {"scope": "user"}),
+                       ("d", {"kind": "episode"}), ("e", {"kind": "candidate"}),
+                       ("f", {"expires_at": 5000}), ("g", {"deleted_at": 4000}),
+                       ("h", {"superseded_by": "a"}), ("i", {"scope": "private"}),
+                       ("j", {"key": None}), ("k", {"scope": "user"})))
+
+        def read(limit):
+            return [m.id for m in s.keyed_facts(["project/a", "project", "user"], limit=limit,
+                                                shadowed_user_keys=["c"])]
+
+        expected = ["a", "b", "k", "r2999", "r2998"]
+        s._conn.set_progress_handler(lambda: 1, 10_000)
+        try:
+            self.assertEqual(read(5), expected)
+        finally:
+            s._conn.set_progress_handler(None, 0)
+        self.assertEqual(read(0), [])
+        self.assertEqual(read(-1)[:5], expected)
+        self.assertEqual([m.id for m in s.keyed_facts(["user"] + [f"s{i}" for i in range(16)],
+                                                     inherit=False, shadowed_user_keys=["c"])], ["k"])
+        s._conn.execute("DROP INDEX ix_mem_keyed_facts")
+        s._conn.execute("DROP INDEX ix_mem_timeline")
+        self.assertEqual(read(5), expected)
+
+    def test_keyed_facts_skip_unkeyed_conversation(self):
+        s = self.s
+        s.import_({"id": str(i), "scope": "project", "content": f"Conversation {i}",
+                   "kind": "episode", "created_at": i + 1} for i in range(3000))
+        s._conn.set_progress_handler(lambda: 1, 10_000)
+        try:
+            self.assertEqual(s.keyed_facts("project/a"), [])
+        finally:
+            s._conn.set_progress_handler(None, 0)
+
+    def test_keyed_facts_respect_peer_commits_and_outer_snapshot(self):
+        s = self.s
+        with MemoryStore(self.db, embedder=None, reranker=None, clock=s.clock) as writer:
+            def read():
+                return [m.content for m in s.keyed_facts("project/a", limit=1)]
+
+            with s._snapshot():
+                self.assertEqual(read(), [])
+                writer.set_block("status", "Ready", scope="project")
+                self.assertEqual(read(), [])
+            self.assertEqual(read(), ["Ready"])
+            with writer._write():
+                writer.set_block("status", "Shipped", scope="project")
+                self.assertEqual(read(), ["Ready"])
+            self.assertEqual(read(), ["Shipped"])
+
     def test_restricted_stats_skip_unreadable_rows(self):
         s = self.s
         s.import_({"id": str(i), "scope": "private", "content": f"Log {i}", "created_at": i + 1}
