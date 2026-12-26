@@ -693,6 +693,9 @@ class MemoryStore:
         return "\n".join([*(_secrets.redact_secrets(r[0])[0] for r in reversed(rows)), content])
 
     def _invalidate_episode_successors(self, c: sqlite3.Connection, ids: Iterable[str]) -> None:
+        # Vectors can outlive the embedder that created them.
+        if c.execute("SELECT 1 FROM vectors LIMIT 1").fetchone() is None:
+            return
         changed = False
         for mid in ids:
             row = c.execute(

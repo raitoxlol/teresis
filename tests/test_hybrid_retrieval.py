@@ -136,6 +136,22 @@ class HybridRetrieval(unittest.TestCase):
             with MemoryStore(path, embedder=self.encoder, reranker=None) as store:
                 self.assertEqual([m.id for m in store.recall("woodland", scope=scope, touch=False)], [staged])
 
+    def test_successor_invalidation_rechecks_vectors_with_embedder_disabled(self):
+        self.store.embedder = None
+        args = dict(kind="episode", meta={"session_id": "walk"})
+        original = self.store.remember("The trail starts near the bridge", **args).id
+        self.now += 1
+        successor = self.store.remember("The group stopped near a river", **args).id
+        with self.store.transaction() as c:
+            ids = iter([original])
+            self.store._invalidate_episode_successors(c, ids)
+            self.assertEqual(next(ids, None), original)
+
+            c.execute("INSERT INTO vectors(memory_id, model, vec) VALUES (?,?,?)",
+                      [successor, "offline", embed.pack([1.0, 0.0])])
+            self.store._invalidate_episode_successors(c, iter([original]))
+            self.assertIsNone(c.execute("SELECT 1 FROM vectors").fetchone())
+
     def test_branch_merge_invalidates_vectors_for_successors_of_a_retired_turn(self):
         scope = "project/woodland"
         args = dict(scope=scope, kind="episode", meta={"session_id": "walk"})
