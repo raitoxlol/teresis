@@ -2120,7 +2120,10 @@ class MemoryStore:
             scored = self._revise(scored, now, explain, stored_where, stored_params)
         scored = self._demote_corrected(scored)
         if w.mmr > 0:
-            scored = self._mmr(scored, w.mmr)
+            # Packing, rest and orphaned replies can all consume later picks.
+            prefix = (k > 0 and not budget_tokens and not unpacked and rest is None
+                      and not (w.neighbor > 0 and any(getattr(m, "_context_of", None) for m in scored)))
+            scored = self._mmr(scored, w.mmr, limit=k if prefix else None)
         if unpacked:
             return scored
         out = self._pack(scored, k, budget_tokens)
@@ -3254,25 +3257,29 @@ class MemoryStore:
         return head + tail
 
     @staticmethod
-    def _mmr(mems: list[Memory], penalty: float, pool: int = 100) -> list[Memory]:
+    def _mmr(mems: list[Memory], penalty: float, pool: int = 100, *, limit: int | None = None) -> list[Memory]:
         """Greedy maximal-marginal-relevance re-rank on term overlap (no embeddings needed)."""
-        head, tail = mems[:pool], mems[pool:]
+        head = mems[:pool]
         if not head:
             return mems
         top = head[0].score or 1.0
-        terms = [T.term_set(m.content) for m in head]
+        terms = None
         picked: list[int] = []
         left = set(range(len(head)))
         max_sim = [0.0] * len(head)  # similarity to the closest already-picked result
         while left:
             best = max(left, key=lambda i: (head[i].score or 0) - penalty * top * max_sim[i])
             picked.append(best)
+            if len(picked) == limit:
+                return [head[i] for i in picked]
+            if terms is None:
+                terms = [T.term_set(m.content) for m in head]
             left.discard(best)
             for i in left:
                 s = T.jaccard(terms[i], terms[best])
                 if s > max_sim[i]:
                     max_sim[i] = s
-        return [head[i] for i in picked] + tail
+        return [head[i] for i in picked] + mems[pool:]
 
     @staticmethod
     def _ordered_rows(c: sqlite3.Connection, scopes: Sequence[str], where: str, params: Sequence[Any], *,
