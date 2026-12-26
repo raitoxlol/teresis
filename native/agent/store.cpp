@@ -81,6 +81,11 @@ struct Pinned {
 struct Session {
     Revision receipt = 0;
     Keys seen;
+
+    // Only observe and ack can advance the receipt past the branch head.
+    // Both leave every observation current. Equality is unsafe: publish
+    // can invalidate a watched dependent at the very same revision.
+    bool known_current(const Branch& branch) const { return receipt > branch.head(); }
 };
 struct Packed {
     std::vector<std::int8_t> data;
@@ -554,7 +559,8 @@ struct Store::Impl {
         if (id) return record(id);
         return {0, key, {}, {}, 0};
     }
-    const Session& session(const std::string& branch, const std::string& agent, Session& scratch) const {
+    const Session& session(const std::string& branch, const std::string& agent, Session& scratch,
+                           const Branch* status_branch = nullptr) const {
         auto it = sessions.find({branch, agent});
         if (it != sessions.end()) return it->second;
         if (!image) return scratch;
@@ -564,6 +570,8 @@ struct Store::Impl {
         auto row = std::lower_bound(all.begin(), all.end(), wanted, [&](const auto& r, const auto& w) { return name(r) < w; });
         if (row == all.end() || name(*row) != wanted) return scratch;
         scratch.receipt = row->receipt;
+        // Only status can use a receipt alone. Mutations need the full key set.
+        if (status_branch && scratch.known_current(*status_branch)) return scratch;
         for (const auto& s : image->rows<Str>(Part::seen, row->seen, row->count))
             scratch.seen.emplace_hint(scratch.seen.end(), image->text(s), s.extra);
         return scratch;
@@ -576,6 +584,7 @@ struct Store::Impl {
     }
     Status status(const Branch& b, const Session& s) const {
         Status result{b.head(), s.receipt, {}};
+        if (s.known_current(b)) return result;
         for (const auto& [key, before] : s.seen) {
             Id now = visible(b, key, b.head());
             if (now == before) continue;
@@ -641,7 +650,7 @@ struct Store::Impl {
             }
             if (watching || guarded || c.op == "ack") {
                 name(c.session);
-                const bool changed = std::any_of(s.seen.begin(), s.seen.end(), [&](const auto& item) {
+                const bool changed = !s.known_current(b) && std::any_of(s.seen.begin(), s.seen.end(), [&](const auto& item) {
                     return visible(b, item.first, head) != item.second;
                 });
                 if (c.op == "ack") {
@@ -1521,7 +1530,8 @@ Status Store::status(const std::string& branch, const std::string& agent) {
     auto& s = *impl_;
     return s.reading([&] {
         Session scratch;
-        return s.status(s.branches.at(branch), s.session(branch, agent, scratch));
+        const auto& b = s.branches.at(branch);
+        return s.status(b, s.session(branch, agent, scratch, &b));
     }, true);
 }
 Record Store::get(const std::string& branch, const std::string& key, Revision rev) {
