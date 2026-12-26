@@ -107,6 +107,26 @@ class IdleConsolidationTests(unittest.TestCase):
             s.run_idle_consolidation(stop, idle, poll_s=0.001)
             self.assertEqual(s.consolidate_batch()["processed"], 0)
 
+    def test_expand_filters_peers_and_orders_tied_bridges_by_rowid(self):
+        from teresis import consolidation
+
+        with MemoryStore(":memory:", embedder=None, reranker=None) as s:
+            for mid in ("seed", "z", "b", "hidden", "other", "second"):
+                s.remember(f"Record {mid}", _capture_id=mid,
+                           scope="project/other" if mid == "other" else "project/test",
+                           kind="episode" if mid == "hidden" else "fact")
+            with s.transaction() as c:
+                c.executemany("INSERT INTO consolidation_links VALUES (?, ?, 'bridge', ?)", [
+                    ("seed", "b", 1), ("seed", "z", 0.5), ("z", "seed", 1),
+                    ("seed", "hidden", 1), ("other", "seed", 1), ("b", "second", 1),
+                ])
+            seed = s.get("seed")
+            seed.score = 1.0
+            result = consolidation.expand(s, [seed], "m.kind=?", ["fact"], True)
+            self.assertEqual([(m.id, m.score) for m in result],
+                             [("seed", 1.0), ("z", 0.52), ("b", 0.52), ("second", 0.39)])
+            self.assertEqual(result[-1].why["consolidation"], {"anchor": "seed", "hops": 2, "via": "b"})
+
     def test_feedback_is_bounded_and_zero_signal_decays(self):
         with MemoryStore(":memory:", embedder=None, reranker=None, adaptive_retrieval=True) as s:
             mem = s.get(s.remember("Test memory for explicit feedback").id)
