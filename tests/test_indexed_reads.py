@@ -49,6 +49,31 @@ class IndexedReads(unittest.TestCase):
                 finally:
                     s._conn.set_progress_handler(None, 0)
 
+    def test_restricted_stats_skip_unreadable_rows(self):
+        s = self.s
+        s.import_({"id": str(i), "scope": "private", "content": f"Log {i}", "created_at": i + 1}
+                  for i in range(3000))
+        s.import_({"id": mid, "scope": "shared", "content": mid, "created_at": 1, **attrs}
+                  for mid, attrs in (("current", {}), ("expired", {"expires_at": 100}),
+                                     ("old", {"superseded_by": "current"}), ("gone", {"deleted_at": 100})))
+        s._conn.set_progress_handler(lambda: 1, 10_000)
+        try:
+            stats = s.stats(lambda scope: scope == "shared")
+            self.assertEqual(s.stats(lambda scope: False)["total"], 0)
+        finally:
+            s._conn.set_progress_handler(None, 0)
+        self.assertEqual(stats["scopes"], {"shared": 2})
+        self.assertEqual([stats[k] for k in ("total", "active", "deleted", "superseded")], [4, 1, 1, 1])
+        s._conn.execute("DROP INDEX ix_mem_hash")
+        self.assertEqual(s.stats(lambda scope: scope == "shared"), stats)
+
+    def test_restricted_stats_keep_scopes_past_the_seek_limit(self):
+        self.s.import_({"id": str(i), "scope": f"s{i:03}", "content": f"Log {i}", "created_at": i + 1}
+                       for i in range(513))
+        stats = self.s.stats(lambda scope: scope in ("s000", "s512"))
+        self.assertEqual(stats["total"], 2)
+        self.assertEqual(stats["scopes"], {"s000": 1, "s512": 1})
+
     def test_older_database_is_readable_during_index_install_and_on_reopen(self):
         hit = self.s.remember("Dolphin survey").id
         self.s.close()

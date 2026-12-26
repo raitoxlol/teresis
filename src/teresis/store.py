@@ -3248,6 +3248,10 @@ class MemoryStore:
         # Older stores may lack the ordering index.
         if not c.execute("SELECT 1 FROM sqlite_master WHERE name='ix_mem_browse'").fetchone():
             return None
+        return MemoryStore._stored_scopes(c, cap)
+
+    @staticmethod
+    def _stored_scopes(c: sqlite3.Connection, cap: int) -> list[str] | None:
         # Seek past each entire scope via ix_mem_hash. Keep the stored names
         # verbatim, including empty strings and leading/trailing slashes.
         scopes = []
@@ -4252,15 +4256,33 @@ class MemoryStore:
 
     def stats(self, allowed: Callable[[str], bool] | None = None) -> dict[str, Any]:
         """Store totals. With ``allowed`` (a scope predicate) every count covers only readable scopes."""
+        with self._snapshot() as c:
+            return self._stats(c, allowed)
+
+    def _stats(self, c: sqlite3.Connection, allowed: Callable[[str], bool] | None) -> dict[str, Any]:
         now = self.clock()
+        # Skip whole unreadable scopes before fetching memory rows. Bound the
+        # index seeks and SQL parameters, falling back to filtering groups.
+        stored = None
+        where = ""
+        params: list[Any] = [now]
+        if allowed is not None and c.execute("SELECT 1 FROM sqlite_master WHERE name='ix_mem_hash'").fetchone():
+            stored = self._stored_scopes(c, 512)
+            if stored is not None:
+                readable = [scope for scope in stored if allowed(scope)]
+                if not readable:
+                    where = " WHERE 0"
+                elif len(readable) < len(stored):
+                    where = " WHERE scope IN (" + ",".join("?" * len(readable)) + ")"
+                    params.extend(readable)
         rows = self._q(
             "SELECT scope, count(*) total,"
             " sum(superseded_by IS NULL AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)) active,"
             " sum(superseded_by IS NOT NULL) superseded, sum(deleted_at IS NOT NULL) deleted,"
-            " sum(superseded_by IS NULL AND deleted_at IS NULL) live FROM memories GROUP BY scope",
-            [now],
+            f" sum(superseded_by IS NULL AND deleted_at IS NULL) live FROM memories{where} GROUP BY scope",
+            params,
         )
-        if allowed is not None:
+        if allowed is not None and stored is None:
             rows = [r for r in rows if allowed(r["scope"])]
         row = {k: sum(int(r[k] or 0) for r in rows) for k in ("total", "active", "superseded", "deleted")}
         scopes = sorted(((r["scope"], int(r["live"] or 0)) for r in rows if r["live"]), key=lambda x: -x[1])[:50]
