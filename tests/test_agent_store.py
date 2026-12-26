@@ -433,6 +433,43 @@ class StoreTests(unittest.TestCase):
         self.assertEqual([h.key for h in self.open("grandchild").suggest("a")], ["b", "derived"])
         self.assertEqual([h.key for h in db.suggest("a")], ["c"])
 
+    def test_scope_ranking_skips_cue_and_exact_companions_across_snapshots(self):
+        db = self.store
+        names = ["p/" + c for c in "abcdef"]
+        db.write("seed", [Entry(k, k) for k in names])
+        db.work("older", "a", names[2:], version=1)
+        db.work("pair", "b", names[:2], version=2)
+        fork = db.fork("fork", "child")
+        child = self.open("child")
+        child.work("local", "c", names[4:], version=fork.revision)
+
+        def hints(store, key, k=3, at=0):
+            return [(h.key, h.id, h.latest, h.support, h.depth, h.exact, h.weight)
+                    for h in store.suggest(key, k=k, at=at)]
+
+        self.assertEqual(hints(db, "p/new", 1), [("p/a", 1, 3, 1, 1, False, .5)])
+        expected = [("p/b", 2, 3, 1, 1, True, 1.0),
+                    ("p/c", 3, 2, 1, 1, False, .125),
+                    ("p/d", 4, 2, 1, 1, False, .125)]
+        self.assertEqual(hints(db, "p/a"), expected)
+        self.assertEqual(hints(db, "p/b")[1:], expected[1:])
+        self.assertEqual(hints(child, "p/a")[1][0], "p/e")
+        db.branch = "child"
+        self.assertEqual(hints(db, "p/a"), hints(child, "p/a"))
+        db.branch = "main"
+        self.assertEqual(hints(child, "p/a", at=4), expected)
+        self.assertEqual(hints(db, "p/a"), expected)
+        self.open().write("drop", [Entry("p/c", erase=True)])
+        self.assertEqual([h[0] for h in hints(db, "p/a")], ["p/b", "p/d", "p/e"])
+        self.assertEqual(hints(db, "p/a", at=5), expected)
+        with ThreadPoolExecutor(4) as pool:
+            views = [5, 6] * 50
+            reads = pool.map(lambda at: hints(db, "p/a", at=at), views)
+            for at, rows in zip(views, reads):
+                self.assertEqual(rows[1][0], "p/c" if at == 5 else "p/d")
+        self.assertTrue(db.index())
+        self.assertEqual(hints(self.open(), "p/a", at=5), expected)
+
     def test_work_matches_independent_history_scan(self):
         rng = random.Random(139)
         keys = [f"{i%3}/{i%7}/{i}" for i in range(48)]
@@ -464,8 +501,9 @@ class StoreTests(unittest.TestCase):
             group = rng.sample(keys, rng.randint(1, 9))
             head = db.work(str(i), "reader", group, version=head).revision
             history.append((head, group))
-            key, k = rng.choice(keys+["0/3/new", "cold"]), rng.randrange(20)
-            self.assertEqual([h.key for h in db.suggest(key, k=k)], reference(key)[:k])
+            for key in [rng.choice(keys), "0/3/new", "cold", "0/3/another"]:
+                k = rng.choice([0, 1, 5, 12, 32, 33, 50])
+                self.assertEqual([h.key for h in db.suggest(key, k=k)], reference(key)[:k])
             if i == 50:
                 db.compact(keep_revisions=17)
                 history = history[-17:]

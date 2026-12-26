@@ -39,11 +39,19 @@ against the requested live view until enough survive. Unrelated work in
 another branch contributes neither weight nor age. A new key can still
 use enclosing scopes. Root-level suggestions can be weak.
 
+Different keys can share a scope ranking at the same branch and revision.
+By the time a query reaches a scope, it has returned every live companion
+that voted alongside the cue. Removing the cue from the divisor only
+affects those companions, so the remaining weights are independent of the
+cue. For up to 32 requested suggestions, the store keeps up to 64 recent
+scope rankings in memory. Each has one extra slot to cover the cue itself.
+
 The implementation stores one copy of the member IDs per event plus
-stream offsets and an identity dictionary. Query cost depends on all
-visited stream memberships. A rare key with few neighbors may reach the
-whole project, including invisible events that must be skipped. Working
-memory is proportional to distinct candidates at the current level.
+stream offsets and an identity dictionary. On a cache miss, query cost
+depends on all visited stream memberships. A rare key with few neighbors
+may reach the whole project, including invisible events that must be
+skipped. Working memory includes distinct candidates and a table sized
+by the smaller of the scope's event count and the total learned identities.
 Compaction drops events older than the floor. It rebuilds retained work
 from the same read receipts and preserves identity across edits. A
 suggestion cannot authorize publication or create an evidence edge.

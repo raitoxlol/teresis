@@ -1789,7 +1789,7 @@ std::vector<Suggestion> Store::suggest(const std::string& branch, const std::str
             return now && s.identity(s.ordinal(now)) == identity;
         };
         std::vector<Suggestion> out;
-        for (auto h : s.work.predict(key, id ? s.identity(s.ordinal(id)) : 0, k, inherited, live)) {
+        for (auto h : s.work.predict(key, id ? s.identity(s.ordinal(id)) : 0, k, b.number, at, inherited, live)) {
             const auto& item = s.work_keys.at(h.identity);
             out.push_back({item, visible(item), h.latest, h.support, h.depth, h.exact, h.weight});
         }
