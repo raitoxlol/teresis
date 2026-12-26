@@ -165,6 +165,21 @@ class RelationStoreAndPacketTests(unittest.TestCase):
         self.assertEqual(store.relations("project/b"), [])
         self.assertEqual(len(store.relations("project/a")), 1)
 
+    def test_graph_only_merges_authorized_scopes(self):
+        from teresis.mcp import Server
+
+        store = self.store()
+        self.remember(store, "Alina owns Private", scope="project/y")
+        self.remember(store, "Alina owns Parent", scope="project")
+        first = self.remember(store, "Alina owns Atlas", scope=SCOPE)
+        second = self.remember(store, "Alina owns Beacon", scope="global")
+        server = Server(store, default_scope=SCOPE, scope_guard=lambda sc: sc in (SCOPE, "global"))
+        _, result = server.call_tool("memory_graph", {"scope": SCOPE})
+        self.assertEqual([r["evidence_id"] for r in result["relations"]], [first, second])
+        self.assertEqual(store.relations([], inherit=False), [])
+        many = [SCOPE, "global"] + [f"other/{i}" for i in range(520)]
+        self.assertEqual(store.relations(many, inherit=False, predicates=["owns"]), result["relations"])
+
     def test_packet_cap_budget_and_determinism(self):
         store = self.store()
         ids = [

@@ -4039,16 +4039,25 @@ class MemoryStore:
         limit = max(0, min(1000, int(limit)))
         if not limit:
             return []
-        where, params = self._relation_sql(scope, inherit, predicates)
+        where, params = self._relation_sql(None, False, predicates)
         if not where:
             return []
+        scope_sql, scopes = self._scope_filter(scope, inherit)
+        select = (
+            "SELECT r.id, r.scope, r.subject, r.predicate, r.object, r.evidence_id, r.origin, r.created_at"
+            f" FROM relations r JOIN memories m ON m.id=r.evidence_id WHERE {where}"
+        )
+        # SQLite can merge ordered index walks and stop at LIMIT. The scope filter
+        # deduplicates overlapping chains and the join requires r.scope=m.scope.
+        # Keep large lists within SQLite's compound SELECT and parameter limits.
+        if 1 <= len(scopes) <= 16:
+            sql = " UNION ALL ".join([select + " AND r.scope=? AND r.subject IS NOT NULL"] * len(scopes))
+            args = [value for name in scopes for value in (*params, name)]
+        else:
+            sql = f"{select} AND {scope_sql}"
+            args = [*params, *scopes]
         try:
-            rows = self._q(
-                "SELECT r.id, r.scope, r.subject, r.predicate, r.object, r.evidence_id, r.origin, r.created_at"
-                f" FROM relations r JOIN memories m ON m.id=r.evidence_id WHERE {where}"
-                " ORDER BY r.predicate, r.subject, r.object, r.evidence_id LIMIT ?",
-                [*params, limit],
-            )
+            rows = self._q(sql + " ORDER BY predicate, subject, object, evidence_id LIMIT ?", [*args, limit])
         except sqlite3.OperationalError as exc:
             if "no such table" in str(exc).lower() and "relations" in str(exc).lower():
                 return []  # a read-only store opened before the relations migration can still serve recall

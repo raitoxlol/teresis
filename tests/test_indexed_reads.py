@@ -96,6 +96,23 @@ class IndexedReads(unittest.TestCase):
         self.assertEqual(s.get("m0000").meta.get("corrected_by"), update.id)
         self.assertEqual(s.get(update.id).meta["conflicts_with"], ["m0000"])
 
+    def test_relation_page_merges_live_rows_without_scanning_the_whole_chain(self):
+        s = self.s
+        scopes = ["global", "project", "project/red", "project/blue"]
+        s.import_({"id": f"r{i}", "scope": scopes[i % 4], "content": f"Alina owns Project{i:04}",
+                   "created_at": i + 1} for i in range(1000))
+        s._conn.execute("UPDATE memories SET expires_at=100 WHERE id='r0'")
+        s._conn.execute("UPDATE relations SET scope='project/red' WHERE evidence_id='r3'")
+        for analyzed in (False, True):
+            if analyzed:
+                s._conn.execute("ANALYZE")
+            s._conn.set_progress_handler(lambda: 1, 10_000)
+            try:
+                rows = s.relations(["project/red", "project"], limit=5)
+            finally:
+                s._conn.set_progress_handler(None, 0)
+            self.assertEqual([r["evidence_id"] for r in rows], ["r1", "r2", "r4", "r5", "r6"])
+
     def test_short_context_reads_the_front_of_each_inherited_scope(self):
         s = self.s
         scopes = ["global", "project", "project/red"]
