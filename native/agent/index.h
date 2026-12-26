@@ -240,6 +240,48 @@ public:
             return idf * ((tf * 2.2) / (tf + 1.2 * (0.25 + 0.75 * lengths[id] / avg)));
         };
         std::vector<Hit> hits;
+        auto keep_best = [&] {
+            k = std::min(k, hits.size());
+            std::partial_sort(hits.begin(), hits.begin() + k, hits.end(), [](const Hit& a, const Hit& b) {
+                return a.second != b.second ? a.second > b.second : a.first < b.first;
+            });
+            hits.resize(k);
+        };
+        // If enough records match a selective word, common words alone
+        // may be unable to reach the top k. Keep the original view's IDF
+        // and average length, and add scores in the original query order.
+        if (matches.size() > 1) {
+            const auto& seed = *std::min_element(matches.begin(), matches.end(),
+                [](const Match& a, const Match& b) { return a.df < b.df; });
+            double ceiling = 0;
+            for (const auto& m : matches)
+                if (&m != &seed) ceiling += 2.21 * m.idf; // BM25 saturates at 2.2
+            if (seed.df >= k && seed.df <= view.count / 16 && seed.idf > ceiling) {
+                View candidates;
+                hits.reserve(seed.df);
+                std::size_t winners = 0;
+                visit(view, seed.term, [&](Id id, double tf) {
+                    candidates.set(id, true, lengths[id]);
+                    hits.emplace_back(id, 0);
+                    winners += score(id, tf, seed.idf) > ceiling;
+                });
+                if (winners >= k) {
+                    for (const auto& m : matches) {
+                        // Both the mapped postings and their appended tail
+                        // visit visible IDs in increasing order.
+                        auto next = hits.begin();
+                        visit(candidates, m.term, [&](Id id, double tf) {
+                            while (next != hits.end() && next->first < id) ++next;
+                            if (next == hits.end() || next->first != id) corrupt();
+                            next->second += score(id, tf, m.idf);
+                        });
+                    }
+                    keep_best();
+                    return hits;
+                }
+                hits.clear();
+            }
+        }
         // A single term visits each document once. Keep its hits directly
         // when they take less space than the per-document score array.
         if (matches.size() == 1 && matches.front().df * sizeof(Hit) < view.words * 64 * sizeof(double)) {
@@ -248,11 +290,7 @@ public:
             visit(view, term, [&](Id id, double tf) {
                 hits.emplace_back(id, score(id, tf, idf));
             });
-            k = std::min(k, hits.size());
-            std::partial_sort(hits.begin(), hits.begin() + k, hits.end(), [](const Hit& a, const Hit& b) {
-                return a.second != b.second ? a.second > b.second : a.first < b.first;
-            });
-            hits.resize(k);
+            keep_best();
             return hits;
         }
         std::vector<double> scores(view.words * 64);

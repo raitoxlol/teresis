@@ -716,6 +716,35 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(ranked(s, ""), [])
         self.assertEqual([h.key for h in s.search("blue lake", k=2)], ["c", "d"])
 
+    def test_selective_word_with_common_words(self):
+        s = self.store
+        old = s.write("seed", [
+            Entry(str(i), "database backup " + ("atlas " if i % 50 == 0 else "") +
+                  ("backup " * (i % 3))) for i in range(501)
+        ]).revision
+        s.fork("fork", "child")
+        s.checkpoint()
+        s.index()
+        s = self.open()
+        s.write("replace", [Entry("0", "database"), Entry("new", "atlas atlas backup")])
+        child = self.open("child")
+        child.write("erase", [Entry("50", "", erase=True)])
+
+        for db, at in [(s, old), (s, 0), (child, 0)]:
+            for query in ("database atlas backup", "atlas backup atlas", "backup database atlas"):
+                # Requesting every result forces exhaustive scoring.
+                expected = [(r.id, r.score) for r in db.search(query, k=600, at=at)]
+                for k in (1, 5, 11, 12):
+                    actual = [(r.id, r.score) for r in db.search(query, k=k, at=at)]
+                    self.assertEqual(actual, expected[:k])
+
+    def test_selective_word_can_lose_on_length(self):
+        s = self.store
+        s.write("seed", [Entry("long", "atlas " + "padding " * 10000)] +
+                [Entry(str(i), "backup" if i < 400 else "other") for i in range(1000)])
+        # A rare word has higher IDF but its only record is very long.
+        self.assertEqual(s.search("atlas backup", k=1)[0].key, "0")
+
     def test_checkpointed_prefix_and_live_tail(self):
         first, second = self.store, self.open()
         versions = []
