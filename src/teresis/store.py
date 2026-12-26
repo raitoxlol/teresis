@@ -1988,7 +1988,9 @@ class MemoryStore:
                 params = [*aparams, *eparams, _capture.NATIVE]
             else:
                 scopes, where, params = None, stored_where, stored_params
+            discover = scope is None and as_of is None and not chronological and not extra and not touch
             return self._browse(where, params, k, budget_tokens, touch and as_of is None, rest, native,
+                                discover=discover and 0 < browse_limit <= 200,
                                 limit=browse_limit, scopes=scopes, chronological=chronological, unpacked=unpacked)
 
         now = self._read_time() if as_of is None else as_of
@@ -3117,13 +3119,40 @@ class MemoryStore:
         return heapq.merge(*streams, key=lambda r: (-r["pinned"], -r["importance"], -r["updated_at"],
                                                      r["scope"], r["rowid"]))
 
+    @staticmethod
+    def _browse_scopes(c: sqlite3.Connection, cap: int) -> list[str] | None:
+        # Older stores may lack the ordering index.
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='ix_mem_browse'").fetchone():
+            return None
+        # Seek past each entire scope via ix_mem_hash. Keep the stored names
+        # verbatim, including empty strings and leading/trailing slashes.
+        scopes = []
+        row = c.execute("SELECT scope FROM memories ORDER BY scope LIMIT 1").fetchone()
+        while row:
+            if len(scopes) == cap:
+                return None
+            scopes.append(row[0])
+            row = c.execute("SELECT scope FROM memories WHERE scope>? ORDER BY scope LIMIT 1",
+                            (row[0],)).fetchone()
+        return scopes
+
     def _browse(self, where, params, k, budget_tokens, touch, rest, native, *, limit,
-                scopes=None, chronological=False, unpacked=False) -> list[Memory]:
-        if scopes is not None:
+                scopes=None, chronological=False, unpacked=False, discover=False) -> list[Memory]:
+        # The last rowid only estimates whether opening two cursors per scope
+        # will pay off. A stale estimate or gaps cannot change the results.
+        cap = 0
+        if discover:
+            size = self._q("SELECT rowid FROM memories WHERE rowid>=512 ORDER BY rowid DESC LIMIT 1")
+            if size:
+                cap = min(16, size[0][0] // 512)
+        if scopes is not None or cap:
             with self._snapshot() as c:
-                rows = list(islice(self._ordered_rows(c, scopes, where, params, chronological=chronological),
-                                   None if limit < 0 else limit))
-        else:
+                if cap:
+                    scopes = self._browse_scopes(c, cap)
+                if scopes is not None:
+                    rows = list(islice(self._ordered_rows(c, scopes, where, params, chronological=chronological),
+                                       None if limit < 0 else limit))
+        if scopes is None:
             order = ("created_at DESC, id DESC" if chronological else
                      "pinned DESC, importance DESC, updated_at DESC, scope, rowid")
             rows = self._q(f"SELECT * FROM memories m WHERE {where} ORDER BY {order} LIMIT ?", [*params, limit])
