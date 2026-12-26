@@ -61,6 +61,8 @@ struct State {
     // By number - 1: the record ID, its key's slot, its inputs and the records
     // built from it.
     public: Vec<u64>,
+    // Optional inverse for a compacted prefix only. Appends never change it.
+    ranks: Vec<u32>,
     owners: Vec<u64>,
     inputs: Vec<Vec<u64>>,
     children: Vec<Vec<u64>>,
@@ -125,10 +127,35 @@ struct Plain { word: Span, pairs: Span }
 
 struct Saved { branch: Vec<u8>, agent: Vec<u8>, receipt: u64, keys: Vec<u64>, ids: Vec<u64> }
 
+// Public IDs are strictly increasing 32-bit numbers in a base or an image.
+// Build the inverse only when compaction left holes and the table needs at
+// most eight bytes per retained record. A large ID alone cannot size it.
+fn retained_ranks(ids: [u64]) -> Vec<u32> {
+    if ids.is_empty() { return [] }
+    let last = ids[ids.len() - 1]
+    if last == ids.len() || last > ids.len() * 2 { return [] }
+    let ranks = Vec.filled(last, 0u32)
+    for i in 0..ids.len() { ranks[ids[i] - 1] = (i + 1).to_u32() }
+    ranks
+}
+
+test "compacted IDs use bounded space and keep the holes empty" {
+    let dense = [1u64, 2, 3]
+    let compacted = [2u64, 3, 6]
+    let sparse = [1u64, 2, 4294967295]
+    assert retained_ranks(dense[0..3]).is_empty()
+    assert retained_ranks(sparse[0..3]).is_empty()
+    let ranks = retained_ranks(compacted[0..3])
+    assert ranks.len() == 6
+    assert ranks[0] == 0 && ranks[1] == 1 && ranks[2] == 2
+    assert ranks[3] == 0 && ranks[4] == 0 && ranks[5] == 3
+}
+
 // The number of a record ID, or 0 if no record has it.
 @inline
 fn ordinal(state: State, id: u64) -> u64 {
     if id == 0 { return 0 }
+    if id <= state.ranks.len() { return state.ranks[id - 1].to_u64() }
     if id <= state.public.len() && state.public[id - 1] == id { return id }
     let low = 0u64
     let high = state.public.len()
@@ -943,6 +970,7 @@ fn restore(s: [u8], start: u64, end: u64, sequence: u64, mut state: State) fails
         state.docs.push(value)
         state.vectors.push(vector)
     }
+    state.ranks = retained_ranks(state.public.view_of())
     let logs: Vec<Vec<Row>> = []
     let histories: Vec<Map<u64, u64>> = [Map.new()]
     let all: Vec<History> = []
@@ -1329,7 +1357,7 @@ fn load(s: [u8]) -> Loaded fails { Refusal } {
         branch_names: Map.new(), branches: [], receipts: [], seen: [],
         owners: [], inputs: [], children: [], docs: [], high: 0,
         dimension: 0, model: [], stored: [],
-        vectors: [], public: [], floor: 0, saved: [], restored: [],
+        vectors: [], public: [], ranks: [], floor: 0, saved: [], restored: [],
         history: [], changed: [], keyed: [], posted: [], checkpointed: 0, identity: [], actions: [],
     }
     // Main has no parent and its name is not in the file.

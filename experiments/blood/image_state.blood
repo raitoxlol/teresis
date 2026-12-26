@@ -86,8 +86,7 @@ fn image_branches(img: [u8], image: Image, mut state: State) fails { Refusal } {
     }
 }
 
-// The records, in number order. When main is the only branch, the KEY rows
-// give both the slot order and the owner of each retained version.
+// Record order gives the slots their first-seen order, including old versions.
 fn image_records(img: [u8], image: Image, mut state: State) fails { Refusal } {
     let count = row_count(image, DOCS, DOC_ROW)
     let children = row_count(image, CHILDREN, 4)
@@ -122,6 +121,7 @@ fn image_records(img: [u8], image: Image, mut state: State) fails { Refusal } {
             state.inputs[i] = inputs
         }
     }
+    state.ranks = retained_ranks(state.public.view_of())
     // No branch refers to a key yet. Allocate its arrays once, now that
     // the records have supplied the first-seen order of their keys.
     for b in 0..state.branches.len() {
