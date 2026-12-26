@@ -234,3 +234,58 @@ class IndexedReads(unittest.TestCase):
                 self.assertEqual(sum(1 for _ in records), 127)
             finally:
                 c.row_factory = sqlite3.Row
+
+    def test_standalone_export_detaches_large_result_before_yielding(self):
+        s = self.s
+        s.import_({"id": f"r{i}", "scope": "user" if i % 2 else "other",
+                   "content": f"Fact {i}", "created_at": 1 + i % 3}
+                  for i in range(300))
+        with s.transaction() as c:
+            c.execute("CREATE TABLE hermes_source_keys(key TEXT, memory_id TEXT)")
+            c.execute("INSERT INTO hermes_source_keys VALUES ('alias', 'r1')")
+        with s._snapshot():
+            expected = list(s.export(scope="user", portable=True))
+
+        seen = []
+        reader = s._reader()
+
+        def counted(cursor, row):
+            if len(row) > 2:
+                seen.append(1)
+            return sqlite3.Row(cursor, row)
+
+        reader.row_factory = counted
+        s._reader = Mock(return_value=reader)
+        records = s.export(scope="user", portable=True)
+        self.addCleanup(records.close)
+        first = next(records)
+        self.assertEqual(len(seen), 1)
+        s.update("r1", pinned=True)
+        s._conn.execute("PRAGMA busy_timeout=0")
+        self.assertEqual(s._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0], 0)
+        s.close()
+        self.assertEqual([first, *records], expected)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            reader.execute("SELECT 1")
+
+    def test_standalone_export_closes_reader_on_cancel_and_setup_failure(self):
+        s = self.s
+        s.import_({"id": f"r{i}", "scope": "user", "content": f"Fact {i}", "created_at": i + 1}
+                  for i in range(150))
+        open_reader = s._reader
+        for fail in (False, True):
+            reader = open_reader()
+            s._reader = Mock(return_value=reader)
+            records = s.export()
+            if fail:
+                reader.execute("PRAGMA query_only=ON")
+                with self.assertRaises(sqlite3.OperationalError):
+                    next(records)
+            else:
+                next(records)
+                records.close()
+            with self.assertRaises(sqlite3.ProgrammingError):
+                reader.execute("SELECT 1")
+        with s.transaction():
+            s.remember("uncommitted", scope="user")
+            self.assertEqual(len(list(s.export())), 151)

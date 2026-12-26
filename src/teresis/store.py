@@ -18,7 +18,7 @@ from weakref import WeakValueDictionary
 from bisect import bisect_right
 from collections import Counter, OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from contextvars import copy_context
 from copy import copy
 from dataclasses import dataclass, field, replace
@@ -4564,26 +4564,41 @@ class MemoryStore:
     def export(self, *, scope: str | Sequence[str] | None = None, portable: bool = False) -> Iterator[dict[str, Any]]:
         where, params = self._scope_filter(scope, False)
         keys_by_id: dict[str, list[str]] = {}
-        with self._lock:
-            self._ensure_fresh()
-            c = self._conn
-            if c.execute("SELECT 1 FROM sqlite_master WHERE name='hermes_source_keys'").fetchone():
-                for mid, key in c.execute(
-                    f"SELECT h.memory_id, h.key FROM hermes_source_keys h JOIN memories m ON m.id=h.memory_id WHERE {where}",
-                    params,
-                ):
-                    keys_by_id.setdefault(mid, []).append(key)
-            cursor = c.execute(
-                f"SELECT m.* FROM memories m WHERE {where} ORDER BY m.created_at, m.rowid", params)
-            # A caller-owned snapshot keeps the cursor valid. Standalone callers
-            # can pause iteration across writes or even close the store.
-            rows = cursor if self._snapshot_depth else cursor.fetchall()
-        for row in rows:
-            # Each row owns newly decoded tags and metadata. No deep copy needed.
-            d = vars(Memory.from_row(row))
-            if keys := keys_by_id.get(d["id"]):
-                d["hermes_source_keys"] = keys
-            yield _prov.portable_record(d) if portable else d
+        query = f"SELECT m.* FROM memories m WHERE {where} ORDER BY m.created_at, m.rowid"
+        with ExitStack() as resources:
+            with self._lock:
+                self._ensure_fresh()
+                c = self._conn
+                # Only reopen ordinary file stores outside a transaction. A separate
+                # connection cannot see uncommitted rows or an in-memory database.
+                if (self._ident and not self.read_only and not self._snapshot_depth
+                        and not c.in_transaction
+                        and c.execute("SELECT 1 FROM memories LIMIT 1 OFFSET 128").fetchone()):
+                    c = self._reader()
+                    resources.callback(c.close)
+                    c.execute("BEGIN")
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name='hermes_source_keys'").fetchone():
+                    for mid, key in c.execute(
+                        f"SELECT h.memory_id, h.key FROM hermes_source_keys h JOIN memories m ON m.id=h.memory_id WHERE {where}",
+                        params,
+                    ):
+                        keys_by_id.setdefault(mid, []).append(key)
+                if c is not self._conn:
+                    # SQLite assigns consecutive rowids in SELECT order. Detach the
+                    # result before yielding so a paused consumer can't pin the WAL
+                    # or lose its cursor when the store closes.
+                    c.execute("CREATE TEMP TABLE exported AS " + query, params)
+                    c.execute("COMMIT")
+                    rows = c.execute("SELECT * FROM temp.exported ORDER BY rowid")
+                else:
+                    cursor = c.execute(query, params)
+                    rows = cursor if self._snapshot_depth else cursor.fetchall()
+            for row in rows:
+                # Each row owns newly decoded tags and metadata. No deep copy needed.
+                d = vars(Memory.from_row(row))
+                if keys := keys_by_id.get(d["id"]):
+                    d["hermes_source_keys"] = keys
+                yield _prov.portable_record(d) if portable else d
 
     def import_(self, records: Iterable[dict[str, Any]]) -> int:
         """Restore an export, preserving ids and history. Learned proposals need local approval."""
