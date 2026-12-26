@@ -62,6 +62,31 @@ class PendingEmbeddingsTests(unittest.TestCase):
         self.assertEqual(self.store.pending_embeddings("p", 1, allowed=allowed), [])
         self.assertEqual(allowed.call_count, 10)
 
+    def test_recall_bookkeeping_does_not_repeat_permission_checks(self):
+        def check(scope):
+            self.store._touch(["0", "1", "missing"])
+            return scope == "allow"
+
+        allowed = Mock(side_effect=check)
+        rows, fetched = self.read_two(allowed)
+        self.assertEqual(rows, [("5", "text 5"), ("6", "text 6")])
+        self.assertEqual(allowed.call_count, 7)
+        self.assertLessEqual(sum(fetched), 10)
+        self.assertEqual(self.store.get("0").access_count, 7)
+
+    def test_triggered_scope_change_during_touch_still_invalidates_batch(self):
+        with self.store._write() as c:
+            c.execute("UPDATE memories SET scope='allow' WHERE id='0'")
+            c.execute("CREATE TRIGGER withdraw AFTER UPDATE OF access_count ON memories "
+                      "BEGIN UPDATE memories SET scope='deny' WHERE id='0'; END")
+
+        def check(scope):
+            self.store._touch(["1"])
+            return scope == "allow"
+
+        rows = self.store.pending_embeddings("p", 2, allowed=check)
+        self.assertEqual(rows, [("5", "text 5"), ("6", "text 6")])
+
     def test_continuous_writes_trigger_at_most_one_restart(self):
         calls = 0
 

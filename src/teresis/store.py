@@ -3164,17 +3164,18 @@ class MemoryStore:
         with self._lock:
             # Bookkeeping must never make a read wait for another writer.
             self._conn.execute("PRAGMA busy_timeout=0")
-            before = self._conn.total_changes
             try:
                 with self._write() as c:
-                    c.executemany(
+                    touched = c.executemany(
                         "UPDATE memories SET access_count=access_count+1, accessed_at=? WHERE id=?",
                         [(self.clock(), i) for i in ids],
-                    )
+                    ).rowcount
+                    # Only discount direct updates. Trigger and transaction
+                    # side effects must still invalidate readers.
+                    self._touch_changes += max(0, touched)
             except sqlite3.DatabaseError as exc:  # reads must not fail because a writer is busy or the file is damaged
                 log.debug("touch skipped: %s", exc)
             finally:
-                self._touch_changes += self._conn.total_changes - before
                 try:
                     self._conn.execute(f"PRAGMA busy_timeout={int(self._busy * 1000)}")
                 except sqlite3.Error:
@@ -4186,7 +4187,7 @@ class MemoryStore:
         with self._lock:
             self._ensure_fresh()
             conn = self._conn
-            changes = conn.total_changes
+            changes = conn.total_changes - self._touch_changes
             version = conn.execute("PRAGMA data_version").fetchone()[0]
             rows = self._q(sql, [*args, after, limit])
         while True:
@@ -4204,7 +4205,7 @@ class MemoryStore:
                 # A callback or another writer may have changed the queue.
                 # Never combine pages across a reopen, local write or external
                 # commit. Fall back once to a single statement to avoid livelock.
-                if (self._conn is not conn or conn.total_changes != changes
+                if (self._conn is not conn or conn.total_changes - self._touch_changes != changes
                         or conn.execute("PRAGMA data_version").fetchone()[0] != version):
                     limit = -1
                     rows = self._q(sql, [*args, after, limit])

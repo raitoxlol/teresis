@@ -37,6 +37,14 @@ def main():
             with store._write() as c:
                 c.execute("UPDATE memories SET scope='other' WHERE id='00000000'")
             measure(store, "one denied first", lambda s: s == "hermes/max", range(1, 33))
+
+            def touch_first(scope):
+                # Simulate recall bookkeeping between the first and second pages.
+                if scope == "other":
+                    store._touch(["00000001"])
+                return scope == "hermes/max"
+
+            measure(store, "one denied with recall touch", touch_first, range(1, 33))
             with store._write() as c:
                 c.execute("UPDATE memories SET scope='other' WHERE id < '00049000'")
             measure(store, "49k denied first", lambda s: s == "hermes/max", range(49_000, 49_032))
