@@ -23,8 +23,7 @@ class PendingEmbeddingsTests(unittest.TestCase):
                  for i in reversed(range(10))))
             c.execute("INSERT INTO pending_embeddings SELECT id, 'p' FROM memories")
 
-    def test_stops_reading_and_checking_when_full(self):
-        allowed = Mock(return_value=True)
+    def read_two(self, allowed):
         fetched = []
         query = self.store._q
 
@@ -35,9 +34,48 @@ class PendingEmbeddingsTests(unittest.TestCase):
 
         with patch.object(self.store, "_q", record):
             rows = self.store.pending_embeddings("p", 2, allowed=allowed)
+        return rows, fetched
+
+    def test_stops_reading_and_checking_when_full(self):
+        allowed = Mock(return_value=True)
+        rows, fetched = self.read_two(allowed)
         self.assertEqual(rows, [("0", "text 0"), ("1", "text 1")])
         self.assertEqual(fetched, [2])
         self.assertEqual(allowed.call_count, 2)
+
+    def test_one_denial_does_not_restart_or_scan_the_queue(self):
+        checked = []
+
+        def allowed(scope):
+            checked.append(scope)
+            return scope == "allow"
+
+        with self.store._write() as c:
+            c.execute("UPDATE memories SET scope='allow' WHERE id!='0'")
+        rows, fetched = self.read_two(allowed)
+        self.assertEqual(rows, [("1", "text 1"), ("2", "text 2")])
+        self.assertEqual(checked, ["deny", "allow", "allow"])
+        self.assertLess(sum(fetched), 10)
+
+    def test_all_denied_checks_each_job_once(self):
+        allowed = Mock(return_value=False)
+        self.assertEqual(self.store.pending_embeddings("p", 1, allowed=allowed), [])
+        self.assertEqual(allowed.call_count, 10)
+
+    def test_continuous_writes_trigger_at_most_one_restart(self):
+        calls = 0
+
+        def deny(scope):
+            nonlocal calls
+            calls += 1
+            # Two initial checks plus at most one pass over the ten jobs.
+            self.assertLessEqual(calls, 12)
+            with self.store._write() as c:
+                c.execute("UPDATE memories SET access_count=access_count+1 WHERE id='0'")
+            return False
+
+        self.assertEqual(self.store.pending_embeddings("p", 2, allowed=deny), [])
+        self.assertGreaterEqual(calls, 10)
 
     def test_pages_past_denials_with_one_expiry_boundary(self):
         self.store.clock.reset_mock()

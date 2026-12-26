@@ -35,6 +35,9 @@ def main():
             measure(store, "unfiltered", None, range(32))
             measure(store, "permitted", lambda s: s == "hermes/max", range(32))
             with store._write() as c:
+                c.execute("UPDATE memories SET scope='other' WHERE id='00000000'")
+            measure(store, "one denied first", lambda s: s == "hermes/max", range(1, 33))
+            with store._write() as c:
                 c.execute("UPDATE memories SET scope='other' WHERE id < '00049000'")
             measure(store, "49k denied first", lambda s: s == "hermes/max", range(49_000, 49_032))
             measure(store, "all denied", lambda s: False, range(0))
