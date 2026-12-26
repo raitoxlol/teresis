@@ -41,6 +41,33 @@ class EvidenceGraphTests(unittest.TestCase):
         self.assertFalse(G.depends_on("Maya lives in Osaka", "The Osaka office opens at nine"))
         self.assertFalse(G.depends_on("The API port is 8080", "The billing service port is 8080 behind the proxy"))
 
+    def test_short_writes_and_revisions_skip_inference_but_keep_named_edges(self):
+        basis = self.put("Kestrel is blue", key="color")
+        statements = []
+        self.store._conn.set_trace_callback(statements.append)
+        try:
+            first = self.put("Kestrel uses amber", key="setting")
+            second = self.put("Kestrel is 4400", key="setting")
+            last = self.put("Kestrel blue deployment plan changed today", key="setting",
+                            replaces=second, meta={"derived_from": basis})
+            self.put("Kestrel blue deployment plan rather than green", key="other")
+            self.put("Kestrel blue deployment went from east to west", key="region")
+        finally:
+            self.store._conn.set_trace_callback(None)
+        self.assertFalse(any("bm25(memories_fts)" in sql for sql in statements))
+        self.store.close()
+        self.store = MemoryStore(Path(self.td.name) / "g.db", embedder=None, reranker=None,
+                                 clock=lambda: self.now[0])
+        self.assertEqual(self.edges(), {(last, basis, G.DERIVED)})
+        self.assertEqual([m.id for m in self.store.history(first)], [first, second, last])
+
+    def test_shortest_possible_inferred_edges(self):
+        numeric = self.put("4400 is 4400", key="port")
+        probe = self.put("Kestrel probes 4400", key="probe")
+        color = self.put("Kestrel is blue", key="color")
+        plan = self.put("Kestrel blue deployment plan", key="plan")
+        self.assertEqual(self.edges(), {(probe, numeric, G.DEPENDS), (plan, color, G.DEPENDS)})
+
     def test_write_links_inferred_and_explicit_edges_without_episodes(self):
         basis = self.put("Kestrel listens on port 4400", key="kestrel.port")
         dep = self.put("The Kestrel health check probes port 4400 every minute")
