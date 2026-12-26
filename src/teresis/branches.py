@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import logging
 import re
@@ -258,6 +259,16 @@ class MemoryBranches:
         with self.store._snapshot() as c:
             rows = self._head(c, name)
             now = self.store._read_time()
+        if isinstance(query, str) and not query.strip():
+            # Worktree rowids follow head order, which nsmallest preserves on ties.
+            visible = (r for r in rows.values()
+                       if r["scope"] == self.scope and r["source"] != NATIVE and _active(r, now))
+            try:
+                best = heapq.nsmallest(k, visible, key=lambda r: (-r["pinned"], -r["importance"], -r["updated_at"]))
+                return [Memory.from_row(r) for r in best]
+            except (KeyError, TypeError):
+                # Let SQLite apply column defaults and type conversions to irregular snapshots.
+                pass
         with self._worktree(rows, now) as work:
             return self._recall(work, query, k)
 
