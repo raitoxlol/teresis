@@ -1,11 +1,26 @@
 # Changelog
 
-## Unreleased
+## v0.9.0 (unreleased)
+
+Existing installations keep using SQLite. No migration is required.
 
 ### Added
-- `AgentStore.context` returns text for a model to answer from: the best 10 results whole, then only the user's words from results 11 to 60. On LongMemEval_s it answered 464 of 500 questions correctly instead of 438, with the same number of input tokens. The settings were chosen on the same questions. `memory_context` offers it over MCP, in `teresis agent` and `teresis-agent`. [Guide](docs/agent-engine.md#give-a-model-more-to-answer-from).
+- **More context across conversations.** `AgentStore.context` and the `memory_context` MCP tool keep the best 10 results whole and prioritize the user's words in the next 50. A model answered 464 of 500 LongMemEval_s questions correctly, up from 438 at a similar token count. The same questions informed tuning. [Results and limits](docs/agent-engine.md#give-a-model-more-to-answer-from).
+- **Evidence for decisions.** Agents can [trace a chain of facts](docs/agent-engine.md#follow-a-chain-of-facts), quote the original words, recheck conclusions after edits and [count dated events](docs/agent-engine.md#count-events-and-check-dates) without a model.
+- **Experimental native storage.** On Linux and Apple Silicon, try [SQLite-free storage](docs/mmap-engine.md) with `teresis mmap`. Check eligibility with `teresis mmap migrate --dry-run` before writing to a new file. Keep the original database for recovery, Studio and Hermes.
+- **[Standalone agent migration](docs/agent-engine.md#move-a-project-to-the-standalone-agent).** `teresis agent-migrate` copies one trusted SQLite scope's facts to a new `.agent` journal. Use `--with-history` to include earlier fact versions. Permissions and later edits stay in SQLite. [`teresis-agent verify --db team.agent`](docs/agent-engine.md#run-it-without-python) checks the entire journal, including the final write, without opening a server or rebuilding the index.
+
+### Changed
+- **Native search and checkpoints.** [Measured results](bench/native_cutover.md) for ambiguous speaker questions, small updates to large journals and partial-word searches with early matches.
+- **Large histories.** Hermes can stop reading once it finds enough live messages. Opening a mixed English and Japanese history takes less work, and recent sessions can be read in activity order.
+- **Studio.** Searches and edits keep keyboard focus. Switching views reuses project lists, and large lists transfer fewer bytes over slow connections.
+- **Large exports.** Peak memory for a [200,000-record standalone Python export](https://github.com/raitoxlol/teresis/pull/232) fell from 483 MiB to 29 MiB. The export uses temporary disk space.
+- **Experimental Blood agent.** The separate [Blood build](experiments/blood/README.md) adds model-based search and compaction. It replays checkpoints faster. C++ remains the default standalone program and still opens short sessions with an existing index faster in [the Linux comparison](experiments/blood/SESSION_BENCHMARKS.md).
 
 ### Fixed
+- Memory writes and sync preserve changes to signs, numbers and limits. Out-of-order corrections keep both agents' edits.
+- Approvals apply to the exact proposed replacement, kind and importance. Goal events that look like credentials are rejected before they enter the queue.
+- Query previews leave records in place. Rebuilding an index preserves manual labels, and tag filters match literally.
 - A compacted `.agent` file that was altered and given valid checksums could crash the engine on open. A key with no history, or with another key's record, is now refused as a damaged journal.
 
 ## [v0.8.5](https://github.com/raitoxlol/teresis/releases/tag/v0.8.5) (2026-12-23)

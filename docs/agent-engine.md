@@ -6,6 +6,56 @@ Linux and Apple Silicon using the native wheel. For a source build set
 `TERESIS_BUILD_MMAP=1`. Normal Teresis commands still use SQLite. Existing
 SQLite and `.teresis` files stay separate. There is no automatic migration.
 
+## Move a project to the standalone agent
+
+Use the native Teresis wheel on Linux or Apple Silicon for the one-time
+transfer. Afterward the standalone C++ program needs neither Python nor
+SQLite. The optional [Blood program](../experiments/blood/README.md) can
+use the same journal. A new project can simply start with an empty journal.
+
+Run this as the database owner in a private directory. Pick one exact
+scope whose facts can all be shared with the same people. Pause writers
+before cutover. First back up the database and inspect the counts.
+
+```sh
+teresis backup --db memory.db --out before-move.db
+teresis agent-migrate --from-sqlite memory.db --scope project/atlas --db atlas.agent --dry-run
+```
+
+The default copy includes current facts and their keys. Unkeyed facts get
+stable keys derived from their source IDs. Add `--with-history` to both
+commands to include superseded versions. Old wording becomes readable
+again in the new journal. A broken chain, changed key, ambiguous merge or
+out-of-order replacement stops the transfer. Journal revisions group up
+to 512 different keys at a time and preserve their order of replacement.
+They do not recreate SQLite timestamps, IDs or transaction boundaries.
+
+If the preview reports other live records, the transfer stops unless you
+explicitly add `--facts-only` to leave them in SQLite. There is no override
+for local approvals, private Hermes scopes, detected secrets, unsafe text
+or expiring facts. Deleted and expired records are excluded. The agent
+does not inherit tags, vectors, grants, relations or sync settings.
+Anyone who can open this file can read its full history.
+
+```sh
+teresis agent-migrate --from-sqlite memory.db --scope project/atlas --db atlas.agent
+teresis-agent verify --db atlas.agent
+teresis-agent --db atlas.agent --session planner
+```
+
+The transfer stages a private file, reopens it, replays every frame and
+compares the imported text and keys with the source. It briefly reserves
+the SQLite writer to check for concurrent changes before publishing the
+new file. It will never overwrite an existing journal. A crash before
+publication can leave a private staging directory beside the destination.
+
+Before moving writers, check a few familiar keys with `memory_read` and
+confirm search results. To roll back before new writes, point clients
+back to the original database. After new writes, reconcile them first.
+Edits, deletions and permissions do not propagate between stores. Keep
+SQLite for Hermes, Studio and any workflow that needs those features.
+The separate `.teresis` format from `mmap migrate` is for the mmap engine.
+
 ## Use it from an agent
 
 Start an MCP stdio server for one context. Give other agents different
@@ -74,6 +124,16 @@ c++ -std=c++20 -O3 -pthread native/agent/main.cpp native/agent/store.cpp \
 `teresis-agent compact --db team.agent --keep-revisions 100` replaces
 `teresis agent-compact`. It cannot download the built-in models yet, so fetch
 them once with `teresis agent-models`. It has no `--embed-model` for Ollama.
+
+To check a copied journal with the 0.9.0 program, run
+`teresis-agent verify --db team.agent`. It opens an existing regular file
+read-only and replays the journal under a shared lock. It ignores the
+derived index and leaves both files untouched. A complete replay prints
+`{"verified":true,"revision":42}` with the last journal revision. Missing
+files, symlinks, damaged records and incomplete final writes return a
+nonzero exit status. A successful check establishes internal consistency.
+Compare against the source separately to confirm the copy includes
+everything you intended to move.
 
 Every tool gives the same reply as the Python server, byte for byte, and the
 same text is refused. The rules come from the Python source through
@@ -518,7 +578,8 @@ works in both directions, within one session and snapshot. Use ordinary
 `memory_passages` for files and unlabelled notes.
 
 The optional `speaker_first` flag prioritizes the speaker inferred from
-the first English pronoun such as “I” or “you”. Leave it off unless that
+English pronouns such as “I” or “you”. When both appear, the engine
+keeps ordinary reply order. Leave it off unless that
 speaker is the one you need. For example, “What was I advised to do?”
 mentions the user first but asks for an assistant's advice.
 
