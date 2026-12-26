@@ -251,29 +251,31 @@ class JournalProvider(_Base):
         # Hermes reports the previous whole entry after its own commit. Match it
         # exactly, including the target, and guard absence across *all* keys.
         # Two providers can otherwise create duplicates under different UUIDs.
-        # Distinct concurrent adds also advance the head. Let a burst drain,
-        # but never leave a hook spinning behind a continuous writer.
+        # Recheck the particular lookup under the writer lock if the head
+        # advanced. Only competing edits to the same facts need a retry.
         for _ in range(32):
             try:
                 head, row = store.find_exact(prefix, previous)
                 if action == "add":
                     if row is None:
-                        store.replace(prefix + uuid4().hex, content, expected_id=0, expected_head=head)
+                        store.replace(prefix + uuid4().hex, content, expected_id=0, expected_head=head,
+                                      match=(prefix, content, 0))
                     return
                 if row is None or (original_id is not None and row.id != original_id):
                     return  # Never apply a delayed correction to a re-added entry.
                 original_id = row.id
-                replacement = None
-                if action == "replace":
-                    if content == previous:
-                        return
-                    current, duplicate = store.find_exact(prefix, content)
-                    if current != head:
-                        continue
-                    # A replacement can converge on a fact already mirrored.
-                    if duplicate is None:
-                        replacement = content
-                store.replace(row.key, replacement, expected_id=row.id, expected_head=head)
+                if action == "remove":
+                    store.replace(row.key, None, expected_id=row.id)
+                    return
+                if content == previous:
+                    return
+                # The old row's ID guards the correction. If a separate copy of
+                # the new text exists, erase the old row only while that copy
+                # remains live. These two reads need not share a revision.
+                current, duplicate = store.find_exact(prefix, content)
+                replacement = None if duplicate else content
+                store.replace(row.key, replacement, expected_id=row.id, expected_head=current,
+                              match=(prefix, content, duplicate.id if duplicate else 0))
                 return
             except JournalConflict:
                 continue

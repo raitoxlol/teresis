@@ -147,6 +147,12 @@ facts. It rechecks the profile settings, permissions and destination before
 publishing the journal. The command leaves Hermes settings and the source
 records intact. SQLite can create temporary sidecar files during a preview.
 
+After an interruption, check for `teresis/migrated.agent` in the profile.
+If it is absent, rerun the copy. Never use a temporary `snapshot.agent`.
+An interrupted copy can contain valid records and still be incomplete.
+If the destination exists, verify it and inspect the facts before switching.
+The importer refuses to overwrite an existing destination.
+
 Check familiar facts and revisions in Studio. To switch, set
 `plugins.teresis.db_path` in that profile to the absolute path of
 `migrated.agent`, then start a new session. Keep the old path for

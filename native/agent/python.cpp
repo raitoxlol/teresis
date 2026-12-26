@@ -191,11 +191,12 @@ void bind_agent(py::module_& m) {
         .def("browse", &Store::browse, Release{})
         .def("history", &Store::history, Release{})
         .def("replace", [](Store& store, std::string request, std::string branch, std::string model,
-                           Entry entry, Id expected_id, std::optional<Revision> expected_head) {
+                           Entry entry, Id expected_id, std::optional<Revision> expected_head,
+                           std::optional<ExactMatch> match) {
             return store.commit({"write", std::move(request), std::move(branch), {}, std::move(model),
-                                 0, {std::move(entry)}}, expected_id, expected_head).ids.at(0);
+                                 0, {std::move(entry)}}, expected_id, expected_head, std::move(match)).ids.at(0);
         }, py::arg("request"), py::arg("branch"), py::arg("model"), py::arg("entry"),
-           py::arg("expected_id"), py::arg("expected_head") = py::none(), Release{})
+           py::arg("expected_id"), py::arg("expected_head") = py::none(), py::arg("match") = py::none(), Release{})
         .def("timeline", &Store::timeline, Release{})
         .def("resolve", &Store::resolve, Release{})
         .def("resolve_many", &Store::resolve_many, Release{})

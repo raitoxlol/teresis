@@ -136,7 +136,7 @@ class JournalMemory:
         _key(key)
         return [self._checked(r) for r in self._store.history(key, limit=limit)]
 
-    def replace(self, key, text, *, expected_id, expected_head=None):
+    def replace(self, key, text, *, expected_id, expected_head=None, match=None):
         _key(key)
         if key.startswith("@relation/") or (not expected_id and key.startswith("@import/")):
             raise ValueError("reserved journal key")
@@ -152,7 +152,7 @@ class JournalMemory:
             raise ValueError("forget requires a current record ID")
         try:
             # The engine rechecks the ID under the journal writer lock.
-            return self._store.replace(key, text, expected_id=expected_id, expected_head=expected_head)
+            return self._store.replace(key, text, expected_id=expected_id, expected_head=expected_head, match=match)
         except ValueError as exc:
             if str(exc) == "record changed, reload before saving":
                 raise JournalConflict(str(exc)) from None

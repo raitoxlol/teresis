@@ -5,12 +5,15 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 namespace teresis::agent {
 using Revision = std::uint64_t;
 using Id = std::uint32_t;
+// Prefix, whole text and the visible ID from find_exact (zero for absence).
+using ExactMatch = std::tuple<std::string, std::string, Id>;
 
 struct Report {
     Id id;
@@ -179,7 +182,7 @@ public:
     static Revision verify_file(const std::string& path);
     std::optional<Result> prior(const Command& command);
     Result commit(const Command& command, std::optional<Id> expected_id = {},
-                  std::optional<Revision> expected_head = {});
+                  std::optional<Revision> expected_head = {}, std::optional<ExactMatch> match = {});
     Status status(const std::string& branch, const std::string& session);
     Record get(const std::string& branch, const std::string& key, Revision as_of = 0);
     std::optional<Record> by_id(const std::string& branch, Id id);

@@ -117,10 +117,12 @@ class AgentStore:
         return self._open().history(self.branch, key, limit)
 
     def replace(self, key: str, text: str | None, *, expected_id: int,
-                expected_head: int | None = None) -> int:
+                expected_head: int | None = None, match: tuple[str, str, int] | None = None) -> int:
         """Trusted edit or erase (None) if the visible ID still matches. Zero means absent.
 
         Pass a branch revision to also guard a prior lookup across multiple keys.
+        For a find_exact lookup, pass its revision and (prefix, text, found ID
+        or zero) to allow later commits only if the lookup result still holds.
         Returns the new record ID or zero after erasure. A conflict raises ValueError.
         """
         if type(expected_id) is not int or not 0 <= expected_id < 2**31:
@@ -133,7 +135,7 @@ class AgentStore:
         entry = Entry(key, text or "", erase=text is None)
         if self._embedder is not None:
             entry, = self._embed_entries([entry])
-        return db.replace("replace/" + uuid4().hex, self.branch, self._model, entry, expected_id, expected_head)
+        return db.replace("replace/" + uuid4().hex, self.branch, self._model, entry, expected_id, expected_head, match)
 
     def resolve(self, scope: str, subject: str, relations: Sequence[str], *, at: int = 0) -> Resolution:
         """Follow declared relations at one revision. Every named source must agree.

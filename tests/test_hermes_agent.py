@@ -230,7 +230,7 @@ class NativeToolsTests(unittest.TestCase):
         self.assertEqual(self.provider._store.browse()[1], 1)
         self.assertEqual(self.provider._store.get(rows[0].key).text, "Desk in Nagoya")
 
-    def test_unrelated_concurrent_edits_retry_the_snapshot(self):
+    def test_continuous_unrelated_writes_cannot_starve_mirror_events(self):
         from teresis.agent_store import AgentStore
 
         store = self.provider._store
@@ -238,16 +238,36 @@ class NativeToolsTests(unittest.TestCase):
         with AgentStore(store.path) as other:
             def race(key, text, **guards):
                 attempt = guarded.call_count
-                if attempt <= 4:
-                    other.replace(f"note/{attempt}", f"Unrelated edit {attempt}", expected_id=0)
+                other.replace(f"note/{attempt}", f"Unrelated edit {attempt}", expected_id=0)
                 return replace(key, text, **guards)
 
             with patch.object(store, "replace", side_effect=race) as guarded:
-                self.provider.on_memory_write("add", "memory", "Office in Kyoto")
-            self.assertEqual(guarded.call_count, 5)
-            rows, total = other.browse()
-            self.assertEqual(total, 5)
-            self.assertEqual(rows[0].text, "Office in Kyoto")
+                write = self.provider.on_memory_write
+                write("add", "memory", "Office in Kyoto")
+                self.assertEqual(other.browse()[0][0].text, "Office in Kyoto")
+                write("replace", "memory", "Office in Tokyo", {"previous_content": "Office in Kyoto"})
+                self.assertEqual(other.browse()[0][0].text, "Office in Tokyo")
+                write("remove", "memory", "Office in Tokyo")
+            self.assertEqual(guarded.call_count, 3)
+            self.assertEqual(other.browse()[1], 3)
+
+    def test_concurrent_duplicate_disappears_before_correction(self):
+        store = self.provider._store
+        write = self.provider.on_memory_write
+        write("add", "memory", "Kyoto desk")
+        write("add", "memory", "Tokyo desk")
+        replace = store.replace
+        duplicate = store.find_exact("@hermes/memory/", "Tokyo desk")[1]
+
+        def race(key, text, **guards):
+            if guarded.call_count == 1:
+                replace(duplicate.key, None, expected_id=duplicate.id)
+            return replace(key, text, **guards)
+
+        with patch.object(store, "replace", side_effect=race) as guarded:
+            write("replace", "memory", "Tokyo desk", {"previous_content": "Kyoto desk"})
+        self.assertEqual(guarded.call_count, 2)
+        self.assertEqual([row.text for row in store.browse()[0]], ["Tokyo desk"])
 
     def test_delayed_correction_never_overwrites_a_readded_entry(self):
         original = "Office in Kyoto"

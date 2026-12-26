@@ -165,6 +165,7 @@ struct Ticket {
     const Command& command;
     std::optional<Id> expected_id;
     std::optional<Revision> expected_head;
+    const std::optional<ExactMatch>& match;
     std::string body;
     Places places;
     Result result{};
@@ -287,6 +288,20 @@ struct Store::Impl {
         if (const auto* d = recent(local)) return d->record.key;
         const auto& r = row(local);
         return image->text({r.key, r.key_length, 0});
+    }
+    Id exact_id(const Branch& b, Bytes prefix, Bytes body) const {
+        // Newest first like browse. Only read bodies under this prefix.
+        for (auto i = b.live.words; i;) {
+            auto bits = b.live.word(--i);
+            while (bits) {
+                const auto bit = std::bit_width(bits) - 1;
+                bits ^= std::uint64_t{1} << bit;
+                const auto local = i * 64 + bit;
+                if (!local || local > size()) corrupt();
+                if (key(local).starts_with(prefix) && text(local) == body) return id_at(local);
+            }
+        }
+        return 0;
     }
     std::span<const Id> inputs(Id local) const {
         if (const auto* d = recent(local)) return d->record.inputs;
@@ -942,9 +957,15 @@ struct Store::Impl {
                         // Only the accepted write belongs in the replayable journal.
                         if (t->expected_id) {
                             const auto& b = branches.at(t->command.branch);
-                            require((!t->expected_head || b.head() == *t->expected_head) &&
-                                    visible(b, t->command.entries.front().key, b.head()) == *t->expected_id,
+                            require(visible(b, t->command.entries.front().key, b.head()) == *t->expected_id,
                                     "record changed, reload before saving");
+                            if (t->expected_head && b.head() != *t->expected_head) {
+                                // Unrelated commits do not invalidate a duplicate check.
+                                // Recheck it here, after earlier tickets and before applying.
+                                require(t->match.has_value(), "record changed, reload before saving");
+                                const auto& [prefix, body, id] = *t->match;
+                                require(exact_id(b, prefix, body) == id, "record changed, reload before saving");
+                            }
                         }
                         const auto p = plan(t->command, true);
                         try {
@@ -1556,12 +1577,14 @@ std::optional<Result> Store::prior(const Command& c) {
     }, true);
 }
 
-Result Store::commit(const Command& c, std::optional<Id> expected_id, std::optional<Revision> expected_head) {
+Result Store::commit(const Command& c, std::optional<Id> expected_id, std::optional<Revision> expected_head,
+                     std::optional<ExactMatch> match) {
     auto& s = *impl_;
     s.journal.check_owner();
     if (expected_head) require(expected_id.has_value(), "expected a replacement guard");
     if (expected_id) require(c.op == "write" && c.entries.size() == 1, "expected one replacement");
-    Ticket ticket{c, expected_id, expected_head, {}, {}, {}, nullptr, false};
+    if (match) require(expected_head.has_value(), "expected a lookup revision");
+    Ticket ticket{c, expected_id, expected_head, match, {}, {}, {}, nullptr, false};
     ticket.body = encode(c, &ticket.places);
     // One caller leads. The rest sleep until their own result is ready, so
     // everyone who arrives during a flush shares the next one.
@@ -1644,20 +1667,8 @@ std::pair<Revision, std::optional<Record>> Store::find_exact(const std::string& 
     auto& s = *impl_;
     return s.reading([&]() -> std::pair<Revision, std::optional<Record>> {
         const auto& b = s.branches.at(branch);
-        // Same newest-first order as browse, in one snapshot. Only read
-        // bodies under the requested key prefix, and copy just the match.
-        for (auto i = b.live.words; i;) {
-            auto bits = b.live.word(--i);
-            while (bits) {
-                const auto bit = std::bit_width(bits) - 1;
-                bits ^= std::uint64_t{1} << bit;
-                const auto local = i * 64 + bit;
-                if (!local || local > s.size()) corrupt();
-                if (s.key(local).starts_with(prefix) && s.text(local) == text)
-                    return {b.head(), s.record(s.id_at(local))};
-            }
-        }
-        return {b.head(), std::nullopt};
+        const auto id = s.exact_id(b, prefix, text);
+        return {b.head(), id ? std::optional(s.record(id)) : std::nullopt};
     }, true);
 }
 

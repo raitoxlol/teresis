@@ -95,8 +95,11 @@ startup and checks the final history and live contents after timing.
 
 The C++ lookup still scans live keys. Only matching prefixes require a
 body comparison. Disk flush latency varies. In separate 10,000-note trials,
-a new entry took 70–84 ms on the candidate. A busy journal can force the
-mirror to retry. It warns and skips the update after 32 conflicts.
+a new entry took 70–84 ms on the candidate. These timings precede the
+follow-up contention fix. After unrelated writes the mirror now rechecks
+the specific match under the writer lock. If the same facts keep changing,
+the hook warns and skips the update after 32 conflicts. It has no retry
+queue after the hook returns.
 
 ### Cost of separate histories
 
