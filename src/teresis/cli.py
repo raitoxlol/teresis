@@ -120,7 +120,8 @@ def _open_store(args):
             if not path.exists():
                 raise ValueError("no database to reopen this pair in")
             return MemoryStore(path, embedder=None, reranker=None)
-        if (args.cmd in ("ask", "why", "get", "timeline", "history", "conflicts", "resume", "changes", "citations")
+        preview = args.cmd in ("packet", "user")
+        if (preview or args.cmd in ("ask", "why", "get", "timeline", "history", "conflicts", "resume", "changes", "citations")
                 or (args.cmd == "goal" and args.operation in ("list", "show", "history", "queue", "review",
                                                               "context", "evaluate", "preview", "metrics"))
                 or (args.cmd == "handoff" and args.operation in ("list", "resume"))
@@ -134,14 +135,14 @@ def _open_store(args):
             try:
                 info = path.stat()
             except FileNotFoundError:
+                if preview and str(path) != ":memory:":
+                    raise ValueError(f"no database at {path}") from None
                 info = None
             if info is None or (stat.S_ISREG(info.st_mode) and info.st_size == 0):
                 return MemoryStore(":memory:", embedder=None, reranker=None)
+            if preview:
+                return MemoryStore(path, read_only="query_only")
             return MemoryStore(path, read_only=True, embedder=None, reranker=None)
-        if args.cmd in ("packet", "user"):
-            path = Path(args.db) if args.db else default_db_path()
-            if str(path) != ":memory:" and not path.exists():
-                raise ValueError(f"no database at {path}")
         if args.cmd == "dream":
             return MemoryStore(args.db, read_only=True, embedder=None, reranker=None)
         if args.cmd == "branch" and args.branch_cmd == "merge":

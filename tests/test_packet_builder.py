@@ -15,6 +15,7 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -693,6 +694,63 @@ class PacketCliTests(unittest.TestCase):
                     self.assertEqual(rc, 0, err)
                     self.assertTrue(out)
                     self.assertNotIn("work profile", out)
+
+    def test_profile_previews_leave_uninitialized_and_older_files_untouched(self):
+        commands = (["packet", "Who owns the billing service?"], ["user"])
+        for command in commands:
+            with self.subTest(command=command[0]):
+                empty = Path(self.dir) / (command[0] + ".db")
+                empty.touch()
+                rc, _, err = self.run_cli(*command, "--db", str(empty))
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(empty.stat().st_size, 0)
+        with MemoryStore(self.db, embedder=None) as store:
+            store.remember("The billing report arrives weekly.", pinned=True, scope="hermes/default")
+        with contextlib.closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("PRAGMA journal_mode=DELETE")
+            conn.execute("PRAGMA user_version=4")
+        before = self.digest()
+        for command in commands:
+            with self.subTest(command=command[0]):
+                rc, out, err = self.run_cli(*command, "--db", self.db)
+                self.assertEqual(rc, 0, err)
+                self.assertIn("billing", out)
+                self.assertEqual(self.digest(), before)
+
+    def test_packet_reads_committed_rows_while_another_agent_is_writing(self):
+        with MemoryStore(self.db, embedder=None) as writer:
+            writer.remember("Birch supports billing.", scope="hermes/default", key="billing.helper")
+            with writer.transaction():
+                writer.remember("Cypress supports billing.", scope="hermes/default", key="billing.helper")
+                rc, out, err = self.run_cli("packet", "Who supports billing?", "--db", self.db)
+                self.assertEqual(rc, 0, err)
+                self.assertIn("Birch", out)
+                self.assertNotIn("Cypress", out)
+            rc, out, err = self.run_cli("packet", "Who supports billing?", "--db", self.db)
+            self.assertEqual(rc, 0, err)
+            self.assertIn("Cypress", out)
+            self.assertNotIn("Birch", out)
+
+    def test_preview_does_not_checkpoint_an_existing_wal(self):
+        copy = os.path.join(self.dir, "copy.db")
+        with MemoryStore(self.db, embedder=None) as writer:
+            writer.remember("Birch supports billing.", scope="hermes/default", pinned=True)
+            # A consistent copy with committed changes still in its write-ahead log.
+            for suffix in ("", "-wal", "-shm"):
+                shutil.copy2(self.db + suffix, copy + suffix)
+        files = [Path(copy), Path(copy + "-wal")]
+        before = [f.read_bytes() for f in files]
+        rc, out, err = self.run_cli("user", "--db", copy)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("Birch", out)
+        self.assertEqual([f.read_bytes() for f in files], before)
+
+    def test_sqlite_rejects_writes_during_preview(self):
+        args = cli.build_parser().parse_args(["user", "--db", self.db])
+        with cli._open_store(args) as reader:
+            self.assertTrue(reader.read_only)
+            with self.assertRaises(sqlite3.OperationalError):
+                reader._conn.execute("DELETE FROM memories")
 
 
 if __name__ == "__main__":
