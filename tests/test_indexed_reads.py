@@ -113,6 +113,15 @@ class IndexedReads(unittest.TestCase):
                 s._conn.set_progress_handler(None, 0)
             self.assertEqual([r["evidence_id"] for r in rows], ["r1", "r2", "r4", "r5", "r6"])
 
+    def test_relation_browse_keeps_empty_subject_with_and_without_index(self):
+        s = self.s
+        memory = s.remember("Alina owns Atlas", scope="project")
+        s._conn.execute("UPDATE relations SET subject='' WHERE evidence_id=?", [memory.id])
+        rows = s.relations("project")
+        self.assertEqual([(r["subject"], r["evidence_id"]) for r in rows], [("", memory.id)])
+        s._conn.execute("DROP INDEX ix_rel_browse")
+        self.assertEqual(s.relations("project"), rows)
+
     def test_short_context_reads_the_front_of_each_inherited_scope(self):
         s = self.s
         scopes = ["global", "project", "project/red"]

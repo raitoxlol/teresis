@@ -4051,7 +4051,7 @@ class MemoryStore:
         # deduplicates overlapping chains and the join requires r.scope=m.scope.
         # Keep large lists within SQLite's compound SELECT and parameter limits.
         if 1 <= len(scopes) <= 16:
-            sql = " UNION ALL ".join([select + " AND r.scope=? AND r.subject IS NOT NULL"] * len(scopes))
+            sql = " UNION ALL ".join([select + " AND r.scope=? AND r.subject >= ''"] * len(scopes))
             args = [value for name in scopes for value in (*params, name)]
         else:
             sql = f"{select} AND {scope_sql}"
