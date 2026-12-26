@@ -19,6 +19,7 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from . import lessons
 from . import provenance as P
+from .schema import REVIEW_SQL
 from .store import DAY, Memory, MemoryStore, RevisionConflict
 from .text import containment, polarity, same_order, term_seq, term_set
 
@@ -90,7 +91,7 @@ def _active_rows(store: MemoryStore, *, include_episodes: bool,
     else:
         # Reviewers need the revision, including the key, tags, importance and pin.
         fields = "content, key, tags, importance, pinned"
-        active += " AND m.kind != 'episode'"
+        active += f" AND {REVIEW_SQL}"
     if allowed is not None:
         where, scopes = scope_filter(store, None, allowed)
         active += f" AND {where}"
