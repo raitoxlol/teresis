@@ -204,13 +204,19 @@ class InvalidEmbeddingBatch(ValueError):
         self.has_vectors = has_vectors
 
 
+def has_vector(row: Sequence[float] | None) -> bool:
+    """Missing rows are empty. A numeric array need not have a truth value."""
+    return row is not None and len(row) > 0
+
+
 def pack_batch(vectors: Sequence[Sequence[float]], expected: int) -> list[bytes]:
+    present = sum(map(has_vector, vectors))
     if len(vectors) != expected:
         raise InvalidEmbeddingBatch(f"embedding vector count mismatch: expected {expected}, got {len(vectors)}",
-                                    has_vectors=any(vectors))
-    if not all(vectors):
+                                    has_vectors=present > 0)
+    if present != expected:
         raise InvalidEmbeddingBatch("incomplete embedding response: a vector is empty",
-                                    has_vectors=any(vectors))
+                                    has_vectors=present > 0)
     return [pack(vector) for vector in vectors]
 
 

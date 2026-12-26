@@ -39,6 +39,23 @@ class VectorReads(unittest.TestCase):
     def hits(self, k=5):
         return [m.id for m in self.store.recall("search", scope=SCOPE, inherit=False, k=k, touch=False)]
 
+    def test_batch_and_each_clause_are_checked_by_length(self):
+        class Rows(list):
+            def __bool__(self):
+                raise ValueError("an array has no single truth value")
+
+        self.put("forest", [1, 0])
+        self.put("highway", [0, 1])
+        rows = Rows([Rows(), Rows([1, 0]), Rows([0, 1])])
+        self.model.embed_query = lambda texts: rows
+        hits = self.store.recall("Compare woodland with roadside", scope=SCOPE, explain=True, touch=False)
+        self.assertEqual({m.id: m.why["sub_query"] for m in hits}, {"forest": "woodland", "highway": "roadside"})
+        self.assertEqual(embed.pack_batch(rows[1:], 2), [embed.pack([1, 0]), embed.pack([0, 1])])
+        for batch, expected, present in ((rows, 3, True), (rows[1:], 1, True), ([Rows()], 1, False)):
+            with self.subTest(expected=expected, present=present), self.assertRaises(embed.InvalidEmbeddingBatch) as ctx:
+                embed.pack_batch(batch, expected)
+            self.assertEqual(ctx.exception.has_vectors, present)
+
     def test_switching_dimensions_does_not_mix_or_drop_matching_rows(self):
         self.put("train", [1, 0, 0])
         self.put("ship", [1, 0])
