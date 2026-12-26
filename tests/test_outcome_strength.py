@@ -339,7 +339,7 @@ class TrustedIdentityTests(unittest.TestCase):
         self.assertEqual(meta["helped_agents"], [p._store.reporter_tag(f"hermes/{p._identity}")])
 
 
-class PeerMergeTests(unittest.TestCase):
+class _PeerMergeCase(unittest.TestCase):
     def setUp(self):
         from teresis import sync
         self.merge = sync.merge
@@ -353,6 +353,8 @@ class PeerMergeTests(unittest.TestCase):
     def record(self, mid):
         return next(r for r in self.src.export() if r["id"] == mid)
 
+
+class PeerMergeTests(_PeerMergeCase):
     def test_peer_reporter_tags_never_enter_counts(self):
         from teresis.strength import prior
         mid = self.src.remember(FACT, scope="global", kind="fact").id
@@ -379,7 +381,7 @@ class PeerMergeTests(unittest.TestCase):
         self.assertNotIn("helped_agents", self.dst.get(mid).meta)
 
 
-class PeerMergeFollowupTests(PeerMergeTests):
+class PeerMergeFollowupTests(_PeerMergeCase):
     def test_count_aliases_are_never_trusted(self):
         mid = self.src.remember(FACT, scope="global", kind="fact",
                                 meta={"helped_agents_count": 99, "wrong_here_count": 7}).id
@@ -418,7 +420,7 @@ class PeerMergeFollowupTests(PeerMergeTests):
         self.assertEqual(after["last_confirmed_at"], before["last_confirmed_at"])
 
 
-class Round12Tests(PeerMergeTests):
+class Round12Tests(_PeerMergeCase):
     def test_cleared_stale_not_restored_by_peer(self):
         mid = self.src.remember(FACT, scope="global", kind="fact").id
         self.src.feedback(mid, False, outcome="stale")
