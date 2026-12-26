@@ -4599,8 +4599,11 @@ class MemoryStore:
                 [(model, vec, mid, owner, content, self.clock()) for mid, content, vec in vectors],
             )
             # A row that went back to quarantine keeps its job until it is approved again.
-            c.executemany("DELETE FROM pending_embeddings WHERE memory_id=? AND owner=? AND memory_id IN "
-                          "(SELECT id FROM memories WHERE kind!='candidate' AND content=?)",
+            # Check the queued id directly. Listing all ids with matching content scans
+            # the entire store once per vector while holding the write transaction.
+            c.executemany("DELETE FROM pending_embeddings WHERE memory_id=? AND owner=? AND EXISTS "
+                          "(SELECT 1 FROM memories WHERE id=pending_embeddings.memory_id "
+                          "AND kind!='candidate' AND content=?)",
                           [(mid, owner, content) for mid, content, _ in vectors])
 
     def embed_missing(self, batch: int = 32) -> int:

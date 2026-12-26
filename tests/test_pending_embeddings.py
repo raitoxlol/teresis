@@ -23,6 +23,36 @@ class PendingEmbeddingsTests(unittest.TestCase):
                  for i in reversed(range(10))))
             c.execute("INSERT INTO pending_embeddings SELECT id, 'p' FROM memories")
 
+    def test_completion_only_checks_the_queued_memory(self):
+        s = self.store
+        with s._write() as c:
+            c.executemany(
+                "INSERT INTO memories(id,scope,content,content_hash,created_at,updated_at) "
+                "VALUES (?, 'other', 'text 5', 'same', 1, 1)",
+                ((f"other{i}",) for i in range(3000)))
+        # One scan of the unrelated rows exceeds this SQLite instruction budget.
+        s._conn.set_progress_handler(lambda: 1, 10_000)
+        try:
+            s.complete_embeddings("p", "fake", [("5", "text 5", bytes(4))])
+        finally:
+            s._conn.set_progress_handler(None, 0)
+        self.assertEqual(s.pending_embeddings("p", ids=["5"]), [])
+        self.assertEqual(s._conn.execute("SELECT memory_id FROM vectors").fetchone()[0], "5")
+
+    def test_completion_preserves_denied_stale_quarantined_and_other_owner_jobs(self):
+        s = self.store
+        with s._write() as c:
+            c.execute("UPDATE memories SET content='edited' WHERE id='6'")
+            c.execute("UPDATE memories SET kind='candidate' WHERE id='7'")
+            c.execute("UPDATE pending_embeddings SET owner='other' WHERE memory_id='8'")
+            # A match on another id cannot authorize removal of the stale job.
+            c.execute("UPDATE memories SET content='text 6' WHERE id='9'")
+        s.complete_embeddings("p", "fake", [(str(i), f"text {i}", bytes(4)) for i in range(4, 9)],
+                              allowed=lambda scope: scope == "allow")
+        self.assertEqual([r[0] for r in s._conn.execute("SELECT memory_id FROM vectors")], ["5"])
+        jobs = dict(s._conn.execute("SELECT memory_id, owner FROM pending_embeddings"))
+        self.assertEqual(jobs, {str(i): "other" if i == 8 else "p" for i in range(10) if i != 5})
+
     def read_two(self, allowed):
         fetched = []
         query = self.store._q
