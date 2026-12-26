@@ -1,8 +1,10 @@
 """Review, maintenance and vault reads agree on revision, visibility and retirement."""
 
 import json
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from unittest.mock import patch
 
 from teresis import MemoryStore, dream, review, vault
@@ -32,6 +34,7 @@ class ReviewIntegration(unittest.TestCase):
             ("episode", "episode", P.EXTRACT_SOURCES[0], "{}"),
         ]
         conn = self.store._conn
+        review.prepare_index(self.store)
         conn.executemany(
             "INSERT INTO memories(id,kind,source,meta,scope,content,content_hash,created_at,updated_at)"
             " VALUES(?,?,?,?,?,?,?,0,0)",
@@ -51,10 +54,46 @@ class ReviewIntegration(unittest.TestCase):
                 self.assertEqual([r["id"] for r in scoped], [mid for mid in expected if mid != "old"])
 
     def test_queue_does_not_hide_malformed_metadata(self):
+        review.prepare_index(self.store)
         mid = self.store.remember("Check the pump").id
         self.store._conn.execute("UPDATE memories SET meta='{' WHERE id=?", (mid,))
         with self.assertRaises(json.JSONDecodeError):
             review.queue(self.store)
+
+    def test_studio_index_is_optional_on_existing_stores(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = f"{root}/studio.db"
+            with MemoryStore(path) as store:
+                mid = store.remember("Inspect pump", kind="candidate", scope="team").id
+                store.remember("Private note", kind="candidate", scope="team/private")
+                conn = store._conn
+                version = conn.execute("PRAGMA user_version").fetchone()[0]
+                conn.execute("PRAGMA busy_timeout=123")
+                with closing(sqlite3.connect(path)) as writer:
+                    writer.execute("BEGIN IMMEDIATE")
+                    review.prepare_index(store)
+                self.assertEqual(conn.execute("PRAGMA busy_timeout").fetchone()[0], 123)
+                self.assertNotIn("ix_mem_review", {r[1] for r in conn.execute("PRAGMA index_list(memories)")})
+
+            def read():
+                with MemoryStore(path, read_only=True) as reader:
+                    review.prepare_index(reader)
+                    row, = review.queue(reader, allowed=lambda s: s == "team")
+                    self.assertEqual(row["id"], mid)
+                    return row
+
+            before = read()
+            with MemoryStore(path) as store:
+                conn = store._conn
+                self.assertNotIn("ix_mem_review", {r[1] for r in conn.execute("PRAGMA index_list(memories)")})
+                review.prepare_index(store)
+                review.prepare_index(store)
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], version)
+                self.assertIn("ix_mem_review", {r[1] for r in conn.execute("PRAGMA index_list(memories)")})
+            self.assertEqual(read(), before)
+            with MemoryStore(path) as store:
+                review.promote(store, mid)
+                self.assertEqual(review.queue(store, allowed=lambda s: s == "team"), [])
 
     def test_scoped_queue_keeps_revision_and_reviewer_only_details(self):
         mid = self.store.remember(

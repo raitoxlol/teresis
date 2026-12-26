@@ -271,6 +271,7 @@ class UiTests(unittest.TestCase):
             with redirect_stdout(out):
                 serve(self.store, port=0, open_browser=False)
         self.assertIn("2 memories awaiting review — open the Review lane", out.getvalue())
+        self.assertIn("ix_mem_review", {r[1] for r in self.store._q("PRAGMA index_list(memories)")})
 
     def test_serve_omits_review_notice_when_queue_is_empty(self):
         out = io.StringIO()

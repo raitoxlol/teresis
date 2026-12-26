@@ -719,6 +719,7 @@ def serve(store: MemoryStore, *, host: str = "127.0.0.1", port: int = 7878,
     print(f"teresis ui on {url}  (db: {store.path})", flush=True)
     if demo:
         print("Practice project. Changes disappear when Studio closes.", flush=True)
+    _review.prepare_index(store)
     waiting = len(_review.queue(store))
     if waiting:
         noun = "memory" if waiting == 1 else "memories"

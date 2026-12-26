@@ -6,8 +6,6 @@ import os
 import sqlite3
 from pathlib import Path
 
-from . import provenance as P
-
 SCHEMA_VERSION = 5
 _PORTER_TOKENIZER = "tokenize='porter unicode61 remove_diacritics 2'"
 
@@ -59,16 +57,7 @@ END;
 # These indexes can be added to older stores without changing their file format.
 _ACTIVE = "WHERE superseded_by IS NULL AND deleted_at IS NULL"
 _CONTEXT_KIND = "(kind NOT IN ('episode', 'candidate'))"
-# Keep the partial index and queue predicate identical. Only constants go into
-# the DDL. Escapes can hide an origin, and malformed JSON must still reach pending().
-_EXTRACT_SQL = ", ".join(f"'{source}'" for source in P.EXTRACT_SOURCES)
-REVIEW_SQL = (
-    f"kind != 'episode' AND (kind = '{P.CANDIDATE_KIND}' OR source IN ({_EXTRACT_SQL})"
-    f" OR (meta != '{{}}' AND (instr(meta, '{P.AUTO_CANDIDATE}') OR instr(meta, char(92))"
-    " OR typeof(meta) != 'text' OR NOT json_valid(meta))))"
-)
 _READ_INDEXES = {
-    "ix_mem_review": f"(created_at) {_ACTIVE} AND {REVIEW_SQL}",
     "ix_mem_scope_active": f"(scope) {_ACTIVE}",
     "ix_mem_superseded": "(superseded_by, created_at) WHERE superseded_by IS NOT NULL",
     "ix_mem_episode_time": "(scope, created_at) WHERE kind='episode'",
