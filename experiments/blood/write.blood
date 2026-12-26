@@ -1,0 +1,553 @@
+namespace inspect
+
+// Append one command to a journal, in the order Journal and commit_queued use
+// in native/agent: lock, replay, cut a torn tail, check, header and body,
+// fsync, COMMIT08, fsync, then answer. replay.blood supplies the checks.
+
+enum Denied { Usage, Path, Reused, Expired, Damaged, Short, Refused(str) }
+
+struct Answer { revision: u64, ids: Vec<u64> }
+
+// Retry a call that a signal interrupted. Every other failure ends the run.
+fn interrupted(e: std.os.Errno) fails { std.os.Errno } {
+    if e.code != std.os.EINTR { fail e }
+}
+
+fn open_at(dir: i32, path: [u8], flags: i32) -> i32 needs { std.os.FdAtSys, std.mem.Arena } fails { std.os.Errno, std.Malformed } {
+    let c = std.ffi.CStr.from_bytes(path)?
+    loop {
+        try { return std.os.FdAtSys.openat(dir, c, flags | std.os.O_CLOEXEC, 384u32)? } catch {
+            std.os.Errno { code } => interrupted(std.os.Errno { code })?
+        }
+    }
+}
+
+fn lock(fd: i32, operation: i32) needs { std.os.Libc } fails { std.os.Errno } {
+    loop {
+        try {
+            std.os.Libc.flock(fd, operation)?
+            return
+        } catch {
+            std.os.Errno { code } => interrupted(std.os.Errno { code })?
+        }
+    }
+}
+
+// Append the bytes of the file from data's end to size.
+fn read_to(fd: i32, size: u64, mut data: Vec<u8>) needs { std.os.FdAtSys } fails { std.os.Errno, Denied } {
+    let from = data.len()
+    for _i in from..size { data.push(0) }
+    loop (at: u64 = from) {
+        if at == size { break }
+        let n = 0i64
+        try { n = std.os.FdAtSys.pread(fd, mut data.items.slice_mut(at, size), at.to_i64())? } catch {
+            std.os.Errno { code } => {
+                interrupted(std.os.Errno { code })?
+                continue(at)
+            }
+        }
+        if n == 0 { fail .Short }
+        continue(at + n.to_u64())
+    }
+}
+
+fn write_at(fd: i32, bytes: [u8], offset: u64) needs { std.os.FdAtSys } fails { std.os.Errno, Denied } {
+    loop (done: u64 = 0) {
+        if done == bytes.len() { break }
+        let n = 0i64
+        try { n = std.os.FdAtSys.pwrite(fd, bytes[done..bytes.len()], (offset + done).to_i64())? } catch {
+            std.os.Errno { code } => {
+                interrupted(std.os.Errno { code })?
+                continue(done)
+            }
+        }
+        if n == 0 { fail .Short }
+        continue(done + n.to_u64())
+    }
+}
+
+// Never retried: after a failed flush the kernel may have dropped the data.
+fn flush_file(fd: i32) needs { std.os.Libc } fails { std.os.Errno } {
+    let _ = std.os.Libc.fsync(fd)?
+}
+
+fn cut(fd: i32, length: u64) needs { std.sys.FsSys } fails { std.os.Errno } {
+    loop {
+        try {
+            std.sys.FsSys.ftruncate(fd, length.to_i64())?
+            return
+        } catch {
+            std.os.Errno { code } => interrupted(std.os.Errno { code })?
+        }
+    }
+}
+
+// The size of the locked file, or None if the name no longer points to it.
+fn installed(dir: i32, name: [u8], fd: i32) -> Option<u64> needs { std.os.FdAtSys, std.mem.Arena } fails { std.os.Errno, std.Malformed, Denied } {
+    let mine = std.sys.zero_stat()
+    std.os.FdAtSys.fstat(fd, mut mine)?
+    if std.sys.stat_nlink(mine) == 0 { return .None }
+    // A second link could be a name outside dir.
+    if (std.sys.stat_mode(mine).to_u64() & 61440) != 32768 || std.sys.stat_nlink(mine) != 1 { fail .Path }
+    let now = std.sys.zero_stat()
+    let c = std.ffi.CStr.from_bytes(name)?
+    // A name that is gone leaves now empty, which matches no file.
+    try { let _ = std.os.FdAtSys.fstatat(dir, c, mut now, std.os.AT_SYMLINK_NOFOLLOW)? } catch {
+        std.os.Errno { code } => if code != std.os.ENOENT { fail std.os.Errno { code } }
+    }
+    if std.sys.stat_dev(now) == std.sys.stat_dev(mine) && std.sys.stat_ino(now) == std.sys.stat_ino(mine) {
+        return .Some(std.sys.stat_size(mine).to_u64())
+    }
+    .None
+}
+
+// Nothing was written through close, so its failure changes nothing.
+fn close(fd: i32) needs { std.os.Libc } {
+    try { std.os.close(std.os.from_raw(fd))? } catch { std.os.Errno { .. } => {} }
+}
+
+// The locked journal that the name still points to, and its size. The name is
+// one component of dir, so nothing outside dir can be reached.
+fn open_journal(dir: i32, name: [u8], operation: i32, mut size: u64) -> i32 needs { std.os.FdAtSys, std.os.Libc, std.mem.Arena } fails { std.os.Errno, std.Malformed, Denied } {
+    if name.len() == 0 || (name.len() == 1 && name[0] == '.') || (name.len() == 2 && name[0] == '.' && name[1] == '.') { fail .Path }
+    for i in 0..name.len() { if name[i] == '/' { fail .Path } }
+    // Each retry needs one more finished compaction, so this does not spin.
+    for _try in 0..100 {
+        let fd = open_at(dir, name, std.os.O_RDWR | std.os.O_CREAT | platform_no_follow())?
+        // A lock left on a forgotten descriptor would block this process too.
+        errdefer close(fd)
+        lock(fd, operation)?
+        if installed(dir, name, fd)? is .Some(length) {
+            size = length
+            return fd
+        }
+        close(fd)
+    }
+    fail .Path
+}
+
+fn open_dir(path: [u8]) -> i32 needs { std.os.FdAtSys, std.mem.Arena } fails { std.os.Errno, std.Malformed } {
+    open_at(std.os.AT_FDCWD, path, std.os.O_RDONLY | platform_directory() | platform_no_follow())?
+}
+
+fn put_field(mut out: std.bytes.Bytes, bytes: [u8]) {
+    out.push_u64_le(bytes.len())
+    out.push_bytes(bytes)
+}
+
+fn decimal(bytes: [u8]) -> u64 fails { Denied } {
+    if bytes.len() == 0 { fail .Usage }
+    let n = 0u64
+    for i in 0..bytes.len() {
+        let d = bytes[i].to_u64()
+        if d < 48 || d > 57 || n > (std.u64.MAX - (d - 48)) / 10 { fail .Usage }
+        n = n * 10 + (d - 48)
+    }
+    n
+}
+
+// Record IDs as "-" or "1,2".
+fn put_inputs(mut out: std.bytes.Bytes, list: [u8]) fails { Denied } {
+    let ids: Vec<u64> = []
+    if !(list.len() == 1 && list[0] == '-') {
+        let from = 0u64
+        for i in 0..=list.len() {
+            if i < list.len() && list[i] != ',' { continue }
+            let id = decimal(list[from..i])?
+            if id > 4294967295 { fail .Usage }
+            ids.push(id)
+            from = i + 1
+        }
+    }
+    out.push_u64_le(ids.len())
+    for id in ids { out.push_u64_le(id) }
+}
+
+fn word_is(a: std.bytes.Bytes, want: str) -> bool {
+    let s = a.view_of()
+    return is(s, Span { start: 0, end: s.len() }, want)
+}
+
+// A command as encode in native/agent/journal.h writes it, without vectors.
+// fields: OP REQUEST SESSION EXPECTED TARGET BRANCH, then KEY TEXT INPUTS per
+// entry. An empty TEXT erases the key in a write or publish.
+fn encode(fields: Vec<std.bytes.Bytes>) -> std.bytes.Bytes fails { Denied } {
+    if fields.len() < 6 || (fields.len() - 6) % 3 != 0 { fail .Usage }
+    let changes = word_is(fields[0], "write") || word_is(fields[0], "publish")
+    let out = std.bytes.Bytes.new()
+    put_field(mut out, fields[0].view_of())
+    put_field(mut out, fields[1].view_of())
+    put_field(mut out, fields[5].view_of())
+    put_field(mut out, fields[2].view_of())
+    put_field(mut out, fields[4].view_of())
+    out.push_u64_le(decimal(fields[3].view_of())?)
+    out.push_u64_le((fields.len() - 6) / 3)
+    loop (i: u64 = 6) {
+        if i == fields.len() { break }
+        put_field(mut out, fields[i].view_of())
+        put_field(mut out, fields[i + 1].view_of())
+        out.push_u64_le(if changes && fields[i + 1].len() == 0 { 1u64 } else { 0u64 })
+        put_inputs(mut out, fields[i + 2].view_of())?
+        out.push_u64_le(0)
+        continue(i + 3)
+    }
+    out
+}
+
+fn word_of(text: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(text)
+    out
+}
+
+// The command line, from DIR NAME on, as fields for encode. It has no target,
+// is on branch main, and an observe names only keys.
+//   write   REQUEST [KEY TEXT INPUTS]...
+//   observe REQUEST SESSION EXPECTED KEY...
+//   publish REQUEST SESSION EXPECTED [KEY TEXT INPUTS]...
+fn fields_of(args: Vec<std.bytes.Bytes>) -> Vec<std.bytes.Bytes> fails { Denied } {
+    if args.len() < 4 { fail .Usage }
+    let observe = word_is(args[2], "observe")
+    let write = word_is(args[2], "write")
+    if !observe && !write && !word_is(args[2], "publish") { fail .Usage }
+    let first = if write { 4u64 } else { 6u64 }
+    if args.len() < first { fail .Usage }
+    let out: Vec<std.bytes.Bytes> = [args[2].clone(), args[3].clone()]
+    out.push(if write { word_of("") } else { args[4].clone() })
+    out.push(if write { word_of("0") } else { args[5].clone() })
+    out.push(word_of(""))
+    out.push(word_of("main"))
+    for i in first..args.len() {
+        out.push(args[i].clone())
+        if observe {
+            out.push(word_of(""))
+            out.push(word_of("-"))
+        }
+    }
+    out
+}
+
+// The command without its vectors. Store takes a retry of a generated write,
+// one with a target, to be the same without them.
+fn bare(s: [u8], start: u64, end: u64) -> std.bytes.Bytes fails { Refusal } {
+    let r = Reader { at: start, end }
+    for _field in 0..5 { text(s, mut r)? }
+    number(s, mut r, std.u64.MAX)?
+    let count = number(s, mut r, 65536)?
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(s[start..r.at])
+    for _i in 0..count {
+        let from = r.at
+        text(s, mut r)?
+        text(s, mut r)?
+        number(s, mut r, 1)?
+        for _j in 0..number(s, mut r, 65536)? { number(s, mut r, std.u64.MAX)? }
+        out.push_bytes(s[from..r.at])
+        out.push_u64_le(0)
+        let dimension = number(s, mut r, 16384)?
+        need(dimension * 4 <= r.end - r.at)?
+        r.at += dimension * 4
+    }
+    out
+}
+
+// Whether the saved command at old is a retry of body.
+fn retried(s: [u8], old: Span, body: [u8]) -> bool fails { Refusal } {
+    if s[old.start..old.end] == body { return true }
+    let r = Reader { at: 0, end: body.len() }
+    let op = text(body, mut r)?
+    for _field in 0..3 { text(body, mut r)? }
+    let target = text(body, mut r)?
+    if empty(target) || !(is(body, op, "write") || is(body, op, "publish")) { return false }
+    let stored = bare(s, old.start, old.end)?
+    let given = bare(body, 0, body.len())?
+    stored.view_of() == given.view_of()
+}
+
+// A journal held open: its committed bytes and state, their replay; fd is -1
+// while the file is not open. The bytes are read into data, or, when mapping is
+// set, mapped, as the server's are. Committed bytes never change while the file
+// keeps its name, so a mapping of them stays true.
+linear struct Journal {
+    dir: i32,
+    name: std.bytes.Bytes,
+    fd: i32,
+    mapping: bool,
+    map: std.ReadMap,
+    old: std.ReadMap,
+    data: Vec<u8>,
+    state: State,
+    revision: u64,
+    end: u64,
+}
+
+// TRAG0001
+fn magic() -> [u8; 8] { [84u8, 82, 65, 71, 48, 48, 48, 49] }
+
+fn journal(dir: i32, name: std.bytes.Bytes) -> Journal fails { Refusal } {
+    let header = magic()
+    let loaded = load(header[0..8])?
+    Journal { dir, name: name.clone(), fd: -1, mapping: false, map: std.ReadMap.empty(), old: std.ReadMap.empty(), data: [], state: loaded.state, revision: 0, end: 0 }
+}
+
+// Forget the file, so that the next command opens and replays it again.
+fn forget(mut j: Journal) needs { std.os.Libc } {
+    if j.fd >= 0 { close(j.fd) }
+    j.fd = -1
+    remap_to(mut j, std.ReadMap.empty())
+    j.data.clear()
+    j.end = 0
+}
+
+// The bytes held: the committed ones, and while a frame is added, that too.
+// They are in map or in data, so both are passed.
+fn held_bytes(mapping: bool, map: view [u8], data: view [u8]) -> view [u8] from { map, data } {
+    if mapping { map } else { data }
+}
+
+fn remap_to(mut j: Journal, move next: std.ReadMap) needs { std.os.Libc } {
+    let was = std.mem.replace(mut j.map, move next)
+    let older = std.mem.replace(mut j.old, move was)
+    unmap(move older)
+}
+
+// Unmapping a large journal costs more than mapping it, so the mapping it grew
+// out of is kept until the reply has gone.
+fn release(mut j: Journal) needs { std.os.Libc } {
+    let none = std.mem.replace(mut j.old, move std.ReadMap.empty())
+    unmap(move none)
+}
+
+// Make map the first length bytes of the open file. A mapping cannot reach
+// past the end of its file, so each change of length maps again.
+fn remap(mut j: Journal, length: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    if j.map.view_of().len() == length { return }
+    let next = if length == 0 { std.ReadMap.empty() } else { mapped(j.fd, length)? }
+    remap_to(mut j, move next)
+}
+
+fn mapped(fd: i32, length: u64) -> std.ReadMap needs { std.os.Libc } fails { std.os.Errno } {
+    let file = std.os.from_raw(fd)
+    // The journal owns the descriptor, not this handle on it.
+    defer { let _raw = std.os.into_raw(move file) }
+    file.borrow().mmap_ro_fd(length)?
+}
+
+// Release a journal at the end of a run. Its descriptor closes with the
+// process.
+fn done_with(move j: Journal) needs { std.os.Libc } {
+    let Journal { dir: _dir, name: _name, fd: _fd, mapping: _mapping, map, old, data: _data, state: _state, revision: _revision, end: _end } = move j
+    unmap(move map)
+    unmap(move old)
+}
+
+// Replay data from the start.
+fn reload(mut j: Journal) fails { Refusal } {
+    let loaded = load(held_bytes(j.mapping, j.map.view_of(), j.data.view_of()))?
+    j.revision = loaded.revision
+    j.end = loaded.end
+    j.state = loaded.state
+}
+
+// Lock the journal and catch up with other writers. A torn tail is cut only
+// under the writer lock.
+fn catch_up(mut j: Journal, writer: bool) needs { std.os.FdAtSys, std.os.Libc, std.sys.FsSys, std.mem.Arena } fails { std.os.Errno, std.Malformed, Denied, Refusal } {
+    let mode = if writer { std.os.LOCK_EX } else { 1i32 } // LOCK_SH
+    let size = 0u64
+    if j.fd >= 0 {
+        lock(j.fd, mode)?
+        if installed(j.dir, j.name.view_of(), j.fd)? is .Some(length) { size = length }
+        else { forget(mut j) }
+    }
+    if j.fd < 0 {
+        j.fd = open_journal(j.dir, j.name.view_of(), mode, mut size)?
+    }
+    if size == 0 && !writer {
+        // Initializing is a write, and another writer may have done it first.
+        lock(j.fd, std.os.LOCK_EX)?
+        size = installed(j.dir, j.name.view_of(), j.fd)? ?? 0
+    }
+    if size == 0 {
+        let header = magic()
+        write_at(j.fd, header[0..8], 0)?
+        flush_file(j.fd)?
+        flush_file(j.dir)?
+        size = 8
+    }
+    if !writer { lock(j.fd, mode)? }
+    catch_replay(mut j, size, writer)?
+}
+
+// Replay what a locked file holds beyond memory. A writer also cuts a torn tail.
+fn catch_replay(mut j: Journal, size: u64, writer: bool) needs { std.os.FdAtSys, std.os.Libc, std.sys.FsSys } fails { std.os.Errno, Denied, Refusal } {
+    // Committed bytes never change while the file keeps its name.
+    if size < j.end { fail .Damaged }
+    if j.mapping {
+        remap(mut j, size)?
+    } else {
+        j.data.truncate(j.end)
+        read_to(j.fd, size, mut j.data)?
+    }
+    try {
+        if j.end == 0 { reload(mut j)? }
+        else {
+            let followed = follow(held_bytes(j.mapping, j.map.view_of(), j.data.view_of()), j.end, j.revision, true, mut j.state)?
+            j.end = followed.0
+            j.revision = followed.1
+        }
+    } catch {
+        Refusal.Invalid => fail Denied.Damaged,
+        Refusal.Unsupported => fail Refusal.Unsupported,
+    }
+    if !j.mapping { j.data.truncate(j.end) }
+    // Only now is the rest known to be a torn frame and not damage.
+    if writer && j.end < size {
+        cut(j.fd, j.end)?
+        flush_file(j.fd)?
+    }
+    if j.mapping { remap(mut j, j.end)? }
+}
+
+// Check and append one command, in the order commit_queued uses. A Refusal
+// leaves state changed part way: the caller must reload or stop.
+fn append(mut j: Journal, body: [u8]) -> Answer needs { std.os.FdAtSys, std.os.Libc, std.sys.FsSys, std.mem.Arena } fails { std.os.Errno, std.Malformed, Denied, Refusal } {
+    catch_up(mut j, true)?
+    record(mut j, body)?
+}
+
+// Add a frame without its marker to the bytes held and apply it there. A
+// mapping shows only what the file has, so a mapped journal writes it first: if
+// apply then fails, it is a torn tail, which the next writer cuts.
+fn stage(mut j: Journal, header: [u8], body: [u8]) needs { std.os.FdAtSys, std.os.Libc } fails { std.os.Errno, Denied, Refusal } {
+    let at = j.end
+    let to = at + 32 + body.len()
+    if j.mapping {
+        write_at(j.fd, header, at)?
+        write_at(j.fd, body, at + 32)?
+        remap(mut j, to)?
+    } else {
+        for i in 0..header.len() { j.data.push(header[i]) }
+        for i in 0..body.len() { j.data.push(body[i]) }
+    }
+    apply(held_bytes(j.mapping, j.map.view_of(), j.data.view_of()), at + 32, to, j.revision + 1, mut j.state)?
+    if !j.mapping {
+        write_at(j.fd, header, at)?
+        write_at(j.fd, body, at + 32)?
+    }
+}
+
+// Check one command and add it to a file that is locked and caught up. A
+// Denied leaves the state as it was.
+fn record(mut j: Journal, body: [u8]) -> Answer needs { std.os.FdAtSys, std.os.Libc } fails { std.os.Errno, Denied, Refusal } {
+    let r = Reader { at: 0, end: body.len() }
+    let _op = text(body, mut r)?
+    let request = text(body, mut r)?
+    let want: view [u8] = body[request.start..request.end]
+    if j.state.requests.index_of_slice_opt(want) is .Some(i) {
+        let old = j.state.requests.values_view()[i].body
+        if empty(old) { fail Denied.Expired }
+        if !retried(held_bytes(j.mapping, j.map.view_of(), j.data.view_of()), old, body)? { fail Denied.Reused }
+        // Its writer may have died before the last flush.
+        flush_file(j.fd)?
+        return Answer { revision: j.state.requests.values_view()[i].revision, ids: j.state.requests.values_view()[i].ids.clone() }
+    }
+    let why = check(body, j.state)?
+    if !why.is_empty() { fail Denied.Refused(why) }
+    let header = std.bytes.Bytes.new()
+    header.push_u64_le(j.revision + 1)
+    header.push_u64_le(body.len())
+    header.push_u64_le(crc(body))
+    header.push_u64_le(crc(header.view_of()))
+    let at = j.end
+    stage(mut j, header.view_of(), body)?
+    let i = j.state.requests.index_of_slice_opt(want) ?? 0
+    let result = Answer { revision: j.revision + 1, ids: j.state.requests.values_view()[i].ids.clone() }
+
+    flush_file(j.fd)?
+    // COMMIT08
+    let marker = [67u8, 79, 77, 77, 73, 84, 48, 56]
+    write_at(j.fd, marker[0..8], at + 32 + body.len())?
+    flush_file(j.fd)?
+    j.end = at + 40 + body.len()
+    // A mapping now lacks only the marker, which nothing reads again.
+    if !j.mapping {
+        for i in 0..8u64 { j.data.push(marker[i]) }
+    }
+    j.revision += 1
+    tick(j.revision, mut j.state)
+    result
+}
+
+fn done_line(done: Answer) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("revision ")
+    out.push_u64(done.revision)
+    out.push_str(" ids")
+    for id in done.ids {
+        out.push_byte(' ')
+        out.push_u64(id)
+    }
+    out.push_byte('\n')
+    out
+}
+
+fn arguments() -> Vec<std.bytes.Bytes> needs { std.os.Libc, DarwinArgs } fails { std.os.Errno } {
+    let args: Vec<std.bytes.Bytes> = []
+    for one in platform_arguments()? {
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(one.view_of())
+        args.push(out)
+    }
+    args
+}
+
+fn say(fd: i32, line: [u8]) needs { std.os.FdAtSys } fails { std.os.Errno, Denied } {
+    loop (done: u64 = 0) {
+        if done == line.len() { break }
+        let n = 0i64
+        try { n = std.os.FdAtSys.write(fd, line[done..line.len()])? } catch {
+            std.os.Errno { code } => {
+                interrupted(std.os.Errno { code })?
+                continue(done)
+            }
+        }
+        if n == 0 { fail .Short }
+        continue(done + n.to_u64())
+    }
+}
+
+fn denied(why: str, status: u8) -> u8 needs { std.os.Libc } {
+    let line = std.bytes.of_str("$why\n")
+    std.os.write_stderr(line.view_of())
+    status
+}
+
+pub fn write_main() -> u8 needs { std.os.FdAtSys, std.os.Libc, std.sys.FsSys, DarwinArgs } {
+    provide { std.mem.Arena } {
+        try {
+            let args = arguments()?
+            // Encoding first leaves bad usage untouched.
+            let fields = fields_of(args)?
+            let body = encode(fields)?
+            let dir = open_dir(args[0].view_of())?
+            let j = journal(dir, args[1].clone())?
+            defer { done_with(move j) }
+            let done = append(mut j, body.view_of())?
+            let out = done_line(done)
+            say(1, out.view_of())?
+            0u8
+        } catch {
+            Refusal.Invalid => denied("refused: invalid", 1),
+            Refusal.Unsupported => denied("refused: unsupported", 1),
+            Denied.Damaged => denied("refused: damaged", 1),
+            Denied.Refused(_) => denied("refused: invalid", 1),
+            Denied.Reused => denied("refused: request ID reused with different arguments", 1),
+            Denied.Expired => denied("refused: request expired", 1),
+            Denied.Path => denied("refused: path", 1),
+            Denied.Usage => denied("usage: write DIR NAME (write REQUEST [KEY TEXT INPUTS]... | observe REQUEST SESSION EXPECTED KEY... | publish REQUEST SESSION EXPECTED [KEY TEXT INPUTS]...)", 2),
+            Denied.Short => denied("error: short read or write", 2),
+            std.os.Errno { code } => denied("error: system call failed, errno $code", 2),
+            std.Malformed { .. } => denied("refused: path", 1),
+        }
+    }
+}

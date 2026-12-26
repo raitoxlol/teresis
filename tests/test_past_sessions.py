@@ -108,6 +108,18 @@ class Base(unittest.TestCase):
 
 
 class SyncTests(Base):
+    def test_first_sync_after_upgrade_recognizes_a_later_replacement(self):
+        self.sync()
+        old = sessions.search(self.s, "tide", harness="claude-code")[0]["ref"]
+        with self.s.transaction() as conn:
+            conn.execute("UPDATE past_sessions SET stamp=NULL WHERE harness='claude-code'")
+        self.sync()
+        self.claude_path.write_text(claude_line(type="user", message={"content": "Use lavender instead."}) + "\n")
+        self.sync()
+        self.assertFalse(sessions.search(self.s, "tide", harness="claude-code"))
+        (new,) = sessions.search(self.s, "lavender")
+        self.assertNotEqual(new["ref"], old)
+
     def test_indexes_both_harnesses_and_drops_noise(self):
         res = self.sync()
         self.assertEqual(res["harnesses"]["claude-code"]["messages_added"], 4)
@@ -250,6 +262,21 @@ class SyncTests(Base):
         rows = self.s._q("SELECT * FROM past_sessions WHERE harness='codex'")
         self.assertEqual(len(rows), 1)
 
+    def test_append_hashes_verified_prefix_once_and_only_consumed_lines(self):
+        self.sync(only=["codex"])
+        original = self.codex_path.read_bytes()
+        more = b"bad interior line\n" + (codex_msg("user", "fresh tide") + "\n").encode()
+        for tail in (b"incomplete", b"bad final line\n"):
+            with self.subTest(tail=tail):
+                self.codex_path.write_bytes(original + more + tail)
+                with patch.object(sessions, "_file_digest", wraps=sessions._file_digest) as read:
+                    self.sync(only=["codex"])
+                read.assert_called_once_with(self.codex_path, len(original))
+                original += more
+                row = self.s._q("SELECT offset, stamp FROM past_sessions WHERE harness='codex'")[0]
+                self.assertEqual(row["offset"], len(original))
+                self.assertEqual(row["stamp"], hashlib.sha256(original).digest())
+
     def test_one_bad_file_does_not_abort_sync(self):
         self.sync()
         other = self.home / ".claude/projects/-work-ferry-guide/other.jsonl"
@@ -259,10 +286,10 @@ class SyncTests(Base):
             f.write(codex_msg("user", "more about the ferry tide", "2026-01-11T08:05:00Z") + "\n")
         real_reader = sessions._parse_file
 
-        def flaky(path, harness, offset):
+        def flaky(path, harness, offset, digest=None):
             if path == self.codex_path:
                 raise OSError("simulated unreadable transcript")
-            return real_reader(path, harness, offset)
+            return real_reader(path, harness, offset, digest)
 
         from unittest.mock import patch
         with patch.object(sessions, "_parse_file", side_effect=flaky):
@@ -281,10 +308,10 @@ class SyncTests(Base):
         from unittest.mock import patch
         real_reader = sessions._parse_file
 
-        def broken(path, harness, offset):
+        def broken(path, harness, offset, digest=None):
             if path == self.codex_path:
                 raise sqlite3.OperationalError("disk I/O error")
-            return real_reader(path, harness, offset)
+            return real_reader(path, harness, offset, digest)
 
         with patch.object(sessions, "_parse_file", side_effect=broken), \
                 self.assertRaises(sqlite3.OperationalError):
@@ -766,6 +793,658 @@ class HermesTests(Base):
         C.grant(self.s, "agent-z", "project/unrelated")
         _, data = self.mcp("agent-z").call_tool("memory_sessions", {"op": "search", "query": "tide"})
         self.assertEqual(data["sessions"], [])
+
+
+class RetentionTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.state = self.home / ".hermes/state.db"
+        self.state.parent.mkdir()
+        hermes_state_db(self.state)
+
+    def edit_hermes(self, sql):
+        db = sqlite3.connect(self.state)
+        try:
+            db.executescript(sql)
+        finally:
+            db.close()
+
+    def assert_retired(self, term, ref):
+        from teresis import session_recall
+
+        self.assertEqual(sessions.search(self.s, term), [])
+        self.assertIsNone(sessions.ask_pointer(self.s, term))
+        self.assertEqual(session_recall.recall(self.s, term)[1]["sessions"], [])
+        with self.assertRaisesRegex(ValueError, "no such session"):
+            sessions.show(self.s, ref)
+        self.assertFalse(self.s._q("SELECT rowid FROM past_messages_fts"
+                                   " WHERE past_messages_fts MATCH ?", [term]))
+        with self.s.transaction() as conn:
+            conn.execute("INSERT INTO past_messages_fts(past_messages_fts, rank)"
+                         " VALUES('integrity-check', 1)")
+
+    def test_removed_transcripts_retire_only_after_sync_or_refresh(self):
+        self.sync()
+        self.claude_path.unlink()
+        self.codex_path.unlink()
+        self.assertTrue(sessions.search(self.s, "lunar"))
+        self.sync(only=["claude-code"])
+        self.assert_retired("lunar", "session://claude-code/claude-ferry-001#2")
+        self.assertTrue(sessions.search(self.s, "markup"))
+        sessions.refresh(self.s, max_age=0)
+        self.assert_retired("markup", "session://codex/codex-ferry-001#0")
+        self.assertEqual({s["harness"] for s in sessions.recent(self.s)}, {"hermes"})
+
+    def test_hermes_deleted_session_and_deleted_middle_message(self):
+        self.sync(only=["hermes"])
+        self.edit_hermes("""
+            DELETE FROM sessions WHERE id='hermes-ferry-002';
+            DELETE FROM messages WHERE id=2;
+        """)
+        sessions.refresh(self.s, max_age=0)
+        self.assert_retired("puffin", "session://hermes/hermes-ferry-002#0")
+        self.assert_retired("drafting", "session://hermes/hermes-ferry-001#1")
+        remaining = sessions.show(self.s, "session://hermes/hermes-ferry-001#2")
+        self.assertEqual([m["seq"] for m in remaining["messages"]], [0, 2])
+        self.assertEqual(remaining["session"]["messages"], 2)
+        self.assertIn("Rotated", remaining["messages"][-1]["text"])
+
+    def test_live_pagination_skips_retired_numbers_even_with_a_cut_excerpt(self):
+        self.edit_hermes("UPDATE messages SET content=printf('%05000d', 3) WHERE id=1;")
+        self.sync()
+        self.edit_hermes("DELETE FROM messages WHERE id=2;")
+        self.sync()
+        srv = self.mcp()
+        root = "session://hermes/hermes-ferry-001"
+        for after in (0, 3):
+            _, page = srv.call_tool("memory_sessions", dict(op="show", ref=root+"#0", before=0, after=after))
+            self.assertEqual(page["next_ref"], root+"#2")
+            _, following = srv.call_tool("memory_sessions", dict(op="show", ref=page["next_ref"], before=0))
+            self.assertIn("Rotated", following["messages"][0]["text"])
+            self.assertNotIn("next_ref", following)
+
+    def test_carried_turn_remains_once_after_compaction_and_parent_deletion(self):
+        self.edit_hermes("""
+            ALTER TABLE messages ADD COLUMN active INTEGER DEFAULT 1;
+            ALTER TABLE messages ADD COLUMN compacted INTEGER DEFAULT 0;
+            ALTER TABLE messages ADD COLUMN message_uid TEXT;
+            UPDATE messages SET message_uid='u'||id;
+            INSERT INTO messages(session_id, role, content, timestamp, message_uid)
+            SELECT 'hermes-ferry-002',role,content,timestamp,message_uid FROM messages WHERE id=7;
+        """)
+        self.sync()
+        self.assertEqual(len(sessions.search(self.s, "rotated")), 1)
+        self.edit_hermes("""
+            UPDATE messages SET active=0, compacted=0 WHERE id=2;
+            INSERT INTO messages(session_id, role, content, timestamp, message_uid)
+            SELECT session_id,role,content,timestamp,message_uid FROM messages WHERE id=2;
+        """)
+        self.sync()
+        self.assertEqual(len(sessions.search(self.s, "drafting", harness="hermes")), 1)
+        self.edit_hermes("DELETE FROM sessions WHERE id='hermes-ferry-001';")
+        self.sync()
+        self.assertEqual([h["session_id"] for h in sessions.search(self.s, "rotated")], ["hermes-ferry-002"])
+
+    def test_forget_survives_hermes_rewriting_the_same_turns_under_new_ids(self):
+        self.sync()
+        sessions.forget(self.s, session_id="hermes-ferry-002")
+        self.sync()
+        self.edit_hermes("""
+            CREATE TEMP TABLE copy AS SELECT * FROM messages WHERE session_id='hermes-ferry-002';
+            DELETE FROM messages WHERE session_id='hermes-ferry-002';
+            INSERT INTO messages(session_id,role,content,timestamp)
+            SELECT session_id,role,content,timestamp FROM copy;
+        """)
+        self.sync()
+        self.assertFalse(sessions.search(self.s, "puffin"))
+        self.edit_hermes("""INSERT INTO messages(session_id,role,content,timestamp)
+                            VALUES('hermes-ferry-002','user','new oriole',1768000201.0);""")
+        self.sync()
+        self.assertFalse(sessions.search(self.s, "puffin"))
+        self.assertEqual(len(sessions.search(self.s, "oriole")), 1)
+
+    def test_forget_blocks_carried_hermes_copies_even_when_the_source_goes_offline(self):
+        self.edit_hermes("""
+            ALTER TABLE messages ADD COLUMN message_uid TEXT;
+            UPDATE messages SET message_uid='private-handle-'||id;
+            INSERT INTO messages(session_id, role, content, timestamp, message_uid)
+            SELECT 'hermes-ferry-002',role,content,timestamp,message_uid FROM messages WHERE id=7;
+        """)
+        self.sync(only=["hermes"])
+        offline = self.state.rename(self.state.with_suffix(".offline"))
+        sessions.forget(self.s, session_id="hermes-ferry-001")
+        offline.rename(self.state)
+        self.edit_hermes("DELETE FROM sessions WHERE id='hermes-ferry-001';")
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "rotated"))
+        self.assertTrue(sessions.search(self.s, "puffin"))
+        sessions.forget(self.s, harness="hermes")
+        self.sync(only=["hermes"])
+        self.assertEqual(len(sessions.search(self.s, "rotated")), 1)
+
+    def test_legacy_hermes_bookmark_survives_second_reconciliation(self):
+        self.sync(only=["hermes"])
+        sessions.forget(self.s, session_id="hermes-ferry-002")
+        self.edit_hermes("""INSERT INTO messages(session_id,role,content,timestamp)
+                            VALUES('hermes-ferry-001','user','interleaved entry',1768000200.0),
+                                  ('hermes-ferry-002','user','retained oriole',1768000201.0),
+                                  ('hermes-ferry-002','user','temporary snipe',1768000202.0);""")
+        self.sync(only=["hermes"])
+        with self.s.transaction() as conn:
+            conn.execute("UPDATE past_sessions SET stamp=NULL, forgotten=NULL, forget_stamp=NULL")
+            conn.execute("UPDATE past_messages SET source_id=NULL")
+        self.sync(only=["hermes"])
+        self.edit_hermes("DELETE FROM messages WHERE content='temporary snipe';")
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "puffin"))
+        self.assertTrue(sessions.search(self.s, "oriole"))
+
+    def _upgrade_with_hidden_prefix(self, *, branch=False):
+        self.edit_hermes("ALTER TABLE messages ADD COLUMN active INTEGER DEFAULT 1;")
+        if branch:
+            self.edit_hermes("""
+                ALTER TABLE messages ADD COLUMN message_uid TEXT;
+                UPDATE messages SET message_uid='turn-'||id;
+            """)
+        self.sync(only=["hermes"])
+        sessions.forget(self.s, session_id="hermes-ferry-002")
+        self.edit_hermes("""INSERT INTO messages(session_id,role,content,timestamp)
+                            VALUES('hermes-ferry-002','user','retained oriole',1768000201.0);""")
+        self.sync(only=["hermes"])
+        self._legacy_hermes_index()
+        self.edit_hermes("UPDATE messages SET active=0 WHERE content LIKE '%puffin%';")
+        if branch:
+            self.edit_hermes("""
+                INSERT INTO messages(session_id,role,content,timestamp,message_uid)
+                SELECT 'hermes-ferry-001',role,content,timestamp,message_uid
+                FROM messages WHERE content LIKE '%puffin%';
+            """)
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "puffin"))
+        self.assertTrue(sessions.search(self.s, "oriole"))
+
+    def test_upgrade_remembers_an_inactive_forgotten_prefix_without_uids(self):
+        self._upgrade_with_hidden_prefix()
+        self.edit_hermes("UPDATE messages SET active=1;")
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "puffin"))
+        self.assertTrue(sessions.search(self.s, "oriole"))
+
+    def test_upgrade_blocks_a_live_copy_of_an_inactive_forgotten_turn_immediately(self):
+        self._upgrade_with_hidden_prefix(branch=True)
+        self.edit_hermes("DELETE FROM messages WHERE active=0;")
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "puffin"))
+        self.assertTrue(sessions.search(self.s, "rotated"))
+
+    def test_upgrade_does_not_forget_an_inactive_but_previously_indexed_turn(self):
+        self.edit_hermes("ALTER TABLE messages ADD COLUMN active INTEGER DEFAULT 1;")
+        self.sync(only=["hermes"])
+        with self.s.transaction() as conn:
+            conn.execute("UPDATE past_sessions SET stamp=NULL")
+            conn.execute("UPDATE past_messages SET source_id=NULL")
+        self.edit_hermes("UPDATE messages SET active=0 WHERE id=1;")
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "plan", harness="hermes"))
+        self.edit_hermes("UPDATE messages SET active=1;")
+        self.sync(only=["hermes"])
+        self.assertTrue(sessions.search(self.s, "plan", harness="hermes"))
+
+    def _legacy_hermes_index(self):
+        with self.s.transaction() as conn:
+            conn.execute("UPDATE past_sessions SET stamp=NULL, forgotten=NULL, forget_stamp=NULL")
+            conn.execute("UPDATE past_messages SET source_id=NULL, uid_key=NULL")
+            conn.execute("DELETE FROM past_forgotten_uids")
+
+    def test_legacy_non_dialogue_prefix_does_not_hide_turns_after_a_rewrite(self):
+        # A tool result, an empty reply, injected user text and a summary.
+        self.edit_hermes("DELETE FROM messages WHERE id IN (1,2);")
+        self.sync(only=["hermes"])
+        self._legacy_hermes_index()
+        self.sync(only=["hermes"])
+        self.assertTrue(sessions.search(self.s, "rotated"))
+        self.edit_hermes("UPDATE messages SET id=id+100;")
+        self.sync(only=["hermes"])
+        self.assertTrue(sessions.search(self.s, "rotated"))
+
+    def test_legacy_rewrite_before_upgrade_preserves_only_retained_turns(self):
+        self.sync(only=["hermes"])
+        sessions.forget(self.s, session_id="hermes-ferry-002")
+        self.edit_hermes("""INSERT INTO messages(session_id,role,content,timestamp)
+                            VALUES('hermes-ferry-002','user','retained oriole',1768000201.0);""")
+        self.sync(only=["hermes"])
+        self._legacy_hermes_index()
+        self.edit_hermes("UPDATE messages SET id=id+100;")
+        self.sync(only=["hermes"])
+        self.assertTrue(sessions.search(self.s, "rotated"))
+        self.assertTrue(sessions.search(self.s, "oriole"))
+        self.assertFalse(sessions.search(self.s, "puffin"))
+        self.edit_hermes("DELETE FROM messages WHERE id=102;")
+        self.sync(only=["hermes"])
+        self.assertTrue(sessions.search(self.s, "rotated"))
+        self.assertFalse(sessions.search(self.s, "puffin"))
+
+    def test_forget_covers_a_carried_turn_written_since_the_last_sync(self):
+        self.edit_hermes("ALTER TABLE messages ADD COLUMN message_uid TEXT;")
+        self.sync(only=["hermes"])
+        self.edit_hermes("""
+            INSERT INTO messages(session_id,role,content,timestamp,message_uid) VALUES
+            ('hermes-ferry-001','user','unseen osprey',1768000201.0,'copy-me'),
+            ('hermes-ferry-002','user','unseen osprey',1768000201.0,'copy-me');
+        """)
+        sessions.forget(self.s, session_id="hermes-ferry-001")
+        self.edit_hermes("DELETE FROM sessions WHERE id='hermes-ferry-001';")
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "osprey"))
+
+    def test_backfill_hides_unsynced_copies_after_offline_forget(self):
+        self.edit_hermes("""
+            ALTER TABLE messages ADD COLUMN message_uid TEXT;
+            UPDATE messages SET message_uid='msg-'||id;
+        """)
+        self.sync(only=["hermes"])
+        self.edit_hermes("""
+            INSERT INTO messages(session_id,role,content,timestamp,message_uid) VALUES
+            ('hermes-ferry-001','user','new fulmar',1768000201.0,'copied'),
+            ('hermes-ferry-002','user','new fulmar',1768000201.0,'copied'),
+            ('hermes-ferry-002','user','Rotated',1768000202.0,'msg-7');
+        """)
+        offline = self.state.rename(self.state.with_suffix(".offline"))
+        sessions.forget(self.s, session_id="hermes-ferry-001")
+        offline.rename(self.state)
+        self.sync(only=["hermes"])
+        self.edit_hermes("DELETE FROM messages WHERE session_id='hermes-ferry-001';")
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "fulmar"))
+
+    def test_upgrade_backfills_uids_for_already_forgotten_sessions(self):
+        self.edit_hermes("""
+            ALTER TABLE messages ADD COLUMN message_uid TEXT;
+            UPDATE messages SET message_uid='msg-'||id;
+            INSERT INTO messages(session_id,role,content,timestamp,message_uid)
+            SELECT 'hermes-ferry-002',role,content,timestamp,message_uid FROM messages WHERE id=7;
+        """)
+        self.sync(only=["hermes"])
+        sessions.forget(self.s, session_id="hermes-ferry-001")
+        self.sync(only=["hermes"])
+        with self.s.transaction() as conn:
+            conn.execute("DROP TABLE past_forgotten_uids")
+            conn.execute("ALTER TABLE past_messages DROP COLUMN uid_key")
+        self.sync(only=["hermes"])
+        self.edit_hermes("DELETE FROM messages WHERE session_id='hermes-ferry-001';")
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "rotated"))
+
+    def test_legacy_symlink_home_can_append_and_prune(self):
+        self.sync()
+        claude = self.home / ".claude"
+        target = claude.rename(self.home.with_name("external-claude"))
+        claude.symlink_to(target, target_is_directory=True)
+        linked = self.home.with_name("linked")
+        linked.symlink_to(self.home, target_is_directory=True)
+        with self.s.transaction() as conn:
+            conn.execute("UPDATE past_sessions SET path=replace(path, ?, ?)", (str(self.home), str(linked)))
+        with self.codex_path.open("a") as file:
+            file.write(codex_msg("user", "avocet") + "\n")
+        self.claude_path.unlink()
+        self.sync()
+        self.assertTrue(sessions.search(self.s, "avocet"))
+        self.assertFalse(sessions.search(self.s, "lunar"))
+
+    def test_header_only_rollout_does_not_prevent_pruning(self):
+        self.sync()
+        self.codex_path.with_name("rollout-legacy.jsonl").write_text('{"id":"old"}\n')
+        self.codex_path.unlink()
+        self.sync()
+        self.assertFalse(sessions.search(self.s, "markup"))
+
+    def test_pruning_before_a_legacy_upgrade_preserves_unseen_prefix(self):
+        self.sync()
+        sessions.forget(self.s, session_id="codex-ferry-001")
+        with self.codex_path.open("a") as file:
+            file.write(codex_msg("user", "new curlew") + "\n")
+        self.sync()
+        with self.s.transaction() as conn:
+            conn.execute("UPDATE past_sessions SET forgotten=NULL, stamp=NULL, forget_stamp=NULL WHERE harness='codex'")
+        body = self.codex_path.read_bytes()
+        self.codex_path.unlink()
+        self.sync()
+        self.codex_path.write_bytes(body)
+        self.sync()
+        self.assertFalse(sessions.search(self.s, "markup"))
+
+    def test_hermes_cleared_body_retires_the_old_citation(self):
+        self.sync(only=["hermes"])
+        self.edit_hermes("UPDATE messages SET content='' WHERE id=2;")
+        self.sync(only=["hermes"])
+        self.assert_retired("drafting", "session://hermes/hermes-ferry-001#1")
+        self.edit_hermes("UPDATE messages SET content='A replacement ibis entry' WHERE id=2;")
+        self.sync(only=["hermes"])
+        self.assert_retired("drafting", "session://hermes/hermes-ferry-001#1")
+        self.assertEqual(len(sessions.search(self.s, "ibis")), 1)
+
+    def test_hermes_rewind_without_id_change_then_append(self):
+        self.edit_hermes("""
+            ALTER TABLE messages ADD COLUMN active INTEGER DEFAULT 1;
+            ALTER TABLE messages ADD COLUMN compacted INTEGER DEFAULT 0;
+        """)
+        self.sync()
+        self.edit_hermes("""
+            UPDATE messages SET active=0 WHERE id IN (7,8);
+            UPDATE messages SET active=0, compacted=1 WHERE id=9;
+        """)
+        self.sync()
+        self.assert_retired("rotated", "session://hermes/hermes-ferry-001#2")
+        self.assert_retired("schedule", "session://hermes/hermes-ferry-002#0")
+        kept = sessions.show(self.s, "session://hermes/hermes-ferry-002")
+        self.assertEqual([m["seq"] for m in kept["messages"]], [1])
+        self.assertIsNone(kept["session"]["title"])
+        self.assertEqual(kept["session"]["started_at"], 1768000102.0)
+        self.edit_hermes("""
+            INSERT INTO messages(session_id,role,content,timestamp)
+            VALUES('hermes-ferry-001','user','replacement sandbar',1768000200.0);
+        """)
+        self.assertEqual(self.sync()["messages"], 1)
+        self.assert_retired("rotated", "session://hermes/hermes-ferry-001#2")
+        self.assertTrue(sessions.search(self.s, "sandbar"))
+        self.assertEqual(self.sync()["messages"], 0)
+
+    def test_scope_excludes_missing_directories_other_homes_and_recorded_rows(self):
+        self.sync()
+        other = self.home.with_name("home-extra")
+        path = other / ".claude/projects/other/session.jsonl"
+        path.parent.mkdir(parents=True)
+        path.write_text(claude_line(sessionId="other", type="user", message={"content": "oystercatcher"}) + "\n")
+        sessions.sync(self.s, home=other, only=["claude-code"])
+        path.unlink()
+        sessions.record(self.s, harness="claude-code", session_id="recorded",
+                        path=str(self.claude_path.with_name("recorded.jsonl")),
+                        messages=[{"role": "user", "text": "curlew"}])
+        self.claude_path.parent.rename(self.home / "offline")
+        self.codex_path.unlink()
+        self.sync(only=[])
+        self.sync(only=["claude-code"])
+        for term in ("oystercatcher", "curlew", "lunar", "markup"):
+            self.assertTrue(sessions.search(self.s, term))
+        sessions.sync(self.s, home=other, only=["claude-code"])
+        self.assert_retired("oystercatcher", "session://claude-code/other#0")
+        self.assertTrue(sessions.search(self.s, "curlew"))
+
+    def test_missing_home_and_unreadable_sources_preserve_previous_snapshot(self):
+        self.sync()
+        offline = self.home.rename(self.home.with_name("offline"))
+        self.sync()
+        sessions.refresh(self.s, max_age=0)
+        offline.rename(self.home)
+        self.codex_path.write_bytes(b'{incomplete')
+        self.state.write_bytes(b"not sqlite")
+        with patch.object(sessions, "_files", side_effect=PermissionError):
+            self.sync(only=["claude-code"])
+        result = self.sync(only=["codex", "hermes"])
+        for h in ("codex", "hermes"):
+            self.assertEqual(result["harnesses"][h]["unreadable"], 1)
+        for term in ("lunar", "markup", "puffin"):
+            self.assertTrue(sessions.search(self.s, term))
+
+    def test_archive_move_can_retract_a_tail_and_preserves_the_survivor(self):
+        self.state.unlink()
+        self.sync()
+        archive = self.home / ".codex/archived_sessions/rollout-archived.jsonl"
+        archive.parent.mkdir()
+        self.codex_path.rename(archive)
+        archive.write_text("\n".join(codex_file().splitlines()[:5]) + "\n")
+        self.sync()
+        self.assert_retired("glyphs", "session://codex/codex-ferry-001#1")
+        self.assertEqual(sessions.search(self.s, "markup")[0]["ref"], "session://codex/codex-ferry-001#0")
+        with archive.open("a") as f:
+            f.write(codex_msg("assistant", "new estuary note") + "\n")
+        self.assertEqual(self.sync()["messages"], 1)
+        self.assert_retired("glyphs", "session://codex/codex-ferry-001#1")
+        archive.unlink()
+        sessions.refresh(self.s, max_age=0)
+        self.assert_retired("estuary", "session://codex/codex-ferry-001#2")
+
+    def test_growth_after_an_early_edit_retires_the_original_quote(self):
+        original = codex_file() + codex_msg("assistant", "unchanged " * 600) + "\n"
+        self.codex_path.write_text(original)
+        self.sync()
+        old = sessions.search(self.s, "markup")[0]["ref"]
+        self.codex_path.write_text(original.replace("markup", "syntax") + codex_msg("user", "appendix") + "\n")
+        self.assertEqual(self.sync()["harnesses"]["codex"]["unreadable"], 0)
+        self.assert_retired("markup", old)
+        self.assertTrue(sessions.search(self.s, "syntax"))
+        self.assertTrue(sessions.search(self.s, "appendix"))
+
+    def test_replaced_and_restored_transcript_does_not_retarget_old_refs(self):
+        self.sync()
+        old = "session://codex/codex-ferry-001#0"
+        self.codex_path.write_text(codex_file().replace("markup", "syntax") + codex_msg("user", "hello") + "\n")
+        self.sync()
+        self.assert_retired("markup", old)
+        ref = sessions.search(self.s, "syntax")[0]["ref"]
+        self.codex_path.unlink()
+        self.sync()
+        self.codex_path.write_text(codex_file())
+        self.sync()
+        self.assert_retired("syntax", ref)
+        self.assertTrue(sessions.search(self.s, "markup"))
+
+    def test_forget_survives_growth_removal_and_shorter_archived_copy(self):
+        self.sync()
+        sessions.forget(self.s, session_id="codex-ferry-001")
+        with self.codex_path.open("a") as f:
+            f.write(codex_msg("user", "grebe") + "\n")
+        self.sync()
+        self.assertTrue(sessions.search(self.s, "grebe"))
+        self.codex_path.unlink()
+        self.sync()
+        self.assertFalse(sessions.search(self.s, "grebe"))
+        copy = self.home / ".codex/archived_sessions/rollout-restored.jsonl"
+        copy.parent.mkdir()
+        copy.write_text("\n".join(codex_file().splitlines()[:5]) + "\n")
+        self.sync()
+        self.assertFalse(sessions.search(self.s, "markup"))
+        copy.write_text(codex_file() + codex_msg("user", "avocet") + "\n")
+        self.sync()
+        self.assertTrue(sessions.search(self.s, "avocet"))
+        self.assert_retired("markup", "session://codex/codex-ferry-001#0")
+
+    def test_forget_while_offline_skips_the_unsynced_prefix(self):
+        self.sync()
+        with self.codex_path.open("a") as f:
+            f.write(codex_msg("user", "lapwing") + "\n")
+        self.edit_hermes("""INSERT INTO messages(session_id,role,content,timestamp)
+                            VALUES('hermes-ferry-002','user','plover',1768000200.0);""")
+        offline = self.home.rename(self.home.with_name("offline"))
+        for sid in ("codex-ferry-001", "hermes-ferry-002"):
+            sessions.forget(self.s, session_id=sid)
+        offline.rename(self.home)
+        self.sync()
+        self.assertFalse(sessions.search(self.s, "lapwing"))
+        self.assertFalse(sessions.search(self.s, "plover"))
+        with self.codex_path.open("a") as f:
+            f.write(codex_msg("user", "redshank") + "\n")
+        self.edit_hermes("""INSERT INTO messages(session_id,role,content,timestamp)
+                            VALUES('hermes-ferry-002','user','willet',1768000201.0);""")
+        self.assertEqual(self.sync()["messages"], 2)
+        self.assertTrue(sessions.search(self.s, "redshank"))
+        self.assertTrue(sessions.search(self.s, "willet"))
+
+    def test_hermes_forget_survives_post_forget_rewind_and_restoration(self):
+        self.sync()
+        sessions.forget(self.s, session_id="hermes-ferry-002")
+        self.edit_hermes("""INSERT INTO messages(session_id,role,content,timestamp)
+                            VALUES('hermes-ferry-002','user','sanderling',1768000200.0);""")
+        self.sync()
+        self.assertTrue(sessions.search(self.s, "sanderling"))
+        self.edit_hermes("DELETE FROM messages WHERE session_id='hermes-ferry-002';")
+        self.sync()
+        self.assertFalse(sessions.search(self.s, "sanderling"))
+        self.state.unlink()
+        hermes_state_db(self.state)
+        self.sync()
+        self.assert_retired("puffin", "session://hermes/hermes-ferry-002#0")
+
+    def test_hermes_rewind_and_append_in_one_snapshot_read_only_changed_bodies(self):
+        self.sync()
+        self.edit_hermes("""
+            DELETE FROM messages WHERE id=7;
+            INSERT INTO messages(session_id,role,content,timestamp)
+            VALUES('hermes-ferry-001','user','replacement tern',1768000200.0);
+        """)
+        with patch.object(sessions, "_clean", wraps=sessions._clean) as clean:
+            self.assertEqual(self.sync()["messages"], 1)
+            self.assertFalse(any("puffin" in call.args[0] for call in clean.call_args_list))
+            clean.reset_mock()
+            self.assertEqual(self.sync()["messages"], 0)
+            clean.assert_not_called()
+        self.assert_retired("rotated", "session://hermes/hermes-ferry-001#2")
+        self.assertTrue(sessions.search(self.s, "tern"))
+
+    def test_hermes_profile_isolated_from_main_db(self):
+        profile = self.state.parent / "profiles/other/state.db"
+        profile.parent.mkdir(parents=True)
+        hermes_state_db(profile)
+        self.edit_hermes("DELETE FROM sessions WHERE id='hermes-ferry-002';")
+        self.sync()
+        self.edit_hermes("DELETE FROM messages;")
+        self.sync()
+        self.assertTrue(sessions.search(self.s, "puffin"))
+        # This second source really does still contain the first conversation.
+        self.assertEqual(len(sessions.search(self.s, "rotated")), 1)
+        self.assertTrue(all(r["path"] == str(profile) for r in
+                            self.s._q("SELECT path FROM past_sessions WHERE harness='hermes'")))
+
+    def test_hermes_identical_turns_retain_source_identity(self):
+        self.edit_hermes("""
+            INSERT INTO messages(session_id,role,content,timestamp)
+            SELECT session_id,role,content,timestamp FROM messages WHERE id=7;
+        """)
+        self.sync()
+        self.edit_hermes("DELETE FROM messages WHERE id=7;")
+        self.sync()
+        hits = sessions.search(self.s, "rotated")
+        self.assertEqual([h["ref"] for h in hits], ["session://hermes/hermes-ferry-001#3"])
+        with self.assertRaises(ValueError):
+            sessions.show(self.s, "session://hermes/hermes-ferry-001#2")
+
+    def test_forget_does_not_replay_bytes_shifted_by_a_rewrite(self):
+        self.sync()
+        sessions.forget(self.s, session_id="codex-ferry-001")
+        self.codex_path.write_text('{"padding":"' + 'p' * 2000 + '"}\n' + codex_file())
+        self.sync()
+        self.assert_retired("markup", "session://codex/codex-ferry-001#0")
+        with self.codex_path.open("a") as f:
+            f.write(codex_msg("user", "avocet") + "\n")
+        self.sync()
+        self.assertTrue(sessions.search(self.s, "avocet"))
+
+    def test_hermes_rechecks_shared_alias_after_retarget(self):
+        self.sync(only=["hermes"])
+        alias = self.home / "legacy.db"
+        alias.symlink_to(self.home / "offline.db")
+        with self.s.transaction() as conn:
+            conn.execute("UPDATE past_sessions SET path=? WHERE harness='hermes'", (str(alias),))
+        self.edit_hermes("DELETE FROM sessions;")
+        with patch.object(sessions, "_source_path", wraps=sessions._source_path) as resolve:
+            self.sync(only=["hermes"])
+            self.assertEqual([args[0] for args, _ in resolve.call_args_list].count(alias), 1)
+        self.assertTrue(sessions.search(self.s, "puffin"))
+        self.assertTrue(sessions.search(self.s, "rotated"))
+
+        alias.unlink()
+        alias.symlink_to(self.state)
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "puffin"))
+        self.assertFalse(sessions.search(self.s, "rotated"))
+
+    def test_hermes_forget_survives_profile_move(self):
+        self.sync(only=["hermes"])
+        sessions.forget(self.s, session_id="hermes-ferry-002")
+        moved = self.state.parent / "profiles/other/state.db"
+        moved.parent.mkdir(parents=True)
+        self.state = self.state.rename(moved)
+        self.edit_hermes("""INSERT INTO messages(session_id,role,content,timestamp)
+                            VALUES('hermes-ferry-002','user','new oriole',1768000201.0);""")
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "puffin"))
+        self.assertTrue(sessions.search(self.s, "oriole"))
+
+    def test_hermes_unchanged_profile_move_then_delete(self):
+        self.sync()
+        moved = self.state.parent / "profiles/other/state.db"
+        moved.parent.mkdir(parents=True)
+        self.state = self.state.rename(moved)
+        self.sync()
+        self.edit_hermes("DELETE FROM messages WHERE session_id='hermes-ferry-002';")
+        self.sync()
+        self.assert_retired("puffin", "session://hermes/hermes-ferry-002#0")
+
+    def test_upgrade_with_a_legacy_bookmark_and_post_forget_appends(self):
+        self.sync()
+        for sid in ("claude-ferry-001", "codex-ferry-001", "hermes-ferry-002"):
+            sessions.forget(self.s, session_id=sid)
+        with self.codex_path.open("a") as f:
+            f.write(codex_msg("user", "postforget avocet") + "\n")
+        self.edit_hermes("""INSERT INTO messages(session_id,role,content,timestamp)
+                            VALUES('hermes-ferry-002','user','postforget willet',1768000201.0);""")
+        self.sync()
+        # The old schema kept just the current offset, even after a later append.
+        with self.s.transaction() as conn:
+            conn.execute("DROP TABLE past_retired")
+            conn.execute("ALTER TABLE past_messages DROP COLUMN source_id")
+            for col in ("forgotten", "forget_stamp", "stamp"):
+                conn.execute(f"ALTER TABLE past_sessions DROP COLUMN {col}")
+        archive = self.home / ".codex/archived_sessions/rollout-moved.jsonl"
+        archive.parent.mkdir()
+        self.codex_path.rename(archive)
+        self.claude_path.write_text(claude_file().splitlines()[0] + "\n")
+        self.edit_hermes("DELETE FROM messages WHERE id=7;")
+        sessions.refresh(self.s, max_age=0)
+        self.assert_retired("rotated", "session://hermes/hermes-ferry-001#2")
+        self.assertFalse(sessions.search(self.s, "puffin"))
+        self.assertFalse(sessions.search(self.s, "markup"))
+        self.assertFalse(sessions.search(self.s, "chapter"))
+        self.assertEqual(len(sessions.search(self.s, "postforget")), 2)
+        self.assertEqual(self.sync()["messages"], 0)
+
+    def test_refresh_cannot_restore_opt_in_after_owner_forgets_harness(self):
+        self.sync(only=["codex"])
+        original = sessions._files
+
+        def forget_during_discovery(home, harness):
+            sessions.forget(self.s, harness=harness)
+            return original(home, harness)
+
+        with patch.object(sessions, "_files", side_effect=forget_during_discovery):
+            sessions.refresh(self.s, max_age=0)
+        self.assertIsNone(sessions.refresh(self.s, max_age=0))
+        self.assertFalse(sessions.recent(self.s))
+        self.assertFalse(self.s._q("SELECT * FROM past_retired"))
+
+    def test_empty_transcript_can_grow_again_without_reusing_a_ref(self):
+        self.sync()
+        self.claude_path.write_bytes(b"")
+        self.sync()
+        self.assert_retired("lunar", "session://claude-code/claude-ferry-001#2")
+        self.claude_path.write_text(claude_line(type="user", message={"content": "kingfisher"}) + "\n")
+        self.sync()
+        self.assertTrue(sessions.search(self.s, "kingfisher"))
+        with self.assertRaises(ValueError):
+            sessions.show(self.s, "session://claude-code/claude-ferry-001#0")
+
+    def test_reusing_a_path_preserves_the_original_forget_boundary(self):
+        self.sync()
+        sessions.forget(self.s, session_id="codex-ferry-001")
+        self.codex_path.write_text(codex_file().replace("codex-ferry-001", "codex-other-002")
+                                   .replace("markup", "whistler"))
+        self.sync()
+        self.assertTrue(sessions.search(self.s, "whistler"))
+        self.codex_path.write_text(codex_file() + codex_msg("user", "turnstone") + "\n")
+        self.sync()
+        self.assertTrue(sessions.search(self.s, "turnstone"))
+        self.assertFalse(sessions.search(self.s, "whistler"))
+        self.assertFalse(sessions.search(self.s, "markup"))
 
 
 class RefreshTests(Base):

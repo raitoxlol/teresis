@@ -485,11 +485,12 @@ class CheckpointTests(unittest.TestCase):
 
     def test_long_conversation_does_not_require_a_timeline_scan(self):
         s = self.store
-        s.import_({"id": str(i), "scope": SCOPE, "kind": "episode" if i > 1 else "fact",
+        s.import_({"id": str(i), "scope": SCOPE, "kind": "episode" if i >= 64 else "fact",
                    "content": f"Entry {i}", "created_at": i} for i in range(1200))
         s._conn.set_progress_handler(lambda: 1, 10_000)
         try:
-            self.assertEqual([m["id"] for m in checkpoints.highlights(s, SCOPE)], ["1", "0"])
+            self.assertEqual([m["id"] for m in s.project(SCOPE).resume()["highlights"]],
+                             ["63", "62", "61", "60", "59"])
         finally:
             s._conn.set_progress_handler(None, 0)
 

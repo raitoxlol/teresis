@@ -11,10 +11,13 @@ namespace teresis::agent {
 // Store a working set once. Each address component indexes whole events,
 // so recording a broad edit never materializes a clique of file pairs.
 class WorkHistory {
+public:
     struct Event {
         Revision revision;
         std::vector<Id> members;
     };
+    const std::vector<Event>& events() const { return events_; }
+private:
     using Stream = std::vector<std::size_t>;
     struct Scope {
         Stream events;

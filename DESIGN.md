@@ -87,6 +87,7 @@ the same picture.
 | `backdrop-dusk.webp` (1200×1200) | `site/public/art/` | The same, warmer. Second card in a row. |
 | `backdrop-night.webp` (1200×1200) | `site/public/art/` | The same, dark. A single big number. |
 | `still-faq.webp` | `site/public/art/` | A quiet picture beside text. |
+| `studio.webp`, `studio-phone.webp` | `site/public/studio/` | The real Studio, cropped from `docs/img/memory-studio.png`. |
 | `og-card.png` (1200×630) | `site/public/` | The link preview. |
 
 On a web page, a backdrop fills a panel with `object-fit: cover; object-position: 50% 100%`, so the
@@ -114,11 +115,24 @@ plus one line in `backdrops.mjs`. A new flower or plant goes in
 
 Styles live in [`site/src/styles.css`](site/src/styles.css).
 
-- One 1280px container. Headings start on its left edge; the hero and the closing line are centred.
-- Sections are separated by space, not by lines or coloured bands.
+- One 1280px container. Headings start on its left edge; scenes and the closing line are centred.
+- Sections are separated by space, not by lines or flat coloured bands. A painted scene can run full width.
 - **Panel:** 24px corners, a backdrop inside, cards on top.
 - **Card:** white or surface, 16px corners, the card shadow.
 - **Buttons:** pills. One main action per screen (`Install Teresis`); the other is outlined.
+- **Section opening:** a large heading on the left and one short paragraph on the right (`.head-row`).
+- **Rhythm:** sections are as tall as their content. Change the scale from one to the next, and don't
+  put the same picture-with-a-card layout in two neighbouring sections.
+- **Note as headline:** in the demo the current fact is set in Cormorant at heading size, with the old
+  one struck through above it.
+- **The word in the landscape:** the first screen sets one word across the page and stands it behind the
+  near hills. `front-*.webp` is the painting's near half; the page uses it as a mask. Keep every letter readable.
+- **Scene:** a full-width place (`.scene`) with one large centred heading and one object. The object is
+  planted: `foreground.webp` or `winter-foreground.webp` grows in front of its base. Day scenes fade in
+  from paper. Night and dusk scenes are sheets with round shoulders and white text. Put plain white
+  sections between them.
+- **Stems:** a chart grows from a ground line at zero. Teresis is the ochre lotus, the others are sage,
+  and each has its number. They don't animate.
 - **Memory rows:** a fact and a small round label. `current` is ochre; a replaced fact is struck through.
 - **Chat bubbles:** the person speaks in ink, the agent in white.
 - **Terminal:** ink background, cream text, ochre `$`.
@@ -128,7 +142,8 @@ Styles live in [`site/src/styles.css`](site/src/styles.css).
 
 The meadow moves. Planting a flower brings the butterfly down to it. The closing scene remembers
 the same flowers. Their positions stay in this browser between visits when storage is available.
-One headline assembles on scroll. Moving art has a pause button, stops off screen and draws a
+The first word rises from behind the hill and goes down again on scroll. Objects rise into their
+scenes, and controls spring when pressed. One headline assembles on scroll. Moving art has a pause button, stops off screen and draws a
 single still frame when the visitor asks for reduced motion. Without WebGL the painting shows
 as a picture.
 

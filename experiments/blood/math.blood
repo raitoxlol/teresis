@@ -1,0 +1,237 @@
+namespace inspect
+
+// The arithmetic of native/agent/model.cpp: 32-bit floats, eight at a time.
+// Each output of multiply adds its products in order with one rounding each, as
+// the C++ does, so that both give the same bits on every machine.
+
+// Safe to call from any thread.
+shareable extern service Tanh { fn of(x: f32) -> f32 = "tanhf"; }
+
+const LANE: u64 = 8
+const PANEL: u64 = 16
+
+// `to` gets the first `width` of the 16 sums in low and high.
+@inline
+fn keep(low: simd<f32, 8>, high: simd<f32, 8>, width: u64, to: u64, mut y: [f32]) {
+    if width == PANEL {
+        std.simd.f32x8.store_slice(low, mut y, to)
+        std.simd.f32x8.store_slice(high, mut y, to + LANE)
+        return
+    }
+    let a = std.simd.f32x8.to_array(low)
+    let b = std.simd.f32x8.to_array(high)
+    for i in 0..width { y[to + i] = if i < LANE { a[i] } else { b[i - LANE] } }
+}
+
+// Six rows of x by one panel of 16 output columns.
+@overflow(wrap)
+fn tile(x: [f32], from: u64, stride: u64, w: [f32], n: u64, width: u64, to: u64, out: u64, mut y: [f32]) {
+    let r0 = x[from..from + n]
+    let r1 = x[from + stride..from + stride + n]
+    let r2 = x[from + 2 * stride..from + 2 * stride + n]
+    let r3 = x[from + 3 * stride..from + 3 * stride + n]
+    let r4 = x[from + 4 * stride..from + 4 * stride + n]
+    let r5 = x[from + 5 * stride..from + 5 * stride + n]
+    let zero = std.simd.f32x8.splat(0.0)
+    let a0 = zero
+    let a1 = zero
+    let a2 = zero
+    let a3 = zero
+    let a4 = zero
+    let a5 = zero
+    let b0 = zero
+    let b1 = zero
+    let b2 = zero
+    let b3 = zero
+    let b4 = zero
+    let b5 = zero
+    for k in 0..n {
+        let a = std.simd.f32x8.load_slice(w, k * PANEL)
+        let b = std.simd.f32x8.load_slice(w, k * PANEL + LANE)
+        let v0 = std.simd.f32x8.splat(r0[k])
+        a0 = std.simd.f32x8.fma(a, v0, a0)
+        b0 = std.simd.f32x8.fma(b, v0, b0)
+        let v1 = std.simd.f32x8.splat(r1[k])
+        a1 = std.simd.f32x8.fma(a, v1, a1)
+        b1 = std.simd.f32x8.fma(b, v1, b1)
+        let v2 = std.simd.f32x8.splat(r2[k])
+        a2 = std.simd.f32x8.fma(a, v2, a2)
+        b2 = std.simd.f32x8.fma(b, v2, b2)
+        let v3 = std.simd.f32x8.splat(r3[k])
+        a3 = std.simd.f32x8.fma(a, v3, a3)
+        b3 = std.simd.f32x8.fma(b, v3, b3)
+        let v4 = std.simd.f32x8.splat(r4[k])
+        a4 = std.simd.f32x8.fma(a, v4, a4)
+        b4 = std.simd.f32x8.fma(b, v4, b4)
+        let v5 = std.simd.f32x8.splat(r5[k])
+        a5 = std.simd.f32x8.fma(a, v5, a5)
+        b5 = std.simd.f32x8.fma(b, v5, b5)
+    }
+    keep(a0, b0, width, to, mut y)
+    keep(a1, b1, width, to + out, mut y)
+    keep(a2, b2, width, to + 2 * out, mut y)
+    keep(a3, b3, width, to + 3 * out, mut y)
+    keep(a4, b4, width, to + 4 * out, mut y)
+    keep(a5, b5, width, to + 5 * out, mut y)
+}
+
+// One row of x by one panel.
+@overflow(wrap)
+fn strip(row: [f32], w: [f32], n: u64, width: u64, to: u64, mut y: [f32]) {
+    let low = std.simd.f32x8.splat(0.0)
+    let high = std.simd.f32x8.splat(0.0)
+    for k in 0..n {
+        let v = std.simd.f32x8.splat(row[k])
+        low = std.simd.f32x8.fma(std.simd.f32x8.load_slice(w, k * PANEL), v, low)
+        high = std.simd.f32x8.fma(std.simd.f32x8.load_slice(w, k * PANEL + LANE), v, high)
+    }
+    keep(low, high, width, to, mut y)
+}
+
+// y = x * w for t rows of n, `stride` apart from x[from], where w holds panels
+// of 16 of its m columns. Rows of y are `out` apart from y[to].
+fn multiply(x: [f32], from: u64, t: u64, n: u64, stride: u64, w: [f32], m: u64, to: u64, out: u64, mut y: [f32]) {
+    let c = 0u64
+    while c < m {
+        let panel = w[c * n..(c + PANEL) * n]
+        let width = std.num.min(PANEL, m - c)
+        let r = 0u64
+        while r + 6 <= t {
+            tile(x, from + r * stride, stride, panel, n, width, to + r * out + c, out, mut y)
+            r += 6
+        }
+        while r < t {
+            strip(x[from + r * stride..from + r * stride + n], panel, n, width, to + r * out + c, mut y)
+            r += 1
+        }
+        c += PANEL
+    }
+}
+
+// The next eight of x from `at`, with `rest` past its end.
+@inline
+fn eight(x: [f32], at: u64, rest: f32) -> simd<f32, 8> {
+    if at + LANE <= x.len() { return std.simd.f32x8.load_slice(x, at) }
+    let part = [rest; 8]
+    for i in at..x.len() { part[i - at] = x[i] }
+    std.simd.f32x8.from_array(part)
+}
+
+@inline
+fn put_eight(v: simd<f32, 8>, at: u64, mut x: [f32]) {
+    if at + LANE <= x.len() {
+        std.simd.f32x8.store_slice(v, mut x, at)
+        return
+    }
+    let part = std.simd.f32x8.to_array(v)
+    for i in at..x.len() { x[i] = part[i - at] }
+}
+
+// 2 to the power of each whole number from -126 to 127.
+@inline
+@overflow(wrap)
+fn power(n: simd<i32, 8>) -> simd<f32, 8> {
+    let bits = [0u8; 32]
+    std.simd.i32x8.store((n + std.simd.i32x8.splat(127)) << std.simd.i32x8.splat(23), mut bits, 0)
+    std.simd.f32x8.load(bits, 0)
+}
+
+// exp, clamped to the float range.
+@inline
+fn exponential(x: simd<f32, 8>) -> simd<f32, 8> {
+    let near = std.simd.f32x8.splat(12582912.0)
+    let e = std.simd.f32x8.clamp(x, -87.0, 88.0)
+    let f = std.simd.f32x8.fma(e, std.simd.f32x8.splat(1.44269504088896341), near) - near
+    e = std.simd.f32x8.fma(f, std.simd.f32x8.splat(-0.693359375), e)
+    e = std.simd.f32x8.fma(f, std.simd.f32x8.splat(0.000212194440), e)
+    let p = std.simd.f32x8.splat(0.00019875691500)
+    p = std.simd.f32x8.fma(p, e, std.simd.f32x8.splat(0.0013981999507))
+    p = std.simd.f32x8.fma(p, e, std.simd.f32x8.splat(0.0083334519073))
+    p = std.simd.f32x8.fma(p, e, std.simd.f32x8.splat(0.041665795894))
+    p = std.simd.f32x8.fma(p, e, std.simd.f32x8.splat(0.16666665459))
+    p = std.simd.f32x8.fma(p, e, std.simd.f32x8.splat(0.50000001201))
+    p = std.simd.f32x8.fma(p * e, e, e) + std.simd.f32x8.splat(1.0)
+    p * power(std.simd.f32x8.to_i32(f))
+}
+
+// The exact error-function GELU, through Abramowitz and Stegun 7.1.26.
+fn gelu(mut x: [f32]) {
+    let one = std.simd.f32x8.splat(1.0)
+    let at = 0u64
+    while at < x.len() {
+        let v = eight(x, at, 0.0)
+        let u = std.simd.f32x8.abs(v) * std.simd.f32x8.splat(0.70710678118654752)
+        let t = one / std.simd.f32x8.fma(std.simd.f32x8.splat(0.3275911), u, one)
+        let p = std.simd.f32x8.fma(t, std.simd.f32x8.splat(1.061405429), std.simd.f32x8.splat(-1.453152027))
+        p = std.simd.f32x8.fma(p, t, std.simd.f32x8.splat(1.421413741))
+        p = std.simd.f32x8.fma(p, t, std.simd.f32x8.splat(-0.284496736))
+        p = std.simd.f32x8.fma(p, t, std.simd.f32x8.splat(0.254829592)) * t
+        // Upper tail probability of |v|.
+        let half = std.simd.f32x8.splat(0.5) * p * exponential(std.simd.f32x8.neg(u * u))
+        let below = v < std.simd.f32x8.splat(0.0)
+        put_eight(v * std.simd.f32x8.select(below, half, one - half), at, mut x)
+        at += LANE
+    }
+}
+
+fn softmax(mut x: [f32]) {
+    let peak = x[0]
+    for i in 1..x.len() { peak = std.f32.max(peak, x[i]) }
+    let total = 0.0f32
+    let at = 0u64
+    while at < x.len() {
+        // Far below the peak, so nothing is added past the end.
+        put_eight(exponential(eight(x, at, -1000.0) - std.simd.f32x8.splat(peak)), at, mut x)
+        for i in at..std.num.min(at + LANE, x.len()) { total += x[i] }
+        at += LANE
+    }
+    let scale = 1.0 / total
+    for i in 0..x.len() { x[i] = x[i] * scale }
+}
+
+// Each row of x, n wide and a whole number of lanes, to mean 0 and variance 1,
+// then weighted.
+fn normalize(mut x: [f32], rows: u64, n: u64, weight: [f32], bias: [f32], epsilon: f32) {
+    for r in 0..rows {
+        let row = r * n
+        let sum = std.simd.f32x8.splat(0.0)
+        let at = 0u64
+        while at < n {
+            sum = sum + std.simd.f32x8.load_slice(x, row + at)
+            at += LANE
+        }
+        let mean = 0.0f32
+        let parts = std.simd.f32x8.to_array(sum)
+        for i in 0..LANE { mean += parts[i] }
+        mean = mean / n.to_f32()
+        let middle = std.simd.f32x8.splat(mean)
+        let square = std.simd.f32x8.splat(0.0)
+        at = 0
+        while at < n {
+            let v = std.simd.f32x8.load_slice(x, row + at) - middle
+            square = std.simd.f32x8.fma(v, v, square)
+            at += LANE
+        }
+        let variance = 0.0f32
+        parts = std.simd.f32x8.to_array(square)
+        for i in 0..LANE { variance += parts[i] }
+        let scale = std.simd.f32x8.splat(1.0 / std.f32.sqrt(variance / n.to_f32() + epsilon))
+        at = 0
+        while at < n {
+            let v = (std.simd.f32x8.load_slice(x, row + at) - middle) * scale
+            std.simd.f32x8.store_slice(
+                std.simd.f32x8.fma(v, std.simd.f32x8.load_slice(weight, at), std.simd.f32x8.load_slice(bias, at)), mut x, row + at)
+            at += LANE
+        }
+    }
+}
+
+// x += y
+fn add_to(mut x: [f32], y: [f32]) {
+    let at = 0u64
+    while at + LANE <= x.len() {
+        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(x, at) + std.simd.f32x8.load_slice(y, at), mut x, at)
+        at += LANE
+    }
+    for i in at..x.len() { x[i] = x[i] + y[i] }
+}

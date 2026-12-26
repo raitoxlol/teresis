@@ -140,9 +140,9 @@ export const BENCHMARKS = `${GITHUB}/blob/main/docs/benchmarks.md`;
 export const RESULTS_URL = `${GITHUB}/tree/main/bench/results`;
 
 // Latest published tag, independent of development versions.
-const version = 'v0.7.1';
+const version = 'v0.8.5';
 export const INSTALL = 'uv tool install teresis';
 export const PIP_INSTALL = 'pip install teresis';
 export const UVX = 'uvx teresis';
 export const SETUP_MCP = 'teresis setup --only claude-code,codex,cursor';
-export const RELEASE = {version, date: '2026-12-17', url: `${GITHUB}/releases/tag/${version}`, pypi: `https://pypi.org/project/teresis/${version.slice(1)}/`};
+export const RELEASE = {version, date: '2026-12-23', url: `${GITHUB}/releases/tag/${version}`, pypi: `https://pypi.org/project/teresis/${version.slice(1)}/`};

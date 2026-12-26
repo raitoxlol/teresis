@@ -287,6 +287,7 @@ class LinkExplicitTests(_Base):
             s.remember(self.FIRST)
             s.remember(self.SECOND)
         c = sqlite3.connect(path)
+        c.execute("DROP INDEX IF EXISTS ix_me_explicit")
         c.execute("ALTER TABLE memory_entities DROP COLUMN explicit")
         c.commit()
         c.close()

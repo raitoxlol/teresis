@@ -5,10 +5,11 @@ Install into a Hermes home with ``teresis hermes install`` (copies this package 
 ``hermes_agent.memory_providers``). Config lives in ``config.yaml`` under ``plugins.teresis``.
 
 Behavior, per Hermes' MemoryProvider contract:
-- prefetch: hybrid recall over the agent scope + ``user`` scope, injected before each turn.
+- prefetch: recall over the profile and its configured scopes, injected before each turn.
 - sync_turn: when enabled, stores the turn as an ``episode`` and extracts durable preferences/decisions.
 - on_memory_write: mirrors Hermes' built-in memory tool (add / replace / remove) into teresis.
-- on_pre_compress / on_delegation: saves what would otherwise be lost to compression or a subagent.
+- on_pre_compress: separate opt-ins for message counts, direct dialogue and candidate extraction.
+- on_delegation: saves delegation episodes when enabled.
 - Subagent, cron and flush contexts never write (they only read).
 """
 
@@ -109,6 +110,7 @@ DEFAULTS: Dict[str, Any] = {
     # and even then only into the candidate quarantine.
     "extract_on_pre_compress": False,
     "pre_compress_checkpoint": False,
+    "pre_compress_dialogue": False,
     "capture_delegations": False,
     "candidate_ttl_days": 14,
     # Per-profile embedder. Empty embed = lexical only; the ambient TERESIS_EMBED* variables are
@@ -220,7 +222,7 @@ class _CaptureIndexer:
             after = ""
             try:
                 while not self.stopped.is_set():
-                    rows = store.pending_embeddings(self.owner, after=after, allowed=self._allowed(store))
+                    rows = store.pending_embeddings(self.owner, after=after, allowed=self._queue_filter(store))
                     if not rows:
                         break
                     if not self._index_batch(store, embedder, rows):
@@ -238,6 +240,25 @@ class _CaptureIndexer:
             return None
         grants = _clients.load_or_deny(store, self.client)
         return lambda scope: scope_allowed(scope, self.read_scopes) and grants.can_write(scope)
+
+    def _queue_filter(self, store: MemoryStore):
+        # Skip repeated denials within one grant snapshot. Never reuse an
+        # approval or carry decisions into another read, send or commit.
+        allowed = self._allowed(store)
+        if allowed is None:
+            return None
+        denied: set[str] = set()
+
+        def check(scope: str) -> bool:
+            if scope in denied:
+                return False
+            if allowed(scope):
+                return True
+            if len(denied) < 32:
+                denied.add(scope)
+            return False
+
+        return check
 
     def _index_batch(self, store: MemoryStore, embedder: _embed.Embedder,
                      rows: list[tuple[str, str]]) -> bool:
@@ -274,7 +295,7 @@ class _CaptureIndexer:
         middle = len(rows) // 2
         indexed = False
         for half in (rows[:middle], rows[middle:]):
-            pending = store.pending_embeddings(self.owner, allowed=self._allowed(store),
+            pending = store.pending_embeddings(self.owner, allowed=self._queue_filter(store),
                                                ids=[mid for mid, _ in half])
             if pending and self._index_batch(store, embedder, pending):
                 indexed = True
@@ -371,7 +392,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 
     @property
     def pre_compress_checkpoint_api_version(self):
-        return 2 if self._write_enabled and _truthy(self._config["pre_compress_checkpoint"]) else 1
+        # Only dialogue capture can satisfy Hermes's durable checkpoint contract.
+        return 2 if self._write_enabled and _truthy(self._config["pre_compress_dialogue"]) else 1
 
     def __init__(self, config: Optional[Dict[str, Any]] = None):
         self._config = {**DEFAULTS, **(config if config is not None else _load_config())}
@@ -1085,23 +1107,36 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             log.debug("teresis on_memory_write failed: %s", exc)
 
     def on_pre_compress(self, messages: List[Dict[str, Any]], *, require_checkpoint=False) -> str:
-        """API v2: durably save permitted direct dialogue or fail a required checkpoint."""
+        """Keep the original counts-only option independent of durable dialogue capture."""
         self._refresh_grants()
         enabled = self._store and self._write_enabled and self._may_write(self._scope)
-        if require_checkpoint and not (enabled and self.pre_compress_checkpoint_api_version == 2):
+        dialogue = enabled and self.pre_compress_checkpoint_api_version == 2
+        if require_checkpoint and not dialogue:
             raise PermissionError("Teresis checkpoint capture is disabled for this scope")
         if not (self._store and self._write_enabled):
             return ""
-        msgs = [m for m in (messages or []) if isinstance(m, dict) and not m.get("_compressed_summary")
-                and m.get("role") in ("user", "assistant")]
-        checkpoint = enabled and _truthy(self._config["pre_compress_checkpoint"])
+        counts = enabled and _truthy(self._config["pre_compress_checkpoint"])
         extract = _truthy(self._config["extract_on_pre_compress"]) and _truthy(self._config["auto_extract"])
+        if not (counts or dialogue or extract):
+            return ""
+        msgs = [m for m in (messages or []) if isinstance(m, dict)]
         try:
-            with self._store.transaction() if checkpoint else nullcontext():
+            with self._store.transaction() if dialogue else nullcontext():
+                if counts and msgs:
+                    users = sum(m.get("role") == "user" for m in msgs)
+                    self._capture_episode(
+                        f"Conversation checkpoint ({len(msgs)} messages, {users} with the user role)",
+                        sid=self._session_id, role="checkpoint", actor="Hermes", identity=(len(msgs), users),
+                        source="hermes:pre-compress", importance=0.1,
+                        meta={"origin": _prov.SYSTEM_TURN, "trust": "system"})
+                if not (dialogue or extract):
+                    return ""
                 for msg in msgs:
+                    if msg.get("_compressed_summary") or msg.get("role") not in ("user", "assistant"):
+                        continue
                     role = msg["role"]
                     content = msg.get("content")
-                    if checkpoint:
+                    if dialogue:
                         saved = self._dialogue(self._session_id, msg, content, role, role.capitalize(),
                                                "hermes:pre-compress", {"origin": _prov.SYSTEM_TURN, "trust": "system"})
                         if not saved or saved.status in ("withdrawn", "unavailable"):
@@ -1280,7 +1315,10 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             {"key": "capture_turns", "description": "Store each turn as a searchable episode.", "type": "boolean",
              "default": False},
             {"key": "tool_receipt_names", "description": "Comma-separated exact tool names whose single compact outcome line may be retained.", "default": ""},
-            {"key": "pre_compress_checkpoint", "description": "Checkpoint direct user and assistant dialogue before compression.", "type": "boolean", "default": False},
+            {"key": "pre_compress_checkpoint", "description": "Save message counts and session metadata only before compression.",
+             "type": "boolean", "default": False},
+            {"key": "pre_compress_dialogue", "description": "Save direct user and assistant messages before compression, "
+             "even when turn capture is off.", "type": "boolean", "default": False},
             {"key": "capture_delegations", "description": "Store delegation task and result episodes.", "type": "boolean", "default": False},
             {"key": "auto_extract", "description": "Save stated preferences/decisions automatically. Claims stored from a "
              "human turn without a strong marker are quarantined as candidates.",

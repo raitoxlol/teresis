@@ -1,22 +1,31 @@
 """Opt-in C++ journal for branching agent work. One trusted project per file."""
 from __future__ import annotations
 
+from operator import index as whole
 from os import PathLike, fsdecode
 from os.path import abspath
-from typing import Sequence
+from typing import NamedTuple, Sequence
 
-from ._mmap_native import AgentEngine, AgentEntry as Entry, AgentRecord as Record
+from ._mmap_native import AgentEngine, AgentEntry as Entry, AgentModel, AgentRecord as Record
 from ._mmap_native import AgentResult as Result, AgentStatus as Status, AgentSuggestion as Suggestion
 from ._mmap_native import AgentPassage as Passage
 from .embed import Embedder
 
-__all__ = ["AgentStore", "Entry", "Record", "Result", "Status", "Suggestion", "Passage"]
+__all__ = ["AgentStore", "Entry", "Excerpt", "Passage", "Record", "Result", "Status", "Suggestion"]
+
+
+class Excerpt(NamedTuple):
+    key: str
+    id: int
+    text: str
+    whole: bool  # False when the assistant's words were left out.
 
 
 class AgentStore:
     """Request IDs are unique across this file. Retry with exactly the same arguments."""
 
-    def __init__(self, path: str | PathLike[str], *, branch: str = "main", embedder: Embedder | None = None):
+    def __init__(self, path: str | PathLike[str], *, branch: str = "main", embedder: Embedder | None = None,
+                 reader: AgentModel | None = None):
         path = fsdecode(path)
         if not path.endswith(".agent") or "\0" in path:
             raise ValueError("use a separate .agent journal")
@@ -25,6 +34,9 @@ class AgentStore:
         self._model = embedder.name if embedder is not None else ""
         if embedder is not None and not self._model:
             raise ValueError("a named embedding model is required")
+        if reader is not None and not reader.reads:
+            raise ValueError("the reader must be a model that scores passages")
+        self._reader = reader
         self.branch = branch
         self._engine = AgentEngine(self._path)
 
@@ -55,6 +67,15 @@ class AgentStore:
         """Append index segments for new records only. Return the number indexed."""
         return self._open().checkpoint()
 
+    def index(self) -> bool:
+        """Write the derived open index now. Opening does this on its own when enough has changed.
+        False means the folder refused the file, which costs open time and nothing else."""
+        return self._open().index()
+
+    def verify(self) -> None:
+        """Replay and check every byte of the journal, ignoring the open index. Raises on damage."""
+        self._open().verify()
+
     def get(self, key: str, *, at: int = 0) -> Record:
         """ID zero means absent, erased or invalidated. Revision zero selects the latest view."""
         return self._open().get(self.branch, key, at)
@@ -78,17 +99,66 @@ class AgentStore:
         return self._open().passages(self.branch, query, k, budget, at, prefer_complete)
 
     def recall(self, query: str, *, k: int = 5, at: int = 0) -> list[Record]:
-        """Expanded lexical retrieval, fused with semantic matches when configured."""
-        if not query.strip():
-            raise ValueError("empty recall query")
+        """Rank by words, plus meaning with an embedder, plus a close read of the best 20 with a reader.
+        Keys that differ only in a final number, such as chat/7:12 and chat/7:13, form a thread.
+        Live neighbors in it inform each other."""
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("recall needs a non-empty text query")
+        try:
+            k, at = whole(k), whole(at)
+        except TypeError:
+            raise ValueError("k and at must be whole numbers") from None
+        query.encode()  # A lone surrogate raises a ValueError here, not a TypeError in the binding.
+        if not 0 <= k < 2**64 or not 0 <= at < 2**64:
+            raise ValueError("k and at must not be negative or oversized")
         db = self._open()
-        if self._embedder is None:
+        if self._embedder is None and self._reader is None:
             return self.search(query, k=k, at=at, expanded=True)
-        encode = getattr(self._embedder, "embed_query", self._embedder.embed)
-        vectors = encode([query])
-        if len(vectors) != 1 or not len(vectors[0]):
-            raise ValueError("invalid query embedding")
-        return db.search(self.branch, query, vectors[0], k, at, True, self._model)
+        # A model that cannot read the question would shuffle good word matches.
+        understands = getattr(self._embedder, "understands", None)
+        reader = self._reader if self._reader is not None and self._reader.understands(query) else None
+        vector = ()
+        if self._embedder is not None and (understands is None or understands(query)):
+            encode = getattr(self._embedder, "embed_query", self._embedder.embed)
+            vectors = encode([query])
+            try:
+                if len(vectors) != 1 or not len(vectors[0]):
+                    raise ValueError("invalid query embedding")
+                vector = [float(n) for n in vectors[0]]
+            except (TypeError, OverflowError, LookupError):
+                raise ValueError("invalid query embedding") from None
+        return db.recall(self.branch, query, vector, k, at, self._model, reader)
+
+    def context(self, query: str, *, full: int = 10, wide: int = 60, at: int = 0,
+                limit: int | None = None) -> list[Excerpt]:
+        """Text for a model to answer from, best first: the first `full` results whole, then only the
+        user's words from the rest of the best `wide`. Chat records read "user: ...\\nassistant: ...".
+        Later records that open with "assistant: " are left out. Text without those labels stays whole.
+        It stops before the first piece that would take the total past `limit` UTF-8 bytes."""
+        try:
+            full, wide = whole(full), whole(wide)
+            left = None if limit is None else whole(limit)
+        except TypeError:
+            raise ValueError("full, wide and limit must be whole numbers") from None
+        if not 0 <= full <= wide:
+            raise ValueError("full must be from 0 to wide")
+        if left is not None and left < 0:
+            raise ValueError("limit must not be negative")
+        out = []
+        # recall weighs more candidates when asked for more. The measured setting asks for 100.
+        for rank, r in enumerate(self.recall(query, k=max(wide, 100) if wide else 0, at=at)[:wide]):
+            text = r.text
+            if rank >= full:
+                if text.startswith("assistant: "):
+                    continue
+                if text.startswith("user: "):
+                    text = text.split("\nassistant: ", 1)[0]
+            if left is not None:
+                left -= len(text.encode())
+                if left < 0:
+                    break
+            out.append(Excerpt(r.key, r.id, text, text == r.text))
+        return out
 
     def _save(self, op, request, session, receipt, entries):
         db = self._open()

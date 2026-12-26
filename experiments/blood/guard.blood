@@ -1,0 +1,208 @@
+namespace inspect
+
+// The checks of native/agent/guard.h, the same as teresis/secrets.py and
+// teresis/threats.py. The rules come from there through shared.blood.
+
+struct Checked { kind: str, pattern: Pattern }
+
+struct Guard { secrets: Vec<Checked>, threats: Vec<Checked>, placeholders: Vec<str>, ordinary: Vec<str> }
+
+// Every rule compiled, or nothing if one is outside the matcher's subset.
+fn load_guard() -> Option<Guard> {
+    let guard = Guard { secrets: [], threats: [], placeholders: placeholder_words(), ordinary: not_passwords() }
+    for rule in secret_rules() {
+        match move compile(rule.pattern, rule.ignore_case, rule.dot_all) {
+            .Some(pattern) => guard.secrets.push(Checked { kind: rule.kind.clone(), pattern }),
+            .None => return .None,
+        }
+    }
+    for rule in threat_rules() {
+        match move compile(rule.pattern, rule.ignore_case, rule.dot_all) {
+            .Some(pattern) => guard.threats.push(Checked { kind: rule.kind.clone(), pattern }),
+            .None => return .None,
+        }
+    }
+    .Some(guard)
+}
+
+fn has_secret(guard: Guard, text: [u32]) -> bool {
+    for i in 0..guard.secrets.len() {
+        let at = 0u64
+        while at <= text.len() {
+            let .Some(found) = search(guard.secrets[i].pattern, text, at) else { break }
+            if live(guard, guard.secrets[i].kind, guard.secrets[i].pattern, text, found) { return true }
+            let first = found.slots[0]
+            let last = found.slots[1]
+            at = if last > first { last } else { last + 1 }
+        }
+    }
+    false
+}
+
+// The name of the threat a text looks like, or nothing.
+fn threat(guard: Guard, text: [u32]) -> str {
+    for i in 0..guard.threats.len() {
+        if search(guard.threats[i].pattern, text, 0).is_some() { return guard.threats[i].kind.clone() }
+    }
+    for c in text {
+        if c == 0x202d || c == 0x202e || (c >= 0xe0000 && c <= 0xe007f) { return "invisible_text" }
+    }
+    ""
+}
+
+fn one_of(chars: str, c: u32) -> bool {
+    for i in 0..chars.len() {
+        if chars.byte(i).to_u32() == c { return true }
+    }
+    false
+}
+
+// Without trailing punctuation.
+fn trimmed(v: [u32]) -> [u32] {
+    let n = v.len()
+    while n > 0 && one_of(".,;:!?)]}\"'", v[n - 1]) { n -= 1 }
+    v[0..n]
+}
+
+// Python's lower(), as far as it can produce an ASCII letter.
+fn lowered(v: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in v {
+        if c == 0x130 {
+            out.push('i')
+            out.push(0x307)
+        } else {
+            out.push(if c >= 'A' && c <= 'Z' { c + 32 } else if c == 0x212a { 'k' } else { c })
+        }
+    }
+    out
+}
+
+fn word_listed(words: Vec<str>, word: [u32]) -> bool {
+    for w in words {
+        if w.len() != word.len() { continue }
+        let same = true
+        for i in 0..word.len() {
+            if w.byte(i).to_u32() != word[i] { same = false }
+        }
+        if same { return true }
+    }
+    false
+}
+
+fn placeholder_word(guard: Guard, v: [u32]) -> bool {
+    let text = lowered(v)
+    let start = 0u64
+    for i in 0..text.len() + 1 {
+        if i < text.len() && ((text[i] >= 'a' && text[i] <= 'z') || (text[i] >= '0' && text[i] <= '9')) { continue }
+        if i > start && word_listed(guard.placeholders, text[start..i]) { return true }
+        start = i + 1
+    }
+    false
+}
+
+fn filler(v: [u32]) -> bool {
+    for c in v {
+        if !one_of("x*._-", c) { return false }
+    }
+    true
+}
+
+fn placeholder(guard: Guard, value: [u32]) -> bool {
+    let v = trimmed(value)
+    let first = 0u64
+    let last = v.len()
+    while first < last && one_of("'\"", v[first]) { first += 1 }
+    while last > first && one_of("'\"", v[last - 1]) { last -= 1 }
+    let inner = v[first..last]
+    if inner.len() < 16 || one_of("$$<`{[(", inner[0]) { return true }
+    for c in inner {
+        if one_of("([{<$$", c) { return true }
+    }
+    filler(inner) || placeholder_word(guard, inner)
+}
+
+fn card(raw: [u32]) -> bool {
+    let digits: Vec<u64> = []
+    let gapped = true
+    for c in raw {
+        let between = c == ' ' || c == '-'
+        if between && gapped { return false }
+        gapped = between
+        if between { continue }
+        // Every Unicode run of decimal digits starts at a zero.
+        let low = 0u64
+        let high = SHARED_DECIMAL.len() / 2
+        while low < high {
+            let mid = low + (high - low) / 2
+            if c < SHARED_DECIMAL[mid * 2] { high = mid } else { low = mid + 1 }
+        }
+        if digits.is_empty() && (c < '2' || c > '6') { return false }
+        digits.push(((c - SHARED_DECIMAL[low * 2 - 2]) % 10).to_u64())
+    }
+    if gapped || digits.len() < 13 || digits.len() > 19 { return false }
+    // Compare characters, not values: the same digit in two scripts counts as two.
+    let kind = 0u32
+    let varied = false
+    for c in raw {
+        if c == ' ' || c == '-' { continue }
+        if kind == 0 { kind = c }
+        else if c != kind { varied = true }
+    }
+    if !varied { return false }
+    let total = 0u64
+    for i in 0..digits.len() {
+        let d = digits[digits.len() - 1 - i] * (if i % 2 == 1 { 2u64 } else { 1 })
+        total += if d > 9 { d - 9 } else { d }
+    }
+    total % 10 == 0
+}
+
+// The extra test after a match of each kind of secret.
+fn live(guard: Guard, kind: str, pattern: Pattern, text: [u32], found: Found) -> bool {
+    if kind == "payment_card" { return card(group_of(text, found, 0)) }
+    if kind == "uri_credential" {
+        let v = group_of(text, found, 1)
+        return v.len() >= 4 && !one_of("$$<`{[(", v[0]) && !filler(v) && !placeholder_word(guard, v)
+    }
+    if kind == "env_secret" { return !placeholder(guard, group_of(text, found, pattern.v_group)) }
+    if kind == "password_phrase" {
+        let v = trimmed(group_of(text, found, pattern.v_group))
+        if v.len() < 6 || one_of("$$<`{[(*", v[0]) { return false }
+        let low = lowered(v)
+        if word_listed(guard.ordinary, low.view_of()) || placeholder_word(guard, v) { return false }
+        for c in v {
+            if within(SHARED_DIGIT, c) || !is_alnum(c) { return true }
+        }
+        return false
+    }
+    true
+}
+
+// UTF-8 as code points, or nothing if it is not UTF-8.
+fn decode(s: [u8]) -> Option<Vec<u32>> {
+    let out: Vec<u32> = []
+    let at = 0u64
+    while at < s.len() {
+        let (size, code) = character(s, at)
+        if size == 0 { return .None }
+        out.push(code)
+        at += size
+    }
+    .Some(out)
+}
+
+// Why the server refuses a text, or nothing. As Server::checked in main.cpp.
+fn refusal(guard: Guard, value: [u8]) -> str {
+    let decoded = decode(value)
+    let .Some(text) = decoded else { return "text must be valid Unicode" }
+    let blank = true
+    for c in text {
+        if !is_space(c) { blank = false }
+    }
+    if text.len() > 4000 || blank { return "expected 1 to 4000 characters" }
+    if has_secret(guard, text.view_of()) { return "remove secrets before using memory" }
+    let hit = threat(guard, text.view_of())
+    if !hit.is_empty() { return "$THREAT_BEFORE$hit$THREAT_AFTER" }
+    ""
+}

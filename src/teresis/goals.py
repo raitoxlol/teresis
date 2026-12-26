@@ -445,8 +445,12 @@ def _resume(project, limit, *, writable, focus=None):
     c = project.store._conn
     if not installed(c):
         return []
-    rows = c.execute("SELECT * FROM goals WHERE scope=? AND status!='closed' ORDER BY updated DESC,id LIMIT ?",
-                     (project.scope, limit)).fetchall()
+    # Merge the two live ranges of goals_scope in update order. SQLite only
+    # needs to sort equal timestamps by id before it can stop at the limit.
+    rows = c.execute("SELECT * FROM goals WHERE scope=? AND status='active' "
+                     "UNION ALL SELECT * FROM goals WHERE scope=? AND status='paused' "
+                     "ORDER BY updated DESC,id LIMIT ?",
+                     (project.scope, project.scope, limit)).fetchall()
     selected = None
     if focus:
         selected = c.execute("SELECT g.* FROM goals g JOIN goal_tasks t ON t.goal=g.id "

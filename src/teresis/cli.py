@@ -144,6 +144,8 @@ def _open_store(args):
         if args.cmd in ("branch", "checkpoint", "decision", "handoff", "goal") or (
                 args.cmd == "blocks" and args.action == "delete"):
             return MemoryStore(args.db, embedder=None, reranker=None)
+        if args.cmd == "recall":
+            return MemoryStore(args.db, one_shot_recall=True)
         return MemoryStore(args.db)
     except OSError as exc:
         raise ValueError(f"cannot open database {args.db or default_db_path()}: {error_text(exc)}") from None
@@ -527,7 +529,7 @@ def _sessions_command(store, args, can_read) -> int:
 
         text, data = session_recall.recall(store, args.query, harness=args.harness, project=args.project,
                                            since=args.since, until=args.until, limit=args.limit,
-                                           budget_tokens=args.budget, can_read=can_read)
+                                           budget_tokens=args.budget, can_read=can_read, cursor=args.cursor)
         print(json.dumps(data, indent=2) if args.json else text)
         return 0
     if sub == "search":
@@ -641,7 +643,13 @@ def build_parser() -> argparse.ArgumentParser:
     agent.add_argument("--db", required=True, metavar="PROJECT.agent")
     agent.add_argument("--session", required=True, help="unique, stable name for one context")
     agent.add_argument("--branch", default="main")
-    agent.add_argument("--embed-model", help="embed writes and queries with this local Ollama model")
+    encoders = agent.add_mutually_exclusive_group()
+    encoders.add_argument("--embed-model", help="embed writes and queries with this local Ollama model")
+    encoders.add_argument("--models", nargs="?", const="", metavar="DIR",
+                          help="search by meaning and reread results with the models from `teresis agent-models`")
+    agent.add_argument("--fast", action="store_true", help="with --models: use the smaller, faster reader")
+    models = sub.add_parser("agent-models", help="download the models that agent recall can run (about 240 MB)")
+    models.add_argument("--dir", help="where to keep them (default: ~/.cache/teresis/agent-models)")
 
     compact = sub.add_parser("agent-compact", help="expire old agent history and replace its journal")
     compact.add_argument("--db", required=True, metavar="PROJECT.agent")
@@ -890,6 +898,7 @@ def build_parser() -> argparse.ArgumentParser:
         ss.add_argument("--client", dest="project_client", metavar="ID", help="use this client's read grants")
         if op == "recall":
             ss.add_argument("--budget", type=int, default=1200, help="estimated tokens including citations")
+            ss.add_argument("--cursor", help="continue the same query with the previous reply's next_cursor")
     sh = se_sub.add_parser("show", help="open messages around a session ref", parents=[common])
     sh.add_argument("ref", help="session://<harness>/<session_id>[#<seq>]")
     sh.add_argument("--before", type=int, default=3)
@@ -1059,6 +1068,15 @@ def main(argv: list[str] | None = None) -> int:
             p.error("--limit cannot be used with --reopen")
         if args.limit is None:
             args.limit = 20
+    if args.cmd == "agent-models":
+        try:
+            from .agent_models import fetch
+
+            print(fetch(args.dir, say=lambda line: print(f"fetching {line}", file=sys.stderr)))
+            return 0
+        except (ImportError, OSError, ValueError) as exc:
+            print(f"teresis agent-models: {exc}", file=sys.stderr)
+            return 1
     if args.cmd == "agent-compact":
         try:
             from .agent_store import AgentStore
@@ -1077,12 +1095,18 @@ def main(argv: list[str] | None = None) -> int:
             from .agent_mcp import AgentServer
             from .agent_store import AgentStore
 
-            encoder = None
-            if args.embed_model:
+            encoder = reader = None
+            if args.fast and args.models is None:
+                raise ValueError("--fast needs --models")
+            if args.models is not None:
+                from .agent_models import load
+
+                encoder, reader = load(args.models or None, fast=args.fast)
+            elif args.embed_model:
                 from .embed import OllamaEmbedder
 
                 encoder = OllamaEmbedder(args.embed_model, "http://127.0.0.1:11434", no_redirect=True)
-            with AgentStore(args.db, branch=args.branch, embedder=encoder) as store:
+            with AgentStore(args.db, branch=args.branch, embedder=encoder, reader=reader) as store:
                 store.sync(args.session)
                 AgentServer(store, args.session).serve()
             return 0

@@ -1,0 +1,8 @@
+Package {
+    ffi: .Some { value: Ffi { symbols: ["newlocale", "iswalnum_l", "towlower_l", "clock_gettime", "log", "lround", "log1p", "exp", "expf", "_NSGetArgv", "memcpy", "strlen", "teresis_stem_order", "teresis_id_order", "rename", "unlink", "renameat", "unlinkat", "tanhf"]
+        macos: Link { c_sources: ["platform_order.cpp"], c_flags: ["-std=c++20"], libs: ["c++"] }
+    } }
+    name: "inspect"
+    version: "0.1.0"
+    entry: "inspect.main"
+}

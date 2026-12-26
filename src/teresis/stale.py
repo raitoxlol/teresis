@@ -119,22 +119,33 @@ def _value_like(token: str) -> bool:
     return any(ch.isdigit() for ch in token) or any(j in token for j in "-._:/@")
 
 
+def _swap_words(body: str) -> list[str]:
+    return _words(_claims._without_cues(body))
+
+
 def _swap(old_body: str, new_body: str) -> Optional[tuple[str, str]]:
     """(old, new) when the two sentences say the same thing term for term except one value-like
     token, ignoring correction cues ("... is eu-west-1 now"), else None."""
-    a = _words(_claims._without_cues(old_body))
-    b = _words(_claims._without_cues(new_body))
+    return _swap_tokens(_swap_words(old_body), _swap_words(new_body))
+
+
+def _swap_tokens(a: list[str], b: list[str]) -> Optional[tuple[str, str]]:
     if len(a) != len(b) or len(a) < SWAP_MIN_TOKENS:
         return None
-    diff = [i for i, (x, y) in enumerate(zip(a, b)) if x != y]
-    if len(diff) != 1:
+    diff = None
+    for i, (x, y) in enumerate(zip(a, b)):
+        if x != y:
+            if diff is not None:
+                return None
+            diff = i
+    if diff is None:
         return None
-    old, new = a[diff[0]], b[diff[0]]
+    old, new = a[diff], b[diff]
     if not (_value_like(old) and _value_like(new)):
         return None
     if old in b or new in a:  # the value appears elsewhere too: not a clean swap
         return None
-    shared = T.term_set(" ".join(t for i, t in enumerate(a) if i != diff[0]))
+    shared = T.term_set(" ".join(t for i, t in enumerate(a) if i != diff))
     return (old, new) if len(shared) >= MIN_SHARED else None
 
 
@@ -174,6 +185,7 @@ class Checker:
         self._inherit = inherit
         self._shadowed_user_keys = shadowed_user_keys
         self._facts: Optional[list] = None
+        self._swap_facts: Optional[dict[int, list]] = None
         self._versions: dict[str, list] = {}
 
     def facts(self) -> list:
@@ -213,11 +225,25 @@ class Checker:
     def _swap_match(self, episode, body: str) -> Optional[StaleSpan]:
         """A sentence a keyed fact repeats word for word except one value-like token (no slot
         pattern needed: "Our primary cloud region is us-east-1." vs "... is eu-west-1 now.")."""
-        for fact in self.facts():
+        facts = self.facts()
+        if not facts or facts[0].created_at <= episode.created_at:
+            return None
+        words = _swap_words(body)
+        if len(words) < SWAP_MIN_TOKENS:
+            return None
+        # Preserve newest-first order. A later check may inspect an older episode,
+        # so apply the time cutoff at lookup, never when building the buckets.
+        if self._swap_facts is None:
+            self._swap_facts = {}
+            for fact in facts:
+                current = _plain(fact.content)
+                if current:
+                    tokens = _swap_words(current)
+                    self._swap_facts.setdefault(len(tokens), []).append((fact, tokens))
+        for fact, tokens in self._swap_facts.get(len(words), ()):
             if fact.created_at <= episode.created_at:
-                continue
-            current = _plain(fact.content)
-            pair = _swap(body, current) if current else None
+                break
+            pair = _swap_tokens(words, tokens)
             if pair:
                 return StaleSpan(body, pair[0], fact.key, fact.id, pair[1], fact.created_at, RULE_SWAP)
         return None
