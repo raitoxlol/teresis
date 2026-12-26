@@ -17,61 +17,6 @@ class MemoryBranchesTest(unittest.TestCase):
         self.scope = "project/atlas"
         self.branches = self.store.branches(self.scope)
 
-    def test_browse_matches_worktree_including_ties_at_cutoff(self):
-        with self.store.transaction() as c:
-            c.executemany(
-                "INSERT INTO memories(id, scope, content, content_hash, pinned, importance, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
-                [(mid, self.scope, mid, mid, pinned, importance, updated)
-                 for mid, pinned, importance, updated in [
-                     ("z", 0, .8, 1), ("a", 0, .8, 1), ("recent", 0, .8, 2),
-                     ("low", 0, .1, 3), ("pin", 1, .1, 1)]])
-        self.branches.fork("task")
-        for name in ("main", "task"):
-            with self.store._snapshot() as c:
-                rows = self.branches._head(c, name)
-            with self.branches._worktree(rows, 1000) as work:
-                expected = self.branches._recall(work, "", 100)
-            self.assertEqual([m.id for m in expected], ["pin", "recent", "z", "a", "low"])
-            with patch.object(self.branches, "_worktree", side_effect=AssertionError("rebuilt index")):
-                for k in (1, 3, 100):
-                    for query in ("", " \t\n"):
-                        self.assertEqual(self.branches.recall(name, query, k=k), expected[:k])
-
-    def test_browse_filters_snapshot_before_limiting_and_shares_expiry_boundary(self):
-        mid = self.store.remember("Atlas deployment checklist.", scope=self.scope, tags=["ops"]).id
-        self.branches.fork("task")
-        with self.store.transaction() as c:
-            rows = self.branches._head(c, "task")
-            rows[mid]["expires_at"] = 1001
-            for key, change in [
-                ("deleted", {"deleted_at": 0}), ("old", {"superseded_by": mid}),
-                ("expired", {"expires_at": 1000}), ("candidate", {"kind": "candidate"}),
-                ("native", {"source": NATIVE}), ("other", {"scope": self.scope + "/child"}),
-            ]:
-                rows[key] = dict(rows[mid], id=key, pinned=1, **change)
-            self.branches._save(c, "task", rows)
-        with self.store._snapshot():
-            first = self.branches.recall("task", k=1)
-            self.assertEqual([(m.id, m.tags) for m in first], [(mid, ["ops"])])
-            self.store.clock = lambda: 1001
-            self.assertEqual(self.branches.recall("task"), first)
-        self.assertEqual(self.branches.recall("task"), [])
-
-    def test_browse_preserves_sqlite_defaults_and_errors_for_malformed_rows(self):
-        mid = self.store.remember("Atlas deployment checklist.", scope=self.scope).id
-        self.branches.fork("task")
-        with self.store.transaction() as c:
-            rows = self.branches._head(c, "task")
-            del rows[mid]["importance"]
-            self.branches._save(c, "task", rows)
-        self.assertEqual(self.branches.recall("task")[0].importance, 0.5)
-        with self.store.transaction() as c:
-            del rows[mid]["content"]
-            self.branches._save(c, "task", rows)
-        with self.assertRaises(sqlite3.IntegrityError):
-            self.branches.recall("task")
-
     def test_fork_from_branch_and_keep_frozen_view(self):
         old = self.store.remember("The handbook describes incident escalation.", scope=self.scope).id
         self.branches.fork("parent")
@@ -333,6 +278,61 @@ class MemoryBranchesTest(unittest.TestCase):
         self.assertFalse(self.store._q("SELECT 1 FROM memory_edges"))
         self.assertIsNone(self.store.get(basis).superseded_by)
         self.assertIsNone(self.store.get(dependent))
+
+    def test_browse_matches_worktree_including_ties_at_cutoff(self):
+        with self.store.transaction() as c:
+            c.executemany(
+                "INSERT INTO memories(id, scope, content, content_hash, pinned, importance, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+                [(mid, self.scope, mid, mid, pinned, importance, updated)
+                 for mid, pinned, importance, updated in [
+                     ("z", 0, .8, 1), ("a", 0, .8, 1), ("recent", 0, .8, 2),
+                     ("low", 0, .1, 3), ("pin", 1, .1, 1)]])
+        self.branches.fork("task")
+        for name in ("main", "task"):
+            with self.store._snapshot() as c:
+                rows = self.branches._head(c, name)
+            with self.branches._worktree(rows, 1000) as work:
+                expected = self.branches._recall(work, "", 100)
+            self.assertEqual([m.id for m in expected], ["pin", "recent", "z", "a", "low"])
+            with patch.object(self.branches, "_worktree", side_effect=AssertionError("rebuilt index")):
+                for k in (1, 3, 100):
+                    for query in ("", " \t\n"):
+                        self.assertEqual(self.branches.recall(name, query, k=k), expected[:k])
+
+    def test_browse_filters_snapshot_before_limiting_and_shares_expiry_boundary(self):
+        mid = self.store.remember("Atlas deployment checklist.", scope=self.scope, tags=["ops"]).id
+        self.branches.fork("task")
+        with self.store.transaction() as c:
+            rows = self.branches._head(c, "task")
+            rows[mid]["expires_at"] = 1001
+            for key, change in [
+                ("deleted", {"deleted_at": 0}), ("old", {"superseded_by": mid}),
+                ("expired", {"expires_at": 1000}), ("candidate", {"kind": "candidate"}),
+                ("native", {"source": NATIVE}), ("other", {"scope": self.scope + "/child"}),
+            ]:
+                rows[key] = dict(rows[mid], id=key, pinned=1, **change)
+            self.branches._save(c, "task", rows)
+        with self.store._snapshot():
+            first = self.branches.recall("task", k=1)
+            self.assertEqual([(m.id, m.tags) for m in first], [(mid, ["ops"])])
+            self.store.clock = lambda: 1001
+            self.assertEqual(self.branches.recall("task"), first)
+        self.assertEqual(self.branches.recall("task"), [])
+
+    def test_browse_preserves_sqlite_defaults_and_errors_for_malformed_rows(self):
+        mid = self.store.remember("Atlas deployment checklist.", scope=self.scope).id
+        self.branches.fork("task")
+        with self.store.transaction() as c:
+            rows = self.branches._head(c, "task")
+            del rows[mid]["importance"]
+            self.branches._save(c, "task", rows)
+        self.assertEqual(self.branches.recall("task")[0].importance, 0.5)
+        with self.store.transaction() as c:
+            del rows[mid]["content"]
+            self.branches._save(c, "task", rows)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.branches.recall("task")
 
     def test_existing_database_opens_without_branch_migration_until_used(self):
         tmp = tempfile.TemporaryDirectory()
