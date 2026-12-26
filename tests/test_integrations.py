@@ -287,6 +287,44 @@ class StoreExtrasTests(unittest.TestCase):
         self.assertNotIn(other.id, plain)  # near-copies crowd it out without MMR
         self.assertIn(other.id, diverse)
 
+    def test_mmr_fixed_k_matches_full_order_and_skips_unused_comparisons(self):
+        from unittest.mock import patch
+        from teresis import Weights, text
+
+        self.s.w = Weights(mmr=0.6)
+        self.s.clock = lambda: 1_800_000_000.0
+        for i in range(12):
+            self.s.remember(f"Deploy pipeline {i} builds image for cluster {i % 3}", scope="p")
+
+        def recall(k, **kwargs):
+            return self.s.recall("deploy pipeline", scope="p", k=k, touch=False, **kwargs)
+
+        def results(rows):
+            return [(m.id, m.score) for m in rows]
+
+        rest = []
+        full = recall(1, rest=rest) + rest
+        self.assertEqual(len(full), 12)
+        for k in (1, 3, 8):
+            with patch.object(text, "jaccard", wraps=text.jaccard) as overlap:
+                self.assertEqual(results(recall(k)), results(full[:k]))
+                self.assertEqual(overlap.call_count, sum(12 - i for i in range(1, k)))
+        self.assertEqual(results(recall(1, budget_tokens=5000)), results(full))
+        self.assertEqual(results(recall(1, budget_tokens=0, defer_budget=True)), results(full))
+
+    def test_mmr_keeps_replacements_for_orphaned_replies(self):
+        from unittest.mock import patch
+        from teresis import Weights
+
+        self.s.w = Weights(mmr=0.6, entity_hop=0, revision=0)
+        reply = self.s.get(self.s.remember("Postgres with replicas").id)
+        question = self.s.get(self.s.remember("Which database?").id)
+        reply.score, question.score = 0.9, 0.8
+        reply._context_of = question.id
+        with patch.object(self.s, "_rank_once", return_value=[reply, question]):
+            hits = self.s.recall("database", k=1, touch=False)
+        self.assertEqual([m.id for m in hits], [question.id])
+
     def test_find_and_exclude_kinds(self):
         self.s.remember("Talked about deploy pipeline", scope="p", kind="episode")
         f = self.s.remember("Deploy pipeline uses GitHub Actions", scope="p")
