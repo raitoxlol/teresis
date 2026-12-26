@@ -36,7 +36,7 @@ none) but it still does 616 million instructions to C++'s 12 million.
 | Peak memory after publishing | 100,000 | 166 MB | 104 MB | 1.6× |
 | LongMemEval, time per question | about 250 | 23.9 to 27.6 | 18.9 to 22.9 | 1.2 to 1.3× |
 
-Blood also has no `compact`. It had no `--models` when these tables were made.
+Blood lacked both `compact` and `--models` when these tables were made.
 
 ## With the built-in models
 
