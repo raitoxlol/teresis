@@ -16,6 +16,9 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+from test_groups import checksum, number
+from verify_replay import command, entry, journal
+
 HERE = Path(__file__).resolve().parent
 PARTS = 32
 WORDS = 'deploy deployed oslo lunch backup invoice api limit owner region 東京 会議 café Ünit a the'.split()
@@ -155,6 +158,71 @@ def states(journal, image, folder, what, seen):
     seen[what + ' state lines'] += len(a)
 
 
+def main_only(folder, seen):
+    """One branch, erased keys, retired dependents, then more keys and a fork after the image."""
+    path = folder / 'one.agent'
+    index = Path(str(path) + '-index')
+    # All these image hashes end in eleven one bits. Their probes wrap
+    # around the table, including after the 300 added keys grow it.
+    colliding = [543, 1172, 1224, 2605, 2878, 7876, 9558, 10413,
+                 11588, 13817, 22113, 23086, 32825, 39040, 39461, 42756]
+    keys = [f'area/{i}' for i in colliding]
+    writes = [command(b'write', b'r%d' % i, [entry(b'area/%d' % i, b'Oslo deploy %d' % i)])
+              for i in range(256)]
+    writes += [command(b'write', b'derived', [entry(b'plain', b'backup', inputs=[64, 128])]),
+               command(b'write', b'edit', [entry(b'area/63', b'owner'), entry(b'area/127', erase=1)]),
+               command(b'write', b'probes', [entry(k.encode(), k.encode()) for k in keys[:-1]]),
+               command(b'write', b'gone', [entry(b'never-set', erase=1)])]
+    data = journal(*writes)
+    path.write_bytes(data)
+    subprocess.run([HERE / 'agent_reference', '--db', path, '--session', 'saver'], input=b'', check=True)
+    image = index.read_bytes()
+    states(data, image, folder, 'one branch', seen)
+    serve(folder, data, image, 'one branch', seen)
+    writes += [command(b'fork', b'f', target=b'b1'),
+               command(b'write', b'more', [entry(b'next/%d' % i, b'newer deploying backups')
+                                            for i in range(300)], branch=b'b1'),
+               command(b'merge', b'm', target=b'b1')]
+    grown = journal(*writes)
+    states(grown, image, folder, 'fork after image', seen)
+    serve(folder, grown, image, 'fork after image', seen)
+
+    request = dict(jsonrpc='2.0', id=1, method='tools/call', params=dict(
+        name='memory_read', arguments=dict(request='read-probes', version=len(writes), keys=keys)))
+    for program in ('agent_reference', 'teresis-agent'):
+        db = folder / 'probes.agent'
+        db.write_bytes(grown)
+        Path(str(db) + '-index').write_bytes(image)
+        answer = subprocess.check_output([HERE / program, '--db', db, '--session', 'reader'],
+                                         input=(json.dumps(request) + '\n').encode(), timeout=30)
+        records = json.loads(answer)['result']['structuredContent']['records']
+        assert [record['text'] for record in records[:-1]] == keys[:-1]
+        assert records[-1]['id'] == 0
+        seen['colliding lookups'] += len(records)
+
+    # Keep the checksums valid so the range checks themselves must reject
+    # an addition that would wrap a document or the model back into bounds.
+    for what, part, field in [('text', 1, 0), ('model', None, 56), ('request', 22, 24)]:
+        bad = bytearray(image)
+        start = 0
+        if part is not None:
+            row = 352 + 24 * part
+            start = int.from_bytes(image[row:row + 8], 'little')
+            length = int.from_bytes(image[row + 8:row + 16], 'little')
+            assert 0 < length < 1048576
+        bad[start + field:start + field + 8] = number(2**64 - 1)
+        if part is None:
+            bad[64:68] = number(2)[:4]
+        else:
+            bad[row + 16:row + 24] = checksum(checksum(bad[start:start + length])[:4])
+        bad[1120:1128] = number(0)
+        bad[1120:1128] = checksum(bad[:1128])
+        index.write_bytes(bad)
+        assert dump('image_dump', path, 'image') == b'unusable\n', what
+        serve(folder, data, bytes(bad), 'overflow ' + what, seen, theirs=b'')
+        seen[what + ' overflow refused'] += 1
+
+
 def run(seed, folder, seen):
     rng = random.Random(seed)
     journals = []
@@ -231,6 +299,8 @@ def run(seed, folder, seen):
 
 if __name__ == '__main__':
     seed, seen = int(sys.argv[1]) if len(sys.argv) > 1 else 1, Counter()
+    with tempfile.TemporaryDirectory() as folder:
+        main_only(Path(folder), seen)
     for offset in range(3):
         with tempfile.TemporaryDirectory() as folder:
             run(seed + offset, Path(folder), seen)

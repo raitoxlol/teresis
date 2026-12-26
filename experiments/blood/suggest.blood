@@ -33,7 +33,7 @@ fn extend_history(s: [u8], state: State, mut work: Work) {
                 work.named.push([])
             }
             work.named[n].push(event)
-            let key = state.names[member.slot].clone()
+            let key = state.names.at(member.slot).to_vec()
             for end in 0..key.len() {
                 if key[end] != '/' { continue }
                 let scope = work.scopes.lookup(key.view_of()[0..end].to_vec()) ?? work.streams.len()
@@ -140,7 +140,7 @@ fn current(state: State, work: Work, seen: View, identity: u64) -> u64 {
 
 // The best k keys for one key, best first.
 fn suggested(s: [u8], state: State, work: Work, seen: View, b: u64, at: u64, key: [u8], k: u64) -> Vec<Suggestion> {
-    let slot = state.slots.index_of_slice_opt(key)
+    let slot = state.names.find(key)
     let cue = 0u64
     if slot is .Some(i) {
         let held = seen.held[i]
@@ -186,7 +186,7 @@ fn suggest(s: [u8], state: State, work: Work, seen: View, b: u64, at: u64, key: 
         out.push_byte(' ')
         out.push_u64(item.weight.to_bits())
         out.push_byte(' ')
-        for c in state.names[work.keys.lookup(item.identity) ?? 0] {
+        for c in state.names.at(work.keys.lookup(item.identity) ?? 0) {
             out.push_byte("0123456789abcdef".byte((c >> 4).to_u64()))
             out.push_byte("0123456789abcdef".byte((c & 15).to_u64()))
         }

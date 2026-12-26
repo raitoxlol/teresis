@@ -409,12 +409,16 @@ excludes the Darwin calls. Linux linking and runtime tests remain pending.
 
 ## Keeping the index up to date
 
-`reindex(mut memory, locale)` in writer.blood adds the records and actions that
-`memory.log.state` holds and the index does not. Call it before reading
-`memory.corpus` or `memory.work`; it is cheap when nothing is new, and works
-after this process's own commit and after `reading` replayed another's. It
-never rebuilds: committed bytes do not change while a file keeps its name, and a
-replaced file leaves memory broken, as in the C++. `verify_catchup.py` checks it.
+`reindex` in writer.blood adds the records and actions committed by this process
+or replayed from another writer. Before find, context or suggest, the server
+then calls `refresh` in search.blood. The first call builds a view of the served
+branch. Later calls walk the branch log since the previous search and update
+visibility, word counts and the record held for each changed key. This includes
+records retired because their inputs changed.
+
+Committed bytes stay in place while the journal keeps its name. A replacement
+requires a restart, as in C++. `verify_catchup.py` checks a long-lived reader
+against C++ and a freshly opened Blood reader.
 
 ## The C++ index image
 
@@ -429,12 +433,18 @@ python3 verify_image.py          # needs write_reference and agent_reference
 ```
 
 When the server opens a journal with a usable image, its state comes from the
-image (`image_state.blood`) and only the frames after it are replayed. Its word
-index sits on the image too (`index_on` in search.blood): the image's words come
-first, and records appended since are added to them. Anything the loader cannot
-place, or a damaged posting part, which would make the C++ refuse one call, is a
-full replay instead. `image_dump JOURNAL image|replay` prints either state for
-verify_image.py to compare.
+image (`image_state.blood`) and only the frames after it are replayed. Keys are
+stored once in first-seen order. A store with just the main branch reads its
+current versions directly from the checked history spans. Other stores also
+resolve inherited versions and merge tips. After compaction, an optional
+record ID lookup table costs at most eight bytes per retained record. Very
+sparse IDs still use binary search.
+
+The word index sits on the image too. `index_on` in search.blood starts with
+the image's words and adds records appended since. If the loader cannot place
+an entry, or a posting part is damaged, Blood falls back to full replay.
+C++ can refuse one call upon discovering damaged postings. `image_dump JOURNAL
+image|replay` prints either state for verify_image.py to compare.
 
 The server also writes that image (`image_write.blood`), when the C++ would: after
 an open replayed at least a sixteenth of what came before, between 256 and 2048
@@ -460,8 +470,9 @@ python3 verify_image_write.py --plant   # rebuilds teresis-agent; run in a copy
 `teresis-agent-blood` is an experimental MCP agent that reads and writes the
 same `.agent` journals as `teresis-agent`. The published `blood-v0.8.5` build
 lacks both `compact` and `--models`. The commands above require a source build.
-Reopening a large journal is much slower than C++: 118 ms against 5.9 ms at
-100,000 records. See [BENCHMARKS.md](BENCHMARKS.md).
+For measurements of startup, writes, searches and reopening with an existing
+index, see [the session benchmarks](SESSION_BENCHMARKS.md). C++ still opens
+large indexed journals faster.
 The C++ `teresis-agent` remains the default. To switch back, set your MCP
 command to `teresis-agent` and keep the same journal and session arguments.
 

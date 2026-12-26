@@ -43,8 +43,8 @@ linear struct Corpus {
     // The indexed words of each Porter stem, as Index::spellings.
     spellings: Map<Vec<u8>, u64>,
     spelled: Vec<Vec<u64>>,
-    // Each term's stem, so passages that are read again are not stemmed again.
-    stemmed: Vec<Vec<u8>>,
+    // The stem of each new term, by position in spellings.
+    stemmed: Vec<u64>,
     // The C++ image this index sits on, if any: its words are the terms below
     // base_terms, and the fields above add to them.
     held: std.ReadMap,
@@ -66,8 +66,7 @@ fn unspaced(c: u32) -> bool {
         (c >= 0x20000 && c <= 0x323af)
 }
 
-fn utf8(chars: [u32]) -> Vec<u8> {
-    let out: Vec<u8> = []
+fn encode_word(chars: [u32], mut out: Vec<u8>) {
     for c in chars {
         if c < 128 {
             out.push(c.to_u8())
@@ -77,40 +76,48 @@ fn utf8(chars: [u32]) -> Vec<u8> {
         out.push((((0xffu32 << (7 - more)) | (c >> (6 * more))) & 255).to_u8())
         for i in 0..more { out.push((0x80 | ((c >> (6 * (more - 1 - i))) & 63)).to_u8()) }
     }
+}
+
+fn utf8(chars: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(chars.len())
+    encode_word(chars, mut out)
     out
 }
 
 // One scanned word: a run of Chinese or Japanese becomes overlapping pairs,
 // and every other run stays whole.
-fn pieces(word: [u32], mut words: Vec<Vec<u8>>) {
+fn each_piece(word: [u32], emit: ([u32]) -> ()) {
     let start = 0u64
     while start < word.len() {
         let run = unspaced(word[start])
         let end = start + 1
         while end < word.len() && unspaced(word[end]) == run { end += 1 }
         if run && end - start > 1 {
-            for i in start..(end - 1) { words.push(utf8(word[i..i + 2])) }
+            for i in start..(end - 1) { emit(word[i..i + 2]) }
         } else {
-            words.push(utf8(word[start..end]))
+            emit(word[start..end])
         }
         start = end
     }
 }
 
+fn pieces(word: [u32], mut words: Vec<Vec<u8>>) {
+    each_piece(word) { part => words.push(utf8(part)) }
+}
+
 // A word ends, without any trailing ' - or . that a query word picked up.
-fn flush(mut word: Vec<u32>, mut words: Vec<Vec<u32>>) {
+fn flush(mut word: Vec<u32>, emit: ([u32]) -> ()) {
     let n = word.len()
     while n > 0 && (word[n - 1] == '\'' || word[n - 1] == '-' || word[n - 1] == '.') { n -= 1 }
-    if n > 0 { words.push(word.slice(0, n)) }
+    if n > 0 { emit(word.view_of()[0..n]) }
     word.clear()
 }
 
 // scan_words in native/engine.cpp: the words of a text as code points. A query
 // keeps _ and, inside a word, ' - and .
-fn scan_words(s: [u8], query: bool, locale: u64) -> Vec<Vec<u32>> needs { Clib } {
+fn each_word(s: [u8], query: bool, locale: u64, emit: ([u32]) -> ()) needs { Clib } {
     // Accented Latin-1 letters from U+00E0. A dot keeps the character.
     let latin = "aaaaaa.ceeeeiiii.nooooo..uuuuy.y"
-    let words: Vec<Vec<u32>> = []
     let word: Vec<u32> = []
     let at = 0u64
     while at < s.len() {
@@ -124,7 +131,7 @@ fn scan_words(s: [u8], query: bool, locale: u64) -> Vec<Vec<u32>> needs { Clib }
             } else if query && (c == '_' || (!word.is_empty() && (c == '\'' || c == '-' || c == '.'))) {
                 word.push(c)
             } else {
-                flush(mut word, mut words)
+                flush(mut word, emit)
             }
             continue
         }
@@ -154,22 +161,27 @@ fn scan_words(s: [u8], query: bool, locale: u64) -> Vec<Vec<u32>> needs { Clib }
         if Clib.iswalnum_l(point, locale) != 0 || kept {
             word.push(point)
         } else {
-            flush(mut word, mut words)
+            flush(mut word, emit)
         }
     }
-    flush(mut word, mut words)
+    flush(mut word, emit)
+}
+
+fn scan_words(s: [u8], query: bool, locale: u64) -> Vec<Vec<u32>> needs { Clib } {
+    let words: Vec<Vec<u32>> = []
+    each_word(s, query, locale) { word => words.push(word.to_vec()) }
     words
 }
 
 // tokenize in native/engine.cpp.
 fn tokenize(s: [u8], locale: u64) -> Vec<Vec<u8>> needs { Clib } {
     let words: Vec<Vec<u8>> = []
-    for word in scan_words(s, false, locale) { pieces(word.view_of(), mut words) }
+    each_word(s, false, locale) { word => pieces(word, mut words) }
     words
 }
 
-// Count a word of a document. Documents of one word arrive one after another.
-fn count(word: [u8], doc: u64, times: u64, mut corpus: Corpus) {
+// Find or add a term once per word, even if a checkpoint lists many documents.
+fn intern(word: [u8], mut corpus: Corpus) -> u64 {
     let term = corpus.postings.len()
     if base_term(corpus, word) is .Some(t) {
         term = t
@@ -179,20 +191,25 @@ fn count(word: [u8], doc: u64, times: u64, mut corpus: Corpus) {
         corpus.terms.insert(word.to_vec(), term)
         corpus.postings.push([])
         let stem = porter(word.to_vec())
-        corpus.stemmed.push(stem.clone())
-        if corpus.spellings.index_of_slice_opt(stem.view_of()) is .Some(i) {
-            let n = corpus.spellings.lookup(stem.clone()) ?? i
-            corpus.spelled[n].push(term)
-        } else {
-            corpus.spellings.insert(stem, corpus.spelled.len())
-            corpus.spelled.push([term])
+        let group = corpus.spellings.index_of_slice_opt(stem.view_of()) ?? corpus.spelled.len()
+        if group == corpus.spelled.len() {
+            corpus.spellings.insert(stem, group)
+            corpus.spelled.push([])
         }
+        corpus.stemmed.push(group)
+        corpus.spelled[group].push(term)
     }
+    term
+}
+
+// Count a word of a document. Documents of one word arrive one after another.
+fn count(word: [u8], doc: u64, mut corpus: Corpus) {
+    let term = intern(word, mut corpus)
     let n = corpus.postings[term].len()
     if n > 0 && corpus.postings[term][n - 1].doc == doc {
-        corpus.postings[term][n - 1].count += times
+        corpus.postings[term][n - 1].count += 1
     } else {
-        corpus.postings[term].push(Posting { doc, count: times })
+        corpus.postings[term].push(Posting { doc, count: 1 })
     }
 }
 
@@ -211,11 +228,12 @@ fn no_words() -> Corpus {
 fn index_on(move held: std.ReadMap, move image: Image, s: [u8], state: State, locale: u64) -> Corpus needs { Clib, std.os.Libc } {
     let corpus = no_words()
     let lengths = image.parts[LENGTHS].start
+    corpus.lengths.reserve(state.docs.len() + APPEND_ROOM)
     for doc in 0..row_count(image, DOCS, DOC_ROW) {
         corpus.lengths.push(half(held.view_of(), lengths + (doc + 1) * 4))
     }
     corpus.base_terms = row_count(image, TERMS, TERM_ROW)
-    for _term in 0..corpus.base_terms { corpus.postings.push([]) }
+    corpus.postings = growing_rows(corpus.base_terms, Vec.new<Posting>())
     let none = std.mem.replace(mut corpus.held, move held)
     unmap(move none)
     corpus.image = image
@@ -238,22 +256,89 @@ fn term_of(corpus: Corpus, word: [u8]) -> Option<u64> {
 // are split from their text.
 fn index(s: [u8], state: State, locale: u64) -> Corpus needs { Clib } {
     let corpus = no_words()
+    corpus.lengths.reserve(state.docs.len() + APPEND_ROOM)
+    // Repeated runs of a word share a term. Bound the initial allocation
+    // even when a journal contains many small checkpoints.
+    let runs = std.num.min(state.posted.len(), 131072u64)
+    corpus.terms.reserve(runs)
+    corpus.postings.reserve(runs + APPEND_ROOM)
     for _doc in 0..state.checkpointed { corpus.lengths.push(0) }
     for p in state.posted {
-        corpus.lengths[p.doc] += p.count
-        count(s[p.word.start..p.word.end], p.doc, p.count, mut corpus)
+        let term = intern(s[p.word.start..p.word.end], mut corpus)
+        match p.list {
+            .Stored(pairs) => {
+                let n = (pairs.end - pairs.start) / 8
+                corpus.postings[term].reserve(n)
+                for i in 0..n {
+                    let doc = half(s, pairs.start + i * 8) - 1
+                    let tf = half(s, pairs.start + i * 8 + 4)
+                    corpus.lengths[doc] += tf
+                    corpus.postings[term].push(Posting { doc, count: tf })
+                }
+            }
+            .Combined(list) => {
+                for item in list {
+                    corpus.lengths[item.doc] += item.count
+                    corpus.postings[term].push(item)
+                }
+            }
+        }
     }
     extend_index(s, state, locale, mut corpus)
     corpus
 }
 
+// For ASCII documents a word is just a run of letters and digits. Count
+// directly from the journal, using one scratch buffer for mixed-case words.
+// Queries and documents with any non-ASCII byte still use each_word.
+fn index_ascii(text: [u8], doc: u64, mut lower: Vec<u8>, mut corpus: Corpus) -> u64 {
+    let words = 0u64
+    let start = 0u64
+    let fold = false
+    for i in 0..text.len() + 1 {
+        if i < text.len() {
+            let c = text[i]
+            if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') { continue }
+            if c >= 'A' && c <= 'Z' {
+                fold = true
+                continue
+            }
+        }
+        if fold {
+            lower.clear()
+            for c in text[start..i] { lower.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
+            count(lower.view_of(), doc, mut corpus)
+            fold = false
+        } else if start < i {
+            count(text[start..i], doc, mut corpus)
+        }
+        if start < i { words += 1 }
+        start = i + 1
+    }
+    words
+}
+
 // Add the records the index does not hold yet. Records are only ever appended.
 fn extend_index(s: [u8], state: State, locale: u64, mut corpus: Corpus) needs { Clib } {
+    let lower: Vec<u8> = []
     for doc in corpus.lengths.len()..state.docs.len() {
         let value = state.docs[doc]
-        let words = tokenize(s[value.start..value.end], locale)
-        corpus.lengths.push(words.len())
-        for i in 0..words.len() { count(words[i].view_of(), doc, 1, mut corpus) }
+        let text = s[value.start..value.end]
+        if std.bytes.is_ascii(text) {
+            let n = index_ascii(text, doc, mut lower, mut corpus)
+            corpus.lengths.push(n)
+            continue
+        }
+        let words = 0u64
+        each_word(text, false, locale) { word =>
+            each_piece(word) { part =>
+                lower.clear()
+                encode_word(part, mut lower)
+                count(lower.view_of(), doc, mut corpus)
+                words += 1
+            }
+        }
+        corpus.lengths.push(words)
     }
 }
 
@@ -316,10 +401,8 @@ fn extend_vectors(s: [u8], state: State, mut vectors: Vectors) needs { Clib } fa
 struct View { live: Vec<bool>, bits: Vec<u64>, stats: Stats, held: Vec<u64> }
 
 fn seeing(corpus: Corpus, state: State, move live: Vec<bool>) -> View {
-    let held: Vec<u64> = []
-    for _slot in 0..state.names.len() { held.push(0) }
-    let bits: Vec<u64> = []
-    for _word in 0..live.len() / 64 + 1 { bits.push(0) }
+    let held = Vec.filled(state.names.len(), 0u64)
+    let bits = Vec.filled(live.len() / 64 + 1, 0u64)
     for doc in 0..live.len() {
         if live[doc] {
             held[state.owners[doc]] = doc + 1
@@ -329,36 +412,67 @@ fn seeing(corpus: Corpus, state: State, move live: Vec<bool>) -> View {
     View { stats: measure(corpus, live.view_of()), live, bits, held }
 }
 
-// Only what each key shows now, which is all that suggest asks of the latest
-// view: it costs the keys, not the records.
-fn holding(state: State, b: u64) -> View {
-    let held: Vec<u64> = Vec.with_capacity(state.names.len())
-    for slot in 0..state.names.len() { held.push(visible(state, b, slot)) }
-    View { live: [], bits: [], stats: Stats { count: 0, length: 0 }, held }
-}
-
 // seeing over what a branch has live now, in one pass over the records.
 fn view(corpus: Corpus, state: State, b: u64) -> View {
     let docs = corpus.lengths.len()
-    let held: Vec<u64> = Vec.with_capacity(state.names.len())
-    for _slot in 0..state.names.len() { held.push(0) }
-    let bits: Vec<u64> = Vec.with_capacity(docs / 64 + 1)
-    for _word in 0..docs / 64 + 1 { bits.push(0) }
-    let live: Vec<bool> = Vec.with_capacity(docs)
+    let held = growing_rows(state.names.len(), 0u64)
+    let bits = growing_rows(docs / 64 + 1, 0u64)
+    let live = growing_rows(docs, false)
     let stats = Stats { count: 0, length: 0 }
     let set = std.num.min(docs, state.branches[b].live.len())
     for doc in 0..set {
         let shown = state.branches[b].live[doc]
-        live.push(shown)
         if shown {
+            live[doc] = true
             held[state.owners[doc]] = doc + 1
             bits[(doc + 1) / 64] |= 1u64 << ((doc + 1) % 64).to_u32()
             stats.count += 1
             stats.length += corpus.lengths[doc]
         }
     }
-    for _doc in set..docs { live.push(false) }
     View { live, bits, stats, held }
+}
+
+// A server follows one append-only journal. Between searches, the branch's
+// log names every record that may have appeared or disappeared, including
+// dependents retired by a change in another process.
+struct Latest { branch: u64, rows: u64, seen: View }
+
+fn no_view() -> Latest {
+    Latest { branch: std.u64.MAX, rows: 0, seen: View { live: [], bits: [], stats: Stats { count: 0, length: 0 }, held: [] } }
+}
+
+fn refresh(corpus: Corpus, state: State, b: u64, mut latest: Latest) {
+    let end = state.history[b].len()
+    if latest.branch != b {
+        latest.seen = view(corpus, state, b)
+        latest.branch = b
+        latest.rows = end
+        return
+    }
+    let docs = corpus.lengths.len()
+    while latest.seen.live.len() < docs { latest.seen.live.push(false) }
+    while latest.seen.bits.len() <= docs / 64 { latest.seen.bits.push(0) }
+    while latest.seen.held.len() < state.names.len() { latest.seen.held.push(0) }
+    for r in latest.rows..end {
+        for n in state.history[b][r].toggled {
+            let doc = n - 1
+            let shown = alive(state, b, n)
+            if latest.seen.live[doc] == shown { continue }
+            latest.seen.live[doc] = shown
+            latest.seen.bits[n / 64] ^= 1u64 << (n % 64).to_u32()
+            let slot = state.owners[doc]
+            latest.seen.held[slot] = visible(state, b, slot)
+            if shown {
+                latest.seen.stats.count += 1
+                latest.seen.stats.length += corpus.lengths[doc]
+            } else {
+                latest.seen.stats.count -= 1
+                latest.seen.stats.length -= corpus.lengths[doc]
+            }
+        }
+    }
+    latest.rows = end
 }
 
 fn measure(corpus: Corpus, live: [bool]) -> Stats {

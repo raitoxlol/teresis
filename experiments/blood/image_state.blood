@@ -5,17 +5,7 @@ namespace inspect
 
 // The slot of a key, as slot() but for a name from the image.
 fn slot_named(key: [u8], mut state: State) -> u64 {
-    if state.slots.index_of_slice_opt(key) is .Some(i) { return i }
-    let i = state.names.len()
-    state.slots.insert(key.to_vec(), i)
-    state.names.push(key.to_vec())
-    for b in 0..state.branches.len() {
-        state.branches[b].ids.push(0)
-        state.branches[b].revisions.push(0)
-        state.branches[b].texts.push(Span { start: 0, end: 0 })
-        state.branches[b].forked.push(0)
-    }
-    i
+    assign_slot(key, Span { start: 0, end: 0 }, mut state)
 }
 
 // The string a Str at this place of a row names, copied.
@@ -61,12 +51,13 @@ fn image_branches(img: [u8], image: Image, mut state: State) fails { Refusal } {
         let entries = long(row, 40)
         need(entries > 0)?
         state.history[b].clear()
+        state.history[b].reserve(entries + APPEND_ROOM)
         let from = 0u64
         for r in 0..entries {
             let revision = long(img, log.start + r * 16)
             let end = long(img, log.start + r * 16 + 8)
             need(end >= from && end <= long(row, 48))?
-            let toggled: Vec<u64> = []
+            let toggled: Vec<u64> = Vec.with_capacity(end - from)
             for i in from..end {
                 let n = half(img, changes.start + i * 4) & 2147483647
                 need(n > 0 && n <= docs)?
@@ -95,41 +86,98 @@ fn image_branches(img: [u8], image: Image, mut state: State) fails { Refusal } {
     }
 }
 
-// The records, in number order, which also gives their keys their slots.
+// Record order gives the slots their first-seen order, including old versions.
 fn image_records(img: [u8], image: Image, mut state: State) fails { Refusal } {
     let count = row_count(image, DOCS, DOC_ROW)
     let children = row_count(image, CHILDREN, 4)
     let rows = img[image.parts[DOCS].start..image.parts[DOCS].end]
+    state.public.reserve(count + APPEND_ROOM)
+    state.identity.reserve(count + APPEND_ROOM)
+    state.docs.reserve(count + APPEND_ROOM)
+    state.owners.reserve(count + APPEND_ROOM)
+    state.inputs = growing_rows(count, Vec.new<u64>())
+    state.children = growing_rows(count, Vec.new<u64>())
+    state.vectors = growing_rows(count, no_vector())
+    let keys = std.num.min(count, row_count(image, KEYS, 32))
+    state.names.reserve(keys)
+    state.names.bytes.reserve(std.num.min(keys * 16, row_count(image, STRINGS, 1)))
     for i in 0..count {
         let row = rows[i * DOC_ROW..(i + 1) * DOC_ROW]
-        let text = Span { start: long(row, 0), end: long(row, 0) + half(row, 8) }
-        need(text.start <= image.end && text.end <= image.end)?
+        let offset = long(row, 0)
+        let length = half(row, 8)
+        need(offset <= image.end && length <= image.end - offset)?
+        let text = Span { start: offset, end: offset + length }
         let id = half(row, 16)
         need(id > public(state, state.public.len()) && id <= image.high)?
         state.public.push(id)
         state.identity.push(half(row, 20))
         state.docs.push(text)
         let key = slice(img, image, STRINGS, 1, long(row, 32), half(row, 24))?
-        let at = slot_named(img[key.start..key.end], mut state)
+        let at = state.names.intern(img[key.start..key.end])
         state.owners.push(at)
         let used = slice(img, image, INPUTS, 4, half(row, 28), half(row, 40))?
-        let inputs = record_numbers(state, img, used)?
-        state.inputs.push(inputs)
-        state.vectors.push(no_vector())
+        if !empty(used) {
+            let inputs = record_numbers(state, img, used)?
+            state.inputs[i] = inputs
+        }
+    }
+    state.ranks = retained_ranks(state.public.view_of())
+    // No branch refers to a key yet. Allocate its arrays once, now that
+    // the records have supplied the first-seen order of their keys.
+    for b in 0..state.branches.len() {
+        state.branches[b].ids = growing_rows(state.names.len(), 0u64)
+        state.branches[b].revisions = growing_rows(state.names.len(), 0u64)
+        state.branches[b].texts = growing_rows(state.names.len(), Span { start: 0, end: 0 })
+        state.branches[b].forked = growing_rows(state.names.len(), 0u64)
     }
     for i in 0..count {
         let first = half(rows, i * DOC_ROW + 44)
         let next = if i + 1 < count { half(rows, (i + 1) * DOC_ROW + 44) } else { children }
         need(next >= first)?
         let below = slice(img, image, CHILDREN, 4, first, next - first)?
-        let numbers = record_numbers(state, img, below)?
-        state.children.push(numbers)
+        if !empty(below) {
+            let numbers = record_numbers(state, img, below)?
+            state.children[i] = numbers
+        }
+    }
+}
+
+// A store with only main has no inherited versions, fork point or merge tips.
+// Read the last version at the image revision directly from its checked span,
+// without making a map and two vectors for every history.
+fn main_keys(img: [u8], image: Image, row: [u8], mut state: State) fails { Refusal } {
+    let keys = slice(img, image, KEYS, 32, long(row, 88), long(row, 96))?
+    for k in 0..long(row, 96) {
+        let start = keys.start + k * 32
+        let entry = img[start..start + 32]
+        let key = named(img, image, entry, 0)?
+        let versions = slice(img, image, HISTORY, 16, long(entry, 16), half(entry, 24))?
+        let low = 0u64
+        let high = half(entry, 24)
+        while low < high {
+            let mid = low + (high - low) / 2
+            if long(img, versions.start + mid * 16) <= image.sequence { low = mid + 1 } else { high = mid }
+        }
+        let revision = if low == 0 { 0u64 } else { long(img, versions.start + (low - 1) * 16) }
+        let id = if low == 0 { 0u64 } else { half(img, versions.start + (low - 1) * 16 + 8) }
+        let n = held(state, id)
+        let name = img[key.start..key.end]
+        let present = n > 0 && n <= state.docs.len()
+        // The record normally gives the slot. Tombstones and expired IDs
+        // may have no record, so still resolve their names.
+        let slot = if present && std.bytes.eq(state.names.at(state.owners[n - 1]), name) {
+            state.owners[n - 1]
+        } else { slot_named(name, mut state) }
+        state.branches[0].ids[slot] = n
+        state.branches[0].revisions[slot] = revision
+        state.branches[0].texts[slot] = if present { state.docs[n - 1] } else { Span { start: 0, end: 0 } }
     }
 }
 
 // What each branch holds, from the versions of its keys.
 fn image_keys(img: [u8], image: Image, mut state: State) fails { Refusal } {
     let rows = img[image.parts[BRANCHES].start..image.parts[BRANCHES].end]
+    if state.branches.len() == 1 { return main_keys(img, image, rows, mut state)? }
     let histories: Vec<Map<u64, u64>> = []
     let all: Vec<History> = []
     for b in 0..state.branches.len() {
@@ -141,18 +189,17 @@ fn image_keys(img: [u8], image: Image, mut state: State) fails { Refusal } {
             let key = named(img, image, entry, 0)?
             let at = slot_named(img[key.start..key.end], mut state)
             let versions = slice(img, image, HISTORY, 16, long(entry, 16), half(entry, 24))?
-            let history = History { revisions: [], ids: [] }
+            let history = History { versions: Vec.with_capacity(half(entry, 24)) }
             for v in 0..half(entry, 24) {
-                history.revisions.push(long(img, versions.start + v * 16))
-                history.ids.push(half(img, versions.start + v * 16 + 8))
+                let at = versions.start + v * 16
+                history.versions.push(Version { revision: long(img, at), id: half(img, at + 8) })
             }
             histories[b].insert(at, all.len())
             all.push(history)
         }
     }
-    let texts = state.docs.clone()
     for b in 0..state.branches.len() {
-        adopt_values(b, texts, histories, all, image.sequence, mut state)
+        adopt_values(b, histories, all, image.sequence, mut state)
     }
 }
 
@@ -185,6 +232,7 @@ fn image_sessions(img: [u8], image: Image, mut state: State) fails { Refusal } {
 
 fn image_requests(img: [u8], image: Image, mut state: State) fails { Refusal } {
     let rows = img[image.parts[REQUESTS].start..image.parts[REQUESTS].end]
+    state.requests.reserve(row_count(image, REQUESTS, 56))
     for i in 0..row_count(image, REQUESTS, 56) {
         let row = rows[i * 56..(i + 1) * 56]
         let offset = long(row, 24)

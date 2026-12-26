@@ -14,6 +14,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from verify_replay import command, entry, journal
+
 HERE = Path(__file__).resolve().parent
 CPP, BLOOD, STORE = HERE / 'agent_reference', HERE / 'teresis-agent', HERE / 'write_reference'
 WORDS = ('deploy deployed deploying oslo lunch backup backups invoice invoices api limit owner region ship shipping '
@@ -42,6 +44,42 @@ class Server:
 
 def hexed(text):
     return text.encode().hex() or '-'
+
+
+def boundaries(folder):
+    """Cross bitmap words with a warm reader, a mapped prefix and several appends per search."""
+    path = Path(folder) / 'edges.agent'
+    seed = [command(b'write', b's%d' % i, [entry(b'k%d' % i, b'backup %d' % i)]) for i in range(1, 257)]
+    seed.append(command(b'work', b'learn', [entry(b'k64'), entry(b'k128')], agent=b'writer', expected=256))
+    path.write_bytes(journal(*seed))
+    cpp = Server(CPP, path, 'reader', 'main')
+    blood = Server(BLOOD, path, 'reader', 'main')
+
+    def compare():
+        for name, args in [('memory_find', {'query': 'backup deploy'}), ('memory_suggest', {'key': 'k64'}),
+                           ('memory_find', {'query': 'derived'}), ('memory_context', {'query': 'backup'})]:
+            want = cpp.ask(name, **args)
+            got = blood.ask(name, **args)
+            assert 'structuredContent' in want and got == want, (name, want, got)
+
+    def write(request, *items):
+        subprocess.run([STORE, path, 'write', request, '', '0', '', 'main', *items], capture_output=True, check=True)
+
+    try:
+        compare()
+        assert Path(str(path) + '-index').exists()
+        write('child', 'plan', 'derived deploy', '64,128')
+        compare()
+        write('change', 'k64', 'Oslo deploy', '-', 'k128', '', '-')
+        write('more', *(item for i in range(63) for item in (f'more{i}', 'deploy', '-')))
+        compare()
+        write('replace', 'more61', 'derived', '-', 'k128', 'backup', '-')
+        write('erase', 'more61', '', '-')
+        compare()
+    finally:
+        cpp.close()
+        blood.close()
+    print('warm reader matches C++ across bitmap boundaries and dependent retirement')
 
 
 def run(seed, steps, folder):
@@ -136,6 +174,8 @@ def run(seed, steps, folder):
 
 if __name__ == '__main__':
     seed, steps = (int(x) for x in sys.argv[1:3]) if len(sys.argv) > 1 else (1, 300)
+    with tempfile.TemporaryDirectory() as folder:
+        boundaries(folder)
     for offset in range(3):
         with tempfile.TemporaryDirectory() as folder:
             run(seed + offset, steps, folder)

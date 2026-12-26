@@ -16,10 +16,10 @@ struct WriteCommand {
 
 // The journal and what is built from it. broken stays set. vectors are read only
 // when the server searches by meaning.
-linear struct Memory { log: Journal, corpus: Corpus, work: Work, vectors: Vectors, broken: bool }
+linear struct Memory { log: Journal, corpus: Corpus, work: Work, vectors: Vectors, latest: Latest, broken: bool }
 
 fn close_memory(move memory: Memory) needs { std.os.Libc } {
-    let Memory { log, corpus, work: _work, vectors: _vectors, broken: _broken } = move memory
+    let Memory { log, corpus, work: _work, vectors: _vectors, latest: _latest, broken: _broken } = move memory
     close_corpus(move corpus)
     done_with(move log)
 }
@@ -93,7 +93,9 @@ fn follow_file(mut memory: Memory, writer: bool) -> str needs { std.os.FdAtSys, 
     try {
         match linked_size(memory.log.fd)? {
             .Err(failed) => why = failed,
-            .Ok(size) => catch_replay(mut memory.log, size, writer)?,
+            // After our own write the mapping may omit the commit marker.
+            // Only a length change since commit requires another mapping.
+            .Ok(size) => { if size != memory.log.end { catch_replay(mut memory.log, size, writer)? } }
         }
     } catch {
         std.os.Errno { code } => why = system_error(code),
@@ -216,7 +218,7 @@ fn open_memory(path: [u8], locale: u64) -> Result<Memory, str> needs { Clib, std
             lock(fd, 8)?
             save_image(path, fd, held_bytes(log.mapping, log.map.view_of(), log.data.view_of()), log.end, log.revision, log.state, corpus, locale)
             let work = history(held_bytes(log.mapping, log.map.view_of(), log.data.view_of()), log.state)
-            return .Ok(Memory { log, corpus, work, vectors: no_vectors(), broken: false })
+            return .Ok(Memory { log, corpus, work, vectors: no_vectors(), latest: no_view(), broken: false })
         } catch {
             std.os.Errno { code } => return .Err(system_error(code)),
             std.Malformed { .. } => return .Err("cannot open the journal"),
@@ -256,7 +258,7 @@ fn record_at(state: State, b: u64, key: [u8], at: u64) -> Result<u64, str> {
     if at < state.floor { return .Err("revision expired") }
     let keep = rows(state.history[b], at)
     if keep == 0 { return .Err("revision predates branch") }
-    let i = state.slots.index_of_slice_opt(key) ?? state.names.len()
+    let i = state.names.find(key) ?? state.names.len()
     if i == state.names.len() { return .Ok(0) }
     if keep == state.history[b].len() { return .Ok(visible(state, b, i)) }
     let live = state.branches[b].live.clone()

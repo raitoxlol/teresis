@@ -13,7 +13,7 @@ fn valid(s: [u8], a: Span) -> bool {
 
 // The slot of a key, or the number of slots. slot() would add it.
 fn known(s: [u8], key: Span, state: State) -> u64 {
-    if state.slots.index_of_slice_opt(s[key.start..key.end]) is .Some(i) { return i }
+    if state.names.find(s[key.start..key.end]) is .Some(i) { return i }
     state.names.len()
 }
 

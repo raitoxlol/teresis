@@ -29,7 +29,7 @@ struct Near { doc: u64, distance: u64, after: bool }
 // on each side. They are looked up by number.
 fn beside(s: [u8], state: State, seen: View, doc: u64, each: u64) -> Vec<Near> {
     let found: Vec<Near> = []
-    let key = state.names[state.owners[doc]].clone()
+    let key = state.names.at(state.owners[doc]).to_vec()
     let .Some(own) = line(key.view_of()) else { return found }
     let width = key.len() - own.home.end
     let padded = width > 1 && key[own.home.end] == '0'
@@ -45,7 +45,7 @@ fn beside(s: [u8], state: State, seen: View, doc: u64, each: u64) -> Vec<Near> {
                 for _i in spelled.len()..width { other.push('0') }
             }
             for i in 0..spelled.len() { other.push(spelled.byte(i)) }
-            let .Some(slot) = state.slots.index_of_slice_opt(other.view_of()) else { continue }
+            let .Some(slot) = state.names.find(other.view_of()) else { continue }
             let held = seen.held[slot]
             if held == 0 { continue }
             count += 1
@@ -235,16 +235,16 @@ fn spread(s: [u8], state: State, mut hits: Vec<Hit>) {
         }
         taken[best] = true
         let chosen = hits[best]
-        let own = state.names[state.owners[chosen.doc]].clone()
-        let from = line(own.view_of())
+        let own: view [u8] = state.names.at(state.owners[chosen.doc])
+        let from = line(own)
         if from is .Some(here) {
             for i in 0..window {
                 if taken[i] { continue }
-                let theirs = state.names[state.owners[hits[i].doc]].clone()
-                let .Some(other) = line(theirs.view_of()) else { continue }
+                let theirs: view [u8] = state.names.at(state.owners[hits[i].doc])
+                let .Some(other) = line(theirs) else { continue }
                 let apart = if other.number > here.number { other.number - here.number }
                     else { here.number - other.number }
-                if !same_text(theirs.view_of(), other.home, own.view_of(), here.home) || apart > 16 { continue }
+                if !same_text(theirs, other.home, own, here.home) || apart > 16 { continue }
                 let charge = std.f64.min(cost[i], owed[i])
                 worth[i] -= charge
                 owed[i] -= charge

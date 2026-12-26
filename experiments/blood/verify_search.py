@@ -336,6 +336,14 @@ def fixed(folder):
     def erase(request, key):
         return command(b'write', request, [entry(key, erase=1)])
 
+    # ASCII documents count the same words on either side of the byte
+    # scanner's 64-byte boundary. One high byte switches the entire path.
+    split = journal(put(b'1', b'a', "A9_beta-gamma.It's\0END"),
+                    put(b'2', b'b', 'D' * 64 + ' Z9'),
+                    put(b'3', b'c', 'D' * 64 + ' Z9 café 東京'),
+                    put(b'4', b'd', 'ACCENT e\u0301d １２３'))
+    known(split, [ask(text=t) for t in ('a9', 'beta', 'gamma', 'it', 's', 'end', 'D' * 64, 'z9', 'ed', '123')],
+          [[1], [1], [1], [1], [1], [1], [2, 3], [2, 3], [4], [4]])
     # Equal scores keep the older record first. A shorter document wins.
     docs = [put(b'%d' % i, b'k%d' % i, t) for i, t in enumerate(
         ['apple', 'apple', 'apple pie with a long list of other words', 'apple apple', 'pear', 'plum'], 1)]
@@ -391,6 +399,13 @@ def fixed(folder):
     known(appended(old, put(b'3', b'c', 'words made')),
           [ask(text=t) for t in ['東京', '京都', 'made', 'words', 'plain', '東京都']],
           [[1], [1], [2, 3], [3], [], [1]])
+    # A later run can turn an earlier word into a shared piece. Combine
+    # frequencies by ID even when the pieces arrive out of record order.
+    merged = (b'POST0001' + small(0) + small(2) + word('東京'.encode(), (1, 2)) +
+              word('東京都'.encode(), (2, 4)) + word('東京'.encode(), (2, 1)) +
+              word(b'plain', (1, 1)) + word(b'plain') + word(b'plain', (2, 3)))
+    combined = appended(appended(two, merged), put(b'3', b'c', 'plain 東京'))
+    known(combined, [ask(text=t) for t in ['東京', '京都', 'plain', '東京都 plain']])
     real = maintained(two, folder, 'c')
     assert b'POST0002' in real
     known(real, [ask(text=t) for t in ['東京', 'plain']], [[1], [2]])

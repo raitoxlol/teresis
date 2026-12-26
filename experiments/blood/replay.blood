@@ -50,10 +50,7 @@ struct Branch {
 // Slots number keys in first-seen order, for every branch alike. Main is
 // branch 0.
 struct State {
-    slots: Map<Vec<u8>, u64>,
-    // Each key, by slot. Names are owned here: an image holds them outside the
-    // journal.
-    names: Vec<Vec<u8>>,
+    names: Names,
     requests: Map<Vec<u8>, Done>,
     branch_names: Map<Vec<u8>, u64>,
     branches: Vec<Branch>,
@@ -64,6 +61,8 @@ struct State {
     // By number - 1: the record ID, its key's slot, its inputs and the records
     // built from it.
     public: Vec<u64>,
+    // Optional inverse for a compacted prefix only. Appends never change it.
+    ranks: Vec<u32>,
     owners: Vec<u64>,
     inputs: Vec<Vec<u64>>,
     children: Vec<Vec<u64>>,
@@ -118,13 +117,46 @@ struct Restored {
 // answer compaction retired.
 struct Done { revision: u64, ids: Vec<u64>, body: Span }
 
+// Each plain word already has a contiguous list of (id, frequency) pairs in
+// the journal. Only the pieces of old unspaced words require a new list.
+enum PostingList { Stored(Span), Combined(Vec<Posting>) }
+struct Posted { word: Span, list: PostingList }
+
 @derive(Copy)
-struct Posted { word: Span, doc: u64, count: u64 }
+struct Plain { word: Span, pairs: Span }
 
 struct Saved { branch: Vec<u8>, agent: Vec<u8>, receipt: u64, keys: Vec<u64>, ids: Vec<u64> }
 
+// Public IDs are strictly increasing 32-bit numbers in a base or an image.
+// Build the inverse only when compaction left holes and the table needs at
+// most eight bytes per retained record. A large ID alone cannot size it.
+fn retained_ranks(ids: [u64]) -> Vec<u32> {
+    if ids.is_empty() { return [] }
+    let last = ids[ids.len() - 1]
+    if last == ids.len() || last > ids.len() * 2 { return [] }
+    let ranks = Vec.filled(last, 0u32)
+    for i in 0..ids.len() { ranks[ids[i] - 1] = (i + 1).to_u32() }
+    ranks
+}
+
+test "compacted IDs use bounded space and keep the holes empty" {
+    let dense = [1u64, 2, 3]
+    let compacted = [2u64, 3, 6]
+    let sparse = [1u64, 2, 4294967295]
+    assert retained_ranks(dense[0..3]).is_empty()
+    assert retained_ranks(sparse[0..3]).is_empty()
+    let ranks = retained_ranks(compacted[0..3])
+    assert ranks.len() == 6
+    assert ranks[0] == 0 && ranks[1] == 1 && ranks[2] == 2
+    assert ranks[3] == 0 && ranks[4] == 0 && ranks[5] == 3
+}
+
 // The number of a record ID, or 0 if no record has it.
+@inline
 fn ordinal(state: State, id: u64) -> u64 {
+    if id == 0 { return 0 }
+    if id <= state.ranks.len() { return state.ranks[id - 1].to_u64() }
+    if id <= state.public.len() && state.public[id - 1] == id { return id }
     let low = 0u64
     let high = state.public.len()
     while low < high {
@@ -138,6 +170,7 @@ fn public(state: State, n: u64) -> u64 {
     if n == 0 || n > state.public.len() { n } else { state.public[n - 1] }
 }
 
+@inline
 fn need(ok: bool) fails { Refusal } {
     if !ok { fail .Invalid }
 }
@@ -194,18 +227,96 @@ fn same(s: [u8], a: Span, b: Span) -> bool {
     true
 }
 
-fn slot(s: [u8], key: Span, mut state: State) -> u64 {
-    if state.slots.index_of_slice_opt(s[key.start..key.end]) is .Some(i) { return i }
-    let i = state.names.len()
-    state.slots.insert(s[key.start..key.end].to_vec(), i)
-    state.names.push(s[key.start..key.end].to_vec())
+// Leave room for the first few appends so one new record does not
+// immediately copy every array restored from a large image.
+const APPEND_ROOM: u64 = 16
+
+fn growing_rows<T>(n: u64, move value: T) -> Vec<T> {
+    let items = Vec.filled(n + APPEND_ROOM, move value)
+    items.truncate(n)
+    items
+}
+
+// Keep one packed copy of the keys in first-seen order. Neither an image
+// mapping nor the journal mapping needs to stay at the same address. The
+// hash table holds slot + 1 (zero is empty), as the image does.
+struct Names { bytes: Vec<u8>, ends: Vec<u64>, slots: Vec<u64> }
+
+fn Names.len(names: Names) -> u64 { names.ends.len() }
+
+@inline(always)
+fn Names.at(names: view Names, i: u64) -> [u8] from { names } {
+    let start = if i == 0 { 0u64 } else { names.ends[i - 1] }
+    names.bytes.view_of()[start..names.ends[i]]
+}
+
+fn Names.reserve(mut names: Names, count: u64) {
+    if count <= names.slots.len() / 2 { return }
+    let size = 16u64
+    while size / 2 < count { size *= 2 }
+    names.slots = Vec.filled(size, 0u64)
+    names.ends.reserve(count - names.len() + APPEND_ROOM)
+    for i in 0..names.len() {
+        let at = image_hash(names.at(i), 0) & (size - 1)
+        while names.slots[at] != 0 { at = (at + 1) & (size - 1) }
+        names.slots[at] = i + 1
+    }
+}
+
+// Linear probing always reaches a free slot: there are no deletions, and
+// even after an insert at most half the table is occupied.
+@inline
+fn Names.probe(names: Names, key: [u8]) -> u64 {
+    let mask = names.slots.len() - 1
+    let at = image_hash(key, 0) & mask
+    while names.slots[at] != 0 {
+        let match_key = names.at(names.slots[at] - 1)
+        if std.bytes.eq(match_key, key) { break }
+        at = (at + 1) & mask
+    }
+    at
+}
+
+fn Names.find(names: Names, key: [u8]) -> Option<u64> {
+    if names.slots.is_empty() { return .None }
+    let slot = names.slots[names.probe(key)]
+    if slot == 0 { .None } else { .Some(slot - 1) }
+}
+
+// Return the original slot on a hit. Grow only when a genuinely new key
+// would cross the load limit.
+@inline
+fn Names.intern(mut names: Names, key: [u8]) -> u64 {
+    let i = names.len()
+    if names.slots.is_empty() { names.reserve(1) }
+    let at = names.probe(key)
+    let slot = names.slots[at]
+    if slot != 0 { return slot - 1 }
+    if i == names.slots.len() / 2 {
+        names.reserve(i + 1)
+        at = names.probe(key)
+    }
+    names.slots[at] = i + 1
+    names.bytes.push_bytes(key)
+    names.ends.push(names.bytes.len())
+    i
+}
+
+fn assign_slot(key: [u8], placeholder: Span, mut state: State) -> u64 {
+    let before = state.names.len()
+    let i = state.names.intern(key)
+    if i < before { return i }
     for b in 0..state.branches.len() {
         state.branches[b].ids.push(0)
         state.branches[b].revisions.push(0)
-        state.branches[b].texts.push(key)
+        state.branches[b].texts.push(placeholder)
         state.branches[b].forked.push(0)
     }
     i
+}
+
+fn slot(s: [u8], key: Span, mut state: State) -> u64 {
+    assign_slot(s[key.start..key.end], key, mut state)
 }
 
 // The branch of that name, or the number of branches.
@@ -353,7 +464,7 @@ fn small(s: [u8], mut r: Reader) -> u64 fails { Refusal } {
     need(r.end - r.at >= 4)?
     let p = r.at
     r.at += 4
-    s[p].to_u64() | (s[p + 1].to_u64() << 8) | (s[p + 2].to_u64() << 16) | (s[p + 3].to_u64() << 24)
+    half(s, p)
 }
 
 // The first byte of a Chinese or Japanese character, as lead_unspaced in
@@ -411,12 +522,6 @@ fn posting(s: [u8], mut r: Reader, last: u64, through: u64) -> u64 fails { Refus
     id
 }
 
-fn weigh(id: u64, tf: u64, mut lengths: Map<u64, u64>) fails { Refusal } {
-    let n = (lengths.lookup(id) ?? 0) + tf
-    need(n <= 4294967295)?
-    lengths.insert(id, n)
-}
-
 // Check one POST0001 or POST0002 body as restore_segment in checkpoint.h does,
 // and note the size of every stored vector. Returns the last record covered.
 fn checkpoint(s: [u8], start: u64, end: u64, after: u64, packed: bool, mut stored: Vec<Vector>, mut posted: Vec<Posted>) -> u64 fails { Refusal } {
@@ -439,18 +544,25 @@ fn checkpoint(s: [u8], start: u64, end: u64, after: u64, packed: bool, mut store
     let shared: Map<Vec<u8>, u64> = Map.new()
     let pieces: Vec<Span> = []
     let sums: Vec<Map<u64, u64>> = []
-    let first = Reader { at: r.at, end }
-    while first.at < first.end {
-        let word = text(s, mut first)?
+    let plain: Vec<Plain> = []
+    // IDs in a segment occupy at most 65,536 consecutive positions. Charge
+    // every occurrence, including repeated pieces, before merging spellings.
+    let lengths = Vec.filled(through - after, 0u64)
+    while r.at < r.end {
+        let word = text(s, mut r)?
         need(!empty(word))?
         let parts = split(s, word)
+        let start = r.at
         let last = after
         while true {
-            let id = posting(s, mut first, last, through)?
+            let id = posting(s, mut r, last, through)?
             if id == 0 { break }
             last = id
-            let tf = small(s, mut first)?
+            let tf = small(s, mut r)?
             need(tf > 0)?
+            let at = id - after - 1
+            lengths[at] += tf * std.num.max(1u64, parts.len())
+            need(lengths[at] <= 4294967295)?
             for part in parts {
                 let i = shared.index_of_slice_opt(s[part.start..part.end]) ?? pieces.len()
                 if i == pieces.len() {
@@ -462,36 +574,28 @@ fn checkpoint(s: [u8], start: u64, end: u64, after: u64, packed: bool, mut store
                 sums[i].insert(id, sum)
             }
         }
+        if last != after && parts.is_empty() {
+            plain.push(Plain { word, pairs: Span { start, end: r.at - 4 } })
+        }
     }
-    // The last record restored for each plain word, which may not go back.
-    let restored: Map<Vec<u8>, u64> = Map.new()
-    let newest: Vec<u64> = []
-    let lengths: Map<u64, u64> = Map.new()
-    while r.at < r.end {
-        let word = text(s, mut r)?
-        let parts = split(s, word)
-        let gathered = shared.index_of_slice_opt(s[word.start..word.end])
-        let last = after
-        while true {
-            let id = posting(s, mut r, last, through)?
-            if id == 0 { break }
-            last = id
-            let tf = small(s, mut r)?
-            if parts.len() > 0 { continue }
-            if gathered is .Some(i) {
-                let sum = (sums[i].lookup(id) ?? 0) + tf
-                sums[i].insert(id, sum)
-            } else {
-                let j = restored.index_of_slice_opt(s[word.start..word.end]) ?? newest.len()
-                if j == newest.len() {
-                    restored.insert(s[word.start..word.end].to_vec(), j)
-                    newest.push(0)
-                }
-                need(id > newest[j])?
-                newest[j] = id
-                weigh(id, tf, mut lengths)?
-                posted.push(Posted { word, doc: id - 1, count: tf })
+    // A later run of a plain word must start after its last ID. The IDs
+    // within each nonempty run were already checked above.
+    let newest: Map<Vec<u8>, u64> = Map.with_capacity(std.num.min(plain.len(), 65536u64))
+    for run in plain {
+        let word = s[run.word.start..run.word.end]
+        let pairs = run.pairs
+        if shared.index_of_slice_opt(word) is .Some(i) {
+            for j in 0..(pairs.end - pairs.start) / 8 {
+                let id = half(s, pairs.start + 8 * j)
+                let tf = half(s, pairs.start + 8 * j + 4)
+                sums[i].insert(id, (sums[i].lookup(id) ?? 0) + tf)
             }
+        } else {
+            if newest.index_of_slice_opt(word) is .Some(j) {
+                need(half(s, pairs.start) > newest.values_view()[j])?
+            }
+            newest.insert(word.to_vec(), half(s, pairs.end - 8))
+            posted.push(Posted { word: run.word, list: .Stored(pairs) })
         }
     }
     // In the order of the pieces' bytes, as the Store gathers them.
@@ -501,12 +605,14 @@ fn checkpoint(s: [u8], start: u64, end: u64, after: u64, packed: bool, mut store
     for i in order {
         let ids: Vec<u64> = []
         for id in sums[i].keys_view() { ids.push(id) }
+        ids.sort_by { a, b => a.cmp(b) }
+        let combined: Vec<Posting> = Vec.with_capacity(ids.len())
         for id in ids {
             let tf = sums[i].lookup(id) ?? 0
             need(tf <= 4294967295)?
-            weigh(id, tf, mut lengths)?
-            posted.push(Posted { word: pieces[i], doc: id - 1, count: tf })
+            combined.push(Posting { doc: id - 1, count: tf })
         }
+        posted.push(Posted { word: pieces[i], list: .Combined(combined) })
     }
     through
 }
@@ -522,7 +628,8 @@ fn apply(s: [u8], start: u64, end: u64, revision: u64, mut state: State) fails {
     let target = text(s, mut r)?
     let expected = number(s, mut r, std.u64.MAX)?
     let count = number(s, mut r, 65536)?
-    let entries: Vec<Entry> = []
+    need(count <= (r.end - r.at) / 40)?
+    let entries: Vec<Entry> = Vec.with_capacity(count)
     let record = state.owners.len()
     for _i in 0..count {
         let key = text(s, mut r)?
@@ -560,7 +667,7 @@ fn apply(s: [u8], start: u64, end: u64, revision: u64, mut state: State) fails {
     let b = find(s, branch, state)
     need(b < state.branches.len())?
     need(!state.branches[b].merged)?
-    let ids: Vec<u64> = []
+    let ids: Vec<u64> = Vec.with_capacity(count)
     let forking = is(s, op, "fork")
     if forking || is(s, op, "merge") {
         name(s, target)?
@@ -574,16 +681,22 @@ fn apply(s: [u8], start: u64, end: u64, revision: u64, mut state: State) fails {
             need(write || publish)?
             name(s, target)?
         }
+        // Slot numbers stay fixed. Resolve each key once for dependency
+        // checks, applying the batch and saving the idempotent reply.
+        let slots: Vec<u64> = Vec.with_capacity(count)
+        for e in entries {
+            name(s, e.key)?
+            slots.push(slot(s, e.key, mut state))
+        }
         if write {
             need(empty(agent) && expected == 0)?
-            change(s, b, entries, target, revision, mut state)?
+            change(s, b, entries, slots.view_of(), target, revision, mut state)?
         } else {
             name(s, agent)?
-            act(s, op, b, agent, expected, entries, target, revision, mut state)?
+            act(s, op, b, agent, expected, entries, slots.view_of(), target, revision, mut state)?
         }
         // New record IDs for a change, visible ones for a watch.
-        for e in entries {
-            let i = slot(s, e.key, mut state)
+        for i in slots {
             ids.push(public(state, if observe || work { visible(state, b, i) } else { state.branches[b].ids[i] }))
         }
     }
@@ -591,7 +704,7 @@ fn apply(s: [u8], start: u64, end: u64, revision: u64, mut state: State) fails {
 }
 
 // A command of a session: observe, publish, ack or work.
-fn act(s: [u8], op: Span, b: u64, agent: Span, expected: u64, entries: Vec<Entry>, target: Span, revision: u64, mut state: State) fails { Refusal } {
+fn act(s: [u8], op: Span, b: u64, agent: Span, expected: u64, entries: Vec<Entry>, slots: [u64], target: Span, revision: u64, mut state: State) fails { Refusal } {
     let observe = is(s, op, "observe")
     let publish = is(s, op, "publish")
     let ack = is(s, op, "ack")
@@ -608,9 +721,9 @@ fn act(s: [u8], op: Span, b: u64, agent: Span, expected: u64, entries: Vec<Entry
     need(changed == ack)?
     if publish {
         need(receipt > 0 && expected == receipt)?
-        for e in entries {
-            let i = slot(s, e.key, mut state)
-            need(state.seen[who].contains(i))?
+        for k in 0..entries.len() {
+            let e = entries[k]
+            need(state.seen[who].contains(slots[k]))?
             // Every input must also be a key this session has seen.
             for j in 0..(e.inputs.end - e.inputs.start) / 8 {
                 let id = ordinal(state, word(s, e.inputs.start + j * 8))
@@ -618,16 +731,16 @@ fn act(s: [u8], op: Span, b: u64, agent: Span, expected: u64, entries: Vec<Entry
                 need(state.seen[who].contains(state.owners[id - 1]))?
             }
         }
-        change(s, b, entries, target, revision, mut state)?
+        change(s, b, entries, slots, target, revision, mut state)?
     } else {
         need(expected == std.num.max(state.branches[b].head, receipt))?
     }
     let used: Set<u64> = Set.new()
     let named: Vec<Member> = []
-    for e in entries {
-        name(s, e.key)?
+    for k in 0..entries.len() {
+        let e = entries[k]
         if observe || work { need(!e.erase && empty(e.text) && empty(e.inputs) && empty(e.vector))? }
-        let i = slot(s, e.key, mut state)
+        let i = slots[k]
         let id = visible(state, b, i)
         // work names distinct keys that all have a value.
         if work {
@@ -651,7 +764,7 @@ fn act(s: [u8], op: Span, b: u64, agent: Span, expected: u64, entries: Vec<Entry
     state.receipts[who] = revision
 }
 
-fn change(s: [u8], b: u64, entries: Vec<Entry>, target: Span, revision: u64, mut state: State) fails { Refusal } {
+fn change(s: [u8], b: u64, entries: Vec<Entry>, slots: [u64], target: Span, revision: u64, mut state: State) fails { Refusal } {
     // Vectors are checked but not kept. The model must match only a store that
     // had a vector before this command.
     let dim = state.dimension
@@ -663,19 +776,18 @@ fn change(s: [u8], b: u64, entries: Vec<Entry>, target: Span, revision: u64, mut
         floats(s, e.vector)?
     }
     // What each value being replaced began with, or 0, before any is retired.
-    let began: Vec<u64> = []
-    for e in entries {
-        let old = if state.slots.index_of_slice_opt(s[e.key.start..e.key.end]) is .Some(i) { visible(state, b, i) }
-            else { 0 }
+    let began: Vec<u64> = Vec.with_capacity(entries.len())
+    for i in slots {
+        let old = visible(state, b, i)
         began.push(if old > 0 { state.identity[old - 1] } else { 0 })
     }
     // Retire every replaced value before checking inputs against what remains.
     // A key may appear once per command.
     let keys: Set<u64> = Set.new()
-    for e in entries {
-        name(s, e.key)?
+    for k in 0..entries.len() {
+        let e = entries[k]
         need(e.erase == empty(e.text) && (!e.erase || empty(e.inputs)))?
-        let i = slot(s, e.key, mut state)
+        let i = slots[k]
         need(keys.insert(i))?
         state.branches[b].revisions[i] = revision
         let old = visible(state, b, i)
@@ -688,7 +800,7 @@ fn change(s: [u8], b: u64, entries: Vec<Entry>, target: Span, revision: u64, mut
     }
     for k in 0..entries.len() {
         let e = entries[k]
-        let i = slot(s, e.key, mut state)
+        let i = slots[k]
         if !e.erase {
             let record = state.owners.len()
             let vector = if !empty(e.vector) {
@@ -738,7 +850,20 @@ fn change(s: [u8], b: u64, entries: Vec<Entry>, target: Span, revision: u64, mut
 }
 
 // One key's versions in one branch, as a compacted file lists them.
-struct History { revisions: Vec<u64>, ids: Vec<u64> }
+@derive(Copy)
+struct Version { revision: u64, id: u64 }
+struct History { versions: Vec<Version> }
+
+// How many versions are at or before this revision.
+fn history_end(history: History, revision: u64) -> u64 {
+    let first = 0u64
+    let end = history.versions.len()
+    while first < end {
+        let mid = first + (end - first) / 2
+        if history.versions[mid].revision <= revision { first = mid + 1 } else { end = mid }
+    }
+    first
+}
 
 // The record ID a branch holds for a key at a revision, as Store::Impl::raw.
 fn raw(state: State, histories: Vec<Map<u64, u64>>, all: Vec<History>, b: u64, i: u64, since: u64) -> (u64, u64) {
@@ -746,18 +871,8 @@ fn raw(state: State, histories: Vec<Map<u64, u64>>, all: Vec<History>, b: u64, i
     let revision = since
     for _depth in 0..state.branches.len() {
         if histories[at].lookup(i) is .Some(h) {
-            let first = 0u64
-            let left = all[h].revisions.len()
-            while left > 0 {
-                let half = left >> 1
-                if revision < all[h].revisions[first + half] {
-                    left = half
-                } else {
-                    first += half + 1
-                    left -= half + 1
-                }
-            }
-            if first > 0 { return (all[h].ids[first - 1], all[h].revisions[first - 1]) }
+            let end = history_end(all[h], revision)
+            if end > 0 { return (all[h].versions[end - 1].id, all[h].versions[end - 1].revision) }
         }
         if !state.branches[at].child { break }
         revision = state.branches[at].base
@@ -787,6 +902,7 @@ fn branch_of(s: [u8], name: Span, mut state: State, mut histories: Vec<Map<u64, 
 }
 
 // A record ID as a branch holds it. One that names no record stays distinct.
+@inline
 fn held(state: State, id: u64) -> u64 {
     if id == 0 { return 0 }
     let n = ordinal(state, id)
@@ -802,8 +918,9 @@ fn own_records(histories: Vec<Map<u64, u64>>, all: Vec<History>, state: State) f
         for k in 0..of.len() {
             let i = of.keys_view()[k]
             let h = of.values_view()[k]
-            if all[h].ids.len() == 0 { fail .Unsupported }
-            for id in all[h].ids {
+            if all[h].versions.is_empty() { fail .Unsupported }
+            for version in all[h].versions {
+                let id = version.id
                 let n = ordinal(state, id)
                 if id > state.high || (n > 0 && state.owners[n - 1] != i) { fail .Unsupported }
             }
@@ -820,7 +937,6 @@ fn restore(s: [u8], start: u64, end: u64, sequence: u64, mut state: State) fails
     state.model = s[model.start..model.end].to_vec()
     need(state.dimension <= 16384 && state.floor > 0)?
     let count = number(s, mut r, state.high)?
-    let texts: Vec<Span> = []
     for _n in 0..count {
         let id = small(s, mut r)?
         need(id <= state.high && id > public(state, state.public.len()))?
@@ -851,10 +967,10 @@ fn restore(s: [u8], start: u64, end: u64, sequence: u64, mut state: State) fails
         state.children.push([])
         for n in used { state.children[n - 1].push(state.owners.len()) }
         state.inputs.push(used)
-        texts.push(value)
         state.docs.push(value)
         state.vectors.push(vector)
     }
+    state.ranks = retained_ranks(state.public.view_of())
     let logs: Vec<Vec<Row>> = []
     let histories: Vec<Map<u64, u64>> = [Map.new()]
     let all: Vec<History> = []
@@ -875,13 +991,13 @@ fn restore(s: [u8], start: u64, end: u64, sequence: u64, mut state: State) fails
             let h = histories[b].lookup(i) ?? all.len()
             if h == all.len() {
                 histories[b].insert(i, h)
-                all.push(History { revisions: [], ids: [] })
+                all.push(History { versions: [] })
             }
             while true {
                 let revision = number(s, mut r, std.u64.MAX)?
                 if revision == 0 { break }
-                all[h].revisions.push(revision)
-                all[h].ids.push(small(s, mut r)?)
+                let id = small(s, mut r)?
+                all[h].versions.push(Version { revision, id })
             }
         }
         let logged = number(s, mut r, std.u64.MAX)?
@@ -978,7 +1094,7 @@ fn restore(s: [u8], start: u64, end: u64, sequence: u64, mut state: State) fails
     own_records(histories, all, state)?
     for b in 0..state.branches.len() {
         while logs.len() <= b { logs.push([]) }
-        adopt_values(b, texts, histories, all, sequence, mut state)
+        adopt_values(b, histories, all, sequence, mut state)
         adopt(b, mut state)
     }
     let ids: Vec<Vec<u64>> = []
@@ -1120,7 +1236,8 @@ fn walk(state: State, old: Restored, rows_of: Vec<Touched>, b: u64, i: u64, last
             }
         }
         if histories[at].lookup(i) is .Some(h) {
-            for v in all[h].revisions {
+            for item in all[h].versions {
+                let v = item.revision
                 if v <= r { next = std.num.max(next, v) }
             }
         }
@@ -1130,25 +1247,39 @@ fn walk(state: State, old: Restored, rows_of: Vec<Touched>, b: u64, i: u64, last
 }
 
 // Set what a restored branch holds now, held at its fork and has changed.
-fn adopt_values(b: u64, texts: Vec<Span>, histories: Vec<Map<u64, u64>>, all: Vec<History>, last: u64, mut state: State) {
+fn adopt_values(b: u64, histories: Vec<Map<u64, u64>>, all: Vec<History>, last: u64, mut state: State) {
+    // The root inherits nothing. Its slots already default to absent,
+    // so visit just its own histories in storage order.
+    if !state.branches[b].child {
+        for k in 0..histories[b].len() {
+            let i = histories[b].keys_view()[k]
+            let h = histories[b].values_view()[k]
+            let end = history_end(all[h], last)
+            if end == 0 { continue }
+            let item = all[h].versions[end - 1]
+            let n = held(state, item.id)
+            state.branches[b].ids[i] = n
+            state.branches[b].revisions[i] = item.revision
+            if n > 0 && n <= state.docs.len() { state.branches[b].texts[i] = state.docs[n - 1] }
+        }
+        return
+    }
     for i in 0..state.names.len() {
         let (id, revision) = raw(state, histories, all, b, i, last)
         let n = held(state, id)
         state.branches[b].ids[i] = n
         state.branches[b].revisions[i] = revision
-        if n > 0 && n <= texts.len() { state.branches[b].texts[i] = texts[n - 1] }
-        if state.branches[b].child {
-            let (old, _since) = raw(state, histories, all, state.branches[b].parent, i, state.branches[b].base)
-            state.branches[b].forked[i] = held(state, old)
-            if histories[b].lookup(i) is .Some(h) {
-                state.branches[b].edited.insert(i)
-                let k = all[h].ids.len()
-                if k > 0 {
-                    let tip = held(state, all[h].ids[k - 1])
-                    state.branches[b].tips.insert(i, tip)
-                    if tip > 0 && tip <= texts.len() { state.branches[b].texts[i] = texts[tip - 1] }
-                    if n > 0 && n != tip && n <= texts.len() { state.branches[b].texts[i] = texts[n - 1] }
-                }
+        if n > 0 && n <= state.docs.len() { state.branches[b].texts[i] = state.docs[n - 1] }
+        let (old, _since) = raw(state, histories, all, state.branches[b].parent, i, state.branches[b].base)
+        state.branches[b].forked[i] = held(state, old)
+        if histories[b].lookup(i) is .Some(h) {
+            state.branches[b].edited.insert(i)
+            let k = all[h].versions.len()
+            if k > 0 {
+                let tip = held(state, all[h].versions[k - 1].id)
+                state.branches[b].tips.insert(i, tip)
+                if tip > 0 && tip <= state.docs.len() { state.branches[b].texts[i] = state.docs[tip - 1] }
+                if n > 0 && n != tip && n <= state.docs.len() { state.branches[b].texts[i] = state.docs[n - 1] }
             }
         }
     }
@@ -1169,39 +1300,45 @@ fn base_end(s: [u8]) -> u64 fails { Refusal } {
     end
 }
 
-// Apply the committed frames from at on. Returns where they end and the last
-// revision. load has read every checkpoint first; a later reader checks each as
-// it arrives, as Store does when it catches up.
-fn follow(s: [u8], from: u64, last: u64, late: bool, mut state: State) -> (u64, u64) fails { Refusal } {
+// A body whose header, CRC, sequence and commit marker have been checked.
+// At open, checkpoints have all been read before applying any command.
+// During catch-up the Store checks each checkpoint where it arrives.
+fn apply_frame(s: [u8], start: u64, end: u64, last: u64, late: bool, mut state: State) -> u64 fails { Refusal } {
+    let revision = last
+    let magic = if end - start >= 8 { word(s, start) } else { 0 }
+    if magic == 3544385890804912711 {
+        let n = group(s, start, end)
+        need(n > 0)?
+        let p = start + 16
+        for _i in 0..n {
+            let len = word(s, p)
+            revision += 1
+            apply(s, p + 8, p + 8 + len, revision, mut state)?
+            tick(revision, mut state)
+            p += 8 + len
+        }
+    } else {
+        revision += 1
+        if magic != 3544385890871889744 && magic != 3616443484909817680 {
+            apply(s, start, end, revision, mut state)?
+            tick(revision, mut state)
+        } else if late {
+            state.checkpointed = checkpoint(s, start, end, state.checkpointed, magic == 3616443484909817680, mut state.stored, mut state.posted)?
+            need(state.owners.len() >= state.checkpointed)?
+        }
+    }
+    revision
+}
+
+// Follow an append to a previously validated prefix. Stop at a torn tail.
+fn follow(s: [u8], from: u64, last: u64, mut state: State) -> (u64, u64) fails { Refusal } {
     let at = from
     let revision = last
     while true {
         let end = body_end(s, at, revision)
         need(end != 1)?
         if end == 0 { break }
-        let start = at + 32
-        let magic = if end - start >= 8 { word(s, start) } else { 0 }
-        if magic == 3544385890804912711 {
-            let n = group(s, start, end)
-            need(n > 0)?
-            let p = start + 16
-            for _i in 0..n {
-                let len = word(s, p)
-                revision += 1
-                apply(s, p + 8, p + 8 + len, revision, mut state)?
-                tick(revision, mut state)
-                p += 8 + len
-            }
-        } else {
-            revision += 1
-            if magic != 3544385890871889744 && magic != 3616443484909817680 {
-                apply(s, start, end, revision, mut state)?
-                tick(revision, mut state)
-            } else if late {
-                state.checkpointed = checkpoint(s, start, end, state.checkpointed, magic == 3616443484909817680, mut state.stored, mut state.posted)?
-                need(state.owners.len() >= state.checkpointed)?
-            }
-        }
+        revision = apply_frame(s, at + 32, end, revision, true, mut state)?
         at = end + 8
     }
     (at, revision)
@@ -1216,11 +1353,11 @@ fn load(s: [u8]) -> Loaded fails { Refusal } {
     let compacted = word(s, 0) == 3616443484690534996
     need(compacted || word(s, 0) == 3544385890652607060)?
     let state = State {
-        slots: Map.new(), names: [], requests: Map.new(),
+        names: Names { bytes: [], ends: [], slots: [] }, requests: Map.new(),
         branch_names: Map.new(), branches: [], receipts: [], seen: [],
         owners: [], inputs: [], children: [], docs: [], high: 0,
         dimension: 0, model: [], stored: [],
-        vectors: [], public: [], floor: 0, saved: [], restored: [],
+        vectors: [], public: [], ranks: [], floor: 0, saved: [], restored: [],
         history: [], changed: [], keyed: [], posted: [], checkpointed: 0, identity: [], actions: [],
     }
     // Main has no parent and its name is not in the file.
@@ -1242,11 +1379,15 @@ fn load(s: [u8]) -> Loaded fails { Refusal } {
     let at = first
     let revision = base
     let checkpointed = 0u64
+    // Retain the bounds of each committed body, not a second copy of its
+    // bytes. The same locked snapshot supplies both passes.
+    let frames: Vec<Span> = []
     while true {
         let end = body_end(s, at, revision)
         need(end != 1)?
         if end == 0 { break }
         let start = at + 32
+        frames.push(Span { start, end })
         let magic = if end - start >= 8 { word(s, start) } else { 0 }
         if magic == 3544385890804912711 {
             let n = group(s, start, end)
@@ -1261,9 +1402,9 @@ fn load(s: [u8]) -> Loaded fails { Refusal } {
         at = end + 8
     }
     if compacted { restore(s, 40, first - 8, base, mut state)? }
-    let followed = follow(s, first, base, false, mut state)?
-    at = followed.0
-    revision = followed.1
+    let applied = base
+    for body in frames { applied = apply_frame(s, body.start, body.end, applied, false, mut state)? }
+    need(applied == revision)?
     need(state.owners.len() >= checkpointed)?
     state.checkpointed = checkpointed
     Loaded { state, revision, end: at }
@@ -1308,11 +1449,11 @@ fn show(s: [u8], state: State, b: u64, last: u64, mut out: std.bytes.Bytes) {
         if visible(state, b, i) > 0 { live.push(i) }
     }
     live.sort_by { a, b =>
-        state.names[a].view_of().cmp(state.names[b].view_of())
+        state.names.at(a).cmp(state.names.at(b))
     }
     for i in live {
         let value = state.branches[b].texts[i]
-        out.push_str(std.enc.hex_str(state.names[i].view_of()))
+        out.push_str(std.enc.hex_str(state.names.at(i)))
         out.push_byte(' ')
         out.push_str(std.enc.hex_str(s[value.start..value.end]))
         out.push_byte(' ')

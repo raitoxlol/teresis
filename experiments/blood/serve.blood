@@ -83,7 +83,7 @@ fn describe(j: Journal) -> std.bytes.Bytes {
     for list in j.state.inputs { put_numbers(mut out, list.view_of()) }
     for list in j.state.children { put_numbers(mut out, list.view_of()) }
     for doc in j.state.docs { put_text(mut out, s, doc) }
-    for key in j.state.names { put_name(mut out, key.view_of()) }
+    for i in 0..j.state.names.len() { put_name(mut out, j.state.names.at(i)) }
     for b in j.state.branches {
         out.push_str(" branch")
         put_name(mut out, b.name.view_of())
