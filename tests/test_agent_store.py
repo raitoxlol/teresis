@@ -202,6 +202,42 @@ class StoreTests(unittest.TestCase):
         s.write("seen", [Entry("x", "new")])
         self.assertEqual(self.open().sync("a").pending[0].before, 0)
 
+    def test_early_views_match_live_scores_and_membership(self):
+        db = self.store
+
+        def snapshot(store, at=0):
+            def scores(hits):
+                return [(h.id, h.score) for h in hits]
+            return (
+                [store.get(key, at=at).id for key in ("a", "b", "derived", "c")],
+                scores(store.search("apple", at=at)),
+                scores(store.recall("apple", at=at)),
+                scores(store.search(vector=[1, 2], at=at)),
+                [(h.key, h.support, h.weight) for h in store.suggest("a", at=at)],
+            )
+
+        seed = db.write("seed", [Entry("a", "apple", vector=[1, 0]), Entry("b", "apples")])
+        claim = db.write("claim", [Entry("derived", "apple pie", [seed.ids[1]], [0, 1])])
+        expected = {claim.revision: snapshot(db)}
+        work = db.work("work", "user", ["a", "b"], version=claim.revision)
+        expected[work.revision] = snapshot(db)
+        fork = db.fork("fork", "side")
+        child = self.open("side")
+        inherited = snapshot(child)
+        child.write("edit", [Entry("b", erase=True), Entry("c", "apple tart", vector=[1, 1])])
+        merged = db.merge("merge", "side")
+        expected[merged.revision] = snapshot(db)
+        self.assertEqual(db.get("derived").id, 0)
+        # Later matches occupy words outside the early view's bitmap.
+        db.write("tail", [Entry(str(i), "apple", vector=[1, 2]) for i in range(150)])
+        self.assertTrue(db.index())
+        for store in (db, self.open()):
+            for rev, state in expected.items():
+                self.assertEqual(snapshot(store, rev), state)
+        self.assertEqual(snapshot(self.open("side"), fork.revision), inherited)
+        self.assertEqual(db.compact(keep_revisions=2), merged.revision)
+        self.assertEqual(snapshot(self.open(), merged.revision), expected[merged.revision])
+
     def test_branch_rewind_and_merge(self):
         s = self.store
         base = s.write("base", [Entry("a", "alpha", vector=[0, 1]), Entry("b", "beta")])
