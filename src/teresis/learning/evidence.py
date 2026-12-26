@@ -170,9 +170,12 @@ def capture(project, goal, kind, data):
               "source_revision,payload,created,image) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
               (sample, goal["id"], goal["revision"], key, fp, kind, task, family, facet, mid, source.revision,
                encoded, project.store._read_time(), image))
-    c.execute("UPDATE learn_versions SET status='superseded' WHERE status IN ('tested','active') AND id IN "
-              "(SELECT l.version FROM learn_links l JOIN learn_samples s ON s.id=l.sample "
-              "WHERE s.goal=? AND s.revision=? AND s.kind=? AND s.family=? AND s.facet=? AND s.task=?)",
+    # Each version links only to samples in its own group. Check those references
+    # for a changed task instead of walking every observation for the goal.
+    c.execute("UPDATE learn_versions SET status='superseded' WHERE goal=? AND revision=? AND kind=? "
+              "AND family=? AND facet=? AND status IN ('tested','active') AND EXISTS "
+              "(SELECT 1 FROM learn_links l JOIN learn_samples s ON s.id=l.sample "
+              "WHERE l.version=learn_versions.id AND s.task=?)",
               (*group, task))
     if kind == "attempt" or payload["vote"] == "selected":
         for row in c.execute("SELECT * FROM learn_versions WHERE goal=? AND revision=? AND kind=? AND family=? "
