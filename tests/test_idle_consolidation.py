@@ -9,6 +9,16 @@ from teresis import MemoryStore
 
 
 class IdleConsolidationTests(unittest.TestCase):
+    def test_qualified_exception_is_not_flagged_in_either_order(self):
+        general = "We use Postgres for analytics."
+        exception = "We do not use Postgres for analytics on staging."
+        for claims in ((general, exception), (exception, general)):
+            with self.subTest(claims=claims), MemoryStore(":memory:", embedder=None, reranker=None) as s:
+                for i, text in enumerate(claims):
+                    s.remember(text, key=f"claim.{i}", scope="x")
+                s.consolidate_batch()
+                self.assertEqual(s.consolidation_conflicts("x"), [])
+
     def test_conflict_order_and_visibility_with_few_or_many_links(self):
         with MemoryStore(":memory:", embedder=None, reranker=None) as s:
             a, b, c = sorted(s.remember(f"Visible claim {i}", scope="x").id for i in range(3))
@@ -25,16 +35,6 @@ class IdleConsolidationTests(unittest.TestCase):
                     self.assertEqual(s.consolidation_conflicts("x", limit=2), [(a, b), (a, c)])
                     self.assertEqual(s.consolidation_conflicts(["x", "y"]),
                                      sorted([(a, b), (a, c), (b, c), tuple(sorted(hidden[:2]))]))
-
-    def test_qualified_exception_is_not_flagged_in_either_order(self):
-        general = "We use Postgres for analytics."
-        exception = "We do not use Postgres for analytics on staging."
-        for claims in ((general, exception), (exception, general)):
-            with self.subTest(claims=claims), MemoryStore(":memory:", embedder=None, reranker=None) as s:
-                for i, text in enumerate(claims):
-                    s.remember(text, key=f"claim.{i}", scope="x")
-                s.consolidate_batch()
-                self.assertEqual(s.consolidation_conflicts("x"), [])
 
     def test_entity_upserts_accept_an_already_queued_memory(self):
         for operation in ("remember", "link"):
