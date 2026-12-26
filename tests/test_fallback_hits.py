@@ -1,0 +1,106 @@
+"""Repeated SQL fallback searches must be equivalent to rescoring the same snapshot."""
+
+import random
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from teresis import MemoryStore, classical
+
+
+class FallbackHits(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "store.db"
+        self.now = 1000
+        self.s = MemoryStore(self.path, clock=lambda: self.now, embedder=None, reranker=None)
+        self.addCleanup(self.s.close)
+        cap = patch.object(classical, "_INDEX_MAX_ROWS", 25)
+        cap.start()
+        self.addCleanup(cap.stop)
+        rng = random.Random(723)
+        words = "project projected release atlas ready alpha beta gamma café 東京".split()
+        self.s.import_({"id": str(i), "scope": "p" if i < 150 else "hidden",
+                        "content": " ".join(rng.choices(words, k=5)),
+                        "kind": "fact" if i % 3 else "episode", "created_at": i + 1}
+                       for i in range(220))
+
+    def search(self, query="project", **kw):
+        return self.s.recall(query, scope="p", inherit=False, explain=True, **kw)
+
+    def test_repeat_skips_both_scans_but_reads_fresh_winners(self):
+        first = self.search()
+        with patch.object(self.s, "_visible_bm25", side_effect=AssertionError), \
+             patch.object(self.s, "_trigram_scores", side_effect=AssertionError):
+            second = self.search(touch=False)
+        self.s._stats_cache.clear()
+        self.assertEqual(second, self.search(touch=False))
+        self.assertEqual(second[0].access_count, first[0].access_count + 1)
+
+    def test_randomized_parity_with_fresh_scoring(self):
+        rng = random.Random(532)
+        s = self.s
+        for _ in range(36):
+            q = rng.choice(["project", "projecx", "café 東京", "atlas release",
+                            "project atlas ready alpha beta gamma release projected project"])
+            opts = dict(touch=False, k=rng.choice([5, 25]), kinds=rng.choice([None, ["fact"]]))
+            self.search(q, **opts)
+            self.now += 70000
+            s.w.trigram = rng.choice([0, .25, .8])
+            s.w.min_trigram_overlap = rng.choice([.25, .75, 1])
+            s.w.fts = rng.choice([.5, 1])
+            actual = self.search(q, **opts)
+            self.assertTrue(all(int(m.id) < 150 for m in actual))
+            s._stats_cache.clear()
+            expected = self.search(q, **opts)
+            self.assertEqual([(m.id, m.score, m.why) for m in actual],
+                             [(m.id, m.score, m.why) for m in expected])
+            self.assertEqual(self.search(q, **opts), expected)
+
+    def test_expiry_rewind_mutation_and_rollback(self):
+        s = self.s
+        target = s.remember("narwhal", scope="p", ttl_days=1 / 86400)
+        self.assertEqual(self.search("narwhal")[0].id, target.id)
+        self.now = 1001
+        self.assertFalse(self.search("narwhal"))
+        self.now = 1000
+        self.assertTrue(self.search("narwhal"))
+        with self.assertRaisesRegex(RuntimeError, "rollback"):
+            with s.transaction():
+                with patch.object(s, "_visible_bm25", wraps=s._visible_bm25) as score:
+                    self.assertTrue(self.search("narwhal", touch=False))
+                    score.assert_called_once()
+                s.forget(target.id)
+                self.assertFalse(self.search("narwhal", touch=False))
+                raise RuntimeError("rollback")
+        self.assertTrue(self.search("narwhal"))
+        s.forget(target.id)
+        self.assertFalse(self.search("narwhal"))
+
+    def test_peer_write_and_purge_clear_old_ids_across_filters(self):
+        with MemoryStore(self.path, clock=lambda: self.now, embedder=None, reranker=None) as peer:
+            self.search()
+            target = peer.remember("project project project", scope="p", key="project")
+            self.assertIn(target.id, [m.id for m in self.search()])
+            self.search(kinds=["fact"])
+            peer.forget(target.id, hard=True)
+            peer.remember("project project project", scope="hidden")
+            self.assertTrue(all(int(m.id) < 150 for m in self.search()))
+            self.assertNotIn(target.id, repr(self.s._stats_cache))
+
+    def test_large_requests_and_misses_are_not_retained(self):
+        self.search(k=50)
+        self.search("zzzqqq")
+        self.s.import_([{"id": "x" * 129, "scope": "p", "content": "narwhal", "created_at": 1}])
+        self.assertTrue(self.search("narwhal"))
+        self.assertFalse(any(entry.last_hit for entry in self.s._stats_cache.values()))
+
+    def test_tied_candidates_keep_row_order_and_respect_limit(self):
+        self.s.import_({"id": f"tie{99-i}", "scope": "p", "content": "tiequery", "created_at": 1}
+                       for i in range(90))
+        for k in (8, 25, 8):
+            expected = [f"tie{99-i}" for i in range(k)]
+            for _ in range(2):
+                self.assertEqual([m.id for m in self.search("tiequery", k=k, touch=False)], expected)
