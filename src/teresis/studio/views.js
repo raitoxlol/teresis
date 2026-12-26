@@ -7,7 +7,10 @@ const fmt = (time, full = false) => {
   return isNaN(date) ? "—" : date.toLocaleString(undefined,
     full ? {dateStyle: "medium", timeStyle: "short"} : {month: "short", day: "numeric", year: "numeric"});
 };
-const empty = (title, hint = "") => `<div class="empty"><h2>${esc(title)}</h2><p>${esc(hint)}</p></div>`;
+const empty = (title, hint = "", action = "") => `<div class="empty"><h2>${esc(title)}</h2>
+  ${hint ? `<p>${esc(hint)}</p>` : ""}${action}</div>`;
+const addMemory = `<button data-action="create">${icon("plus")}Add a memory</button>`;
+const clearFilters = `<button data-action="clear">Clear filters</button>`;
 const summary = text => `<p class="summary">${esc(text)}</p>`;
 const statusLabel = value => ({needs_recheck: "Needs a check", superseded: "Replaced", candidate: "In review"})[value] || value;
 
@@ -21,15 +24,16 @@ function showControls() {
   const filters = !ask && !["blocks", "graph", "sessions"].includes(view);
   const label = ask ? "Ask about your memories"
     : (view === "recall" ? "Recall related memories"
-    : (view === "sessions" ? "Search past sessions" : "Filter by text"));
+    : (view === "sessions" ? "Search all projects" : "Filter by text"));
   const holder = $("#controls");
   holder.innerHTML = view === "blocks" ? "" : `
     <form role="search" class="toolbar">
       <div class="query${ask ? " question" : ""}">
         ${icon(ask ? "message" : "search")}
-        <input id="q" name="query" type="search" aria-label="${label}" placeholder="${label}…" autocomplete="off"
+        <input id="q" name="query" type="search" aria-label="${label}" aria-keyshortcuts="/" placeholder="${label}…" autocomplete="off"
                value="${esc(view === "resume" ? "" : query)}" maxlength="2048" ${search ? "required" : ""}>
-        ${search ? `<button class="submit" aria-label="${ask ? "Ask" : "Recall"}" type="submit">${icon("arrow")}</button>` : ""}
+        <kbd aria-hidden="true">/</kbd>
+        ${search ? `<button class="submit" aria-label="${ask ? "Ask" : view === "sessions" ? "Search sessions" : "Recall"}" type="submit">${icon("arrow")}</button>` : ""}
       </div>
       ${filters ? `<select id="kind" aria-label="Memory kind"><option value="">All kinds</option>${kindOptions()}</select>` : ""}
       ${view === "browse" ? `<select id="life" aria-label="Show versions">
@@ -41,6 +45,7 @@ function showControls() {
   const form = holder.querySelector("form");
   const input = $("#q");
   function apply() {
+    clearTimeout(timer);
     const q = input.value.trim();
     if (view === "resume") {
       if (q) navigate("ask", q);
@@ -54,7 +59,6 @@ function showControls() {
   let timer;
   form.onsubmit = e => {
     e.preventDefault();
-    clearTimeout(timer);
     apply();
   };
   input.oninput = () => {
@@ -82,17 +86,18 @@ function paging(data, offset = state.offset, size = pageSize) {
 
 function memoryRow(m, {cite = false, long = false} = {}) {
   const tags = [
-    m.pinned && `<span class="pin" aria-label="Pinned">${icon("pin")}</span>`,
+    m.pinned && `<span class="pin">${icon("pin")}<span>Pinned</span></span>`,
     m.status && m.status !== "current" && badge(statusLabel(m.status), true),
-    m.change && badge(m.change, true), badge(m.kind),
+    m.change && badge(m.change, true), `<span class="kind">${esc(m.kind)}</span>`,
     m.key && `<code>${esc(m.key)}</code>`,
-    m.scope && (!state.scope || m.scope !== state.scope) && esc(m.scope),
+    m.scope && m.scope !== state.scope && `<span>${esc(m.scope)}</span>`,
     `<span class="when">${fmt(state.view === "timeline" ? m.created_at : m.updated_at ?? m.created_at)}</span>`,
   ].filter(Boolean);
   return `<button class="memory-row" data-open="${esc(m.id)}">
-    <span class="row-body"><span class="meta">${tags.join("")}</span>
+    <span class="row-body">
       <span class="content${long ? "" : " clamp"}${m.status === "superseded" ? " past" : ""}">${esc(m.content)}</span>
-      ${cite ? `<span class="cite">Source ${cite} · ${esc(m.origin)} · <code>${esc(m.id)}</code></span>` : ""}
+      <span class="meta">${tags.join("")}</span>
+      ${cite ? `<span class="cite">Source ${cite} · ${m.origin === "user-explicit-tool" ? "Saved by the user" : esc(m.origin)} · <code>${esc(m.id)}</code></span>` : ""}
     </span>${icon("right")}</button>`;
 }
 
@@ -105,15 +110,15 @@ function checkpointPanel(marks) {
       ${icon("bookmark")}<span>Checkpoints</span>${badge(marks.length)}${icon("down")}
     </button>
     <div id="checkpoint-actions" class="checkpoint">
-      <h2>Checkpoints</h2>
+      <h2>Checkpoints ${badge(marks.length)}</h2>
       ${selected ? `
         <select id="mark" aria-label="Checkpoint">${options}</select>
         <div class="mark-info">${marks.map(m => `<p ${m === selected ? "" : "hidden"}>
-          ${fmt(m.saved_at, true)} · ${esc(m.size)} ${m.size === 1 ? "memory" : "memories"}</p>`).join("")}</div>
+          <span>${fmt(m.saved_at, true)}</span><span>${esc(m.size)} ${m.size === 1 ? "memory" : "memories"}</span></p>`).join("")}</div>
         <div class="actions">
           <button data-action="compare">Compare</button>
           <button class="quiet" data-action="drop">Drop</button>
-        </div>` : `<p>Save your place. See what changed the next time you return.</p>`}
+        </div>` : `<p>Save a checkpoint to see what changes between visits.</p>`}
       ${marks.length < 8 ? `<button class="${selected ? "quiet" : ""}" data-action="checkpoint">
         ${icon("plus")}Save checkpoint</button>` : '<p>Drop a checkpoint to save another.</p>'}
     </div>
@@ -158,8 +163,8 @@ async function resumeView(read) {
         ${data.highlights.length ? copyButton("Copy brief", data.markdown) : ""}
       </div>
       ${data.highlights.map(m => memoryRow(m, {long: true})).join("") || empty("No highlights yet",
-        "Add a fact or pin a preference to find it here. Conversations and unreviewed notes stay out of this view.")}
-      <div class="actions">
+        "Add a fact or pin a preference here. Conversations and notes in review stay separate.", addMemory)}
+      <div class="actions browse-actions">
         <button class="quiet" data-view="browse">Browse all ${icon("arrow")}</button>
         <button class="quiet" data-action="citations">${icon("review")}Check citations</button>
       </div>
@@ -182,10 +187,12 @@ async function askView(read) {
       `<button data-view="ask" data-query="${esc(q)}">${esc(q)}</button>`).join("") + "</div>";
   }
   const data = await read("ask", {q: state.query, budget: 1600, limit: 8});
-  if (data.status === "no_match") return empty("No clear match",
-    "Try a specific word from a memory, or use Recall to look more broadly.");
-  if (data.status === "over_budget") return empty("A matching record is too long",
-    "Use Recall to inspect the full memory.");
+  if (data.status === "no_match" || data.status === "over_budget") {
+    const missing = data.status === "no_match";
+    return empty(missing ? "No clear match" : "A matching record is too long",
+      missing ? "Try a more specific word or search related memories in parent scopes." : "Open Recall to read the entire memory.",
+      `<button data-view="recall" data-query="${esc(state.query)}">${icon("search")}Search with Recall</button>`);
+  }
   const review = data.status === "needs_review";
   const warning = !review ? "" : `<div class="warning">${data.conflicts.length
     ? "These sources may disagree. Check them before you rely on the answer."
@@ -210,16 +217,21 @@ function entityChips(entities) {
 }
 
 function reviewRow(r) {
-  const days = n => Number(n).toFixed(1).replace(/\.0$/, "");
+  const days = n => {
+    const value = Number(n).toFixed(1).replace(/\.0$/, "");
+    return value + (value === "1" ? " day" : " days");
+  };
+  const age = r.age_days < 1 ? "Less than a day old" : days(r.age_days) + " old";
+  const seen = r.sessions ? `Seen in ${esc(r.sessions)} ${r.sessions === 1 ? "session" : "sessions"} over ${days(r.days)}` : "No sessions recorded";
   const fields = (r.lesson_fields || []).map(([key, value]) => `<p><strong>${esc(key)}</strong> ${esc(value)}</p>`);
   return `<article class="review" data-id="${esc(r.id)}" data-revision="${esc(r.revision)}">
     <div class="meta">
       ${badge(r.intended_kind || r.kind)}${badge(r.trust)}${esc(r.origin)}
       ${r.legacy ? badge("Unreviewed") : ""}
-      ${r.days_to_expire != null ? badge(days(r.days_to_expire) + " days left", true) : ""}
+      ${r.days_to_expire != null ? badge(days(r.days_to_expire) + " left", true) : ""}
     </div>
     <button class="record-link content" data-open="${esc(r.id)}">${esc(r.content)}</button>${fields.join("")}
-    <p class="subtle">${esc(r.scope)} · ${days(r.age_days)} days old · Seen in ${esc(r.sessions)} sessions over ${esc(r.days)} days</p>
+    <p class="subtle">${esc(r.scope)} · ${age} · ${seen}</p>
     <div class="actions"><button data-review-action="promote">Promote</button>
       <button class="quiet" data-review-action="reject">Reject</button></div>
   </article>`;
@@ -261,27 +273,27 @@ async function indexSessions(button) {
     lastIndex = Object.values(res.harnesses).map(s =>
       `${s.sessions} sessions, ${s.messages_added} messages added`).join(" · ");
     toast("Sessions indexed");
-    load();
+    if (button.isConnected) load();
   } catch (err) {
-    showError(err);
+    if (button.isConnected) showError(err);
   }
 }
 
 function sessionRow(s) {
   return `<button class="memory-row" data-session="${esc(s.ref)}">
-    <span class="row-body"><span class="meta">${badge(harnessName(s.harness))}
-      ${esc(projectName(s.project))}<span class="when">${fmt(s.ended_at ?? s.started_at)}</span></span>
-      <span class="content clamp">${esc(s.title || "Untitled session")}</span>
-      <span class="meta">${esc(s.messages)} messages</span></span>${icon("right")}</button>`;
+    <span class="row-body"><span class="content clamp">${esc(s.title || "Untitled session")}</span>
+      <span class="meta">${badge(harnessName(s.harness))}${esc(projectName(s.project))}
+        <span>${esc(s.messages)} ${s.messages === 1 ? "message" : "messages"}</span>
+        <span class="when">${fmt(s.ended_at ?? s.started_at)}</span></span></span>${icon("right")}</button>`;
 }
 
-async function sessionThread() {
+async function sessionThread(read) {
   const {ref, focus, before, after} = openSession;
   const fullRef = focus === null ? ref : `${ref}#${focus}`;
-  const data = await api("sessions?" + new URLSearchParams({ref: fullRef, before, after}));
+  const data = await read("sessions", {ref: fullRef, before, after});
   const s = data.session;
   const bubbles = data.messages.map(m =>
-    `<div class="bubble ${m.role === "user" ? "mine" : "theirs"}${m.seq === focus ? " focus" : ""}">
+    `<div id="message-${esc(m.seq)}" tabindex="-1" class="bubble ${m.role === "user" ? "mine" : "theirs"}${m.seq === focus ? " focus" : ""}">
       <p class="bubble-meta">${m.role === "user" ? "You" : harnessName(s.harness)} · ${fmtAt(m.at)}</p>
       <p>${esc(m.text)}</p></div>`).join("");
   return `<div class="section-head"><h2>${esc(s.title || "Past session")}</h2>
@@ -296,7 +308,7 @@ async function sessionThread() {
 }
 
 async function sessionsView(read) {
-  if (openSession) return sessionThread();
+  if (openSession) return sessionThread(read);
   const data = await read("sessions", {q: state.query, limit: pageSize});
   if (!data.installed) {
     return `<section class="empty"><h2>Nothing indexed yet</h2>
@@ -314,7 +326,8 @@ async function sessionsView(read) {
           ${esc(projectName(h.project))} · ${esc(h.role)}</span>
         <span class="content">${esc(h.snippet)}</span>
         <span class="cite"><code>${esc(h.ref)}</code></span></span>${icon("right")}</button>`).join("")
-      || empty("No past session mentions this."));
+      || empty("No matching sessions", "Try a different word or phrase.",
+        '<button data-action="clear">Clear search</button>'));
   }
   return updater + (data.sessions.map(sessionRow).join("")
     || empty("No sessions yet", "Sync again when more transcripts appear."));
@@ -327,7 +340,8 @@ async function renderView(read) {
   if (view === "ask") return askView(read);
   if (view === "blocks") {
     const {blocks} = await read("blocks");
-    if (!blocks.length) return empty("No blocks yet", "Use New block to pin a short note for this scope.");
+    if (!blocks.length) return empty("No blocks yet", "Pin a short note for this scope.",
+      `<button data-action="create">${icon("plus")}Add a block</button>`);
     return summary("Pinned notes get priority when a prompt has room. Open a block to edit it or add a line.") +
       blocks.map(b => `<button class="memory-row" data-open="${esc(b.id)}">
       <span class="row-body"><strong>${esc(b.name)}</strong><span class="content">${esc(b.content)}</span>
@@ -339,13 +353,14 @@ async function renderView(read) {
     const rows = data.relations.map(r => `<button class="memory-row" data-open="${esc(r.evidence_id)}">
       <span class="row-body"><span class="content">${esc(r.subject)} → <code>${esc(r.predicate)}</code> → ${esc(r.object)}</span>
       <span class="meta">${esc(r.scope)} · ${esc(r.evidence_id)} · ${fmt(r.created_at)}</span></span>${icon("right")}</button>`);
+    if (query && !rows.length && !data.entities.length) return empty("No matching relations or entities", "", clearFilters);
     return (rows.join("") || empty("No typed relations here")) + entityChips(data.entities);
   }
   if (view === "recall") {
     if (!query) return empty("Find related memories", "Search by name, topic or phrase. Recall also checks parent scopes.");
     const memories = await read("recall", {q: query, kind, limit: 50});
     return (memories.length ? summary("Top matches, including parent scopes") : "") +
-      (memories.map(m => memoryRow(m)).join("") || empty("No matching memories"));
+      (memories.map(m => memoryRow(m)).join("") || empty("No matching memories", "Try a different name or phrase.", clearFilters));
   }
   const params = {page: 1, q: query, kind, limit: pageSize, offset};
   if (view === "browse" && active) params.active = 1;
@@ -360,12 +375,15 @@ async function renderView(read) {
       ? [conflictRow, "Similar pairs among up to 2,000 records", "No possible conflicts found", "A match is a suggestion. You decide which version to keep."]
       : [conflictRow, "Pairs you kept", "No kept pairs", "Pairs you mark as separate memories appear here while both are active."],
     timeline: [m => memoryRow(m), "Newest first, including earlier versions", "No memories yet", ""],
-    browse: [m => memoryRow(m), "Memories", "No matching memories", "Try another scope or clear your filters."],
+    browse: [m => memoryRow(m), "Memories", "No active memories", "Add a memory, choose another scope or include past versions."],
   };
   const [row, label, title, hint] = info[view];
-  return (data.items.length
-    ? summary(`${label} · ${data.total.toLocaleString()}`) + data.items.map(row).join("")
-    : empty(title, hint)) + paging(data) + entityChips(entities);
+  if (!data.items.length) {
+    if (query || kind) return empty("No matching memories", "Try a different word or memory kind.", clearFilters);
+    if (view === "browse" && !active) return empty("No memories yet", "", addMemory) + entityChips(entities);
+    return empty(title, hint, view === "browse" || view === "timeline" ? addMemory : "") + entityChips(entities);
+  }
+  return summary(`${label} · ${data.total.toLocaleString()}`) + data.items.map(row).join("") + paging(data) + entityChips(entities);
 }
 
 showControls();

@@ -131,7 +131,13 @@ function setResultsBusy(busy) {
 }
 
 function showLoading() {
-  $("#results").innerHTML = '<p class="loading">Loading…</p>';
+  const home = state.view === "resume" && !state.mark;
+  const label = !stats ? "Opening your workspace…" : state.view === "ask" ? "Looking for sources…" : "Loading…";
+  $("#notice").textContent = label;
+  const rows = '<div class="placeholder"></div>'.repeat(4);
+  const list = `<div><p class="loading">${label}</p>${rows}</div>`;
+  $("#results").innerHTML = home
+    ? `<div class="home loading-home">${list}<div class="loading-checkpoint"></div></div>` : list;
 }
 
 async function refresh() {
@@ -180,11 +186,13 @@ function navigate(view, query = "") {
 
 function showError(err) {
   setResultsBusy(false);
-  $("#results").innerHTML = `<div class="empty"><p role="alert">${esc(err.message)}</p>
-    <button data-action="retry">Try again</button></div>`;
+  $("#notice").textContent = "";
+  const reason = err.message === "Failed to fetch" ? "Check that Studio is still running on this computer." : err.message;
+  $("#results").innerHTML = `<div class="empty"><h2>Couldn’t load this view</h2><p role="alert">${esc(reason)}</p>
+    <button data-action="retry">${icon("refresh")}Try again</button></div>`;
 }
 
-async function load() {
+async function load(focusTarget) {
   pendingRead?.abort();
   const {signal} = pendingRead = new AbortController();
   const read = async (path, params = {}) => {
@@ -197,6 +205,7 @@ async function load() {
     return total ? fetchPage({...params, offset: state.offset}) : page;
   };
   const results = $("#results");
+  const restoreFocus = results.contains(document.activeElement);
   setResultsBusy(true);
   const timer = setTimeout(() => {
     if (!signal.aborted) showLoading();
@@ -210,7 +219,13 @@ async function load() {
     if (!signal.aborted) showError(err);
   } finally {
     clearTimeout(timer);
-    if (!signal.aborted) setResultsBusy(false);
+    if (!signal.aborted) {
+      setResultsBusy(false);
+      // Only restore focus if the control we replaced still owned it.
+      if (restoreFocus && document.activeElement === document.body) {
+        (focusTarget?.() || results).focus();
+      }
+    }
   }
 }
 
@@ -225,8 +240,13 @@ $("#scope").onchange = e => {
   load();
 };
 $("#refresh").onclick = refresh;
-$("#new").onclick = () => state.view === "blocks" ? editBlock() : editMemory();
+function createRecord() {
+  if (state.view === "blocks") editBlock();
+  else editMemory();
+}
+$("#new").onclick = createRecord;
 $("#info").onclick = () => {
+  if ($("#navigation").classList.contains("visible")) $("#menu").focus();
   setMenu(false);
   if (stats) showStats();
   else refresh();
@@ -267,16 +287,32 @@ document.addEventListener("click", e => {
   else if (button.dataset.session) {
     const [ref, seq] = button.dataset.session.split("#");
     openSession = {ref, focus: seq === undefined ? null : Number(seq), before: 3, after: 3};
-    load();
-  } else if (action === "back-sessions") { openSession = null; load(); }
-  else if (action === "thread-earlier") { openSession.before += 6; load(); }
-  else if (action === "thread-later") { openSession.after += 6; load(); }
-  else if (action === "index-sessions") indexSessions(button);
+    load(() => $(".thread .focus") || $("[data-action=back-sessions]"));
+  } else if (action === "back-sessions") {
+    const {ref, focus} = openSession;
+    const key = focus === null ? ref : `${ref}#${focus}`;
+    openSession = null;
+    load(() => [...document.querySelectorAll("[data-session]")].find(row => row.dataset.session === key));
+  } else if (action === "thread-earlier" || action === "thread-later") {
+    const earlier = action === "thread-earlier";
+    const edge = earlier ? button.nextElementSibling : button.previousElementSibling;
+    openSession[earlier ? "before" : "after"] += 6;
+    load(() => {
+      const anchor = document.getElementById(edge.id);
+      return earlier ? anchor?.previousElementSibling : anchor?.nextElementSibling;
+    });
+  } else if (action === "index-sessions") indexSessions(button);
   else if (open) openMemory(open);
   else if (entity) navigate("recall", entity);
   else if (button.dataset.copy) copyReport(button);
-  else if (action === "retry") refresh();
-  else if (action === "citations") checkCitations();
+  else if (action === "retry") {
+    $("#refresh").focus();
+    refresh();
+  } else if (action === "create") createRecord();
+  else if (action === "clear") {
+    navigate(state.view);
+    $("#q").focus();
+  } else if (action === "citations") checkCitations();
   else if (action === "page") {
     state.offset = Number(button.dataset.offset);
     load();
@@ -288,7 +324,10 @@ document.addEventListener("click", e => {
   else if (action === "compare" || action === "overview") {
     state.offset = 0;
     state.mark = action === "compare" ? $("#mark").value : "";
-    load();
+    load(() => {
+      if (action === "compare") return $("[data-action=overview]");
+      return $(".fold")?.offsetWidth ? $(".fold") : $("[data-action=compare]");
+    });
   } else if (action === "drop") dropCheckpoint($("#mark").value);
   else if (button.dataset.reviewAction) reviewMemory(button);
   else if (action === "pair") showPanel("Compare records", button.nextElementSibling.innerHTML);

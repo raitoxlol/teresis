@@ -42,21 +42,31 @@ function panelError(err) {
 async function commit(write) {
   if (saving) return;
   saving = true;
+  const trigger = document.activeElement;
   $("#detail").inert = true;
   $("#close").disabled = true;
   $("#error").hidden = true;
-  let result;
+  const timer = setTimeout(() => $("#saving").textContent = "Saving…", 160);
+  let result, failure;
   try {
     result = await write();
   } catch (err) {
-    panelError(err);
-    return;
+    failure = err;
   } finally {
+    clearTimeout(timer);
+    $("#saving").textContent = "";
     saving = false;
     $("#detail").inert = false;
     $("#close").disabled = false;
   }
+  if (failure) {
+    trigger.focus({preventScroll: true});
+    panelError(failure);
+    return;
+  }
   closePanel();
+  // The result list is about to be rebuilt, including the row that opened the dialog.
+  if ($("#results").contains(document.activeElement)) $("#main").focus({preventScroll: true});
   if (result.message) toast(result.message);
   refresh();
   if (result.open) openMemory(result.open, result.message);
@@ -93,6 +103,7 @@ function checkCitations() {
     e.preventDefault();
     if (submit.disabled) return;
     submit.disabled = input.readOnly = true;
+    submit.textContent = "Checking…";
     $("#error").hidden = true;
     try {
       const report = await post("citations", {scope, text: input.value});
@@ -104,8 +115,11 @@ function checkCitations() {
         ${report.counts.unavailable ? '<p class="subtle">Unavailable records may be missing or outside this project.</p>' : ""}
         ${report.items.map(citationRow).join("")}`);
     } catch (err) {
-      if (request === panelId && panel.open) panelError(err);
+      if (request !== panelId || !panel.open) return;
       submit.disabled = input.readOnly = false;
+      submit.textContent = "Check versions";
+      input.focus({preventScroll: true});
+      panelError(err);
     }
   };
 }
