@@ -8,7 +8,8 @@
 
 namespace teresis::agent {
 
-// Keep one immutable collection per open handle. The journal's reader lock
+// Keep the two most recent scopes so comparing collections doesn't
+// repeatedly scan the whole account. The journal's reader lock
 // pins ordinals while we use them. A different view (including an old one)
 // never consumes a list compiled for another snapshot.
 class EventIndex {
@@ -38,7 +39,7 @@ private:
         std::vector<Id> ordinals;
     };
     std::mutex mutex_;
-    std::shared_ptr<const Collection> cached_;
+    std::shared_ptr<const Collection> cached_, previous_;
     static constexpr std::size_t evidence_limit = 20; // Maximum keys in memory_read.
 
     static Text date(const auto& r) { return Text(r.text).substr(0, 10); }
@@ -61,6 +62,7 @@ private:
         std::shared_ptr<const Collection> base;
         {
             std::lock_guard guard(mutex_);
+            if (previous_ && previous_->scope == scope) cached_.swap(previous_);
             if (cached_ && cached_->scope == scope) base = cached_;
         }
         if (base && base->branch == branch && base->revision == revision) return base;
@@ -100,6 +102,8 @@ private:
             }
         }
         std::lock_guard guard(mutex_);
+        // Another reader may have switched scopes while we built the list.
+        if (cached_ && cached_->scope != scope) previous_ = std::move(cached_);
         cached_ = result;
         return result;
     }

@@ -358,7 +358,8 @@ with AgentStore("changes.agent") as db:
 Each source has a key, record ID and date. The `events` and `delta.changes`
 lists independently become null above 20 items. Narrow the date range
 to inspect a smaller set. Counts remain exact. The handle caches the
-date order of one collection and updates it from visible record changes.
+date order of the two most recently queried collections and updates each
+from visible record changes.
 
 These reads create no receipt. Verify keys with `memory_read` before
 publishing a conclusion. A receipt on existing keys cannot detect a new

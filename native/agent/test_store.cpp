@@ -1,5 +1,6 @@
 #include "conversation.h"
 #include "store.h"
+#include "timeline.h"
 
 #include <atomic>
 #include <cassert>
@@ -13,6 +14,31 @@ int main() {
     char directory[] = "/tmp/teresis-agent-XXXXXX";
     if (!mkdtemp(directory)) return 1;
     const auto path = std::string(directory) + "/test.agent";
+    {
+        EventIndex index;
+        View view;
+        for (Id id = 1; id <= 3; ++id) view.set(id, true, 1);
+        int unrelated = 0;
+        auto read = [&](Id id) {
+            if (id == 3) ++unrelated;
+            return EventIndex::Row{id, id == 1 ? "a/1" : id == 2 ? "b/1" : "c/1", "2025-01-01"};
+        };
+        auto query = [&](const char* scope, Revision revision = 1) {
+            return index.query(view, 1, revision, scope, "", "", read);
+        };
+        query("a");
+        query("b");
+        unrelated = 0;
+        assert(query("a").first->id == 1);
+        assert(unrelated == 0); // A warm scope never scans c/1.
+        query("c"); // Evict b, as a was just used.
+        unrelated = 0;
+        assert(query("a").count == 1 && unrelated == 0);
+        view.set(1, false, 1);
+        assert(query("c", 2).count == 1);
+        assert(query("a", 2).count == 0);
+        assert(query("b", 2).first->id == 2);
+    }
     {
         using namespace std::chrono;
         // Exercise every leap day and century boundary in a Gregorian cycle.
