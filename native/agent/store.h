@@ -174,6 +174,8 @@ public:
     bool index();
     // Replay and check the whole journal, ignoring any image. Throws on damage.
     void verify();
+    // Strict, read-only replay of an existing file. Reject even an incomplete final frame.
+    static Revision verify_file(const std::string& path);
     std::optional<Result> prior(const Command& command);
     Result commit(const Command& command);
     Status status(const std::string& branch, const std::string& session);

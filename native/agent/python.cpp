@@ -181,6 +181,10 @@ void bind_agent(py::module_& m) {
         .def("checkpoint", &Store::checkpoint, Release{})
         .def("index", &Store::index, Release{})
         .def("verify", &Store::verify, Release{})
+        .def_static("verify_file", [](const std::string& path) {
+            if (path.find('\0') != std::string::npos) throw std::invalid_argument("invalid journal path");
+            return Store::verify_file(path);
+        }, py::arg("path"), Release{})
         .def("get", &Store::get, Release{})
         .def("timeline", &Store::timeline, Release{})
         .def("resolve", &Store::resolve, Release{})

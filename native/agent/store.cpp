@@ -515,9 +515,10 @@ struct Store::Impl {
 
     static std::string image_path(const std::string& journal) { return journal + "-index"; }
 
-    explicit Impl(const std::string& path, bool use_image = true) : journal(path) {
+    enum class Open { cached, replay, verify };
+    explicit Impl(const std::string& path, Open mode = Open::cached) : journal(path, mode == Open::verify) {
         auto lock = journal.lease(false);
-        if (use_image && attach_image()) {
+        if (mode == Open::cached && attach_image()) {
             sync(false);
             return;
         }
@@ -560,6 +561,11 @@ struct Store::Impl {
             map->release(frame.body);
         }
         if (size() < checkpointed) corrupt();
+        if (mode == Open::verify) {
+            // Recovery can ignore an interrupted write. A copy must be complete.
+            if (!journal.current()) throw std::runtime_error("incomplete final journal frame");
+            if (!journal.installed()) throw Replaced();
+        }
         std::vector<VectorView>().swap(recovering);
         durable = journal.next() - 1;
         replayed = durable;
@@ -1470,7 +1476,7 @@ Store::Store(const std::string& path) {
             throw;
         } catch (const std::exception&) {
             // Replay everything. This also reports real damage in the journal.
-            return std::make_unique<Impl>(path, false);
+            return std::make_unique<Impl>(path, Impl::Open::replay);
         }
     };
     // Another process may compact between finding the file and locking it.
@@ -1513,7 +1519,12 @@ bool Store::index() {
 void Store::verify() {
     auto& s = *impl_;
     s.journal.check_owner();
-    const Impl fresh(s.journal.path(), false);
+    const Impl fresh(s.journal.path(), Impl::Open::replay);
+}
+
+Revision Store::verify_file(const std::string& path) {
+    const Impl fresh(path, Impl::Open::verify);
+    return fresh.durable;
 }
 
 std::optional<Result> Store::prior(const Command& c) {
