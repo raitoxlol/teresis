@@ -13,7 +13,14 @@ on:
 
 jobs:
   changes:
-    runs-on: ubuntu-latest
+    # See docs/boat-ci.md for the opt-in and public repository allowlist.
+    runs-on: &linux >-
+      ${{ vars.BOAT_CI == 'true' && github.actor == github.repository_owner &&
+          github.triggering_actor == github.repository_owner &&
+          (github.event_name == 'push' ||
+           github.event.pull_request.head.repo.full_name == github.repository &&
+           github.event.pull_request.user.login == github.repository_owner) &&
+          'boat' || 'ubuntu-latest' }}
     outputs:
       python: ${{ steps.diff.outputs.python }}
       native: ${{ steps.diff.outputs.native }}
@@ -42,7 +49,7 @@ jobs:
   test:
     needs: changes
     if: ${{ needs.changes.outputs.python != 'skip' }}
-    runs-on: ubuntu-latest
+    runs-on: *linux
     strategy:
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
@@ -67,7 +74,14 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-latest, ubuntu-24.04-arm, macos-15]
-    runs-on: ${{ matrix.runner }}
+    runs-on: >-
+      ${{ matrix.runner == 'ubuntu-latest' &&
+          vars.BOAT_CI == 'true' && github.actor == github.repository_owner &&
+          github.triggering_actor == github.repository_owner &&
+          (github.event_name == 'push' ||
+           github.event.pull_request.head.repo.full_name == github.repository &&
+           github.event.pull_request.user.login == github.repository_owner) &&
+          'boat' || matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -136,7 +150,7 @@ jobs:
   package:
     needs: changes
     if: ${{ needs.changes.outputs.python != 'skip' }}
-    runs-on: ubuntu-latest
+    runs-on: *linux
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -177,7 +191,7 @@ jobs:
   site:
     needs: changes
     if: ${{ needs.changes.outputs.site != 'skip' }}
-    runs-on: ubuntu-latest
+    runs-on: *linux
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
