@@ -145,6 +145,31 @@ class Learning(GoalCase):
         self.call("learn")
         self.assertFalse(self.context()["text"])
 
+    def test_choice_checks_linked_tasks_without_scanning_goal_history(self):
+        self.approve()
+        source = self.s.remember("Another layout review", scope=self.scope).id
+        with self.s._write() as c:
+            c.executemany(
+                "INSERT INTO learn_samples(id,goal,revision,event,fingerprint,kind,task,family,facet,"
+                "source,source_revision,payload,created) "
+                "SELECT ?,goal,revision,?,fingerprint,kind,?,family,facet,source,source_revision,payload,created "
+                "FROM learn_samples WHERE goal=? AND event='one'",
+                ((str(i), str(i), str(i), self.gid) for i in range(5000)))
+
+        def withdraw(event, facet, task):
+            self.call("choice", task=task, family="public guide", facet=facet, vote="neither",
+                      selected="single column", alternative="card grid", source=source, event_id=event)
+
+        c.set_progress_handler(lambda: 1, 20_000)
+        try:
+            withdraw("unlinked", "layout", "4999")
+            withdraw("other-facet", "spacing", "one")
+        finally:
+            c.set_progress_handler(None, 0)
+        self.assertTrue(self.context()["text"])
+        withdraw("linked", "layout", "one")
+        self.assertFalse(self.context()["text"])
+
     def test_old_revision_and_stale_source_are_rejected_on_capture(self):
         self.call("edit", version=2, outcome="Print")
         with self.assertRaisesRegex(ValueError, "revision"):
