@@ -102,6 +102,35 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(out["memories"], 1)
         self.assertEqual(self.s.stats()["entities"], out["entities"])
 
+    def test_reindex_keeps_manual_links_and_recomputes_mentions_once(self):
+        one = self.s.remember("Prepare the quarterly report.", scope="p").id
+        two = self.s.remember("Schedule the planning call.", scope="p").id
+        self.s.link(one, "Harbor operations", kind="project", weight=1.75)
+        self.s.link(two, "Harbor operations", kind="project")
+        self.s.link(two, "Remove before rebuilding")
+        self.s.unlink(two, "Remove before rebuilding")
+        for _ in range(2):
+            self.s.reindex_entities()
+            links = {r["key"]: r for r in self.s.entities_for(one)}
+            self.assertIn("harbor operations", links)
+            chosen = links["harbor operations"]
+            self.assertEqual((chosen["name"], chosen["kind"], chosen["weight"], chosen["mentions"]),
+                             ("Harbor operations", "project", 1.75, 2))
+            self.assertEqual({m.id for m in self.s.entity_memories("Harbor operations")}, {one, two})
+            self.assertNotIn("remove before rebuilding", {r["key"] for r in self.s.top_entities()})
+
+    def test_reindex_keeps_strength_on_extracted_links_and_omits_deleted_memories(self):
+        live = self.s.remember("Ask [[project:Atlas]] for an invoice.", scope="p").id
+        gone = self.s.remember("Order a replacement fuse.", scope="p").id
+        self.s.link(live, "Atlas", kind="project", weight=1.75)
+        self.s.link(gone, "Discard this label")
+        self.s.forget(gone, hard=False)
+        self.s.reindex_entities()
+        atlas = next(r for r in self.s.entities_for(live) if r["key"] == "atlas")
+        self.assertEqual((atlas["weight"], atlas["mentions"]), (1.75, 1))
+        self.assertFalse(self.s.entities_for(gone))
+        self.assertNotIn("discard this label", {r["key"] for r in self.s.top_entities()})
+
     def test_top_entities(self):
         self.s.remember("Atlas uses Postgres", scope="p")
         self.s.remember("Atlas deploys on Fly.io", scope="p")

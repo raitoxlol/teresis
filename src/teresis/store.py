@@ -183,6 +183,19 @@ def _session_id(meta: dict[str, Any] | None) -> str | None:
     return str(sid) if type(sid) in (int, str) and sid != "" else None
 
 
+def _tag_name(value: str) -> str:
+    # The database uses spaces to separate distinct tags.
+    return re.sub(r"\s", "-", value.strip())
+
+
+def _tag_text(tags: Iterable[str]) -> str:
+    unique: dict[str, str] = {}
+    for value in tags:
+        if name := _tag_name(value):
+            unique.setdefault(name.lower(), name)
+    return " ".join(unique.values())
+
+
 _ASCII_WORDS = re.compile(r"[a-z0-9]+", re.ASCII)
 _BAD_SCOPE = re.compile('[\x00-\x1f\x7f"<>]')
 
@@ -791,7 +804,7 @@ class MemoryStore:
             raise ValueError("ttl_days must be a finite number")
         if _expires_specified and _expires_at is not None and not math.isfinite(float(_expires_at)):
             raise ValueError("expires_at must be a finite number")
-        tag_str = " ".join(dict.fromkeys(t.strip().lower().replace(" ", "-") for t in tags if t.strip()))
+        tag_str = _tag_text(tags).lower()
         lesson = _lessons.fields(kind, meta)
         indexed = _lessons.search_content(content, lesson)
         if _lessons.lesson_kind(kind, meta) == "lesson" and meta is not None:
@@ -1225,7 +1238,7 @@ class MemoryStore:
                             sets.append(f"{k}=?")
                             params.append(value)
                     if "tags" in changes:
-                        tag_str = " ".join(changes["tags"])
+                        tag_str = _tag_text(changes["tags"])
                         if tag_str.split() != cur.tags:
                             sets.append("tags=?")
                             params.append(tag_str)
@@ -2031,8 +2044,8 @@ class MemoryStore:
             extra += f" AND m.kind NOT IN ({','.join('?' * len(exclude_kinds))})"
             eparams += list(exclude_kinds)
         for tag in tags or ():
-            extra += " AND (' ' || m.tags || ' ') LIKE ?"
-            eparams.append(f"% {tag.lower()} %")
+            extra += " AND instr(' ' || lower(m.tags) || ' ', ?) > 0"
+            eparams.append(f" {_tag_name(tag).lower()} ")
         base_where = f"{active} AND {scope_sql}{extra}"
         base_params = [*aparams, *sparams, *eparams]
         n = max(w.candidates, k * 3)
@@ -4005,15 +4018,21 @@ class MemoryStore:
         return [dict(r) for r in rows]
 
     def reindex_entities(self) -> dict[str, int]:
-        """Rebuild the entity graph from stored content (deterministic, safe to re-run)."""
-        now = self.clock()
+        """Rebuild inferred links while preserving explicit links on surviving records."""
+        count = 0
         with self._write() as c:
-            c.execute("DELETE FROM memory_entities")
-            c.execute("DELETE FROM entities")
-            rows = c.execute("SELECT id, content, updated_at FROM memories WHERE deleted_at IS NULL").fetchall()
-            for r in rows:
-                self._link_entities(c, r["id"], r["content"], r["updated_at"] or now)
-        return {"memories": len(rows), "entities": self._q("SELECT count(*) FROM entities")[0][0]}
+            c.execute("DELETE FROM memory_entities WHERE NOT explicit OR NOT EXISTS"
+                      " (SELECT 1 FROM memories m WHERE m.id=memory_entities.memory_id AND m.deleted_at IS NULL)")
+            c.execute("DELETE FROM entities WHERE NOT EXISTS"
+                      " (SELECT 1 FROM memory_entities me WHERE me.entity_key=entities.key)")
+            rows = c.execute("SELECT id, content, updated_at FROM memories WHERE deleted_at IS NULL")
+            for count, r in enumerate(rows, 1):
+                self._link_entities(c, r["id"], r["content"], r["updated_at"])
+            # A manually weighted link may also be extracted from the text.
+            c.execute("UPDATE entities SET mentions=(SELECT count(*) FROM memory_entities me"
+                      " WHERE me.entity_key=entities.key) WHERE explicit")
+            entities = c.execute("SELECT count(*) FROM entities").fetchone()[0]
+        return {"memories": count, "entities": entities}
 
     # -------------------------------------------------------------- relations
     def _relation_sql(self, scope: str | Sequence[str] | None, inherit: bool,

@@ -38,6 +38,25 @@ class _StoreCase(unittest.TestCase):
 
 
 class StoreTests(_StoreCase):
+    def test_recall_treats_tag_punctuation_literally(self):
+        target = self.s.remember("Run the billing report.", tags=["Team_A", "50%"])
+        self.s.remember("Send the billing summary.", tags=["TeamXA", "500"])
+        self.s.remember("Review the billing calendar.", tags=["team", "a", "x50%"])
+        for query in ("", "billing"):
+            for tags in (["TEAM_A"], ["50%"], ["Team_A", "50%"]):
+                with self.subTest(query=query, tags=tags):
+                    self.assertEqual([m.id for m in self.s.recall(query, tags=tags)], [target.id])
+            self.assertEqual(self.s.recall(query, tags=["%"]), [])
+
+    def test_tag_spelling_is_shared_by_writes_edits_and_filters(self):
+        row = self.s.remember("Quarterly sales totals", tags=[" East Coast ", "east-coast"])
+        self.assertEqual(self.s.get(row.id).tags, ["east-coast"])
+        self.assertEqual([r.id for r in self.s.recall("", tags=["East Coast"])], [row.id])
+        self.s.update(row.id, tags=[" West Coast ", "west-coast", "WEST COAST"])
+        self.assertEqual(self.s.get(row.id).tags, ["West-Coast"])
+        self.assertEqual([r.id for r in self.s.recall("", tags=["west coast"])], [row.id])
+        self.assertEqual(self.s.recall("", tags=["East Coast"]), [])
+
     def test_backfill_keeps_completed_batches_and_retries_short_batch(self):
         class Embedder:
             name = "synthetic"
