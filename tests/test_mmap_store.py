@@ -420,6 +420,30 @@ class MmapStoreTests(unittest.TestCase):
         with MmapStore(self.path) as store:
             check(store)
 
+    def test_stale_vector_chain_tracks_checkpoint_tail_and_rewind(self):
+        def search(store, query, k=5):
+            return [(h.id, h.score) for h in store.search(query, k, include_stale=True)]
+
+        with MmapStore(self.path) as writer:
+            source = writer.add("basis", key="basis")
+            first = writer.derive("first", [source], vectors=[[1, 0]])
+            middle = writer.add("middle", key="basis")
+            second = writer.derive("second", [middle], vectors=[[1, 0], [0, -1]])
+            for _ in range(20):
+                writer.add("another", key="basis")
+            head = writer.add("head", [[0, 1]], key="basis")
+            writer.checkpoint()
+            with MmapStore(self.path, read_only=True) as reader, writer.rewind(head) as past:
+                expected = [(head, 0.0), (second, 0.0), (first, 0.0)]
+                self.assertEqual(search(reader, [[1, 0]]), expected)
+                new = writer.add("new", [[-1, 0]], key="basis")
+                self.assertEqual(search(reader, [[1, 0]], 1), [(new, -1.0)])
+                self.assertEqual([h.id for h in reader.search([[1, 0]])], [new])
+                self.assertEqual(search(reader, [[1, 0], [1, 0]], 2)[1][0], second)
+                writer.add("no embedding", key="basis")
+                self.assertEqual([i for i, _ in search(reader, [[1, 0]])], [second, first])
+                self.assertEqual(search(past, [[1, 0]]), expected)
+
     def test_unmatched_stale_replacement_gets_its_own_hop_penalty(self):
         def check(store):
             self.assertEqual(store.get(replacement).stale_hops, 1)

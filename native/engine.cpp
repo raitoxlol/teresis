@@ -3583,7 +3583,35 @@ struct Engine::Impl {
                                   std::ldexp(1.0f, -static_cast<int>(std::min(hops - 1, 24u))) : score;
         };
         std::unordered_map<Id, std::size_t> positions;
-        for (std::size_t i = 0; i < hits.size(); ++i) positions.emplace(hits[i].id, i);
+        // Vector scans emit increasing IDs and never insert unmatched hits.
+        // Only hybrid results need a separate index as they grow.
+        if (allow_unmatched)
+            for (std::size_t i = 0; i < hits.size(); ++i) positions.emplace(hits[i].id, i);
+        std::unordered_map<Id, Id> heads;
+        std::vector<Id> path;
+        const auto replacement_id = [&](Id source) {
+            Id by = revision(source).by;
+            // Vector hits often share long chains. Record every eighth link
+            // on the way up to avoid a second walk or allocating per revision.
+            // Once full, continue following uncached links as usual.
+            constexpr std::size_t limit = 65536;
+            path.clear();
+            std::size_t depth = 0;
+            while (by) {
+                const auto next = revision(by).by;
+                if (!next) break;
+                if (!allow_unmatched) {
+                    if (const auto it = heads.find(by); it != heads.end()) {
+                        by = it->second;
+                        break;
+                    }
+                    if (++depth % 8 == 0 && heads.size() + path.size() < limit) path.push_back(by);
+                }
+                by = next;
+            }
+            for (Id link : path) heads.emplace(link, by);
+            return by;
+        };
         const auto n = hits.size();
         for (std::size_t i = 0; i < n; ++i) {
             const auto id = hits[i].id;
@@ -3592,17 +3620,21 @@ struct Engine::Impl {
             const auto raw = hits[i].score;
             hits[i].score = penalize(raw, hops);
             if (hops != 1 || raw <= 0) continue;
-            const auto successor = [&](Id node) { return revision(node).by; };
             const auto promote = [&](Id source, Relation relation) {
                 if (relation != Relation::derives) return;
-                auto by = successor(source);
-                if (!by) return;
-                while (const auto next = successor(by)) by = next;
-                if (by == id) return;
-                if (!allow_unmatched && !positions.contains(by)) return;
-                const auto [pos, inserted] = positions.emplace(by, hits.size());
-                if (inserted) hits.push_back({by, penalize(raw * 0.95f, stale_hops(by))});
-                const auto replacement = hits[pos->second].score;
+                const auto by = replacement_id(source);
+                if (!by || by == id) return;
+                float replacement;
+                if (!allow_unmatched) {
+                    const auto it = std::lower_bound(hits.begin(), hits.end(), by,
+                        [](const Hit& hit, Id target) { return hit.id < target; });
+                    if (it == hits.end() || it->id != by) return;
+                    replacement = it->score;
+                } else {
+                    const auto [pos, inserted] = positions.emplace(by, hits.size());
+                    if (inserted) hits.push_back({by, penalize(raw * 0.95f, stale_hops(by))});
+                    replacement = hits[pos->second].score;
+                }
                 hits[i].score = std::min(hits[i].score, replacement - 0.1f * std::abs(replacement));
             };
             each_edge(id, true, [&](const Edge& edge) { promote(edge.source, edge.relation); });
