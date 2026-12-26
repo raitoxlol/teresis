@@ -270,6 +270,9 @@ class MemoryBranches:
         _name(name, main=False)
         with self.store._snapshot() as c:
             branch = self._branch(c, name)
+            # fork() stores the same serialized snapshot in both columns.
+            if branch["base"] == branch["head"]:
+                return {"name": name, "parent": branch["parent"], "changes": []}
             base, head = json.loads(branch["base"]), json.loads(branch["head"])
         return {"name": name, "parent": branch["parent"],
                 "changes": [{"id": i, "before": Memory.from_row(base[i]).to_dict(compact=True) if i in base else None,
