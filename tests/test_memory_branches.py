@@ -36,6 +36,22 @@ class MemoryBranchesTest(unittest.TestCase):
         self.branches.delete("parent")
         self.assertEqual({m.id for m in self.store.recall(scope=self.scope, inherit=False)}, {old, late})
 
+    def test_nested_fork_freezes_current_parent_head(self):
+        self.branches.fork("parent")
+        first = self.branches.remember("parent", "The handbook covers incident escalation.").id
+        self.branches.fork("child", parent="parent")
+        self.branches.remember("parent", "Artifacts include detached signatures.")
+        self.assertEqual([m.id for m in self.branches.recall("child")], [first])
+        self.assertEqual(self.branches.diff("child")["changes"], [])
+
+    def test_fork_rejects_invalid_unknown_and_merged_parents(self):
+        self.branches.fork("done")
+        self.branches.merge("done")
+        for parent, error in (("bad name", "invalid branch name"), ("missing", "unknown branch"),
+                              ("done", "branch already merged")):
+            with self.subTest(parent=parent), self.assertRaisesRegex(ValueError, error):
+                self.branches.fork("child", parent=parent)
+
     def test_contradiction_uses_live_target_and_rejects_whole_merge(self):
         self.branches.fork("task")
         bad = self.branches.remember("task", "Atlas connects to Redis.", key="atlas.backend").id
