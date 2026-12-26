@@ -408,8 +408,11 @@ If you pass `--in PATH` to `pull`, Teresis saves the downloaded bundle there aft
 it, even during a dry run. Backup and sync refuse to write through a symlink or over the
 active database or its SQLite sidecar files.
 
-Bundles are PBKDF2-HMAC-SHA256 -> ChaCha20 -> HMAC-SHA256 (encrypt-then-MAC), implemented on the
-standard library alone; a wrong passphrase or a single flipped byte fails the MAC. Merging is
+Bundles use PBKDF2-HMAC-SHA256 -> ChaCha20 -> HMAC-SHA256 (encrypt-then-MAC).
+Sync works with the standard library alone. For faster exports and reads of large bundles,
+install `cryptography` in the same Python environment as Teresis. Sync uses its ChaCha20
+implementation when available. Both paths read and write the same bundle format.
+A wrong passphrase or a change to the ciphertext fails the MAC. Merging is
 deterministic and idempotent: memories match by `id` and resolve by `updated_at`, and a keyed slot
 that exists under two ids keeps the newer value while both histories survive. A bundle is untrusted input even when the MAC passes: credential-shaped spans are
 redacted before anything is stored, and human-tier provenance (`user-typed`, `user-explicit-tool`)
