@@ -278,6 +278,7 @@ class AmbiguousKey(RevisionConflict):
 class _VisibleStats:
     total: int
     avgdl: float
+    dense: bool = False
     df: dict[str, int] = field(default_factory=dict)
     # One successful result per lexical channel. Never retain rows or final ranks.
     hits: dict[str, tuple[tuple, dict[str, float]]] = field(default_factory=dict)
@@ -289,7 +290,7 @@ def _fallback_scores(stats, channel, scorer, where, params, n, *inputs):
     Scorers must take all configuration explicitly. Channel selection and fusion run on every read.
     """
     if (stats is None or stats.total <= _classical._INDEX_MAX_ROWS or not 0 < n <= 128
-            or any(type(x) not in (str, int, float, type(None)) for x in inputs)):
+            or any(type(x) not in (str, int, float, bool, type(None)) for x in inputs)):
         return scorer(where, params, n, *inputs)
     key = (n, *(hashlib.sha256(x.encode("utf-8", "surrogatepass")).digest()
                 if isinstance(x, str) else x for x in inputs))
@@ -2508,7 +2509,7 @@ class MemoryStore:
                         stats = self._stats_cache.get(self._stats_slot(base_where, base_params))
                     channels["fts"] = _fallback_scores(
                         stats, "fts", self._fallback_bm25, base_where, base_params, n, fq, query,
-                        stats.total if stats else 0)
+                        stats.total if stats else 0, stats.dense if stats else False)
 
             # Keep trigram active for typo fallback and short conversational queries (where partial
             # word variants like paint/painter matter), but avoid diluting long technical queries
@@ -2579,7 +2580,20 @@ class MemoryStore:
         scored.sort(key=lambda m: m.score or 0, reverse=True)
         return scored
 
-    def _fts_join(self, fq, total):
+    def _dense_fts_scope(self, total):
+        # Two endpoint seeks bound the entire corpus, including hidden rows.
+        # If at least half is visible, even the longest posting list visits
+        # at most twice as many rows as a scope scan. Gaps only overestimate.
+        if total <= _classical._INDEX_MAX_ROWS:
+            return False
+        lo, hi = self._conn.execute(
+            "SELECT (SELECT min(rowid) FROM memories), (SELECT max(rowid) FROM memories)"
+        ).fetchone()
+        return lo is not None and hi - lo + 1 <= 2 * total
+
+    def _fts_join(self, fq, total, dense=False):
+        if dense:
+            return "CROSS JOIN"
         # SQLite may run MATCH once per visible row. Start with FTS when
         # the global posting list is short relative to the visible corpus.
         # Bound the probe even if most matches belong to other profiles.
@@ -2590,8 +2604,8 @@ class MemoryStore:
         ).fetchone()
         return "JOIN" if many else "CROSS JOIN"
 
-    def _fallback_bm25(self, where, params, n, fq, query, total=0):
-        join = self._fts_join(fq, total)
+    def _fallback_bm25(self, where, params, n, fq, query, total=0, dense=False):
+        join = self._fts_join(fq, total, dense)
         rows = self._q(
             f"SELECT m.id, m.rowid, m.content, m.tags, m.key FROM memories_fts f {join} memories m ON m.rowid=f.rowid "
             f"WHERE memories_fts MATCH ? AND {where} ORDER BY m.rowid", [fq, *params])
@@ -2818,7 +2832,7 @@ class MemoryStore:
                 "SELECT count(*), avg(length(m.content) - length(replace(replace(m.content, ' ', ''),"
                 f" char(10), '')) + 1) FROM memories m WHERE {base_where}", base_params)[0]
             total = int(stat[0] or 0)
-            self._stats_cache[slot] = _VisibleStats(total, float(stat[1] or 1.0))
+            self._stats_cache[slot] = _VisibleStats(total, float(stat[1] or 1.0), self._dense_fts_scope(total))
             while len(self._stats_cache) > _STATS_MAX:
                 self._stats_cache.popitem(last=False)
         else:
@@ -3135,7 +3149,7 @@ class MemoryStore:
             if (count := known.get(t)) is None:
                 try:
                     fq = '"' + t.replace('"', '""') + '"'
-                    join = self._fts_join(fq, total) if total > _classical._INDEX_MAX_ROWS else "JOIN"
+                    join = self._fts_join(fq, total, cached.dense) if total > _classical._INDEX_MAX_ROWS else "JOIN"
                     count = self._q(f"SELECT count(*) FROM memories_fts f {join} memories m ON m.rowid=f.rowid "
                                     f"WHERE memories_fts MATCH ? AND {base_where}",
                                     [fq, *base_params])[0][0]
