@@ -20,7 +20,7 @@ class UiTests(unittest.TestCase):
         self.store = MemoryStore(Path(self.d.name) / "ui.db", embedder=None)
         self.mem = self.store.remember("Atlas uses PostgreSQL 16", scope="project/atlas", key="atlas.db")
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.store, "tok"))
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
 
     def tearDown(self):
@@ -401,7 +401,7 @@ class UiLoopbackNoTokenTests(unittest.TestCase):
         store = MemoryStore(Path(d.name) / "ui.db", embedder=None)
         self.addCleanup(store.close)
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(store, None))
-        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
         with urllib.request.urlopen(f"http://127.0.0.1:{httpd.server_address[1]}/api/stats") as r:
@@ -445,7 +445,7 @@ class UiForgetNotFoundTests(unittest.TestCase):
         store = MemoryStore(Path(d.name) / "ui.db", embedder=None)
         self.addCleanup(store.close)
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(store, "tok"))
-        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
         base = f"http://127.0.0.1:{httpd.server_address[1]}"
