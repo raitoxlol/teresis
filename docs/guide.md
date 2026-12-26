@@ -413,8 +413,13 @@ Sync works with the standard library alone. For faster exports and reads of larg
 install `cryptography` in the same Python environment as Teresis. Sync uses its ChaCha20
 implementation when available. Both paths read and write the same bundle format.
 A wrong passphrase or a change to the ciphertext fails the MAC. Merging is
-deterministic and idempotent: memories match by `id` and resolve by `updated_at`, and a keyed slot
-that exists under two ids keeps the newer value while both histories survive. A bundle is untrusted input even when the MAC passes: credential-shaped spans are
+deterministic and idempotent. Memories match by `id` and resolve by `updated_at`.
+When two machines independently write the same key in the same scope, the latest edit wins.
+If the timestamps tie, the alphabetically first ID wins on both machines. Both values stay in
+history, subject to deletions and local review. When both edits replace the same earlier fact,
+that fact stops being current at the first correction.
+
+A bundle is untrusted input even when the MAC passes. Credential-shaped spans are
 redacted before anything is stored, and human-tier provenance (`user-typed`, `user-explicit-tool`)
 is clamped to the import tier — the peer's claim is kept losslessly as `peer_origin`/`peer_trust`,
 where it feeds receipts and the version checksum (so every copy of one version hashes identically
