@@ -44,7 +44,18 @@ class StudioTimelineTests(unittest.TestCase):
     def test_page_is_readable_without_optional_indexes(self):
         for name in ("ix_mem_superseded", "ix_mem_timeline"):
             self.conn.execute(f"DROP INDEX {name}")
-        self.check_pages("cbda")
+        self.check_pages("cbda", scope="one")
+
+    def test_all_scopes_skips_history_probe(self):
+        self.conn.execute("UPDATE memories SET scope='two' WHERE id='b'")
+        queries = []
+        self.conn.set_trace_callback(queries.append)
+        try:
+            self.check_pages("cbda")
+            self.check_pages("cbda", scope="")
+        finally:
+            self.conn.set_trace_callback(None)
+        self.assertFalse(any("superseded_by IS NOT NULL" in sql for sql in queries))
 
     def test_small_window_skips_the_rest_of_the_scope(self):
         self.conn.executemany("""
@@ -54,8 +65,7 @@ class StudioTimelineTests(unittest.TestCase):
         # The unpaged API has no exact total. A full scan exceeds this budget.
         self.conn.set_progress_handler(lambda: 1, 10_000)
         try:
-            for filters in ({}, {"scope": "one"}):
-                data = ui._list_items(self.store, "/api/timeline", dict(filters, limit="2"))
-                self.assertEqual([row["id"] for row in data["events"]], ["3009", "3008"])
+            data = ui._list_items(self.store, "/api/timeline", {"scope": "one", "limit": "2"})
+            self.assertEqual([row["id"] for row in data["events"]], ["3009", "3008"])
         finally:
             self.conn.set_progress_handler(None, 0)

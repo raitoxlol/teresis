@@ -14,6 +14,15 @@ from teresis import MemoryStore, ui
 
 def compare(store, baseline, label, **filters):
     params = dict(page="1", limit="20", offset="0", kind="", q="") | filters
+    if not params.get("scope"):
+        traces = [[], []]
+        try:
+            for api, trace in zip((baseline, ui), traces):
+                store._conn.set_trace_callback(trace.append)
+                api._list_items(store, "/api/timeline", params)
+        finally:
+            store._conn.set_trace_callback(None)
+        assert traces[0] == traces[1], label
     samples = [[], []]
     for repeat in range(10):
         pages = []
@@ -41,7 +50,7 @@ def measure(store, baseline):
     compare(store, baseline, "filtered", kind="fact", q="memory 99")
     conn.execute("UPDATE memories SET scope='other' WHERE rowid % 10=0")
     compare(store, baseline, "mixed global", scope="global")
-    compare(store, baseline, "mixed all")
+    compare(store, baseline, "mixed all", scope="")
     conn.execute("ANALYZE")
     compare(store, baseline, "mixed global analyzed", scope="global")
     conn.execute("UPDATE memories SET superseded_by='1' WHERE id='99998'")
@@ -54,5 +63,5 @@ if __name__ == "__main__":
     baseline = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(baseline)
     with tempfile.TemporaryDirectory() as directory:
-        with MemoryStore(Path(directory) / "studio.db", embedder=None) as store:
+        with MemoryStore(Path(directory) / "studio.db", embedder=None, clock=lambda: 1_700_000_000) as store:
             measure(store, baseline)
