@@ -39,7 +39,8 @@ class StaleExcerptTests(unittest.TestCase):
         cur = self.remember("The Kestrel worker now listens on port 6600.", key="kestrel.port")
         pk = self.packet()
         self.assertEqual(pk.ids, [cur])
-        self.assertNotIn("4400", pk.text)
+        # Match the port as a word. A generated citation ID can contain the same digits.
+        self.assertNotRegex(pk.text, r"\b4400\b")
         dropped = next(d for d in pk.dropped if d.id == old)
         self.assertEqual(dropped.reason, E.STALE)
         self.assertEqual(dropped.via, cur)
@@ -81,7 +82,7 @@ class StaleExcerptTests(unittest.TestCase):
         item = next(it for it in pk.items if it.id == old)
         self.assertIn(S.OMITTED, item.text)
         self.assertIn("dark theme", item.text)
-        self.assertNotIn("4400", pk.text)
+        self.assertNotRegex(pk.text, r"\b4400\b")
         self.assertIn("kestrel.port is 6600", item.detail)
         self.assertIn("kestrel.port is 6600", E.injected_note(item))
 
@@ -95,7 +96,7 @@ class StaleExcerptTests(unittest.TestCase):
         old = self.episode("User: The Kestrel worker listens on port 4400.\nAssistant: Noted, port 4400.")
         cur = self.remember("The Kestrel worker now listens on port 6600.", key="kestrel.port")
         pk = self.packet()
-        self.assertNotIn("4400", pk.text)
+        self.assertNotRegex(pk.text, r"\b4400\b")
         dropped = next(d for d in pk.dropped if d.id == old)
         self.assertEqual((dropped.reason, dropped.via), (E.STALE, cur))
         v = S.check(self.store, self.store.get(old), [SCOPE])
