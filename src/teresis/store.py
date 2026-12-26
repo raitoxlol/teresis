@@ -3932,7 +3932,19 @@ class MemoryStore:
         peak = max(0.0, max(sc for _, sc in cands)) * w.entity_hop
         cutoff = next((count for count in range(2, 65)
                        if peak * (1.0 / math.log2(count)) < top * 0.05), None)
-        if cutoff is not None and len(params) < 500:
+        if cutoff is not None and len(params) < 499 and self._link_explicit and len(found) * cutoff <= 64:
+            # LIMIT 0 skips the readable scan only when every key is common and
+            # no explicit link exists anywhere. Even a hidden link falls back
+            # to the original scan and tie order, in the same SQLite snapshot.
+            sql = ("WITH common AS (SELECT entity_key FROM (SELECT me.entity_key" + scan + " LIMIT 64)"
+                   " GROUP BY entity_key HAVING count(*) >= ?) " + sql +
+                   " AND (me.explicit OR +me.entity_key NOT IN (SELECT entity_key FROM common))"
+                   " LIMIT CASE WHEN (SELECT count(*) FROM common)=?"
+                   " AND EXISTS (SELECT 1 FROM sqlite_master WHERE name='ix_me_explicit')"
+                   " AND NOT EXISTS (SELECT 1 FROM memory_entities WHERE explicit"
+                   " AND entity_key IN (SELECT entity_key FROM common)) THEN 0 ELSE -1 END")
+            params = [*params, cutoff, *params, len(found)]
+        elif cutoff is not None and len(params) < 500:
             sql += (f" AND ({explicit} OR +me.entity_key NOT IN ("
                     "SELECT entity_key FROM (SELECT me.entity_key" + scan + " LIMIT 64)"
                     " GROUP BY entity_key HAVING count(*) >= ?))")
