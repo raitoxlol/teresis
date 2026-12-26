@@ -53,6 +53,9 @@ CREATE TABLE IF NOT EXISTS past_sessions (
     UNIQUE(harness, session_id)
 );
 CREATE INDEX IF NOT EXISTS past_sessions_path ON past_sessions(harness, path);
+CREATE INDEX IF NOT EXISTS past_sessions_recent
+    ON past_sessions(harness, coalesce(ended_at, started_at, mtime) DESC, path)
+    WHERE messages > 0;
 CREATE TABLE IF NOT EXISTS past_messages (
     id INTEGER PRIMARY KEY,
     session INTEGER NOT NULL REFERENCES past_sessions(id) ON DELETE CASCADE,
@@ -974,13 +977,20 @@ def recent(store, *, harness=None, project=None, limit=10, can_read=None) -> lis
     with store._snapshot() as conn:
         if not _installed(conn):
             return []
-        where, params = ["s.messages > 0", "s.harness IN (%s)" % ",".join("?" * len(picked))], list(picked)
+        # Merge one ordered stream per permitted harness so LIMIT can stop
+        # each index walk early. Preserve the old harness/path scan's tie order.
+        query = ("SELECT s.*, coalesce(ended_at, started_at, mtime) AS activity"
+                 " FROM past_sessions s WHERE s.messages > 0 AND s.harness = ?")
+        params = []
         if project:
-            where.append("instr(coalesce(s.project,''), ?) > 0")
-            params.append(project)
+            query += " AND instr(coalesce(s.project,''), ?) > 0"
+        for name in picked:
+            params.append(name)
+            if project:
+                params.append(project)
         rows = conn.execute(
-            f"SELECT s.* FROM past_sessions s WHERE {' AND '.join(where)}"
-            " ORDER BY coalesce(ended_at, started_at, mtime) DESC LIMIT ?",
+            " UNION ALL ".join([query] * len(picked))
+            + " ORDER BY activity DESC, harness, path, id LIMIT ?",
             (*params, limit)).fetchall()
     return [_session_dict(r) for r in rows]
 
