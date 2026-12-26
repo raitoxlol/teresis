@@ -7,11 +7,44 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from teresis import classical, evidence, text as T
+from teresis import classical, evidence, ranking, text as T
 from teresis.store import MemoryStore
 
 
 class IncrementalIndexTests(unittest.TestCase):
+    def test_batched_fields_match_individual_rows_and_reuse_visible_documents(self):
+        rows = [dict(rowid=i, id=str(i), content=f"Running {i} " + ("京都 café" if i % 3 else "plain"),
+                     tags="東京" if i % 4 else "", key="Résumé" if i % 5 else None,
+                     expires_at=123 if i % 7 else None) for i in range(1, 151)]
+        rows[70]["content"] = "界 " * 32768
+        rows[90]["content"] = "…"
+        rows[91]["content"] = "café\0launch"
+        expected, actual = classical.ScopeIndex(), classical.ScopeIndex()
+        shared = {}
+        with ranking._index_tokenizer() as tokenize:
+            for row in rows:
+                expected.update((), [row], tokenize, {})
+            overlap = classical.ScopeIndex()
+            overlap.update((), rows[::7], tokenize, shared)
+            # A changed field invalidates a shared document even at the same rowid.
+            shared[1] = classical.Document("1", ("old", "", ""), (["old"], (), ()))
+            calls = []
+
+            def batch(texts):
+                calls.append(len(texts))
+                return tokenize(texts)
+
+            actual.update((), iter(rows), batch, shared)
+        self.assertLess(len(calls), 10)
+        self.assertIs(actual.docs[8], overlap.docs[8])
+        self.assertEqual(list(actual.docs), list(expected.docs))
+        self.assertEqual(actual.expiries, expected.expiries)
+        self.assertEqual(actual.sum_dl, expected.sum_dl)
+        self.assertEqual(actual.postings, expected.postings)
+        for rid, doc in actual.docs.items():
+            self.assertEqual(doc.top, expected.docs[rid].top)
+            self.assertEqual(doc.fields, expected.docs[rid].fields)
+
     def test_sparse_cosine_matches_full_norms_after_changes_and_dense_queries(self):
         def row(rid, content):
             return dict(rowid=rid, id=str(rid), content=content, tags="tag", key="", expires_at=None)

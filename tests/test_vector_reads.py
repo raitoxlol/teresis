@@ -27,8 +27,11 @@ class VectorReads(unittest.TestCase):
         self.path = Path(tmp.name) / "memory.db"
         self.model = LocalVectors()
         self.now = 1_800_000_000
+        # Give the embedding worker room to run on busy CI hosts. Timeout
+        # fallback is covered separately in test_hybrid_retrieval.
         self.store = MemoryStore(self.path, embedder=self.model, reranker=None, clock=lambda: self.now,
-                                 weights=Weights(fts=0, trigram=0, vector=1, min_cosine=0.1, entity_hop=0))
+                                 weights=Weights(fts=0, trigram=0, vector=1, min_cosine=0.1, entity_hop=0,
+                                                 vector_deadline_ms=500))
         self.addCleanup(self.store.close)
 
     def put(self, mid, vector, scope=SCOPE, **extra):
