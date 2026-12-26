@@ -189,7 +189,7 @@ class IncrementalIndexTests(unittest.TestCase):
         active, params = self.s._active_sql()
         where, params = active + " AND m.scope=?", [*params, "project/a"]
         with self.s._snapshot():
-            idx = self.s._get_scope_index(where, params)
+            idx, _ = self.s._get_scope_index(where, params)
             for text in ("gReenHOuse misst", "abctray trays", "pot3log", "greenhôuse", "québec café ķelvin"):
                 tq = T.trigram_query(text, max_grams=24)
                 grams = tq.split(" OR ")
@@ -202,7 +202,9 @@ class IncrementalIndexTests(unittest.TestCase):
                     expected = [(mid, score) for mid, score in scores if score >= threshold]
                     with patch.object(self.s.w, "min_trigram_overlap", threshold):
                         actual = self.s._trigram_scores(tq, idx, where, params, 30)
+                        unindexed = self.s._trigram_scores(tq, None, where, params, 30)
                     self.assertEqual(list(actual.items()), expected[:30], (text, threshold))
+                    self.assertEqual(list(unindexed.items()), expected[:30], (text, threshold))
 
     def test_sparse_trigram_lookup_seeks_a_range_and_filters_its_hits(self):
         self.s.import_([{"id": str(i), "scope": "project/a" if i % 2 else "project/b",
@@ -232,7 +234,7 @@ class IncrementalIndexTests(unittest.TestCase):
             self.s.remember(f"orchid supply {i}", key=f"k{i}")
         active, params = self.s._active_sql()
         with self.s._snapshot():
-            idx = self.s._get_scope_index(active, params)
+            idx, _ = self.s._get_scope_index(active, params)
             for doc in idx.docs.values():
                 doc.ascii_lower = Counted(doc.ascii_lower)
             tq = T.trigram_query("abcdefghij")
@@ -246,7 +248,7 @@ class IncrementalIndexTests(unittest.TestCase):
                         "id": f"r{i}", "scope": "user", "created_at": 100} for i in range(1024))
         active, params = self.s._active_sql()
         with self.s._snapshot():
-            idx = self.s._get_scope_index(active, params)
+            idx, _ = self.s._get_scope_index(active, params)
             query = "greenhouse tray basil"
 
             def rank(limit):
