@@ -2,6 +2,8 @@
 
 #include "store.h"
 #include <algorithm>
+#include <array>
+#include <mutex>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -45,6 +47,18 @@ public:
         std::size_t depth = 0;
         bool exact = false;
     };
+private:
+    struct Ranking {
+        std::size_t node = 0;
+        Id branch = 0;
+        Revision at = 0;
+        std::size_t limit = 0;
+        std::vector<Hint> hints;
+    };
+    mutable std::mutex rankings_mutex_;
+    mutable std::array<Ranking, 64> rankings_;
+
+public:
     template<class Key>
     void learn(Revision revision, std::vector<Id> members, Key key) {
         auto index = events_.size();
@@ -66,24 +80,34 @@ public:
 
     template<class Visible, class Live>
     std::vector<Hint> predict(const std::string& key, Id cue, std::size_t k,
-                              Visible visible, Live live) const {
+                              Id branch, Revision at, Visible visible, Live live) const {
         std::vector<Hint> result;
         if (!k) return result;
         std::unordered_set<Id> emitted;
-        auto fill = [&](const Stream& stream, std::size_t depth, bool exact) {
-            std::unordered_map<Id, Hint> scores;
+        auto rank = [&](const Stream& stream, std::size_t depth, bool exact, std::size_t limit) {
+            // Accumulate directly in the heap's storage. Only positions go
+            // in the hash table, avoiding a second copy of every candidate.
+            std::vector<Hint> ranked;
+            std::unordered_map<Id, std::size_t> positions;
+            if (!exact) {
+                const auto count = depth ? std::min(stream.size(), exact_.size()) : exact_.size();
+                positions.reserve(count);
+                ranked.reserve(count);
+            }
             double age = 0;
             for (auto i = stream.rbegin(); i != stream.rend(); ++i) {
                 const auto& e = events_[*i];
                 if (!visible(e.revision)) continue;
                 ++age;
                 const auto& group = e.members;
-                const auto others = group.size() - (std::find(group.begin(), group.end(), cue) != group.end());
+                const auto others = group.size() - exact;
                 if (!others) continue;
                 const double share = 1 / (age * others);
                 for (auto id : group) {
-                    if (id == cue || emitted.contains(id)) continue;
-                    auto& h = scores.try_emplace(id, Hint{id, 0, e.revision, 0, depth, exact}).first->second;
+                    if (exact && id == cue) continue;
+                    auto [pos, added] = positions.try_emplace(id, ranked.size());
+                    if (added) ranked.push_back({id, 0, e.revision, 0, depth, exact});
+                    auto& h = ranked[pos->second];
                     h.weight += share;
                     ++h.support;
                 }
@@ -91,23 +115,43 @@ public:
             // Checking a live identity crosses the branch history and the
             // visibility bitmap. Only resolve candidates as the heap emits
             // them. A tombstone consumes no slot and never changes a vote.
-            std::vector<Hint> ranked;
-            ranked.reserve(scores.size());
-            for (auto& [id, h] : scores) ranked.push_back(h);
             auto lower = [](const Hint& a, const Hint& b) {
                 if (a.weight != b.weight) return a.weight < b.weight;
                 if (a.latest != b.latest) return a.latest < b.latest;
                 return a.identity > b.identity;
             };
             std::make_heap(ranked.begin(), ranked.end(), lower);
-            while (!ranked.empty() && result.size() < k) {
+            std::vector<Hint> best;
+            while (!ranked.empty() && best.size() < limit) {
                 auto top = ranked.front();
                 std::pop_heap(ranked.begin(), ranked.end(), lower);
                 ranked.pop_back();
                 if (!live(top.identity)) continue;
-                result.push_back(top);
-                emitted.insert(top.identity);
+                best.push_back(top);
             }
+            return best;
+        };
+        // We reach a scope only after exhausting every live exact companion.
+        // Any vote whose divisor depends on the cue therefore goes to a key
+        // we'll skip. Rank the scope once for all cues in this branch snapshot.
+        // The first k+1 live candidates cover k slots even after skipping the
+        // cue and every result already emitted by a narrower scope.
+        auto scoped = [&](std::size_t node, std::size_t depth) {
+            const auto limit = k < exact_.size() ? k + 1 : k;
+            const auto& stream = scopes_[node].events;
+            if (k > 32) return rank(stream, depth, false, limit);
+            auto& slot = rankings_[node % rankings_.size()];
+            {
+                std::lock_guard lock(rankings_mutex_);
+                if (slot.node == node && slot.branch == branch && slot.at == at && slot.limit >= limit)
+                    return slot.hints;
+            }
+            auto hints = rank(stream, depth, false, limit);
+            {
+                std::lock_guard lock(rankings_mutex_);
+                slot = {node, branch, at, limit, hints};
+            }
+            return hints;
         };
         std::vector<std::size_t> path{0};
         walk(key, [&](const std::string& part) {
@@ -117,9 +161,17 @@ public:
             path.push_back(it->second);
             return true;
         });
-        if (auto it = exact_.find(cue); it != exact_.end()) fill(it->second, path.size()-1, true);
+        if (auto it = exact_.find(cue); it != exact_.end()) {
+            result = rank(it->second, path.size()-1, true, k);
+            if (result.size() == k) return result;
+            for (const auto& h : result) emitted.insert(h.identity);
+        }
         while (!path.empty() && result.size() < k) {
-            fill(scopes_[path.back()].events, path.size()-1, false);
+            for (const auto& h : scoped(path.back(), path.size()-1)) {
+                if (h.identity == cue || !emitted.insert(h.identity).second) continue;
+                result.push_back(h);
+                if (result.size() == k) break;
+            }
             path.pop_back();
         }
         return result;
