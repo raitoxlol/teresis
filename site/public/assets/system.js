@@ -55,8 +55,7 @@
       the page runs itself) gets none;
     * sets <html data-ready="1"> when all of it is drawn (shoot.mjs and consistency.mjs wait for it).
   - page tone: <html data-tone="dark|light"> from the palette's base (a dark footer stays dark).
-  - pictures: lazy images are fetched once the page has loaded, so no photograph shows as an empty
-    frame; one that fails to load is outlined in red and counted (<html data-broken>).
+  - pictures: images that fail to load are outlined in red and counted (<html data-broken>).
   - guards: a [bracketed placeholder], a "(sample)" tag, a line that explains or apologises ("Names
     and figures on this page are examples") or a printed .example address gets a red dashed outline
     and <html data-placeholders="n">; an effect id in more than two sections sets <html data-fx-repeat>.
@@ -73,12 +72,20 @@ function nav() {
   const nav = document.querySelector('.nav');
   if (!nav) return;
   const toggle = nav.querySelector('.nav__toggle');
+  const behind = document.querySelectorAll('main, footer');
   const bars = '<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
   const cross = '<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M4 4l10 10M14 4L4 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
   const setOpen = open => {
+    if (nav.classList.contains('is-open') === open) return;
     nav.classList.toggle('is-open', open);
     document.body.classList.toggle('nav-locked', open);
-    if (toggle) { toggle.setAttribute('aria-expanded', String(open)); toggle.innerHTML = open ? cross : bars; }
+    behind.forEach(el => { el.inert = open; });
+    if (toggle) {
+      toggle.setAttribute('aria-expanded', String(open));
+      toggle.setAttribute('aria-label', open ? 'Close menu' : 'Menu');
+      toggle.innerHTML = open ? cross : bars;
+    }
+    if (open) nav.querySelector('.nav__link')?.focus();
   };
   toggle?.addEventListener('click', () => setOpen(!nav.classList.contains('is-open')));
   nav.querySelectorAll('.nav__item').forEach(item => {
@@ -103,7 +110,7 @@ function nav() {
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;
     if (nav.classList.contains('is-open')) { setOpen(false); toggle?.focus(); return; }
-    if (nav.contains(document.activeElement)) document.activeElement.blur();
+    if (nav.querySelector('.nav__menu:focus-within')) document.activeElement.blur();
   });
   // a tap on any link in the open sheet closes it (a top-level word, a menu link, an action, an
   // in-page #anchor alike), so the page it leads to is never left under the sheet
@@ -277,29 +284,42 @@ function forms() {
       err.hidden = false;
       return false;
     };
-    fields.forEach(el => el.addEventListener(el.matches('select') ? 'change' : 'input', () => { if (el.getAttribute('aria-invalid') === 'true') check(el); }));
+    let sending = false;
+    let edited = false;
+    fields.forEach(el => el.addEventListener(el.matches('select') ? 'change' : 'input', () => {
+      if (sending) edited = true;
+      else say('');
+      if (el.getAttribute('aria-invalid') === 'true') check(el);
+    }));
     form.addEventListener('submit', async e => {
+      if (sending) { e.preventDefault(); return; }
       const bad = fields.filter(el => !check(el));
       if (bad.length) {
         e.preventDefault();
-        say(form.dataset.fix ? form.dataset.fix.replace('{n}', bad.length) : bad.length === 1 ? '1 field to fix.' : `${bad.length} fields to fix.`);
+        if (bad.length > 1 || form.dataset.fix) say(form.dataset.fix?.replace('{n}', bad.length) || `${bad.length} fields to fix.`);
         bad[0].focus();
+        bad[0].scrollIntoView({block: 'nearest'});
         return;
       }
       say('');
       const endpoint = (form.dataset.endpoint || '').trim();
       if (!/^https?:\/\//.test(endpoint) && !endpoint.startsWith('/')) return;
       e.preventDefault();
+      sending = true;
+      edited = false;
       const button = form.querySelector('[type="submit"]');
       const wait = setTimeout(() => say(form.dataset.sending || 'Sending'), 300);
       if (button) { button.disabled = true; button.setAttribute('aria-busy', 'true'); }
       try {
         const res = await fetch(endpoint, { method: 'POST', body: new FormData(form), headers: { Accept: 'application/json' } });
         if (!res.ok) throw new Error(String(res.status));
-        clearTimeout(wait); form.reset(); say(form.dataset.sent || 'Sent.');
+        if (!edited) form.reset();
+        say(edited ? form.dataset.edited || 'Sent. Your latest edits are still here.' : form.dataset.sent || 'Sent.');
       } catch {
-        clearTimeout(wait); say(form.dataset.failed || 'Not sent: the connection failed. Your words are still here; try again.');
+        say(form.dataset.failed || 'Couldn’t send. Check your connection and try again.');
       } finally {
+        clearTimeout(wait);
+        sending = false;
         if (button) { button.disabled = false; button.removeAttribute('aria-busy'); }
       }
     });
@@ -515,10 +535,7 @@ function tone() {
   document.documentElement.dataset.tone = L < 0.18 ? 'dark' : 'light';
 }
 
-/* ------------------------------------------------------------------ pictures always draw
-   A photograph never shows as an empty frame: once the page has loaded, every lazy image is fetched
-   (so one far down the page is there when a visitor or a screenshot reaches it), and one that fails
-   to load is outlined in red and counted (<html data-broken="n">), like a placeholder. */
+/* Count broken pictures when they load, including images the browser defers until near the viewport. */
 function pictures() {
   const html = document.documentElement;
   let broken = 0;
@@ -534,10 +551,6 @@ function pictures() {
     if (img.complete && img.getAttribute('src') && !img.naturalWidth) img.decode().catch(() => fail(img));
     else img.addEventListener('error', () => fail(img), { once: true });
   });
-  const eager = () => document.querySelectorAll('img[loading="lazy"]').forEach(img => { img.loading = 'eager'; });
-  const idle = window.requestIdleCallback || (f => setTimeout(f, 200));
-  if (document.readyState === 'complete') idle(eager);
-  else window.addEventListener('load', () => idle(eager), { once: true });
 }
 
 /* ------------------------------------------------------------------ guards

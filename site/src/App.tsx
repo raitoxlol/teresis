@@ -18,7 +18,7 @@ function Opening({winter, switchSeason}: {winter: boolean; switchSeason: () => v
         <em className="opening__word"><span>remembers.</span></em>
       </h1>
       <div className="opening__side">
-        <p>Teresis keeps your preferences, corrections and decisions in a SQLite file on your machine.</p>
+        <p>Teresis saves your preferences, corrections and decisions in one local SQLite file.</p>
         <div className="btn-row">
           <a className="btn btn--primary" href="#install">Install Teresis</a>
           <a className="btn btn--secondary" href="#release">New in {RELEASE.version.slice(1)}</a>
@@ -93,13 +93,19 @@ function Shared({winter}: {winter: boolean}) {
   );
 }
 
+const PRACTICE = `${UVX} ui --demo`;
+
 function Studio() {
   return (
     <section className="section studio" id="studio" aria-labelledby="studio-title">
       <div className="wrap">
         <div className="scene__say">
           <h2 id="studio-title">Read what your agents <em>wrote down.</em></h2>
-          <p>Teresis Studio runs in your browser, on your machine. Open the source of a note and fix what’s wrong. Try a practice project with <code className="nowrap">teresis ui --demo</code>.</p>
+          <p>Teresis Studio runs locally in your browser. Check a note’s source and fix mistakes. Try a practice project with uv.</p>
+          <div className="studio__command">
+            <code>{PRACTICE}</code>
+            <CopyButton text={PRACTICE} label="Copy the Studio practice command" />
+          </div>
         </div>
         <picture className="studio__shot">
           <source media="(max-width: 700px)" srcSet={`${BASE}studio/studio-phone.webp`} width="960" height="731" />
@@ -113,21 +119,27 @@ function Studio() {
 
 function Release({winter}: {winter: boolean}) {
   const film = useRef<HTMLVideoElement>(null);
+  // Defer the poster as well as the film when the browser supports it.
+  const filmLoading = {loading: 'lazy', preload: 'none'} as const;
   const [started, setStarted] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [interactive, setInteractive] = useState(false);
   useEffect(() => setInteractive(true), []);
+  useEffect(() => {
+    if (started) film.current?.focus({preventScroll: true});
+  }, [started]);
   return (
     <section id="release" className="section" aria-labelledby="release-title">
       <div className="wrap">
         <div className="release-film">
-          <video ref={film} controls={!interactive || started} playsInline preload="none" width="1920" height="1080" aria-label="Teresis 0.7 in 33 seconds" onPlay={() => setStarted(true)}
+          <video ref={film} controls={!interactive || started} playsInline {...filmLoading} width="1920" height="1080"
+            aria-label="Teresis 0.7 in 33 seconds" onPlay={() => setStarted(true)} onError={() => setFailed(true)}
             poster={`${BASE}release/${winter ? 'winter-' : ''}north-pier.webp`} src={`${BASE}release/teresis-0.7.0.mp4`}>
             <track kind="captions" srcLang="en" label="English" src={`${BASE}release/teresis-0.7.0.vtt`} />
           </video>
           {interactive && !started && (
             <button className="btn btn--primary film-play" type="button" onClick={() => {
               setStarted(true);
-              film.current?.focus();
               film.current?.play().catch(() => {/* The native controls are visible now. */});
             }}>
               <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1.5l9 5.5-9 5.5z" fill="currentColor" /></svg>
@@ -135,6 +147,7 @@ function Release({winter}: {winter: boolean}) {
             </button>
           )}
         </div>
+        {failed && <p className="film-error" role="alert">The film couldn’t load. <a className="link" href="#transcript">Read the transcript</a></p>}
         <div className="release-copy">
           <h2 id="release-title">Checkpoints for <em>project memory.</em></h2>
           <div>
@@ -144,9 +157,9 @@ function Release({winter}: {winter: boolean}) {
               <a className="link" href={RELEASE.url}>Release notes for {RELEASE.version.slice(1)}</a>
               <a className="link" href={`${BASE}release/teresis-0.7.0.mp4`} download>Download the film</a>
             </div>
-            <details className="fold">
+            <details className="fold" open={failed}>
               <summary>Film transcript</summary>
-              <p>Friday or Saturday? In Studio, compare the Atlas project with its saved checkpoint. One meeting changed. Ask “Where do we meet?” and open the cited record. Friday at 9 am was replaced by Saturday at 10 am at North Pier.</p>
+              <p id="transcript">Friday or Saturday? In Studio, compare the Atlas project with its saved checkpoint. One meeting changed. Ask “Where do we meet?” and open the cited record. Friday at 9 am was replaced by Saturday at 10 am at North Pier.</p>
               <p>On 20,000 synthetic records, the same seven timeline results took 38.10 ms in 0.6.5 and 0.41 ms in 0.7.0. These are medians of seven runs.</p>
             </details>
           </div>
@@ -166,7 +179,7 @@ function Proof() {
     <section className="section proof" id="benchmarks" aria-labelledby="proof-title">
       <div className="wrap">
         <div className="proof__say">
-          <h2 id="proof-title">Finds the note <em>without a model.</em></h2>
+          <h2 id="proof-title">Find a note <em>without a model.</em></h2>
           <p>Teresis found a supporting passage in its top five results for 69.3% of 1,536 LoCoMo questions, using no model.</p>
           <a className="link" href={`${BASE}benchmarks`}>See every result</a>
         </div>
@@ -253,7 +266,7 @@ function Install({winter}: {winter: boolean}) {
   const commands = {
     'Hermes Agent': [INSTALL, `teresis hermes install --activate --profile default${skipTurns ? ' --no-capture-turns' : ''}`, 'hermes --profile default memory status'],
     'MCP clients': [INSTALL, SETUP_MCP, 'teresis doctor --proof'],
-    'Try with uv': [`${UVX} ui --demo`],
+    'Try with uv': [PRACTICE],
   }[method];
 
   return (
@@ -270,18 +283,33 @@ function Install({winter}: {winter: boolean}) {
             <div className="terminal__bar">
               <div className="methods" role="group" aria-label="Installation method">
                 {METHODS.map((name) => (
-                  <button key={name} type="button" onClick={() => setMethod(name)} aria-pressed={name === method}>{name}</button>
+                  <button key={name} type="button" onClick={() => setMethod(name)} aria-pressed={name === method} aria-label={name}>
+                    {name === 'Hermes Agent' ? <>Hermes<span> Agent</span></> : name}
+                  </button>
                 ))}
               </div>
-              <CopyButton key={commands.join()} text={commands.join('\n')} label="Copy the install commands" />
+              <div className="terminal__tools">
+                <noscript>Hermes Agent</noscript>
+                <span>{commands.length === 1 ? '1 command' : `${commands.length} commands`}</span>
+                <CopyButton key={commands.join()} text={commands.join('\n')} label="Copy the install commands" />
+              </div>
             </div>
-            <pre aria-live="polite"><code>{commands.map((line) => <span key={line}>{line.split(' ').map((word, index) => <Fragment key={index}>{index > 0 && ' '}<span>{word}</span></Fragment>)}</span>)}</code></pre>
-            {method === 'Hermes Agent' && interactive && (
-              <label className="capture">
-                <input type="checkbox" checked={skipTurns} onChange={(event) => setSkipTurns(event.target.checked)} />
-                Turn off conversation capture
-              </label>
-            )}
+            <div className="terminal__steps" aria-live="polite" aria-atomic="true">
+              <pre><code>{commands.map((line) => <span key={line}>{line.split(' ').map((word, index) => <Fragment key={index}>{index > 0 && ' '}<span>{word}</span></Fragment>)}</span>)}</code></pre>
+              {method === 'Try with uv' && (
+                <p>In the Atlas practice project, ask “Where do we meet?” Open the source to see how the plan changed.</p>
+              )}
+            </div>
+            <div className="terminal__footer">
+              {method === 'Hermes Agent' ? (
+                <label className="capture">
+                  <input type="checkbox" checked={skipTurns} disabled={!interactive} onChange={(event) => setSkipTurns(event.target.checked)} />
+                  Turn off conversation capture
+                </label>
+              ) : method === 'MCP clients' ? (
+                <p>Restart the clients after setup.</p>
+              ) : <p>Your own database stays closed.</p>}
+            </div>
           </div>
       </div>
     </section>
@@ -292,9 +320,9 @@ function Install({winter}: {winter: boolean}) {
               <p>A fresh install saves conversations locally by default.{!interactive && <> To stop future capture, add <code>--no-capture-turns</code> to the second command.</>}</p>
             </>
           ) : method === 'MCP clients' ? (
-            <p>Use uv to install the CLI and connect Claude Code, Codex and Cursor on this machine. Restart the clients, then <a className="link" href={`${BASE}claude-code-codex-shared-memory`}>test a shared fact</a>.</p>
+            <p>Use <a className="link" href="https://docs.astral.sh/uv/">uv</a> to connect Claude Code, Codex and Cursor on this machine. Then <a className="link" href={`${BASE}claude-code-codex-shared-memory`}>test a shared fact</a>.</p>
           ) : (
-            <p>Run Studio with uv in a temporary practice project. Your own database stays closed.</p>
+            <p>Run Studio with <a className="link" href="https://docs.astral.sh/uv/">uv</a> in a temporary project. Practice changes disappear when you stop Studio.</p>
           )}
           <p>Using a Python virtual environment? Run <code className="nowrap">{PIP_INSTALL}</code>. <a className="link" href={RELEASE.pypi}>View Teresis on PyPI</a></p>
     </div>

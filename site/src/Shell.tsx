@@ -1,6 +1,6 @@
 // The header, footer and small parts every page shares.
 import {useEffect, useRef, useState} from 'react';
-import {ANSWERS} from './answers';
+import {GUIDES} from './guideLinks';
 import {GITHUB, GUIDE, RESULTS_URL} from './data';
 
 export const BASE = import.meta.env.BASE_URL;
@@ -23,6 +23,7 @@ export function Inline({text}: {text: string}) {
 
 export function CopyButton({text, label = 'Copy commands'}: {text: string; label?: string}) {
   const [copied, setCopied] = useState(false);
+  const manual = useRef<HTMLDialogElement>(null);
   const timer = useRef<number | undefined>(undefined);
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -31,25 +32,42 @@ export function CopyButton({text, label = 'Copy commands'}: {text: string; label
     try {
       await navigator.clipboard.writeText(text);
     } catch {
-      const area = document.createElement('textarea');
-      area.value = text;
-      area.style.position = 'fixed';
-      area.style.opacity = '0';
-      document.body.append(area);
-      area.select();
-      document.execCommand('copy');
-      area.remove();
+      const dialog = manual.current;
+      if (!dialog) return;
+      setCopied(false);
+      dialog.showModal();
+      const field = dialog.querySelector('textarea')!;
+      field.focus();
+      field.select();
+      // Older browsers may still support copying the selection.
+      try {
+        if (navigator.clipboard || !document.execCommand('copy')) return;
+      } catch {
+        return;
+      }
+      dialog.close();
     }
+    if (!manual.current) return;
     setCopied(true);
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => setCopied(false), 1600);
   }
 
   return (
-    <button className="btn btn--secondary copy-button" type="button" onClick={copy} aria-label={label}>
-      {copied ? 'Copied' : 'Copy'}
-      <span className="sr-only" aria-live="polite">{copied ? 'Copied to clipboard.' : ''}</span>
-    </button>
+    <>
+      <button className="btn btn--secondary copy-button" type="button" onClick={copy} aria-label={copied ? 'Copied' : label}>
+        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
+          {copied ? <path d="m3 10 5 5 9-10" /> : <><rect x="7" y="7" width="10" height="11" rx="2" /><path d="M4 13H3a1 1 0 0 1-1-1V4a2 2 0 0 1 2-2h8a1 1 0 0 1 1 1v1" /></>}
+        </svg>
+        {copied ? 'Copied' : 'Copy'}
+      </button>
+      <span className="sr-only" role="status">{copied ? 'Copied to clipboard.' : ''}</span>
+      <dialog ref={manual} className="copy-dialog" aria-label={label}>
+        <p>Clipboard access is unavailable. Copy the selected text below.</p>
+        <textarea aria-label={label} readOnly rows={text.includes('\n') ? 7 : 2} value={text} />
+        <button className="btn btn--primary" type="button" onClick={() => manual.current?.close()}>Close</button>
+      </dialog>
+    </>
   );
 }
 
@@ -67,7 +85,7 @@ export function SiteNav({home = false, current}: {home?: boolean; current?: NavP
         <a className="nav__logo" href={home ? '#top' : HOME} aria-label="Teresis home">
           <img src={`${BASE}logos/teresis-lockup.svg`} alt="Teresis" width="108" height="28" />
         </a>
-        <nav className="nav__links" aria-label="Main">
+        <nav className="nav__links" id="site-navigation" aria-label="Main">
           <div className="nav__item"><a className="nav__link" href={to('how')}>Demo</a></div>
           <div className="nav__item"><a className="nav__link" {...page('benchmarks')}>Benchmarks</a></div>
           <div className="nav__item"><a className="nav__link" {...page('compare')}>Compare</a></div>
@@ -80,7 +98,7 @@ export function SiteNav({home = false, current}: {home?: boolean; current?: NavP
           </a></div>
         </nav>
         <div className="nav__actions"><a className="btn btn--primary" href={to('install')}>Install Teresis</a></div>
-        <button className="nav__toggle" type="button" aria-expanded="false" aria-label="Menu">
+        <button className="nav__toggle" type="button" aria-controls="site-navigation" aria-expanded="false" aria-label="Menu">
           <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
         </button>
       </div>
@@ -92,19 +110,22 @@ export function SiteNav({home = false, current}: {home?: boolean; current?: NavP
 
 export function FooterLinks({home = false}: {home?: boolean}) {
   const to = (hash: string) => (home ? `#${hash}` : `${HOME}#${hash}`);
+  const waitlist = `${BASE}api/waitlist`;
   return (
     <div className="foot">
       <div className="grid">
         <div className="foot__news span-4">
           <img loading="lazy" src={`${BASE}logos/teresis-lockup-white.svg`} alt="Teresis" width="108" height="28" />
-          <form className="form" data-endpoint={`${BASE}api/waitlist`} data-sent="You are subscribed to release notes." noValidate>
+          <form className="form" data-endpoint={waitlist} action={waitlist} method="post" data-sent="You are subscribed to release notes."
+            data-edited="The previous address is subscribed. Submit again to add this one."
+            data-failed="Couldn’t subscribe. Check your connection and try again.">
             <div className="field field--full">
               <label htmlFor="rn-email">Email for release notes</label>
               <div className="foot__row">
                 <input id="rn-email" name="email" type="email" required autoComplete="email" inputMode="email" aria-describedby="rn-email-err" />
                 <button className="btn btn--secondary" type="submit">Subscribe</button>
               </div>
-              <p className="field__error" id="rn-email-err" hidden>Write an email address with an @.</p>
+              <p className="field__error" role="alert" id="rn-email-err" hidden>Enter a valid email address.</p>
             </div>
             <p className="form__status" role="status" data-form-status />
           </form>
@@ -122,7 +143,7 @@ export function FooterLinks({home = false}: {home?: boolean}) {
           <h3>Guides</h3>
           <a href={`${BASE}vs-mem0`}>Teresis vs Mem0</a>
           <a href={`${BASE}alternatives`}>Local memory alternatives</a>
-          {ANSWERS.map((page) => <a href={`${BASE}${page.slug}`} key={page.slug}>{page.label}</a>)}
+          {Object.values(GUIDES).map((page) => <a href={`${BASE}${page.slug}`} key={page.slug}>{page.label}</a>)}
         </div>
         <div className="foot__col span-2">
           <h3>Source</h3>

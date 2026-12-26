@@ -1,4 +1,4 @@
-import {useEffect, useState, type FormEvent} from 'react';
+import {useEffect, useRef, useState, type FormEvent} from 'react';
 import {artBase, BASE} from './Shell';
 
 const FACT_KEY = 'teresis.fact.v2';
@@ -11,6 +11,8 @@ export function MemoryDemo({winter}: {winter: boolean}) {
   const [draft, setDraft] = useState('');
   const [history, setHistory] = useState(false);
   const [error, setError] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  const example = fact === 'Coffee, please.' ? 'Tea with lemon.' : 'Coffee, please.';
 
   useEffect(() => {
     try {
@@ -43,8 +45,8 @@ export function MemoryDemo({winter}: {winter: boolean}) {
     event.preventDefault();
     const next = draft.replace(/\s+/g, ' ').trim();
     if (!next || next === fact) {
-      setError(next ? 'That’s already the current note. Try a change.' : 'Write a note for Hermes first.');
-      event.currentTarget.querySelector('input')?.focus();
+      setError(next ? 'That’s the current note. Try a change.' : 'Write a note or use the example.');
+      input.current?.focus();
       return;
     }
     update(next);
@@ -59,7 +61,10 @@ export function MemoryDemo({winter}: {winter: boolean}) {
       <div className="wrap">
         <div className="scene__say">
           <h2 id="how-title">Change your <em>mind.</em></h2>
-          <p>Write a new note. Hermes gets the latest one, and the old one stays in history.</p>
+          <p>
+            <span className="share__prompt">Save a new note and compare both replies. This demo stays in your browser.</span>
+            <noscript>Hermes uses your latest note. The earlier note stays in history.</noscript>
+          </p>
         </div>
           <div className="memory ui planted" data-visual>
             <div className="memory__pane">
@@ -73,14 +78,22 @@ export function MemoryDemo({winter}: {winter: boolean}) {
                 <div className="ledger__now" key={`now ${fact}`}><dt>current</dt><dd>{fact}</dd></div>
               </dl>
               <form className="share__form" onSubmit={tell}>
-                <label htmlFor="share-fact">Your new note</label>
+                <div className="share__label">
+                  <label htmlFor="share-fact">Your new note</label>
+                  {draft.trim() ? <span>{draft.length} / 60</span> : (
+                    <button type="button" onClick={() => {
+                      setError('');
+                      setDraft(example);
+                      input.current?.focus();
+                    }}>Use example</button>
+                  )}
+                </div>
                 <div>
-                  <input id="share-fact" value={draft} onChange={(event) => {setDraft(event.target.value); setError('');}}
-                    placeholder="Coffee, please." maxLength={60} autoComplete="off" aria-invalid={!!error} aria-describedby="note-error" />
+                  <input id="share-fact" ref={input} value={draft} onChange={(event) => {setDraft(event.target.value); setError('');}}
+                    placeholder={example} maxLength={60} autoComplete="off" aria-invalid={!!error} aria-describedby="note-error" />
                   <button className="btn btn--primary" type="submit">Save note</button>
                 </div>
                 <p id="note-error" role="alert">{error}</p>
-                <p className="sr-only" role="status">Current note: {fact}</p>
               </form>
             </div>
             <div className="memory__pane">
@@ -93,9 +106,10 @@ export function MemoryDemo({winter}: {winter: boolean}) {
                 <p className="bubble bubble--you">{history ? 'What did my note say before?' : 'What does my note say?'}</p>
                 <p className="bubble" key={history ? previous : fact}>“{history ? previous : fact}”</p>
               </div>
-              <button type="button" className="btn btn--secondary" onClick={() => setHistory(!history)}>
-                {history ? 'Recall current note' : 'Recall previous note'}
-              </button>
+              <div className="versions" role="group" aria-label="Recall a note">
+                <button type="button" aria-pressed={!history} onClick={() => setHistory(false)}>Current note</button>
+                <button type="button" aria-pressed={history} onClick={() => setHistory(true)}>Previous note</button>
+              </div>
             </div>
           </div>
       </div>
