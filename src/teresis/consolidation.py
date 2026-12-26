@@ -140,8 +140,11 @@ def expand(store, scored, where, params, explain):
     paths = {}
     edges = {}
     with store._snapshot() as c:
+        # Look up at most five IDs first. Without ANALYZE, SQLite can otherwise
+        # scan the entire scope to check which anchors are visible.
         anchors = {row[0] for row in c.execute(
-            f"SELECT m.id FROM memories m WHERE m.id IN ({','.join('?' * len(head))}) AND {where}",
+            f"WITH head(id) AS (VALUES {','.join('(?)' for _ in head)}) "
+            f"SELECT m.id FROM head CROSS JOIN memories m ON m.id=head.id WHERE {where}",
             [*(m.id for m in head), *params],
         )}
 
