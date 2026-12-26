@@ -13,6 +13,39 @@ class RetrievalCost(unittest.TestCase):
         self.store = MemoryStore(":memory:", embedder=None, reranker=None, clock=lambda: 1000)
         self.addCleanup(self.store.close)
 
+    def test_fallback_miss_does_not_probe_fts_per_visible_row(self):
+        s = self.store
+        s.import_({"id": str(i), "scope": "p", "content": f"note {i}",
+                   "created_at": 1} for i in range(1000))
+        # A write transaction uses the same SQL fallback as oversized scopes.
+        with s.transaction() as db:
+            db.set_progress_handler(lambda: 1, 5000)
+            try:
+                self.assertEqual(s.recall("qx", scope="p", inherit=False, touch=False), [])
+            finally:
+                db.set_progress_handler(None, 0)
+
+    def test_fallback_hidden_hits_do_not_change_visible_ties(self):
+        s = self.store
+        s.import_([{"id": mid, "scope": "p", "content": "qx " + word, "created_at": 1}
+                   for mid, word in (("z", "one"), ("a", "two"))])
+
+        def hits():
+            rows = s.recall("qx", scope="p", inherit=False, touch=False, explain=True)
+            return [(m.id, m.score, m.why) for m in rows]
+
+        expected = hits()
+        self.assertEqual([r[0] for r in expected], ["z", "a"])
+        self.assertEqual(expected[0][1], expected[1][1])
+        # Cross the probe boundary with hidden matches, including an expired row.
+        s.import_({"id": str(i), "scope": "q" if i else "p", "content": f"qx {i}",
+                   "created_at": 1, "expires_at": 10 if not i else None} for i in range(14))
+        self.assertEqual(hits(), expected)
+        s.remember("qx extra", scope="q")
+        self.assertEqual(hits(), expected)
+        s._conn.execute("ANALYZE")
+        self.assertEqual(hits(), expected)
+
     def test_standing_reads_only_pins_and_keyed_user_rows(self):
         s = self.store
         s.import_({"id": str(i), "scope": "p", "content": f"note {i}",
@@ -32,6 +65,27 @@ class RetrievalCost(unittest.TestCase):
                     s._conn.set_progress_handler(None, 0)
                 self.assertEqual([m.id for m in rows], [*sorted([pin.id, shared.id]), user.id])
 
+    def test_question_replies_do_not_scan_the_scope(self):
+        s = self.store
+        s.import_({"id": str(i), "scope": "p", "kind": "episode", "created_at": i,
+                   "content": f"Question {i}?" if i in (997, 999, 1001) else f"Reply {i}"}
+                  for i in range(1003))
+        head = [s.get(mid) for mid in ("999", "1001", "997")]
+        for hit in head:
+            hit.score = 1.0
+        active, params = s._active_sql()
+        for analyzed in (False, True):
+            if analyzed:
+                s._conn.execute("ANALYZE")
+            with self.subTest(analyzed=analyzed):
+                s._conn.set_progress_handler(lambda: 1, 5000)
+                try:
+                    rows = s._expand_neighbors(head[:], active + " AND m.scope=?", [*params, "p"], 10, True)
+                finally:
+                    s._conn.set_progress_handler(None, 0)
+                self.assertEqual([(m.id, m.why["neighbor_of"]) for m in rows[3:]],
+                                 [("1000", "999"), ("1002", "1001"), ("998", "997")])
+
     def test_full_row_and_named_projection_decode_identically(self):
         s = self.store
         s.import_([{"id": "x", "scope": "p", "content": "café", "kind": "fact", "key": "place",
@@ -41,6 +95,53 @@ class RetrievalCost(unittest.TestCase):
         full = s._conn.execute("SELECT * FROM memories").fetchone()
         projected = s._conn.execute("SELECT rowid, * FROM memories").fetchone()
         self.assertEqual(Memory.from_row(full), Memory.from_row(projected))
+
+    def test_sparse_entity_work_skips_unrelated_rows_and_hidden_fanout(self):
+        s = self.store
+        s.import_({"id": str(i), "scope": "p" if i < 1000 else "q",
+                   "content": f"Station {i} report", "created_at": 10} for i in range(1001))
+        s.link("0", "Hesperides")
+        s.link("999", "Hesperides")
+        s.link("1000", "Hesperides")
+        s.link("998", "Hesperides")
+        s.update("998", source="hermes:native-dialogue")
+        anchor = s.get("0")
+        anchor.score = 1
+        active, params = s._active_sql()
+        where = active + " AND m.scope=? AND m.source IS NOT ?"
+        for dense in (False, True):
+            if dense:
+                with s.transaction() as db:
+                    db.execute("INSERT INTO memory_entities(memory_id, entity_key)"
+                               " SELECT id, 'hesperides' FROM memories WHERE scope='p' AND id NOT IN ('0','998','999')")
+                # Only one readable row in q, with a thousand hidden links.
+                anchor = s.get("1000")
+                anchor.score = 1
+            for analyzed in (False, True):
+                if analyzed:
+                    s._conn.execute("ANALYZE")
+                with self.subTest(dense=dense, analyzed=analyzed):
+                    s._conn.set_progress_handler(lambda: 1, 5000)
+                    try:
+                        rows = s._expand_entities([anchor], where,
+                                                  [*params, "q" if dense else "p", "hermes:native-dialogue"],
+                                                  8, 1000, True)
+                    finally:
+                        s._conn.set_progress_handler(None, 0)
+                    self.assertEqual([r.id for r in rows], ["1000"] if dense else ["0", "999"])
+
+    def test_sparse_ties_keep_memory_order_and_first_entity(self):
+        s = self.store
+        s.import_({"id": mid, "scope": "p", "content": f"note {mid}", "created_at": 10}
+                  for mid in ("anchor", "z", "a"))
+        for mid in ("a", "z", "anchor"):
+            for key in ("Zephyr", "Atlas"):
+                s.link(mid, key)
+        anchor = s.get("anchor")
+        anchor.score = 1
+        rows = s._expand_entities([anchor], "m.rowid > ?", [0], 8, 1000, True)
+        self.assertEqual([(r.id, r.why) for r in rows[1:]],
+                         [("z", {"entity_hop": "atlas"}), ("a", {"entity_hop": "atlas"})])
 
     def test_entity_cutoff_keeps_ties_and_explicit_links_in_order(self):
         s = self.store
@@ -100,6 +201,38 @@ class RetrievalCost(unittest.TestCase):
         self.assertEqual([(r.id, r.why) for r in rows[1:]],
                          [("998", {"entity_hop": "atlas"}), ("999", {"entity_hop": "charlie"})])
         self.assertLess(len(seen), 100)
+
+    def test_dense_inferred_expansion_checks_late_explicit_links_on_each_read(self):
+        s = self.store
+        s.import_({"id": str(i), "scope": "p", "content": f"Atlas note {i}",
+                   "created_at": 100} for i in range(2000))
+        anchor = s.get("0")
+        anchor.score = 1.0
+        active, params = s._active_sql()
+
+        def peers():
+            rows = s._expand_entities([anchor], active + " AND m.scope=?", [*params, "p"], 8, 1000, True)
+            return [(r.id, r.why) for r in rows[1:]]
+
+        for analyzed in (False, True):
+            if analyzed:
+                s._conn.execute("ANALYZE")
+            s._conn.set_progress_handler(lambda: 1, 15000)
+            try:
+                self.assertEqual(peers(), [])
+            finally:
+                s._conn.set_progress_handler(None, 0)
+        # A link can disagree with the database-wide entity flag. Check the
+        # link itself, even inside a write transaction and after rollback.
+        with self.assertRaisesRegex(RuntimeError, "rollback"):
+            with s.transaction() as db:
+                db.execute("UPDATE memory_entities SET explicit=1 WHERE memory_id='1999'")
+                self.assertEqual(peers(), [("1999", {"entity_hop": "atlas"})])
+                raise RuntimeError("rollback")
+        self.assertEqual(peers(), [])
+        s._conn.execute("DROP INDEX ix_me_explicit")
+        s.link("1998", "Atlas")
+        self.assertEqual(peers(), [("1998", {"entity_hop": "atlas"})])
 
     def test_late_short_record_fits_after_unrenderable_background_rows(self):
         s = self.store

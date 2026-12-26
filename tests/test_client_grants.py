@@ -45,6 +45,23 @@ class Base(unittest.TestCase):
             self.assertNotIn(needle, blob)
 
 
+class GrantCoverage(unittest.TestCase):
+    def test_read_matches_original_coverage(self):
+        deep = "/x" * 10000
+        scopes = (None, False, 0, [], b"global", "", "  /// ", "global/child", "Global",
+                  "project", "project/A", "project/a", "project/AB", " /project/A/web/ui/ ",
+                  "project/A//web", "project//A", "project/B", "project/B/web", "project/C",
+                  "project/A" + deep, "project/AB" + deep)
+        for grants in (C.Grants("empty"), C.Grants("reader", read=("project/A",)),
+                       C.Grants("mixed", read=("global", "project/A"), write=("project/B",))):
+            for scope in scopes:
+                with self.subTest(client=grants.client, scope=str(scope)[:40]):
+                    expected = isinstance(scope, str) and any(
+                        C._covers(g, scope.strip().strip("/") or "global")
+                        for g in grants.write + grants.read)
+                    self.assertEqual(grants.can_read(scope), expected)
+
+
 class McpGrants(Base):
     def test_allow_read_and_write_in_granted_scopes(self):
         C.grant(self.s, "claude-code", "project/kestrel", write=True)
@@ -111,12 +128,14 @@ class McpGrants(Base):
         C.grant(self.s, "claude-code", "project/kestrel", write=True)
         srv = mcp(self.s, "claude-code", ["project/kestrel"])
         self.assertIn("7311", srv.call_tool("memory_recall", {"query": "kestrel port"})[0])
+        self.assertIn("7311", srv.call_tool("memory_get", {"ids": [self.pub]})[0])
         other = MemoryStore(self.db, embedder=None, reranker=None)   # the owner's CLI, another connection
         try:
             self.assertEqual(C.revoke(other, "claude-code", "project/kestrel"), 1)
         finally:
             other.close()
         self.assertNotIn("7311", srv.call_tool("memory_recall", {"query": "kestrel port"})[0])
+        self.assertNotIn("7311", srv.call_tool("memory_get", {"ids": [self.pub]})[0])
         with self.assertRaises(PermissionError):
             srv.call_tool("memory_remember", {"content": "Kestrel y"})
         C.grant(self.s, "claude-code", "project/kestrel")

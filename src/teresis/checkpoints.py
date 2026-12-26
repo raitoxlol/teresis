@@ -18,13 +18,14 @@ from typing import TYPE_CHECKING
 from . import clients, lessons, rendering, secrets
 from .facts import ScopeFacts, eligible_record, safe_label
 from .memory import Memory
-from .schema import _execute_schema
+from .schema import _CONTEXT_KIND, _execute_schema
 from .store import _corrections
 
 if TYPE_CHECKING:
     from .project import Project
 
 _STAGE_LIMIT = 65_536
+_RESUME_TAIL = 64
 _ITEM_BUDGET = 18_000  # leave space for the checkpoint and totals in tool replies
 _encode = json.JSONEncoder(ensure_ascii=False).encode
 
@@ -107,20 +108,29 @@ class _Projection(ScopeFacts):
     def _ordered(self, recent):
         conn = self.store._conn
         active = "m.superseded_by IS NULL AND m.deleted_at IS NULL AND (m.expires_at IS NULL OR m.expires_at>?)"
-        # The browse index skips entire conversations. When there are more
-        # unpinned facts than fit in a resume, switch to the timeline index.
+        # The browse index skips entire conversations. Only probe on overflow,
+        # and use index fields so dense scopes don't load dozens of extra bodies.
         tail = []
         for row in self.store._ordered_rows(conn, [self.scope], active, [self.now], prompt_only=True):
             if not recent or row["pinned"]:
                 yield row
-            elif len(tail) < recent:
-                tail.append(row)
-            else:
+                continue
+            if len(tail) == recent and recent < _RESUME_TAIL:
+                # Expired rows can only steer us to the timeline sooner.
+                large = conn.execute(
+                    f"SELECT 1 FROM memories WHERE scope=? AND {_CONTEXT_KIND}=1 AND pinned=0 "
+                    "AND superseded_by IS NULL AND deleted_at IS NULL "
+                    "ORDER BY importance DESC, updated_at DESC, rowid LIMIT 1 OFFSET ?",
+                    (self.scope, _RESUME_TAIL)).fetchone()
+                if not large:
+                    recent = _RESUME_TAIL
+            if len(tail) == recent:
                 yield from conn.execute(
                     f"SELECT * FROM memories m WHERE m.scope=? AND {active} AND m.pinned=0 "
                     "AND m.kind NOT IN ('episode','candidate') ORDER BY m.created_at DESC, m.rowid",
                     (self.scope, self.now))
                 return
+            tail.append(row)
         yield from sorted(tail, key=lambda row: (-row["created_at"], row["rowid"]))
 
     def _visible(self, m):

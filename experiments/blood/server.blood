@@ -672,13 +672,7 @@ fn serve_command(args: Vec<Vec<u8>>, home: Option<Vec<u8>>) -> u8 needs { Clib, 
         if keep.is_empty() { return complain("--keep-revisions is required", true) }
         let count = whole(plain(.Number, keep), 18446744073709551615) ?? 0
         if count == 0 { return complain("retain at least one revision", false) }
-        try {
-            let data = std.bytes.Bytes.with_capacity(0)
-            std.os.read_file_bytes(db.view_of(), mut data)?
-        } catch {
-            std.os.Errno { .. } => return complain("expected an existing agent journal", false),
-        }
-        return complain("compact is not supported yet", false)
+        return compact_command(normal_path(db.view_of()).view_of(), count)
     }
     let session = option(names, values, "--session") ?? []
     if session.is_empty() { return complain("--session is required", true) }

@@ -20,6 +20,8 @@ extern service Clib {
     @target(os: "macos") fn id_order(ids: [u64], mut order: [u64]) = "teresis_id_order";
     fn rename(from: std.ffi.CStr, to: std.ffi.CStr) -> i32 = "rename";
     fn unlink(path: std.ffi.CStr) -> i32 = "unlink";
+    fn renameat(dir: i32, from: std.ffi.CStr, target: i32, to: std.ffi.CStr) -> i32 = "renameat";
+    fn unlinkat(dir: i32, path: std.ffi.CStr, flags: i32) -> i32 = "unlinkat";
     fn clock_gettime(clock: i32, mut time: Time) -> i32 = "clock_gettime";
 }
 

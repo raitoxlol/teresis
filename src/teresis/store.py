@@ -21,7 +21,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import copy_context
 from copy import copy
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from itertools import chain, islice
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
@@ -259,6 +259,34 @@ class AmbiguousKey(RevisionConflict):
         ValueError.__init__(self, "another active memory uses this key. Resolve the conflicting values before editing")
 
 
+@dataclass
+class _VisibleStats:
+    total: int
+    avgdl: float
+    df: dict[str, int] = field(default_factory=dict)
+    # One successful result per lexical channel. Never retain rows or final ranks.
+    hits: dict[str, tuple[tuple, dict[str, float]]] = field(default_factory=dict)
+
+
+def _fallback_scores(stats, channel, scorer, where, params, n, *inputs):
+    """Key exactly the arguments passed to the scorer, except visibility already in stats.
+
+    Scorers must take all configuration explicitly. Channel selection and fusion run on every read.
+    """
+    if (stats is None or stats.total <= _classical._INDEX_MAX_ROWS or not 0 < n <= 128
+            or any(type(x) not in (str, int, float, type(None)) for x in inputs)):
+        return scorer(where, params, n, *inputs)
+    key = (n, *(hashlib.sha256(x.encode("utf-8", "surrogatepass")).digest()
+                if isinstance(x, str) else x for x in inputs))
+    cached = stats.hits.get(channel)
+    if cached and cached[0] == key:
+        return cached[1]
+    scores = scorer(where, params, n, *inputs)
+    if scores and all(len(mid) <= 128 for mid in scores):
+        stats.hits[channel] = (key, scores)
+    return scores
+
+
 class MemoryStore:
     def __init__(
         self,
@@ -302,8 +330,7 @@ class MemoryStore:
         self._snapshot_time: float | None = None
         self._snapshot_depth = 0  # inside _snapshot(): the connection must not be swapped
         self._term_cache = _TermCache()
-        # (where, params, generation) -> ((visible rows, average length), {term: document count})
-        self._stats_cache: OrderedDict[tuple, tuple[tuple[int, float], dict[str, int]]] = OrderedDict()
+        self._stats_cache: OrderedDict[tuple, _VisibleStats] = OrderedDict()
         self._have_changes = False
         self._last_change_head: tuple[int, int, int] | None = None
         self._shared_docs = WeakValueDictionary()
@@ -2028,7 +2055,9 @@ class MemoryStore:
             scored = self._rerank(query, scored, explain)
 
         if expand_entities and w.entity_hop > 0 and scored:
-            scored = self._expand_entities(scored, stored_where, stored_params, k, now, explain)
+            # Keep the fanout probe and the links it bounds in the same snapshot.
+            with self._snapshot():
+                scored = self._expand_entities(scored, stored_where, stored_params, k, now, explain)
 
         if native:
             scored = sorted([*scored, *native], key=lambda m: (m.score or 0, m.created_at, m.id), reverse=True)
@@ -2252,8 +2281,13 @@ class MemoryStore:
         normalized_lex = {mid: (mem.score or 0.0) / max_lex for mid, mem in head.items()}
         for i in range(0, len(missing), 500):
             chunk = missing[i:i + 500]
-            rows = self._q(f"SELECT m.* FROM memories m WHERE m.id IN ({','.join('?' * len(chunk))}) AND {where}",
-                           [*chunk, *params])
+            # Drive the join from the shortlist. Without ANALYZE, SQLite can otherwise
+            # scan the entire scope through ix_mem_browse for a handful of IDs.
+            rows = self._q(
+                f"WITH shortlist(mid) AS (VALUES {','.join(['(?)'] * len(chunk))}) "
+                f"SELECT m.* FROM shortlist CROSS JOIN memories m ON m.id=shortlist.mid WHERE {where}",
+                [*chunk, *params],
+            )
             head.update((r["id"], Memory.from_row(r)) for r in rows)
         if not dense.keys() & head.keys():
             return []
@@ -2377,11 +2411,14 @@ class MemoryStore:
 
         # One snapshot: the candidates are scored from a few columns and only the winners are then
         # read whole, so both reads must see the same rows.
+        stats = None
         with self._snapshot():
             idx = None
             if w.fts > 0 and (fq := T.fts_query(query)):
                 idx = self._get_scope_index(base_where, base_params)
                 if idx is not None:
+                    if not idx.total:
+                        return []  # Only the lexical pass is empty. Native and vector recall still run.
                     fts_ch, cos_ch, phrase_ch, rm3_ch = self._lexical_scores(fq, query, idx, n)
                     if fts_ch:
                         channels["fts"] = fts_ch
@@ -2392,17 +2429,11 @@ class MemoryStore:
                     if rm3_ch:
                         channels["rm3"] = rm3_ch
                 else:
-                    # Fallback for active write transactions or huge (>25k visible row) scopes.
-                    rows = self._q(
-                        f"SELECT m.id, m.rowid, m.content, m.tags, m.key FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
-                        f"WHERE memories_fts MATCH ? AND {base_where} ORDER BY m.rowid",
-                        [fq, *base_params],
-                    )
-                    if rows:
-                        local = self._visible_bm25(fq, rows, base_where, base_params, raw_query=query)
-                        rowid = {r["id"]: r["rowid"] for r in rows}
-                        top_ids = sorted(local, key=lambda mid: (-local[mid], rowid[mid]))[:n]
-                        channels["fts"] = {mid: local[mid] for mid in top_ids}
+                    # Only after scope lookup has synchronized peer purges.
+                    if not self._tx_depth:
+                        stats = self._stats_cache.get(self._stats_slot(base_where, base_params))
+                    channels["fts"] = _fallback_scores(
+                        stats, "fts", self._fallback_bm25, base_where, base_params, n, fq, query)
 
             # Keep trigram active for typo fallback and short conversational queries (where partial
             # word variants like paint/painter matter), but avoid diluting long technical queries
@@ -2410,7 +2441,7 @@ class MemoryStore:
             q_unique_len = len(dict.fromkeys(T.tokens(query or "")))
             run_trigram = w.trigram > 0 and (len(channels.get("fts", ())) < 8 or q_unique_len <= 6)
             if run_trigram and (tq := T.trigram_query(query, max_grams=24)):
-                channels["trigram"] = self._trigram_scores(tq, idx, base_where, base_params, n)
+                channels["trigram"] = self._trigram_scores(tq, idx, base_where, base_params, n, stats=stats)
 
             avgdl = idx.avgdl if idx is not None else 20.0
             winners = list(dict.fromkeys(mid for scores in channels.values() for mid in scores))
@@ -2473,9 +2504,31 @@ class MemoryStore:
         scored.sort(key=lambda m: m.score or 0, reverse=True)
         return scored
 
-    def _trigram_scores(self, tq, idx, base_where, base_params, n):
+    def _fallback_bm25(self, where, params, n, fq, query):
+        # Without statistics SQLite may run MATCH once per visible row.
+        # Drive from FTS only for short posting lists. A tiny scope
+        # can otherwise end up visiting every hidden match.
+        many = self._conn.execute(
+            "SELECT rowid FROM memories_fts WHERE memories_fts MATCH ? LIMIT 1 OFFSET 16",
+            (fq,),
+        ).fetchone()
+        join = "JOIN" if many else "CROSS JOIN"
+        rows = self._q(
+            f"SELECT m.id, m.rowid, m.content, m.tags, m.key FROM memories_fts f {join} memories m ON m.rowid=f.rowid "
+            f"WHERE memories_fts MATCH ? AND {where} ORDER BY m.rowid", [fq, *params])
+        if not rows:
+            return {}
+        local = self._visible_bm25(fq, rows, where, params, raw_query=query)
+        rowid = {r["id"]: r["rowid"] for r in rows}
+        top_ids = sorted(local, key=lambda mid: (-local[mid], rowid[mid]))[:n]
+        return {mid: local[mid] for mid in top_ids}
+
+    def _trigram_scores(self, tq, idx, base_where, base_params, n, *, stats=None):
+        return _fallback_scores(
+            stats, "trigram", self._score_trigrams, base_where, base_params, n, tq, idx, self.w.min_trigram_overlap)
+
+    def _score_trigrams(self, base_where, base_params, n, tq, idx, threshold):
         grams = list(dict.fromkeys(tq.split(" OR ")))
-        threshold = self.w.min_trigram_overlap
         need = max(1, math.ceil(threshold * len(grams) - 1e-9))
         hits = []
         native_grams = grams
@@ -2587,8 +2640,7 @@ class MemoryStore:
             return None
         live = base_where.startswith(_LIVE_SQL.format(a="m"))
         at = base_params[0] if live else None
-        params = list(base_params)
-        generation = None
+        slot = None
         # Old read-only stores lack the optional change window. The ordinary
         # generation key keeps them correct until a writer installs it.
         if not self._have_changes and self._has_change_window(self._conn):
@@ -2603,10 +2655,7 @@ class MemoryStore:
             key = (base_where, tuple(base_params[1:] if live else base_params))
             self._sync_peer_purges(head, current_key=key)
         else:
-            generation = (self._conn.total_changes - self._touch_changes, self._q("PRAGMA data_version")[0][0])
-            if live:
-                params[0] = self._expired_count(at)
-            key = (base_where, tuple(params), generation)
+            key = slot = self._stats_slot(base_where, base_params)
         idx = self._scope_index_cache.get(key)
         if idx is not None:
             changed = self._changed_ids(idx.seq, head) if self._have_changes and head is not None else set()
@@ -2629,23 +2678,23 @@ class MemoryStore:
             elif self._have_changes:
                 self._invalidate_change_caches()
             self._scope_index_cache.pop(key, None)
-        if generation is None:
-            generation = (self._conn.total_changes - self._touch_changes, self._q("PRAGMA data_version")[0][0])
-        if live:
-            params[0] = self._expired_count(at)
-        slot = (base_where, tuple(params), generation)
+        if slot is None:
+            slot = self._stats_slot(base_where, base_params)
         cached = self._stats_cache.get(slot)
         if cached is None:
             stat = self._q(
                 "SELECT count(*), avg(length(m.content) - length(replace(replace(m.content, ' ', ''),"
                 f" char(10), '')) + 1) FROM memories m WHERE {base_where}", base_params)[0]
             total = int(stat[0] or 0)
-            self._stats_cache[slot] = ((total, float(stat[1] or 1.0)), {})
+            self._stats_cache[slot] = _VisibleStats(total, float(stat[1] or 1.0))
             while len(self._stats_cache) > _STATS_MAX:
                 self._stats_cache.popitem(last=False)
         else:
-            total = cached[0][0]
+            total = cached.total
             self._stats_cache.move_to_end(slot)
+        if total == 0:
+            # None would search global postings. Keep this empty index local to the snapshot.
+            return _classical.ScopeIndex()
         if total < 20 or total > _classical._INDEX_MAX_ROWS:
             return None
         idx = _classical.ScopeIndex()
@@ -2718,7 +2767,7 @@ class MemoryStore:
             self._invalidate_change_caches()
             self._last_change_head = head
             return
-        if not changed or (not self._scope_index_cache and not self._write_masks and not self._shared_docs):
+        if not changed or not (self._scope_index_cache or self._write_masks or self._shared_docs or self._stats_cache):
             return
         prev_seq = prev[0]
         purged = {r[0] for r in self._conn.execute(
@@ -2726,6 +2775,7 @@ class MemoryStore:
         )}
         if not purged:
             return
+        self._stats_cache.clear()
         for rid in purged:
             self._shared_docs.pop(rid, None)
         for _, masks in self._write_masks.values():
@@ -2920,6 +2970,14 @@ class MemoryStore:
             rm3_ch = {}
         return fts_ch, cos_ch, phrase_ch, rm3_ch
 
+    def _stats_slot(self, base_where, base_params):
+        params = list(base_params)
+        if base_where.startswith(_LIVE_SQL.format(a="m")):
+            # Within a generation the set of expired rows is identified by its size.
+            params[0] = self._expired_count(params[0])
+        generation = (self._conn.total_changes - self._touch_changes, self._q("PRAGMA data_version")[0][0])
+        return base_where, tuple(params), generation
+
     def _visible_stats(self, base_where: str, base_params: list[Any],
                        terms: list[str]) -> tuple[int, float, dict[str, int]]:
         """Rows matching ``base_where``: how many, their average length in words, and how many hold
@@ -2927,25 +2985,19 @@ class MemoryStore:
         never inside a write transaction, whose changes may still be rolled back."""
         cached = None
         if not self._tx_depth:
-            params = list(base_params)
-            if base_where.startswith(_LIVE_SQL.format(a="m")):
-                # The current time differs on every call, but it only matters through which rows
-                # have expired, and that set only grows with time: its size identifies it.
-                params[0] = self._q("SELECT count(*) FROM memories WHERE expires_at <= ?", [params[0]])[0][0]
-            generation = (self._conn.total_changes - self._touch_changes, self._q("PRAGMA data_version")[0][0])
-            slot = (base_where, tuple(params), generation)
+            slot = self._stats_slot(base_where, base_params)
             if (cached := self._stats_cache.get(slot)) is not None:
                 self._stats_cache.move_to_end(slot)
         if cached is None:
             # Words are estimated from the spaces and newlines between them: SQL cannot tokenize.
             stat = self._q("SELECT count(*), avg(length(m.content) - length(replace(replace(m.content, ' ', ''),"
                            f" char(10), '')) + 1) FROM memories m WHERE {base_where}", base_params)[0]
-            cached = ((int(stat[0] or 0), float(stat[1] or 1.0) or 1.0), {})
+            cached = _VisibleStats(int(stat[0] or 0), float(stat[1] or 1.0) or 1.0)
             if not self._tx_depth:
                 self._stats_cache[slot] = cached
                 while len(self._stats_cache) > _STATS_MAX:
                     self._stats_cache.popitem(last=False)
-        (total, avgdl), known = cached
+        total, avgdl, known = cached.total, cached.avgdl, cached.df
         df: dict[str, int] = {}
         for t in terms:
             if (count := known.get(t)) is None:
@@ -3975,10 +4027,23 @@ class MemoryStore:
         head = scored[: max(k * 2, 12)]
         anchors: dict[str, float] = {}
         links: dict[str, list[str]] = {}  # memory id -> its entity keys, read for the whole head at once
+        sparse = False
         for i in range(0, len(head), 500):
             chunk = [m.id for m in head[i:i + 500]]
-            for r in self._q("SELECT me.memory_id, me.entity_key FROM memory_entities me"
-                             f" WHERE me.memory_id IN ({','.join('?' * len(chunk))})", chunk):
+            sql = ("SELECT me.memory_id, me.entity_key FROM memory_entities me"
+                   f" WHERE me.memory_id IN ({','.join('?' * len(chunk))})")
+            # Probe at most 65 index entries across all keys, before filtering for
+            # visibility. The uncorrelated subquery runs once, even for a dense key.
+            if len(head) == len(chunk):
+                sql = (f"WITH head AS ({sql}) SELECT head.*, (SELECT count(*) FROM ("
+                       "SELECT 1 FROM memory_entities INDEXED BY ix_me_entity"
+                       " WHERE entity_key IN (SELECT entity_key FROM head) LIMIT 65)) FROM head")
+            rows = self._q(sql, chunk)
+            if rows and len(head) == len(chunk) and rows[0][2] <= 64:
+                if rows[0][2] == len(rows):  # Every link already belongs to a head memory.
+                    return scored
+                sparse = True
+            for r in rows:
                 links.setdefault(r[0], []).append(r[1])
         cands = [(key, m.score or 0.0) for m in head for key in links.get(m.id, ())]
         found = sorted({key for key, _ in cands})
@@ -3991,7 +4056,8 @@ class MemoryStore:
         explicit = "me.explicit" if self._link_explicit else "0"
         scan = (" FROM memories m CROSS JOIN memory_entities me ON me.memory_id=m.id"
                 f" WHERE +me.entity_key IN ({','.join('?' * len(found))}) AND {base_where}")
-        sql = f"SELECT me.memory_id, me.entity_key, me.weight, {explicit} AS explicit" + scan
+        select = f"SELECT me.memory_id, me.entity_key, me.weight, {explicit} AS explicit"
+        sql = select + scan
         params = [*found, *base_params]
         top = scored[0].score or 1.0
         # A short prefix gives a lower bound on readable mentions. Skip an
@@ -4000,12 +4066,30 @@ class MemoryStore:
         peak = max(0.0, max(sc for _, sc in cands)) * w.entity_hop
         cutoff = next((count for count in range(2, 65)
                        if peak * (1.0 / math.log2(count)) < top * 0.05), None)
-        if cutoff is not None and len(params) < 500:
+        if cutoff is not None and len(params) < 499 and self._link_explicit and len(found) * cutoff <= 64:
+            # LIMIT 0 skips the readable scan only when every key is common and
+            # no explicit link exists anywhere. Even a hidden link falls back
+            # to the original scan and tie order, in the same SQLite snapshot.
+            sql = ("WITH common AS (SELECT entity_key FROM (SELECT me.entity_key" + scan + " LIMIT 64)"
+                   " GROUP BY entity_key HAVING count(*) >= ?) " + sql +
+                   " AND (me.explicit OR +me.entity_key NOT IN (SELECT entity_key FROM common))"
+                   " LIMIT CASE WHEN (SELECT count(*) FROM common)=?"
+                   " AND EXISTS (SELECT 1 FROM sqlite_master WHERE name='ix_me_explicit')"
+                   " AND NOT EXISTS (SELECT 1 FROM memory_entities WHERE explicit"
+                   " AND entity_key IN (SELECT entity_key FROM common)) THEN 0 ELSE -1 END")
+            params = [*params, cutoff, *params, len(found)]
+        elif cutoff is not None and len(params) < 500:
             sql += (f" AND ({explicit} OR +me.entity_key NOT IN ("
                     "SELECT entity_key FROM (SELECT me.entity_key" + scan + " LIMIT 64)"
                     " GROUP BY entity_key HAVING count(*) >= ?))")
             params = [*params, *params, cutoff]
-        linked = self._q(sql, params)
+        if sparse:
+            linked = self._q(select + " FROM memory_entities me INDEXED BY ix_me_entity"
+                             " CROSS JOIN memories m ON m.id=me.memory_id"
+                             f" WHERE me.entity_key IN ({','.join('?' * len(found))}) AND {base_where}"
+                             " ORDER BY me.entity_key", [*found, *base_params])
+        else:
+            linked = self._q(sql, params)
         mentions = Counter(r["entity_key"] for r in linked)
         stated = {r["entity_key"] for r in linked if r["explicit"]}
         for key, sc in cands:
@@ -4025,6 +4109,10 @@ class MemoryStore:
             if prev is None or cand > prev[0]:
                 best[r["memory_id"]] = (cand, ek)
         hops = {mid: hit for mid, hit in best.items() if mid not in by_id and hit[0] >= top * 0.05}
+        # A stable score sort inherits the readable scan's order, which depends on
+        # SQLite's chosen memories index. Recover that order only for actual ties.
+        if sparse and len({score for score, _ in hops.values()}) < len(hops):
+            hops = {r[0]: hops[r[0]] for r in self._q(sql, params) if r[0] in hops}
         # Capped like every other channel (an entity can link thousands of rows), best first; plus any
         # linked row that corrects one already in the results, so that one is still ranked below it.
         wanted = sorted(hops, key=lambda mid: -hops[mid][0])[:max(w.candidates, k * 3)]
@@ -4100,11 +4188,15 @@ class MemoryStore:
         missing = [mid for mid in best if mid not in by_id]
         found: dict[str, Memory] = {}
         if missing:
-            ids = f"m.id IN ({','.join('?' * len(missing))})"
-            found = {r["id"]: Memory.from_row(r) for r in self._q(
-                f"SELECT m.* FROM memories m WHERE {ids} AND {base_where} AND m.source IS NOT ?",
-                [*missing, *base_params, _capture.NATIVE])}
+            # Without ANALYZE, SQLite can scan the whole scope for an IN list.
+            # At most 20 replies need a primary-key lookup.
+            sql = f"SELECT m.* FROM memories m WHERE m.id=? AND {base_where} AND m.source IS NOT ?"
+            for mid in missing:
+                rows = self._q(sql, [mid, *base_params, _capture.NATIVE])
+                if rows:
+                    found[mid] = Memory.from_row(rows[0])
             if self.native_dialogue:
+                ids = f"m.id IN ({','.join('?' * len(missing))})"
                 found.update((m.id, m) for m in self.native_dialogue.read(
                     f"{ids} AND {base_where}", [*missing, *base_params], limit=len(missing)))
         for mid, (cand, via) in best.items():

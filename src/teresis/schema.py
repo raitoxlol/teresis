@@ -73,6 +73,9 @@ def _read_indexes(conn: sqlite3.Connection) -> None:
     for name, definition in _READ_INDEXES.items():
         if name not in existing:
             conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON memories{definition}")
+    # Older stores may still need the per-link explicit column added on open.
+    if any(row[1] == "explicit" for row in conn.execute("PRAGMA table_info(memory_entities)")):
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_me_explicit ON memory_entities(entity_key) WHERE explicit")
 
 
 SCHEMA = """
