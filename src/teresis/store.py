@@ -288,6 +288,12 @@ def _fallback_scores(stats, channel, scorer, where, params, n, *inputs):
 
 
 class MemoryStore:
+    """Use one_shot_recall=True only when closing the store after one search.
+
+    A proven lexical miss can then skip building the scope index. By default
+    a miss warms the index so the next search can reuse it.
+    """
+
     def __init__(
         self,
         path: str | os.PathLike | None = None,
@@ -300,6 +306,7 @@ class MemoryStore:
         read_only: bool = False,
         consolidated_retrieval: bool = False,
         adaptive_retrieval: bool = False,
+        one_shot_recall: bool = False,
     ):
         self.path = Path(path) if path is not None else default_db_path()
         if not read_only and str(self.path) != ":memory:":
@@ -309,6 +316,8 @@ class MemoryStore:
         self.w = weights or Weights()
         self.consolidated_retrieval = consolidated_retrieval
         self.adaptive_retrieval = adaptive_retrieval
+        # A single-use reader can skip warming the index without delaying a later hit.
+        self._one_shot_recall = one_shot_recall
         self._index_terms: OrderedDict[str, tuple[str, ...]] = OrderedDict()
         self._checked_offers: OrderedDict[bytes, None] = OrderedDict()
         if (override := os.environ.get("TERESIS_WEIGHTS")) and weights is None:
@@ -2415,7 +2424,7 @@ class MemoryStore:
         with self._snapshot():
             idx = None
             if w.fts > 0 and (fq := T.fts_query(query)):
-                idx = self._get_scope_index(base_where, base_params)
+                idx = self._get_scope_index(base_where, base_params, query=query, fq=fq)
                 if idx is not None:
                     if not idx.total:
                         return []  # Only the lexical pass is empty. Native and vector recall still run.
@@ -2634,8 +2643,30 @@ class MemoryStore:
             local = self._visible_bm25(fq, rows, base_where, base_params)
         return [Memory.from_row(r) for r in sorted(rows, key=lambda r: (-local[r["id"]], r["_rowid"]))]
 
-    def _get_scope_index(self, base_where: str, base_params: list[Any]) -> _classical.ScopeIndex | None:
-        """Build or reuse a strictly scope-local in-memory posting index for ``base_where``."""
+    def _cold_lexical_miss(self, query, fq, where, params):
+        # One ASCII word maps to one Porter posting. A compound phrase
+        # need not have the same boundaries in SQLite and in the local index.
+        if not self._local_ranking or not re.fullmatch(r"[a-zA-Z0-9]{4,64}", query):
+            return False
+        # Bound the work even if a common term occurs only in hidden scopes.
+        # An incomplete probe cannot establish absence, so use normal ranking.
+        for table, match in (("memories_fts", fq), ("memories_tri", T.trigram_query(query, max_grams=24))):
+            if not match:
+                continue
+            # LEFT JOIN counts hidden postings against the limit as well.
+            rows = self._conn.execute(
+                f"SELECT m.rowid FROM {table} f LEFT JOIN memories m ON m.rowid=f.rowid AND {where} "
+                f"WHERE {table} MATCH ? LIMIT 33", [*params, match],
+            )
+            for count, row in enumerate(rows, 1):
+                if row[0] is not None or count > 32:
+                    return False
+        return True
+
+    def _get_scope_index(
+        self, base_where: str, base_params: list[Any], *, query="", fq=None,
+    ) -> _classical.ScopeIndex | None:
+        """Return a visible index, an empty index for a proven miss, or None for SQL fallback."""
         if self._tx_depth:
             return None
         live = base_where.startswith(_LIVE_SQL.format(a="m"))
@@ -2682,6 +2713,8 @@ class MemoryStore:
             slot = self._stats_slot(base_where, base_params)
         cached = self._stats_cache.get(slot)
         if cached is None:
+            if self._one_shot_recall and fq and self._cold_lexical_miss(query, fq, base_where, base_params):
+                return _classical.ScopeIndex()
             stat = self._q(
                 "SELECT count(*), avg(length(m.content) - length(replace(replace(m.content, ' ', ''),"
                 f" char(10), '')) + 1) FROM memories m WHERE {base_where}", base_params)[0]
