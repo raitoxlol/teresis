@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
 
@@ -316,6 +317,78 @@ class HermesDoctorTests(unittest.TestCase):
         self.assertTrue(max_check["ok"], max_check["detail"])
         self.assertIn("turn capture on", max_check["detail"])
         self.assertIn(f"{db} (1 memories)", max_check["detail"])
+
+    def _journal_check(self, home):
+        from teresis.doctor import _check_hermes_profile
+
+        with patch("teresis.doctor.sqlite3.connect", side_effect=AssertionError("unexpected SQLite open")):
+            check, selected = _check_hermes_profile(home.name, home)
+        self.assertTrue(selected)
+        return check
+
+    @unittest.skipUnless(find_spec("teresis._mmap_native"), "native extension required")
+    def test_explicit_journal_is_verified_read_only_and_reports_incomplete_writes(self):
+        from teresis.journal_memory import JournalMemory
+
+        home = self._profile("max")
+        with (home / "config.yaml").open("a") as config:
+            config.write("plugins:\n  teresis:\n    db_path: '$HERMES_HOME/teresis/migrated.agent'\n")
+        path = home / "teresis" / "migrated.agent"
+        with JournalMemory(path) as store:
+            store.remember("The lantern is amber.")
+        path.with_name("memory.db").touch()  # A migration retains the original.
+        original = path.read_bytes()
+        path.chmod(0o400)
+        check = self._journal_check(home)
+        self.assertTrue(check.ok, check.detail)
+        self.assertIn(f"native journal {path.resolve()}", check.detail)
+        self.assertIn("verified through revision 1", check.detail)
+        self.assertEqual(path.read_bytes(), original)
+        path.chmod(0o600)
+        path.write_bytes(original[:-1])
+        check = self._journal_check(home)
+        self.assertFalse(check.ok)
+        self.assertIn("verification failed", check.detail)
+        self.assertEqual(path.read_bytes(), original[:-1])
+
+    @unittest.skipUnless(find_spec("teresis._mmap_native"), "native extension required")
+    def test_implicit_journal_is_not_created_and_ambiguous_stores_require_selection(self):
+        from teresis.journal_memory import JournalMemory
+
+        home = self._profile("max")
+        journal = home / "teresis" / "memory.agent"
+        with patch.dict(os.environ, TERESIS_DB="", XDG_DATA_HOME=str(self.home / "xdg")):
+            check = self._journal_check(home)
+        self.assertTrue(check.ok, check.detail)
+        self.assertIn("will be created on first use", check.detail)
+        self.assertIn(str(journal.resolve()), check.detail)
+        self.assertFalse(journal.parent.exists())
+        (home / ".env").write_text(f"TERESIS_DB={self.home / 'legacy.db'}\n")
+        self.assertIn("memory.db", self._journal_check(home).detail)
+        with JournalMemory(journal) as store:
+            store.remember("The lantern is amber.")
+        self.assertIn("verified through revision", self._journal_check(home).detail)
+        journal.with_suffix(".db").touch()
+        check = self._journal_check(home)
+        self.assertFalse(check.ok)
+        self.assertIn("set plugins.teresis.db_path explicitly", check.detail)
+
+    def test_existing_journal_without_native_support_never_falls_back_to_sqlite(self):
+        home = self._profile("max")
+        path = home / "teresis" / "memory.agent"
+        path.parent.mkdir(mode=0o700)
+        path.touch(mode=0o600)
+        with patch.dict(sys.modules, {"teresis._mmap_native": None}):
+            check = self._journal_check(home)
+        self.assertFalse(check.ok)
+        self.assertIn("native support unavailable", check.detail)
+        self.assertFalse(path.with_suffix(".db").exists())
+
+    def test_journal_with_unsupported_turn_capture_is_not_reported_healthy(self):
+        home = self._profile("max", db=Path("$HERMES_HOME/teresis/memory.agent"))
+        check = self._journal_check(home)
+        self.assertFalse(check.ok)
+        self.assertIn("plugins.teresis.capture_turns", check.detail)
 
     def test_stale_plugin_copy_fails_with_the_upgrade_command(self):
         home = self._profile("max", db=self.home / "max.db")

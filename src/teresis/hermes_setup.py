@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from .provenance import DEFAULT_CANDIDATE_TTL_DAYS
-from .store import MemoryStore, default_db_path
+from .storage_paths import default_db_path
 
 PLUGIN_KEY = "teresis"
 
@@ -33,7 +33,7 @@ PROFILE_DB_NAME = Path("teresis") / "memory.db"
 
 # Hermes asks for a fresh form each time. Keep the fields in setup order.
 _FIELDS: list[dict[str, Any]] = [
-    {"key": "db_path", "description": "SQLite file. Empty = $HERMES_HOME/teresis/memory.db, private to this "
+    {"key": "db_path", "description": "Use $HERMES_HOME/teresis/memory.agent for private native memory. SQLite uses $HERMES_HOME/teresis/memory.db, private to this "
      "profile. 'shared' = the standalone Teresis store your MCP agents and other profiles use: $TERESIS_DB, else "
      "$XDG_DATA_HOME/teresis/memory.db, else ~/.local/share/teresis/memory.db.",
      "default": ""},
@@ -368,6 +368,9 @@ def import_memories(
     home = Path(hermes_home).expanduser()
     cfg = _read_teresis_yaml_config(home)
     target_db = Path(db_path).expanduser() if db_path else _profile_db_path(cfg.get("db_path", ""), home.absolute())
+    if target_db.suffix == ".agent" or (not db_path and not cfg.get("db_path")
+                                       and os.path.lexists(profile_db_path(home).with_suffix(".agent"))):
+        raise ValueError("Hermes Markdown import requires a separate SQLite destination")
     configured = cfg.get("db_path", "").strip()
     if not db_path and configured and configured.lower() != SHARED_DB and not target_db.is_absolute():
         raise ValueError("Hermes Teresis db_path must be absolute or start with $HERMES_HOME; "
@@ -404,6 +407,8 @@ def import_memories(
     }
     if dry_run or not (mem_entries or user_entries):
         return stats
+
+    from .store import MemoryStore
 
     with MemoryStore(target_db, embedder=None, reranker=None) as store:
         for path, entries, to_scope, kind in batches:

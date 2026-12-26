@@ -119,7 +119,7 @@ main { padding: 36px 0 80px; }
 .page-head { flex-wrap: nowrap; }
 .page-head:has(+ #demo[hidden]) { margin-bottom: 36px; }
 .page-head .actions { flex-wrap: nowrap; flex-shrink: 0; }
-#demo { margin: 6px 0 10px; color: var(--muted); font-size: 14px; line-height: 20px; }
+#demo { overflow-wrap: anywhere; margin: 6px 0 10px; color: var(--muted); font-size: 14px; line-height: 20px; }
 .toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; }
 .toolbar select { width: auto; height: 50px; }
 .query {

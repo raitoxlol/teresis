@@ -22,6 +22,14 @@ def main(argv=None):
                 os.dup2(devnull.fileno(), sys.stdout.fileno())
             return 0
 
+    if "ui" in argv:
+        from . import studio_cli
+
+        if studio_cli.is_studio(argv):
+            status = studio_cli.run_native(studio_cli.parse(argv))
+            if status is not None:
+                return status
+
     from .cli import main as cli_main
     return cli_main(argv)
 

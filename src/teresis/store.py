@@ -329,6 +329,8 @@ class MemoryStore:
         one_shot_recall: bool = False,
     ):
         self.path = Path(path) if path is not None else default_db_path()
+        if self.path.suffix == ".agent":
+            raise ValueError("use teresis ui --db FILE.agent or AgentStore for native journals")
         if not read_only and str(self.path) != ":memory:":
             self.path.parent.mkdir(parents=True, exist_ok=True)
         self.embedder = _embed.from_env() if embedder == "env" else embedder

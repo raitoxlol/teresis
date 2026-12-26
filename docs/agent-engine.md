@@ -53,8 +53,71 @@ Before moving writers, check a few familiar keys with `memory_read` and
 confirm search results. To roll back before new writes, point clients
 back to the original database. After new writes, reconcile them first.
 Edits, deletions and permissions do not propagate between stores. Keep
-SQLite for Hermes, Studio and any workflow that needs those features.
+SQLite for workflows that need those features.
 The separate `.teresis` format from `mmap migrate` is for the mmap engine.
+
+## Use one journal in Hermes and Studio
+
+Use a native wheel matching the Python version and architecture that runs
+Hermes. The Teresis provider and Studio use Python for their interfaces
+and C++ for the journal. Neither needs SQLite to work with that file.
+Hermes manages its own chat history separately.
+
+For a fresh default profile at `~/.hermes`, choose a private file explicitly.
+
+```sh
+file="$HOME/.hermes/teresis/memory.agent"
+teresis hermes install --activate --profile default --db "$file" --dry-run
+teresis hermes install --activate --profile default --db "$file"
+teresis ui --db "$file"
+```
+
+Start a new Hermes session. Ask it to remember a fact, search for the
+fact in Studio, change it and ask Hermes to recall it. Each save checks
+the version you opened. If another writer got there first, copy your
+draft before refreshing. The original Hermes memory tool owns edits to
+its mirrored entries. Use the native agent API for derived records.
+**Forget removes a record from current results. Its previous text can
+remain in the journal.** Keep the directory private to the profile.
+
+On a native wheel, Studio uses `memory.agent` in the Teresis data directory
+when no workspace exists. An existing `memory.db` stays in use. If both
+files exist, choose one with `--db` or `TERESIS_DB`. Studio does not scan
+Hermes profiles. Always specify the profile journal to open it.
+
+An unconfigured Hermes plugin with native support can start a new private
+journal when there is no prior store. The standard CLI installation without
+a path still sets up SQLite with conversation capture. Native profiles
+support explicit facts, recall and corrections. Keep SQLite for automatic
+capture, client grants, shared scopes, expiration, review and the full
+Studio workspace, including projects and timelines.
+
+### Copy an existing private profile
+
+Back up the profile and pause its writers for the cutover. Run the copy
+from the native Python environment with SQLite and PyYAML available.
+Use the real profile directory. Its `teresis` folder and database files
+must be private to the owner. Here the named profile is `work`.
+
+```sh
+home="$HOME/.hermes/profiles/work"
+teresis agent-migrate --hermes-home "$home" --dry-run --with-history
+teresis agent-migrate --hermes-home "$home" --with-history
+teresis ui --db "$home/teresis/migrated.agent"
+```
+
+Inspect the counts before copying. This only transfers eligible fact
+text and keys from `hermes/work` in the profile's own `teresis/memory.db`.
+Add `--facts-only` only if you accept leaving the reported preferences,
+episodes and other kinds behind. Other scopes remain separate. A shared
+database, grants, incompatible settings or unsafe facts stop the copy.
+The command leaves Hermes settings and the SQLite source intact.
+
+Check familiar facts and revisions in Studio. To switch, set
+`plugins.teresis.db_path` in that profile to the absolute path of
+`migrated.agent`, then start a new session. Keep the old path for
+rollback. Only one file should receive new writes. Reconcile any
+later changes before switching back.
 
 ## Use it from an agent
 

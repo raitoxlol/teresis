@@ -186,6 +186,14 @@ void bind_agent(py::module_& m) {
             return Store::verify_file(path);
         }, py::arg("path"), Release{})
         .def("get", &Store::get, Release{})
+        .def("by_id", &Store::by_id, Release{})
+        .def("browse", &Store::browse, Release{})
+        .def("history", &Store::history, Release{})
+        .def("replace", [](Store& store, std::string request, std::string branch, std::string model,
+                           Entry entry, Id expected_id) {
+            return store.commit({"write", std::move(request), std::move(branch), {}, std::move(model),
+                                 0, {std::move(entry)}}, expected_id).ids.at(0);
+        }, Release{})
         .def("timeline", &Store::timeline, Release{})
         .def("resolve", &Store::resolve, Release{})
         .def("resolve_many", &Store::resolve_many, Release{})

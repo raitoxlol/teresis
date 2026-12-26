@@ -34,6 +34,12 @@ For a rehearsal, use **Run workflow** on the candidate branch in [Publish to PyP
 
 ## Release checklist
 
+For 0.9.0, run these checks on the candidate before tagging.
+
+- Install the native wheel and exercise the [private profile copy](agent-engine.md#copy-an-existing-private-profile) in a disposable Hermes home. Compare the dry run, copied facts and retained versions. Verify the original settings and SQLite data are unchanged.
+- With `HERMES_NATIVE_SOURCE` pointing to the pinned Hermes checkout, run `PYTHONPATH=tests python -m unittest test_hermes_studio_native test_hermes_agent test_ui_agent test_journal_memory test_hermes_migrate`. Check that the real manager test ran. It exercises a restart, a Studio edit and a stale save.
+- Check a pure Python install with an existing SQLite profile. Verify the native wheels on Linux and Apple Silicon, standalone C++ and optional Blood journal compatibility, and the release workflows above. Keep the stable tag unchanged until these pass.
+
 1. Finalize the changelog date and release link, merge the PR and verify that CI passed on the intended commit. When ready to publish, push a new version tag from that commit.
 
    ```bash

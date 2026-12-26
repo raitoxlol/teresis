@@ -526,12 +526,38 @@ def _hermes_profiles(root: Path) -> list[tuple[str, Path]]:
     return found
 
 
+def _check_hermes_journal(label: str, home: Path, cfg: dict[str, str], version: str) -> Check:
+    """Match the private provider's constraints without opening a writable store."""
+    from .hermes_agent import journal_path, validate_settings
+
+    try:
+        validate_settings(cfg)
+        path = journal_path(home, cfg.get("db_path", ""))
+    except (OSError, ValueError) as exc:
+        return Check(label, False, f"{home}: native journal configuration invalid: {exc}")
+
+    detail = f"plugin {version}, provider teresis, native journal {path}"
+    try:
+        from ._mmap_native import AgentEngine
+        verify = AgentEngine.verify_file
+    except (ImportError, AttributeError, OSError):
+        return Check(label, False, f"{detail}: native support unavailable in this CLI, install a Teresis native wheel")
+    if not path.exists():
+        return Check(label, True, f"{detail} (will be created on first use)")
+    try:
+        revision = verify(str(path))
+    except (OSError, RuntimeError, ValueError) as exc:
+        return Check(label, False, f"{detail}: verification failed: {exc}")
+    return Check(label, True, f"{detail} (verified through revision {revision})")
+
+
 def _check_hermes_profile(name: str, home: Path) -> tuple[Check, bool] | None:
     """(check, selected) for one Hermes profile, or None when the profile has no Teresis at all.
 
     ``selected`` is True when the profile's memory.provider is teresis."""
+    from .hermes_agent import use_journal
     from .hermes_install import _plugin_version
-    from .hermes_setup import _PLUGIN_INIT, _profile_db_path, _read_teresis_yaml_config
+    from .hermes_setup import _PLUGIN_INIT, _profile_db_path, _profile_env_db, _read_teresis_yaml_config
     from .store import SCHEMA_VERSION
 
     label = "client:hermes" if name == "default" else f"client:hermes/{name}"
@@ -565,6 +591,15 @@ def _check_hermes_profile(name: str, home: Path) -> tuple[Check, bool] | None:
     db = _profile_db_path(configured, home.absolute())
     if configured.strip() and not db.is_absolute():
         return Check(label, False, f"{home}: plugins.teresis.db_path {configured!r} is not absolute"), True
+    # Hermes loads its profile's .env before choosing a fresh store.
+    automatic = not cfg and _profile_env_db(home) is None
+    if use_journal(cfg, automatic=automatic, home=home):
+        if not configured and os.path.lexists(db):
+            return Check(label, False, f"{home}: both memory.db and memory.agent exist, "
+                         "set plugins.teresis.db_path explicitly"), True
+        return _check_hermes_journal(label, home, cfg, shown), True
+    if db.suffix == ".agent":
+        return Check(label, False, f"{home}: set plugins.teresis.db_path to a private journal explicitly"), True
     capture = "on" if cfg.get("capture_turns", "").lower() == "true" else "off"
     if db.exists():
         try:

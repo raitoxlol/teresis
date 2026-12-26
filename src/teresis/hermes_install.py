@@ -6,7 +6,6 @@ import json
 import os
 import re
 import shutil
-import sqlite3
 import stat
 import subprocess
 from pathlib import Path
@@ -22,7 +21,7 @@ from .hermes_setup import (
     package_text,
     package_tree,
 )
-from .store import default_db_path
+from .storage_paths import default_db_path
 
 _BUILTIN = {"", "default", "builtin", "built-in", "none"}
 _PROVIDER_KEY = "memory.provider"
@@ -69,6 +68,7 @@ def _copy_is_stale(dest: Path) -> bool:
 
 def _validate_db(path: Path, dry_run: bool) -> None:
     """Fail before any Hermes config write if ``path`` cannot serve as a Teresis database."""
+    import sqlite3
     if path.exists():
         mode = path.stat().st_mode
         if stat.S_ISDIR(mode):
@@ -177,12 +177,44 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
     pinned = _profile_db_path(db_config, home) if db_config and db_config.strip() else None
     if pinned is not None and not pinned.is_absolute():
         raise ValueError("Hermes Teresis db_path must be absolute or start with $HERMES_HOME")
-    path = (Path(db).expanduser() if db else pinned or profile_db_path(home)).resolve()
+    candidate = Path(db).expanduser() if db else pinned or profile_db_path(home)
+    default_journal = profile_db_path(home).with_suffix(".agent")
+    if db is None and pinned is None and os.path.lexists(default_journal):
+        if os.path.lexists(candidate):
+            raise ValueError(f"Hermes profile {profile!r} has both databases. Choose --db {candidate} "
+                             f"or --db {default_journal} explicitly.")
+        candidate = default_journal
+    path = candidate.resolve()
     if pinned is not None and pinned.resolve() != path:
         raise ValueError(f"Hermes profile {profile!r} already has a different Teresis db_path; "
                          "choose the same database or change the path explicitly in Hermes")
 
-    if db is None and pinned is None and provider == PLUGIN_KEY and not path.exists():
+    native = candidate.suffix == ".agent"
+    if native:
+        from .hermes_agent import JournalProvider, journal_path, validate_settings
+
+        path = journal_path(home, str(candidate))
+        if not JournalProvider({}).is_available():
+            raise ValueError("install the native Teresis wheel matching the Hermes Python version before activation")
+        linked = dest / "teresis"
+        if linked.is_symlink() and linked.resolve() != Path(__file__).resolve().parent:
+            raise ValueError("use a native wheel or link this profile to the same native Teresis package first")
+        settings = get("plugins.teresis")
+        if settings is not None and not isinstance(settings, dict):
+            raise ValueError("expected a mapping for plugins.teresis")
+        validate_settings(settings or {})
+        if capture_turns or import_existing:
+            raise ValueError("native Hermes memory supports explicit facts only. Disable capture and Markdown import.")
+        if path.exists():
+            from ._mmap_native import AgentEngine
+
+            try:
+                AgentEngine.verify_file(str(path))
+            except (RuntimeError, ValueError) as exc:
+                raise ValueError("journal verification failed, check the private copy before activation") from exc
+    elif path.suffix == ".agent":
+        raise ValueError("choose the private .agent path directly")
+    elif db is None and pinned is None and provider == PLUGIN_KEY and not path.exists():
         # Upgrade from 0.6.1 or earlier: an empty db_path meant the shared database, resolved in
         # the environment Hermes runs in (its .env, a service unit), which this CLI cannot see
         # reliably. Pinning the new private default would hide every memory saved there, so
@@ -197,14 +229,15 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
             "plugins.teresis.extra_scopes to 'user'. To start a private database for this profile instead, rerun "
             f"with --db {profile_db_path(home)}.")
 
-    _validate_db(path, dry_run)
+    if not native:
+        _validate_db(path, dry_run)
 
     if plugin_root.is_symlink() or dest.is_symlink():
         raise ValueError("refusing to install through a symlinked Hermes plugin directory")
     first_install = pinned is None and provider != PLUGIN_KEY and not dest.exists()
-    if capture_turns is None and first_install and get(_CAPTURE_KEY) is None:
+    if not native and capture_turns is None and first_install and get(_CAPTURE_KEY) is None:
         capture_turns = True
-    if import_existing is None and first_install:
+    if not native and import_existing is None and first_install:
         mem_dir = home / "memories"
         import_existing = (mem_dir / "MEMORY.md").is_file() or (mem_dir / "USER.md").is_file()
     stale = False
@@ -262,7 +295,9 @@ def activate(profile: str, db: str | os.PathLike | None = None, *, dry_run: bool
         value = get(_CAPTURE_KEY)
         return value is True or (isinstance(value, str) and value in ("true", "True"))
 
-    if capture_turns:
+    if native:
+        result.update(backend="native", capture_turns="unsupported")
+    elif capture_turns:
         if dry_run:
             result["capture_turns"] = "planned"
         else:

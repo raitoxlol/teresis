@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace teresis::agent {
@@ -177,9 +178,13 @@ public:
     // Strict, read-only replay of an existing file. Reject even an incomplete final frame.
     static Revision verify_file(const std::string& path);
     std::optional<Result> prior(const Command& command);
-    Result commit(const Command& command);
+    Result commit(const Command& command, std::optional<Id> expected_id = {});
     Status status(const std::string& branch, const std::string& session);
     Record get(const std::string& branch, const std::string& key, Revision as_of = 0);
+    std::optional<Record> by_id(const std::string& branch, Id id);
+    std::pair<std::vector<Record>, std::size_t> browse(const std::string& branch, std::size_t limit,
+                                                       std::size_t offset);
+    std::vector<Record> history(const std::string& branch, const std::string& key, std::size_t limit);
     Resolution resolve(const std::string& branch, const std::string& scope, const std::string& subject,
                        const std::vector<std::string>& relations, Revision as_of = 0);
     RelationBatch resolve_many(const std::string& branch, const std::string& scope, std::vector<std::string> subjects,

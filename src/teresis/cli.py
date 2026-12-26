@@ -615,9 +615,12 @@ def build_parser() -> argparse.ArgumentParser:
     demo.add_argument("--db", help=argparse.SUPPRESS)
     mmap_cli.add_parser(sub)
     transfer = sub.add_parser("agent-migrate", help="copy one SQLite scope to a new standalone agent journal")
-    transfer.add_argument("--from-sqlite", required=True, type=Path, metavar="SOURCE.db")
-    transfer.add_argument("--db", required=True, type=Path, metavar="PROJECT.agent")
-    transfer.add_argument("--scope", required=True, help="one exact scope in a single trust boundary")
+    source = transfer.add_mutually_exclusive_group(required=True)
+    source.add_argument("--from-sqlite", type=Path, metavar="SOURCE.db")
+    source.add_argument("--hermes-home", type=Path, metavar="PROFILE",
+                        help="copy this private profile’s facts into teresis/migrated.agent")
+    transfer.add_argument("--db", type=Path, default=argparse.SUPPRESS, metavar="PROJECT.agent")
+    transfer.add_argument("--scope", help="one exact scope in a single trust boundary")
     transfer.add_argument("--dry-run", action="store_true", help="validate and report counts without writing")
     transfer.add_argument("--with-history", action="store_true", help="include superseded fact revisions")
     transfer.add_argument("--facts-only", action="store_true", help="allow other live record kinds to be excluded")
@@ -943,12 +946,8 @@ def build_parser() -> argparse.ArgumentParser:
     rv.add_argument("ids", nargs="*", help="memory ids (or unique prefixes of 6+ characters)")
     rv.add_argument("--expected-revision", help="approve or reject only the version shown by review --json")
 
-    ui = sub.add_parser("ui", help="open Teresis Studio, the local memory inspector", parents=[common])
-    ui.add_argument("--host", default="127.0.0.1")
-    ui.add_argument("--port", type=int, default=7878)
-    ui.add_argument("--no-browser", action="store_true")
-    ui.add_argument("--demo", action="store_true",
-                    help="practice in a disposable sample database, ignoring --db and TERESIS_DB")
+    from . import studio_cli
+    studio_cli.add_parser(sub, common)
 
     st = sub.add_parser("setup", help="pin supported desktop MCP launchers to this store", parents=[common])
     st.add_argument("--home", default=None, help="home directory to configure (default ~)")
@@ -1046,6 +1045,11 @@ def main(argv: list[str] | None = None) -> int:
             "remember", "recall", "get", "timeline", "context", "update", "forget", "history", "vault", "review",
             "lesson", "sessions"):
         p.error(f"--client cannot be used with {args.cmd}; MCP launchers use serve --client ID")
+    if args.cmd == "ui":
+        from .studio_cli import run_native
+        status = run_native(args)
+        if status is not None:
+            return status
     if args.cmd == "conflicts":
         if bool(args.reopen) != (args.token is not None):
             p.error("--reopen and --token must be used together")
@@ -1067,20 +1071,40 @@ def main(argv: list[str] | None = None) -> int:
             print(f"teresis demo: {exc}", file=sys.stderr)
             return 1
     if args.cmd == "agent-migrate":
-        from .agent_migrate import migrate_agent
+        from .agent_migrate import migrate_agent, migrate_hermes
 
+        if args.hermes_home is not None and (args.db is not None or args.scope is not None):
+            p.error("--hermes-home selects its own private database, scope and journal")
+        if args.from_sqlite is not None and not (args.db and args.scope):
+            p.error("--from-sqlite requires --scope and --db")
+        options = dict(dry_run=args.dry_run, with_history=args.with_history, facts_only=args.facts_only)
         try:
-            report = migrate_agent(args.from_sqlite, args.db, args.scope, dry_run=args.dry_run,
-                                   with_history=args.with_history, facts_only=args.facts_only)
+            if args.hermes_home is not None:
+                report = migrate_hermes(args.hermes_home, **options)
+            else:
+                report = migrate_agent(args.from_sqlite, Path(args.db), args.scope, **options)
         except (ImportError, OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
             print(f"teresis agent-migrate: {exc}", file=sys.stderr)
             return 1
-        action = "inspected" if args.dry_run else "copied and verified"
-        print(json.dumps(report) if args.json else
-              f"{report['facts']} facts and {report['historical']} previous versions {action}. "
-              f"{report['other_live_records']} other live records excluded. "
-              "Only text and keys transfer. Keep SQLite for recovery and access controls."
-              + (" Pass --facts-only to accept exclusions." if report["requires_facts_only"] else ""))
+        if args.json:
+            print(json.dumps(report))
+            return 0
+        action = "Inspected" if args.dry_run else "Copied and verified"
+        facts, versions = report["facts"], report["historical"]
+        print(f"{action} {facts} {'fact' if facts == 1 else 'facts'} and "
+              f"{versions} previous {'version' if versions == 1 else 'versions'}.")
+        excluded = report["other_live_records"]
+        if excluded:
+            print(f"Excluded {excluded} other live {'record' if excluded == 1 else 'records'}.")
+        print("Only text and keys transfer. Keep SQLite for recovery and access controls.")
+        if report["requires_facts_only"]:
+            print("Pass --facts-only to accept exclusions.")
+        if args.hermes_home is not None:
+            if report["excluded_preferences"]:
+                print(f"Excluded preferences in the user scope: {report['excluded_preferences']}.")
+            print("Hermes settings are unchanged.")
+            if report["verified"]:
+                print(f"Inspect the copy with teresis ui --db {shlex.quote(report['destination'])}")
         return 0
     if args.cmd == "agent-models":
         try:
@@ -1165,6 +1189,9 @@ def main(argv: list[str] | None = None) -> int:
                     print(json.dumps(res, indent=2))
                 else:
                     print(f"{res['status']}: Teresis for Hermes profile {res['profile']} → {res['db']}")
+                    if res.get("backend") == "native":
+                        print("Private native journal. Save facts explicitly. Conversation capture is off.")
+                        print(f"Open in Studio with teresis ui --db {shlex.quote(res['db'])}")
                     if res.get("plugin_update"):
                         print(f"planned: plugin files {res['plugin_update']}" if args.dry_run
                               else f"Plugin files: {res['plugin_update']}")

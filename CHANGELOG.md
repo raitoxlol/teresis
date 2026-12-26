@@ -5,9 +5,10 @@
 Existing installations keep using SQLite. No migration is required.
 
 ### Added
+- **[Private journals for Hermes and Studio](docs/agent-engine.md#use-one-journal-in-hermes-and-studio).** Both can read and write one C++ journal without SQLite. Preview a private profile copy with `teresis agent-migrate --hermes-home PATH --dry-run`. Studio shows the active filename, retains drafts after a conflicting save and explains what Forget leaves on disk. Existing profiles keep their original data.
 - **More context across conversations.** `AgentStore.context` and the `memory_context` MCP tool keep the best 10 results whole and prioritize the user's words in the next 50. A model answered 464 of 500 LongMemEval_s questions correctly, up from 438 at a similar token count. The same questions informed tuning. [Results and limits](docs/agent-engine.md#give-a-model-more-to-answer-from).
 - **Evidence for decisions.** Agents can [trace a chain of facts](docs/agent-engine.md#follow-a-chain-of-facts), quote the original words, recheck conclusions after edits and [count dated events](docs/agent-engine.md#count-events-and-check-dates) without a model.
-- **Experimental native storage.** On Linux and Apple Silicon, try [SQLite-free storage](docs/mmap-engine.md) with `teresis mmap`. Check eligibility with `teresis mmap migrate --dry-run` before writing to a new file. Keep the original database for recovery, Studio and Hermes.
+- **Experimental native storage.** On Linux and Apple Silicon, try [SQLite-free storage](docs/mmap-engine.md) with `teresis mmap`. Check eligibility with `teresis mmap migrate --dry-run` before writing to a new file. Keep the original database for recovery.
 - **[Standalone agent migration](docs/agent-engine.md#move-a-project-to-the-standalone-agent).** `teresis agent-migrate` copies one trusted SQLite scope's facts to a new `.agent` journal. Use `--with-history` to include earlier fact versions. Permissions and later edits stay in SQLite. [`teresis-agent verify --db team.agent`](docs/agent-engine.md#run-it-without-python) checks the entire journal, including the final write, without opening a server or rebuilding the index.
 
 ### Changed

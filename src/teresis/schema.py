@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import os
 import sqlite3
 from pathlib import Path
+
+from .storage_paths import default_db_path as default_db_path
 
 SCHEMA_VERSION = 5
 _PORTER_TOKENIZER = "tokenize='porter unicode61 remove_diacritics 2'"
@@ -257,13 +258,6 @@ def _execute_schema(conn: sqlite3.Connection, schema: str) -> None:
             buf = ""
     if buf.strip():
         conn.execute(buf)
-
-
-def default_db_path() -> Path:
-    if env := os.environ.get("TERESIS_DB"):
-        return Path(env).expanduser()
-    base = os.environ.get("XDG_DATA_HOME") or os.path.join(Path.home(), ".local", "share")
-    return Path(base) / "teresis" / "memory.db"
 
 
 def check_output_path(out: Path, db: Path | None) -> None:

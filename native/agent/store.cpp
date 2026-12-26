@@ -5,6 +5,7 @@
 #include "passages.h"
 #include "conversation.h"
 #include "work.h"
+#include <bit>
 #include <condition_variable>
 #include <cstdlib>
 #include <deque>
@@ -162,6 +163,7 @@ public:
 // One caller waiting for its command to become durable.
 struct Ticket {
     const Command& command;
+    std::optional<Id> expected_id;
     std::string body;
     Places places;
     Result result{};
@@ -935,6 +937,13 @@ struct Store::Impl {
                             replies = true;
                             continue;
                         }
+                        // Under the writer lease, after earlier tickets in this group.
+                        // Only the accepted write belongs in the replayable journal.
+                        if (t->expected_id) {
+                            const auto& b = branches.at(t->command.branch);
+                            require(visible(b, t->command.entries.front().key, b.head()) == *t->expected_id,
+                                    "record changed, reload before saving");
+                        }
                         const auto p = plan(t->command, true);
                         try {
                             t->result = apply(t->command, p, journal.next() + accepted.size(), at, t->body, t->places);
@@ -1543,10 +1552,11 @@ std::optional<Result> Store::prior(const Command& c) {
     }, true);
 }
 
-Result Store::commit(const Command& c) {
+Result Store::commit(const Command& c, std::optional<Id> expected_id) {
     auto& s = *impl_;
     s.journal.check_owner();
-    Ticket ticket{c, {}, {}, {}, nullptr, false};
+    if (expected_id) require(c.op == "write" && c.entries.size() == 1, "expected one replacement");
+    Ticket ticket{c, expected_id, {}, {}, {}, nullptr, false};
     ticket.body = encode(c, &ticket.places);
     // One caller leads. The rest sleep until their own result is ready, so
     // everyone who arrives during a flush shares the next one.
@@ -1616,6 +1626,70 @@ Record Store::get(const std::string& branch, const std::string& key, Revision re
         b.end(at);
         return s.read(key, s.visible(b, key, at));
     });
+}
+std::optional<Record> Store::by_id(const std::string& branch, Id id) {
+    auto& s = *impl_;
+    return s.reading([&]() -> std::optional<Record> {
+        if (!s.contains(s.branches.at(branch).live, id)) return {};
+        return s.record(id);
+    }, true);
+}
+std::pair<std::vector<Record>, std::size_t> Store::browse(const std::string& branch, std::size_t limit,
+                                                         std::size_t offset) {
+    auto& s = *impl_;
+    return s.reading([&] {
+        const auto& view = s.branches.at(branch).live;
+        std::vector<Record> records;
+        // The bitmap uses dense local ordinals, always ordered by public ID.
+        for (auto i = view.words; i && records.size() < limit && offset < view.count;) {
+            auto bits = view.word(--i);
+            const auto count = static_cast<std::size_t>(std::popcount(bits));
+            if (offset >= count) {
+                offset -= count;
+                continue;
+            }
+            while (bits && records.size() < limit) {
+                const auto bit = std::bit_width(bits) - 1;
+                bits ^= std::uint64_t{1} << bit;
+                if (offset) --offset;
+                else {
+                    const auto local = i * 64 + bit;
+                    if (!local || local > s.size()) corrupt();
+                    records.push_back(s.record(s.id_at(static_cast<Id>(local))));
+                }
+            }
+        }
+        return std::pair{std::move(records), std::size_t{view.count}};
+    }, true);
+}
+
+std::vector<Record> Store::history(const std::string& branch, const std::string& key, std::size_t limit) {
+    auto& s = *impl_;
+    return s.reading([&] {
+        const auto& b = s.branches.at(branch);
+        const auto first = b.log[0].revision;
+        std::vector<Record> records;
+        // Only include edits made here since the first retained branch view.
+        // Older rows can remain pinned solely for another branch's merge.
+        if (auto it = b.keys.find(key); it != b.keys.end()) {
+            for (auto v = it->second.rbegin(); v != it->second.rend() && v->first > first; ++v) {
+                if (records.size() == limit) break;
+                if (v->second) records.push_back(s.record(v->second));
+            }
+        }
+        if (records.size() < limit) {
+            const auto old = s.versions(b, key);
+            for (auto v = old.rbegin(); v != old.rend() && v->revision > first; ++v) {
+                if (records.size() == limit) break;
+                if (v->id) records.push_back(s.record(v->id));
+            }
+        }
+        // A fork starts with its parent's exact snapshot, never later edits.
+        if (records.size() < limit && first) {
+            if (auto id = s.visible(b, key, first)) records.push_back(s.record(id));
+        }
+        return records;
+    }, true);
 }
 Entry Entry::relation(const std::string& scope, const std::string& subject, const std::string& relation,
                       const std::vector<std::string>& sources) {

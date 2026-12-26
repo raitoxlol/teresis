@@ -11,59 +11,23 @@ from __future__ import annotations
 
 import copy
 import hmac
-import ipaddress
 import json
 import os
-from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__
+from .http_guard import _MAX_BODY, _is_loopback, browser_allowed, json_content_type
 from .mcp import TOOLS, Server
 from .text import error_text
 from .store import MemoryStore
 
 _NAMES = {t["name"] for t in TOOLS}
-_MAX_BODY = 1 << 20
 
 
 class _AgentHTTPServer(ThreadingHTTPServer):
     # Concurrent agents can fill the stdlib's five pending connections before
     # the accept loop runs, leaving the rest waiting for TCP retransmission.
     request_queue_size = max(128, ThreadingHTTPServer.request_queue_size)
-
-
-def _is_loopback(host: str) -> bool:
-    host = (host or "").strip().strip("[]")
-    if host.lower() == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
-def _hostname(value: str) -> str:
-    try:
-        return (urlsplit("//" + (value or "").strip()).hostname or "").strip("[]")
-    except ValueError:
-        return ""
-
-
-def browser_allowed(headers) -> bool:
-    """Loopback browser guard: DNS-rebinding Hosts and cross-site Origins are not local clients."""
-    if not _is_loopback(_hostname(headers.get("Host", ""))):
-        return False
-    origin = headers.get("Origin")
-    if not origin:
-        return True
-    try:
-        return _is_loopback(urlsplit(origin).hostname or "")
-    except ValueError:
-        return False
-
-
-def json_content_type(headers) -> bool:
-    return (headers.get("Content-Type") or "").split(";", 1)[0].strip().lower() == "application/json"
 
 
 def make_handler(server: Server, token: str | None):

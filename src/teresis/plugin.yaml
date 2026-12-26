@@ -1,6 +1,6 @@
 name: teresis
 version: 0.9.0
-description: "Local SQLite memory provider with scoped recall, versioned facts and optional shared MCP storage."
+description: "Private native journal memory or scoped SQLite recall with optional shared MCP storage."
 requires_hermes: ">=0.23.3"
 config_schema:
   embed_api_key:

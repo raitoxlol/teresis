@@ -20,29 +20,22 @@ import json
 import logging
 import math
 import os
-import sqlite3
 import threading
 import time
 from contextlib import nullcontext
 from contextvars import copy_context
 from copy import copy
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 from . import clients as _clients
 from . import embed as _embed
 from . import extract as _extract
-from . import learn as _learn
 from . import provenance as _prov
-from . import review as _review
 from . import secrets as _secrets
 from . import threats as _threats
-from . import evidence as _evidence
-from . import hermes_capture as _capture
-from .mcp import BRANCH_TOOL, TOOLS, WORKFLOW_TOOLS, Server, why_reply, workflow_write
-from .store import MemoryStore, default_db_path  # noqa: F401  (default_db_path kept for importers)
 # Disk-side setup helpers live in hermes_setup; re-exported so existing imports keep working.
 from .hermes_setup import (  # noqa: F401
     DEFAULTS,
@@ -61,6 +54,12 @@ from .hermes_setup import (  # noqa: F401
     parse_hermes_memory_file,
 )
 from .text import term_set
+from .storage_paths import default_db_path
+
+if TYPE_CHECKING:
+    from . import evidence as _evidence
+    from .mcp import Server
+    from .store import MemoryStore
 
 log = logging.getLogger("teresis.hermes")
 
@@ -71,7 +70,6 @@ except Exception:  # pragma: no cover - lets the module import (and be tested) w
     _Base = object  # type: ignore[assignment,misc]
     _RecallStatus = None
 
-_is_trivial = resolve_trivial_prompt()
 
 _NO_WRITE_CONTEXTS = {"subagent", "cron", "flush"}
 _WRITE_TOOLS = {"memory_remember", "memory_update", "memory_forget", "memory_feedback"}
@@ -84,10 +82,12 @@ _PREFETCH_ERROR = "recall_failed"  # fixed category: exception text can contain 
 def _load_config() -> Dict[str, Any]:
     try:
         from hermes_cli.config import cfg_get, load_config_readonly
-
-        return dict(cfg_get(load_config_readonly(), "plugins", PLUGIN_KEY, default={}) or {})
-    except Exception:
-        return {}
+    except ImportError:
+        return _read_teresis_yaml_config(resolve_hermes_home())
+    settings = cfg_get(load_config_readonly(), "plugins", PLUGIN_KEY, default={})
+    if settings is not None and not isinstance(settings, dict):
+        raise ValueError("expected a mapping for plugins.teresis")
+    return dict(settings or {})
 
 
 def _truthy(v: Any) -> bool:
@@ -286,9 +286,14 @@ def _profile_embedder(config: Dict[str, Any], hermes_home: str) -> _embed.Embedd
 
 
 # The packet builder and its relevance gate live in evidence.py; these names stay for callers.
-_PREFETCH_WEAK = _evidence.PREFETCH_WEAK
-_term_covers = _evidence.term_covers
-_prefetch_relevant = _evidence.prefetch_relevant
+def __getattr__(name):
+    if name in ("_PREFETCH_WEAK", "_term_covers", "_prefetch_relevant"):
+        from . import evidence
+        return getattr(evidence, name[1:])
+    if name == "MemoryStore":
+        from .store import MemoryStore
+        return MemoryStore
+    raise AttributeError(name)
 
 
 _LEGACY_USER_NOTED: set = set()  # databases already warned about in this process
@@ -329,8 +334,22 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         # Only dialogue capture can satisfy Hermes's durable checkpoint contract.
         return 2 if self._write_enabled and _truthy(self._config["pre_compress_dialogue"]) else 1
 
+    def __new__(cls, config: Optional[Dict[str, Any]] = None):
+        # Select before importing any SQLite-backed features. A supplied config
+        # (including {}) preserves the existing programmatic provider contract.
+        from .hermes_agent import JournalProvider, use_journal
+
+        settings = dict(config) if config is not None else _load_config()
+        if use_journal(settings, automatic=config is None):
+            return JournalProvider(settings)
+        provider = super().__new__(cls)
+        provider._config = {**DEFAULTS, **settings}
+        return provider
+
     def __init__(self, config: Optional[Dict[str, Any]] = None):
-        self._config = {**DEFAULTS, **(config if config is not None else _load_config())}
+        from . import learn as _learn
+
+        self._is_trivial = resolve_trivial_prompt()
         self._store: Optional[MemoryStore] = None
         self._capture_indexer: Optional[_CaptureIndexer] = None
         self._server: Optional[Server] = None
@@ -363,6 +382,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         return "teresis"
 
     def is_available(self) -> bool:
+        import sqlite3
         try:
             c = sqlite3.connect(":memory:")
             c.execute("CREATE VIRTUAL TABLE t USING fts5(x, tokenize='trigram')")
@@ -384,6 +404,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         if str(self._config.get("db_path") or "").strip():
             return
         path = Path(db_path)
+        if os.path.lexists(path.with_suffix(".agent")):
+            raise ValueError("native Hermes journal already present, set plugins.teresis.db_path explicitly")
         if path.exists():
             return
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -413,6 +435,10 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                         "plugins.teresis.extra_scopes (comma-separated). Nothing was moved.")
 
     def initialize(self, session_id: str, **kwargs) -> None:
+        from . import hermes_capture as _capture, learn as _learn
+        from .mcp import Server
+        from .store import MemoryStore
+
         hermes_home = str(kwargs.get("hermes_home") or resolve_hermes_home())
         identity = str(kwargs.get("agent_identity") or "default").strip() or "default"
         self._scope = (str(self._config.get("scope") or "").strip("/ ") or f"hermes/{identity}")
@@ -488,6 +514,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._previous_assistant = None
         sid = str(new_session_id or "").strip() or self._session_id
         if sid != self._session_id:
+            from . import learn as _learn
             self._session_learn = _learn.SessionLearn()
         self._session_id = sid
 
@@ -526,6 +553,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._turn_author = str(kwargs.get("author_name") or "")
 
     def packet_options(self, *, explain: bool = False) -> "_evidence.PacketOptions":
+        from . import evidence as _evidence
+
         return _evidence.PacketOptions(min_score=_min_score(self._config),
                                        core=_truthy(self._config['prefetch_core']),
                                        linked=_truthy(self._config['prefetch_linked']),
@@ -540,6 +569,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         profile may not read (``hermes``) is never searched. A non-integer
         ``prefetch_budget_tokens`` falls back to the default. Raises on a missing store or a
         non-integer ``prefetch_k``."""
+        from . import evidence as _evidence
+
         if not self._store:
             raise RuntimeError("teresis is not initialized")
         self._refresh_grants()
@@ -551,10 +582,12 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             return _evidence.build_packet(self._store, query, self._authorized_read_scopes(),
                                           limit=int(self._config['prefetch_k']), budget=budget,
                                           options=self.packet_options(explain=explain),
-                                          inherit=False, trivial=_is_trivial,
+                                          inherit=False, trivial=self._is_trivial,
                                           profile_user_scope=self._profile_user_scope, episode_scope=self._scope)
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
+        from . import evidence as _evidence
+
         self._last_count = 0
         self._last_ids = []
         self._last_reasons = {}
@@ -709,6 +742,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         version: the old value is revised, history kept), else None. Opposite polarity
         ("never" vs "always") is always a new fact.
         """
+        from . import review as _review
+
         mine = content.removeprefix("User: ")
         if len(term_set(mine)) < 3:
             return None
@@ -748,6 +783,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
     def _capture_episode(self, body, *, sid, role, actor, source, importance, identity=None, meta=None,
                          message=None, dialogue=False):
         """One host source, one stable lifecycle, across hook retries and checkpoints."""
+        from . import hermes_capture as _capture
+
         if not self._may_write(self._scope):
             return
         native = self._store.native_dialogue
@@ -785,6 +822,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         return result
 
     def _dialogue(self, sid, msg, text, role, actor, source, meta):
+        from . import hermes_capture as _capture
+
         body = _capture.dialogue_text(role, text)
         if not body:
             return None
@@ -821,6 +860,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
     def _store_explicit(self, c: "_extract.Candidate", scope: str, source: str, source_event=None,
                         *, ambiguous=False) -> bool:
         """A person said it with a strong marker: store (or promote) it as a standing memory."""
+        from . import review as _review
+
         sid = self._session_id
         meta = {**self._origin_meta(), "session_id": sid, "origin": _prov.USER_TYPED, "trust": "human",
                 "promoted_by": "explicit-marker"}
@@ -860,6 +901,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
     def _store_candidate(self, c: "_extract.Candidate", scope: str, source: str, *, human: bool,
                          quarantine_only: bool = False) -> bool:
         """Quarantine: stored as kind ``candidate``, never injected, expires unless promoted."""
+        from . import review as _review
+
         now = self._store.clock()
         sid = self._session_id
         correction = source == _prov.CORRECTION_CANDIDATE_SOURCE
@@ -936,6 +979,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
     def sync_turn(self, user_content: str, assistant_content: str, *, session_id: str = "",
                   messages: Optional[List[Dict[str, Any]]] = None, turn_author: Optional[Dict[str, Any]] = None,
                   turn_origin: Optional[str] = None) -> None:
+        from . import hermes_capture as _capture
+
         self._refresh_grants()
         if not (self._store and self._write_enabled):
             return
@@ -961,7 +1006,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             extract_allowed = True
             saved = None
             if (_truthy(self._config["capture_turns"]) and self._may_write(self._scope) and
-                    (refusal or not _is_trivial(authored) or not _is_trivial(assistant_content))):
+                    (refusal or not self._is_trivial(authored) or not self._is_trivial(assistant_content))):
                 origin = _prov.USER_TYPED if human else _prov.SYSTEM_TURN
                 meta = {"origin": origin, "trust": _prov.trust_of(origin), "trust_reason": reason}
                 if refusal and prior:
@@ -1041,6 +1086,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 
     def on_pre_compress(self, messages: List[Dict[str, Any]], *, require_checkpoint=False) -> str:
         """Keep the original counts-only option independent of durable dialogue capture."""
+        from . import hermes_capture as _capture
+
         self._refresh_grants()
         enabled = self._store and self._write_enabled and self._may_write(self._scope)
         dialogue = enabled and self.pre_compress_checkpoint_api_version == 2
@@ -1100,12 +1147,16 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 
     # -- tools -------------------------------------------------------------
     def get_tool_schemas(self) -> List[Dict[str, Any]]:
+        from .mcp import BRANCH_TOOL, TOOLS, WORKFLOW_TOOLS
+
         if self._server:
             self._refresh_grants()
             return _openai_schemas(self._server.tool_schemas())
         return _openai_schemas([*TOOLS, BRANCH_TOOL, *(WORKFLOW_TOOLS if self._config.get("client") else ())])
 
     def _why_packets(self) -> str:
+        from .mcp import why_reply
+
         if self._last_goal:
             return self._why_goal()
         this_ids = list(self._last_ids)
@@ -1176,6 +1227,8 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         return None
 
     def handle_tool_call(self, tool_name: str, args: Dict[str, Any], **kwargs) -> str:
+        from .mcp import workflow_write
+
         self._refresh_grants()
         if not self._server:
             why = f": {self._init_error}" if self._init_error else ""
