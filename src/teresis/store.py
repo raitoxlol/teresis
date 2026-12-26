@@ -4142,11 +4142,15 @@ class MemoryStore:
         missing = [mid for mid in best if mid not in by_id]
         found: dict[str, Memory] = {}
         if missing:
-            ids = f"m.id IN ({','.join('?' * len(missing))})"
-            found = {r["id"]: Memory.from_row(r) for r in self._q(
-                f"SELECT m.* FROM memories m WHERE {ids} AND {base_where} AND m.source IS NOT ?",
-                [*missing, *base_params, _capture.NATIVE])}
+            # Without ANALYZE, SQLite can scan the whole scope for an IN list.
+            # At most 20 replies need a primary-key lookup.
+            sql = f"SELECT m.* FROM memories m WHERE m.id=? AND {base_where} AND m.source IS NOT ?"
+            for mid in missing:
+                rows = self._q(sql, [mid, *base_params, _capture.NATIVE])
+                if rows:
+                    found[mid] = Memory.from_row(rows[0])
             if self.native_dialogue:
+                ids = f"m.id IN ({','.join('?' * len(missing))})"
                 found.update((m.id, m) for m in self.native_dialogue.read(
                     f"{ids} AND {base_where}", [*missing, *base_params], limit=len(missing)))
         for mid, (cand, via) in best.items():

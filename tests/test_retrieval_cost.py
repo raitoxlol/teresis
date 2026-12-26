@@ -32,6 +32,27 @@ class RetrievalCost(unittest.TestCase):
                     s._conn.set_progress_handler(None, 0)
                 self.assertEqual([m.id for m in rows], [*sorted([pin.id, shared.id]), user.id])
 
+    def test_question_replies_do_not_scan_the_scope(self):
+        s = self.store
+        s.import_({"id": str(i), "scope": "p", "kind": "episode", "created_at": i,
+                   "content": f"Question {i}?" if i in (997, 999, 1001) else f"Reply {i}"}
+                  for i in range(1003))
+        head = [s.get(mid) for mid in ("999", "1001", "997")]
+        for hit in head:
+            hit.score = 1.0
+        active, params = s._active_sql()
+        for analyzed in (False, True):
+            if analyzed:
+                s._conn.execute("ANALYZE")
+            with self.subTest(analyzed=analyzed):
+                s._conn.set_progress_handler(lambda: 1, 5000)
+                try:
+                    rows = s._expand_neighbors(head[:], active + " AND m.scope=?", [*params, "p"], 10, True)
+                finally:
+                    s._conn.set_progress_handler(None, 0)
+                self.assertEqual([(m.id, m.why["neighbor_of"]) for m in rows[3:]],
+                                 [("1000", "999"), ("1002", "1001"), ("998", "997")])
+
     def test_full_row_and_named_projection_decode_identically(self):
         s = self.store
         s.import_([{"id": "x", "scope": "p", "content": "café", "kind": "fact", "key": "place",
