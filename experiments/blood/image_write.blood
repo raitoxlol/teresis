@@ -68,12 +68,11 @@ fn put_u32(x: u64, mut row: std.bytes.Bytes) { row.push_u32_le(x.to_u32()) }
 
 // slots in image.h: a hash index over rows with these hashes.
 fn slot_table(hashes: [u64]) -> std.bytes.Bytes {
-    let out = std.bytes.Bytes.new()
-    if hashes.len() == 0 { return out }
+    if hashes.len() == 0 { return std.bytes.Bytes.new() }
     let size = 1u64
     while size < hashes.len() * 2 { size *= 2 }
-    let table: Vec<u64> = []
-    for _i in 0..size { table.push(0) }
+    let table = Vec.filled(size, 0u64)
+    let out = std.bytes.Bytes.with_capacity(size * 4)
     for i in 0..hashes.len() {
         let at = hashes[i] & (size - 1)
         while table[at] != 0 { at = (at + 1) & (size - 1) }
@@ -379,7 +378,7 @@ fn branch_name(state: State, b: u64) -> Vec<u8> {
 }
 
 fn doc_rows(s: [u8], state: State, mut strings: std.bytes.Bytes, mut out: Parts) needs { std.os.FdAtSys } {
-    let docs = std.bytes.Bytes.new()
+    let docs = std.bytes.Bytes.with_capacity(state.public.len() * DOC_ROW)
     let pool = std.bytes.Bytes.new()
     let children = std.bytes.Bytes.new()
     for i in 0..state.public.len() {
@@ -406,15 +405,11 @@ fn doc_rows(s: [u8], state: State, mut strings: std.bytes.Bytes, mut out: Parts)
     part(CHILDREN, children.view_of(), mut out)
 }
 
-// The words in the order Index::each lists them: the image's, then the new ones
-// as the Store's map of words touched since would.
-fn word_order(s: [u8], state: State, corpus: Corpus, locale: u64) -> Vec<Vec<u8>> needs { Clib } {
-    if corpus.base_terms == 0 {
-        let words: Vec<Vec<u8>> = []
-        let names = corpus.terms.keys_view()
-        for i in platform_stem_order(names) { words.push(names[i].clone()) }
-        return words
-    }
+// The new words in the order Index::each lists them, by position in
+// corpus.terms. When there is a base, all words touched since affect order,
+// even those already in the image.
+fn word_order(s: [u8], state: State, corpus: Corpus, locale: u64) -> Vec<u64> needs { Clib } fails { Refusal } {
+    if corpus.base_terms == 0 { return platform_stem_order(corpus.terms.keys_view()) }
     let touched: Set<Vec<u8>> = Set.new()
     let listed: Vec<Vec<u8>> = []
     for doc in row_count(corpus.image, DOCS, DOC_ROW)..state.docs.len() {
@@ -426,9 +421,12 @@ fn word_order(s: [u8], state: State, corpus: Corpus, locale: u64) -> Vec<Vec<u8>
             }
         }
     }
-    let words: Vec<Vec<u8>> = []
+    let words: Vec<u64> = []
     for i in platform_stem_order(listed.view_of()) {
-        if base_term(corpus, listed[i].view_of()).is_none() { words.push(listed[i].clone()) }
+        if base_term(corpus, listed[i].view_of()).is_none() {
+            let .Some(t) = corpus.terms.index_of_slice_opt(listed[i].view_of()) else { fail .Invalid }
+            words.push(t)
+        }
     }
     words
 }
@@ -440,65 +438,89 @@ fn put_block(mask: u64, index: u64, at: u64, mut out: Parts) needs { std.os.FdAt
     if out.buffer.len() == CHUNK { drain(mut out) }
 }
 
+// Only an old image needs a combined list. Otherwise encode the term's
+// own postings in place, preserving the one- or four-byte count choice.
+fn put_postings(postings: [Posting], first: u64, mut terms: std.bytes.Bytes, mut narrow: std.bytes.Bytes,
+    mut wide: std.bytes.Bytes, mut out: Parts) -> u64 needs { std.os.FdAtSys }
+{
+    let blocks = first
+    let large = false
+    for p in postings {
+        if p.count > 255 {
+            large = true
+            break
+        }
+    }
+    terms.push_u64_le(blocks)
+    terms.push_u64_le(if large { wide.len() / 4 } else { narrow.len() })
+    let mask = 0u64
+    let index = 0u64
+    let at = 0u64
+    for n in 0..postings.len() {
+        let id = postings[n].doc + 1
+        if mask != 0 && index != id / 64 {
+            put_block(mask, index, at, mut out)
+            blocks += 1
+            mask = 0
+        }
+        if mask == 0 {
+            index = id / 64
+            at = n
+        }
+        mask |= 1u64 << (id % 64).to_u32()
+        if large { put_u32(postings[n].count, mut wide) } else { narrow.push_byte(postings[n].count.to_u8()) }
+    }
+    if mask != 0 {
+        put_block(mask, index, at, mut out)
+        blocks += 1
+    }
+    put_u32(blocks - first, mut terms)
+    put_u32(if large { 1u64 } else { 0 }, mut terms)
+    blocks
+}
+
 // Index::save: the postings of every word, and the words of every stem.
 fn index_parts(s: [u8], state: State, corpus: Corpus, locale: u64, mut strings: std.bytes.Bytes, mut out: Parts) needs { std.os.FdAtSys, Clib } fails { Refusal } {
-    let terms = std.bytes.Bytes.new()
+    let fresh = word_order(s, state, corpus, locale)?
+    let held = corpus.base_terms
+    let total = held + fresh.len()
+    let terms = std.bytes.Bytes.with_capacity(total * TERM_ROW)
     let blocks = 0u64
     open_part(mut out)
     let narrow = std.bytes.Bytes.new()
     let wide = std.bytes.Bytes.new()
-    let hashes: Vec<u64> = []
+    let hashes: Vec<u64> = Vec.with_capacity(total)
     let stems: Map<Vec<u8>, u64> = Map.new()
-    let members: Vec<Vec<u64>> = []
-    let fresh = word_order(s, state, corpus, locale)
-    let held = corpus.base_terms
-    for row in 0..held + fresh.len() {
-        let word: Vec<u8> = []
+    // Without a base, the corpus already has a complete stem table.
+    // Otherwise combine that table with the stems of the mapped terms.
+    let members = Vec.filled(if held == 0 { corpus.spelled.len() } else { 0u64 }, Vec.new<u64>())
+    for row in 0..total {
         let stem: Vec<u8> = []
-        let t = row
         if row < held {
             let base = corpus.held.view_of()
             let name = named(base, corpus.image, base[corpus.image.parts[TERMS].start + row * TERM_ROW..corpus.image.parts[TERMS].start + (row + 1) * TERM_ROW], 0)?
-            word = base[name.start..name.end].to_vec()
-            stem = porter(word.clone())
+            let word = base[name.start..name.end]
+            put_str(word, 0, mut strings, mut terms)
+            hashes.push(image_hash(word, 0))
+            stem = porter(word.to_vec())
+            let postings: Vec<Posting> = []
+            each_posting(corpus, row) { doc, count => postings.push(Posting { doc, count }) }
+            blocks = put_postings(postings.view_of(), blocks, mut terms, mut narrow, mut wide, mut out)
         } else {
-            word = fresh[row - held].clone()
-            t = corpus.terms.lookup(word.clone()) ?? 0
-            stem = corpus.stemmed[t - held].clone()
-        }
-        let postings: Vec<Posting> = []
-        each_posting(corpus, t) { doc, count => postings.push(Posting { doc, count }) }
-        let large = false
-        for p in postings { if p.count > 255 { large = true } }
-        put_str(word.view_of(), 0, mut strings, mut terms)
-        terms.push_u64_le(blocks)
-        terms.push_u64_le(if large { wide.len() / 4 } else { narrow.len() })
-        let first = blocks
-        let mask = 0u64
-        let index = 0u64
-        let at = 0u64
-        for n in 0..postings.len() {
-            let id = postings[n].doc + 1
-            if mask != 0 && index != id / 64 {
-                put_block(mask, index, at, mut out)
-                blocks += 1
-                mask = 0
+            let i = fresh[row - held]
+            let t = corpus.terms.values_view()[i]
+            let word = corpus.terms.keys_view()[i].view_of()
+            put_str(word, 0, mut strings, mut terms)
+            hashes.push(image_hash(word, 0))
+            blocks = put_postings(corpus.postings[t].view_of(), blocks, mut terms, mut narrow, mut wide, mut out)
+            let group = corpus.stemmed[t - held]
+            if held == 0 {
+                members[group].push(row)
+                continue
             }
-            if mask == 0 {
-                index = id / 64
-                at = n
-            }
-            mask |= 1u64 << (id % 64).to_u32()
-            if large { put_u32(postings[n].count, mut wide) } else { narrow.push_byte(postings[n].count.to_u8()) }
+            stem = corpus.spellings.keys_view()[group].clone()
         }
-        if mask != 0 {
-            put_block(mask, index, at, mut out)
-            blocks += 1
-        }
-        put_u32(blocks - first, mut terms)
-        put_u32(if large { 1u64 } else { 0 }, mut terms)
-        hashes.push(image_hash(word.view_of(), 0))
-        let f = stems.lookup(stem.clone()) ?? members.len()
+        let f = stems.index_of_slice_opt(stem.view_of()) ?? members.len()
         if f == members.len() {
             stems.insert(move stem, f)
             members.push([])
@@ -510,26 +532,25 @@ fn index_parts(s: [u8], state: State, corpus: Corpus, locale: u64, mut strings: 
     part(WIDE, wide.view_of(), mut out)
     part(TERM_SLOTS, slot_table(hashes.view_of()).view_of(), mut out)
     part(TERMS, terms.view_of(), mut out)
-    let forms = std.bytes.Bytes.new()
-    let listed = std.bytes.Bytes.new()
-    let form_hashes: Vec<u64> = []
-    let names = stems.keys_view()
-    let order: Vec<u64> = []
+    let forms = std.bytes.Bytes.with_capacity(members.len() * 32)
+    let listed = std.bytes.Bytes.with_capacity(total * 4)
+    let form_hashes: Vec<u64> = Vec.with_capacity(members.len())
+    let names = if held == 0 { corpus.spellings.keys_view() } else { stems.keys_view() }
+    let order: Vec<u64> = Vec.with_capacity(names.len())
     for i in 0..names.len() { order.push(i) }
     order.sort_by { a, b => names[a].view_of().cmp(names[b].view_of()) }
     for i in order {
-        let f = stems.values_view()[i]
         put_str(names[i].view_of(), 0, mut strings, mut forms)
         forms.push_u64_le(listed.len() / 4)
-        put_u32(members[f].len(), mut forms)
+        put_u32(members[i].len(), mut forms)
         put_u32(0, mut forms)
-        for row in members[f] { put_u32(row, mut listed) }
+        for row in members[i] { put_u32(row, mut listed) }
         form_hashes.push(image_hash(names[i].view_of(), 0))
     }
     part(FORM_SLOTS, slot_table(form_hashes.view_of()).view_of(), mut out)
     part(FORMS, forms.view_of(), mut out)
     part(FORM_TERMS, listed.view_of(), mut out)
-    let lengths = std.bytes.Bytes.new()
+    let lengths = std.bytes.Bytes.with_capacity((corpus.lengths.len() + 1) * 4)
     put_u32(0, mut lengths)
     for length in corpus.lengths { put_u32(length, mut lengths) }
     part(LENGTHS, lengths.view_of(), mut out)
@@ -561,18 +582,25 @@ fn vector_parts(s: [u8], state: State, corpus: Corpus, mut out: Parts) needs { s
     close_part(INVERSES, mut out)
 }
 
+fn put_versions(versions: [u64], mut history: std.bytes.Bytes) {
+    for i in 0..versions.len() / 2 {
+        history.push_u64_le(versions[2 * i])
+        put_u32(versions[2 * i + 1], mut history)
+        put_u32(0, mut history)
+    }
+}
+
 fn branch_parts(state: State, store: Store, mut strings: std.bytes.Bytes, mut out: Parts) needs { std.os.FdAtSys, Clib } fails { Refusal } {
     let table = std.bytes.Bytes.new()
     let log = std.bytes.Bytes.new()
     let changes = std.bytes.Bytes.new()
     let directory = std.bytes.Bytes.new()
     let pages = std.bytes.Bytes.new()
-    let keys = std.bytes.Bytes.new()
-    let history = std.bytes.Bytes.new()
+    let keys = std.bytes.Bytes.with_capacity(store.versions.len() * 32)
+    let history = std.bytes.Bytes.with_capacity(store.versions.len() * 16)
     let hashes: Vec<u64> = []
     // The number each shared page is written under.
-    let shared: Vec<u64> = []
-    for _i in 0..store.users.len() { shared.push(0) }
+    let shared = Vec.filled(store.users.len(), 0u64)
     let written = 0u64
     for b in 0..store.lines.len() {
         put_str(store.names[b].view_of(), 0, mut strings, mut table)
@@ -601,7 +629,7 @@ fn branch_parts(state: State, store: Store, mut strings: std.bytes.Bytes, mut ou
         }
         let first = keys.len() / 32
         // Keys an image holds come first, then those new since, in map order.
-        let names: Vec<Vec<u8>> = []
+        let names: Vec<Vec<u8>> = Vec.with_capacity(store.lines[b].keys.len())
         for slot in store.lines[b].keys.keys_view() { names.push(state.names.at(slot).to_vec()) }
         let slots: Vec<u64> = []
         let olds = store.lines[b].old.keys_view()
@@ -616,19 +644,13 @@ fn branch_parts(state: State, store: Store, mut strings: std.bytes.Bytes, mut ou
             let name: view [u8] = state.names.at(slot)
             put_str(name, 0, mut strings, mut keys)
             keys.push_u64_le(history.len() / 16)
-            let count = 0u64
-            let lists: Vec<u64> = []
-            if k < kept { lists.push(store.lines[b].old.lookup(slot) ?? 0) }
-            if store.lines[b].keys.lookup(slot) is .Some(v) { lists.push(v) }
-            for v in lists {
-                for i in 0..store.versions[v].len() / 2 {
-                    history.push_u64_le(store.versions[v][2 * i])
-                    put_u32(store.versions[v][2 * i + 1], mut history)
-                    put_u32(0, mut history)
-                    count += 1
-                }
+            let before = history.len()
+            if k < kept {
+                let old = store.lines[b].old.lookup(slot) ?? 0
+                put_versions(store.versions[old].view_of(), mut history)
             }
-            put_u32(count, mut keys)
+            if store.lines[b].keys.lookup(slot) is .Some(v) { put_versions(store.versions[v].view_of(), mut history) }
+            put_u32((history.len() - before) / 16, mut keys)
             put_u32(b, mut keys)
             hashes.push(image_hash(name, b))
         }

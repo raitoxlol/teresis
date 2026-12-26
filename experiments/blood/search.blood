@@ -43,8 +43,8 @@ linear struct Corpus {
     // The indexed words of each Porter stem, as Index::spellings.
     spellings: Map<Vec<u8>, u64>,
     spelled: Vec<Vec<u64>>,
-    // Each term's stem, so passages that are read again are not stemmed again.
-    stemmed: Vec<Vec<u8>>,
+    // The stem of each new term, by position in spellings.
+    stemmed: Vec<u64>,
     // The C++ image this index sits on, if any: its words are the terms below
     // base_terms, and the fields above add to them.
     held: std.ReadMap,
@@ -66,8 +66,7 @@ fn unspaced(c: u32) -> bool {
         (c >= 0x20000 && c <= 0x323af)
 }
 
-fn utf8(chars: [u32]) -> Vec<u8> {
-    let out: Vec<u8> = []
+fn encode_word(chars: [u32], mut out: Vec<u8>) {
     for c in chars {
         if c < 128 {
             out.push(c.to_u8())
@@ -77,40 +76,48 @@ fn utf8(chars: [u32]) -> Vec<u8> {
         out.push((((0xffu32 << (7 - more)) | (c >> (6 * more))) & 255).to_u8())
         for i in 0..more { out.push((0x80 | ((c >> (6 * (more - 1 - i))) & 63)).to_u8()) }
     }
+}
+
+fn utf8(chars: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(chars.len())
+    encode_word(chars, mut out)
     out
 }
 
 // One scanned word: a run of Chinese or Japanese becomes overlapping pairs,
 // and every other run stays whole.
-fn pieces(word: [u32], mut words: Vec<Vec<u8>>) {
+fn each_piece(word: [u32], emit: ([u32]) -> ()) {
     let start = 0u64
     while start < word.len() {
         let run = unspaced(word[start])
         let end = start + 1
         while end < word.len() && unspaced(word[end]) == run { end += 1 }
         if run && end - start > 1 {
-            for i in start..(end - 1) { words.push(utf8(word[i..i + 2])) }
+            for i in start..(end - 1) { emit(word[i..i + 2]) }
         } else {
-            words.push(utf8(word[start..end]))
+            emit(word[start..end])
         }
         start = end
     }
 }
 
+fn pieces(word: [u32], mut words: Vec<Vec<u8>>) {
+    each_piece(word) { part => words.push(utf8(part)) }
+}
+
 // A word ends, without any trailing ' - or . that a query word picked up.
-fn flush(mut word: Vec<u32>, mut words: Vec<Vec<u32>>) {
+fn flush(mut word: Vec<u32>, emit: ([u32]) -> ()) {
     let n = word.len()
     while n > 0 && (word[n - 1] == '\'' || word[n - 1] == '-' || word[n - 1] == '.') { n -= 1 }
-    if n > 0 { words.push(word.slice(0, n)) }
+    if n > 0 { emit(word.view_of()[0..n]) }
     word.clear()
 }
 
 // scan_words in native/engine.cpp: the words of a text as code points. A query
 // keeps _ and, inside a word, ' - and .
-fn scan_words(s: [u8], query: bool, locale: u64) -> Vec<Vec<u32>> needs { Clib } {
+fn each_word(s: [u8], query: bool, locale: u64, emit: ([u32]) -> ()) needs { Clib } {
     // Accented Latin-1 letters from U+00E0. A dot keeps the character.
     let latin = "aaaaaa.ceeeeiiii.nooooo..uuuuy.y"
-    let words: Vec<Vec<u32>> = []
     let word: Vec<u32> = []
     let at = 0u64
     while at < s.len() {
@@ -124,7 +131,7 @@ fn scan_words(s: [u8], query: bool, locale: u64) -> Vec<Vec<u32>> needs { Clib }
             } else if query && (c == '_' || (!word.is_empty() && (c == '\'' || c == '-' || c == '.'))) {
                 word.push(c)
             } else {
-                flush(mut word, mut words)
+                flush(mut word, emit)
             }
             continue
         }
@@ -154,17 +161,22 @@ fn scan_words(s: [u8], query: bool, locale: u64) -> Vec<Vec<u32>> needs { Clib }
         if Clib.iswalnum_l(point, locale) != 0 || kept {
             word.push(point)
         } else {
-            flush(mut word, mut words)
+            flush(mut word, emit)
         }
     }
-    flush(mut word, mut words)
+    flush(mut word, emit)
+}
+
+fn scan_words(s: [u8], query: bool, locale: u64) -> Vec<Vec<u32>> needs { Clib } {
+    let words: Vec<Vec<u32>> = []
+    each_word(s, query, locale) { word => words.push(word.to_vec()) }
     words
 }
 
 // tokenize in native/engine.cpp.
 fn tokenize(s: [u8], locale: u64) -> Vec<Vec<u8>> needs { Clib } {
     let words: Vec<Vec<u8>> = []
-    for word in scan_words(s, false, locale) { pieces(word.view_of(), mut words) }
+    each_word(s, false, locale) { word => pieces(word, mut words) }
     words
 }
 
@@ -179,26 +191,25 @@ fn intern(word: [u8], mut corpus: Corpus) -> u64 {
         corpus.terms.insert(word.to_vec(), term)
         corpus.postings.push([])
         let stem = porter(word.to_vec())
-        corpus.stemmed.push(stem.clone())
-        if corpus.spellings.index_of_slice_opt(stem.view_of()) is .Some(i) {
-            let n = corpus.spellings.values_view()[i]
-            corpus.spelled[n].push(term)
-        } else {
-            corpus.spellings.insert(stem, corpus.spelled.len())
-            corpus.spelled.push([term])
+        let group = corpus.spellings.index_of_slice_opt(stem.view_of()) ?? corpus.spelled.len()
+        if group == corpus.spelled.len() {
+            corpus.spellings.insert(stem, group)
+            corpus.spelled.push([])
         }
+        corpus.stemmed.push(group)
+        corpus.spelled[group].push(term)
     }
     term
 }
 
 // Count a word of a document. Documents of one word arrive one after another.
-fn count(word: [u8], doc: u64, times: u64, mut corpus: Corpus) {
+fn count(word: [u8], doc: u64, mut corpus: Corpus) {
     let term = intern(word, mut corpus)
     let n = corpus.postings[term].len()
     if n > 0 && corpus.postings[term][n - 1].doc == doc {
-        corpus.postings[term][n - 1].count += times
+        corpus.postings[term][n - 1].count += 1
     } else {
-        corpus.postings[term].push(Posting { doc, count: times })
+        corpus.postings[term].push(Posting { doc, count: 1 })
     }
 }
 
@@ -217,11 +228,12 @@ fn no_words() -> Corpus {
 fn index_on(move held: std.ReadMap, move image: Image, s: [u8], state: State, locale: u64) -> Corpus needs { Clib, std.os.Libc } {
     let corpus = no_words()
     let lengths = image.parts[LENGTHS].start
+    corpus.lengths.reserve(state.docs.len() + APPEND_ROOM)
     for doc in 0..row_count(image, DOCS, DOC_ROW) {
         corpus.lengths.push(half(held.view_of(), lengths + (doc + 1) * 4))
     }
     corpus.base_terms = row_count(image, TERMS, TERM_ROW)
-    for _term in 0..corpus.base_terms { corpus.postings.push([]) }
+    corpus.postings = growing_rows(corpus.base_terms, Vec.new<Posting>())
     let none = std.mem.replace(mut corpus.held, move held)
     unmap(move none)
     corpus.image = image
@@ -244,9 +256,12 @@ fn term_of(corpus: Corpus, word: [u8]) -> Option<u64> {
 // are split from their text.
 fn index(s: [u8], state: State, locale: u64) -> Corpus needs { Clib } {
     let corpus = no_words()
-    corpus.lengths.reserve(state.docs.len())
-    corpus.terms.reserve(state.posted.len())
-    corpus.postings.reserve(state.posted.len())
+    corpus.lengths.reserve(state.docs.len() + APPEND_ROOM)
+    // Repeated runs of a word share a term. Bound the initial allocation
+    // even when a journal contains many small checkpoints.
+    let runs = std.num.min(state.posted.len(), 131072u64)
+    corpus.terms.reserve(runs)
+    corpus.postings.reserve(runs + APPEND_ROOM)
     for _doc in 0..state.checkpointed { corpus.lengths.push(0) }
     for p in state.posted {
         let term = intern(s[p.word.start..p.word.end], mut corpus)
@@ -273,13 +288,57 @@ fn index(s: [u8], state: State, locale: u64) -> Corpus needs { Clib } {
     corpus
 }
 
+// For ASCII documents a word is just a run of letters and digits. Count
+// directly from the journal, using one scratch buffer for mixed-case words.
+// Queries and documents with any non-ASCII byte still use each_word.
+fn index_ascii(text: [u8], doc: u64, mut lower: Vec<u8>, mut corpus: Corpus) -> u64 {
+    let words = 0u64
+    let start = 0u64
+    let fold = false
+    for i in 0..text.len() + 1 {
+        if i < text.len() {
+            let c = text[i]
+            if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') { continue }
+            if c >= 'A' && c <= 'Z' {
+                fold = true
+                continue
+            }
+        }
+        if fold {
+            lower.clear()
+            for c in text[start..i] { lower.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
+            count(lower.view_of(), doc, mut corpus)
+            fold = false
+        } else if start < i {
+            count(text[start..i], doc, mut corpus)
+        }
+        if start < i { words += 1 }
+        start = i + 1
+    }
+    words
+}
+
 // Add the records the index does not hold yet. Records are only ever appended.
 fn extend_index(s: [u8], state: State, locale: u64, mut corpus: Corpus) needs { Clib } {
+    let lower: Vec<u8> = []
     for doc in corpus.lengths.len()..state.docs.len() {
         let value = state.docs[doc]
-        let words = tokenize(s[value.start..value.end], locale)
-        corpus.lengths.push(words.len())
-        for i in 0..words.len() { count(words[i].view_of(), doc, 1, mut corpus) }
+        let text = s[value.start..value.end]
+        if std.bytes.is_ascii(text) {
+            let n = index_ascii(text, doc, mut lower, mut corpus)
+            corpus.lengths.push(n)
+            continue
+        }
+        let words = 0u64
+        each_word(text, false, locale) { word =>
+            each_piece(word) { part =>
+                lower.clear()
+                encode_word(part, mut lower)
+                count(lower.view_of(), doc, mut corpus)
+                words += 1
+            }
+        }
+        corpus.lengths.push(words)
     }
 }
 

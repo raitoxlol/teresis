@@ -336,6 +336,14 @@ def fixed(folder):
     def erase(request, key):
         return command(b'write', request, [entry(key, erase=1)])
 
+    # ASCII documents count the same words on either side of the byte
+    # scanner's 64-byte boundary. One high byte switches the entire path.
+    split = journal(put(b'1', b'a', "A9_beta-gamma.It's\0END"),
+                    put(b'2', b'b', 'D' * 64 + ' Z9'),
+                    put(b'3', b'c', 'D' * 64 + ' Z9 café 東京'),
+                    put(b'4', b'd', 'ACCENT e\u0301d １２３'))
+    known(split, [ask(text=t) for t in ('a9', 'beta', 'gamma', 'it', 's', 'end', 'D' * 64, 'z9', 'ed', '123')],
+          [[1], [1], [1], [1], [1], [1], [2, 3], [2, 3], [4], [4]])
     # Equal scores keep the older record first. A shorter document wins.
     docs = [put(b'%d' % i, b'k%d' % i, t) for i, t in enumerate(
         ['apple', 'apple', 'apple pie with a long list of other words', 'apple apple', 'pear', 'plum'], 1)]
