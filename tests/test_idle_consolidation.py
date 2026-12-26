@@ -9,6 +9,23 @@ from teresis import MemoryStore
 
 
 class IdleConsolidationTests(unittest.TestCase):
+    def test_conflict_order_and_visibility_with_few_or_many_links(self):
+        with MemoryStore(":memory:", embedder=None, reranker=None) as s:
+            a, b, c = sorted(s.remember(f"Visible claim {i}", scope="x").id for i in range(3))
+            hidden = [s.remember(f"Other claim {i}", scope="y").id for i in range(14)]
+            with s.transaction() as db:
+                db.executemany("INSERT INTO consolidation_links VALUES (?, ?, 'conflict', 1)",
+                               [(c, b), (c, a), (b, a), (a, b), (a, hidden[0]), (hidden[1], hidden[0])])
+            for dense in (False, True):
+                if dense:
+                    with s.transaction() as db:
+                        db.executemany("INSERT INTO consolidation_links VALUES (?, ?, 'bridge', 1)",
+                                       ((i, j) for i in hidden for j in hidden if i != j))
+                with self.subTest(dense=dense):
+                    self.assertEqual(s.consolidation_conflicts("x", limit=2), [(a, b), (a, c)])
+                    self.assertEqual(s.consolidation_conflicts(["x", "y"]),
+                                     sorted([(a, b), (a, c), (b, c), tuple(sorted(hidden[:2]))]))
+
     def test_qualified_exception_is_not_flagged_in_either_order(self):
         general = "We use Postgres for analytics."
         exception = "We do not use Postgres for analytics on staging."

@@ -14,6 +14,7 @@ from .schema import CONSOLIDATION_TRIGGERS, _execute_schema
 
 _PEERS = 64
 _EDGE_LIMIT = 6
+_LINK_SCAN_LIMIT = 128
 _MAX_VECTOR_BYTES = 8192 * 4
 _MAX_CLAIM_CHARS = 2000
 _ELIGIBLE = "m.kind NOT IN ('candidate', 'blocked') AND m.source IS NOT ?"
@@ -123,12 +124,19 @@ def conflicts(store, scope, limit):
     scope_where, scope_params = store._scope_filter(scope, False)
     active_m, params_m = store._active_sql("m")
     active_p, params_p = store._active_sql("p")
-    rows = store._q(
-        "SELECT DISTINCT min(l.source, l.target), max(l.source, l.target) FROM consolidation_links l "
-        "JOIN memories m ON m.id=l.source JOIN memories p ON p.id=l.target AND p.scope=m.scope "
-        f"WHERE l.kind='conflict' AND {scope_where} AND {active_m} AND {active_p} ORDER BY 1, 2 LIMIT ?",
-        [*scope_params, *params_m, *params_p, limit],
-    )
+    with store._snapshot() as c:
+        # Without statistics SQLite can walk the entire scope for a handful of links.
+        # Include bridges in the probe so it stops after at most 129 links.
+        large = c.execute("SELECT 1 FROM consolidation_links LIMIT 1 OFFSET ?", (_LINK_SCAN_LIMIT,)).fetchone()
+        # Large graphs can start from the requested scope. Always join the target
+        # after the link to avoid enumerating every same-scope pair.
+        join = "JOIN" if large else "CROSS JOIN"
+        rows = c.execute(
+            "SELECT DISTINCT min(l.source, l.target), max(l.source, l.target) FROM consolidation_links l "
+            f"{join} memories m ON m.id=l.source CROSS JOIN memories p ON p.id=l.target AND p.scope=m.scope "
+            f"WHERE l.kind='conflict' AND {scope_where} AND {active_m} AND {active_p} ORDER BY 1, 2 LIMIT ?",
+            [*scope_params, *params_m, *params_p, limit],
+        ).fetchall()
     return [tuple(row) for row in rows]
 
 
