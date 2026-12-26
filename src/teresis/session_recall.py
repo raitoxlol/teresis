@@ -297,8 +297,8 @@ def recall(store, query=None, *, harness=None, project=None, since=None, until=N
     if cursor is not None and (not query or not isinstance(cursor, str) or not _CURSOR.fullmatch(cursor)):
         raise ValueError("pass a recall cursor with the original query")
     with store._snapshot() as conn:
-        selection = sessions._selection(harness, project, since, until, can_read, exact=True)
-        if not selection or not sessions._installed(conn):
+        selection = sessions._selection(conn, harness, project, since, until, can_read, exact=True)
+        if not selection:
             return _changed(budget_tokens) if cursor else _empty(budget_tokens)
         words = set(text.tokens(query or ""))
         if not words and cursor:
