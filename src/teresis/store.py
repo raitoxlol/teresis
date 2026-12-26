@@ -1930,11 +1930,18 @@ class MemoryStore:
     def shared_user_overrides(self, profile_user_scope: str) -> tuple[str, ...]:
         """Shared keys with an active, injectable counterpart in this exact profile user scope."""
         active, params = self._active_sql("m")
+        # A few shared defaults can sit alongside an entire profile's history.
+        # Seek those keys directly, but avoid building a large IN list when
+        # the shared side is large. The probe only chooses a plan, so a
+        # concurrent write cannot change which keys the final query checks.
+        if self._q("SELECT 1 FROM memories WHERE scope='user' AND key IS NOT NULL LIMIT 1 OFFSET 128"):
+            shared = "EXISTS (SELECT 1 FROM memories shared WHERE shared.scope='user' AND shared.key=m.key)"
+        else:
+            shared = "m.key IN (SELECT key FROM memories WHERE scope='user' AND key IS NOT NULL)"
         rows = self._q(
             "SELECT m.key, m.kind, m.content, m.meta, m.source FROM memories m"
             " WHERE m.scope = ? AND m.kind NOT IN ('episode', 'candidate') AND m.key != ''"
-            f" AND {active} AND EXISTS (SELECT 1 FROM memories shared WHERE shared.scope = 'user'"
-            " AND shared.key = m.key)",
+            f" AND {active} AND {shared}",
             [profile_user_scope, *params],
         )
         return tuple(sorted({r["key"] for r in rows

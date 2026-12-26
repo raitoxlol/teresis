@@ -46,6 +46,41 @@ class RetrievalCost(unittest.TestCase):
         s._conn.execute("ANALYZE")
         self.assertEqual(hits(), expected)
 
+    def test_context_seeks_shared_defaults_in_large_profile(self):
+        s = self.store
+        profile = "hermes/rose/user"
+        s.import_({"id": str(i), "scope": profile, "content": f"note {i}",
+                   "key": f"note.{i}", "created_at": i} for i in range(1000))
+        shared = s.remember("Shared preference", scope="user", key="style", pinned=True)
+        local = s.remember("Personal preference", scope=profile, key="style", pinned=True)
+        s.remember("Private preference", scope="hermes/other/user", key="style", pinned=True)
+        options = dict(inherit=False, include_background=False, touch=False, profile_user_scope=profile)
+        for analyzed in (False, True):
+            if analyzed:
+                s._conn.execute("ANALYZE")
+            with self.subTest(analyzed=analyzed):
+                refs = []
+                s._conn.set_progress_handler(lambda: 1, 5000)
+                try:
+                    prompt = s.context(["user", profile], references=refs, **options)
+                finally:
+                    s._conn.set_progress_handler(None, 0)
+                self.assertEqual([r["id"] for r in refs], [local.id])
+                self.assertIn(local.id, prompt)
+                self.assertNotIn(shared.id, prompt)
+                self.assertNotIn("Private preference", prompt)
+                self.assertIn(shared.id, s.context(["user"], **options))
+
+    def test_large_shared_scope_does_not_truncate_overrides(self):
+        s = self.store
+        s.import_({"id": str(i), "scope": "user", "content": f"default {i}",
+                   "key": f"default.{i}", "created_at": i} for i in range(300))
+        profile = "hermes/rose/user"
+        local = s.remember("Personal default", scope=profile, key="default.299")
+        self.assertEqual(s.shared_user_overrides(profile), ("default.299",))
+        s.forget(local.id)
+        self.assertEqual(s.shared_user_overrides(profile), ())
+
     def test_standing_reads_only_pins_and_keyed_user_rows(self):
         s = self.store
         s.import_({"id": str(i), "scope": "p", "content": f"note {i}",
