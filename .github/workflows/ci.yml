@@ -45,13 +45,17 @@ jobs:
         run: |
           c++ -std=c++20 -O3 -Wall -Wextra -Werror native/experimental/test_snapshots.cpp -o "$RUNNER_TEMP/test_snapshots"
           "$RUNNER_TEMP/test_snapshots"
-          c++ -std=c++20 -O3 -Wall -Wextra -Werror native/agent/test_store.cpp native/agent/store.cpp native/agent/model.cpp \
-            "$RUNNER_TEMP/engine.o" -o "$RUNNER_TEMP/test_agent"
+          # Both the test and the standalone server use the same agent objects.
+          for unit in store model; do
+            c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread -c "native/agent/$unit.cpp" -o "$RUNNER_TEMP/$unit.o"
+          done
+          c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread native/agent/test_store.cpp \
+            "$RUNNER_TEMP/store.o" "$RUNNER_TEMP/model.o" "$RUNNER_TEMP/engine.o" -o "$RUNNER_TEMP/test_agent"
           "$RUNNER_TEMP/test_agent"
       - name: Build the standalone agent program
         run: |
-          c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread native/agent/main.cpp native/agent/store.cpp native/agent/model.cpp \
-            "$RUNNER_TEMP/engine.o" -o "$RUNNER_TEMP/teresis-agent"
+          c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread native/agent/main.cpp \
+            "$RUNNER_TEMP/store.o" "$RUNNER_TEMP/model.o" "$RUNNER_TEMP/engine.o" -o "$RUNNER_TEMP/teresis-agent"
           "$RUNNER_TEMP/teresis-agent" --version
       - name: Check native recovery under write and sync faults
         if: runner.os == 'Linux'
