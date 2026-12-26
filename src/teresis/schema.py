@@ -61,6 +61,10 @@ _READ_INDEXES = {
     "ix_mem_scope_active": f"(scope) {_ACTIVE}",
     "ix_mem_superseded": "(superseded_by, created_at) WHERE superseded_by IS NOT NULL",
     "ix_mem_episode_time": "(scope, created_at) WHERE kind='episode'",
+    # Historical snapshots also need rows deleted or superseded after the cutoff.
+    # Match the explicit time predicate in historical browse. An unconditional
+    # index can take over keyed history and reverse its rowid tie order.
+    "ix_mem_history": "(scope, created_at DESC) WHERE created_at IS NOT NULL",
     "ix_mem_timeline": f"(scope, created_at DESC) {_ACTIVE}",
     "ix_mem_browse": f"(scope, {_CONTEXT_KIND}, pinned DESC, importance DESC, updated_at DESC) {_ACTIVE}",
     "ix_mem_expiry": "(expires_at) WHERE expires_at IS NOT NULL",

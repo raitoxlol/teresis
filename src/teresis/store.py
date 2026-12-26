@@ -2057,11 +2057,14 @@ class MemoryStore:
         stored_params = [*base_params, _capture.NATIVE]
         if not query:
             # A profile fallback includes extra parameters and needs the full predicate.
-            if scope is not None and as_of is None and not shadowed_user_keys:
+            if scope is not None and (as_of is None or chronological) and not shadowed_user_keys:
                 scopes, where = sparams, active + extra + " AND m.source IS NOT ?"
                 params = [*aparams, *eparams, _capture.NATIVE]
             else:
                 scopes, where, params = None, stored_where, stored_params
+            if as_of is not None:
+                # Match ix_mem_history without changing plans for live or keyed reads.
+                where += " AND m.created_at IS NOT NULL"
             discover = scope is None and as_of is None and not chronological and not extra and not touch
             return self._browse(where, params, k, budget_tokens, touch and as_of is None, rest, native,
                                 discover=discover and 0 < browse_limit <= 200,
