@@ -4167,14 +4167,33 @@ class MemoryStore:
                            allowed: Callable[[str], bool] | None = None) -> list[tuple[str, str]]:
         id_filter = "" if ids is None else " AND m.id IN (SELECT value FROM json_each(?))"
         params = [] if ids is None else [json.dumps(ids)]
-        rows = self._q(
+        sql = (
             "SELECT m.id, m.content, m.scope FROM pending_embeddings p JOIN memories m ON m.id=p.memory_id "
             "WHERE p.owner=? AND m.deleted_at IS NULL AND m.superseded_by IS NULL "
             "AND (m.expires_at IS NULL OR m.expires_at>?) "
-            f"AND m.kind!='candidate'{id_filter} AND p.memory_id>? ORDER BY p.memory_id LIMIT ?",
-            [owner, self.clock(), *params, after, batch if allowed is None else -1],
+            f"AND m.kind!='candidate'{id_filter} AND p.memory_id>? ORDER BY p.memory_id LIMIT ?"
         )
-        return [(r["id"], r["content"]) for r in rows if allowed is None or allowed(r["scope"])][:batch]
+        args = [owner, self.clock(), *params]
+        # Negative batches slice the full permitted result from the end.
+        if allowed is None or batch <= 0:
+            rows = self._q(sql, [*args, after, batch])
+            return [(r["id"], r["content"]) for r in rows if allowed is None or allowed(r["scope"])][:batch]
+
+        # Page past denied jobs too. Keep callbacks outside _q's lock and
+        # grow the page on long denied runs to amortize repeated queries.
+        result = []
+        limit = min(batch, 1024)
+        while True:
+            rows = self._q(sql, [*args, after, limit])
+            for row in rows:
+                if allowed(row["scope"]):
+                    result.append((row["id"], row["content"]))
+                    if len(result) == batch:
+                        return result
+            if len(rows) < limit:
+                return result
+            after = rows[-1]["id"]
+            limit = min(limit * 2, 1024)
 
     def queue_own_approved(self, owner: str, profile: str, *,
                            allowed: Callable[[str], bool] | None = None) -> int:
