@@ -1073,8 +1073,7 @@ class MemoryStore:
                          f"WHERE memories_fts MATCH ? AND m.scope=? AND m.kind=? AND {active} "
                          f"ORDER BY {order}", [query, scope, kind, *active_params]).fetchall()
 
-    @staticmethod
-    def _rank_write_candidates(c, query, scope, kind, active, active_params, *, recent=False):
+    def _rank_write_candidates(self, c, query, scope, kind, active, active_params, *, recent=False, terms=None):
         """Exact top-k by recency or native global BM25 among active scoped competitors.
 
         Rows below the kth in their own rowid run cannot be in the overall
@@ -1082,8 +1081,20 @@ class MemoryStore:
         """
         scope_params = [scope, kind, *active_params]
         visible = f"m.scope=? AND m.kind=? AND {active}"
-        rowids = c.execute(f"SELECT m.rowid FROM memories m WHERE {visible} ORDER BY m.rowid", scope_params)
-        runs = _rowid_runs(rid for rid, in rowids)
+        # Only a complete global FTS result can bound the search. The 33rd
+        # hit (even if hidden) means we must use the normal scoped path.
+        probe = c.execute("SELECT rowid FROM memories_fts WHERE memories_fts MATCH ? LIMIT 33",
+                          [query]).fetchall()
+        if not probe:
+            return []
+        if len(probe) < 33:
+            ids = [row[0] for row in probe]
+            runs = [(min(ids), max(ids))]
+        else:
+            if terms is not None and not self._possible_duplicate(c, scope, kind, terms):
+                return []
+            rowids = c.execute(f"SELECT m.rowid FROM memories m WHERE {visible} ORDER BY m.rowid", scope_params)
+            runs = _rowid_runs(rid for rid, in rowids)
         rank = "-m.created_at" if recent else "bm25(memories_fts)"
         limit = 10 if recent else 5
         sql = (f"SELECT m.*, m.rowid, {rank} AS write_rank FROM memories_fts f "
@@ -1100,9 +1111,7 @@ class MemoryStore:
         if not q:
             return None
         new_terms = T.term_set(content)
-        if not self._possible_duplicate(c, scope, kind, new_terms):
-            return None
-        rows = self._rank_write_candidates(c, q, scope, kind, active, active_params)
+        rows = self._rank_write_candidates(c, q, scope, kind, active, active_params, terms=new_terms)
         new_seq = T.term_seq(content)
         new_pol = T.polarity(content)
         for row in rows:
