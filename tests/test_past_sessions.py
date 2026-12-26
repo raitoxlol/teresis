@@ -318,6 +318,36 @@ class SyncTests(Base):
             self.sync()  # committed files stay committed; nothing reports the codex file as skipped
         self.assertTrue(sessions.search(self.s, "glyphs"))
 
+    def test_recent_merges_visible_sessions_before_limiting(self):
+        for name, harness, path, at, project in (
+            ("private", "hermes", "a", 30, CWD),
+            ("other", "codex", "b", 25, "/other"),
+            ("second", "codex", "z", 20, CWD),
+            ("first", "codex", "a", 20, CWD),
+            ("tie", "claude-code", "z", 20, CWD),
+            ("undated", "codex", "c", None, CWD),
+        ):
+            sessions.record(self.s, harness=harness, session_id=name, path=path, project=project,
+                            mtime=21, messages=[{"role": "user", "text": name, "at": at}])
+        allowed = lambda scope: scope != "sessions/hermes"
+        rows = sessions.recent(self.s, project="ferry", limit=3, can_read=allowed)
+        self.assertEqual([r["session_id"] for r in rows], ["undated", "tie", "first"])
+        self.assertEqual(sessions.recent(self.s, harness="hermes", can_read=allowed), [])
+
+    def test_recent_stops_after_first_page_on_large_history(self):
+        with self.s.transaction() as conn:
+            sessions._install(conn)
+            conn.executemany(
+                "INSERT INTO past_sessions(harness,session_id,path,scope,mtime,size,messages)"
+                " VALUES(?,?,?,'sessions/test',?,1,1)",
+                ((sessions.HARNESSES[i % 3], str(i), str(i), i) for i in range(3000)))
+        self.s._conn.set_progress_handler(lambda: 1, 10_000)
+        try:
+            rows = sessions.recent(self.s, limit=3)
+        finally:
+            self.s._conn.set_progress_handler(None, 0)
+        self.assertEqual([r["session_id"] for r in rows], ["2999", "2998", "2997"])
+
     def test_recent_hides_sessions_with_no_kept_messages(self):
         self.sync()
         noise = self.home / ".claude/projects/-work-ferry-guide/subagent.jsonl"
