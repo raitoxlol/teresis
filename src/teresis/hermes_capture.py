@@ -16,6 +16,7 @@ from .text import term_set, tokens
 NATIVE = "hermes:native-dialogue"
 _SOURCE_KEY = re.compile(r"[0-9a-f]{16}")
 _REF_BATCH = 256
+_SPARSE_HITS = 32
 
 
 def fingerprint(*parts) -> str:
@@ -215,15 +216,13 @@ class NativeDialogue:
             "SELECT m.*, r.session, r.role, r.native_id, r.native_uid, r.stamp, r.digest "
             "FROM memories m JOIN hermes_native_refs r ON r.memory_id=m.id "
             "WHERE r.home=? AND m.scope=? AND m.source=? AND m.deleted_at IS NULL "
-            f"AND ({where}) AND m.id>? ORDER BY m.id LIMIT ?")
+            f"AND ({where}) AND m.id>''")
         refs_params = [self.home_id, self.scope, NATIVE, *params]
-        refs = self.store._q(refs_sql, [*refs_params, "", _REF_BATCH])
-        if not refs:
-            return []
         try:
-            with closing(self.connect()) as db:
+            with self.store._snapshot() as store_db, closing(self.connect()) as db:
                 # Only read the rows this request may see. Reopen every time so an unlinked
                 # profile database, rewound row or changed original cannot serve stale bytes.
+                db.execute("BEGIN")  # Keep the index, UID lookup and all body batches on one snapshot.
                 sql = (f"SELECT id, message_uid, session_id, timestamp, role, content FROM messages WHERE {self._visible(db)} "
                        "AND _compressed_summary=0 AND (id IN (SELECT value FROM json_each(?)) "
                        "OR (message_uid IS NOT NULL AND message_uid IN (SELECT value FROM json_each(?))))")
@@ -232,7 +231,23 @@ class NativeDialogue:
                     sql += (" AND EXISTS (SELECT 1 FROM messages_fts"
                             " WHERE rowid=messages.id AND messages_fts MATCH ?)")
                     args.append(" OR ".join('"' + t.replace('"', '""') + '"*' for t in sorted(terms)))
-                hits = self._resolve_batches(db, sql, args, terms, refs_sql, refs_params, refs)
+                    ids = [row[0] for row in db.execute(
+                        "SELECT rowid FROM messages_fts WHERE messages_fts MATCH ? LIMIT ?",
+                        [args[0], _SPARSE_HITS + 1])]
+                    if not ids:
+                        return []
+                    if len(ids) <= _SPARSE_HITS:
+                        # A replay can move a message to a new rowid. Narrow by either
+                        # locator, then validate the full binding as for dense searches.
+                        uids = [row[0] for row in db.execute(
+                            "SELECT message_uid FROM messages WHERE id IN (SELECT value FROM json_each(?))"
+                            " AND message_uid IS NOT NULL", [json.dumps(ids)])]
+                        refs_sql += (" AND (r.native_id IN (SELECT value FROM json_each(?))"
+                                     " OR r.native_uid IN (SELECT value FROM json_each(?)))")
+                        refs_params.extend([json.dumps(ids), json.dumps(uids)])
+                # Ranking breaks ties by memory ID, so the cursor needs no sort.
+                cursor = store_db.execute(refs_sql, refs_params)
+                hits = self._resolve_batches(db, sql, args, terms, cursor)
                 if query:
                     return nlargest(limit, hits, key=lambda m: (m.score or 0, m.created_at, m.id))
                 if chronological:
@@ -241,8 +256,8 @@ class NativeDialogue:
         except sqlite3.Error:
             return []
 
-    def _resolve_batches(self, db, sql, args, terms, refs_sql, refs_params, refs):
-        while refs:
+    def _resolve_batches(self, db, sql, args, terms, cursor):
+        while refs := cursor.fetchmany(_REF_BATCH):
             native_ids = list({r["native_id"] for r in refs})
             native_uids = list({r["native_uid"] for r in refs if r["native_uid"] is not None})
             by_id = {}
@@ -271,9 +286,6 @@ class NativeDialogue:
                         continue
                     memory.score = len(matched) / len(terms)
                 yield memory
-            if len(refs) < _REF_BATCH:
-                break
-            refs = self.store._q(refs_sql, [*refs_params, refs[-1]["id"], _REF_BATCH])
 
 
 _OUTCOME = re.compile(r"\b(?:pass(?:ed)?|fail(?:ed|ure)?|error|success(?:ful)?|succeeded|"

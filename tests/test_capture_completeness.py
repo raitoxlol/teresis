@@ -469,6 +469,61 @@ class CaptureTests(unittest.TestCase):
         hits = self.call(self.p, "memory_recall", query="amber 731", kinds=["fact"])["memories"]
         self.assertEqual([m["id"] for m in hits], [fact["id"]])
 
+    def test_sparse_native_search_follows_uid_on_one_snapshot(self):
+        path = self.native_messages([("user", DETAIL)])
+        self.turn(DETAIL, REPLY)
+        native = self.p._store.native_dialogue
+        with closing(sqlite3.connect(path)) as writer, writer:
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("UPDATE messages SET id=42")
+            writer.execute("CREATE VIRTUAL TABLE messages_fts USING fts5(content)")
+            writer.execute("INSERT INTO messages_fts(rowid, content) SELECT id, content FROM messages")
+            writer.commit()
+            reader = native.connect()
+            statements = []
+
+            def rewind_after_search(sql):
+                statements.append(sql)
+                if sql.startswith("SELECT message_uid FROM messages"):
+                    writer.execute("UPDATE messages SET active=0")
+                    writer.commit()
+
+            reader.set_trace_callback(rewind_after_search)
+            with patch.object(native, "connect", return_value=reader):
+                hits = native.read("1", [], "violet", limit=1)
+            self.assertEqual(len(hits), 1)
+            self.assertIn(DETAIL, hits[0].content)
+            self.assertTrue(any("messages_fts MATCH" in sql for sql in statements))
+            self.assertEqual(native.read("1", [], "violet", limit=1), [])
+
+    def test_native_search_never_reads_bodies_for_excluded_or_missing_hits(self):
+        path = self.native_messages([("user", DETAIL)])
+        self.turn(DETAIL, REPLY)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("CREATE VIRTUAL TABLE messages_fts USING fts5(content)")
+            db.execute("INSERT INTO messages_fts(rowid, content) SELECT id, content FROM messages")
+        native = self.p._store.native_dialogue
+        for where, query in [("0", "violet"), ("1", "missing")]:
+            reader = native.connect()
+            statements = []
+            reader.set_trace_callback(statements.append)
+            with patch.object(native, "connect", return_value=reader):
+                self.assertEqual(native.read(where, [], query, limit=1), [])
+            self.assertFalse(any("content FROM messages" in sql for sql in statements))
+
+    def test_dense_native_search_keeps_matches_beyond_probe_and_first_batch(self):
+        path = self.native_messages([("user", DETAIL), ("assistant", "The violet review passed.")])
+        self.turn(DETAIL, "The violet review passed.")
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("CREATE VIRTUAL TABLE messages_fts USING fts5(content)")
+            db.execute("UPDATE messages SET id=id+100")
+            db.executemany("INSERT INTO messages_fts(rowid, content) VALUES (?, 'violet')",
+                           [(i,) for i in range(1, 34)])
+            db.execute("INSERT INTO messages_fts(rowid, content) SELECT id, content FROM messages")
+        with patch("teresis.hermes_capture._REF_BATCH", 1):
+            hits = self.p._store.native_dialogue.read("1", [], "violet", limit=2)
+        self.assertEqual([m.meta["role"] for m in hits], ["assistant", "user"])
+
     def test_native_questions_expand_adjacent_answers_without_query_terms(self):
         question, answer = "Which database backs the Atlas migration?", "PostgreSQL."
         path = self.native_messages([("user", question), ("assistant", answer)])
