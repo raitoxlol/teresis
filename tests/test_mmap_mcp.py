@@ -64,6 +64,31 @@ class NativeServerTests(unittest.TestCase):
         self.call(self.ada, "memory_sync", compacted=True)
         self.assertEqual(self.call(self.ada, "memory_look", key="region")[1]["fresh"], [1])
 
+    def test_current_and_historical_queries_reach_the_encoder_redacted(self):
+        from teresis.mmap_mcp import NativeServer
+
+        class Recorder:
+            def __init__(self):
+                self.queries = []
+
+            def embed(self, texts):
+                self.queries.extend(texts)
+                return [[1.0, 0.0]]
+
+        class QueryRecorder(Recorder):
+            embed_query = Recorder.embed
+
+        rid = self.stores[0].add("Oslo deployment", [[1.0, 0.0]])
+        question = "Oslo deployment ghp_" + "a1B2" * 9
+        for encoder in (Recorder(), QueryRecorder()):
+            with self.subTest(encoder=type(encoder).__name__):
+                server = NativeServer(self.stores[0], encoder)
+                for tool, args in (("memory_ask", {}), ("memory_rewind", {"commit": rid})):
+                    text, _, error = self.call(server, tool, question=question, **args)
+                    self.assertFalse(error, text)
+                    self.assertIn("Oslo deployment", text)
+                self.assertEqual(encoder.queries, ["Oslo deployment [REDACTED:github_token]"] * 2)
+
     def test_agents_sharing_a_connection_are_told_separately(self):
         self.call(self.ada, "memory_remember", content="Region is Oslo", key="region")
         self.assertEqual(self.call(self.bo, "memory_look", key="region", agent="scout")[1]["fresh"], [1])
