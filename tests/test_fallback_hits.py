@@ -30,6 +30,50 @@ class FallbackHits(unittest.TestCase):
     def search(self, query="project", **kw):
         return self.s.recall(query, scope="p", inherit=False, explain=True, **kw)
 
+    def test_broad_match_and_term_counts_start_from_fts_in_dense_scope(self):
+        s = self.s
+        query = "project release café 東京"
+        with patch.object(s, "_dense_fts_scope", return_value=False):
+            expected = self.search(query, k=50, touch=False)
+        self.assertEqual(len(expected), 50)
+        s._stats_cache.clear()
+        with patch.object(s, "_q", wraps=s._q) as read, \
+             patch.object(s, "_dense_fts_scope", wraps=s._dense_fts_scope) as density:
+            actual = self.search(query, k=50, touch=False)
+        density.assert_called_once_with(150)
+        statements = [call.args[0] for call in read.call_args_list
+                      if "FROM memories_fts f " in call.args[0]]
+        self.assertTrue(any("SELECT m.id" in sql for sql in statements))
+        self.assertTrue(any("SELECT count(*)" in sql for sql in statements))
+        for sql in statements:
+            self.assertIn("CROSS JOIN memories m", sql)
+        self.assertEqual(actual, expected)
+        self.assertTrue(all(int(m.id) < 150 for m in actual))
+
+    def test_dense_scope_guard_excludes_small_and_outnumbered_profiles(self):
+        s = self.s
+        self.assertTrue(s._dense_fts_scope(150))
+        self.assertFalse(s._dense_fts_scope(70))
+        s.import_({"id": f"extra{i}", "scope": "hidden", "content": "project",
+                   "created_at": 1} for i in range(100))
+        self.assertFalse(s._dense_fts_scope(150))
+        with patch.object(classical, "_INDEX_MAX_ROWS", 320):
+            self.assertFalse(s._dense_fts_scope(320))
+
+    def test_rowid_gap_preserves_sparse_probe_for_candidates_and_counts(self):
+        s = self.s
+        with s._write() as c:
+            c.execute("INSERT INTO memories(rowid,id,scope,content,content_hash,created_at,updated_at) "
+                      "VALUES (10000,'gap','hidden','project violet','gap',1,1)")
+        self.assertFalse(s._dense_fts_scope(150))
+        with patch.object(s, "_fts_join", wraps=s._fts_join) as join:
+            self.search("project violet", touch=False)
+        self.assertGreaterEqual(join.call_count, 3)
+        for call in join.call_args_list:
+            self.assertEqual(call.args[1:], (150, False))
+        self.assertEqual(s._fts_join('"project"', 150), "JOIN")
+        self.assertEqual(s._fts_join('"violet"', 150), "CROSS JOIN")
+
     def test_sparse_hits_and_frequencies_do_not_scan_large_scope(self):
         s = self.s
         s.import_({"id": f"row{i}", "scope": "hidden" if i < 5 else "p",
