@@ -271,6 +271,21 @@ class LinkExplicitTests(_Base):
         s.link(first, "Priya", kind="person")  # an explicit link on a readable row does expand
         self.assertEqual(self.hits(s), [self.FIRST, self.SECOND])
 
+    def test_read_only_recall_keeps_explicit_links_before_index_upgrade(self):
+        weights = Weights(entity_min_mentions=3)
+        s, _ = self.store("links.db", weights=weights)
+        first = s.remember(self.FIRST).id
+        s.remember(self.SECOND)
+        s.remember("Ask @priya about the vault rota", scope="hermes/private")
+        s.link(first, "Priya")
+        self.assertEqual(self.hits(s), [self.FIRST, self.SECOND])
+        s._conn.execute("DROP INDEX ix_me_explicit")  # v0.8.5 has the column without the index
+        s.close()
+        for mode in (True, "query_only"):
+            with self.subTest(mode=mode):
+                reader, _ = self.store("links.db", weights=weights, read_only=mode)
+                self.assertEqual(self.hits(reader), [self.FIRST, self.SECOND])
+
     def test_extracted_explicit_entity_is_recorded_per_link(self):
         s, _ = self.store("x.db")
         a = s.remember("Ping @priya about invoices", scope="a").id

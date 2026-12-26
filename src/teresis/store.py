@@ -83,6 +83,7 @@ from .schema import (  # noqa: F401
     _CONTEXT_KIND,
     _add_link_explicit,
     _execute_schema,
+    _has_link_explicit,
     _read_indexes,
     default_db_path,
 )
@@ -376,6 +377,7 @@ class MemoryStore:
             except sqlite3.OperationalError as exc:
                 self._conn = self._static_reader(exc)
             try:
+                self._link_explicit = _has_link_explicit(self._conn)
                 self._have_changes = self._has_change_window(self._conn)
                 self._local_ranking = _read_user_version(self._conn) >= 5
             except BaseException:
@@ -506,8 +508,7 @@ class MemoryStore:
             ro = self._static_reader(exc)
             log.warning("teresis database %s is not writable; recall works, writes are refused", self.path)
             try:
-                self._link_explicit = any(r[1] == "explicit"
-                                          for r in ro.execute("PRAGMA table_info(memory_entities)"))
+                self._link_explicit = _has_link_explicit(ro)
             except sqlite3.DatabaseError:
                 self._link_explicit = False
             self._conn = ro
