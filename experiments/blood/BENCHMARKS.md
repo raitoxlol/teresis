@@ -1,4 +1,8 @@
-# Blood against C++: benchmarks (final)
+# Blood against C++ (December 24–25, 2026)
+
+For the newer three-way comparison, see [complete MCP sessions on first use
+and reopen](SESSION_BENCHMARKS.md). The historical numbers below use different
+hardware, journals and timing boundaries.
 
 Measured 2026-12-24 on a Linux x86-64 machine (4 cores, 8 threads), with the joined Blood program (`0ac4d64`), which reads,
 writes, catches up and uses and writes the C++ index image. Load stayed at 3.0 or below in every part kept.
