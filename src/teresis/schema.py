@@ -82,6 +82,11 @@ def _read_indexes(conn: sqlite3.Connection) -> None:
     # Older stores may still need the per-link explicit column added on open.
     if any(row[1] == "explicit" for row in conn.execute("PRAGMA table_info(memory_entities)")):
         conn.execute("CREATE INDEX IF NOT EXISTS ix_me_explicit ON memory_entities(entity_key) WHERE explicit")
+    # Keep the display index out of evidence ranking. Every TEXT subject sorts
+    # at or after '', but unlike IS NOT NULL this condition survives SQLite's
+    # simplification of predicates on NOT NULL columns.
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_rel_browse ON relations(scope, predicate, subject, object, evidence_id)"
+                 " WHERE subject >= ''")
 
 
 SCHEMA = """
