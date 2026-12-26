@@ -614,6 +614,14 @@ def build_parser() -> argparse.ArgumentParser:
     demo.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
     demo.add_argument("--db", help=argparse.SUPPRESS)
     mmap_cli.add_parser(sub)
+    transfer = sub.add_parser("agent-migrate", help="copy one SQLite scope to a new standalone agent journal")
+    transfer.add_argument("--from-sqlite", required=True, type=Path, metavar="SOURCE.db")
+    transfer.add_argument("--db", required=True, type=Path, metavar="PROJECT.agent")
+    transfer.add_argument("--scope", required=True, help="one exact scope in a single trust boundary")
+    transfer.add_argument("--dry-run", action="store_true", help="validate and report counts without writing")
+    transfer.add_argument("--with-history", action="store_true", help="include superseded fact revisions")
+    transfer.add_argument("--facts-only", action="store_true", help="allow other live record kinds to be excluded")
+    transfer.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     agent = sub.add_parser("agent", help="serve one native agent context over MCP stdio")
     agent.add_argument("--db", required=True, metavar="PROJECT.agent")
     agent.add_argument("--session", required=True, help="unique, stable name for one context")
@@ -1058,6 +1066,22 @@ def main(argv: list[str] | None = None) -> int:
         except (ImportError, OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
             print(f"teresis demo: {exc}", file=sys.stderr)
             return 1
+    if args.cmd == "agent-migrate":
+        from .agent_migrate import migrate_agent
+
+        try:
+            report = migrate_agent(args.from_sqlite, args.db, args.scope, dry_run=args.dry_run,
+                                   with_history=args.with_history, facts_only=args.facts_only)
+        except (ImportError, OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            print(f"teresis agent-migrate: {exc}", file=sys.stderr)
+            return 1
+        action = "inspected" if args.dry_run else "copied and verified"
+        print(json.dumps(report) if args.json else
+              f"{report['facts']} facts and {report['historical']} previous versions {action}. "
+              f"{report['other_live_records']} other live records excluded. "
+              "Only text and keys transfer. Keep SQLite for recovery and access controls."
+              + (" Pass --facts-only to accept exclusions." if report["requires_facts_only"] else ""))
+        return 0
     if args.cmd == "agent-models":
         try:
             from .agent_models import fetch
