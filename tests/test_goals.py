@@ -41,6 +41,31 @@ class GoalCase(unittest.TestCase):
 
 
 class Goals(GoalCase):
+    def test_recent_goals_merge_statuses_without_scanning_history(self):
+        with self.s._write() as c:
+            c.executemany(
+                "INSERT INTO goals(id,scope,outcome,metric,status,created,interval,daily_cap,timezone,learning,updated) "
+                "VALUES(?,?,'Review guides','Clipping',?,0,0,0,'UTC',0,?)",
+                [(f"old{i}", self.scope, "active", i) for i in range(5000)] + [
+                    ("a", self.scope, "paused", self.now + 1),
+                    ("b", self.scope, "active", self.now + 1),
+                    ("c", self.scope, "active", self.now + 2),
+                    ("d", self.scope, "closed", self.now + 3),
+                    ("e", "project/other", "paused", self.now + 4),
+                ])
+        c.set_progress_handler(lambda: 1, 20_000)
+        try:
+            for page in (self.owner.goal("list", limit=3), self.owner.resume(limit=3)):
+                self.assertEqual([g["id"] for g in page["goals"]], ["c", "a", "b"])
+        finally:
+            c.set_progress_handler(None, 0)
+
+    def test_closed_goal_still_hides_linked_offer_from_highlights(self):
+        self.offer()
+        self.call("close", version=1)
+        fact = self.s.remember("Review dates are in UTC", scope=self.scope)
+        self.assertEqual([m["id"] for m in self.owner.resume()["highlights"]], [fact.id])
+
     def test_empty_read_is_compatible_and_state_survives_reconnect(self):
         self.assertNotIn("goals", Project(self.s, "project/other").resume())
         with MemoryStore(self.path, embedder=None, clock=lambda: self.now) as s:
