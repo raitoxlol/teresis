@@ -260,6 +260,17 @@ class HybridRetrieval(unittest.TestCase):
         pure = self.store.recall("unmatched", scope="team", touch=False)
         self.assertEqual([(m.id, m.score) for m in pure], [("dense", 1.0)])
 
+    def test_dense_shortlist_rechecks_visibility_and_preserves_vector_ties(self):
+        self.put("a", "First inserted")
+        self.put("東京🌲", "Second inserted")
+        self.put("a\x00b", "Distinct from its prefix")
+        self.put("hidden", "Outside the requested scope", scope="other")
+        self.put("expired", "Past its deadline", expires_at=self.now - 1)
+        # Simulate a shortlist containing stale hits in a different order from insertion.
+        ids = ["東京🌲", "hidden", "a\x00b", "expired", "a"]
+        with patch.object(self.store, "_vector_hits", return_value=([(mid, 1.0) for mid in ids], 0.0)):
+            self.assertEqual([m.id for m in self.recall()], ["東京🌲", "a\x00b", "a"])
+
     def test_common_dense_similarity_does_not_masquerade_as_hybrid_evidence(self):
         self.store.w.hybrid_pool = 3
         self.put("lex", "woodland grove")

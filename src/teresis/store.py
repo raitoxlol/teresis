@@ -2241,8 +2241,13 @@ class MemoryStore:
         normalized_lex = {mid: (mem.score or 0.0) / max_lex for mid, mem in head.items()}
         for i in range(0, len(missing), 500):
             chunk = missing[i:i + 500]
-            rows = self._q(f"SELECT m.* FROM memories m WHERE m.id IN ({','.join('?' * len(chunk))}) AND {where}",
-                           [*chunk, *params])
+            # Drive the join from the shortlist. Without ANALYZE, SQLite can otherwise
+            # scan the entire scope through ix_mem_browse for a handful of IDs.
+            rows = self._q(
+                f"WITH shortlist(mid) AS (VALUES {','.join(['(?)'] * len(chunk))}) "
+                f"SELECT m.* FROM shortlist CROSS JOIN memories m ON m.id=shortlist.mid WHERE {where}",
+                [*chunk, *params],
+            )
             head.update((r["id"], Memory.from_row(r)) for r in rows)
         if not dense.keys() & head.keys():
             return []
