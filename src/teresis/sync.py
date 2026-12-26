@@ -928,9 +928,9 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 return None
             tags = rec.get("tags") or []
             rec["tags"] = " ".join(tags) if isinstance(tags, list) else str(tags)
-            # A peer bundle is untrusted input. Credential-shaped spans are redacted before the
-            # hash is computed, exactly as remember() does, so raw secrets never reach SQLite.
-            rec["content"] = _secrets.redact_secrets(str(rec["content"]))[0]
+            current = local_row(mid)
+            has_local_mark = current is not None and current["scope"] == rscope and _prov.requires_review(
+                _row_meta(current["meta"]), current["source"])
             rkey, rtags, rmeta, rsource, _ = _secrets.redact_fields(
                 key=rec.get("key"), tags=rec["tags"], meta=_merge_meta(rec.get("meta")),
                 source=rec.get("source"))
@@ -939,14 +939,23 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             successor = rmeta.pop("local_review_successor", None)
             if successor and successor == rec.get("superseded_by"):
                 rec.update(superseded_at=None, superseded_by=None)
-            current = local_row(mid)
-            has_local_mark = current is not None and current["scope"] == rscope and _prov.requires_review(
-                _row_meta(current["meta"]), current["source"])
             if (mid, rscope) in review_marks or has_local_mark:
                 rec = _prov.pending_review({**rec, "meta": rmeta})
                 rmeta = rec["meta"]
                 rec["tags"] = " ".join(rec["tags"])
             rec["meta"] = json.dumps(rmeta, sort_keys=True)
+
+            # An unchanged replay cannot win the timestamp comparison. Even an old
+            # copy can carry a lifecycle change, review state or capture aliases.
+            if (current is not None and current["scope"] == rscope
+                    and rec["updated_at"] == current["updated_at"] and rec["content"] == current["content"]
+                    and not rec.get("superseded_by") and rec.get("deleted_at") is None
+                    and not has_local_mark and (mid, rscope) not in review_marks
+                    and (mid, rscope) not in record_capture_keys):
+                return None
+            # A peer bundle is untrusted input. Credential-shaped spans are redacted before the
+            # hash is computed, exactly as remember() does, so raw secrets never reach SQLite.
+            rec["content"] = _secrets.redact_secrets(str(rec["content"]))[0]
             rec["content_hash"] = content_hash(rec["content"])
             return rec, current
 
