@@ -33,6 +33,7 @@ from . import hermes_capture as _capture
 from . import provenance as _prov
 from .lessons import SEARCH_PROJECTION
 from . import secrets as _secrets
+from .text import content_hash
 from . import strength as _strength
 from .schema import check_database_overlap, check_output_path
 from .store import (
@@ -840,10 +841,8 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 sup_by, sup_at = local["superseded_by"], local["superseded_at"]
             del_at = rec["deleted_at"] if rec.get("deleted_at") is not None else local["deleted_at"]
             lmeta = _row_meta(local["meta"])
-            if (
-                _prov.effective_origin(lmeta, local["source"], rec["kind"]) in _HUMAN_ORIGINS
-                and local["content_hash"] == rec["content_hash"]
-            ):
+            same_text = local["content"].strip() == rec["content"].strip()
+            if same_text and _prov.effective_origin(lmeta, local["source"], rec["kind"]) in _HUMAN_ORIGINS:
                 # Human provenance verified on this machine is not revoked by a peer copy that
                 # lost it in transit (merge clamps peer claims to the import tier) -- but only
                 # when the content is provably the same memory. A peer that edited the text
@@ -863,7 +862,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
             # update of the same text, and only then.
             # Local state replaces the peer's outright, so a key cleared here (say stale_count after
             # a fresh confirmation) is not brought back by the peer copy.
-            if str(local["content"]).strip() == str(rec["content"]).strip():
+            if same_text:
                 kept = {k: lmeta[k] for k in _strength.OUTCOME_FIELDS if k in lmeta}
                 rmeta = _row_meta(rec["meta"])
                 rmeta = {k: v for k, v in rmeta.items() if k not in _strength.OUTCOME_FIELDS}
@@ -916,7 +915,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 _, p_scope = peer_tombs[mid]
                 if p_cut is not None and upd <= p_cut and (p_scope is None or rscope in _tomb_scopes(p_scope)):
                     return None
-            rec = {k: raw.get(k) for k in _FIELDS if k in raw}
+            rec = {k: raw[k] for k in _FIELDS if k in raw}
             if not rec.get("id") or not rec.get("content"):
                 return None
             rec.setdefault("kind", "fact")
@@ -948,9 +947,7 @@ def merge(store: MemoryStore, records: Iterable[dict[str, Any]], *, dry_run: boo
                 rmeta = rec["meta"]
                 rec["tags"] = " ".join(rec["tags"])
             rec["meta"] = json.dumps(rmeta, sort_keys=True)
-            rec["content_hash"] = hashlib.sha256(
-                " ".join(str(rec["content"]).casefold().split()).encode()
-            ).hexdigest()[:32]
+            rec["content_hash"] = content_hash(rec["content"])
             return rec, current
 
         # Pass 1: ids already here. Their replacements and deletes land before any new row competes

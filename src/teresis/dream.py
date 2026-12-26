@@ -12,7 +12,7 @@ from typing import Any, Callable, Sequence
 
 from . import lessons, review
 from .store import DAY, MemoryStore
-from .text import jaccard, same_order, term_seq
+from .text import jaccard, term_set
 
 DEFAULT_DAYS = 7
 DEFAULT_LIMIT = 20
@@ -40,8 +40,7 @@ def _duplicates(rows: list[sqlite3.Row], limit: int,
     counts = Counter(map(group, rows))
     rows = [row for row in rows if counts[group(row)] > 1]
     postings: dict[tuple[str, str, str | None, frozenset[str], str], dict[int, list[int]]] = defaultdict(dict)
-    sequences = [term_seq(row["content"]) for row in rows]
-    terms = [set(seq) for seq in sequences]
+    terms = [term_set(row["content"]) for row in rows]
     frequency = Counter(term for words in terms for term in words)
     found = []
     for i, row in enumerate(rows):
@@ -62,8 +61,7 @@ def _duplicates(rows: list[sqlite3.Row], limit: int,
         for j in sorted(matches):
             newer = rows[j]
             similarity = jaccard(terms[i], terms[j])
-            if (similarity >= 0.9 and same_order(sequences[i], sequences[j])
-                    and review.same_claim(row["content"], newer["content"])):
+            if similarity >= 0.9 and review.same_claim(row["content"], newer["content"]):
                 found.append({"older": _summary(row), "newer": _summary(newer),
                               "similarity": round(similarity, 3),
                               "next_command": command("forget", "--", row["id"])})

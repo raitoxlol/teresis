@@ -21,7 +21,7 @@ from . import lessons
 from . import provenance as P
 from .schema import _ACTIVE
 from .store import DAY, Memory, MemoryStore, RevisionConflict
-from .text import containment, polarity, same_order, term_seq, term_set
+from .text import claim_modifiers, containment, numbered_terms, polarity as polarity, same_order, term_seq, term_set
 
 MIN_SESSIONS = 2
 MIN_DAYS = 2
@@ -57,11 +57,6 @@ def day_of(ts: float) -> str:
     return time.strftime("%Y-%m-%d", time.gmtime(ts))
 
 
-def numbered_terms(terms: Iterable[str]) -> frozenset[str]:
-    """The versions, ports and other numbered terms two identical claims must share."""
-    return frozenset(t for t in terms if any(ch.isdigit() for ch in t))
-
-
 def claim_relation(a: str, b: str, *, min_overlap: float) -> str | None:
     """How claim ``a`` relates to claim ``b``.
 
@@ -70,11 +65,12 @@ def claim_relation(a: str, b: str, *, min_overlap: float) -> str | None:
     ``None``: a different statement, including the same words with opposite polarity.
     ``min_overlap`` is the share of the non-numeric terms the two must have in common.
     """
-    ta, tb = term_set(a), term_set(b)
+    sa, sb = term_seq(a), term_seq(b)
+    ta, tb = set(sa), set(sb)
     na, nb = numbered_terms(ta), numbered_terms(tb)
     if containment(ta - na, tb - nb) < min_overlap:
         return None
-    if polarity(a) != polarity(b):
+    if not same_order(sa, sb) or claim_modifiers(a) != claim_modifiers(b):
         return None
     if na == nb:
         return "same"
@@ -263,8 +259,7 @@ def find_candidate(store: MemoryStore, content: str, scope: str) -> Memory | Non
     first = None
     for row in rows:
         m = Memory.from_row(row)
-        if (m.source != P.CORRECTION_CANDIDATE_SOURCE and same_claim(content, m.content)
-                and same_order(term_seq(content), term_seq(m.content))):
+        if m.source != P.CORRECTION_CANDIDATE_SOURCE and same_claim(content, m.content):
             if requires_review(m):
                 return m  # a review-only copy wins over any unmarked duplicate
             first = first or m

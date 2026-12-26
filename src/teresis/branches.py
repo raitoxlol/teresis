@@ -19,6 +19,7 @@ from .clients import is_project_scope
 from .hermes_capture import NATIVE
 from .memory import Memory, RememberResult
 from .schema import _execute_schema
+from .text import same_fact
 
 log = logging.getLogger("teresis")
 
@@ -300,12 +301,13 @@ class MemoryBranches:
             if incoming is None or not _active(incoming, now):
                 continue
             for other in active:
-                if other["id"] == i or other["content_hash"] == incoming["content_hash"]:
+                if other["id"] == i:
                     continue
                 if ((incoming["key"] and incoming["key"] == other["key"])
                         or (incoming["kind"] == other["kind"] and claims.relation(
                             other["content"], incoming["content"], allow_cue_relaxation=False) == "correct")):
-                    yield {"incoming_id": i, "target_id": other["id"]}
+                    if not same_fact(other["content"], incoming["content"]):
+                        yield {"incoming_id": i, "target_id": other["id"]}
 
     def _regressions(self, target, proposed, probes, now):
         def ranks(rows):
