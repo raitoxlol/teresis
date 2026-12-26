@@ -278,6 +278,36 @@ class RetrievalCost(unittest.TestCase):
         hits = list(s._native_trigram_hits(grams, rows, len(grams)))
         self.assertEqual([mid for _, _, mid in hits], [str(i) for i in range(1360) if i not in hidden])
 
+    def test_distant_multiword_hits_only_recount_possible_visible_winners(self):
+        s = self.store
+        s.import_({"id": str(i), "scope": "hidden" if i == 2500 else "p",
+                   "content": ("bike repair" if i in (0, 2500, 5000) else
+                               "bike rep" if i == 4000 else "bike"),
+                   "created_at": 1} for i in range(5001))
+        # Two common grams (bik, ike) plus one rare vote suffice at 50%.
+        # A transaction forces SQL scoring even on this smaller fixture.
+        with s.transaction():
+            def search():
+                hits = s.recall("bike repair", scope="p", inherit=False, touch=False, explain=True)
+                return [(m.id, m.score, m.why) for m in hits]
+
+            with patch.object(s, "_sparse_trigram_rowids", return_value=None):
+                expected = search()
+            original = s._native_trigram_hits
+            visited = []
+
+            def track(grams, rows, need):
+                visited.extend(rows)
+                return original(grams, visited, need)
+
+            with patch.object(s, "_native_trigram_hits", side_effect=track):
+                self.assertEqual(search(), expected)
+            self.assertEqual([mid for _, mid in visited], ["0", "4000", "5000"])
+            s.w.min_trigram_overlap = 0.25
+            with patch.object(s, "_sparse_trigram_rowids", return_value=None):
+                expected = search()
+            self.assertEqual(search(), expected)
+
     def test_sparse_trigrams_recount_dense_votes_and_filter_before_limit(self):
         s = self.store
         s.import_({"id": str(i), "scope": "p", "content": f"abc {i}", "created_at": i}
