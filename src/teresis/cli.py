@@ -608,6 +608,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="use owner-granted scopes for direct memory and vault commands")
     p.add_argument("--version", action="version", version=f"teresis {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
+    demo = sub.add_parser("demo", help="see how Teresis catches a changed meeting time offline",
+                          description="Check a change of plan using temporary notes. Ignores --db and TERESIS_DB. "
+                                      "The optional C++ engine also checks a draft reminder.")
+    demo.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
+    demo.add_argument("--db", help=argparse.SUPPRESS)
     mmap_cli.add_parser(sub)
     agent = sub.add_parser("agent", help="serve one native agent context over MCP stdio")
     agent.add_argument("--db", required=True, metavar="PROJECT.agent")
@@ -1042,6 +1047,17 @@ def main(argv: list[str] | None = None) -> int:
             p.error("--limit cannot be used with --reopen")
         if args.limit is None:
             args.limit = 20
+    if args.cmd == "demo":
+        try:
+            from .meeting_demo import run
+
+            run(as_json=args.json)
+            return 0
+        except BrokenPipeError:
+            return _quiet_broken_pipe()
+        except (ImportError, OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            print(f"teresis demo: {exc}", file=sys.stderr)
+            return 1
     if args.cmd == "agent-models":
         try:
             from .agent_models import fetch

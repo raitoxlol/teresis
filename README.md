@@ -96,6 +96,13 @@ The [Python guide](docs/guide.md#python) shows how to reopen the file and inspec
 
 ## Try 0.8
 
+**Catch a change of plan in the terminal.** From a source checkout, run
+`PYTHONPATH=src python -m teresis demo` (or `teresis demo` with this checkout installed).
+The meeting moves from Friday to Saturday. Teresis checks the two notes behind a draft
+reminder and shows that North Pier is still the meeting place. With the optional C++
+engine, it also blocks the old reminder and saves the corrected one. The demo runs
+offline, discards its practice data and leaves your database closed.
+
 [Watch the 33-second Studio walkthrough](https://www.raitox.tech/teresis#release) or open the same practice project with the installed CLI.
 
 ```bash
