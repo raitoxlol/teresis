@@ -1,5 +1,8 @@
 """Permission filtering must fill batches without reading the whole queue."""
+import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from teresis.store import MemoryStore
@@ -7,7 +10,10 @@ from teresis.store import MemoryStore
 
 class PendingEmbeddingsTests(unittest.TestCase):
     def setUp(self):
-        self.store = MemoryStore(":memory:", clock=Mock(return_value=10))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "queue.db"
+        self.store = MemoryStore(self.path, clock=Mock(return_value=10))
         self.addCleanup(self.store.close)
         with self.store._write() as c:
             c.executemany(
@@ -49,6 +55,43 @@ class PendingEmbeddingsTests(unittest.TestCase):
             c.execute("UPDATE pending_embeddings SET owner='other' WHERE memory_id='8'")
         self.assertEqual(self.store.pending_embeddings("p", 2, allowed=lambda s: s == "allow"),
                          [("9", "text 9")])
+
+    def check_concurrent_write(self, writer):
+        with self.store._write() as c:
+            c.execute("UPDATE memories SET scope='allow' WHERE id='1'")
+
+        def replace():
+            with writer._write() as c:
+                c.execute("UPDATE memories SET scope='deny' WHERE id='1'")
+                c.execute("UPDATE memories SET content='new' WHERE id='5'")
+
+        changed = False
+
+        def allowed(scope):
+            nonlocal changed
+            if not changed:
+                changed = True
+                # A permission callback can wait for another store user.
+                # Holding the store lock here would block that writer.
+                pool.submit(replace).result(timeout=5)
+            return scope == "allow"
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            rows = self.store.pending_embeddings("p", 2, after="0", allowed=allowed)
+        self.assertEqual(rows, [("5", "new"), ("6", "text 6")])
+
+    def test_callback_can_wait_for_same_store_writer(self):
+        self.check_concurrent_write(self.store)
+
+    def test_external_commit_does_not_mix_pages(self):
+        other = MemoryStore(self.path)
+        self.addCleanup(other.close)
+        self.check_concurrent_write(other)
+
+    def test_permission_exception_leaves_store_usable(self):
+        with self.assertRaisesRegex(RuntimeError, "permission failure"):
+            self.store.pending_embeddings("p", 1, allowed=Mock(side_effect=RuntimeError("permission failure")))
+        self.assertEqual(self.store.pending_embeddings("p", 1), [("0", "text 0")])
 
     def test_ids_after_zero_and_negative_batches(self):
         for allowed in (None, lambda s: s == "allow"):

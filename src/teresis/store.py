@@ -4183,17 +4183,32 @@ class MemoryStore:
         # grow the page on long denied runs to amortize repeated queries.
         result = []
         limit = min(batch, 1024)
-        while True:
+        with self._lock:
+            self._ensure_fresh()
+            conn = self._conn
+            changes = conn.total_changes
+            version = conn.execute("PRAGMA data_version").fetchone()[0]
             rows = self._q(sql, [*args, after, limit])
+        while True:
             for row in rows:
                 if allowed(row["scope"]):
                     result.append((row["id"], row["content"]))
                     if len(result) == batch:
                         return result
-            if len(rows) < limit:
+            if limit == -1 or len(rows) < limit:
                 return result
-            after = rows[-1]["id"]
+            cursor = rows[-1]["id"]
             limit = min(limit * 2, 1024)
+            with self._lock:
+                rows = self._q(sql, [*args, cursor, limit])
+                # A callback or another writer may have changed the queue.
+                # Never combine pages across a reopen, local write or external
+                # commit. Fall back once to a single statement to avoid livelock.
+                if (self._conn is not conn or conn.total_changes != changes
+                        or conn.execute("PRAGMA data_version").fetchone()[0] != version):
+                    limit = -1
+                    rows = self._q(sql, [*args, after, limit])
+                    result.clear()
 
     def queue_own_approved(self, owner: str, profile: str, *,
                            allowed: Callable[[str], bool] | None = None) -> int:
