@@ -24,8 +24,7 @@ constexpr Id removal = Id{1} << 31;
 constexpr Id max_docs = removal - 1;
 
 // Keep one live view per branch and a log of what each revision changed.
-// An older view is the live one with the later changes undone, so history
-// costs a few bytes per edit instead of a bitmap directory per revision.
+// History costs a few bytes per edit instead of a bitmap directory per revision.
 struct Branch {
     // Branches live in a stable, append-only map. Forks pin a revision of
     // their parent instead of copying every key into a new dictionary.
@@ -40,6 +39,10 @@ struct Branch {
     std::unordered_map<std::string, History> keys;
 
     Revision head() const { return log.back().revision; }
+    bool replay_from_empty(std::uint64_t end) const {
+        // Forks inherit membership and compaction can discard the initial edits.
+        return end < changes.size() - end && !parent && log[0].revision == 0;
+    }
     std::uint64_t end(Revision rev) const {
         std::size_t low = 0, high = log.size();
         if (rev >= head()) return changes.size();
@@ -67,10 +70,18 @@ struct Pinned {
     Pinned(const Branch& b, Revision rev, const Index& index) : now(&b.live) {
         const auto end = b.end(rev);
         if (end == b.changes.size()) return;
-        old = b.live;
-        for (auto i = b.changes.size(); i-- > end;) {
-            const auto change = b.changes[i], id = change & ~removal;
-            old->set(id, change & removal, index.lengths[id]);
+        if (b.replay_from_empty(end)) {
+            old.emplace();
+            for (std::uint64_t i = 0; i < end; ++i) {
+                const auto change = b.changes[i], id = change & ~removal;
+                old->set(id, !(change & removal), index.lengths[id]);
+            }
+        } else {
+            old = b.live;
+            for (auto i = b.changes.size(); i-- > end;) {
+                const auto change = b.changes[i], id = change & ~removal;
+                old->set(id, change & removal, index.lengths[id]);
+            }
         }
         now = &*old;
     }
@@ -541,10 +552,20 @@ struct Store::Impl {
     bool alive(const Branch& b, Id id, Revision rev) const {
         const auto local = ordinal(id);
         if (!local) return false;
-        bool now = b.live.contains(local);
-        for (std::uint64_t i = b.changes.size(), end = b.end(rev); i-- > end;)
-            if ((b.changes[i] & ~removal) == local) now = b.changes[i] & removal;
-        return now;
+        const auto end = b.end(rev);
+        // Only the nearest change to this version on either side matters.
+        if (b.replay_from_empty(end)) {
+            for (auto i = end; i-- > 0;) {
+                const auto change = b.changes[i];
+                if ((change & ~removal) == local) return !(change & removal);
+            }
+            return false;
+        }
+        for (auto i = end; i < b.changes.size(); ++i) {
+            const auto change = b.changes[i];
+            if ((change & ~removal) == local) return change & removal;
+        }
+        return b.live.contains(local);
     }
     Id visible(const Branch& b, const std::string& key, Revision rev) const {
         Id id = raw(b, key, rev);
