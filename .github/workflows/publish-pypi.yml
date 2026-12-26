@@ -1,5 +1,11 @@
 name: Publish to PyPI
 
+# Group automatic runs by PR. Explicit reruns, tag builds,
+# main pushes and manual downloads always get their own group.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.run_attempt == '1' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 on:
   push:
     tags: ["v*"]
