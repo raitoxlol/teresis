@@ -2,6 +2,7 @@
 
 import random
 import unittest
+from unittest.mock import patch
 
 from teresis import MemoryStore, dream, review
 from teresis.store import DAY
@@ -81,6 +82,23 @@ class MaintenanceReads(unittest.TestCase):
         self.assertEqual([(p["older"]["id"], p["newer"]["id"], p["similarity"]) for p in pairs],
                          [("second", "first", 0.9), ("third", "first", 1.0), ("third", "second", 0.9)])
         self.assertEqual(dream.digest(self.store, limit=2)["duplicates"], pairs[:2])
+
+    def test_dream_skips_impossible_template_pairs_but_keeps_exact_threshold(self):
+        shared = "atlas nightly staging server deploy backup snapshot dawn weekday cluster " \
+                 "tenant database migration archive storage durable verified replica"
+        self.store.import_([
+            {"id": scope + suffix, "scope": scope, "content": body + " " + suffix,
+             "created_at": self.now - i}
+            for scope, body in [("short", shared.rsplit(" ", 1)[0]), ("long", shared)]
+            for i, suffix in enumerate(("alpha", "bravo", "charlie"))
+        ])
+        # A substitution gives 17/19 or 18/20. Only the latter can qualify.
+        with patch.object(dream, "jaccard", wraps=dream.jaccard) as score:
+            pairs = dream.digest(self.store)["duplicates"]
+        self.assertEqual(score.call_count, 3)
+        self.assertEqual([(p["older"]["id"], p["newer"]["id"], p["similarity"]) for p in pairs],
+                         [("longbravo", "longalpha", 0.9), ("longcharlie", "longalpha", 0.9),
+                          ("longcharlie", "longbravo", 0.9)])
 
     def test_dream_duplicate_reports_must_agree_on_numbers(self):
         template = ("Atlas nightly staging database backup runs before dawn on weekdays and writes "
