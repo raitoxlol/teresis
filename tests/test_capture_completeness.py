@@ -9,12 +9,43 @@ from unittest.mock import patch
 
 from teresis import clients, sync
 from teresis.hermes import TeresisMemoryProvider
+from teresis.hermes_capture import current_turn
 
 DETAIL = "The Atlas release must wait for the violet review."
 FAILURE = "Suite amber failed on case 731."
 PAD = "The team discussed timing and the changelog. " * 32
 REQUEST = "Please review the current Atlas release plan."
 REPLY = "I have recorded the review request."
+
+
+class CurrentTurnTests(unittest.TestCase):
+    def test_stops_at_previous_assistant_and_keeps_receipts_in_order(self):
+        class History(list):
+            def __iter__(self):
+                raise AssertionError("walked the entire conversation")
+
+            def __reversed__(self):
+                yield from super().__reversed__()
+                raise AssertionError("read past the previous assistant")
+
+        user = {"role": "user", "content": "No"}
+        tool = {"role": "tool", "content": FAILURE}
+        reply = {"role": "assistant", "content": REPLY}
+        prior = {"role": "assistant", "message_uid": "parent", "id": 12}
+        history = History([prior, None, {"role": "system"}, user, tool, None, reply])
+        self.assertEqual(current_turn(history, "No"), (user, [tool, reply], "parent"))
+        del prior["message_uid"]
+        self.assertEqual(current_turn(history, "No")[2], 12)
+
+    def test_mismatched_latest_user_never_reuses_an_older_turn(self):
+        history = [{"role": "user", "content": DETAIL}, {"role": "user", "content": REQUEST}]
+        self.assertEqual(current_turn(history, DETAIL), ({}, [], None))
+
+    def test_without_user_returns_all_valid_messages_in_order(self):
+        tool = {"role": "tool", "content": FAILURE}
+        reply = {"role": "assistant", "content": REPLY}
+        self.assertEqual(current_turn(iter([tool, None, reply]), DETAIL), ({}, [tool, reply], None))
+        self.assertEqual(current_turn(None, DETAIL), ({}, [], None))
 
 
 class CaptureTests(unittest.TestCase):
