@@ -24,6 +24,13 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}/src
         run: python -W error::ResourceWarning -m unittest discover -s behavior -t . -v
+      - name: Check encrypted sync with optional acceleration
+        if: matrix.python-version == '3.12'
+        env:
+          PYTHONPATH: src
+        run: |
+          python -m pip install cryptography
+          python -W error::ResourceWarning -m unittest discover -s tests -p 'test_sync*.py' -v
 
   native:
     strategy:
