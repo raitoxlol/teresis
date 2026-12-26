@@ -45,7 +45,12 @@ from .mcp import BRANCH_TOOL, TOOLS, WORKFLOW_TOOLS, Server, why_reply, workflow
 from .store import MemoryStore, default_db_path  # noqa: F401  (default_db_path kept for importers)
 # Disk-side setup helpers live in hermes_setup; re-exported so existing imports keep working.
 from .hermes_setup import (  # noqa: F401
+    DEFAULTS,
     PLUGIN_KEY,
+    authorized_read_scopes,
+    config_schema,
+    resolve_trivial_prompt,
+    scope_allowed,
     _PLUGIN_INIT,
     _profile_db_path,
     profile_user_scope as _profile_user_scope,
@@ -66,10 +71,7 @@ except Exception:  # pragma: no cover - lets the module import (and be tested) w
     _Base = object  # type: ignore[assignment,misc]
     _RecallStatus = None
 
-try:
-    from agent.memory_provider import is_trivial_prompt as _is_trivial
-except Exception:
-    _is_trivial = _evidence.is_trivial
+_is_trivial = resolve_trivial_prompt()
 
 _NO_WRITE_CONTEXTS = {"subagent", "cron", "flush"}
 _WRITE_TOOLS = {"memory_remember", "memory_update", "memory_forget", "memory_feedback"}
@@ -77,53 +79,6 @@ _QUERY_TIMEOUT = 4.0   # seconds a search waits for the embedding service
 _QUERY_RETRY = 60.0    # seconds searches skip a service that failed
 INDEXER_JOIN_SECONDS = 5.0  # shutdown waits this long for an in-flight capture-indexing pass
 _PREFETCH_ERROR = "recall_failed"  # fixed category: exception text can contain paths or secrets
-
-DEFAULTS: Dict[str, Any] = {
-    "db_path": "",             # empty: <hermes home>/teresis/memory.db (this profile only); "shared" or a path opts in to sharing
-    "scope": "",               # empty: hermes/<agent_identity>
-    "extra_scopes": "",        # comma-separated scopes also searched on recall; empty: this profile only
-    "share_user_scope": False,  # True: USER facts live in the shared "user" scope (other profiles and MCP agents see them)
-    "client": "",              # owner-registered client id (teresis clients): hold this profile to its grants
-    "goal_id": "",
-    "goal_task": "",
-    "goal_family": "",
-    "goal_model": "",
-    "goal_host": "",
-    "prefetch_k": 16,
-    "prefetch_budget_tokens": 1500,
-    "prefetch_linked": False,
-    "prefetch_core": True,
-    # Lexical ranking normalizes the best hit to ~1.0, so a shared weak word
-    # ("want", "like") looks relevant. Prefetch also requires a distinctive
-    # term overlap; this floor drops the leftovers. Tool recall stays open.
-    "prefetch_min_score": 0.45,
-    "capture_turns": False,
-    "tool_receipt_names": "",   # exact, owner-allowlisted tool names; empty retains no output
-    "episode_ttl_days": 0,     # 0: a saved conversation stays until it is deleted
-    "auto_extract": False,
-    "learn_on_session_end": False,
-    # Trust gate. Extraction needs a turn that is provably typed by a person.
-    "system_authors": "",          # extra comma-separated author names/ids treated as non-human
-    "untrusted_platforms": "",     # extra platforms whose user-role turns are never human
-    "interactive_platforms": "",   # extra platforms where a turn without turn_author is a person
-    # Compaction summaries are model-written. Never extract from them unless explicitly opted in,
-    # and even then only into the candidate quarantine.
-    "extract_on_pre_compress": False,
-    "pre_compress_checkpoint": False,
-    "pre_compress_dialogue": False,
-    "capture_delegations": False,
-    "candidate_ttl_days": 14,
-    # Per-profile embedder. Empty embed = lexical only; the ambient TERESIS_EMBED* variables are
-    # never inherited here, so one profile cannot send another profile's text to its endpoint.
-    "embed": "",               # "ollama" or "openai" (any OpenAI-compatible server)
-    "embed_model": "",         # required when embed is set, e.g. nomic-embed-text
-    "embed_url": "",           # empty = http://localhost:11434 for ollama; required for openai
-    "embed_timeout": 120,
-    "busy_timeout": 5,         # seconds a write waits on another writer before it fails (CLI default: 30)
-    "embed_auth": "profile",
-    "rerank": "",            # "fastembed" enables the local ONNX cross-encoder; empty/none = off
-    "rerank_model": "Xenova/ms-marco-MiniLM-L-6-v2",
-}
 
 
 def _load_config() -> Dict[str, Any]:
@@ -339,33 +294,11 @@ _prefetch_relevant = _evidence.prefetch_relevant
 _LEGACY_USER_NOTED: set = set()  # databases already warned about in this process
 
 
-def scope_allowed(scope: Any, read_scopes: List[str]) -> bool:
-    """Hermes and legacy USER scopes require a configured scope; other shared scopes are explicit."""
-    if not isinstance(scope, str):
-        return False
-    s = scope.strip("/ ")
-    parts = s.split("/")
-    if parts[0] not in {"hermes", "user"}:
-        return True
-    if parts[0] == "hermes" and parts[2:3] == ["user"]:
-        # A profile USER scope (hermes/<profile>/user[/<scope>]) opens only by exact grant: not
-        # through a parent (``scope: hermes/work``) and not from one USER scope to another.
-        return s in {a.strip("/ ") for a in read_scopes}
-    return any(s == a or s.startswith(a + "/") for a in read_scopes)
-
-
-def authorized_read_scopes(read_scopes: List[str]) -> List[str]:
-    """The exact scopes a profile reading ``read_scopes`` may see: each scope's parent chain minus
-    other profiles' namespaces and the bare ``hermes`` parent. Read these with ``inherit=False``."""
-    from .store import scope_chain
-    return list(dict.fromkeys(s for scope in read_scopes for s in scope_chain(scope)
-                              if scope_allowed(s, read_scopes)))
-
-
-def _ttl_config(config: Dict[str, Any], key: str, default: float) -> float | None:
+def _ttl_config(config: Dict[str, Any], key: str) -> float | None:
     """A ttl_days config value, or None for "no expiry".
 
     A non-finite value in config must not crash a capture hook: warn and use the default."""
+    default = DEFAULTS[key]
     try:
         v = float(config.get(key, default))
     except (TypeError, ValueError):
@@ -376,7 +309,8 @@ def _ttl_config(config: Dict[str, Any], key: str, default: float) -> float | Non
     return v or None
 
 
-def _min_score(config: Dict[str, Any], default: float = 0.45) -> float:
+def _min_score(config: Dict[str, Any]) -> float:
+    default = DEFAULTS["prefetch_min_score"]
     try:
         return float(config.get("prefetch_min_score", default))
     except (TypeError, ValueError):
@@ -485,7 +419,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         extra = [s.strip("/ ") for s in str(self._config.get("extra_scopes") or "").split(",") if s.strip("/ ")]
         profile_user_scope = _profile_user_scope(self._scope, identity)
         self._profile_user_scope = profile_user_scope
-        self._user_scope = "user" if _truthy(self._config.get("share_user_scope", False)) else profile_user_scope
+        self._user_scope = "user" if _truthy(self._config["share_user_scope"]) else profile_user_scope
         self._read_scopes = list(dict.fromkeys([self._scope, profile_user_scope, self._user_scope, *extra]))
         raw_client = str(self._config.get("client") or "").strip()
         self._client = _clients.clean_id(raw_client) if raw_client else None  # invalid id: init fails, no memory
@@ -512,7 +446,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             db_path = self._db_path(hermes_home)
             self._prepare_db_dir(db_path)
             self._store = MemoryStore(db_path, embedder=embedder, reranker=reranker,
-                                      busy_timeout=float(self._config.get("busy_timeout", 5)))
+                                      busy_timeout=float(self._config["busy_timeout"]))
             self._store.native_dialogue = _capture.NativeDialogue(self._store, hermes_home, self._scope)
             self._note_unread_legacy_user()
         except Exception as exc:
@@ -593,7 +527,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 
     def packet_options(self, *, explain: bool = False) -> "_evidence.PacketOptions":
         return _evidence.PacketOptions(min_score=_min_score(self._config),
-                                       core=_truthy(self._config.get('prefetch_core', True)),
+                                       core=_truthy(self._config['prefetch_core']),
                                        linked=_truthy(self._config['prefetch_linked']),
                                        episodes=(_truthy(self._config['capture_turns']) or
                                                  _truthy(self._config['capture_delegations']) or
@@ -839,7 +773,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             result = self._store.remember(
                 f"Hermes dialogue reference {mid}" if ref else content,
                 scope=self._scope, kind="episode", source=_capture.NATIVE if ref else source,
-                importance=importance, ttl_days=_ttl_config(self._config, "episode_ttl_days", 0),
+                importance=importance, ttl_days=_ttl_config(self._config, "episode_ttl_days"),
                 meta=details, embedding_owner=indexer.owner if indexer else None, _capture_id=mid)
             if ref and result.status == "created":
                 native.register(db, mid, sid, role, body, ref)
@@ -961,7 +895,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         meta["embedding_owner"] = self._owner  # approval later queues the vector for this profile only
         if quarantine_only:
             meta["review_only"] = True
-        ttl = _ttl_config(self._config, "candidate_ttl_days", _prov.DEFAULT_CANDIDATE_TTL_DAYS)
+        ttl = _ttl_config(self._config, "candidate_ttl_days")
         options = dict(scope=scope, kind=_prov.CANDIDATE_KIND, importance=_prov.CANDIDATE_IMPORTANCE,
                        tags=["candidate"], ttl_days=ttl, source=source, meta=meta)
         if quarantine_only:
@@ -1152,7 +1086,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 
     def on_delegation(self, task: str, result: str, *, child_session_id: str = "", **kwargs) -> None:
         self._refresh_grants()
-        if not (self._store and self._write_enabled and task and _truthy(self._config.get("capture_delegations", False))):
+        if not (self._store and self._write_enabled and task and _truthy(self._config["capture_delegations"])):
             return
         try:
             task, result = _secrets.redact_secrets(task)[0], _secrets.redact_secrets(result)[0]
@@ -1281,77 +1215,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 
     # -- setup -------------------------------------------------------------
     def get_config_schema(self) -> List[Dict[str, Any]]:
-        fields = [
-            {"key": "db_path", "description": "SQLite file. Empty = $HERMES_HOME/teresis/memory.db, private to this "
-             "profile. 'shared' = the standalone Teresis store your MCP agents and other profiles use: $TERESIS_DB, else "
-             "$XDG_DATA_HOME/teresis/memory.db, else ~/.local/share/teresis/memory.db.",
-             "default": ""},
-            {"key": "scope", "description": "Write scope. Empty = hermes/<profile>.", "default": ""},
-            {"key": "extra_scopes", "description": "Comma-separated scopes also searched on recall. Empty = this "
-             "profile only.", "default": ""},
-            {"key": "client", "description": "Owner-registered client id (see `teresis clients`). When set, this "
-             "profile reads and writes only the scopes the owner granted that id; revokes apply on the next turn. "
-             "Empty = no grant check (single-owner use).", "default": ""},
-            {"key": "goal_id", "description": "Optional goal pin. Continue can also find a unique assignment in this named client's project.", "default": ""},
-            {"key": "goal_task", "description": "Optional linked handoff ID. Stops guidance after a change of brief.", "default": ""},
-            {"key": "goal_family", "description": "Exact task family for approved project examples.", "default": ""},
-            {"key": "goal_model", "description": "Pinned model@revision for tested formats. Empty uses the default.", "default": ""},
-            {"key": "goal_host", "description": "Versioned host and capability fingerprint.", "default": ""},
-            {"key": "share_user_scope", "description": "Keep USER facts in the shared 'user' scope so other profiles and "
-             "MCP agents on the same database see them. Off = they stay in this profile's own scope.",
-             "type": "boolean", "default": False},
-            {"key": "embed", "description": "Embedder backend: ollama or openai. Empty = lexical only.",
-             "default": ""},
-            {"key": "embed_model", "description": "Embedding model name, e.g. all-minilm.", "default": ""},
-            {"key": "embed_url", "description": "Embedder base URL. Empty = http://localhost:11434 for ollama.", "default": ""},
-            {"key": "embed_auth", "description": "OpenAI-compatible backend only: profile reads the optional Hermes "
-             "TERESIS_EMBED_KEY; none never sends a bearer key.", "default": "profile"},
-            {"key": "embed_timeout", "description": "Embedding request timeout in seconds.",
-             "type": "number", "default": 120, "minimum": 0.1},
-            {"key": "rerank", "description": "Cross-encoder reranker: fastembed. Empty = off. "
-             "Needs `pip install fastembed`; falls back gracefully if missing.", "default": ""},
-            {"key": "rerank_model", "description": "Reranker model name.", "default": "Xenova/ms-marco-MiniLM-L-6-v2"},
-            {"key": "capture_turns", "description": "Store each turn as a searchable episode.", "type": "boolean",
-             "default": False},
-            {"key": "tool_receipt_names", "description": "Comma-separated exact tool names whose single compact outcome line may be retained.", "default": ""},
-            {"key": "pre_compress_checkpoint", "description": "Save message counts and session metadata only before compression.",
-             "type": "boolean", "default": False},
-            {"key": "pre_compress_dialogue", "description": "Save direct user and assistant messages before compression, "
-             "even when turn capture is off.", "type": "boolean", "default": False},
-            {"key": "capture_delegations", "description": "Store delegation task and result episodes.", "type": "boolean", "default": False},
-            {"key": "auto_extract", "description": "Save stated preferences/decisions automatically. Claims stored from a "
-             "human turn without a strong marker are quarantined as candidates.",
-             "type": "boolean", "default": False},
-            {"key": "learn_on_session_end", "description": "Queue human claims and recurring corrections for "
-             "review at session end. Off by default.", "type": "boolean", "default": False},
-            {"key": "extract_on_pre_compress", "description": "Extract from messages about to be compressed. Off by "
-             "default: compaction summaries are model-written. When on, results are candidates only.",
-             "type": "boolean", "default": False},
-            {"key": "candidate_ttl_days", "description": "Days an unpromoted candidate lives before it expires.",
-             "type": "integer", "default": 14, "minimum": 1},
-            {"key": "system_authors", "description": "Extra comma-separated turn_author names or ids that are never human.",
-             "default": ""},
-            {"key": "untrusted_platforms", "description": "Extra comma-separated platforms whose turns are never human.",
-             "default": ""},
-            {"key": "interactive_platforms", "description": "Extra comma-separated platforms where a turn without a "
-             "turn_author is a person.", "default": ""},
-            {"key": "episode_ttl_days", "description": "Days to keep episodes (0 = forever).", "type": "integer",
-             "default": 0, "minimum": 0},
-            {"key": "prefetch_k", "description": "Max memories injected per turn.", "type": "integer", "default": 16,
-             "minimum": 0, "maximum": 30},
-            {"key": "prefetch_budget_tokens", "description": "Estimated token cap on the full rendered memory block, including episodes and citations; 0 disables prefetch.",
-             "type": "integer", "default": 1500, "minimum": 0},
-            {"key": "prefetch_linked", "description": "Include at most one fact linked to an admitted fact by an unambiguous same-scope entity.",
-             "type": "boolean", "default": False},
-            {"key": "prefetch_min_score", "description": "Score floor for automatic prefetch. Tool recall is not filtered. "
-             "Lexical search normalizes the best hit, so also require a distinctive shared term.",
-             "type": "number", "default": 0.45, "minimum": 0, "maximum": 1},
-        ]
-
-        if not self._config.get("client") and not any(self._config.get(f["key"]) for f in fields
-                                                     if f["key"].startswith("goal_")):
-            return [f for f in fields if not f["key"].startswith("goal_")]
-        return fields
+        return config_schema(self._config)
 
     def save_config(self, values: Dict[str, Any], hermes_home: str) -> None:
         from hermes_cli.config import save_config

@@ -17,6 +17,7 @@ from pathlib import Path
 from . import __version__
 from . import clients as _clients
 from . import dream
+from . import hermes_setup
 from . import lessons as _lessons
 from . import mmap_cli
 from . import project_cli
@@ -119,7 +120,8 @@ def _open_store(args):
             if not path.exists():
                 raise ValueError("no database to reopen this pair in")
             return MemoryStore(path, embedder=None, reranker=None)
-        if (args.cmd in ("ask", "why", "get", "timeline", "history", "conflicts", "resume", "changes", "citations")
+        preview = args.cmd in ("packet", "user")
+        if (preview or args.cmd in ("ask", "why", "get", "timeline", "history", "conflicts", "resume", "changes", "citations")
                 or (args.cmd == "goal" and args.operation in ("list", "show", "history", "queue", "review",
                                                               "context", "evaluate", "preview", "metrics"))
                 or (args.cmd == "handoff" and args.operation in ("list", "resume"))
@@ -133,9 +135,13 @@ def _open_store(args):
             try:
                 info = path.stat()
             except FileNotFoundError:
+                if preview and str(path) != ":memory:":
+                    raise ValueError(f"no database at {path}") from None
                 info = None
             if info is None or (stat.S_ISREG(info.st_mode) and info.st_size == 0):
                 return MemoryStore(":memory:", embedder=None, reranker=None)
+            if preview:
+                return MemoryStore(path, read_only="query_only")
             return MemoryStore(path, read_only=True, embedder=None, reranker=None)
         if args.cmd == "dream":
             return MemoryStore(args.db, read_only=True, embedder=None, reranker=None)
@@ -312,83 +318,47 @@ def _selected_profile_user(scopes):
     return next((s for s in scopes if re.fullmatch(r"hermes/[^/]+/user(/[^/]+)?", s)), None)
 
 
-def _user_model(args) -> int:
-    """`teresis user`: the standing memory every non-trivial packet opens with, in injection order."""
+def _user_model(store, exact, profile) -> int:
+    """The standing memory every non-trivial packet opens with, in injection order."""
+    from . import decisions, evidence as _evidence
 
-    from . import evidence as _evidence
-    from . import decisions
-    from .hermes import authorized_read_scopes
-
-    path = Path(args.db) if args.db else default_db_path()
-    if str(path) != ":memory:" and not path.exists():
-        print(f"teresis: no database at {path}", file=sys.stderr)
-        return 1
-    scopes = list(dict.fromkeys(s2.strip("/ ") for s2 in (args.scope or ["hermes/default", "user"]) if s2.strip("/ ")))
-    try:
-        store = _open_store(args)
-    except (KeyError, ValueError, RuntimeError, sqlite3.Error) as exc:
-        print(f"teresis: {error_text(exc)}", file=sys.stderr)
-        return 1
-    try:
-        profile = _selected_profile_user(scopes)
-        exact = authorized_read_scopes(scopes)
-        with store._snapshot():
-            rows = store.standing(exact, inherit=False, limit=200, profile_user_scope=profile,
-                                  shadowed_user_keys=store.user_fallback_keys(exact, profile))
-            states = decisions.live_states(store, exact)
-        cap = _evidence.MAX_CORE
-        if not rows:
-            print("no standing memory yet — pin a memory or save keyed facts in the user scope")
-            return 0
-        print(f"{len(rows)} standing row(s) in priority order (cap {cap} per turn):\n")
-        for n, m in enumerate(rows, 1):
-            why = _evidence.NEEDS_RECHECK if states.get(m.id) is False else _evidence.trust_gate(m)
-            key = f" {m.key}" if m.key else ""
-            pin = "pinned" if m.pinned else "user-scope"
-            gate = f"BLOCKED: {why}" if why else "eligible"
-            print(f"  {n}. [{m.kind}{key}] ({pin}, {gate}) {m.content[:100]}")
-        if len(rows) > cap:
-            print(f"\nup to {cap} eligible rows fit in the standing section of a packet")
+    with store._snapshot():
+        rows = store.standing(exact, inherit=False, limit=200, profile_user_scope=profile,
+                              shadowed_user_keys=store.user_fallback_keys(exact, profile))
+        states = decisions.live_states(store, exact)
+    cap = _evidence.MAX_CORE
+    if not rows:
+        print("no standing memory yet — pin a memory or save keyed facts in the user scope")
         return 0
-    finally:
-        store.close()
+    print(f"{len(rows)} standing row(s) in priority order (cap {cap} per turn):\n")
+    for n, m in enumerate(rows, 1):
+        why = _evidence.NEEDS_RECHECK if states.get(m.id) is False else _evidence.trust_gate(m)
+        key = f" {m.key}" if m.key else ""
+        pin = "pinned" if m.pinned else "user-scope"
+        gate = f"BLOCKED: {why}" if why else "eligible"
+        print(f"  {n}. [{m.kind}{key}] ({pin}, {gate}) {m.content[:100]}")
+    if len(rows) > cap:
+        print(f"\nup to {cap} eligible rows fit in the standing section of a packet")
+    return 0
 
 
-def _packet(args) -> int:
-    """`teresis packet`: build the prefetch packet for a query without writing to the store."""
-
+def _packet(store, args) -> int:
+    """Preview the standing section or the full packet with the profile's exact read scopes."""
     from . import evidence as _evidence
-    from .hermes import DEFAULTS, _is_trivial, authorized_read_scopes
 
-    path = Path(args.db) if args.db else default_db_path()
-    if str(path) != ":memory:" and not path.exists():
-        print(f"teresis: no database at {path}", file=sys.stderr)
-        return 1
-    scopes = list(dict.fromkeys(s.strip("/ ") for s in (args.scope or ["hermes/default", "user"]) if s.strip("/ ")))
-    if not scopes:
-        print("teresis: packet needs a non-empty --scope", file=sys.stderr)
-        return 1
-    opts = _evidence.PacketOptions(
-        min_score=DEFAULTS["prefetch_min_score"] if args.min_score is None else args.min_score,
-        linked=args.linked, episodes=not args.no_episodes, explain=args.explain)
-    store = None
-    try:
-        # Same reads as Hermes prefetch: the authorized chain only, no inheritance.
-        store = _open_store(args)
-        packet = _evidence.build_packet(
-            store, args.query, authorized_read_scopes(scopes),
-            limit=DEFAULTS["prefetch_k"] if args.k is None else args.k,
-            budget=DEFAULTS["prefetch_budget_tokens"] if args.budget is None else args.budget,
-            options=opts, inherit=False, trivial=_is_trivial,
-            # Like Hermes: a selected profile USER scope (hermes/<profile>/user) takes precedence
-            # over the shared ``user`` scope, whatever the write scope is.
-            profile_user_scope=_selected_profile_user(scopes))
-    except (KeyError, ValueError, RuntimeError, sqlite3.Error) as exc:
-        print(f"teresis: {error_text(exc)}", file=sys.stderr)
-        return 1
-    finally:
-        if store is not None:
-            store.close()
+    scopes = [s.strip("/ ") for s in (args.scope or ["hermes/default", "user"]) if s.strip("/ ")]
+    if not scopes and args.cmd == "packet":
+        raise ValueError("packet needs a non-empty --scope")
+    exact = hermes_setup.authorized_read_scopes(scopes)
+    profile = _selected_profile_user(scopes)
+    if args.cmd == "user":
+        return _user_model(store, exact, profile)
+
+    opts = _evidence.PacketOptions(min_score=args.min_score, linked=args.linked,
+                                   episodes=not args.no_episodes, explain=args.explain)
+    packet = _evidence.build_packet(
+        store, args.query, exact, limit=args.k, budget=args.budget, options=opts, inherit=False,
+        trivial=hermes_setup.resolve_trivial_prompt(), profile_user_scope=profile)
     if args.json:
         print(json.dumps(packet.to_dict(), indent=2, default=str))
     elif args.explain:
@@ -790,9 +760,12 @@ def build_parser() -> argparse.ArgumentParser:
     pk.add_argument("-s", "--scope", action="append",
                     help="read scope (repeatable). The first is the agent scope, the only one past "
                          "conversation comes from. Default: hermes/default and user")
-    pk.add_argument("--budget", type=int, default=None, help="estimated token cap (prefetch_budget_tokens, default 1500)")
-    pk.add_argument("-n", "--k", type=int, default=None, help="max memories (prefetch_k, default 16)")
-    pk.add_argument("--min-score", type=float, default=None, help="score floor (prefetch_min_score, default 0.45)")
+    pk.add_argument("--budget", type=int, default=hermes_setup.DEFAULTS["prefetch_budget_tokens"],
+                    help="estimated token cap (prefetch_budget_tokens, default %(default)s)")
+    pk.add_argument("-n", "--k", type=int, default=hermes_setup.DEFAULTS["prefetch_k"],
+                    help="max memories (prefetch_k, default %(default)s)")
+    pk.add_argument("--min-score", type=float, default=hermes_setup.DEFAULTS["prefetch_min_score"],
+                    help="score floor (prefetch_min_score, default %(default)s)")
     pk.add_argument("--linked", action="store_true", help="also try one linked fact (prefetch_linked)")
     pk.add_argument("--no-episodes", action="store_true", help="leave out past conversation (capture_turns off)")
 
@@ -1244,11 +1217,6 @@ def main(argv: list[str] | None = None) -> int:
             print(f"\n{'healthy' if res['ok'] else 'problems found'} · db {res['db']}")
         return 0 if res["ok"] else 1
 
-    if args.cmd == "packet":
-        return _packet(args)
-    if args.cmd == "user":
-        return _user_model(args)
-
     if args.cmd == "backup":
         return _backup(args)
 
@@ -1260,6 +1228,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"teresis: {error_text(exc)}", file=sys.stderr)
         return 1
     try:
+        if args.cmd in ("packet", "user"):
+            return _packet(store, args)
         if args.cmd == "branch":
             return _branch_command(store, args)
         if args.cmd == "blocks":

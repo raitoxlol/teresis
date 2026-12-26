@@ -1,4 +1,4 @@
-"""Hermes profile files: plugin install, ``config.yaml`` reading, and built-in memory import.
+"""Hermes profile settings, read scopes, plugin install and built-in memory import.
 
 These helpers work on a Hermes home directory on disk. They do not need the running provider,
 so they live apart from :mod:`teresis.hermes` (the ``MemoryProvider`` runtime, which pulls in the
@@ -15,6 +15,7 @@ import shutil
 from pathlib import Path
 from typing import Any, Dict, List
 
+from .provenance import DEFAULT_CANDIDATE_TTL_DAYS
 from .store import MemoryStore, default_db_path
 
 PLUGIN_KEY = "teresis"
@@ -28,6 +29,120 @@ _ENTRY_SPLIT = re.compile(r"(?:^|\n)\s*§\s*(?:\n|$)")
 
 SHARED_DB = "shared"  # db_path value that opts in to the shared Teresis database
 PROFILE_DB_NAME = Path("teresis") / "memory.db"
+
+
+# Hermes asks for a fresh form each time. Keep the fields in setup order.
+_FIELDS: list[dict[str, Any]] = [
+    {"key": "db_path", "description": "SQLite file. Empty = $HERMES_HOME/teresis/memory.db, private to this "
+     "profile. 'shared' = the standalone Teresis store your MCP agents and other profiles use: $TERESIS_DB, else "
+     "$XDG_DATA_HOME/teresis/memory.db, else ~/.local/share/teresis/memory.db.",
+     "default": ""},
+    {"key": "scope", "description": "Write scope. Empty = hermes/<profile>.", "default": ""},
+    {"key": "extra_scopes", "description": "Comma-separated scopes also searched on recall. Empty = this "
+     "profile only.", "default": ""},
+    {"key": "client", "description": "Owner-registered client id (see `teresis clients`). When set, this "
+     "profile reads and writes only the scopes the owner granted that id; revokes apply on the next turn. "
+     "Empty = no grant check (single-owner use).", "default": ""},
+    {"key": "goal_id", "description": "Optional goal pin. Continue can also find a unique assignment in this named client's project.", "default": ""},
+    {"key": "goal_task", "description": "Optional linked handoff ID. Stops guidance after a change of brief.", "default": ""},
+    {"key": "goal_family", "description": "Exact task family for approved project examples.", "default": ""},
+    {"key": "goal_model", "description": "Pinned model@revision for tested formats. Empty uses the default.", "default": ""},
+    {"key": "goal_host", "description": "Versioned host and capability fingerprint.", "default": ""},
+    {"key": "share_user_scope", "description": "Keep USER facts in the shared 'user' scope so other profiles and "
+     "MCP agents on the same database see them. Off = they stay in this profile's own scope.",
+     "type": "boolean", "default": False},
+    {"key": "embed", "description": "Embedder backend: ollama or openai. Empty = lexical only.",
+     "default": ""},
+    {"key": "embed_model", "description": "Embedding model name, e.g. all-minilm.", "default": ""},
+    {"key": "embed_url", "description": "Embedder base URL. Empty = http://localhost:11434 for ollama.", "default": ""},
+    {"key": "embed_auth", "description": "OpenAI-compatible backend only: profile reads the optional Hermes "
+     "TERESIS_EMBED_KEY; none never sends a bearer key.", "default": "profile"},
+    {"key": "embed_timeout", "description": "Embedding request timeout in seconds.",
+     "type": "number", "default": 120, "minimum": 0.1},
+    {"key": "rerank", "description": "Cross-encoder reranker: fastembed. Empty = off. "
+     "Needs `pip install fastembed`; falls back gracefully if missing.", "default": ""},
+    {"key": "rerank_model", "description": "Reranker model name.", "default": "Xenova/ms-marco-MiniLM-L-6-v2"},
+    {"key": "capture_turns", "description": "Store each turn as a searchable episode.", "type": "boolean",
+     "default": False},
+    {"key": "tool_receipt_names", "description": "Comma-separated exact tool names whose single compact outcome line may be retained.", "default": ""},
+    {"key": "pre_compress_checkpoint", "description": "Save message counts and session metadata only before compression.",
+     "type": "boolean", "default": False},
+    {"key": "pre_compress_dialogue", "description": "Save direct user and assistant messages before compression, "
+     "even when turn capture is off.", "type": "boolean", "default": False},
+    {"key": "capture_delegations", "description": "Store delegation task and result episodes.", "type": "boolean", "default": False},
+    {"key": "auto_extract", "description": "Save stated preferences/decisions automatically. Claims stored from a "
+     "human turn without a strong marker are quarantined as candidates.",
+     "type": "boolean", "default": False},
+    {"key": "learn_on_session_end", "description": "Queue human claims and recurring corrections for "
+     "review at session end. Off by default.", "type": "boolean", "default": False},
+    {"key": "extract_on_pre_compress", "description": "Extract from messages about to be compressed. Off by "
+     "default: compaction summaries are model-written. When on, results are candidates only.",
+     "type": "boolean", "default": False},
+    {"key": "candidate_ttl_days", "description": "Days an unpromoted candidate lives before it expires.",
+     "type": "integer", "default": int(DEFAULT_CANDIDATE_TTL_DAYS), "minimum": 1},
+    {"key": "system_authors", "description": "Extra comma-separated turn_author names or ids that are never human.",
+     "default": ""},
+    {"key": "untrusted_platforms", "description": "Extra comma-separated platforms whose turns are never human.",
+     "default": ""},
+    {"key": "interactive_platforms", "description": "Extra comma-separated platforms where a turn without a "
+     "turn_author is a person.", "default": ""},
+    {"key": "episode_ttl_days", "description": "Days to keep episodes (0 = forever).", "type": "integer",
+     "default": 0, "minimum": 0},
+    {"key": "prefetch_k", "description": "Max memories injected per turn.", "type": "integer", "default": 16,
+     "minimum": 0, "maximum": 30},
+    {"key": "prefetch_budget_tokens", "description": "Estimated token cap on the full rendered memory block, including episodes and citations; 0 disables prefetch.",
+     "type": "integer", "default": 1500, "minimum": 0},
+    {"key": "prefetch_linked", "description": "Include at most one fact linked to an admitted fact by an unambiguous same-scope entity.",
+     "type": "boolean", "default": False},
+    {"key": "prefetch_min_score", "description": "Score floor for automatic prefetch. Tool recall is not filtered. "
+     "Lexical search normalizes the best hit, so also require a distinctive shared term.",
+     "type": "number", "default": 0.45, "minimum": 0, "maximum": 1},
+]
+
+DEFAULTS: dict[str, Any] = {
+    **{field["key"]: field["default"] for field in _FIELDS},
+    # These two options are supported in config files but absent from setup.
+    "prefetch_core": True,
+    "busy_timeout": 5,  # seconds to wait for another writer
+}
+
+
+def config_schema(config: dict[str, Any]) -> list[dict[str, Any]]:
+    show_goals = config.get("client") or any(config.get(k) for k in DEFAULTS if k.startswith("goal_"))
+    return [field.copy() for field in _FIELDS if show_goals or not field["key"].startswith("goal_")]
+
+
+def resolve_trivial_prompt():
+    """Use the host's quick greeting check when available, including for packet previews."""
+    try:
+        from agent.memory_provider import is_trivial_prompt
+        return is_trivial_prompt
+    except Exception:
+        from .evidence import is_trivial
+        return is_trivial
+
+
+def scope_allowed(scope: Any, read_scopes: List[str]) -> bool:
+    """Hermes and legacy USER scopes require a configured scope; other shared scopes are explicit."""
+    if not isinstance(scope, str):
+        return False
+    s = scope.strip("/ ")
+    parts = s.split("/")
+    if parts[0] not in {"hermes", "user"}:
+        return True
+    if parts[0] == "hermes" and parts[2:3] == ["user"]:
+        # A profile USER scope (hermes/<profile>/user[/<scope>]) opens only by exact grant: not
+        # through a parent (``scope: hermes/work``) and not from one USER scope to another.
+        return s in {a.strip("/ ") for a in read_scopes}
+    return any(s == a or s.startswith(a + "/") for a in read_scopes)
+
+
+def authorized_read_scopes(read_scopes: List[str]) -> List[str]:
+    """The exact scopes a profile reading ``read_scopes`` may see: each scope's parent chain minus
+    other profiles' namespaces and the bare ``hermes`` parent. Read these with ``inherit=False``."""
+    from .store import scope_chain
+    return list(dict.fromkeys(s for scope in read_scopes for s in scope_chain(scope)
+                              if scope_allowed(s, read_scopes)))
 
 
 def resolve_hermes_home() -> Path:

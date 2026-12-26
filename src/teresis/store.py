@@ -24,7 +24,7 @@ from copy import copy
 from dataclasses import dataclass, field, replace
 from itertools import chain, islice
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Sequence
+from typing import Any, Callable, Iterable, Iterator, Literal, Sequence
 
 from . import classical as _classical
 from . import consolidation as _consolidation
@@ -306,6 +306,10 @@ class MemoryStore:
 
     A proven lexical miss can then skip building the scope index. By default
     a miss warms the index so the next search can reuse it.
+
+    read_only=True requests a read-only file handle. For local previews
+    read_only="query_only" lets SQLite clean up its own temporary files
+    on a clean database while still refusing SQL writes.
     """
 
     def __init__(
@@ -317,7 +321,7 @@ class MemoryStore:
         weights: Weights | None = None,
         clock=time.time,
         busy_timeout: float = 30.0,
-        read_only: bool = False,
+        read_only: bool | Literal["query_only"] = False,
         consolidated_retrieval: bool = False,
         adaptive_retrieval: bool = False,
         one_shot_recall: bool = False,
@@ -368,7 +372,7 @@ class MemoryStore:
         self._ident: tuple[int, int] | None = None
         if read_only:
             try:
-                self._conn = self._reader()
+                self._conn = self._reader(query_only=read_only == "query_only")
             except sqlite3.OperationalError as exc:
                 self._conn = self._static_reader(exc)
             try:
@@ -398,11 +402,22 @@ class MemoryStore:
         c.row_factory = sqlite3.Row
         return c
 
-    def _reader(self) -> sqlite3.Connection:
-        uri = f"{self.path.resolve().as_uri()}?mode=ro"
+    @staticmethod
+    def _has_journal(path: Path) -> bool:
+        return any(os.path.lexists(f"{path}{ext}") for ext in ("-wal", "-shm", "-journal"))
+
+    def _reader(self, *, query_only: bool = False) -> sqlite3.Connection:
+        # A SQLite mode=ro reader can create an empty WAL and shared-memory file
+        # but cannot remove them on close. Leave existing logs to the writer
+        # so a preview never asks SQLite to checkpoint a pending WAL.
+        path = self.path.resolve()
+        mode = "rw" if query_only and not self._has_journal(path) else "ro"
+        uri = f"{path.as_uri()}?mode={mode}"
         c = sqlite3.connect(uri, uri=True, isolation_level=None, check_same_thread=False, timeout=self._busy)
         c.row_factory = sqlite3.Row
         try:
+            if query_only:
+                c.execute("PRAGMA query_only=ON")
             _ensure_openable(c, self.path)
             return c
         except BaseException:
@@ -416,7 +431,7 @@ class MemoryStore:
         path = self.path.resolve()
         if (not any(s in message for s in ("readonly", "read-only", "unable to open"))
                 or not path.is_file() or (os.access(path, os.W_OK) and os.access(path.parent, os.W_OK))
-                or any(os.path.lexists(f"{path}{ext}") for ext in ("-wal", "-shm", "-journal"))):
+                or self._has_journal(path)):
             raise error
         c = self._connect(immutable=True)
         try:
