@@ -101,10 +101,13 @@ class NoOpUpdate(_Case):
 
 
 class NamedVersionsTravel(_Case):
+    # A numeric code alone can occur by chance in a hexadecimal revision ID.
+    DEPOT_CODE = "QZ4417"
+
     def forgotten(self):
         """A forgets a row; ``stale`` is that exact version carrying a later timestamp."""
         a = self.store("a.db")
-        mid = a.remember("The depot code is 4417").id
+        mid = a.remember(f"The depot code is {self.DEPOT_CODE}").id
         (rec,) = a.export()
         revision = a.get(mid).revision
         self.clock.now = T0 + 10
@@ -116,7 +119,7 @@ class NamedVersionsTravel(_Case):
         self.assertEqual(a.tombstones()[0]["revisions"], [revision])
         (tomb,) = _sync.tombstone_records(a)
         self.assertEqual(tomb["revisions"], [revision])
-        self.assertNotIn("4417", repr(tomb))
+        self.assertNotIn(self.DEPOT_CODE, repr(tomb))
 
     def test_relay_forwards_names_and_blocks_the_version(self):
         a, mid, revision, stale = self.forgotten()

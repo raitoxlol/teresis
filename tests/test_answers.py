@@ -98,6 +98,28 @@ class AnswerTests(unittest.TestCase):
         finally:
             conn.set_progress_handler(None, 0)
 
+    def test_common_words_in_other_projects_need_no_store_wide_scan(self):
+        self.store.import_([{"scope": "project/atlas", "id": str(i), "created_at": i,
+                             "content": f"Status {i} ready on schedule for release."} for i in range(2500)])
+        mid = self.add("Project release schedule set for next Monday.", scope="project/tiny", key="release")
+        conn = self.store._conn
+        conn.set_progress_handler(lambda: 1, 15_000)
+        try:
+            for query in ("release schedule", "schedule release on Monday"):
+                items = self.ask(query, scope="project/tiny")["items"]
+                self.assertEqual([item["id"] for item in items], [mid])
+                self.assertEqual(self.ask(query, scope="project/empty")["status"], "no_match")
+        finally:
+            conn.set_progress_handler(None, 0)
+
+    def test_inherited_range_preserves_ties_and_excludes_interleaved_rows(self):
+        parent = self.add("Release schedule Monday morning.", scope="project", key="morning")
+        self.add("Release schedule Monday afternoon.", scope="project/other", pinned=True)
+        child = self.add("Release schedule Monday evening.", scope="project/tiny", key="evening")
+        for query in ("release schedule", "schedule release on Monday"):
+            items = self.ask(query, scope="project/tiny")["items"]
+            self.assertEqual([item["id"] for item in items], [parent, child])
+
     def test_prioritize_matches_on_more_visible_words_and_keep_the_source_id(self):
         launch = self.add("Saturday is the spring launch date.")
         self.add("We use the spring launch checklist.", pinned=True)
