@@ -150,6 +150,13 @@ def requires_review(meta: Any, source: str | None) -> bool:
             or source in REVIEW_SOURCES)
 
 
+def proposal(kind: str, meta: Any) -> tuple[str, Any, str | None]:
+    """What approval would save and which existing memory it would retire."""
+    fields = _as_meta(meta)
+    intended = fields.get("candidate_kind") or ("fact" if is_candidate(kind) else kind)
+    return intended, fields.get("candidate_importance"), fields.get("supersedes")
+
+
 def local_review(meta: Any) -> dict[str, Any] | None:
     meta = _as_meta(meta)
     state = meta.get("local_review")

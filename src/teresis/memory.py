@@ -9,7 +9,7 @@ import sqlite3
 from dataclasses import asdict, dataclass, field
 from typing import Any, Sequence
 
-from . import lessons
+from . import lessons, provenance
 
 
 def claim_hash_of(value: Any) -> str | None:
@@ -28,7 +28,7 @@ def revision_of(memory_id: str, scope: str, kind: str, key: str | None, content:
                 pinned: Any, superseded_by: str | None, deleted_at: float | None, *,
                 importance: float | None = None, provenance: Sequence[Any] | None = None,
                 round_importance: bool = False, expiry_author: tuple[float | None, Any] | None = None,
-                lesson: dict[str, Any] | None = None) -> str:
+                lesson: dict[str, Any] | None = None, proposal: tuple[Any, ...] | None = None) -> str:
     """Stable checksum revision of one memory row (see ``Memory.revision``).
 
     The older formats are kept so a revision saved by an earlier release, e.g. in an exported vault
@@ -48,6 +48,8 @@ def revision_of(memory_id: str, scope: str, kind: str, key: str | None, content:
         parts += [None if expires_at is None else float(expires_at), str(author or "")]
     if lesson:
         parts.append(sorted(lesson.items()))
+    if proposal is not None:
+        parts.append(["proposal", *proposal])
     raw = json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
@@ -131,15 +133,26 @@ class Memory:
     @property
     def revision(self) -> str:
         """Checksum of what a writer can change (text, slot, tags, pin, importance, provenance,
-        author, expiry, lifecycle).
+        author, expiry, lifecycle and the pending approval).
 
         Recall bookkeeping (access counts, last access) does not change it, so two agents that
         read the same version see the same revision, and any real change gives a new one."""
+        return self._content_revision(self._proposal())
+
+    def _proposal(self) -> tuple[Any, ...] | None:
+        # Old auto-extracted records can be proposed in their final kind. Their
+        # source alone is attribution, not an edit to the statement or its effects.
+        if self.kind != provenance.CANDIDATE_KIND and provenance.is_promoted(self.meta):
+            return None
+        proposal = provenance.proposal(self.kind, self.meta)
+        return None if proposal == (self.kind, None, None) else proposal
+
+    def _content_revision(self, proposal: tuple[Any, ...] | None = None) -> str:
         meta = self.meta if isinstance(self.meta, dict) else {}
         fields = lessons.fields(self.kind, meta)
         if fields:
             fields = {**fields, lessons.SEARCH_PROJECTION: meta.get(lessons.SEARCH_PROJECTION) is True}
-        return self._revision(expiry_author=(self.expires_at, meta.get("author")), lesson=fields)
+        return self._revision(expiry_author=(self.expires_at, meta.get("author")), lesson=fields, proposal=proposal)
 
     @property
     def legacy_revision(self) -> str:
@@ -150,10 +163,12 @@ class Memory:
     def legacy_revisions(self) -> tuple[str, ...]:
         """This row's revision in every earlier format, oldest first: without importance and
         provenance; with importance rounded to 4 places; with exact importance. Structured lessons
-        can also recognize the revision recorded before their fields were included."""
+        and pending proposals also recognize versions from before their fields were included."""
         hashes = [self.legacy_revision, self._revision(round_importance=True), self._revision()]
         if lessons.fields(self.kind, self.meta):
             hashes.append(self._revision(expiry_author=(self.expires_at, self.meta.get("author"))))
+        if self._proposal() is not None:
+            hashes.append(self._content_revision())
         return tuple(dict.fromkeys(hashes))
 
     def to_dict(self, compact: bool = False) -> dict[str, Any]:

@@ -374,6 +374,25 @@ class ToolingTests(Base):
         p.shutdown()
         return ids
 
+    def test_review_can_use_the_version_shown_by_an_earlier_command(self):
+        self.seed()
+        row, other = json.loads(self.run_cli("--json", "review")[1])
+        mid = row["id"]
+        with MemoryStore(self.db, embedder=None) as store:
+            rc, _ = self.run_cli("review", "promote", mid, other["id"], "--expected-revision", row["revision"])
+            self.assertNotEqual(rc, 0)
+            self.assertEqual(store.get(mid).kind, "candidate")
+            self.assertEqual(store.get(other["id"]).kind, "candidate")
+            store.update(mid, meta={"candidate_importance": 0.25})
+            for action in ("promote", "reject"):
+                rc, _ = self.run_cli("review", action, mid, "--expected-revision", row["revision"])
+                self.assertNotEqual(rc, 0)
+                self.assertEqual(store.get(mid).kind, "candidate")
+                self.assertFalse(store.get(mid).retired)
+            rc, _ = self.run_cli("review", "promote", mid, "--expected-revision", store.get(mid).revision)
+            self.assertEqual(rc, 0)
+            self.assertEqual(store.get(mid).importance, 0.25)
+
     def test_review_lists_promotes_and_rejects(self):
         ids = self.seed()
         self.assertEqual(len(ids), 2)
