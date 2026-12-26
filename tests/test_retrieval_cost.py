@@ -124,16 +124,26 @@ class RetrievalCost(unittest.TestCase):
             active, params = s._active_sql()
             where = active + " AND m.scope='p'"
             with s._snapshot():
-                idx, bounds = s._get_scope_index(where, params)
+                idx = s._get_scope_index(where, params)
                 self.assertIsNone(idx)
                 s._conn.set_progress_handler(lambda: 1, 5000)
                 try:
                     self.assertEqual(s._trigram_scores(text.trigram_query("PostgreSQL"), idx,
-                                                       where, params, 10, bounds), {})
+                                                       where, params, 10), {})
                 finally:
                     s._conn.set_progress_handler(None, 0)
             hit = s.remember("PostgreSQL", scope="p")
             self.assertEqual([m.id for m in s.recall("PostgreSQL", scope="p", touch=False)], [hit.id])
+
+    def test_trigram_batches_keep_single_hidden_gap_and_distant_runs_out(self):
+        s = self.store
+        hidden = {1025, *range(1040, 1340)}
+        s.import_({"id": str(i), "scope": "q" if i in hidden else "p",
+                   "content": f"station {i}", "created_at": i} for i in range(1360))
+        rows = s._conn.execute("SELECT rowid, id FROM memories WHERE scope='p' ORDER BY rowid")
+        grams = text.trigram_query("station").split(" OR ")
+        hits = list(s._native_trigram_hits(grams, rows, len(grams)))
+        self.assertEqual([mid for _, _, mid in hits], [str(i) for i in range(1360) if i not in hidden])
 
     def test_sparse_trigrams_recount_dense_votes_and_filter_before_limit(self):
         s = self.store
@@ -162,7 +172,7 @@ class RetrievalCost(unittest.TestCase):
             if change:
                 change()
             with s._snapshot():
-                idx, _ = s._get_scope_index(active, params)
+                idx = s._get_scope_index(active, params)
                 for threshold in (0.0, 0.5, 1.0):
                     s.w.min_trigram_overlap = threshold
                     for query in ("greenhouse tray", "trayy greenhouse", "café", "greenhouse tray"):
