@@ -95,9 +95,12 @@ class _Projection(ScopeFacts):
         # fact can reintroduce a paused or superseded instruction on another page.
         from . import goals
         c = self.store._conn
-        linked = {r[0] for r in c.execute(
-            "SELECT t.task FROM goals g JOIN goal_tasks t ON t.goal=g.id WHERE g.scope=?", (self.scope,)
-        )} if goals.installed(c) else set()
+        linked = set()
+        # Avoid visiting every goal in the scope when no tasks have been linked.
+        if goals.installed(c) and c.execute("SELECT 1 FROM goal_tasks LIMIT 1").fetchone():
+            linked = {r[0] for r in c.execute(
+                "SELECT t.task FROM goals g JOIN goal_tasks t ON t.goal=g.id WHERE g.scope=?", (self.scope,)
+            )}
         for row in self._ordered(recent):
             if row["id"] not in linked:
                 yield row
