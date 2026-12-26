@@ -50,8 +50,9 @@ The implementation stores one copy of the member IDs per event plus
 stream offsets and an identity dictionary. On a cache miss, query cost
 depends on all visited stream memberships. A rare key with few neighbors
 may reach the whole project, including invisible events that must be
-skipped. Working memory includes distinct candidates and a table sized
-by the smaller of the scope's event count and the total learned identities.
+skipped. The root ranking reserves space for all learned identities. A
+folder initially reserves the smaller of its event count and the number
+of learned identities. Scores accumulate directly in the ranking vector.
 Compaction drops events older than the floor. It rebuilds retained work
 from the same read receipts and preserves identity across edits. A
 suggestion cannot authorize publication or create an evidence edge.

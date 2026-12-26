@@ -85,9 +85,15 @@ public:
         if (!k) return result;
         std::unordered_set<Id> emitted;
         auto rank = [&](const Stream& stream, std::size_t depth, bool exact, std::size_t limit) {
-            std::unordered_map<Id, Hint> scores;
-            // Avoid repeated rehashing on broad scopes, bounded by learned identities.
-            if (!exact) scores.reserve(std::min(stream.size(), exact_.size()));
+            // Accumulate directly in the heap's storage. Only positions go
+            // in the hash table, avoiding a second copy of every candidate.
+            std::vector<Hint> ranked;
+            std::unordered_map<Id, std::size_t> positions;
+            if (!exact) {
+                const auto count = depth ? std::min(stream.size(), exact_.size()) : exact_.size();
+                positions.reserve(count);
+                ranked.reserve(count);
+            }
             double age = 0;
             for (auto i = stream.rbegin(); i != stream.rend(); ++i) {
                 const auto& e = events_[*i];
@@ -99,7 +105,9 @@ public:
                 const double share = 1 / (age * others);
                 for (auto id : group) {
                     if (exact && id == cue) continue;
-                    auto& h = scores.try_emplace(id, Hint{id, 0, e.revision, 0, depth, exact}).first->second;
+                    auto [pos, added] = positions.try_emplace(id, ranked.size());
+                    if (added) ranked.push_back({id, 0, e.revision, 0, depth, exact});
+                    auto& h = ranked[pos->second];
                     h.weight += share;
                     ++h.support;
                 }
@@ -107,9 +115,6 @@ public:
             // Checking a live identity crosses the branch history and the
             // visibility bitmap. Only resolve candidates as the heap emits
             // them. A tombstone consumes no slot and never changes a vote.
-            std::vector<Hint> ranked;
-            ranked.reserve(scores.size());
-            for (auto& [id, h] : scores) ranked.push_back(h);
             auto lower = [](const Hint& a, const Hint& b) {
                 if (a.weight != b.weight) return a.weight < b.weight;
                 if (a.latest != b.latest) return a.latest < b.latest;
