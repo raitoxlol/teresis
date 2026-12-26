@@ -2610,11 +2610,40 @@ class MemoryStore:
         lo, hi = sorted(first)[need - 1], sorted(last)[-need]
         if lo > hi:
             return present, ()
+        if hi - lo >= 4096:
+            candidates = self._sparse_trigram_rowids(present, need, lo, hi)
+            if candidates is not None:
+                if not candidates:
+                    return present, ()
+                return present, self._conn.execute(
+                    f"SELECT m.rowid, m.id FROM memories m WHERE {base_where} "
+                    "AND m.rowid IN (SELECT value FROM json_each(?)) ORDER BY m.rowid",
+                    [*base_params, json.dumps(candidates)])
         # Endpoints can belong to hidden rows. Apply the full visibility
         # predicate before counting votes and keep the original denominator.
         return present, self._conn.execute(
             f"SELECT m.rowid, m.id FROM memories m WHERE {base_where} AND m.rowid BETWEEN ? AND ? ORDER BY m.rowid",
             [*base_params, lo, hi])
+
+    def _sparse_trigram_rowids(self, grams, need, lo, hi):
+        """Bound possible winners using short posting lists. None means use the range scan."""
+        votes = Counter()
+        for gram in grams:
+            rows = self._conn.execute(
+                "SELECT rowid FROM memories_tri WHERE memories_tri MATCH ? "
+                "AND rowid BETWEEN ? AND ? LIMIT 65", (gram, lo, hi)).fetchall()
+            if len(rows) == 65:
+                # Assume every row gets this vote. If long lists alone could
+                # qualify a row, the short lists cannot bound the candidates.
+                need -= 1
+                if not need:
+                    return None
+            else:
+                votes.update(row[0] for row in rows)
+        # Recount all grams after visibility filtering. Too many scattered
+        # candidates would cost more individual seeks than a range scan.
+        candidates = [rid for rid, count in votes.items() if count >= need]
+        return candidates if len(candidates) <= 128 else None
 
     def _native_trigram_hits(self, grams, rows, need):
         # Keep Unicode folding in FTS5. Stream even unindexed (>25k row)
