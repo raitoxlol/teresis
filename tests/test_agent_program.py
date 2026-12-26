@@ -9,6 +9,7 @@ import random
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -253,6 +254,12 @@ def _entry(*args):
 
 
 class SharedSource(unittest.TestCase):
+    @unittest.skipUnless(unicodedata.unidata_version == "16.0.0", "Blood tables use Unicode 16")
+    def test_blood_rules_match_the_python_server(self):
+        script = ROOT / "experiments" / "blood" / "build_shared.py"
+        done = subprocess.run([sys.executable, str(script), "--check"], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_header_matches_the_python_server(self):
         done = subprocess.run([sys.executable, str(ROOT / "scripts" / "build_agent_guard.py"), "--check"], capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
