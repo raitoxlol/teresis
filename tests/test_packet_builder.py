@@ -685,6 +685,15 @@ class PacketCliTests(unittest.TestCase):
         self.assertIn("no database", err)
         self.assertFalse(os.path.exists(path))
 
+    def test_profile_previews_need_no_provider_runtime(self):
+        with unittest.mock.patch.dict("sys.modules", {"teresis.hermes": None, "teresis.mcp": None}):
+            for cmd in (["packet", "Who owns the billing service?"], ["user"]):
+                with self.subTest(command=cmd[0]):
+                    rc, out, err = self.run_cli(*cmd, "--db", self.db)
+                    self.assertEqual(rc, 0, err)
+                    self.assertTrue(out)
+                    self.assertNotIn("work profile", out)
+
 
 if __name__ == "__main__":
     unittest.main()

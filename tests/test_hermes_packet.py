@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from teresis import evidence as E
 from teresis import temporal
-from teresis.hermes import TeresisMemoryProvider
+from teresis.hermes import DEFAULTS, TeresisMemoryProvider
 from teresis.text import estimate_tokens
 
 SCOPE = "hermes/replay"
@@ -278,6 +278,21 @@ class PacketTests(unittest.TestCase):
         self.assertEqual(p._last_error, "")
 
     # -- config schema ------------------------------------------------------
+    def test_setup_matches_runtime_defaults_without_sharing_mutable_fields(self):
+        named = TeresisMemoryProvider(config={"client": "synthetic", "capture_turns": True})
+        fields = named.get_config_schema()
+        expected = {k: v for k, v in DEFAULTS.items() if k not in ("busy_timeout", "prefetch_core")}
+        self.assertEqual({f["key"]: f["default"] for f in fields}, expected)
+        self.assertEqual(len(fields), len(expected))
+        fields[0]["default"] = "unexpected"
+        self.assertEqual(named.get_config_schema()[0]["default"], expected[fields[0]["key"]])
+        goals = {k for k in expected if k.startswith("goal_")}
+        personal = TeresisMemoryProvider(config={})
+        self.assertEqual({f["key"] for f in personal.get_config_schema()}, set(expected) - goals)
+        for goal in goals:
+            pinned = TeresisMemoryProvider(config={goal: "one"})
+            self.assertEqual(pinned.get_config_schema(), named.get_config_schema())
+
     def test_config_schema_exposes_prefetch_fields(self):
         p = self.provider()
         keys = {item["key"] for item in p.get_config_schema()}
