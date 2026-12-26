@@ -25,6 +25,23 @@ from teresis.hermes import DEFAULTS, TeresisMemoryProvider, _profile_embedder
 from teresis.store import MemoryStore
 
 
+def _stub_module(case, name, **attributes):
+    # Restoring all of sys.modules would also discard lazy imports like NumPy.
+    # Its native modules cannot be loaded a second time in the same process.
+    if name in sys.modules:
+        case.addCleanup(sys.modules.__setitem__, name, sys.modules[name])
+    else:
+        case.addCleanup(sys.modules.pop, name, None)
+    module = types.ModuleType(name)
+    vars(module).update(attributes)
+    sys.modules[name] = module
+
+
+def _stub_profile(case):
+    _stub_module(case, "hermes_constants", get_hermes_home=lambda: case.home)
+    _stub_module(case, "agent.secret_scope", get_secret=lambda name: None)
+
+
 class ProfileEmbedderConfigTests(unittest.TestCase):
     def setUp(self):
         d = tempfile.TemporaryDirectory()
@@ -105,11 +122,7 @@ class EmbedConfigDegradationTests(unittest.TestCase):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
         self.home = Path(d.name)
-        constants = types.ModuleType("hermes_constants")
-        constants.get_hermes_home = lambda: self.home
-        secrets = types.ModuleType("agent.secret_scope")
-        secrets.get_secret = lambda name: None
-        self._keep(patch.dict(sys.modules, {"hermes_constants": constants, "agent.secret_scope": secrets}))
+        _stub_profile(self)
         # Ambient embedding variables must never leak into the provider, valid config or not.
         self._keep(patch.dict(os.environ, {
             "TERESIS_EMBED": "openai", "TERESIS_EMBED_MODEL": "ambient-global",
@@ -201,9 +214,6 @@ class EmbedConfigDegradationTests(unittest.TestCase):
 
     def test_settings_come_from_the_profile_config_yaml(self):
         """The chain Hermes uses: plugins.teresis in config.yaml, read through hermes_cli.config."""
-        package = types.ModuleType("hermes_cli")
-        config_mod = types.ModuleType("hermes_cli.config")
-
         def cfg_get(cfg, *keys, default=None):
             node = cfg
             for key in keys:
@@ -215,9 +225,8 @@ class EmbedConfigDegradationTests(unittest.TestCase):
         yaml_like = {"plugins": {"teresis": {"db_path": str(self.home / "yaml.db"),
                                              "embed": "ollama", "embed_model": "yaml-model",
                                              "embed_url": "http://localhost:11434"}}}
-        config_mod.cfg_get = cfg_get
-        config_mod.load_config_readonly = lambda: yaml_like
-        self._keep(patch.dict(sys.modules, {"hermes_cli": package, "hermes_cli.config": config_mod}))
+        _stub_module(self, "hermes_cli")
+        _stub_module(self, "hermes_cli.config", cfg_get=cfg_get, load_config_readonly=lambda: yaml_like)
 
         calls = []
         self._keep(patch("teresis.embed._post",
@@ -277,13 +286,7 @@ class ShutdownLeavesNothingOpenTests(unittest.TestCase):
         self.assertEqual(os.listdir(self.home), [])
 
     def test_shutdown_waits_for_the_capture_indexer(self):
-        constants = types.ModuleType("hermes_constants")
-        constants.get_hermes_home = lambda: self.home
-        secrets = types.ModuleType("agent.secret_scope")
-        secrets.get_secret = lambda name: None
-        mods = patch.dict(sys.modules, {"hermes_constants": constants, "agent.secret_scope": secrets})
-        mods.start()
-        self.addCleanup(mods.stop)
+        _stub_profile(self)
         entered, release = threading.Event(), threading.Event()
 
         def slow(engine, texts):
