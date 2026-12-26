@@ -97,6 +97,11 @@ def _count(args: dict, name: str, default: int, high: int) -> int:
     return value
 
 
+def _question(args: dict) -> tuple[str, int]:
+    text = _secrets.redact_secrets(_text(args, "question", True))[0]
+    return text, _count(args, "k", 5, 20)
+
+
 def _ids(args: dict, name: str) -> list[int]:
     value = args.get(name, [])
     if not isinstance(value, list) or len(value) > 50 or any(type(i) is not int or i < 1 for i in value):
@@ -135,11 +140,10 @@ class NativeServer(Server):
         if name == "memory_remember":
             return self._remember(briefing, args)
         if name == "memory_ask":
-            question = _secrets.redact_secrets(_text(args, "question", True))[0]
+            question, k = _question(args)
             watch = args.get("watch", False)
             if type(watch) is not bool:
                 raise ValueError("watch must be true or false")
-            k = _count(args, "k", 5, 20)
             update = briefing.ask(question, self._vectors(question, True), k, watch=watch)
             empty = "No matching records."
         elif name == "memory_look":
@@ -190,7 +194,7 @@ class NativeServer(Server):
         return self._reply(update, "NOT SAVED. Read this first, then decide again.")
 
     def _rewind(self, briefing, args):
-        question, k = _text(args, "question", True), _count(args, "k", 5, 20)
+        question, k = _question(args)
         if "commit" not in args:
             raise KeyError("commit")
         commit = _count(args, "commit", 0, 2**63 - 1)
