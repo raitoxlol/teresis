@@ -226,10 +226,21 @@ def _browse(store, qs, limit, offset, *, timeline=False):
     order = "m.created_at DESC" if timeline else "m.pinned DESC, m.updated_at DESC"
     with store._snapshot() as conn:
         where, params = store._active_sql() if qs.get("active") == "1" else ("m.deleted_at IS NULL", [])
-        for field in ("scope", "kind"):
-            if qs.get(field):
-                where += f" AND m.{field} = ?"
-                params.append(qs[field])
+        # Studio carries a scope over from Resume. In a single-scope store the
+        # redundant equality can make SQLite sort the entire scope. Two seeks
+        # on the scope prefix of ix_mem_hash prove it safe to omit in this snapshot.
+        scope = qs.get("scope")
+        if scope and not qs.get("q", "").strip() and not qs.get("kind") and not conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM memories WHERE scope < ?) "
+            "OR EXISTS(SELECT 1 FROM memories WHERE scope > ?)", (scope, scope),
+        ).fetchone()[0]:
+            scope = None
+        if scope:
+            where += " AND m.scope = ?"
+            params.append(scope)
+        if kind := qs.get("kind"):
+            where += " AND m.kind = ?"
+            params.append(kind)
         if q := qs.get("q", "").strip():
             where += (" AND (instr(lower(m.content), lower(?)) OR instr(lower(m.key), lower(?))"
                       " OR instr(lower(m.id), lower(?)))")
