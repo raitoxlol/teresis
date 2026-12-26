@@ -2507,7 +2507,8 @@ class MemoryStore:
                     if not self._tx_depth:
                         stats = self._stats_cache.get(self._stats_slot(base_where, base_params))
                     channels["fts"] = _fallback_scores(
-                        stats, "fts", self._fallback_bm25, base_where, base_params, n, fq, query)
+                        stats, "fts", self._fallback_bm25, base_where, base_params, n, fq, query,
+                        stats.total if stats else 0)
 
             # Keep trigram active for typo fallback and short conversational queries (where partial
             # word variants like paint/painter matter), but avoid diluting long technical queries
@@ -2578,15 +2579,19 @@ class MemoryStore:
         scored.sort(key=lambda m: m.score or 0, reverse=True)
         return scored
 
-    def _fallback_bm25(self, where, params, n, fq, query):
-        # Without statistics SQLite may run MATCH once per visible row.
-        # Drive from FTS only for short posting lists. A tiny scope
-        # can otherwise end up visiting every hidden match.
+    def _fts_join(self, fq, total):
+        # SQLite may run MATCH once per visible row. Start with FTS when
+        # the global posting list is short relative to the visible corpus.
+        # Bound the probe even if most matches belong to other profiles.
+        budget = max(16, min(1024, total // 16))
         many = self._conn.execute(
-            "SELECT rowid FROM memories_fts WHERE memories_fts MATCH ? LIMIT 1 OFFSET 16",
-            (fq,),
+            "SELECT rowid FROM memories_fts WHERE memories_fts MATCH ? LIMIT 1 OFFSET ?",
+            (fq, budget),
         ).fetchone()
-        join = "JOIN" if many else "CROSS JOIN"
+        return "JOIN" if many else "CROSS JOIN"
+
+    def _fallback_bm25(self, where, params, n, fq, query, total=0):
+        join = self._fts_join(fq, total)
         rows = self._q(
             f"SELECT m.id, m.rowid, m.content, m.tags, m.key FROM memories_fts f {join} memories m ON m.rowid=f.rowid "
             f"WHERE memories_fts MATCH ? AND {where} ORDER BY m.rowid", [fq, *params])
@@ -3129,9 +3134,11 @@ class MemoryStore:
         for t in terms:
             if (count := known.get(t)) is None:
                 try:
-                    count = self._q(f"SELECT count(*) FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
+                    fq = '"' + t.replace('"', '""') + '"'
+                    join = self._fts_join(fq, total) if total > _classical._INDEX_MAX_ROWS else "JOIN"
+                    count = self._q(f"SELECT count(*) FROM memories_fts f {join} memories m ON m.rowid=f.rowid "
                                     f"WHERE memories_fts MATCH ? AND {base_where}",
-                                    ['"' + t.replace('"', '""') + '"', *base_params])[0][0]
+                                    [fq, *base_params])[0][0]
                 except sqlite3.OperationalError:
                     count = 0
                 else:

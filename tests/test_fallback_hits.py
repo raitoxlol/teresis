@@ -30,6 +30,39 @@ class FallbackHits(unittest.TestCase):
     def search(self, query="project", **kw):
         return self.s.recall(query, scope="p", inherit=False, explain=True, **kw)
 
+    def test_sparse_hits_and_frequencies_do_not_scan_large_scope(self):
+        s = self.s
+        s.import_({"id": f"row{i}", "scope": "hidden" if i < 5 else "p",
+                   "content": ("violet saffron" if i < 25 else "violet" if i < 45 else "unrelated"),
+                   "created_at": 1, "expires_at": 10 if i == 5 else None}
+                  for i in range(2048))
+        s.w.trigram = 0
+        with patch.object(s, "_fts_join", return_value="JOIN"):
+            expected = self.search("violet saffron", touch=False, k=50)
+        self.assertEqual(len(expected), 39)
+        self.assertFalse({f"row{i}" for i in range(6)} & {m.id for m in expected})
+
+        # Warm only the corpus size and average length. Both the combined
+        # query and its individual term counts must fit the work budget.
+        s._stats_cache.clear()
+        self.search("absent", touch=False)
+        steps = []
+        s._conn.set_progress_handler(lambda: steps.append(1), 1000)
+        try:
+            actual = self.search("violet saffron", touch=False, k=50)
+        finally:
+            s._conn.set_progress_handler(None, 0)
+        self.assertLess(len(steps), 15)
+        self.assertEqual([(m.id, m.score, m.why) for m in actual],
+                         [(m.id, m.score, m.why) for m in expected])
+
+    def test_many_hidden_matches_leave_join_order_to_sqlite(self):
+        s = self.s
+        s.import_({"id": f"hidden{i}", "scope": "hidden", "content": "violet",
+                   "created_at": 1} for i in range(1025))
+        for total in (1, 100_000):
+            self.assertEqual(s._fts_join('"violet"', total), "JOIN")
+
     def test_repeat_skips_both_scans_but_reads_fresh_winners(self):
         first = self.search()
         with patch.object(self.s, "_visible_bm25", side_effect=AssertionError), \
