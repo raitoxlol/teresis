@@ -29,6 +29,46 @@ class IncrementalIndexTests(unittest.TestCase):
                                   limit=12, budget=1200, inherit=False)
         return p.ids, p.render()
 
+    def test_cold_miss_skips_build_and_rechecks_visibility_and_peer_writes(self):
+        writer = self.open()
+        for i in range(24):
+            writer.remember(f"Status project {i} ready", scope="a", key=f"slot{i}")
+        hidden = writer.remember("Kubernetes cluster", scope="b")
+
+        def search(scope):
+            return [m.id for m in self.s.recall("kubernetes", scope=scope, inherit=False, touch=False)]
+
+        with patch.object(self.s, "_index_rows", side_effect=AssertionError("built index")):
+            self.assertEqual(search("a"), [])
+            self.assertEqual(search("a"), [])
+            self.assertFalse(self.s._stats_cache)
+            self.assertEqual(search("b"), [hidden.id])
+            self.assertEqual(search("a"), [])
+        visible = writer.remember("Kubernetes cluster", scope="a")
+        self.assertEqual(search("a"), [visible.id])
+        with patch.object(self.s, "_cold_lexical_miss", side_effect=AssertionError("probed warm index")):
+            self.assertEqual(search("a"), [visible.id])
+        writer.forget(visible.id, hard=True)
+        self.assertEqual(search("empty"), [])
+        self.assertFalse(any(d.mid == visible.id for d in self.s._shared_docs.values()))
+
+    def test_cold_miss_expires_on_clock_rewind_and_local_write(self):
+        target = self.s.remember("Kubernetes cluster", scope="a", ttl_days=1)
+        self.now += 86400
+        self.assertEqual(self.s.recall("kubernetes", scope="a", touch=False), [])
+        self.now -= 86400
+        self.assertEqual(self.s.recall("kubernetes", scope="a", touch=False)[0].id, target.id)
+        self.assertEqual(self.s.recall("orchids", scope="b", touch=False), [])
+        tagged = self.s.remember("Garden notes", scope="b", tags=["orchid"])
+        self.assertEqual(self.s.recall("orchids", scope="b", touch=False)[0].id, tagged.id)
+
+    def test_cold_probe_preserves_trigrams_and_unicode_porter_matches(self):
+        target = self.s.remember("Kubernetes café", scope="a")
+        for query in ("kubernetis", "cafe", "café"):
+            with self.subTest(query=query):
+                hits = self.open().recall(query, scope="a", touch=False)
+                self.assertEqual([m.id for m in hits], [target.id])
+
     def test_committed_deltas_match_rebuild_through_mutations_and_clock_changes(self):
         writer = self.open()
         for i in range(32):

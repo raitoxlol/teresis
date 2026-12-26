@@ -310,6 +310,7 @@ class MemoryStore:
         self._write_masks: OrderedDict = OrderedDict()
         # Each slot represents one SQL visibility predicate.
         self._scope_index_cache: OrderedDict[tuple, _classical.ScopeIndex] = OrderedDict()
+        self._last_lexical_miss: tuple | None = None
         # (model, where, params, generation) -> VectorIndex (strictly scope-local unit-vector cache)
         self._vector_index_cache: OrderedDict[tuple, _embed.VectorIndex | None] = OrderedDict()
         self._touch_changes = 0  # access_count writes: they cannot change any cached statistic
@@ -453,6 +454,7 @@ class MemoryStore:
         self._have_changes = self._has_change_window(self._conn)
         self._local_ranking = not self.read_only or _read_user_version(self._conn) >= 5
         self._stats_cache.clear()  # change counters restart with every connection
+        self._last_lexical_miss = None
         self._scope_index_cache.clear()
         self._shared_docs.clear()
         self._write_masks.clear()
@@ -488,6 +490,7 @@ class MemoryStore:
             self._index_terms.clear()
             self._checked_offers.clear()
             self._stats_cache.clear()
+            self._last_lexical_miss = None
             self._scope_index_cache.clear()
             self._shared_docs.clear()
             self._write_masks.clear()
@@ -1370,6 +1373,7 @@ class MemoryStore:
         self._index_terms.clear()
         self._checked_offers.clear()
         self._stats_cache.clear()
+        self._last_lexical_miss = None
         self._scope_index_cache.clear()
         self._shared_docs.clear()
         self._write_masks.clear()
@@ -2369,8 +2373,10 @@ class MemoryStore:
         with self._snapshot():
             idx = None
             if w.fts > 0 and (fq := T.fts_query(query)):
-                idx = self._get_scope_index(base_where, base_params)
+                idx = self._get_scope_index(base_where, base_params, query=query, fq=fq)
                 if idx is not None:
+                    if not idx.total:
+                        return []  # Only the lexical pass is empty. Native and vector recall still run.
                     fts_ch, cos_ch, phrase_ch, rm3_ch = self._lexical_scores(fq, query, idx, n)
                     if fts_ch:
                         channels["fts"] = fts_ch
@@ -2540,8 +2546,31 @@ class MemoryStore:
             local = self._visible_bm25(fq, rows, base_where, base_params)
         return [Memory.from_row(r) for r in sorted(rows, key=lambda r: (-local[r["id"]], r["_rowid"]))]
 
-    def _get_scope_index(self, base_where: str, base_params: list[Any]) -> _classical.ScopeIndex | None:
-        """Build or reuse a strictly scope-local in-memory posting index for ``base_where``."""
+    def _cold_lexical_miss(self, query, fq, where, params, slot, head):
+        # One ASCII word maps to one Porter posting. A compound phrase
+        # need not have the same boundaries in SQLite and in the local index.
+        if not self._local_ranking or not re.fullmatch(r"[a-zA-Z0-9]{4,64}", query):
+            return False
+        # Reuse only the last miss, with the same visibility, expiry count
+        # and database generation as the scope statistics. Keep no query text.
+        key = (slot, head, hashlib.sha256(query.encode("ascii")).digest())
+        if key == self._last_lexical_miss:
+            return True
+        # Drive the join from postings, even for a long list of visible scopes.
+        # Any visible gram suffices to defer to the ordinary fuzzy scorer.
+        for table, match in (("memories_fts", fq), ("memories_tri", T.trigram_query(query, max_grams=24))):
+            if match and self._conn.execute(
+                f"SELECT 1 FROM {table} f CROSS JOIN memories m ON m.rowid=f.rowid "
+                f"WHERE {table} MATCH ? AND {where} LIMIT 1", [match, *params],
+            ).fetchone():
+                return False
+        self._last_lexical_miss = key
+        return True
+
+    def _get_scope_index(
+        self, base_where: str, base_params: list[Any], *, query="", fq=None,
+    ) -> _classical.ScopeIndex | None:
+        """Return a visible index, an empty index for a proven miss, or None for SQL fallback."""
         if self._tx_depth:
             return None
         live = base_where.startswith(_LIVE_SQL.format(a="m"))
@@ -2595,6 +2624,8 @@ class MemoryStore:
         slot = (base_where, tuple(params), generation)
         cached = self._stats_cache.get(slot)
         if cached is None:
+            if fq and self._cold_lexical_miss(query, fq, base_where, base_params, slot, head):
+                return _classical.ScopeIndex()
             stat = self._q(
                 "SELECT count(*), avg(length(m.content) - length(replace(replace(m.content, ' ', ''),"
                 f" char(10), '')) + 1) FROM memories m WHERE {base_where}", base_params)[0]
@@ -2620,6 +2651,7 @@ class MemoryStore:
         self._write_masks.clear()
         self._shared_docs.clear()
         self._stats_cache.clear()
+        self._last_lexical_miss = None
         self._last_change_head = None
 
     @staticmethod
@@ -2672,6 +2704,7 @@ class MemoryStore:
         self._last_change_head = head
         if prev is None or prev == head:
             return
+        self._last_lexical_miss = None
         changed = self._changed_ids(prev, head)
         if changed is None:
             self._invalidate_change_caches()
