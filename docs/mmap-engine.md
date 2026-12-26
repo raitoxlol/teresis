@@ -45,10 +45,13 @@ teresis mmap migrate --from-sqlite memory.db --scope project/atlas --db atlas.te
 teresis mmap recall "ticket abc12345" --db atlas.teresis --typos
 ```
 
-The copy needs write permission on the source so SQLite can briefly lock
-out other writers during the final check. It leaves the source data
-unchanged. If the database was replaced or the selected facts changed
-during the copy, check the scope again before retrying.
+The copy needs write permission on the source so SQLite can lock out
+other writers while Teresis rechecks the selected facts and the staged
+file's identity and checksum. This final check reads the snapshot once,
+so larger files can hold the lock longer. Keep the directory private and
+leave the files untouched until the command finishes. The source data
+stays unchanged. If the database was replaced or the selected facts
+changed during the copy, check the scope again before retrying.
 
 The migration streams facts into a new owner-only file and flushes the
 log once before building its search index. Ordinary writes still flush

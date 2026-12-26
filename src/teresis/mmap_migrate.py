@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sqlite3
 import tempfile
 from contextlib import closing
 from itertools import zip_longest
 from pathlib import Path
+from typing import BinaryIO
 
 from . import clients, hermes_capture, secrets, threats
 from .store import MemoryStore
@@ -24,8 +26,31 @@ def _rename_exclusive(staged: Path, destination: Path) -> None:
     _mmap_native._rename_exclusive(os.fsencode(staged), os.fsencode(destination))
 
 
+def _digest(file: BinaryIO, size: int) -> bytes:
+    # Same-size edits can share a timestamp on coarse filesystems.
+    file.seek(0)
+    digest = hashlib.sha256()
+    while size:
+        chunk = file.read(min(size, 1024 * 1024))
+        if not chunk:
+            raise RuntimeError("native snapshot changed during verification")
+        digest.update(chunk)
+        size -= len(chunk)
+    return digest.digest()
+
+
+def _same_snapshot(path: Path, verified: os.stat_result, *, renamed: bool = False) -> bool:
+    current = path.lstat()
+    # Renaming can change ctime, but must preserve the exact inode and data.
+    return (os.path.samestat(verified, current) and current.st_nlink == 1
+            and current.st_mode == verified.st_mode and current.st_size == verified.st_size
+            and current.st_mtime_ns == verified.st_mtime_ns
+            and (renamed or current.st_ctime_ns == verified.st_ctime_ns))
+
+
 def _publish(source: Path, original: os.stat_result, snapshot: sqlite3.Connection, select: str,
-             args: list, staged: Path, destination: Path) -> None:
+             args: list, staged: Path, destination: Path, output: BinaryIO,
+             identity: os.stat_result, digest: bytes) -> None:
     """Reserve the writer only for the final check and publication, without changing SQLite."""
     current_file = source.stat()
     if not os.path.samestat(original, current_file):
@@ -44,26 +69,24 @@ def _publish(source: Path, original: os.stat_result, snapshot: sqlite3.Connectio
                 raise RuntimeError("source facts changed during migration, retry the copy")
         if not os.path.samestat(original, source.stat()):
             raise RuntimeError("SQLite source was replaced during migration")
-        # Keep the inode alive for rollback even if another creator replaces it.
-        # A hard link could leave a two-link file that the engine refuses after a crash.
-        with staged.open("rb") as verified:
-            identity = os.fstat(verified.fileno())
-            directory = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
+        directory = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            if _digest(output, identity.st_size) != digest or not _same_snapshot(staged, identity):
+                raise RuntimeError("native snapshot changed after verification")
+            _rename_exclusive(staged, destination)
             try:
-                _rename_exclusive(staged, destination)
-                try:
+                os.fsync(directory)
+                if not os.path.samestat(original, source.stat()):
+                    raise RuntimeError("SQLite source was replaced during migration")
+                if not _same_snapshot(destination, identity, renamed=True):
+                    raise RuntimeError("native destination changed during migration")
+            except BaseException:
+                if os.path.samestat(identity, destination.lstat()):
+                    destination.unlink()
                     os.fsync(directory)
-                    if not os.path.samestat(original, source.stat()):
-                        raise RuntimeError("SQLite source was replaced during migration")
-                    if not os.path.samestat(identity, destination.lstat()):
-                        raise RuntimeError("native destination was replaced during migration")
-                except BaseException:
-                    if os.path.samestat(identity, destination.lstat()):
-                        destination.unlink()
-                        os.fsync(directory)
-                    raise
-            finally:
-                os.close(directory)
+                raise
+        finally:
+            os.close(directory)
 
 
 def migrate_facts(source: Path, destination: Path, scope: str, *, dry_run: bool = False) -> dict:
@@ -128,17 +151,20 @@ def migrate_facts(source: Path, destination: Path, scope: str, *, dry_run: bool 
                 if native.quarantined_bytes or len(native) != count:
                     raise RuntimeError("incomplete native migration log")
                 native.checkpoint()
-            with staged.open("r+b") as output:
+            # Pin this inode through verification, the SQLite wait and rollback.
+            with os.fdopen(os.open(staged, os.O_RDWR | os.O_NOFOLLOW), "r+b", buffering=0) as output:
                 os.fchmod(output.fileno(), 0o600)
                 os.fsync(output.fileno())
-            with MmapStore(staged, read_only=True) as reader:
-                if reader.quarantined_bytes or len(reader) != count:
-                    raise RuntimeError("native snapshot did not reopen cleanly")
-                for i, (content, key, _, _, _) in enumerate(conn.execute(select, args), 1):
-                    node = reader.get(i)
-                    if (node.id != i or node.content != content or node.key != (key or "")
-                            or node.superseded_by or node.stale_hops
-                            or (key and reader.lookup(key) != i)):
-                        raise RuntimeError("native snapshot verification failed")
-            _publish(source, original, conn, select, args, staged, destination)
+                identity = os.fstat(output.fileno())
+                digest = _digest(output, identity.st_size)
+                with MmapStore(staged, read_only=True) as reader:
+                    if reader.quarantined_bytes or len(reader) != count:
+                        raise RuntimeError("native snapshot did not reopen cleanly")
+                    for i, (content, key, _, _, _) in enumerate(conn.execute(select, args), 1):
+                        node = reader.get(i)
+                        if (node.id != i or node.content != content or node.key != (key or "")
+                                or node.superseded_by or node.stale_hops
+                                or (key and reader.lookup(key) != i)):
+                            raise RuntimeError("native snapshot verification failed")
+                _publish(source, original, conn, select, args, staged, destination, output, identity, digest)
         return {**summary, "verified": True}

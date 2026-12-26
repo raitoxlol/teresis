@@ -173,6 +173,49 @@ migration.migrate_facts(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])
         with patch("teresis.mmap_migrate._rename_exclusive", compete):
             self.assertTrue(self.migrate()["verified"])
 
+    def test_staged_snapshot_cannot_change_while_acquiring_sqlite_guard(self):
+        connect = sqlite3.connect
+        other = self.root / "other.teresis"
+
+        def interfere(database, *args, **kwargs):
+            if str(database).endswith("?mode=rw"):
+                staged, = self.root.glob("*/snapshot.teresis")
+                info = staged.stat()
+                if fault == "same-size edit":
+                    with staged.open("r+b") as writer:
+                        writer.write(b"BADMAGIC")
+                    os.utime(staged, ns=(info.st_atime_ns, info.st_mtime_ns))
+                elif fault == "symlink":
+                    staged.unlink()
+                    staged.symlink_to(other)
+                else:
+                    other.write_bytes(staged.read_bytes())
+                    other.chmod(stat.S_IMODE(info.st_mode))
+                    os.utime(other, ns=(info.st_atime_ns, info.st_mtime_ns))
+                    other.replace(staged)
+            return connect(database, *args, **kwargs)
+
+        for fault in ("same-size edit", "symlink", "replacement"):
+            with self.subTest(fault=fault):
+                self.target = self.root / f"{fault}.teresis"
+                other.write_bytes(b"preserve me")
+                with patch("sqlite3.connect", interfere), self.assertRaisesRegex(RuntimeError, "snapshot changed"):
+                    self.migrate()
+                self.assertFalse(os.path.lexists(self.target))
+                self.assertFalse(any(path.is_dir() for path in self.root.iterdir()))
+                if fault == "symlink":
+                    self.assertEqual(other.read_bytes(), b"preserve me")
+
+    def test_modification_during_publication_rolls_back_our_own_file(self):
+        def change(staged, destination):
+            _rename_exclusive(staged, destination)
+            destination.write_bytes(b"truncated")
+
+        with patch("teresis.mmap_migrate._rename_exclusive", change), self.assertRaisesRegex(
+                RuntimeError, "destination changed"):
+            self.migrate()
+        self.assertFalse(self.target.exists())
+
     def test_replacement_while_publishing_is_detected(self):
         replacement = self.root / "new.db"
         with MemoryStore(replacement, embedder=None, reranker=None):
