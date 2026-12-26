@@ -6,7 +6,36 @@ on:
   pull_request:
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      python: ${{ steps.diff.outputs.python }}
+      native: ${{ steps.diff.outputs.native }}
+      site: ${{ steps.diff.outputs.site }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          sparse-checkout: .github
+      - id: diff
+        name: Check the merge result against its base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Default to running each job. A missing base (e.g. a multi-commit
+          # push outside the shallow checkout) must never suppress a check.
+          unchanged() { git diff --quiet --no-renames "$BASE" HEAD -- "$@"; }
+          pages=(':(exclude)site/**' ':(exclude)brand/**' ':(exclude)docs/**'
+                 ':(exclude)DESIGN.md' ':(exclude)PRODUCT.md' ':(exclude)CHANGELOG.md'
+                 ':(exclude)AGENTS.md' ':(exclude)CLAUDE.md')
+          if unchanged . "${pages[@]}"; then echo 'python=skip' >> "$GITHUB_OUTPUT"; fi
+          # The README is packaging metadata and the Python suite checks its MCP marker.
+          if unchanged . "${pages[@]}" ':(exclude)README.md'; then echo 'native=skip' >> "$GITHUB_OUTPUT"; fi
+          if unchanged site brand .github; then echo 'site=skip' >> "$GITHUB_OUTPUT"; fi
+
   test:
+    needs: changes
+    if: ${{ needs.changes.outputs.python != 'skip' }}
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -26,6 +55,8 @@ jobs:
         run: python -W error::ResourceWarning -m unittest discover -s behavior -t . -v
 
   native:
+    needs: changes
+    if: ${{ needs.changes.outputs.native != 'skip' }}
     strategy:
       fail-fast: false
       matrix:
@@ -93,6 +124,8 @@ jobs:
           python -W error::ResourceWarning -m unittest discover -s tests -p 'test_agent*.py' -v
 
   package:
+    needs: changes
+    if: ${{ needs.changes.outputs.python != 'skip' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -132,6 +165,8 @@ jobs:
             TERESIS_APP=/tmp/release/teresis.pyz node scripts/check_studio.mjs
 
   site:
+    needs: changes
+    if: ${{ needs.changes.outputs.site != 'skip' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
