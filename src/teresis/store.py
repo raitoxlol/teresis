@@ -2104,7 +2104,7 @@ class MemoryStore:
         if future is not None:
             try:
                 vectors = future.result(timeout=max(0.0, deadline - time.monotonic()))
-                if vectors and any(vectors) and time.monotonic() < deadline:
+                if vectors is not None and any(map(_embed.has_vector, vectors)) and time.monotonic() < deadline:
                     with self._snapshot():
                         lexical = self._demote_corrected([copy(m) for m in scored])
                         fused = self._hybrid_pool(lexical, vectors[0], stored_where, stored_params, k, deadline, explain,
@@ -2282,11 +2282,11 @@ class MemoryStore:
         measure_background = bool(lexical and not sub_vectors)
         hits, background = self._vector_hits(
             model, qvec, where, params, pool, deadline=deadline, measure_background=measure_background,
-        ) if qvec else ([], 0.0)
+        ) if _embed.has_vector(qvec) else ([], 0.0)
         dense = {mid: max(0.0, sim) for mid, sim in hits if sim >= w.min_cosine}
         dense_clauses = {}
         for clause, vector in sub_vectors:
-            if not vector:
+            if not _embed.has_vector(vector):
                 continue
             if time.monotonic() >= deadline:
                 raise TimeoutError
@@ -2365,7 +2365,7 @@ class MemoryStore:
                 if mem.id in dense_clauses:
                     mem.why["sub_query"] = dense_clauses[mem.id]
         fused.sort(key=lambda m: m.score or 0.0, reverse=True)
-        if qvec and w.hybrid_neighbor_weight > 0:
+        if _embed.has_vector(qvec) and w.hybrid_neighbor_weight > 0:
             self._expand_hybrid_neighbors(fused, model, qvec, where, params, k, deadline, explain)
         # Keep the remaining lexical matches available for large k, packing and rest.
         seen = {m.id for m in fused}

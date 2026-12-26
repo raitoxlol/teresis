@@ -29,6 +29,25 @@ class FixtureCacheTests(unittest.TestCase):
 
 @unittest.skipIf(np is None, "optional NumPy accelerator not installed")
 class LoCoMoHybridTests(unittest.TestCase):
+    def test_cached_question_reaches_all_three_consolidation_modes(self):
+        from bench import locomo_consolidation as experiment
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture = root / "conversation.json"
+            # No shared words. Only the cached vector can find the evidence.
+            fixture.write_text(json.dumps([{
+                "conversation": {"session_1": [{"speaker": "Mira", "text": "A winter route crosses the river."}]},
+                "qa": [{"question": "Alternative itineraries?", "category": 4, "evidence": ["D1:1"]}],
+            }]))
+            vec = np.array([[1, 0]], dtype=np.float32)
+            np.savez(root / "small-0.npz", sid=["D1:1"], context=vec, queries=vec)
+            with patch.object(experiment.H, "DATA", fixture):
+                experiment.prepare(root, root)
+                experiment.evaluate(root, root)
+            row, = json.loads((root / "eval.json").read_text())["rows"]
+            self.assertEqual([row[arm] for arm in ("hybrid", "bridges", "tuned")], [1, 1, 1])
+
     def test_tune_reads_dev_lexical_capture_without_all_conversations(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(H, "ARTIFACTS", Path(tmp)):
             docs = np.eye(2, dtype=np.float32)
