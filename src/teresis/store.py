@@ -3343,17 +3343,18 @@ class MemoryStore:
         with self._lock:
             # Bookkeeping must never make a read wait for another writer.
             self._conn.execute("PRAGMA busy_timeout=0")
-            before = self._conn.total_changes
             try:
                 with self._write() as c:
-                    c.executemany(
+                    touched = c.executemany(
                         "UPDATE memories SET access_count=access_count+1, accessed_at=? WHERE id=?",
                         [(self.clock(), i) for i in ids],
-                    )
+                    ).rowcount
+                    # Only discount direct updates. Trigger and transaction
+                    # side effects must still invalidate readers.
+                    self._touch_changes += max(0, touched)
             except sqlite3.DatabaseError as exc:  # reads must not fail because a writer is busy or the file is damaged
                 log.debug("touch skipped: %s", exc)
             finally:
-                self._touch_changes += self._conn.total_changes - before
                 try:
                     self._conn.execute(f"PRAGMA busy_timeout={int(self._busy * 1000)}")
                 except sqlite3.Error:
@@ -4404,14 +4405,48 @@ class MemoryStore:
                            allowed: Callable[[str], bool] | None = None) -> list[tuple[str, str]]:
         id_filter = "" if ids is None else " AND m.id IN (SELECT value FROM json_each(?))"
         params = [] if ids is None else [json.dumps(ids)]
-        rows = self._q(
+        sql = (
             "SELECT m.id, m.content, m.scope FROM pending_embeddings p JOIN memories m ON m.id=p.memory_id "
             "WHERE p.owner=? AND m.deleted_at IS NULL AND m.superseded_by IS NULL "
             "AND (m.expires_at IS NULL OR m.expires_at>?) "
-            f"AND m.kind!='candidate'{id_filter} AND p.memory_id>? ORDER BY p.memory_id LIMIT ?",
-            [owner, self.clock(), *params, after, batch if allowed is None else -1],
+            f"AND m.kind!='candidate'{id_filter} AND p.memory_id>? ORDER BY p.memory_id LIMIT ?"
         )
-        return [(r["id"], r["content"]) for r in rows if allowed is None or allowed(r["scope"])][:batch]
+        args = [owner, self.clock(), *params]
+        # Negative batches slice the full permitted result from the end.
+        if allowed is None or batch <= 0:
+            rows = self._q(sql, [*args, after, batch])
+            return [(r["id"], r["content"]) for r in rows if allowed is None or allowed(r["scope"])][:batch]
+
+        # Page past denied jobs too. Keep callbacks outside _q's lock and
+        # grow the page on long denied runs to amortize repeated queries.
+        result = []
+        limit = min(batch, 1024)
+        with self._lock:
+            self._ensure_fresh()
+            conn = self._conn
+            changes = conn.total_changes - self._touch_changes
+            version = conn.execute("PRAGMA data_version").fetchone()[0]
+            rows = self._q(sql, [*args, after, limit])
+        while True:
+            for row in rows:
+                if allowed(row["scope"]):
+                    result.append((row["id"], row["content"]))
+                    if len(result) == batch:
+                        return result
+            if limit == -1 or len(rows) < limit:
+                return result
+            cursor = rows[-1]["id"]
+            limit = min(limit * 2, 1024)
+            with self._lock:
+                rows = self._q(sql, [*args, cursor, limit])
+                # A callback or another writer may have changed the queue.
+                # Never combine pages across a reopen, local write or external
+                # commit. Fall back once to a single statement to avoid livelock.
+                if (self._conn is not conn or conn.total_changes - self._touch_changes != changes
+                        or conn.execute("PRAGMA data_version").fetchone()[0] != version):
+                    limit = -1
+                    rows = self._q(sql, [*args, after, limit])
+                    result.clear()
 
     def queue_own_approved(self, owner: str, profile: str, *,
                            allowed: Callable[[str], bool] | None = None) -> int:
