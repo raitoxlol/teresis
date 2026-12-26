@@ -1,6 +1,5 @@
 import io
 import json
-import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -95,13 +94,13 @@ class MigrationTests(unittest.TestCase):
 
     @unittest.skipUnless(find_spec("teresis._mmap_native"), "native extension required")
     def test_concurrent_destination_creation_wins(self):
-        link = os.link
+        from teresis.mmap_migrate import _rename_exclusive
 
         def concurrent_create(staged, path):
             path.write_bytes(b"other owner")
-            link(staged, path)
+            _rename_exclusive(staged, path)
 
-        with patch("teresis.mmap_migrate.os.link", side_effect=concurrent_create), self.assertRaises(FileExistsError):
+        with patch("teresis.mmap_migrate._rename_exclusive", concurrent_create), self.assertRaises(FileExistsError):
             migrate_facts(self.db, self.target, self.scope)
         self.assertEqual(self.target.read_bytes(), b"other owner")
         self.assertFalse(any(p.is_dir() for p in self.root.iterdir()))

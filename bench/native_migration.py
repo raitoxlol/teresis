@@ -53,16 +53,28 @@ def trial(n, rounds):
     rows = [dict(id=str(i), scope=scope, kind="fact",
                  content=f"Account ticket {rng.getrandbits(48):012x} moved to team {i%20} region {i%9} deadline Friday",
                  created_at=1700000000+i, updated_at=1700000000+i) for i in range(n)]
+    by_team_region = {}
+    for i, row in enumerate(rows):
+        by_team_region.setdefault((i % 20, i % 9), set()).add(row["content"])
     questions = []
     for kind in ("id", "typo", "broad"):
         for _ in range(rounds + 1):
             text = rng.choice(rows)["content"]
             key = text.split()[2]
             if kind == "broad":
-                query = f"team {rng.randrange(20)} region {rng.randrange(9)} Friday"
+                team, region = rng.randrange(20), rng.randrange(9)
+                query = f"team {team} region {region} Friday"
+                # Agreement can reward an inverted pair. Label the result using
+                # the generated attributes, independently of either ranker.
+                expected = by_team_region.get((team, region), set())
             else:
                 query = key if kind == "id" else key[:5] + "x" + key[6:]
-            questions.append((kind, query, text))
+                expected = {text}
+            questions.append((kind, query, expected))
+    # An exact match on a generic noun can suppress typo recovery entirely.
+    # Reuse the same misspelled keys without changing the earlier random draw.
+    questions.extend([("context_typo", f"ticket {q}", expected)
+                      for kind, q, expected in questions if kind == "typo"])
 
     with tempfile.TemporaryDirectory() as folder:
         db = Path(folder) / "memory.db"
@@ -78,16 +90,25 @@ def trial(n, rounds):
         def measure(label, recall):
             times = {}
             results = []
-            found = {"id": 0, "typo": 0}
+            found = {"id": 0, "typo": 0, "context_typo": 0}
+            first = dict.fromkeys(found, 0)
+            broad_correct = broad_possible = 0
             for kind, query, expected in questions:
                 start = time.perf_counter_ns()
                 hits = recall(query)
                 elapsed = (time.perf_counter_ns() - start) / 1e6
                 results.append(hits)
-                if kind in times and kind in found:
-                    found[kind] += expected in hits
+                if kind == "broad":
+                    broad_correct += len(expected.intersection(hits))
+                    broad_possible += min(5, len(expected))
+                elif kind in times:
+                    found[kind] += bool(expected.intersection(hits))
+                    first[kind] += bool(hits and hits[0] in expected)
                 times.setdefault(kind, []).append(elapsed)
             print(json.dumps({"path": label, "first_id_ms": times["id"][0], "hits": found,
+                              "top1": first,
+                              "team_region_top5_including_warmup": {"correct": broad_correct,
+                                                                     "possible": broad_possible},
                               "median_ms": {k: statistics.median(v[1:]) for k, v in times.items()}}), flush=True)
             return results
 
@@ -108,7 +129,7 @@ def trial(n, rounds):
                     return [m.content for m in store.get_many([h.id for h in search(q, k=5)])]
                 result = measure(search.__name__, standalone)
                 matches = {kind: sum(a == b for (group, _, _), a, b in zip(questions, reference, result)
-                                     if group == kind) for kind in ("id", "typo", "broad")}
+                                     if group == kind) for kind in ("id", "typo", "broad", "context_typo")}
                 print(json.dumps({"ordered_matches": matches, "queries_per_group": rounds + 1}))
 
 

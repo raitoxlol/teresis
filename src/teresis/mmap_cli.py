@@ -41,7 +41,8 @@ def add_parser(sub):
     resume.add_argument("--limit", type=_id, default=10000, help="fail above this many steps (default 10000)")
     recall = actions.add_parser("recall", parents=[options], help="search the mmap file by text")
     recall.add_argument("query")
-    recall.add_argument("--typos", action="store_true", help="try ASCII trigram matches on a lexical miss")
+    recall.add_argument("--typos", action="store_true",
+                        help="recover typos, check numbers, versions and negation, and try literal Unicode matches")
     recall.add_argument("-k", type=int, default=5, help="maximum matches (default 5)")
     actions.add_parser("serve", parents=[options], help="run the MCP server on stdio for one agent; agents sharing "
                        "the file correct each other (embeddings from TERESIS_EMBED)")

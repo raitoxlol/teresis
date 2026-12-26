@@ -35,8 +35,9 @@ Inferred corrections can miss a change or retire the wrong fact.
 ## Try one scope in a separate native file
 
 As the database owner, check the scope first. Use a private directory and
-a new filename. The first command only checks eligibility. The second
-creates a snapshot, reopens it and verifies every fact and key.
+a new filename. The first command checks eligibility and works with a
+read-only source. The second creates a snapshot, reopens it and verifies
+every fact and key.
 
 ```sh
 teresis mmap migrate --from-sqlite memory.db --scope project/atlas --db atlas.teresis --dry-run
@@ -44,7 +45,21 @@ teresis mmap migrate --from-sqlite memory.db --scope project/atlas --db atlas.te
 teresis mmap recall "ticket abc12345" --db atlas.teresis --typos
 ```
 
-Only current fact text and keys in the exact scope move to the snapshot.
+The copy needs write permission on the source so SQLite can briefly lock
+out other writers during the final check. It leaves the source data
+unchanged. If the database was replaced or the selected facts changed
+during the copy, check the scope again before retrying.
+
+The migration streams facts into a new owner-only file and flushes the
+log once before building its search index. Ordinary writes still flush
+each record. After verification, a single rename publishes the file
+without overwriting an existing destination. The copy fails if the
+filesystem cannot guarantee that operation. An interruption before the
+rename can leave a private temporary directory beside the destination.
+
+Only current fact text and keys in the exact scope go into the snapshot.
+Both commands refuse `hermes` and all `hermes/…` scopes because the
+native file cannot enforce profile isolation.
 Native IDs start at 1. Parent and child scopes, history, tags, other metadata,
 embeddings, episodes, relations and client grants stay in SQLite. An active
 fact with a future expiry blocks the copy because the file cannot enforce
@@ -56,10 +71,17 @@ within one trust boundary. Changes and deletions on either side stay there.
 Keep the original database for Hermes and recovery. To abandon the trial,
 stop using the new file and remove it once any new writes are accounted for.
 
-`--typos` tries an ASCII scan when lexical search returns nothing. It looks
-for half or more of the first 24 distinct three-character fragments, skips
-superseded and stale records, and can return approximate matches. This can
-scan the entire file. Python callers can use `MmapStore.recall(text, k=5)`.
+`--typos` can reorder partial matches for short multiword ASCII queries.
+It checks negation, numbers paired with labels such as “team 2”, and a
+single mistyped word when the other words match. It can scan the whole
+file for shared three-character fragments after a miss or when partial
+matches crowd out a long mistyped word. Dotted versions such as `v1.2.31`
+must match a whole token in the text or key. On a non-ASCII lexical miss,
+the engine can scan current text and keys for the literal phrase, so
+`データベース` finds `データベース更新`. This fallback requires two or more
+letters or digits, accepts up to 256 characters, and returns at most 50
+matches. Check approximate results before relying on them. Python callers
+can use `MmapStore.recall(text, k=5)`.
 The default native `hybrid` method keeps its existing behavior.
 Use [the comparison script](../bench/native_migration.py) to measure both
 paths on generated data and check the order of scoped results.

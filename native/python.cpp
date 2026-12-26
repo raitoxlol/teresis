@@ -13,6 +13,15 @@
 #include <tuple>
 #include <vector>
 
+#if defined(__linux__)
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#elif defined(__APPLE__)
+#include <stdio.h>
+#endif
+
 namespace py = pybind11;
 using namespace teresis;
 
@@ -213,6 +222,32 @@ void bind_agent(py::module_&);
 
 PYBIND11_MODULE(_mmap_native, module) {
     bind_agent(module);
+    module.def("_rename_exclusive", [](const std::string& src, const std::string& dst) {
+        if (src.find('\0') != std::string::npos || dst.find('\0') != std::string::npos)
+            throw std::invalid_argument("invalid migration path");
+#if defined(__linux__) && defined(SYS_renameat2)
+        if (syscall(SYS_renameat2, AT_FDCWD, src.c_str(), AT_FDCWD, dst.c_str(), RENAME_NOREPLACE) == 0) return;
+#elif defined(__APPLE__)
+        if (renamex_np(src.c_str(), dst.c_str(), RENAME_EXCL) == 0) return;
+#else
+        errno = ENOTSUP;
+#endif
+        PyErr_SetFromErrnoWithFilename(PyExc_OSError, dst.c_str());
+        throw py::error_already_set();
+    });
+    module.def("_stage_migration_log", [](const std::string& directory, py::iterable rows) {
+        auto it = rows.begin();
+        const auto end = rows.end();
+        py::gil_scoped_release release;
+        stage_migration_log(directory, [&](std::string& content, std::string& key) {
+            py::gil_scoped_acquire acquire;
+            if (PyErr_CheckSignals() != 0) throw py::error_already_set();
+            if (it == end) return false;
+            std::tie(content, key) = (*it).cast<std::pair<std::string, std::string>>();
+            ++it;
+            return true;
+        });
+    });
     // Build missing vote columns together in one pass over already scoped rows.
     module.def("_trigram_columns", [](const py::list& rows, const std::vector<std::string>& grams) {
         const AsciiTrigrams query(grams);
@@ -253,6 +288,7 @@ PYBIND11_MODULE(_mmap_native, module) {
         .def_readonly("superseded_by", &Node::superseded_by)
         .def_readonly("stale_hops", &Node::stale_hops);
     py::class_<Hit>(module, "Hit")
+        .def(py::init<Id, float>(), py::arg("id"), py::arg("score"))
         .def_readonly("id", &Hit::id)
         .def_readonly("score", &Hit::score);
     py::enum_<StepState>(module, "StepState")
@@ -298,6 +334,7 @@ PYBIND11_MODULE(_mmap_native, module) {
              py::kw_only(), py::arg("key") = "", py::arg("replaces") = Id{0},
              py::arg("evidence") = py::tuple(), py::arg("session") = "", py::arg("infer") = false)
         .def("trigram_search", &Engine::trigram_search, py::arg("grams"), py::arg("k"), Release{})
+        .def("_literal_search", &Engine::literal_search, py::arg("text"), py::arg("k"), Release{})
         .def("get", &Engine::get, py::arg("id"), Release{})
         .def("get_many", [](const Engine& engine, const std::vector<Id>& ids) {
             return engine.get_many(ids);
