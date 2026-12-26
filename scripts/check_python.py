@@ -6,7 +6,11 @@ import subprocess
 import sys
 
 # These modules assert wall-clock budgets. Give them the runner to themselves.
-TIMED = {"test_p4_core.py", "test_p5_core.py", "test_packet_properties.py", "test_integrity_bench.py"}
+TIMED = {
+    "test_agent_models.py", "test_hermes_isolation.py", "test_hermes_native.py",
+    "test_integrity_bench.py", "test_lab_resilience.py", "test_p4_core.py",
+    "test_p5_core.py", "test_packet_properties.py", "test_r3_forget_rank.py",
+}
 
 
 def run(args):
@@ -15,24 +19,23 @@ def run(args):
 
 
 def main():
-    behavior = ["-s", "behavior", "-t", "."]
-    tests = ["-s", "tests"]
+    suites = {"tests": ["-s", "tests"], "behavior": ["-s", "behavior", "-t", "."]}
+    jobs, timed = [], []
     # unittest recurses into packages. Fall back to ordinary discovery if the
     # flat layout changes, so a new package or its load_tests hook is never lost.
-    if any(Path("tests").glob("*/__init__.py")):
-        jobs = [tests, behavior]
-        timed = []
-        workers = 1
+    if any(path for root in suites for path in Path(root).glob("*/__init__.py")):
+        timed = list(suites.values())
     else:
-        files = sorted(Path("tests").glob("test*.py"))
-        if not files:
-            raise SystemExit("No unit tests found")
-        jobs = [behavior, *[tests + ["-p", f.name] for f in files if f.name not in TIMED]]
-        timed = [tests + ["-p", f.name] for f in files if f.name in TIMED]
-        workers = 4
+        for root, args in suites.items():
+            files = sorted(Path(root).glob("test*.py"))
+            if not files:
+                raise SystemExit(f"No tests found in {root}")
+            for path in files:
+                group = timed if path.name in TIMED else jobs
+                group.append(args + ["-p", path.name])
 
     failed = False
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         for result in pool.map(run, jobs):
             sys.stdout.buffer.write(result.stdout)
             failed |= result.returncode != 0
