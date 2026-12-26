@@ -53,6 +53,8 @@ public:
     Server(const std::string& path, std::string branch, std::string session, Models models)
         : branch_(std::move(branch)), session_(std::move(session)), encoder_(std::move(models.encoder)),
           reader_(std::move(models.reader)), store_((checked(session_), path)) {
+        const auto* enabled = std::getenv("TERESIS_AGENT_PASSAGES");
+        passages_ = enabled && std::string_view(enabled) == "1";
         store_.status(branch_, session_);
     }
 
@@ -83,7 +85,10 @@ public:
             if (params.kind != Json::null && params.kind != Json::object) return error(-32602, "params must be an object");
             if (method->text == "initialize") return reply(*id, "result", hello(params));
             if (method->text == "ping") return reply(*id, "result", Json::ready("{}"));
-            if (method->text == "tools/list") return reply(*id, "result", {{"tools", Json::ready(shared::tools)}});
+            if (method->text == "tools/list") {
+                const auto tools = passages_ ? shared::tools_with_passages : shared::tools;
+                return reply(*id, "result", {{"tools", Json::ready(tools)}});
+            }
             if (method->text == "resources/list") return reply(*id, "result", {{"resources", Json::list<Json>({})}});
             if (method->text == "prompts/list") return reply(*id, "result", {{"prompts", Json::list<Json>({})}});
             if (method->text != "tools/call") return error(-32601, "method not found: " + method->text);
@@ -143,12 +148,12 @@ private:
 
     Json call(const std::string& name, const Json& args) {
         static const std::map<std::string, std::vector<std::string>, std::less<>> fields{
-            {"memory_sync", {}}, {"memory_find", {"query"}}, {"memory_context", {"query"}},
+            {"memory_sync", {}}, {"memory_passages", {"query"}}, {"memory_find", {"query"}}, {"memory_context", {"query"}},
             {"memory_read", {"request", "version", "keys"}},
             {"memory_work", {"request", "version", "keys"}}, {"memory_suggest", {"key"}},
             {"memory_ack", {"request", "version"}}, {"memory_publish", {"request", "receipt", "key", "text", "inputs"}}};
         const auto known = fields.find(name);
-        if (known == fields.end()) throw UnknownTool{};
+        if (known == fields.end() || (name == "memory_passages" && !passages_)) throw UnknownTool{};
         if (args.kind != Json::object || args.fields.size() != known->second.size()
             || !std::all_of(known->second.begin(), known->second.end(), [&](const auto& f) { return args.find(f); }))
             throw std::invalid_argument("expected exactly the declared arguments");
@@ -170,6 +175,11 @@ private:
             return {{"suggestions", each(store_.suggest(branch_, checked(*args.find("key"))), [](const Suggestion& h) {
                 return Json{{"key", h.key}, {"exact", h.exact}, {"depth", std::uint64_t{h.depth}},
                             {"support", std::uint64_t{h.support}}, {"latest", h.latest}};
+            })}};
+        if (name == "memory_passages")
+            return {{"passages", each(store_.passages(branch_, checked(*args.find("query")), 5, 4096), [](const Passage& h) {
+                return Json{{"key", h.key}, {"id", h.id}, {"text", h.text},
+                            {"offset", std::uint64_t{h.offset}}, {"source_bytes", std::uint64_t{h.source_bytes}}};
             })}};
         if (name == "memory_find")
             return {{"keys", each(find(checked(*args.find("query")), 5), [](const Record& r) { return Json(r.key); })}};
@@ -247,6 +257,7 @@ private:
         return store_.commit(command);
     }
 
+    bool passages_ = false;
     Guard guard_;
     std::string branch_, session_;
     std::unique_ptr<Model> encoder_, reader_;

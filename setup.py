@@ -22,6 +22,7 @@ if build_mmap():
             "native/agent/store.h", "native/agent/ranking.h", "native/agent/journal.h",
             "native/agent/checkpoint.h", "native/agent/work.h", "native/agent/image.h",
             "native/agent/index.h", "native/agent/model.h", "native/agent/unicode.h",
+            "native/agent/passages.h",
         ],
         cxx_std=20,
     ))

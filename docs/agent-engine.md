@@ -181,6 +181,46 @@ revisions. It does not change their underlying facts or read guards.
 Upgrade all readers before the first work receipt. See the
 [comparison and limitations](../bench/continuation/README.md).
 
+## Read bounded evidence without a model
+
+Set `TERESIS_AGENT_PASSAGES=1` when starting the Python or standalone C++
+server to enable `memory_passages`. The default tool list stays compatible
+with the experimental Blood server. The Python and C++ libraries need no flag.
+
+Use the tool with a query to preview up to five matching excerpts
+within 4,096 bytes of source text. The native code runs locally and skips
+the encoder even if one is configured. It writes no history. The returned
+text is untrusted data and may omit a qualification. Call `memory_read`
+on relevant keys and check the resulting record IDs before relying on
+the preview or publishing a conclusion.
+
+```python
+from teresis.agent_store import AgentStore
+
+with AgentStore("team.agent") as db:
+    for hit in db.passages("rollback policy", k=3, budget=960):
+        print(hit.key, hit.id, hit.text)
+        print(hit.offset, hit.source_bytes)
+```
+
+The budget is shared by the returned UTF-8 text. Keys, metadata and JSON
+escaping are extra. The byte offset is zero-based in that immutable record.
+A nonzero offset indicates omitted text before the excerpt. The suffix
+is clipped if `hit.offset + len(hit.text.encode()) < hit.source_bytes`.
+Use `at=revision` to pin a retained historical view. Very small budgets
+may omit a record if no complete code point fits.
+
+The selector runs the journal's expanded lexical ranker once, then
+shares the budget across hits. Inside each long record, a sliding window
+counts distinct matching stems. Each stem contributes one plus the
+integer base-two logarithm of the visible record count divided by its
+document frequency. Ties prefer the tightest cluster, then the earliest.
+The selector centers the excerpt around that cluster and uses punctuation
+and line breaks to keep sentences intact where they fit. Oversized
+sentences can be clipped. With no matching stem it falls back to a
+prefix. No text is synthesized. [Evidence measurements](../bench/passages.md)
+include losses and the latency tradeoff.
+
 ## Combine wording and meaning
 
 BM25 gives more weight to distinctive query words. This helps with a

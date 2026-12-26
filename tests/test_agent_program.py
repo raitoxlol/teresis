@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unicodedata
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -119,6 +120,21 @@ class AgentProgram(unittest.TestCase):
             {"jsonrpc": "2.0", "id": "\u2028\x7f\x01\U0001f600", "method": "ping"},
         ])
 
+    def test_passages_opt_in(self):
+        for enabled in ("0", "1"):
+            with patch.dict(os.environ, TERESIS_AGENT_PASSAGES=enabled):
+                listing, answer = self.same([
+                    {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                    call(2, "memory_passages", query="Oslo"),
+                ])
+            names = [t["name"] for t in listing["result"]["tools"]]
+            self.assertEqual("memory_passages" in names, enabled == "1")
+            if enabled == "1":
+                self.assertEqual(answer["result"]["structuredContent"]["passages"], [])
+            else:
+                self.assertIn("error", answer)
+
+    @patch.dict(os.environ, TERESIS_AGENT_PASSAGES="1")
     def test_tools_and_their_refusals(self):
         def save(n, key, text="fact", receipt=0, inputs=(), request=None):
             return call(n, "memory_publish", request=request or f"p{n}", receipt=receipt, key=key, text=text, inputs=list(inputs))
@@ -144,11 +160,14 @@ class AgentProgram(unittest.TestCase):
                 "request": "q", "receipt": 0, "key": "k", "text": "t", "inputs": "1"}}},
             '{"jsonrpc":"2.0","id":71,"method":"tools/call","params":{"name":"memory_ack","arguments":{"request":"z","version":-0}}}',
             call(72, "memory_sync"),
+            call(73, "memory_passages", query="Oslo"), call(74, "memory_passages", query=" "),
         ])
         by_id = {r["id"]: r for r in replies}
         self.assertEqual(by_id[4]["result"], by_id[3]["result"])
         self.assertEqual(by_id[8]["result"]["structuredContent"]["records"][0]["text"], "Oslo \u00e9\U0001f600")
         self.assertTrue(by_id[5]["result"]["isError"])
+        self.assertEqual(len(by_id[73]["result"]["structuredContent"]["passages"]), 2)
+        self.assertTrue(by_id[74]["result"]["isError"])
 
     def test_context(self):
         rng = random.Random(9)

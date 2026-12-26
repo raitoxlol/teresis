@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 from . import secrets, threats
 from .agent_store import AgentStore, Entry
@@ -13,6 +14,8 @@ _READ = {"request": _TEXT, "version": _NUMBER,
          "keys": {"type": "array", "items": _TEXT, "minItems": 1, "maxItems": 20}}
 _FIELDS = {
     "memory_sync": ("Read pending corrections and the current version.", {}),
+    "memory_passages": ("Preview verbatim excerpts locally. Read source keys before relying on them.",
+                        {"query": _TEXT}),
     "memory_find": ("Find candidate keys. Read them before relying on them.", {"query": _TEXT}),
     "memory_context": ("Get text to answer a question from: the best matches whole, then only the user's words.",
                        {"query": _TEXT}),
@@ -54,14 +57,19 @@ the identical call. A retry returns the original result. Sync again before relyi
     def __init__(self, store: AgentStore, session: str):
         self.store, self.session = store, _text(session)
         self.client_name = None
+        self._passages = os.environ.get("TERESIS_AGENT_PASSAGES") == "1"
 
     def tool_schemas(self):
+        return AgentServer.schemas(self is not None and self._passages)
+
+    @staticmethod
+    def schemas(passages: bool):
         return [dict(name=name, description=description, inputSchema=dict(
             type="object", additionalProperties=False, properties=fields, required=list(fields)))
-            for name, (description, fields) in _FIELDS.items()]
+            for name, (description, fields) in _FIELDS.items() if passages or name != "memory_passages"]
 
     def call_tool(self, name, args):
-        if name not in _FIELDS:
+        if name not in _FIELDS or (name == "memory_passages" and not self._passages):
             raise UnknownTool(name)
         if not isinstance(args, dict) or args.keys() != _FIELDS[name][1].keys():
             raise ValueError("expected exactly the declared arguments")
@@ -79,6 +87,10 @@ the identical call. A retry returns the original result. Sync again before relyi
             data = dict(suggestions=[dict(key=h.key, exact=h.exact, depth=h.depth,
                                           support=h.support, latest=h.latest)
                                      for h in store.suggest(_text(args["key"]))])
+        elif name == "memory_passages":
+            hits = store.passages(_text(args["query"]))
+            data = dict(passages=[dict(key=h.key, id=h.id, text=h.text, offset=h.offset,
+                                       source_bytes=h.source_bytes) for h in hits])
         elif name == "memory_find":
             hits = store.recall(_text(args["query"]))
             data = dict(keys=[r.key for r in hits])

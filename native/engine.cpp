@@ -13,6 +13,7 @@
 #include <cstring>
 #include <cwctype>
 #include <filesystem>
+#include <type_traits>
 #include <limits>
 #include <locale.h>
 #if defined(__x86_64__)
@@ -1236,14 +1237,21 @@ void scan_words(std::string_view text, bool query, Emit&& emit_word) {
     static constexpr std::string_view latin = "aaaaaa\0ceeeeiiii\0nooooo\0\0uuuuy\0y"sv;
     std::string word;
     word.reserve(32);
-    auto emit = [&] {
+    const char* start = text.data();
+    auto emit = [&](const char* stop) {
         while (!word.empty() && (word.back() == '\'' || word.back() == '-' || word.back() == '.')) word.pop_back();
-        if (!word.empty()) emit_word(std::move(word));
+        if (!word.empty()) {
+            if constexpr (std::is_invocable_v<Emit&, std::string&&, std::size_t, std::size_t>)
+                emit_word(std::move(word), start - text.data(), stop - text.data());
+            else emit_word(std::move(word));
+        }
         word.clear();
     };
     const char* p = text.data();
     const char* end = p + text.size();
     while (p < end) {
+        const char* unit = p;
+        if (word.empty()) start = p;
         const unsigned char b = static_cast<unsigned char>(*p++);
         if (b < 128) {
             const unsigned char lo = kAsciiLowerAlnum[b];
@@ -1252,7 +1260,7 @@ void scan_words(std::string_view text, bool query, Emit&& emit_word) {
             } else if (query && (b == '_' || (!word.empty() && (b == '\'' || b == '-' || b == '.')))) {
                 word.push_back(static_cast<char>(b));
             } else if (!word.empty()) {
-                emit();
+                emit(unit);
             }
             continue;
         }
@@ -1275,9 +1283,9 @@ void scan_words(std::string_view text, bool query, Emit&& emit_word) {
         const bool alnum = locale && iswalnum_l(cp, locale);
         if (alnum || (query && (cp == '_' || (!word.empty() && (cp == '\'' || cp == '-' || cp == '.')))))
             utf8_append(word, cp);
-        else if (!word.empty()) emit();
+        else if (!word.empty()) emit(unit);
     }
-    if (!word.empty()) emit();
+    if (!word.empty()) emit(end);
 }
 
 // Chinese and Japanese put no spaces between words, so a scanned word can be a
@@ -5124,6 +5132,19 @@ std::vector<std::string> tokenize(std::string_view text) {
         split_unspaced(std::move(word), [&](std::string&& w) { out.push_back(std::move(w)); });
     });
     return out;
+}
+
+void scan_terms(std::string_view text, const TermVisitor& visit) {
+    scan_words(text, false, [&](std::string&& w, std::size_t begin, std::size_t end) {
+        visit(porter(std::move(w)), begin, end);
+    });
+}
+
+std::vector<std::string> query_stems(std::string_view query) {
+    std::vector<std::string> stems;
+    for (const auto& word : query_words(query))
+        scan_terms(word, [&](auto stem, auto, auto) { stems.push_back(std::move(stem)); });
+    return stems;
 }
 
 std::vector<Hit> rank(const Index& index, const View& view,

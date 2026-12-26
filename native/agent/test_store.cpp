@@ -161,5 +161,21 @@ int main() {
         assert(store.status("main", "nobody").head == 620);
         assert(Store(shared).status("main", "nobody").head == 620);
     }
+    {
+        Store store(std::string(directory) + "/passages.agent");
+        const std::string body = std::string(100, 'x') + ". Café deployment moved to Oslo. " + std::string(100, 'z');
+        auto first = store.commit({"write", "record", "main", "", "", 0,
+                                   {Entry{"key", body, {}, {}, false}}});
+        auto hits = store.passages("main", "cafe deployment", 1, 40);
+        assert(hits.size() == 1 && hits.front().text == "Café deployment moved to Oslo.");
+        store.commit({"write", "remove", "main", "", "", 0, {Entry{"key", "", {}, {}, true}}});
+        assert(store.passages("main", "deployment", 1, 40).empty());
+        for (std::size_t limit = 0; limit <= body.size(); ++limit) {
+            for (auto& h : store.passages("main", "cafe deployment", 1, limit, first.revision)) {
+                assert(h.text.size() <= limit && h.source_bytes == body.size());
+                assert(body.substr(h.offset, h.text.size()) == h.text);
+            }
+        }
+    }
     std::filesystem::remove_all(directory);
 }

@@ -1,6 +1,6 @@
 #include "checkpoint.h"
 #include "model.h"
-#include "ranking.h"
+#include "passages.h"
 #include "work.h"
 #include <condition_variable>
 #include <cstdlib>
@@ -1599,6 +1599,42 @@ std::vector<Suggestion> Store::suggest(const std::string& branch, const std::str
         return out;
     });
 }
+std::vector<Passage> Store::passages(const std::string& branch, const std::string& query,
+                                      std::size_t k, std::size_t budget, Revision rev) {
+    auto& s = *impl_;
+    return s.reading([&] {
+        const Pinned pinned(s.branches.at(branch), s.horizon(rev), s.index);
+        const View& view = pinned;
+        std::vector<Passage> out;
+        if (!budget || !k || query.empty()) return out;
+        s.index.ready();
+        auto content = [&](teresis::Id id) { return s.text(static_cast<Id>(id)); };
+        const auto hits = rank(s.index, view, content, query, std::min(k, budget));
+        if (hits.empty()) return out;
+        Focus focus(s.index, view, query);
+        // Allocate short records first. Their unused share goes to longer
+        // records. Visit in rank order afterward for a deterministic reply.
+        std::vector<std::pair<std::size_t, std::size_t>> sizes;
+        for (auto h : hits) sizes.emplace_back(content(h.id).size(), sizes.size());
+        std::sort(sizes.begin(), sizes.end());
+        std::vector<std::size_t> limits(hits.size());
+        auto remaining = hits.size();
+        for (auto [size, pos] : sizes) {
+            limits[pos] = std::min(size, budget / remaining);
+            budget -= limits[pos];
+            --remaining;
+        }
+        for (std::size_t i = 0; i < hits.size(); ++i) {
+            const auto local = static_cast<Id>(hits[i].id);
+            const auto body = s.text(local);
+            auto [offset, length] = focus.select(body, limits[i]);
+            if (length) out.push_back({s.id_at(local), std::string(s.key(local)),
+                                       std::string(body.substr(offset, length)), offset, body.size()});
+        }
+        return out;
+    });
+}
+
 std::vector<Record> Store::search(const std::string& branch, const std::string& text,
                                   const std::vector<float>& vector, std::size_t k, Revision rev,
                                   bool expanded, const std::string& model) {

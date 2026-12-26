@@ -8,9 +8,10 @@ from typing import NamedTuple, Sequence
 
 from ._mmap_native import AgentEngine, AgentEntry as Entry, AgentModel, AgentRecord as Record
 from ._mmap_native import AgentResult as Result, AgentStatus as Status, AgentSuggestion as Suggestion
+from ._mmap_native import AgentPassage as Passage
 from .embed import Embedder
 
-__all__ = ["AgentStore", "Entry", "Excerpt", "Record", "Result", "Status", "Suggestion"]
+__all__ = ["AgentStore", "Entry", "Excerpt", "Passage", "Record", "Result", "Status", "Suggestion"]
 
 
 class Excerpt(NamedTuple):
@@ -82,6 +83,12 @@ class AgentStore:
     def search(self, text: str = "", *, vector: Sequence[float] = (), k: int = 5, at: int = 0,
                expanded: bool = False) -> list[Record]:
         return self._open().search(self.branch, text, vector, k, at, expanded, "")
+
+    def passages(self, query: str, *, k: int = 5, budget: int = 4096, at: int = 0) -> list[Passage]:
+        """Verbatim native excerpts. Budget, offset and source_bytes count UTF-8 bytes."""
+        if not query.strip() or type(k) is not int or type(budget) is not int or min(k, budget) < 0:
+            raise ValueError("expected a query and nonnegative integer limits")
+        return self._open().passages(self.branch, query, k, budget, at)
 
     def recall(self, query: str, *, k: int = 5, at: int = 0) -> list[Record]:
         """Rank by words, plus meaning with an embedder, plus a close read of the best 20 with a reader.

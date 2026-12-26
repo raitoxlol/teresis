@@ -3,6 +3,10 @@
 #include "index.h"
 
 namespace teresis::agent {
+using TermVisitor = std::function<void(std::string, std::size_t, std::size_t)>;
+void scan_terms(std::string_view text, const TermVisitor& visit);
+std::vector<std::string> query_stems(std::string_view query);
+
 // The image groups original spellings by v1 stem. One set of frequency
 // postings serves both literal BM25 and expanded retrieval.
 std::vector<Hit> rank(const Index& index, const View& view,

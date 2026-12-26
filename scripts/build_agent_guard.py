@@ -76,8 +76,9 @@ def rules():
     out.append(f'inline constexpr std::string_view version = "{__version__}";\n')
     out.append("inline constexpr std::string_view protocols[] = {" + ", ".join(f'"{v}"' for v in SUPPORTED) + "};\n")
     out.append(f"inline constexpr std::string_view instructions = {raw(AgentServer.instructions)};\n")
-    schemas = AgentServer.tool_schemas(None)
-    out.append(f"inline constexpr std::string_view tools = {raw(json.dumps(schemas))};\n")
+    for key, enabled in (("tools", False), ("tools_with_passages", True)):
+        schemas = AgentServer.schemas(enabled)
+        out.append(f"inline constexpr std::string_view {key} = {raw(json.dumps(schemas))};\n")
     return "".join(out)
 
 
