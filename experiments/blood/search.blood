@@ -168,8 +168,8 @@ fn tokenize(s: [u8], locale: u64) -> Vec<Vec<u8>> needs { Clib } {
     words
 }
 
-// Count a word of a document. Documents of one word arrive one after another.
-fn count(word: [u8], doc: u64, times: u64, mut corpus: Corpus) {
+// Find or add a term once per word, even if a checkpoint lists many documents.
+fn intern(word: [u8], mut corpus: Corpus) -> u64 {
     let term = corpus.postings.len()
     if base_term(corpus, word) is .Some(t) {
         term = t
@@ -181,13 +181,19 @@ fn count(word: [u8], doc: u64, times: u64, mut corpus: Corpus) {
         let stem = porter(word.to_vec())
         corpus.stemmed.push(stem.clone())
         if corpus.spellings.index_of_slice_opt(stem.view_of()) is .Some(i) {
-            let n = corpus.spellings.lookup(stem.clone()) ?? i
+            let n = corpus.spellings.values_view()[i]
             corpus.spelled[n].push(term)
         } else {
             corpus.spellings.insert(stem, corpus.spelled.len())
             corpus.spelled.push([term])
         }
     }
+    term
+}
+
+// Count a word of a document. Documents of one word arrive one after another.
+fn count(word: [u8], doc: u64, times: u64, mut corpus: Corpus) {
+    let term = intern(word, mut corpus)
     let n = corpus.postings[term].len()
     if n > 0 && corpus.postings[term][n - 1].doc == doc {
         corpus.postings[term][n - 1].count += times
@@ -238,10 +244,30 @@ fn term_of(corpus: Corpus, word: [u8]) -> Option<u64> {
 // are split from their text.
 fn index(s: [u8], state: State, locale: u64) -> Corpus needs { Clib } {
     let corpus = no_words()
+    corpus.lengths.reserve(state.docs.len())
+    corpus.terms.reserve(state.posted.len())
+    corpus.postings.reserve(state.posted.len())
     for _doc in 0..state.checkpointed { corpus.lengths.push(0) }
     for p in state.posted {
-        corpus.lengths[p.doc] += p.count
-        count(s[p.word.start..p.word.end], p.doc, p.count, mut corpus)
+        let term = intern(s[p.word.start..p.word.end], mut corpus)
+        match p.list {
+            .Stored(pairs) => {
+                let n = (pairs.end - pairs.start) / 8
+                corpus.postings[term].reserve(n)
+                for i in 0..n {
+                    let doc = half(s, pairs.start + i * 8) - 1
+                    let tf = half(s, pairs.start + i * 8 + 4)
+                    corpus.lengths[doc] += tf
+                    corpus.postings[term].push(Posting { doc, count: tf })
+                }
+            }
+            .Combined(list) => {
+                for item in list {
+                    corpus.lengths[item.doc] += item.count
+                    corpus.postings[term].push(item)
+                }
+            }
+        }
     }
     extend_index(s, state, locale, mut corpus)
     corpus

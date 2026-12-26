@@ -391,6 +391,13 @@ def fixed(folder):
     known(appended(old, put(b'3', b'c', 'words made')),
           [ask(text=t) for t in ['東京', '京都', 'made', 'words', 'plain', '東京都']],
           [[1], [1], [2, 3], [3], [], [1]])
+    # A later run can turn an earlier word into a shared piece. Combine
+    # frequencies by ID even when the pieces arrive out of record order.
+    merged = (b'POST0001' + small(0) + small(2) + word('東京'.encode(), (1, 2)) +
+              word('東京都'.encode(), (2, 4)) + word('東京'.encode(), (2, 1)) +
+              word(b'plain', (1, 1)) + word(b'plain') + word(b'plain', (2, 3)))
+    combined = appended(appended(two, merged), put(b'3', b'c', 'plain 東京'))
+    known(combined, [ask(text=t) for t in ['東京', '京都', 'plain', '東京都 plain']])
     real = maintained(two, folder, 'c')
     assert b'POST0002' in real
     known(real, [ask(text=t) for t in ['東京', 'plain']], [[1], [2]])

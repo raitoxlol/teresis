@@ -62,6 +62,7 @@ def by_hand():
 
         x = word(b'x', (1, 1))
         cjk = '東京都'.encode()
+        pair = '東京'.encode()
         for marks in ([post(0, 2, x, word(b'y', (2, 1)))],
                       [post(0, 1, x), post(1, 2)],
                       [post(0, 2)],
@@ -76,6 +77,13 @@ def by_hand():
                       [post(0, 2, word(b'x', (2, 1), (1, 1)))],
                       [post(0, 2, word(b'x', (1, 1), (1, 1)))],
                       [post(0, 2, x, x)],
+                      [post(0, 2, word(b'x', (2, 1)), word(b'y'), x)],
+                      [post(0, 2, x, word(b'x'), word(b'x', (2, 5)))],
+                      [post(0, 1, x), post(1, 2, word(b'x', (1, 5)))],
+                      [post(0, 1, x), post(1, 2, word(b'x', (2, big)))],
+                      [post(0, 2, word(pair, (1, 1)), word(cjk, (1, big // 2)))],
+                      [post(0, 2, word(pair, (1, 2)), word(cjk, (1, big // 2)))],
+                      [post(0, 2, word('東東東'.encode(), (2, big // 2 + 1)))],
                       [post(0, 2, word(b'x', (1, 1)), word(b'x', (2, 1)))],
                       [post(0, 2, word(b'', (1, 1)))],
                       [post(0, 2, x)[:-1]],
