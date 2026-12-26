@@ -58,6 +58,11 @@ A later mention might be a proposal, a question or an abandoned experiment.
 Check the record before acting. Recall never updates a saved fact.
 `memory_ask` still only gives a count and a hint when saved memory has no answer.
 
+When a search finds an assistant's confirmation after several progress
+messages, recall also looks back for the user's request. If a time filter
+excludes that request or a deleted message leaves a gap, recall won't pair
+the confirmation with an older request.
+
 - With a query, recall ranks text matches and adjacent messages. Without a
   project it can report direct hits across all readable projects. Pass
   `--project` to keep every hit in one directory. Ordinary `search` still

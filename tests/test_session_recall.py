@@ -183,6 +183,40 @@ class SessionRecall(unittest.TestCase):
                         messages=[{"role": "assistant", "at": 102, "text": "OPS-842 done."}])
         self.assertIn("Switch to a flat file", self.recall()[0])
 
+    def test_direct_confirmation_keeps_the_correction_across_pages(self):
+        sessions.forget(self.store, session_id="later")
+        self.add("codex", "change", 30, "Switch to SQLite instead.", "Checking the schema.")
+        sessions.record(self.store, harness="codex", session_id="change", path="", messages=[
+            {"role": "assistant", "at": 32, "text": "Running tests."},
+            {"role": "assistant", "at": 33, "text": "Billing database updated. See OPS-842."}])
+        for harness in ("claude-code", "codex"):
+            clients.grant(self.store, "next", "sessions/" + harness)
+        self.srv = Server(self.store, default_scope=["global"], client="next")
+        query = "billing database"
+        body, data = self.recall(query)
+        self.assertIn("Postgres", body)
+        self.assertIn("Switch to SQLite instead.", body)
+        _, first = self.recall(query, limit=1)
+        self.assertEqual(first["sessions"][0]["ref"], "session://codex/change#3")
+        _, second = self.recall(query, limit=1, cursor=first["next_cursor"])
+        self.assertEqual(second["sessions"][0]["ref"], "session://codex/change#0")
+        self.assertEqual(second["sessions"][0]["reason"], "request")
+        self.assertEqual(data["sessions"].count(second["sessions"][0]), 1)
+        clients.revoke(self.store, "next", "sessions/codex")
+        _, changed = self.recall(query, limit=1, cursor=first["next_cursor"])
+        self.assertEqual(changed, {"sessions": [], "status": "changed"})
+
+    def test_filtered_request_does_not_attach_an_older_decision_to_a_confirmation(self):
+        self.add("hermes", "change", 50, "Keep Postgres.", "Understood.")
+        self.add("hermes", "change", None, "Switch to DuckDB instead.")
+        sessions.record(self.store, harness="hermes", session_id="change", path="",
+                        messages=[{"role": "assistant", "at": 60, "text": "OPS-842 done."}])
+        self.assertIn("Switch to DuckDB instead.", self.recall()[0])
+        body, _ = self.recall(since=1)
+        self.assertIn("OPS-842 done.", body)
+        self.assertNotIn("DuckDB", body)
+        self.assertNotIn("Keep Postgres.", body)
+
     def test_common_codes_and_unrelated_files_do_not_hide_links(self):
         self.add("claude-code", "codes", 80, "How is the banner drawn?",
                  "UTF-8. SHA-256. ISO-8601. See src/a.py, src/b.py, src/c.py and src/art/banner.py.")

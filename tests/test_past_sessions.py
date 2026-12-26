@@ -1154,6 +1154,30 @@ class RetentionTests(Base):
         self.assert_retired("drafting", "session://hermes/hermes-ferry-001#1")
         self.assertEqual(len(sessions.search(self.s, "ibis")), 1)
 
+    def test_rewound_request_does_not_link_a_confirmation_to_an_older_exchange(self):
+        self.edit_hermes("""
+            ALTER TABLE messages ADD COLUMN active INTEGER DEFAULT 1;
+            ALTER TABLE messages ADD COLUMN compacted INTEGER DEFAULT 0;
+            INSERT INTO messages(session_id, role, content, timestamp) VALUES
+                ('hermes-ferry-002', 'user', 'Switch to SQLite.', 1768000200),
+                ('hermes-ferry-002', 'assistant', 'Applied OPS-842.', 1768000201);
+        """)
+        self.sync(only=["hermes"])
+        sessions.record(self.s, harness="codex", session_id="draft", path="", project=CWD,
+                        messages=[{"role": "user", "at": 10, "text": "Billing migration OPS-842."}])
+        server = self.mcp()
+        args = dict(op="recall", query="billing", project=CWD)
+        _, data = server.call_tool("memory_sessions", args)
+        ref = next(hit["ref"] for hit in data["sessions"] if hit["snippet"] == "Switch to SQLite.")
+        self.edit_hermes("UPDATE messages SET active=0 WHERE content='Switch to SQLite.'")
+        self.sync(only=["hermes"])
+        with self.assertRaisesRegex(ValueError, "no such session"):
+            sessions.show(self.s, ref)
+        body, _ = server.call_tool("memory_sessions", args)
+        self.assertIn("Applied OPS-842.", body)
+        self.assertNotIn("SQLite", body)
+        self.assertNotIn("puffin", body)
+
     def test_hermes_rewind_without_id_change_then_append(self):
         self.edit_hermes("""
             ALTER TABLE messages ADD COLUMN active INTEGER DEFAULT 1;
