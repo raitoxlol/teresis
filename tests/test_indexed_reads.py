@@ -83,11 +83,16 @@ class IndexedReads(unittest.TestCase):
         s = self.s
         s.import_({"id": str(i), "scope": "project", "content": f"Conversation {i}",
                    "kind": "episode", "created_at": i + 1} for i in range(3000))
-        s._conn.set_progress_handler(lambda: 1, 10_000)
-        try:
-            self.assertEqual(s.keyed_facts("project/a"), [])
-        finally:
-            s._conn.set_progress_handler(None, 0)
+        for indexed in (True, False):
+            with self.subTest(indexed=indexed):
+                if not indexed:
+                    # Leave the timeline index in place, as on older stores.
+                    s._conn.execute("DROP INDEX ix_mem_keyed_facts")
+                s._conn.set_progress_handler(lambda: 1, 10_000)
+                try:
+                    self.assertEqual(s.keyed_facts("project/a"), [])
+                finally:
+                    s._conn.set_progress_handler(None, 0)
 
     def test_keyed_facts_respect_peer_commits_and_outer_snapshot(self):
         s = self.s

@@ -3450,7 +3450,11 @@ class MemoryStore:
         # Keep one statement (one snapshot) and bound the compound query size.
         limit = int(limit)
         ranges = [(scope_sql, scopes)]
-        if 1 < len(scopes) <= 16 and limit > 0:
+        # Without the optional index (busy or read-only upgrade), ordered
+        # ranges can walk every episode. Keep the original scope IN plan.
+        if 1 < len(scopes) <= 16 and limit > 0 and self._q(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='ix_mem_keyed_facts'"
+        ):
             ranges = [("m.scope=?", [name]) for name in scopes]
         parts, params = [], []
         for predicate, names in ranges:
