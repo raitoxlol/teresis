@@ -182,8 +182,8 @@ class ScopeIndex:
                 start = offset + 1
         return hits, self._native
 
-    def _norms(self):
-        if self.doc_l2 or not self.docs:
+    def _norms(self, hits):
+        if len(self.doc_l2) == self.total or not hits:
             return
         # Match a fresh rowid-ordered build even in the last floating-point bit:
         # sum in the order each term was first encountered in the visible documents.
@@ -191,6 +191,23 @@ class ScopeIndex:
             ordered = dict.fromkeys(term for rid in sorted(self.docs) for term in self.docs[rid].terms)
             self.postings = {term: self.postings[term] for term in ordered}
             self._restore_term_order = False
+        # A captured turn changes IDF even for untouched rows. For selective
+        # queries only normalize the rows that contribute to the dot product.
+        # Keep the same term order and multiplication grouping as the full pass.
+        if len(hits) * 10 < self.total:
+            missing = [rid for rid in hits if rid not in self.doc_l2]
+            if not missing:
+                return
+            order = {term: i for i, term in enumerate(self.postings)}
+            for rid in missing:
+                terms = self.docs[rid].terms
+                square = 0.0
+                for term in sorted(terms, key=order.__getitem__):
+                    sub_tf = terms[term][3]
+                    idf = self.smooth_idf(term)
+                    square += sub_tf * sub_tf * (idf * idf)
+                self.doc_l2[rid] = math.sqrt(square) if square > 0.0 else 1.0
+            return
         squares = dict.fromkeys(self.docs, 0.0)
         total = self.total
         for term, posting in self.postings.items():
@@ -218,7 +235,6 @@ class ScopeIndex:
         if not query_weights or self.total < 2:
             return {}
         postings = self.postings
-        self._norms()
         dots: dict[int, float] = {}
         q_norm_sq = 0.0
         for stem, q_tf_w in query_weights.items():
@@ -239,6 +255,7 @@ class ScopeIndex:
                     dots[idx] = dots.get(idx, 0.0) + qw_idf * sub_tf
         if not dots or q_norm_sq <= 0.0:
             return {}
+        self._norms(dots)
         inv_q = 1.0 / math.sqrt(q_norm_sq)
         doc_l2 = self.doc_l2
         return {idx: (dot * inv_q) / doc_l2[idx] for idx, dot in dots.items()}

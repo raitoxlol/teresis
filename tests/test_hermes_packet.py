@@ -238,6 +238,23 @@ class PacketTests(unittest.TestCase):
         self.assertEqual(text.count("- [episode]"), 1)
         self.assertEqual(text.count("- [fact]"), 1)
 
+    def test_selective_prefetch_after_capture_only_normalizes_matching_episodes(self):
+        p = self.provider()
+        for i in range(60):
+            self.remember(p, f"User: Schedule maintenance in region {i}.",
+                          kind="episode", source="hermes:cli")
+        self.remember(p, "User: Kestrel worker runs in Frankfurt.", kind="episode", source="hermes:cli")
+        self.remember(p, "User: Kestrel worker uses private credentials.", scope="hermes/sibling",
+                      kind="episode", source="hermes:cli")
+        self.assertIn("Frankfurt", p.prefetch("Kestrel worker"))
+        p.sync_turn("Kestrel worker now uses Postgres.", "Database migration complete.")
+        text = p.prefetch("Kestrel Postgres")
+        self.assertIn("Postgres", text)
+        self.assertNotIn("private credentials", text)
+        episodes, = p._store._scope_index_cache.values()
+        self.assertEqual(episodes.total, 63)
+        self.assertEqual(len(episodes.doc_l2), 2)
+
     def test_prefetch_includes_reply_after_its_question(self):
         p = self.provider()
         q = self.remember(p, "User: Should we move the Kestrel worker to Postgres?\n"
