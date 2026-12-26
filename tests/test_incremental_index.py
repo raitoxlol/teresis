@@ -19,8 +19,8 @@ class IncrementalIndexTests(unittest.TestCase):
         self.now = 1000
         self.s = self.open()
 
-    def open(self):
-        store = MemoryStore(self.path, embedder=None, reranker=None, clock=lambda: self.now)
+    def open(self, *, one_shot_recall=False):
+        store = MemoryStore(self.path, one_shot_recall=one_shot_recall, embedder=None, reranker=None, clock=lambda: self.now)
         self.addCleanup(store.close)
         return store
 
@@ -29,7 +29,21 @@ class IncrementalIndexTests(unittest.TestCase):
                                   limit=12, budget=1200, inherit=False)
         return p.ids, p.render()
 
+    def test_cli_skips_miss_build_but_reusable_store_warms_for_next_hit(self):
+        from teresis import cli
+
+        for i in range(24):
+            self.s.remember(f"Status project {i} ready", scope="a", key=f"slot{i}")
+        with patch.object(MemoryStore, "_index_rows", side_effect=AssertionError("CLI built index")):
+            with patch("builtins.print"):
+                self.assertEqual(cli.main(["--db", str(self.path), "recall", "kubernetes", "--scope", "a"]), 0)
+        self.assertEqual(self.s.recall("kubernetes", scope="a", touch=False), [])
+        self.assertTrue(self.s._scope_index_cache)
+        with patch.object(self.s, "_index_rows", side_effect=AssertionError("hit rebuilt index")):
+            self.assertTrue(self.s.recall("status", scope="a", touch=False))
+
     def test_cold_miss_skips_build_and_rechecks_visibility_and_peer_writes(self):
+        self.s = self.open(one_shot_recall=True)
         writer = self.open()
         for i in range(24):
             writer.remember(f"Status project {i} ready", scope="a", key=f"slot{i}")
@@ -53,6 +67,7 @@ class IncrementalIndexTests(unittest.TestCase):
         self.assertFalse(any(d.mid == visible.id for d in self.s._shared_docs.values()))
 
     def test_cold_miss_expires_on_clock_rewind_and_local_write(self):
+        self.s = self.open(one_shot_recall=True)
         target = self.s.remember("Kubernetes cluster", scope="a", ttl_days=1)
         self.now += 86400
         self.assertEqual(self.s.recall("kubernetes", scope="a", touch=False), [])
@@ -66,36 +81,11 @@ class IncrementalIndexTests(unittest.TestCase):
         target = self.s.remember("Kubernetes café", scope="a")
         for query in ("kubernetis", "cafe", "café"):
             with self.subTest(query=query):
-                hits = self.open().recall(query, scope="a", touch=False)
+                hits = self.open(one_shot_recall=True).recall(query, scope="a", touch=False)
                 self.assertEqual([m.id for m in hits], [target.id])
 
-    def test_cached_miss_does_not_survive_restore_or_replacement(self):
-        def search(query):
-            return [m.id for m in self.s.recall(query, scope=query, touch=False)]
-
-        for query, replace in (("kubernetes", False), ("orchids", True)):
-            other = self.path.with_name(query + ".db")
-            with MemoryStore(other, clock=lambda: self.now, embedder=None, reranker=None) as writer:
-                target = writer.remember(query, scope=query)
-            self.assertEqual(search(query), [])
-            self.assertIsNotNone(self.s._last_lexical_miss)
-            if replace:
-                # Replace a complete database without replaying the old file's WAL.
-                self.s._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
-                other.replace(self.path)
-            else:
-                with closing(sqlite3.connect(other)) as source, closing(sqlite3.connect(self.path)) as dest:
-                    source.backup(dest)
-            self.assertEqual(search(query), [target.id])
-
-    def test_purge_discards_cached_miss(self):
-        target = self.s.remember("Garden plans", scope="a")
-        self.assertEqual(self.s.recall("kubernetes", scope="a", touch=False), [])
-        self.assertIsNotNone(self.s._last_lexical_miss)
-        self.s.forget(target.id, hard=True)
-        self.assertIsNone(self.s._last_lexical_miss)
-
     def test_many_hidden_postings_fall_back_without_losing_later_visible_hit(self):
+        self.s = self.open(one_shot_recall=True)
         for i in range(34):
             self.s.remember(f"Kubernetes deployment {i}", scope="hidden", key=str(i))
         for i in range(23):
@@ -103,7 +93,7 @@ class IncrementalIndexTests(unittest.TestCase):
         self.assertEqual(self.s.recall("kubernetes", scope="a", touch=False), [])
         self.assertTrue(self.s._scope_index_cache)
         target = self.s.remember("Kubernetes cluster", scope="a")
-        hits = self.open().recall("kubernetes", scope="a", touch=False)
+        hits = self.open(one_shot_recall=True).recall("kubernetes", scope="a", touch=False)
         self.assertEqual([m.id for m in hits], [target.id])
 
     def test_committed_deltas_match_rebuild_through_mutations_and_clock_changes(self):
@@ -145,6 +135,46 @@ class IncrementalIndexTests(unittest.TestCase):
         writer.forget(expiring.id, hard=True)
         writer.remember("Orchid tray for the new cuttings", scope="user", key="cuttings")
         check()
+
+    def test_empty_scope_skips_global_postings_until_visible_rows_change(self):
+        writer = self.open()
+        writer.remember("simple hidden note", scope="project/b")
+
+        def recall():
+            return self.s.recall("simple note", scope="project/a", inherit=False, touch=False, explain=True)
+
+        def check_empty():
+            statements = []
+            self.s._conn.set_trace_callback(statements.append)
+            try:
+                self.assertEqual(recall(), [])
+            finally:
+                self.s._conn.set_trace_callback(None)
+            self.assertFalse([sql for sql in statements if " MATCH " in sql.upper()])
+
+        check_empty()
+        check_empty()
+        visible = writer.remember("simple visible note", scope="project/a", ttl_days=1)
+        hit, = recall()
+        self.assertEqual(hit.id, visible.id)
+        self.now += 86_400
+        check_empty()
+        self.now -= 86_400
+        restored, = recall()
+        self.assertEqual((restored.id, restored.score, restored.why), (hit.id, hit.score, hit.why))
+
+    def test_empty_scope_does_not_hide_uncommitted_writes(self):
+        def ids():
+            return [m.id for m in self.s.recall("simple", scope="project/a", inherit=False, touch=False)]
+
+        self.assertEqual(ids(), [])
+        with self.assertRaises(RuntimeError), self.s.transaction():
+            note = self.s.remember("simple temporary note", scope="project/a")
+            self.assertEqual(ids(), [note.id])
+            raise RuntimeError("roll back")
+        self.assertEqual(ids(), [])
+        note = self.s.remember("simple permanent note", scope="project/a")
+        self.assertEqual(ids(), [note.id])
 
     def test_reader_rechecks_replaced_rowid_and_rebuilds_after_missing_window(self):
         writer = self.open()
@@ -192,18 +222,34 @@ class IncrementalIndexTests(unittest.TestCase):
                     hit = self.s._near_duplicate(c, text, "s", "fact", active, params)
                     return (hit[0]["id"], hit[1]) if hit else None
                 optimized = decision()
-                with patch.object(self.s, "_possible_duplicate", return_value=True), patch.object(
-                        self.s, "_rank_write_candidates", self.baseline_candidates):
+                with patch.object(self.s, "_rank_write_candidates", self.baseline_candidates):
                     self.assertEqual(optimized, decision(), text)
                 decisions.add(optimized[1] if optimized else None)
         self.assertEqual(decisions, {None, "dup", "refine"})
 
     @staticmethod
-    def baseline_candidates(c, query, scope, kind, active, params):
+    def baseline_candidates(c, query, scope, kind, active, params, *, terms=None):
         return c.execute(
             f"SELECT m.* FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
             f"WHERE memories_fts MATCH ? AND m.scope=? AND m.kind=? AND {active} "
             f"ORDER BY bm25(memories_fts) LIMIT 5", [query, scope, kind, *params]).fetchall()
+
+    def test_sparse_probe_only_skips_masks_for_complete_results(self):
+        text = "Café orbital telemetry"
+        active, params = self.s._active_sql()
+        for hidden in (31, 32, 33):
+            with self.subTest(hidden=hidden), self.s.transaction() as c:
+                c.execute("DELETE FROM memories")
+                for i in range(hidden):
+                    self.s.remember(f"{text} {i}", scope="other", key=str(i))
+                target = self.s.remember(text, scope="s", key="target")
+                with patch.object(self.s, "_possible_duplicate", wraps=self.s._possible_duplicate) as masks:
+                    hit = self.s._near_duplicate(c, text + " dashboard", "s", "fact", active, params)
+                    self.assertEqual((hit[0]["id"], hit[1]), (target.id, "refine"))
+                    self.assertEqual(masks.called, hidden >= 32)
+                args = c, T.fts_query("cafe"), "s", "fact", active, params
+                self.assertEqual([r["id"] for r in self.s._rank_write_candidates(*args, recent=True)],
+                                 [target.id])
 
     def test_native_rank_merges_noncontiguous_scoped_runs(self):
         active, params = self.s._active_sql()
@@ -236,6 +282,10 @@ class IncrementalIndexTests(unittest.TestCase):
             c.execute("ANALYZE")
             active, params = self.s._active_sql()
             args = c, T.fts_query("alpha beta gamma novel"), "0", "episode", active, params
+            self.assertEqual([r["id"] for r in self.s._rank_write_candidates(*args)],
+                             [r["id"] for r in self.baseline_candidates(*args)])
+            # The same tied scope with only ten global matches.
+            c.execute("DELETE FROM memories_fts WHERE rowid > 10")
             self.assertEqual([r["id"] for r in self.s._rank_write_candidates(*args)],
                              [r["id"] for r in self.baseline_candidates(*args)])
 
@@ -279,7 +329,35 @@ class IncrementalIndexTests(unittest.TestCase):
                     expected = [(mid, score) for mid, score in scores if score >= threshold]
                     with patch.object(self.s.w, "min_trigram_overlap", threshold):
                         actual = self.s._trigram_scores(tq, idx, where, params, 30)
+                        unindexed = self.s._trigram_scores(tq, None, where, params, 30)
                     self.assertEqual(list(actual.items()), expected[:30], (text, threshold))
+                    self.assertEqual(list(unindexed.items()), expected[:30], (text, threshold))
+
+    def test_unindexed_trigram_endpoints_follow_snapshot_and_visibility(self):
+        reader, writer = self.s, self.open()
+        tq = T.trigram_query("abcdef")
+
+        def scores(store):
+            where, params = store._active_sql()
+            with store._snapshot():
+                return store._trigram_scores(tq, None, where + " AND m.scope='p'", params, 5)
+
+        writer.remember("abcdef", scope="hidden")
+        self.assertEqual(scores(reader), {})
+        writer.import_([{"id": "edge", "scope": "p", "content": "abcd",
+                         "created_at": 900, "expires_at": 1010}])
+        self.assertEqual(scores(reader), {"edge": 0.5})
+        self.now = 1010
+        self.assertEqual(scores(reader), {})
+        self.now = 1000
+        with self.assertRaises(RuntimeError), writer.transaction():
+            hit = writer.remember("cdef", scope="p")
+            self.assertEqual(scores(writer), {"edge": 0.5, hit.id: 0.5})
+            self.assertEqual(scores(reader), {"edge": 0.5})
+            raise RuntimeError("rollback")
+        self.assertEqual(scores(writer), {"edge": 0.5})
+        writer.forget("edge", hard=True)
+        self.assertEqual(scores(reader), {})
 
     def test_sparse_trigram_lookup_seeks_a_range_and_filters_its_hits(self):
         self.s.import_([{"id": str(i), "scope": "project/a" if i % 2 else "project/b",

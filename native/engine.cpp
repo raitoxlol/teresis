@@ -4056,6 +4056,9 @@ Plan Engine::resume(const std::vector<Id>& goals, std::size_t limit) const {
 Plan Engine::pending(std::size_t limit) const {
     auto& s = *impl_;
     Impl::Access access(s);
+    // Active records are exactly the current records plus unsuperseded stale goals.
+    if (s.stats[1].count == s.stats[2].count) return {};
+
     std::vector<Id> goals;
     for (Id id = 1; id <= s.record_count(); ++id) {
         const auto [by, hops] = s.revision(id);

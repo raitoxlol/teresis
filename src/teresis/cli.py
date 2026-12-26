@@ -144,6 +144,8 @@ def _open_store(args):
         if args.cmd in ("branch", "checkpoint", "decision", "handoff", "goal") or (
                 args.cmd == "blocks" and args.action == "delete"):
             return MemoryStore(args.db, embedder=None, reranker=None)
+        if args.cmd == "recall":
+            return MemoryStore(args.db, one_shot_recall=True)
         return MemoryStore(args.db)
     except OSError as exc:
         raise ValueError(f"cannot open database {args.db or default_db_path()}: {error_text(exc)}") from None

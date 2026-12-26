@@ -1,12 +1,47 @@
 name: CI
 
+# Group automatic runs by PR. Explicit reruns, tag builds,
+# main pushes and manual downloads always get their own group.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.run_attempt == '1' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 on:
   push:
     branches: [main]
   pull_request:
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      python: ${{ steps.diff.outputs.python }}
+      native: ${{ steps.diff.outputs.native }}
+      site: ${{ steps.diff.outputs.site }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          sparse-checkout: .github
+      - id: diff
+        name: Check the merge result against its base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Default to running each job. A missing base (e.g. a multi-commit
+          # push outside the shallow checkout) must never suppress a check.
+          unchanged() { git diff --quiet --no-renames "$BASE" HEAD -- "$@"; }
+          pages=(':(exclude)site/**' ':(exclude)brand/**' ':(exclude)docs/**'
+                 ':(exclude)DESIGN.md' ':(exclude)PRODUCT.md' ':(exclude)CHANGELOG.md'
+                 ':(exclude)AGENTS.md' ':(exclude)CLAUDE.md')
+          if unchanged . "${pages[@]}"; then echo 'python=skip' >> "$GITHUB_OUTPUT"; fi
+          # The README is packaging metadata and the Python suite checks its MCP marker.
+          if unchanged . "${pages[@]}" ':(exclude)README.md'; then echo 'native=skip' >> "$GITHUB_OUTPUT"; fi
+          if unchanged site brand .github; then echo 'site=skip' >> "$GITHUB_OUTPUT"; fi
+
   test:
+    needs: changes
+    if: ${{ needs.changes.outputs.python != 'skip' }}
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -16,16 +51,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Run unit tests (strict ResourceWarning)
-        env:
-          PYTHONPATH: src
-        run: python -W error::ResourceWarning -m unittest discover -s tests -v
-      - name: Check agent and CLI workflows
+      - name: Run unit tests and agent workflows (strict ResourceWarning)
         env:
           PYTHONPATH: ${{ github.workspace }}/src
-        run: python -W error::ResourceWarning -m unittest discover -s behavior -t . -v
+        run: python -m scripts.check_python
+      - name: Check encrypted sync with optional acceleration
+        if: matrix.python-version == '3.12'
+        env:
+          PYTHONPATH: src
+        run: |
+          python -m pip install cryptography
+          python -W error::ResourceWarning -m unittest discover -s tests -p 'test_sync*.py' -v
 
   native:
+    needs: changes
+    if: ${{ needs.changes.outputs.native != 'skip' }}
     strategy:
       fail-fast: false
       matrix:
@@ -36,37 +76,26 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run C++ engine and kernel parity tests
+      - name: Compile native checks and the standalone agent in parallel
         run: |
-          c++ -std=c++20 -O3 -Wall -Wextra -Werror -c native/engine.cpp -o "$RUNNER_TEMP/engine.o"
-          c++ -std=c++20 -O3 -Wall -Wextra -Werror native/test_engine.cpp "$RUNNER_TEMP/engine.o" -o "$RUNNER_TEMP/test_engine"
-          "$RUNNER_TEMP/test_engine" --require-accelerated
-      - name: Check concurrent journal replay and snapshot search against exhaustive scoring
+          mkdir "$RUNNER_TEMP/native"
+          make -j3 -C "$RUNNER_TEMP/native" -f "$GITHUB_WORKSPACE/.github/ci/native.mk" CXX=c++
+      - name: Check engine parity, snapshots, journal replay and the standalone program
         run: |
-          c++ -std=c++20 -O3 -Wall -Wextra -Werror native/experimental/test_snapshots.cpp -o "$RUNNER_TEMP/test_snapshots"
-          "$RUNNER_TEMP/test_snapshots"
-          c++ -std=c++20 -O3 -Wall -Wextra -Werror native/agent/test_store.cpp native/agent/store.cpp native/agent/model.cpp \
-            "$RUNNER_TEMP/engine.o" -o "$RUNNER_TEMP/test_agent"
-          "$RUNNER_TEMP/test_agent"
-      - name: Build the standalone agent program
-        run: |
-          c++ -std=c++20 -O3 -Wall -Wextra -Werror -pthread native/agent/main.cpp native/agent/store.cpp native/agent/model.cpp \
-            "$RUNNER_TEMP/engine.o" -o "$RUNNER_TEMP/teresis-agent"
-          "$RUNNER_TEMP/teresis-agent" --version
+          "$RUNNER_TEMP/native/test_engine" --require-accelerated
+          "$RUNNER_TEMP/native/test_snapshots"
+          "$RUNNER_TEMP/native/test_agent"
+          "$RUNNER_TEMP/native/teresis-agent" --version
       - name: Check native recovery under write and sync faults
         if: runner.os == 'Linux'
-        run: |
-          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I native bench/memory_faults.cpp "$RUNNER_TEMP/engine.o" \
-            -Wl,--wrap=pwrite,--wrap=fdatasync -o "$RUNNER_TEMP/memory_faults"
-          "$RUNNER_TEMP/memory_faults" "$RUNNER_TEMP"
+        run: '"$RUNNER_TEMP/native/memory_faults" "$RUNNER_TEMP"'
       - name: Measure ARM kernel throughput (informational)
         if: runner.arch == 'ARM64'
-        run: |
-          c++ -std=c++20 -O3 -Wall -Wextra -Werror -I native bench/native_kernels.cpp "$RUNNER_TEMP/engine.o" -o "$RUNNER_TEMP/native_kernels"
-          "$RUNNER_TEMP/native_kernels"
+        run: '"$RUNNER_TEMP/native/native_kernels"'
       - name: Build and install the native wheel from the sdist
         env:
           TERESIS_BUILD_MMAP: "1"
+          TERESIS_PARALLEL_BUILD: "1"
           MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: |
           python -m pip install build
@@ -83,7 +112,7 @@ jobs:
           python -m pip install dist/*.whl
       - name: Test the installed native engine
         run: |
-          export TERESIS_AGENT_PROGRAM="$RUNNER_TEMP/teresis-agent"
+          export TERESIS_AGENT_PROGRAM="$RUNNER_TEMP/native/teresis-agent"
           extension=$(python -c 'import teresis; import teresis._mmap_native as native; print(native.__file__)')
           if [ "$RUNNER_OS" = macOS ]; then
             test "$(lipo -archs "$extension")" = arm64
@@ -93,6 +122,8 @@ jobs:
           python -W error::ResourceWarning -m unittest discover -s tests -p 'test_agent*.py' -v
 
   package:
+    needs: changes
+    if: ${{ needs.changes.outputs.python != 'skip' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -132,6 +163,8 @@ jobs:
             TERESIS_APP=/tmp/release/teresis.pyz node scripts/check_studio.mjs
 
   site:
+    needs: changes
+    if: ${{ needs.changes.outputs.site != 'skip' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

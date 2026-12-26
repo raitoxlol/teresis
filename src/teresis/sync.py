@@ -1,4 +1,4 @@
-"""Encrypted multi-machine sync (`teresis sync`), standard library only.
+"""Encrypted multi-machine sync (`teresis sync`) with optional ChaCha20 acceleration.
 
 A bundle is a single JSON file: PBKDF2-HMAC-SHA256 derives an encryption key and a MAC key
 from a passphrase, ChaCha20 (IETF 96-bit nonce) encrypts the JSONL payload, and
@@ -83,6 +83,32 @@ def chacha20_xor(key: bytes, nonce: bytes, data: bytes) -> bytes:
         raise ValueError("chacha20 needs a 32-byte key")
     if len(nonce) != 12:
         raise ValueError("chacha20 needs a 12-byte nonce")
+    # The library can carry into the next nonce word after 2**32 blocks.
+    # Keep the original counter semantics beyond that point.
+    if len(data) <= (1 << 32) * 64:
+        result = _chacha20_native(key, nonce, data)
+        if result is not None:
+            return result
+    return _chacha20_python(key, nonce, data)
+
+
+def _chacha20_native(key: bytes, nonce: bytes, data: bytes) -> bytes | None:
+    try:
+        from cryptography.exceptions import UnsupportedAlgorithm
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
+    except ImportError:
+        return None
+
+    # Supply the same final four state words as the Python implementation:
+    # little-endian counter zero followed by all 96 bits of the bundle nonce.
+    try:
+        stream = Cipher(algorithms.ChaCha20(key, bytes(4) + nonce), mode=None).encryptor()
+    except UnsupportedAlgorithm:
+        return None
+    return stream.update(data) + stream.finalize()
+
+
+def _chacha20_python(key: bytes, nonce: bytes, data: bytes) -> bytes:
     const = struct.unpack("<4I", b"expand 32-byte k")
     key_words = struct.unpack("<8I", key)
     nonce_words = struct.unpack("<3I", nonce)

@@ -5,10 +5,26 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from teresis import MemoryStore
+from teresis import MemoryStore, consolidation
 
 
 class IdleConsolidationTests(unittest.TestCase):
+    def test_expand_preserves_anchor_ids_visibility_and_tie_order(self):
+        with MemoryStore(":memory:", embedder=None, reranker=None) as s:
+            anchor = "a\0visible"
+            for mid in (anchor, "a", "z", "b", "hidden-peer"):
+                s.remember(f"Record {mid!r}", _capture_id=mid, kind="episode" if mid == "a" else "fact")
+            with s.transaction() as c:
+                c.executemany("INSERT INTO consolidation_links VALUES (?, ?, 'bridge', 1)",
+                              [(anchor, "b"), (anchor, "z"), ("a", "hidden-peer")])
+            head = [s.get(anchor), s.get("a")]
+            for mem in head:
+                mem.score = 1.0
+            result = consolidation.expand(s, head, "m.kind=?", ["fact"], True)
+            # Filtered seeds stay in the input ranking but cannot expand.
+            self.assertEqual([m.id for m in result], [anchor, "a", "z", "b"])
+            self.assertEqual(result[2].why["consolidation"]["anchor"], anchor)
+
     def test_qualified_exception_is_not_flagged_in_either_order(self):
         general = "We use Postgres for analytics."
         exception = "We do not use Postgres for analytics on staging."

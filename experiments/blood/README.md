@@ -319,10 +319,30 @@ python3 verify_server.py          # needs search_reference too, from Search abov
 shared.blood holds the rules, tool list and texts of shared.h. It is generated:
 run build_shared.py after scripts/build_agent_guard.py changes.
 
-All seven tools answer as the C++ does. writer.blood holds the journal and
+The tools answer as the C++ does. writer.blood holds the journal and
 check.blood refuses a command before anything changes. Like the C++, a running
-server does not reopen a file another process compacted. compact is not
-supported yet.
+server does not reopen a file another process compacted. Restart those sessions.
+
+### Compact a journal
+
+Use a backup and test on a disposable copy first. Compaction permanently retires
+old revisions. The experimental source build accepts the same command as C++.
+
+```sh
+./teresis-agent compact --db example.agent --keep-revisions 100
+```
+
+Blood holds the writer lock, replays the whole journal, stages and checks the
+replacement in the same directory, removes the derived index, then renames and
+syncs the directory. It needs memory for both histories during verification.
+An interrupted process can leave a private `.compact.*` file beside the journal.
+Keep those files as private as the original. An error after replacement can
+mean the directory sync failed. Reopen the journal before retrying.
+
+With the C++ objects, `store_reference`, `agent_reference`, `teresis-agent` and
+`write_shim.so` built as above, run `python3 verify_compact.py` in this folder.
+It checks disposable histories against C++ and simulates process interruptions
+and I/O failures. It does not simulate loss of power.
 
 Differences from the C++ program:
 
@@ -438,8 +458,8 @@ python3 verify_image_write.py --plant   # rebuilds teresis-agent; run in a copy
 ## Opt-in download
 
 `teresis-agent-blood` is an experimental MCP agent that reads and writes the
-same `.agent` journals as `teresis-agent`. It has no `compact`. The published
-`blood-v0.8.5` build has no `--models` either.
+same `.agent` journals as `teresis-agent`. The published `blood-v0.8.5` build
+lacks both `compact` and `--models`. The commands above require a source build.
 Reopening a large journal is much slower than C++: 118 ms against 5.9 ms at
 100,000 records. See [BENCHMARKS.md](BENCHMARKS.md).
 The C++ `teresis-agent` remains the default. To switch back, set your MCP

@@ -1,3 +1,5 @@
+import os
+
 from setuptools import setup
 
 from _build_backend import build_mmap
@@ -5,7 +7,11 @@ from _build_backend import build_mmap
 
 extensions = []
 if build_mmap():
-    from pybind11.setup_helpers import Pybind11Extension
+    from pybind11.setup_helpers import ParallelCompile, Pybind11Extension
+
+    # Only opt in on dedicated CI runners. Leave local builds unchanged.
+    if os.environ.get("TERESIS_PARALLEL_BUILD") == "1":
+        ParallelCompile(default=3).install()
 
     extensions.append(Pybind11Extension(
         "teresis._mmap_native",

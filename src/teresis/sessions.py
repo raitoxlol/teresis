@@ -285,12 +285,16 @@ def _codex_message(obj: dict, state: dict) -> dict | None:
 _READERS = {"claude-code": _claude_message, "codex": _codex_message}
 
 
-def _parse_file(path: Path, harness: str, offset: int):
-    """Stream messages after byte ``offset``. Returns (messages, state, consumed_bytes).
+def _parse_file(path: Path, harness: str, offset: int, digest=None):
+    """Stream messages after byte ``offset``. Returns (messages, state, consumed_bytes, stamp).
 
     Lines are consumed one at a time; an incomplete or invalid-JSON final line is left for a
     later sync. ``state`` carries session_id/cwd seen on the parsed lines.
     """
+    # Extend the verified prefix with exactly the bytes we consume, including
+    # skipped malformed lines but excluding a tail that needs another try.
+    if digest is None:
+        digest = _file_digest(path, offset) if offset else hashlib.sha256()
     state: dict = {}
     messages = []
     read = _READERS[harness]
@@ -309,8 +313,8 @@ def _parse_file(path: Path, harness: str, offset: int):
             except (ValueError, UnicodeDecodeError):
                 if last:  # invalid JSON at EOF: retry it on the next sync
                     break
-                consumed = f.tell() - offset
-                continue
+                obj = None
+            digest.update(raw)
             consumed = f.tell() - offset
             if isinstance(obj, dict):
                 state["valid"] = True  # older rollouts can start with an untyped header
@@ -323,7 +327,7 @@ def _parse_file(path: Path, harness: str, offset: int):
                     messages.append(m)
             if last:
                 break
-    return messages, state, consumed
+    return messages, state, consumed, digest.digest()
 
 
 def _roots(home, harness):
@@ -375,7 +379,7 @@ def _can_adopt(row, home, path):
                                  for root in _roots(home, row["harness"]))
 
 
-def _file_stamp(path, offset):
+def _file_digest(path, offset):
     """Growth can include earlier edits. Verify the entire indexed prefix."""
     digest = hashlib.sha256()
     with open(path, "rb") as f:
@@ -385,7 +389,11 @@ def _file_stamp(path, offset):
                 break
             digest.update(chunk)
             offset -= len(chunk)
-    return digest.digest()
+    return digest
+
+
+def _file_stamp(path, offset):
+    return _file_digest(path, offset).digest()
 
 
 def _forget_boundary(conn, row, path, size):
@@ -408,21 +416,24 @@ def _index_file(conn, home: Path, harness: str, path: Path, size: int, mtime: fl
     row = conn.execute("SELECT * FROM past_sessions WHERE harness=? AND path=? AND offset!=0"
                        " ORDER BY size DESC LIMIT 1", (harness, str(path))).fetchone()
     offset = 0
+    prefix = None
     if row:
         if row["stamp"] is not None and row["size"] == size and row["mtime"] == mtime:
             stat["sessions"] = 1
             return stat
-        if (size > row["size"] >= row["offset"] > 0 and row["stamp"] is not None
-                and _file_stamp(path, row["offset"]) == row["stamp"]):
-            offset = row["offset"]
-    messages, state, consumed = _parse_file(path, harness, offset)
+        if size > row["size"] >= row["offset"] > 0 and row["stamp"] is not None:
+            candidate = _file_digest(path, row["offset"])
+            if candidate.digest() == row["stamp"]:
+                offset = row["offset"]
+                prefix = candidate
+    messages, state, consumed, stamp = _parse_file(path, harness, offset, prefix)
     if size == 0:
         if row:
             _discard(conn, row)
         return stat
     if offset and state.get("session_id", row["session_id"]) != row["session_id"]:
         offset = 0
-        messages, state, consumed = _parse_file(path, harness, offset)
+        messages, state, consumed, stamp = _parse_file(path, harness, offset)
     if not offset:
         if not state.get("valid"):
             raise ValueError("no complete transcript records")
@@ -440,13 +451,13 @@ def _index_file(conn, home: Path, harness: str, path: Path, size: int, mtime: fl
                 conn.execute("UPDATE past_sessions SET path=? WHERE id=?", (str(path), row["id"]))
         if row and row["forgotten"] is not None:
             offset = _forget_boundary(conn, row, path, size)
-            messages, state, consumed = _parse_file(path, harness, offset)
+            messages, state, consumed, stamp = _parse_file(path, harness, offset)
         if row:
             stat["messages_added"] = _reconcile(conn, row, path, messages)
             if state.get("cwd"):
                 conn.execute("UPDATE past_sessions SET project=? WHERE id=?", (state["cwd"], row["id"]))
             conn.execute("UPDATE past_sessions SET offset=?, size=?, mtime=?, stamp=? WHERE id=?",
-                         (offset + consumed, size, mtime, _file_stamp(path, offset + consumed), row["id"]))
+                         (offset + consumed, size, mtime, stamp, row["id"]))
             stat["sessions"] = 1
             return stat
     if not consumed:
@@ -464,7 +475,7 @@ def _index_file(conn, home: Path, harness: str, path: Path, size: int, mtime: fl
     added = _add_messages(conn, row_id, messages)
     first_at, last_at = _at_bounds(messages)
     _bump_session(conn, row_id, "size=?, mtime=?, offset=?, stamp=?",
-                  (size, mtime, offset + consumed, _file_stamp(path, offset + consumed)),
+                  (size, mtime, offset + consumed, stamp),
                   added, first_at, last_at)
     stat["messages_added"], stat["sessions"] = added, 1
     return stat
@@ -687,7 +698,8 @@ def _index_hermes(conn, home: Path, db_path: Path) -> dict:
     indexed = {r["session_id"]: r for r in conn.execute(
         "SELECT * FROM past_sessions WHERE harness='hermes'")}
     try:
-        src = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+        resolved_db = db_path.resolve()
+        src = sqlite3.connect(f"{resolved_db.as_uri()}?mode=ro", uri=True)
         try:
             forgotten = {r[0] for r in conn.execute("SELECT uid_key FROM past_forgotten_uids")}
             present, changed, recovered = _hermes_snapshot(conn, src, indexed, db_path, forgotten, home)
@@ -699,9 +711,15 @@ def _index_hermes(conn, home: Path, db_path: Path) -> dict:
 
     if recovered:
         conn.executemany("INSERT OR IGNORE INTO past_forgotten_uids VALUES(?)", ((key,) for key in recovered))
+    # Sessions share profile paths. Recheck aliases on each database scan.
+    same_db = {str(db_path): True}
     for sid, row in indexed.items():
-        if (row["offset"] and sid not in present and row["messages"]
-                and (row["path"] == str(db_path) or _source_path(Path(row["path"])) == _source_path(db_path))):
+        if not row["offset"] or sid in present or not row["messages"]:
+            continue
+        path = row["path"]
+        if path not in same_db:
+            same_db[path] = _source_path(Path(path)) == resolved_db
+        if same_db[path]:
             _discard(conn, row)
     for sid, (meta, tail, size, stamp, rebuild, kept, floor, boundary) in changed.items():
         row = indexed.get(sid)

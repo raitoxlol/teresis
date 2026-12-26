@@ -124,6 +124,14 @@ def smoke(program, reference, version, folder):
         if db.read_bytes() != before:
             raise SystemExit("Reading changed the journal")
         journals.append(before)
+        # Each engine must also be able to compact the other's replacement.
+        for compacting in first, second:
+            report = run(compacting, "compact", "--db", str(db), "--keep-revisions", "2")
+            if json.loads(report) != {"oldest_revision": 3}:
+                raise SystemExit(f"Unexpected retention boundary from {compacting.name}")
+            for reader in first, second:
+                if results(reader, *steps) != replies[-1][2]:
+                    raise SystemExit(f"{reader.name} changed answers after {compacting.name} compacted")
     found = replies[0][2]
     if (replies[0] != replies[1] or journals[0] != journals[1] or found != replies[0][3]
             or found[0].get("protocolVersion") != "2025-03-26"

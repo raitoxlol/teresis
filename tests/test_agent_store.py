@@ -193,6 +193,57 @@ class StoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reused"):
             s.write("save", [Entry("plan", "different")])
 
+    def test_publish_can_invalidate_observations_at_equal_receipt(self):
+        s = self.store
+        source = s.write("source", [Entry("a", "old")]).ids[0]
+        derived = s.write("derived", [Entry("b", "derived", [source])])
+        read = s.observe("read", "reader", ["a", "b"], version=derived.revision)
+        self.assertTrue(s.index())
+        s = self.open()
+        self.assertFalse(s.sync("reader").pending)
+        saved = s.publish("replace", "reader", [Entry("a", "new")], receipt=read.revision)
+        for db in (s, self.open()):
+            state = db.sync("reader")
+            self.assertEqual((state.head, state.receipt), (saved.revision, saved.revision))
+            self.assertEqual([(c.key, c.before, c.now.id) for c in state.pending],
+                             [("b", derived.ids[0], 0)])
+            with self.assertRaisesRegex(ValueError, "pending"):
+                db.observe("partial", "reader", ["a"], version=state.head)
+        ack = s.acknowledge("ack", "reader", version=saved.revision)
+        self.assertFalse(s.sync("reader").pending)
+        with self.assertRaisesRegex(ValueError, "already acknowledged"):
+            s.acknowledge("again", "reader", version=ack.revision)
+        s.verify()
+
+    def test_indexed_observations_survive_partial_reads_and_branch_merge(self):
+        s = self.store
+        first = s.observe("first", "reader", ["missing"], version=0)
+        self.assertTrue(s.index())
+        s = self.open()
+        self.assertEqual(s.sync("reader").receipt, first.revision)
+        with self.assertRaisesRegex(ValueError, "snapshot changed"):
+            s.observe("stale", "reader", ["other"], version=0)
+        with self.assertRaisesRegex(ValueError, "invalid name"):
+            s.observe("long", "reader", ["x" * 4097], version=first.revision)
+        second = s.observe("second", "reader", ["other"], version=first.revision)
+        s.fork("fork", "side")
+        child = self.open("side")
+        child.write("create", [Entry("missing", "present"), Entry("other", "new")])
+        self.assertFalse(s.sync("reader").pending)
+        s.merge("merge", "side")
+        self.assertEqual(s.observe("second", "reader", ["other"], version=first.revision).revision,
+                         second.revision)
+        s.compact(keep_revisions=1)
+        state = self.open().sync("reader")
+        self.assertEqual([c.key for c in state.pending], ["missing", "other"])
+        ack = s.acknowledge("accept", "reader", version=state.head)
+        self.assertTrue(s.index())
+        db = self.open()
+        self.assertFalse(db.sync("reader").pending)
+        db.write("erase", [Entry("missing", erase=True)])
+        self.assertEqual(db.sync("reader").receipt, ack.revision)
+        self.assertEqual([c.key for c in db.sync("reader").pending], ["missing"])
+
     def test_absence_and_unseen_writes(self):
         s = self.store
         v = s.observe("look", "a", ["x"], version=0)
@@ -201,6 +252,42 @@ class StoreTests(unittest.TestCase):
             s.publish("blind", "a", [Entry("y", "yes")], receipt=v.revision)
         s.write("seen", [Entry("x", "new")])
         self.assertEqual(self.open().sync("a").pending[0].before, 0)
+
+    def test_early_views_match_live_scores_and_membership(self):
+        db = self.store
+
+        def snapshot(store, at=0):
+            def scores(hits):
+                return [(h.id, h.score) for h in hits]
+            return (
+                [store.get(key, at=at).id for key in ("a", "b", "derived", "c")],
+                scores(store.search("apple", at=at)),
+                scores(store.recall("apple", at=at)),
+                scores(store.search(vector=[1, 2], at=at)),
+                [(h.key, h.support, h.weight) for h in store.suggest("a", at=at)],
+            )
+
+        seed = db.write("seed", [Entry("a", "apple", vector=[1, 0]), Entry("b", "apples")])
+        claim = db.write("claim", [Entry("derived", "apple pie", [seed.ids[1]], [0, 1])])
+        expected = {claim.revision: snapshot(db)}
+        work = db.work("work", "user", ["a", "b"], version=claim.revision)
+        expected[work.revision] = snapshot(db)
+        fork = db.fork("fork", "side")
+        child = self.open("side")
+        inherited = snapshot(child)
+        child.write("edit", [Entry("b", erase=True), Entry("c", "apple tart", vector=[1, 1])])
+        merged = db.merge("merge", "side")
+        expected[merged.revision] = snapshot(db)
+        self.assertEqual(db.get("derived").id, 0)
+        # Later matches occupy words outside the early view's bitmap.
+        db.write("tail", [Entry(str(i), "apple", vector=[1, 2]) for i in range(150)])
+        self.assertTrue(db.index())
+        for store in (db, self.open()):
+            for rev, state in expected.items():
+                self.assertEqual(snapshot(store, rev), state)
+        self.assertEqual(snapshot(self.open("side"), fork.revision), inherited)
+        self.assertEqual(db.compact(keep_revisions=2), merged.revision)
+        self.assertEqual(snapshot(self.open(), merged.revision), expected[merged.revision])
 
     def test_branch_rewind_and_merge(self):
         s = self.store
@@ -259,6 +346,30 @@ class StoreTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 AgentStore(other)
             self.assertEqual(other.read_bytes(), damaged)
+
+    def test_single_term_ranking_across_views(self):
+        s = self.store
+        old = s.write("seed", [Entry("a", "blue sky"), Entry("b", "blue sea"),
+                               Entry("c", "blue lake")]).revision
+        s.fork("fork", "child")
+        s.checkpoint()
+        s = self.open()
+        s.write("replace", [Entry("a", "green sky"), Entry("d", "blue blue")])
+        child = self.open("child")
+        child.write("edit", [Entry("b", "red sea")])
+
+        def ranked(db, query="blue", **options):
+            return [(h.key, h.score) for h in db.search(query, k=2, **options)]
+
+        # Equal lengths and common terms give a score of 1e-6 for one occurrence.
+        expected = [("d", 1.375e-6), ("b", 1e-6)]
+        self.assertEqual(ranked(s), expected)
+        self.assertEqual(ranked(s, "blue blue red"), expected)
+        self.assertEqual(ranked(s, at=old), [("a", 1e-6), ("b", 1e-6)])
+        self.assertEqual(ranked(child), [("a", 1e-6), ("c", 1e-6)])
+        self.assertEqual(ranked(s, "red"), [])
+        self.assertEqual(ranked(s, ""), [])
+        self.assertEqual([h.key for h in s.search("blue lake", k=2)], ["c", "d"])
 
     def test_checkpointed_prefix_and_live_tail(self):
         first, second = self.store, self.open()

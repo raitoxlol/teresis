@@ -262,6 +262,21 @@ class SyncTests(Base):
         rows = self.s._q("SELECT * FROM past_sessions WHERE harness='codex'")
         self.assertEqual(len(rows), 1)
 
+    def test_append_hashes_verified_prefix_once_and_only_consumed_lines(self):
+        self.sync(only=["codex"])
+        original = self.codex_path.read_bytes()
+        more = b"bad interior line\n" + (codex_msg("user", "fresh tide") + "\n").encode()
+        for tail in (b"incomplete", b"bad final line\n"):
+            with self.subTest(tail=tail):
+                self.codex_path.write_bytes(original + more + tail)
+                with patch.object(sessions, "_file_digest", wraps=sessions._file_digest) as read:
+                    self.sync(only=["codex"])
+                read.assert_called_once_with(self.codex_path, len(original))
+                original += more
+                row = self.s._q("SELECT offset, stamp FROM past_sessions WHERE harness='codex'")[0]
+                self.assertEqual(row["offset"], len(original))
+                self.assertEqual(row["stamp"], hashlib.sha256(original).digest())
+
     def test_one_bad_file_does_not_abort_sync(self):
         self.sync()
         other = self.home / ".claude/projects/-work-ferry-guide/other.jsonl"
@@ -271,10 +286,10 @@ class SyncTests(Base):
             f.write(codex_msg("user", "more about the ferry tide", "2026-01-11T08:05:00Z") + "\n")
         real_reader = sessions._parse_file
 
-        def flaky(path, harness, offset):
+        def flaky(path, harness, offset, digest=None):
             if path == self.codex_path:
                 raise OSError("simulated unreadable transcript")
-            return real_reader(path, harness, offset)
+            return real_reader(path, harness, offset, digest)
 
         from unittest.mock import patch
         with patch.object(sessions, "_parse_file", side_effect=flaky):
@@ -293,10 +308,10 @@ class SyncTests(Base):
         from unittest.mock import patch
         real_reader = sessions._parse_file
 
-        def broken(path, harness, offset):
+        def broken(path, harness, offset, digest=None):
             if path == self.codex_path:
                 raise sqlite3.OperationalError("disk I/O error")
-            return real_reader(path, harness, offset)
+            return real_reader(path, harness, offset, digest)
 
         with patch.object(sessions, "_parse_file", side_effect=broken), \
                 self.assertRaises(sqlite3.OperationalError):
@@ -1323,6 +1338,37 @@ class RetentionTests(Base):
             f.write(codex_msg("user", "avocet") + "\n")
         self.sync()
         self.assertTrue(sessions.search(self.s, "avocet"))
+
+    def test_hermes_rechecks_shared_alias_after_retarget(self):
+        self.sync(only=["hermes"])
+        alias = self.home / "legacy.db"
+        alias.symlink_to(self.home / "offline.db")
+        with self.s.transaction() as conn:
+            conn.execute("UPDATE past_sessions SET path=? WHERE harness='hermes'", (str(alias),))
+        self.edit_hermes("DELETE FROM sessions;")
+        with patch.object(sessions, "_source_path", wraps=sessions._source_path) as resolve:
+            self.sync(only=["hermes"])
+            self.assertEqual([args[0] for args, _ in resolve.call_args_list].count(alias), 1)
+        self.assertTrue(sessions.search(self.s, "puffin"))
+        self.assertTrue(sessions.search(self.s, "rotated"))
+
+        alias.unlink()
+        alias.symlink_to(self.state)
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "puffin"))
+        self.assertFalse(sessions.search(self.s, "rotated"))
+
+    def test_hermes_forget_survives_profile_move(self):
+        self.sync(only=["hermes"])
+        sessions.forget(self.s, session_id="hermes-ferry-002")
+        moved = self.state.parent / "profiles/other/state.db"
+        moved.parent.mkdir(parents=True)
+        self.state = self.state.rename(moved)
+        self.edit_hermes("""INSERT INTO messages(session_id,role,content,timestamp)
+                            VALUES('hermes-ferry-002','user','new oriole',1768000201.0);""")
+        self.sync(only=["hermes"])
+        self.assertFalse(sessions.search(self.s, "puffin"))
+        self.assertTrue(sessions.search(self.s, "oriole"))
 
     def test_hermes_unchanged_profile_move_then_delete(self):
         self.sync()
