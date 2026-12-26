@@ -86,7 +86,8 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.home = Path(self.tmp.name) / "home"
+        # Match sync's resolved paths even when macOS puts TMPDIR under /var.
+        self.home = Path(self.tmp.name).resolve() / "home"
         (self.home / ".claude/projects/-work-ferry-guide").mkdir(parents=True)
         (self.home / ".codex/sessions/2026/01/11").mkdir(parents=True)
         self.claude_path = self.home / ".claude/projects/-work-ferry-guide/claude-ferry-001.jsonl"
