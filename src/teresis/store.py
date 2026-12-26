@@ -2383,9 +2383,16 @@ class MemoryStore:
                     if rm3_ch:
                         channels["rm3"] = rm3_ch
                 else:
-                    # Fallback for active write transactions or huge (>25k visible row) scopes.
+                    # Without statistics SQLite may run MATCH once per visible row.
+                    # Drive from FTS only for short posting lists. A tiny scope
+                    # can otherwise end up visiting every hidden match.
+                    many = self._conn.execute(
+                        "SELECT rowid FROM memories_fts WHERE memories_fts MATCH ? LIMIT 1 OFFSET 16",
+                        (fq,),
+                    ).fetchone()
+                    join = "JOIN" if many else "CROSS JOIN"
                     rows = self._q(
-                        f"SELECT m.id, m.rowid, m.content, m.tags, m.key FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
+                        f"SELECT m.id, m.rowid, m.content, m.tags, m.key FROM memories_fts f {join} memories m ON m.rowid=f.rowid "
                         f"WHERE memories_fts MATCH ? AND {base_where} ORDER BY m.rowid",
                         [fq, *base_params],
                     )
