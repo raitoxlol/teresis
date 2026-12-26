@@ -148,6 +148,8 @@ int main() {
         auto initial = db.resolve_many("main", "ops", {"a", "partial", "ready", "b"}, {"on"});
         auto same = db.refresh("main", initial);
         assert(!same.changed(1) && !same.value(1) && same.value(2) == wide);
+        assert(initial.changed(2) && !same.changed(2));
+        assert(same.value(2)->data() == initial.value(2)->data());
         db.commit({"write", "add", "main", "", "", 0, {Entry{keys.back(), "done", {}, {}, false}}});
         auto added = db.refresh("main", same);
         assert(added.changed(1) && !added.value(1) && !added.changed(2) && !added.changed(3));

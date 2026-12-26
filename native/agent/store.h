@@ -105,29 +105,34 @@ class RelationBatch {
     std::shared_ptr<const Query> query_;
     Revision revision_ = 0;
     std::optional<Revision> since_;
-    std::vector<Id> live_;
-    // Rows delimit slices in owned buffers. No pointer into the journal
-    // survives. Names cannot contain NUL, so it separates missing keys.
-    // A value is never empty, so equal endpoints mean no answer.
-    std::string absent_, values_;
-    std::vector<Row> rows_;
+    struct Results {
+        std::vector<Id> live;
+        // Rows delimit slices in owned buffers. No pointer into the journal
+        // survives. Names cannot contain NUL, so it separates missing keys.
+        // A value is never empty, so equal endpoints mean no answer.
+        std::string absent, values;
+        std::vector<Row> rows;
+    };
+    std::shared_ptr<const Results> results_;
+    bool unchanged_ = false;
     RelationBatch() = default;
 public:
     Revision revision() const { return revision_; }
     std::optional<Revision> since() const { return since_; }
-    std::size_t size() const { return rows_.size(); }
+    std::size_t size() const { return results_->rows.size(); }
     const std::string& subject(std::size_t i) const & { return query_->subjects.at(i); }
     const std::string& subject(std::size_t) const && = delete;
     std::optional<std::string_view> value(std::size_t i) const & {
-        const auto end = rows_.at(i).value_end;
-        const auto begin = i ? rows_[i-1].value_end : 0;
+        const auto end = results_->rows.at(i).value_end;
+        const auto begin = i ? results_->rows[i-1].value_end : 0;
         if (begin == end) return {};
-        return std::string_view(values_).substr(begin, end-begin);
+        return std::string_view(results_->values).substr(begin, end-begin);
     }
     std::optional<std::string_view> value(std::size_t) const && = delete;
-    bool changed(std::size_t i) const { return rows_.at(i).changed; }
+    bool unchanged() const { return unchanged_; }
+    bool changed(std::size_t i) const { return results_->rows.at(i).changed && !unchanged_; }
     const char* status(std::size_t i) const {
-        const auto& row = rows_.at(i);
+        const auto& row = results_->rows.at(i);
         return value(i) ? "resolved" : row.conflict ? "conflict" : "missing";
     }
 };
