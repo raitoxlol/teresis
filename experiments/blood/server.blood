@@ -118,7 +118,7 @@ fn sync(served: Served, memory: Memory) -> Json {
 fn best(served: Served, memory: Memory, query: [u8], k: u64) -> Result<Vec<Hit>, str> needs { Clib, Tanh, std.tasks.Tasks } {
     let s = held_bytes(memory.log.mapping, memory.log.map.view_of(), memory.log.data.view_of())
     let state = memory.log.state
-    let seen = view(memory.corpus, state, served_branch(served, state))
+    let seen = memory.latest.seen
     if served.models.is_empty() { return .Ok(expanded(s, state, memory.corpus, seen, query, k, served.locale)) }
     let packed = Query { bytes: [], norm: 0.0 }
     // A model that cannot read the question would shuffle good word matches.
@@ -209,7 +209,7 @@ fn suggestions(served: Served, memory: Memory, key: [u8]) -> Json {
     let s = held_bytes(memory.log.mapping, memory.log.map.view_of(), memory.log.data.view_of())
     let state = memory.log.state
     let b = served_branch(served, state)
-    let seen = holding(state, b)
+    let seen = memory.latest.seen
     let items: Vec<Json> = []
     for found in suggested(s, state, memory.work, seen, b, memory.log.revision, key, 5) {
         let item = object()
@@ -289,6 +289,7 @@ fn call(served: Served, mut memory: Memory, name: [u8], args: Json) -> Outcome n
                 let failed = reading(mut memory)
                 if !failed.is_empty() { return .Broken(failed) }
                 reindex(mut memory, served.locale)
+                refresh(memory.corpus, memory.log.state, served_branch(served, memory.log.state), mut memory.latest)
                 return .Data(suggestions(served, memory, key.view_of()))
             }
         }
@@ -300,6 +301,7 @@ fn call(served: Served, mut memory: Memory, name: [u8], args: Json) -> Outcome n
                 let failed = reading(mut memory)
                 if !failed.is_empty() { return .Broken(failed) }
                 reindex(mut memory, served.locale)
+                refresh(memory.corpus, memory.log.state, served_branch(served, memory.log.state), mut memory.latest)
                 if !served.models.is_empty() && !revector(mut memory) { return .Broken("damaged agent journal") }
                 let context = is_text(name, "memory_context")
                 match move best(served, memory, query.view_of(), if context { 100 } else { 5 }) {

@@ -315,10 +315,10 @@ fn visible_count(corpus: Corpus, seen: View, term: u64) -> u64 {
 // How many visible records hold any spelling of a stem.
 fn document_count(corpus: Corpus, seen: View, stem: [u8]) -> u64 {
     let spelled = spellings_of(corpus, stem)
+    if spelled.is_empty() { return 0 }
     // A record is listed once per spelling, so one spelling needs no marks.
     if spelled.len() == 1 { return visible_count(corpus, seen, spelled[0]) }
-    let marks: Vec<u64> = []
-    for _word in 0..seen.bits.len() { marks.push(0) }
+    let marks = Vec.filled(seen.bits.len(), 0u64)
     let s = corpus.held.view_of()
     for term in spelled {
         if term < corpus.base_terms {
@@ -368,7 +368,7 @@ fn idf(total: u64, found: f64) -> f64 needs { Clib } {
 
 // A score kept as a float, in Hit's order: higher first, then the older record.
 fn positive(scores: Vec<f32>, touched: Vec<u64>) -> Vec<Hit> {
-    let hits: Vec<Hit> = []
+    let hits: Vec<Hit> = Vec.with_capacity(touched.len())
     for doc in touched {
         if scores[doc] > 0.0 { hits.push(Hit { doc, score: scores[doc].to_f64() }) }
     }
@@ -456,14 +456,8 @@ fn expanded(s: [u8], state: State, corpus: Corpus, seen: View, query: [u8], k: u
         }
     }
     let n = corpus.lengths.len()
-    let scores: Vec<f32> = []
-    let extra: Vec<f32> = []
-    let sums: Vec<u64> = []
-    for _i in 0..n {
-        scores.push(0.0)
-        extra.push(0.0)
-        sums.push(0)
-    }
+    let scores = Vec.filled(n, 0.0f32)
+    let sums = Vec.filled(n, 0u64)
     let touched: Vec<u64> = []
     let holders: Vec<u64> = []
     for i in platform_stem_order(names.view_of()) {
@@ -559,6 +553,7 @@ fn expanded(s: [u8], state: State, corpus: Corpus, seen: View, query: [u8], k: u
         else if a.weight < b.weight { Ordering.Greater }
         else { b.term.view_of().cmp(a.term.view_of()) }
     }
+    let extra = Vec.filled(if expansion.is_empty() { 0u64 } else { n }, 0.0f32)
     let found: Vec<u64> = []
     for i in 0..std.num.min(10u64, expansion.len()) {
         gather(corpus, seen, expansion[i].term.view_of(), mut sums, mut holders)

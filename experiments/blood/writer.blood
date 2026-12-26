@@ -16,10 +16,10 @@ struct WriteCommand {
 
 // The journal and what is built from it. broken stays set. vectors are read only
 // when the server searches by meaning.
-linear struct Memory { log: Journal, corpus: Corpus, work: Work, vectors: Vectors, broken: bool }
+linear struct Memory { log: Journal, corpus: Corpus, work: Work, vectors: Vectors, latest: Latest, broken: bool }
 
 fn close_memory(move memory: Memory) needs { std.os.Libc } {
-    let Memory { log, corpus, work: _work, vectors: _vectors, broken: _broken } = move memory
+    let Memory { log, corpus, work: _work, vectors: _vectors, latest: _latest, broken: _broken } = move memory
     close_corpus(move corpus)
     done_with(move log)
 }
@@ -218,7 +218,7 @@ fn open_memory(path: [u8], locale: u64) -> Result<Memory, str> needs { Clib, std
             lock(fd, 8)?
             save_image(path, fd, held_bytes(log.mapping, log.map.view_of(), log.data.view_of()), log.end, log.revision, log.state, corpus, locale)
             let work = history(held_bytes(log.mapping, log.map.view_of(), log.data.view_of()), log.state)
-            return .Ok(Memory { log, corpus, work, vectors: no_vectors(), broken: false })
+            return .Ok(Memory { log, corpus, work, vectors: no_vectors(), latest: no_view(), broken: false })
         } catch {
             std.os.Errno { code } => return .Err(system_error(code)),
             std.Malformed { .. } => return .Err("cannot open the journal"),

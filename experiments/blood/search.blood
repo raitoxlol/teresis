@@ -401,10 +401,8 @@ fn extend_vectors(s: [u8], state: State, mut vectors: Vectors) needs { Clib } fa
 struct View { live: Vec<bool>, bits: Vec<u64>, stats: Stats, held: Vec<u64> }
 
 fn seeing(corpus: Corpus, state: State, move live: Vec<bool>) -> View {
-    let held: Vec<u64> = []
-    for _slot in 0..state.names.len() { held.push(0) }
-    let bits: Vec<u64> = []
-    for _word in 0..live.len() / 64 + 1 { bits.push(0) }
+    let held = Vec.filled(state.names.len(), 0u64)
+    let bits = Vec.filled(live.len() / 64 + 1, 0u64)
     for doc in 0..live.len() {
         if live[doc] {
             held[state.owners[doc]] = doc + 1
@@ -414,36 +412,67 @@ fn seeing(corpus: Corpus, state: State, move live: Vec<bool>) -> View {
     View { stats: measure(corpus, live.view_of()), live, bits, held }
 }
 
-// Only what each key shows now, which is all that suggest asks of the latest
-// view: it costs the keys, not the records.
-fn holding(state: State, b: u64) -> View {
-    let held: Vec<u64> = Vec.with_capacity(state.names.len())
-    for slot in 0..state.names.len() { held.push(visible(state, b, slot)) }
-    View { live: [], bits: [], stats: Stats { count: 0, length: 0 }, held }
-}
-
 // seeing over what a branch has live now, in one pass over the records.
 fn view(corpus: Corpus, state: State, b: u64) -> View {
     let docs = corpus.lengths.len()
-    let held: Vec<u64> = Vec.with_capacity(state.names.len())
-    for _slot in 0..state.names.len() { held.push(0) }
-    let bits: Vec<u64> = Vec.with_capacity(docs / 64 + 1)
-    for _word in 0..docs / 64 + 1 { bits.push(0) }
-    let live: Vec<bool> = Vec.with_capacity(docs)
+    let held = growing_rows(state.names.len(), 0u64)
+    let bits = growing_rows(docs / 64 + 1, 0u64)
+    let live = growing_rows(docs, false)
     let stats = Stats { count: 0, length: 0 }
     let set = std.num.min(docs, state.branches[b].live.len())
     for doc in 0..set {
         let shown = state.branches[b].live[doc]
-        live.push(shown)
         if shown {
+            live[doc] = true
             held[state.owners[doc]] = doc + 1
             bits[(doc + 1) / 64] |= 1u64 << ((doc + 1) % 64).to_u32()
             stats.count += 1
             stats.length += corpus.lengths[doc]
         }
     }
-    for _doc in set..docs { live.push(false) }
     View { live, bits, stats, held }
+}
+
+// A server follows one append-only journal. Between searches, the branch's
+// log names every record that may have appeared or disappeared, including
+// dependents retired by a change in another process.
+struct Latest { branch: u64, rows: u64, seen: View }
+
+fn no_view() -> Latest {
+    Latest { branch: std.u64.MAX, rows: 0, seen: View { live: [], bits: [], stats: Stats { count: 0, length: 0 }, held: [] } }
+}
+
+fn refresh(corpus: Corpus, state: State, b: u64, mut latest: Latest) {
+    let end = state.history[b].len()
+    if latest.branch != b {
+        latest.seen = view(corpus, state, b)
+        latest.branch = b
+        latest.rows = end
+        return
+    }
+    let docs = corpus.lengths.len()
+    while latest.seen.live.len() < docs { latest.seen.live.push(false) }
+    while latest.seen.bits.len() <= docs / 64 { latest.seen.bits.push(0) }
+    while latest.seen.held.len() < state.names.len() { latest.seen.held.push(0) }
+    for r in latest.rows..end {
+        for n in state.history[b][r].toggled {
+            let doc = n - 1
+            let shown = alive(state, b, n)
+            if latest.seen.live[doc] == shown { continue }
+            latest.seen.live[doc] = shown
+            latest.seen.bits[n / 64] ^= 1u64 << (n % 64).to_u32()
+            let slot = state.owners[doc]
+            latest.seen.held[slot] = visible(state, b, slot)
+            if shown {
+                latest.seen.stats.count += 1
+                latest.seen.stats.length += corpus.lengths[doc]
+            } else {
+                latest.seen.stats.count -= 1
+                latest.seen.stats.length -= corpus.lengths[doc]
+            }
+        }
+    }
+    latest.rows = end
 }
 
 fn measure(corpus: Corpus, live: [bool]) -> Stats {
