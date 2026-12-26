@@ -293,11 +293,45 @@ class MmapStoreTests(unittest.TestCase):
                 with self.subTest(query=query):
                     self.assertEqual([hit.id for hit in store.hybrid(query)], [target])
 
+    def test_first_text_reads_after_replay_match_live_scores(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        def scores(store):
+            return [[(h.id, h.score) for h in store.hybrid("worker route", include_stale=stale)]
+                    for stale in (False, True)]
+
+        with MmapStore(self.path) as writer:
+            writer.add("worker worker primary", key="host")
+            writer.add("worker backup")
+            writer.checkpoint()
+            source = writer.add("worker route backup", [[1, 0]], key="host")
+            goal = writer.derive("route " * 90, [source])
+            with MmapStore(self.path, read_only=True) as reader:
+                self.assertEqual(reader.search([[1, 0]])[0].id, source)
+                latest = writer.add("worker route final", key="host")
+                self.assertEqual(reader.lookup("host"), latest)
+                self.assertEqual(reader.pending().goals, [(goal, goal)])
+                expected = scores(writer)
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    self.assertEqual(list(pool.map(scores, [reader] * 8)), [expected] * 8)
+                writer.add("worker route extra")
+                self.assertEqual(scores(reader), scores(writer))
+            expected = scores(writer)
+            goals = writer.focus("primary").goals
+        with MmapStore(self.path, read_only=True) as reader:
+            self.assertEqual(reader.focus("primary").goals, goals)
+        with MmapStore(self.path) as writer:
+            writer.checkpoint()
+        with MmapStore(self.path, read_only=True) as reader:
+            self.assertEqual(scores(reader), expected)
+
     def test_reject_corrupt_committed_payload(self):
         with MmapStore(self.path) as store:
             store.add("replace this byte")
         blob = self.path.read_bytes()
         self.path.write_bytes(blob.replace(b"replace", b"Replace"))
+        with self.assertRaisesRegex(RuntimeError, "invalid committed"):
+            MmapStore(self.path, read_only=True)
         with self.assertRaisesRegex(RuntimeError, "invalid committed"):
             MmapStore(self.path)
 
