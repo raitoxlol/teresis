@@ -103,11 +103,6 @@ def scope_filter(store: MemoryStore, scope: str | Sequence[str] | None,
     where, params = store._scope_filter(scope, False)
     if allowed is None:
         return where, params
-    return _allowed_scopes(store, where, params, allowed)
-
-
-def _allowed_scopes(store: MemoryStore, where: str, params: Sequence[Any],
-                    allowed: Callable[[str], bool]) -> tuple[str, list[str]]:
     scopes = store._q(f"SELECT DISTINCT m.scope FROM memories m WHERE {where}", params)
     return "m.scope IN (SELECT value FROM json_each(?))", [json.dumps([r[0] for r in scopes if allowed(r[0])])]
 
@@ -124,7 +119,7 @@ def _active_rows(store: MemoryStore, *, include_episodes: bool,
         fields = "content, key, tags, importance, pinned"
         active += f" AND {_REVIEW_SQL}"
     if allowed is not None:
-        where, scopes = _allowed_scopes(store, active, params, allowed)
+        where, scopes = scope_filter(store, None, allowed)
         active += f" AND {where}"
         params.extend(scopes)
     return now, store._q(
