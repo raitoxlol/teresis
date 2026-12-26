@@ -7,10 +7,12 @@ import re
 import sqlite3
 from contextlib import closing
 from heapq import nlargest
+from itertools import islice
 from pathlib import Path
 
 from . import extract, secrets
 from .memory import Memory
+from .schema import _CONTEXT_KIND
 from .text import term_set, tokens
 
 NATIVE = "hermes:native-dialogue"
@@ -252,19 +254,27 @@ class NativeDialogue:
                         refs_sql += (" AND (r.native_id IN (SELECT value FROM json_each(?))"
                                      " OR r.native_uid IN (SELECT value FROM json_each(?)))")
                         refs_params.extend([json.dumps(ids), json.dumps(uids)])
-                # Ranking breaks ties by memory ID, so the cursor needs no sort.
+                if not query:
+                    # Browse order depends only on the pointers. Apply the limit after
+                    # validation so a withdrawn original never consumes a result slot.
+                    if chronological:
+                        refs_sql += " ORDER BY m.created_at DESC, m.id DESC"
+                    else:
+                        # register() binds only episodes. Match the prefix of ix_mem_browse.
+                        refs_sql += (f" AND {_CONTEXT_KIND}=0"
+                                     " ORDER BY m.pinned DESC, m.importance DESC, m.updated_at DESC, m.id DESC")
                 cursor = store_db.execute(refs_sql, refs_params)
-                hits = self._resolve_batches(db, sql, args, terms, cursor)
-                if query:
-                    return nlargest(limit, hits, key=lambda m: (m.score or 0, m.created_at, m.id))
-                if chronological:
-                    return nlargest(limit, hits, key=lambda m: (m.created_at, m.id))
-                return nlargest(limit, hits, key=lambda m: (m.pinned, m.importance, m.updated_at, m.id))
+                hits = self._resolve_batches(db, sql, args, terms, cursor, first_batch=None if query else limit)
+                if not query:
+                    return list(islice(hits, max(0, limit)))
+                return nlargest(limit, hits, key=lambda m: (m.score or 0, m.created_at, m.id))
         except sqlite3.Error:
             return []
 
-    def _resolve_batches(self, db, sql, args, terms, cursor):
-        while refs := cursor.fetchmany(_REF_BATCH):
+    def _resolve_batches(self, db, sql, args, terms, cursor, *, first_batch=None):
+        batch = min(first_batch or _REF_BATCH, _REF_BATCH)
+        while refs := cursor.fetchmany(batch):
+            batch = _REF_BATCH
             native_ids = list({r["native_id"] for r in refs})
             native_uids = list({r["native_uid"] for r in refs if r["native_uid"] is not None})
             by_id = {}

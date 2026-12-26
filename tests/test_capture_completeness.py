@@ -500,6 +500,54 @@ class CaptureTests(unittest.TestCase):
         hits = self.call(self.p, "memory_recall", query="amber 731", kinds=["fact"])["memories"]
         self.assertEqual([m["id"] for m in hits], [fact["id"]])
 
+    def test_native_browse_stops_after_valid_results_and_refills_after_rewind(self):
+        path = self.native_messages([("user", DETAIL), ("assistant", REPLY)])
+        self.turn(DETAIL, REPLY)
+        store = self.p._store
+        with store.transaction() as db:
+            db.execute("UPDATE memories SET created_at=100, updated_at=100, importance=0.2")
+        high, low = sorted(m["id"] for m in store.export())[::-1]
+
+        def first(**window):
+            return store.recall(scope=self.p._scope, k=1, touch=False, **window)[0]
+
+        reader = store.native_dialogue.connect()
+        statements = []
+        reader.set_trace_callback(statements.append)
+        with patch.object(store.native_dialogue, "connect", return_value=reader):
+            top = first()
+        self.assertEqual(top.id, high)
+        other = 3 - top.meta["message_id"]
+        reads = [sql for sql in statements if "content FROM messages" in sql]
+        self.assertEqual(len(reads), 1)
+        self.assertNotIn(f"msg-{other}", reads[0])
+        with store.transaction() as db:
+            db.execute("UPDATE memories SET pinned=1 WHERE id=?", [low])
+        self.assertEqual(first().id, low)
+        self.assertEqual(first(since=1).id, high)
+        self.p.on_session_switch("next")
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE messages SET active=0 WHERE id=?", [other])
+            db.execute("UPDATE messages SET id=42 WHERE active=1")
+        self.assertEqual(first().id, high)
+        self.assertEqual(first().id, high)
+
+    def test_native_browse_fails_closed_across_profiles_lock_and_drop(self):
+        path = self.native_messages([("user", DETAIL), ("assistant", REPLY)])
+        self.turn(DETAIL, REPLY)
+        other = self.provider("other")
+        self.native_messages([("user", DETAIL), ("assistant", REPLY)], profile="other")
+        browse = self.p._store.recall
+        self.assertEqual(len(browse(touch=False)), 2)
+        self.assertEqual(other._store.recall(touch=False), [])
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("BEGIN EXCLUSIVE")
+            self.assertEqual(browse(touch=False), [])
+        self.assertEqual(len(browse(touch=False)), 2)
+        path.unlink()
+        self.assertEqual(browse(touch=False), [])
+        self.assertFalse(path.exists())
+
     def test_sparse_native_search_follows_uid_on_one_snapshot(self):
         path = self.native_messages([("user", DETAIL)])
         self.turn(DETAIL, REPLY)
