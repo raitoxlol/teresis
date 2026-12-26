@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
+from collections.abc import Iterable
 from functools import lru_cache
 
 _WORD = re.compile(r"[\w][\w'’.-]*[\w]|[\w]", re.UNICODE)
@@ -27,7 +28,7 @@ STOPWORDS = frozenset(
 
 
 def normalize(text: str) -> str:
-    """Canonical form used for exact-duplicate detection."""
+    """Words for search and the stored index. Distinct claims can share this form."""
     text = unicodedata.normalize("NFKC", text).casefold()
     text = re.sub(r"[^\w\s]", " ", text)
     return " ".join(text.split())
@@ -35,6 +36,35 @@ def normalize(text: str) -> str:
 
 def content_hash(text: str) -> str:
     return hashlib.sha256(normalize(text).encode()).hexdigest()[:32]
+
+
+def legacy_sync_hash(text: str) -> str:
+    """Older peer imports indexed the text before removing punctuation."""
+    return hashlib.sha256(" ".join(text.casefold().split()).encode()).hexdigest()[:32]
+
+
+def _fact_form(text: str) -> str:
+    """Ignore case, spacing and sentence endings, keeping symbols inside the statement."""
+    folded = " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+    return folded.rstrip(".!?") or folded
+
+
+def same_fact(a: str, b: str) -> bool:
+    return a == b or _fact_form(a) == _fact_form(b)
+
+
+# Ordinary prose can be paraphrased. A comparison, sign, unit or decimal separator
+# and its operand must survive even when full-text search discarded the punctuation.
+_SYMBOLS = re.compile(r"""((?:[^\w\s.,:;?'’"()-]|(?<!\w)-|[.,:](?=\d))+)\s*(\w*)""")
+
+
+def claim_modifiers(text: str) -> tuple[frozenset[str], list[tuple[str, str]]]:
+    return polarity(text), _SYMBOLS.findall(_fact_form(text))
+
+
+def numbered_terms(terms: Iterable[str]) -> frozenset[str]:
+    """The versions, ports and other numbered terms two identical claims must share."""
+    return frozenset(t for t in terms if any(ch.isdigit() for ch in t))
 
 
 def tokens(text: str, *, keep_stopwords: bool = False) -> list[str]:

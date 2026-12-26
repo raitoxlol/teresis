@@ -839,20 +839,21 @@ class MemoryStore:
             if (key or "").startswith("block."):
                 from . import blocks
                 blocks.check_slot(self, scope, key, replaces)
+            # Read a named slot once, for both reinforcement and replacement.
+            slot = c.execute(
+                f"SELECT * FROM memories m WHERE scope=? AND key=? AND {active}",
+                [scope, key, *active_params],
+            ).fetchall() if key else []
             # Explicit corrections must supersede the target even when their text exists elsewhere.
-            dup = None if replaces or _capture_id else c.execute(
-                f"SELECT * FROM memories m WHERE scope=? AND content_hash=? AND kind=? AND {active}",
-                [scope, h, kind, *active_params],
-            ).fetchone()
-            if not replaces and (lesson or (dup is not None and
-                    _lessons.fields(dup["kind"], json.loads(dup["meta"] or "{}")))):
-                matches = c.execute(
-                    f"SELECT * FROM memories m WHERE scope=? AND content_hash=? AND {active}",
-                    [scope, h, *active_params],
+            dup = None
+            if not replaces and not _capture_id:
+                matches = slot if key else c.execute(
+                    f"SELECT * FROM memories m WHERE scope=? AND content_hash IN (?,?) AND kind=? AND {active}",
+                    [scope, h, T.legacy_sync_hash(content), kind, *active_params],
                 )
                 dup = next((row for row in matches if row["kind"] == kind
-                            and (not key or row["key"] == key)
-                            and _lessons.fields(row["kind"], json.loads(row["meta"] or "{}")) == lesson), None)
+                            and T.same_fact(row["content"], content)
+                            and _lessons.fields(kind, json.loads(row["meta"] or "{}")) == lesson), None)
             if dup is None and not lesson and kind not in ("episode", _prov.CANDIDATE_KIND) and not key and not replaces:
                 claim_hit = self._claim_correction(c, content, scope, kind, active, active_params)
                 if claim_hit is not None and not _lessons.fields(
@@ -870,7 +871,7 @@ class MemoryStore:
                     replaces, refined = near[0]["id"], True
                 elif near is not None:
                     dup = near[0]
-            if dup is not None and (not key or dup["key"] == key):
+            if dup is not None:
                 if importance > float(dup["importance"] or 0) or int(pinned) > int(dup["pinned"] or 0):
                     c.execute(
                         "UPDATE memories SET access_count=access_count+1, updated_at=?, importance=max(importance, ?),"
@@ -886,19 +887,15 @@ class MemoryStore:
                 return RememberResult(dup["id"], "duplicate", redacted=redacted)
 
             new_id = _capture_id or _new_memory_id()
-            replaced: list[str] = []
-            if key:
-                rows = c.execute(
-                    f"SELECT id, expires_at FROM memories m WHERE scope=? AND key=? AND {active}", [scope, key, *active_params]
-                ).fetchall()
-                replaced += [r["id"] for r in rows]
+            replaced: list[str] = [r["id"] for r in slot]
+            if slot:
                 # A single-record edit cannot retire another version of the same key.
                 # A vault move to a different key checks its destination separately.
                 if _expected_revision is not None and len(replaced) > 1 and replaces in replaced:
                     raise AmbiguousKey(replaces, _expected_revision)
                 # A correction to a timed slot must not silently extend retention.
                 if ttl_days is None and not _expires_specified:
-                    expiries = [r["expires_at"] for r in rows if r["expires_at"] is not None]
+                    expiries = [r["expires_at"] for r in slot if r["expires_at"] is not None]
                     if expiries:
                         _expires_at = min(expiries)
                         _expires_specified = True
@@ -1012,7 +1009,6 @@ class MemoryStore:
         correction; nothing is superseded or removed, so a wrong guess costs only rank."""
         if not _CORRECTION_MARK.search(content):
             return []
-        from . import review as _review
         rejected = {T._stem(t) for m in _REJECTS.finditer(content) for t in T.tokens(m.group(1))}
         moves = list(_MOVED_FROM.finditer(content))
         rejected |= {T._stem(t) for m in moves for t in T.tokens(m.group(1))}
@@ -1149,20 +1145,24 @@ class MemoryStore:
         q = T.fts_query(content)
         if not q:
             return None
-        new_terms = T.term_set(content)
-        rows = self._rank_write_candidates(c, q, scope, kind, active, active_params, terms=new_terms)
         new_seq = T.term_seq(content)
-        new_pol = T.polarity(content)
+        new_terms = set(new_seq)
+        rows = self._rank_write_candidates(c, q, scope, kind, active, active_params, terms=new_terms)
+        modifiers = T.claim_modifiers(content)
+        numbers = T.numbered_terms(new_terms)
         for row in rows:
             if row["pinned"] and (row["key"] or "").startswith("block."):
                 continue
-            if T.polarity(row["content"]) != new_pol:
+            if T.claim_modifiers(row["content"]) != modifiers:
                 continue
-            old_terms = T.term_set(row["content"])
             old_seq = T.term_seq(row["content"])
             if not T.same_order(new_seq, old_seq):
                 continue
-            if T.jaccard(new_terms, old_terms) >= self.w.dup_jaccard:
+            old_terms = set(old_seq)
+            old_numbers = T.numbered_terms(old_terms)
+            if not old_numbers <= numbers:
+                continue  # a refinement can add a number, never silently change or remove one
+            if old_numbers == numbers and T.jaccard(new_terms, old_terms) >= self.w.dup_jaccard:
                 return row, "dup"
             if (
                 len(old_terms) >= 3
@@ -3579,13 +3579,15 @@ class MemoryStore:
     def find(self, content: str, *, scope: str | None = None) -> Memory | None:
         """The active memory whose normalized content equals ``content`` (newest first)."""
         active, aparams = self._active_sql("m")
-        sql = f"SELECT * FROM memories m WHERE content_hash=? AND {active}"
-        params: list[Any] = [T.content_hash(content), *aparams]
+        sql = f"SELECT * FROM memories m WHERE content_hash IN (?,?) AND {active}"
+        params: list[Any] = [T.content_hash(content), T.legacy_sync_hash(content), *aparams]
         if scope:
             sql += " AND scope=?"
             params.append(scope.strip("/"))
-        rows = self._q(sql + " ORDER BY updated_at DESC LIMIT 1", params)
-        return Memory.from_row(rows[0]) if rows else None
+        with self._lock:
+            self._ensure_fresh()
+            rows = self._conn.execute(sql + " ORDER BY updated_at DESC", params)
+            return next((Memory.from_row(r) for r in rows if T.same_fact(r["content"], content)), None)
 
     def feedback(self, memory_id: str, helpful: bool, *, step: float = 0.1, by: str | None = None,
                  verified: bool = False, outcome: str | None = None, agent: str | None = None,

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import claims, extract, lessons, provenance, review, secrets, threats
 from .memory import Memory
-from .text import content_hash
+from .text import same_fact
 
 if TYPE_CHECKING:
     from .hermes import TeresisMemoryProvider
@@ -115,12 +115,11 @@ def _find_correction(store: MemoryStore, scope: str, content: str) -> Memory | N
     existing = store.find(content, scope=scope)
     if existing is not None:
         return existing
-    expected = content_hash(content)
     active, params = store._active_sql("m")
     for r in store._q(f"SELECT m.* FROM memories m WHERE m.scope=? AND m.source=? AND {active}",
                       [scope, provenance.CORRECTION_CANDIDATE_SOURCE, *params]):
         m = Memory.from_row(r)
-        if content_hash(lessons.summary(m.content, m.kind, m.meta)) == expected:
+        if same_fact(lessons.summary(m.content, m.kind, m.meta), content):
             return m
     return None
 

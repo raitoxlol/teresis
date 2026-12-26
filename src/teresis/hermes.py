@@ -55,7 +55,7 @@ from .hermes_setup import (  # noqa: F401
     install,
     parse_hermes_memory_file,
 )
-from .text import same_order, term_seq, term_set
+from .text import term_set
 
 log = logging.getLogger("teresis.hermes")
 
@@ -775,8 +775,7 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         version: the old value is revised, history kept), else None. Opposite polarity
         ("never" vs "always") is always a new fact.
         """
-        strip = lambda t: t.replace("-", "").removeprefix("User: ")
-        mine = strip(content)
+        mine = content.removeprefix("User: ")
         if len(term_set(mine)) < 3:
             return None
         try:
@@ -786,9 +785,9 @@ class TeresisMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         except Exception:
             return None
         for m in cands:
-            other = strip(m.content)
+            other = m.content.removeprefix("User: ")
             relation = _review.claim_relation(mine, other, min_overlap=0.8)
-            if relation and same_order(term_seq(mine), term_seq(other)):
+            if relation:
                 return ("dup" if relation == "same" else "supersede", m)
         return None
 
