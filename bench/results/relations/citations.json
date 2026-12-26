@@ -1,0 +1,13 @@
+{
+  "messages": 5882,
+  "quotes": {
+    "speaker": 5882,
+    "last-word": 5881
+  },
+  "edit_groups": 23,
+  "checked": 270572,
+  "invalidated": 11763,
+  "reissued": 11763,
+  "original_sha256": "7a6722d105fd4e17777b64d5764a13982b066bfd0398c2e3fb153afc230c4838",
+  "renewed_sha256": "be9393fc1baf6409a750d68bb4400e1e5746d517908b832a450f1acde2cd8208"
+}

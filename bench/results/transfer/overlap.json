@@ -1,0 +1,18 @@
+{
+  "quac": {
+    "articles": 1000,
+    "with_paragraph": 2,
+    "questions_on_matching_articles": 14,
+    "questions": 7354,
+    "with_question": 17,
+    "with_pair": 0
+  },
+  "qasper": {
+    "articles": 281,
+    "with_paragraph": 0,
+    "questions_on_matching_articles": 0,
+    "questions": 1005,
+    "with_question": 0,
+    "with_pair": 0
+  }
+}

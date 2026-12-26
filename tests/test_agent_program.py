@@ -121,6 +121,25 @@ class AgentProgram(unittest.TestCase):
         ])
 
     @patch.dict(os.environ, TERESIS_AGENT_REASONING="1")
+    def test_verified_citations(self):
+        for path in (self.mine, self.theirs):
+            with AgentStore(path) as db:
+                db.write("seed", [_entry("notes", "Owner: Ari.")])
+        query = dict(scope="ops", subject="search", relations=["contact"])
+        missing = self.same([call(1, "memory_resolve", **query)])[0]["result"]["structuredContent"]
+        key, = missing["keys"]
+        entry = dict(request="cite", receipt=2, scope="ops", subject="search", relation="contact")
+        quote = dict(id=1, key="notes", text="Ari", offset=7)
+        replies = self.same([
+            call(2, "memory_read", request="read", keys=[key, "notes"], version=1),
+            call(3, "memory_cite", **entry, quotes=[{**quote, "text": "Kai"}]),
+            call(4, "memory_cite", **entry, quotes=[quote]),
+            call(5, "memory_resolve", **query),
+        ])
+        self.assertTrue(replies[1]["result"]["isError"])
+        self.assertEqual(replies[3]["result"]["structuredContent"]["value"], "Ari")
+
+    @patch.dict(os.environ, TERESIS_AGENT_REASONING="1")
     def test_event_and_conversation_tools(self):
         for path in (self.mine, self.theirs):
             with AgentStore(path) as db:

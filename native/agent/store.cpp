@@ -1,3 +1,4 @@
+#include "relations.h"
 #include "timeline.h"
 #include "checkpoint.h"
 #include "model.h"
@@ -17,6 +18,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <unordered_set>
 
 namespace teresis::agent {
 namespace {
@@ -189,6 +191,9 @@ static bool same_generated(Command a, Command b) {
 } // namespace
 
 struct Store::Impl {
+    // Never reuse a batch after close, compaction or opening a different
+    // journal with coincidentally identical revision and record numbers.
+    std::shared_ptr<const RelationBatch::Origin> origin = std::make_shared<RelationBatch::Origin>();
     Journal journal;
     // Bodies of records in the image. Pinned, so a replaced file stays readable.
     std::unique_ptr<Journal::Mapping> mapping;
@@ -299,6 +304,10 @@ struct Store::Impl {
             for (auto i = std::size_t{first}; i < last; ++i) f(all[i]);
         }
         if (auto it = adopted.find(id); it != adopted.end()) for (Id child : it->second) f(child);
+    }
+    claims::Evidence evidence(Id id) const {
+        const auto local = ordinal(id);
+        return {id, key(local), text(local), inputs(local)};
     }
     Record record(Id id) const {
         const auto local = ordinal(id);
@@ -640,7 +649,7 @@ struct Store::Impl {
 
     // All logical checks precede the first write. Replaying the same command
     // reconstructs the same IDs, branch roots and outstanding corrections.
-    Plan plan(const Command& c) const {
+    Plan plan(const Command& c, bool appending = false) const {
         name(c.request); name(c.branch);
         const auto& b = branches.at(c.branch);
         Session unseen;
@@ -745,6 +754,13 @@ struct Store::Impl {
             for (Id input : e.inputs) {
                 require(input && contains(view, input) && !p.removed.contains(input), "stale or foreign input");
                 if (guarded) require(s.seen.contains(std::string(this->key(ordinal(input)))), "input was not observed");
+            }
+            // Validate submitted quotes after receipt and liveness checks.
+            // Replaying older journals must not impose new constraints.
+            if (appending && e.key.starts_with(claims::prefix) && e.text.starts_with(claims::quoted)) {
+                claims::sources(e.text, e.inputs, [&](const claims::Source& source, std::size_t i) {
+                    source.read(evidence(e.inputs[i]), e.inputs, i);
+                });
             }
         }
         return p;
@@ -913,7 +929,7 @@ struct Store::Impl {
                             replies = true;
                             continue;
                         }
-                        const auto p = plan(t->command);
+                        const auto p = plan(t->command, true);
                         try {
                             t->result = apply(t->command, p, journal.next() + accepted.size(), at, t->body, t->places);
                         } catch (...) {
@@ -1570,6 +1586,142 @@ Record Store::get(const std::string& branch, const std::string& key, Revision re
         return s.read(key, s.visible(b, key, at));
     });
 }
+Entry Entry::relation(const std::string& scope, const std::string& subject, const std::string& relation,
+                      const std::vector<std::string>& sources) {
+    return claims::declare(scope, subject, relation, sources);
+}
+Entry Entry::quoted_relation(const std::string& scope, const std::string& subject, const std::string& relation,
+                             const std::vector<Report>& quotes) {
+    return claims::cite(scope, subject, relation, quotes);
+}
+Report Record::quote(const std::string& value, std::optional<std::size_t> offset) const {
+    return claims::quote(id, key, text, 0, value, offset);
+}
+Report Passage::quote(const std::string& value, std::optional<std::size_t> position) const {
+    require(offset <= source_bytes && text.size() <= source_bytes-offset, "invalid passage");
+    return claims::quote(id, key, text, offset, value, position);
+}
+
+Resolution Store::resolve(const std::string& branch, const std::string& scope, const std::string& subject,
+                          const std::vector<std::string>& path, Revision rev) {
+    auto& s = *impl_;
+    return s.reading([&] {
+        const auto at = s.horizon(rev);
+        const auto& b = s.branches.at(branch);
+        const Pinned view(b, at, s.index);
+        claims::Scratch scratch;
+        return claims::follow(at, scope, subject, path, scratch, [&](const std::string& key) -> std::optional<claims::Evidence> {
+            auto id = s.raw(b, key, at);
+            if (!id || !s.contains(view, id)) return {};
+            return s.evidence(id);
+        });
+    });
+}
+
+RelationBatch Store::resolve_many(const std::string& branch, const std::string& scope,
+                                  std::vector<std::string> subjects, const std::vector<std::string>& path,
+                                  Revision rev) {
+    require(!subjects.empty(), "expected at least one subject");
+    require(!path.empty() && path.size() <= claims::limit/2, "expected 1 to 50 relations");
+    claims::field(scope);
+    for (const auto& part : path) claims::field(part);
+    name(branch);
+    constexpr auto row_bytes = sizeof(std::string)+sizeof(RelationBatch::Row);
+    require(subjects.size() <= max_frame/row_bytes, "batch too large");
+    std::unordered_set<std::string_view> seen;
+    seen.reserve(subjects.size());
+    std::size_t bytes = subjects.size()*row_bytes;
+    for (const auto& subject : subjects) {
+        claims::field(subject);
+        bytes += subject.size();
+        require(bytes <= max_frame, "batch too large");
+        require(seen.insert(subject).second, "expected distinct subjects");
+    }
+    auto query = std::make_shared<RelationBatch::Query>(impl_->origin, branch, scope, std::move(subjects), path, bytes);
+    return evaluate(std::move(query), nullptr, rev);
+}
+
+RelationBatch Store::refresh(const std::string& branch, const RelationBatch& prior, Revision rev) {
+    require(prior.query_ && prior.query_->owner == impl_->origin && prior.query_->branch == branch,
+            "batch belongs to another store or branch");
+    return evaluate(prior.query_, &prior, rev);
+}
+
+RelationBatch Store::evaluate(std::shared_ptr<const RelationBatch::Query> query, const RelationBatch* prior,
+                              Revision rev) {
+    auto& s = *impl_;
+    return s.reading([&] {
+        const auto at = s.horizon(rev);
+        const auto& b = s.branches.at(query->branch);
+        const Pinned view(b, at, s.index);
+        auto lookup = [&](const std::string& key) -> std::optional<claims::Evidence> {
+            auto id = s.raw(b, key, at);
+            if (!id || !s.contains(view, id)) return {};
+            return s.evidence(id);
+        };
+        RelationBatch out;
+        out.query_ = query;
+        out.revision_ = at;
+        if (prior) {
+            require(prior->revision_ <= at, "batch is newer than the requested revision");
+            out.since_ = prior->revision_;
+        }
+        const auto n = query->subjects.size();
+        out.rows_.reserve(n);
+        if (prior) {
+            out.live_.reserve(prior->live_.size());
+            out.absent_.reserve(prior->absent_.size());
+            out.values_.reserve(prior->values_.size());
+        }
+        // Charge retained payload, not traversals. Never truncate a proof
+        // to fit a batch. Split large collections into separate questions.
+        claims::Scratch scratch;
+        std::size_t live = 0, absent = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto& subject = query->subjects[i];
+            bool reuse = false;
+            if (prior) {
+                const auto& old = prior->rows_[i];
+                auto a = prior->live_.begin()+live, z = prior->live_.begin()+old.live_end;
+                // IDs are immutable and a view has at most one live ID per
+                // key. A missing input has no ID, so check its key instead.
+                reuse = std::all_of(a, z, [&](Id id) { return s.contains(view, id); });
+                for (auto pos = absent; reuse && pos < old.absent_end; ) {
+                    scratch.address.assign(prior->absent_.c_str()+pos);
+                    reuse = !lookup(scratch.address);
+                    pos += scratch.address.size()+1;
+                }
+                if (reuse) {
+                    out.live_.insert(out.live_.end(), a, z);
+                    out.absent_.append(prior->absent_, absent, old.absent_end-absent);
+                    if (auto value = prior->value(i)) out.values_.append(*value);
+                    out.rows_.push_back({out.live_.size(), out.absent_.size(), out.values_.size(), old.conflict, false});
+                }
+                live = old.live_end;
+                absent = old.absent_end;
+            }
+            if (!reuse) {
+                // Record *all* lookups including a failed step. A conflict
+                // can clear and a missing report can arrive on a later edit.
+                auto record = [&](const auto& key) {
+                    const auto hit = lookup(key);
+                    if (hit) out.live_.push_back(hit->id);
+                    else out.absent_.append(key).push_back('\0');
+                    return hit;
+                };
+                auto answer = claims::follow<claims::Detail::summary>(at, query->scope, subject, query->relations,
+                                                                     scratch, record);
+                if (!answer.value.empty()) out.values_.append(answer.value);
+                out.rows_.push_back({out.live_.size(), out.absent_.size(), out.values_.size(),
+                                     answer.conflict, true});
+            }
+            require(query->fixed_bytes+out.values_.size()+out.absent_.size()+out.live_.size()*sizeof(Id) <= max_frame,
+                    "batch too large");
+        }
+        return out;
+    });
+}
+
 Interval Store::interval(const std::string& branch, const std::string& start_key, const std::string& end_key,
                          Revision rev) {
     name(start_key);

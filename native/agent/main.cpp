@@ -148,8 +148,54 @@ private:
         return checked(value.text);
     }
 
+    Json resolve(const Json& args) {
+        const auto& path = *args.find("relations");
+        if (path.kind != Json::array || path.items.empty() || path.items.size() > 50)
+            throw std::invalid_argument("expected 1 to 50 relations");
+        const auto& scope = checked(*args.find("scope"));
+        const auto& subject = checked(*args.find("subject"));
+        std::vector<std::string> relations;
+        for (const auto& v : path.items) relations.push_back(checked(v));
+        const auto proof = store_.resolve(branch_, scope, subject, relations);
+        for (const auto& key : proof.keys) checked(key);
+        auto report = [&](const Report& r) {
+            return Json{{"key", r.key}, {"id", r.id}, {"text", r.id ? checked(r.text) : ""},
+                        {"offset", r.offset ? Json(std::uint64_t{*r.offset}) : Json{}}};
+        };
+        auto step = [&](const Step& s) {
+            return Json{{"subject", s.subject}, {"relation", s.relation}, {"key", s.key}, {"id", s.id},
+                        {"reports", each(s.reports, report)}};
+        };
+        return {{"revision", proof.revision}, {"status", proof.status},
+                {"value", proof.value ? Json(*proof.value) : Json{}}, {"keys", Json::list(proof.keys)},
+                {"inputs", proof.inputs ? Json::list(*proof.inputs) : Json{}}, {"steps", each(proof.steps, step)}};
+    }
+
+    Entry citation(const Json& args) {
+        const auto& quotes = *args.find("quotes");
+        if (quotes.kind != Json::array || quotes.items.empty() || quotes.items.size() > 99)
+            throw std::invalid_argument("expected 1 to 99 quotes");
+        std::vector<Report> reports;
+        for (const auto& q : quotes.items) {
+            std::uint64_t id = 0, offset = 0;
+            if (q.kind != Json::object || q.fields.size() != 4 || !q.find("id") || !q.find("key") ||
+                !q.find("text") || !q.find("offset") || !q.find("id")->whole(UINT32_MAX, id) || !id ||
+                !q.find("offset")->whole(INT64_MAX, offset))
+                throw std::invalid_argument("invalid quote");
+            reports.push_back({static_cast<Id>(id), checked(*q.find("key")), checked(*q.find("text")), offset});
+        }
+        const auto& scope = checked(*args.find("scope"));
+        const auto& subject = checked(*args.find("subject"));
+        auto entry = Entry::quoted_relation(scope, subject, checked(*args.find("relation")), reports);
+        checked(entry.key);
+        checked(entry.text);
+        return entry;
+    }
+
     Json call(const std::string& name, const Json& args) {
         static const std::map<std::string, std::vector<std::string>, std::less<>> fields{
+            {"memory_resolve", {"scope", "subject", "relations"}},
+            {"memory_cite", {"request", "receipt", "scope", "subject", "relation", "quotes"}},
             {"memory_interval", {"start_key", "end_key"}}, {"memory_timeline", {"scope"}},
             {"memory_conversation", {"query"}},
             {"memory_sync", {}}, {"memory_passages", {"query"}}, {"memory_find", {"query"}}, {"memory_context", {"query"}},
@@ -158,7 +204,8 @@ private:
             {"memory_ack", {"request", "version"}}, {"memory_publish", {"request", "receipt", "key", "text", "inputs"}}};
         const auto known = fields.find(name);
         if (known == fields.end() || (name == "memory_passages" && !passages_)) throw UnknownTool{};
-        if (!reasoning_ && (name == "memory_timeline" || name == "memory_interval" ||
+        if (!reasoning_ && (name == "memory_resolve" || name == "memory_cite" ||
+                            name == "memory_timeline" || name == "memory_interval" ||
                             name == "memory_conversation")) throw UnknownTool{};
         const auto allowed = [&](const auto& field) {
             if (name == "memory_timeline" && (field.first == "start" || field.first == "end" ||
@@ -177,6 +224,7 @@ private:
             if (const auto* v = args.find(field); v && !v->whole((std::uint64_t{1} << 63) - 1, revision))
                 throw std::invalid_argument("invalid version or receipt");
 
+        if (name == "memory_resolve") return resolve(args);
         if (name == "memory_sync") {
             const auto state = store_.status(branch_, session_);
             return {{"version", std::max(state.head, state.receipt)}, {"receipt", state.receipt},
@@ -248,6 +296,12 @@ private:
         if (name == "memory_ack") {
             command.op = "ack";
             return {{"receipt", store_.commit(command).revision}};
+        }
+        if (name == "memory_cite") {
+            command.op = "publish";
+            command.entries.push_back(citation(args));
+            const auto saved = publish(command);
+            return {{"receipt", saved.revision}, {"saved", Json::list(saved.ids)}};
         }
         if (name == "memory_publish") {
             Entry entry;

@@ -1,19 +1,32 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace teresis::agent {
 using Revision = std::uint64_t;
 using Id = std::uint32_t;
 
+struct Report {
+    Id id;
+    std::string key, text;
+    // Absolute UTF-8 byte offset for a pinned quote. Empty for a whole record.
+    std::optional<std::size_t> offset;
+};
 struct Entry {
     std::string key, text;
     std::vector<Id> inputs;
     std::vector<float> vector;
     bool erase = false;
+
+    static Entry relation(const std::string& scope, const std::string& subject, const std::string& relation,
+                          const std::vector<std::string>& sources);
+    static Entry quoted_relation(const std::string& scope, const std::string& subject, const std::string& relation,
+                                 const std::vector<Report>& quotes);
 };
 struct Command {
     std::string op, request, branch = "main", session, target;
@@ -25,11 +38,13 @@ struct Record {
     std::string key, text;
     std::vector<Id> inputs;
     double score = 0;
+    Report quote(const std::string& value, std::optional<std::size_t> offset = {}) const;
 };
 struct Passage {
     Id id;
     std::string key, text;
     std::size_t offset, source_bytes;
+    Report quote(const std::string& value, std::optional<std::size_t> position = {}) const;
 };
 struct Event {
     Id id;
@@ -56,6 +71,65 @@ struct Timeline {
     // An incomplete list must never look like the evidence for the whole count.
     std::optional<std::vector<Event>> events{std::in_place};
     std::optional<EventDelta> delta;
+};
+struct Step {
+    Id id;
+    std::string key, subject, relation;
+    std::vector<Report> reports;
+};
+struct Resolution {
+    Revision revision;
+    std::string status;
+    std::optional<std::string> value;
+    std::vector<Step> steps;
+    std::vector<std::string> keys;
+    // Include the declarations themselves. A change in membership must
+    // invalidate a saved conclusion even if every old report stays live.
+    std::optional<std::vector<Id>> inputs;
+};
+// A disposable set of questions bound to one open store and branch.
+// Only the visible IDs and absent keys are needed to certify reuse.
+class RelationBatch {
+    friend class Store;
+    struct Origin {};
+    struct Query {
+        std::shared_ptr<const Origin> owner;
+        std::string branch, scope;
+        std::vector<std::string> subjects, relations;
+        std::size_t fixed_bytes;
+    };
+    struct Row {
+        std::size_t live_end, absent_end, value_end;
+        bool conflict, changed;
+    };
+    std::shared_ptr<const Query> query_;
+    Revision revision_ = 0;
+    std::optional<Revision> since_;
+    std::vector<Id> live_;
+    // Rows delimit slices in owned buffers. No pointer into the journal
+    // survives. Names cannot contain NUL, so it separates missing keys.
+    // A value is never empty, so equal endpoints mean no answer.
+    std::string absent_, values_;
+    std::vector<Row> rows_;
+    RelationBatch() = default;
+public:
+    Revision revision() const { return revision_; }
+    std::optional<Revision> since() const { return since_; }
+    std::size_t size() const { return rows_.size(); }
+    const std::string& subject(std::size_t i) const & { return query_->subjects.at(i); }
+    const std::string& subject(std::size_t) const && = delete;
+    std::optional<std::string_view> value(std::size_t i) const & {
+        const auto end = rows_.at(i).value_end;
+        const auto begin = i ? rows_[i-1].value_end : 0;
+        if (begin == end) return {};
+        return std::string_view(values_).substr(begin, end-begin);
+    }
+    std::optional<std::string_view> value(std::size_t) const && = delete;
+    bool changed(std::size_t i) const { return rows_.at(i).changed; }
+    const char* status(std::size_t i) const {
+        const auto& row = rows_.at(i);
+        return value(i) ? "resolved" : row.conflict ? "conflict" : "missing";
+    }
 };
 struct Suggestion {
     std::string key;
@@ -99,6 +173,11 @@ public:
     Result commit(const Command& command);
     Status status(const std::string& branch, const std::string& session);
     Record get(const std::string& branch, const std::string& key, Revision as_of = 0);
+    Resolution resolve(const std::string& branch, const std::string& scope, const std::string& subject,
+                       const std::vector<std::string>& relations, Revision as_of = 0);
+    RelationBatch resolve_many(const std::string& branch, const std::string& scope, std::vector<std::string> subjects,
+                               const std::vector<std::string>& relations, Revision as_of = 0);
+    RelationBatch refresh(const std::string& branch, const RelationBatch& previous, Revision as_of = 0);
     Timeline timeline(const std::string& branch, const std::string& scope, const std::string& start,
                       const std::string& end, Revision as_of = 0, Revision since = 0);
     Interval interval(const std::string& branch, const std::string& start_key, const std::string& end_key,
@@ -120,6 +199,7 @@ public:
                                const std::vector<float>& vector, std::size_t k, Revision as_of = 0,
                                const std::string& model = {}, const Model* reader = nullptr, std::size_t threads = 0);
 private:
+    RelationBatch evaluate(std::shared_ptr<const RelationBatch::Query>, const RelationBatch*, Revision);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

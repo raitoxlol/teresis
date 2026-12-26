@@ -59,6 +59,106 @@ int main() {
         for (auto& reader : readers) reader.join();
         assert(events.timeline("main", "deploy", "", "").days == 1);
     }
+    {
+        // No valid snapshot contains mixed routes. The two reports and
+        // the next hop change together while separate handles are open.
+        const auto routes = std::string(directory) + "/routes.agent";
+        Store db(routes), writer(routes);
+        auto seed = db.commit({"write", "seed", "main", "", "", 0,
+            {Entry::relation("ops", "api", "team", {"one", "two"}),
+             Entry::relation("ops", "a", "owner", {"a/owner"}),
+             Entry::relation("ops", "b", "owner", {"b/owner"}),
+             Entry{"one", "a", {}, {}, false}, Entry{"two", "a", {}, {}, false},
+             Entry{"a/owner", "Alice", {}, {}, false}, Entry{"b/owner", "invalid", {}, {}, false}}});
+        const auto baseline = db.resolve_many("main", "ops", {"api", "unknown"}, {"team", "owner"});
+        std::atomic<bool> start{false};
+        std::vector<std::thread> readers;
+        for (int i = 0; i < 4; ++i) readers.emplace_back([&] {
+            while (!start) std::this_thread::yield();
+            for (int j = 0; j < 300; ++j) {
+                auto r = db.resolve("main", "ops", "api", {"team", "owner"});
+                assert(r.status == "resolved" && r.steps.size() == 2);
+                const auto updated = db.refresh("main", baseline, r.revision);
+                assert(updated.value(0) == r.value && updated.since() == seed.revision);
+                assert(updated.changed(0) == (r.revision != seed.revision) && !updated.changed(1));
+                assert(!updated.value(1) && baseline.value(0) == "Alice");
+                assert(r.inputs && r.inputs->size() == 5 && r.keys.size() == 5);
+                assert(r.steps[0].reports[0].text == r.steps[0].reports[1].text);
+                assert(r.value == (r.steps[1].subject == "a" ? "Alice" : "Bob"));
+                assert(db.resolve("main", "ops", "api", {"team", "owner"}, seed.revision).value == "Alice");
+            }
+        });
+        start = true;
+        for (unsigned i = 0; i < 48; ++i) {
+            std::string team = i%2 ? "a" : "b";
+            (i%3 ? writer : db).commit({"write", "swap-" + std::to_string(i), "main", "", "", 0,
+                {Entry{"one", team, {}, {}, false}, Entry{"two", team, {}, {}, false},
+                 Entry{"a/owner", i%2 ? "Alice" : "invalid", {}, {}, false},
+                 Entry{"b/owner", i%2 ? "invalid" : "Bob", {}, {}, false}}});
+        }
+        for (auto& t : readers) t.join();
+        writer.commit({"write", "conflict", "main", "", "", 0, {Entry{"one", "b", {}, {}, false}}});
+        auto disagreement = db.resolve("main", "ops", "api", {"team", "owner"});
+        assert(disagreement.status == "conflict" && !disagreement.value && !disagreement.inputs);
+        assert(disagreement.steps.size() == 1 && disagreement.steps.front().reports.size() == 2);
+    }
+    {
+        // Byte anchors are local to the visible slice but their positions
+        // in the proof are absolute. They cannot split a UTF-8 character.
+        const std::string prefix = "前日\n";
+        const std::string body = "Meet in Zürich.";
+        Store db(std::string(directory) + "/quotes.agent");
+        const auto notes = db.commit({"write", "notes", "main", "", "", 0,
+            {Entry{"day:1", prefix+body, {}, {}, false}, Entry{"day:2", "Visit Zürich.", {}, {}, false}}});
+        const Passage hit{notes.ids[0], "day:1", body, prefix.size(), prefix.size()+body.size()};
+        for (const auto& bad : {"前日", "\xc3", "\xbc"}) {
+            try { hit.quote(bad); assert(false); } catch (const std::invalid_argument&) {}
+        }
+        for (const auto& bad : {"\u3000", "a\u2028b", "\xc0\x80", "\xf0\x80\x80\x80",
+                                "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xe0\x80", "\xc3x"}) {
+            try { Entry::relation("ops", bad, "place", {"note"}); assert(false); }
+            catch (const std::invalid_argument&) {}
+        }
+        const auto rule = Entry::quoted_relation("trip", "meeting", "place",
+            {hit.quote("Zürich"), db.get("main", "day:2").quote("Zürich", 6)});
+        const Command cite{"write", "rule", "main", "", "", 0, {rule}};
+        auto wrong = cite;
+        wrong.entries[0].text.back() = 'x';
+        try { db.commit(wrong); assert(false); } catch (const std::invalid_argument&) {}
+        assert(db.resolve("main", "trip", "meeting", {"place"}).status == "missing");
+        const auto saved = db.commit(cite);
+        const auto proof = db.resolve("main", "trip", "meeting", {"place"});
+        assert(proof.value == "Zürich" && proof.inputs && proof.inputs->size() == 3);
+        assert(proof.steps[0].reports[0].offset == prefix.size()+8);
+        const auto before = db.resolve_many("main", "trip", {"meeting"}, {"place"});
+        db.commit({"write", "again", "main", "", "", 0, {Entry{"day:1", prefix+body, {}, {}, false}}});
+        const auto after = db.refresh("main", before);
+        assert(after.changed(0) && !after.value(0));
+        assert(db.commit(cite).revision == saved.revision);
+        assert(db.resolve("main", "trip", "meeting", {"place"}, saved.revision).value == proof.value);
+    }
+    {
+        Store db(std::string(directory) + "/missing.agent");
+        const std::string wide(4096, 'x');
+        std::vector<std::string> keys;
+        for (int i = 98; i >= 0; --i) keys.push_back("key/" + std::to_string(i));
+        db.commit({"write", "start", "main", "", "", 0,
+            {Entry::relation("ops", "partial", "on", keys), Entry::relation("ops", "ready", "on", {"all"}),
+             Entry{"all", wide, {}, {}, false}}});
+        auto initial = db.resolve_many("main", "ops", {"a", "partial", "ready", "b"}, {"on"});
+        auto same = db.refresh("main", initial);
+        assert(!same.changed(1) && !same.value(1) && same.value(2) == wide);
+        db.commit({"write", "add", "main", "", "", 0, {Entry{keys.back(), "done", {}, {}, false}}});
+        auto added = db.refresh("main", same);
+        assert(added.changed(1) && !added.value(1) && !added.changed(2) && !added.changed(3));
+        std::vector<Entry> rest;
+        keys.pop_back();
+        for (const auto& key : keys) rest.push_back({key, "done", {}, {}, false});
+        db.commit({"write", "finish", "main", "", "", 0, rest});
+        auto done = db.refresh("main", added);
+        assert(done.value(1) == "done" && done.value(2) == wide && !done.value(3));
+        assert(!initial.value(1) && initial.value(2) == wide);
+    }
     std::vector<Record> initial;
     {
         Store store(path);

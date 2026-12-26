@@ -5,7 +5,7 @@ import json
 import os
 
 from . import secrets, threats
-from .agent_store import AgentStore, Entry
+from .agent_store import AgentStore, Entry, Report
 from .mcp import Server, UnknownTool
 
 _TEXT = {"type": "string", "minLength": 1, "maxLength": 4000}
@@ -16,9 +16,21 @@ _READ = {"request": _TEXT, "version": _NUMBER,
 _BUDGET = {"type": "integer", "minimum": 1, "maximum": 4096, "default": 4096,
            "description": "Total UTF-8 bytes of excerpt text."}
 _K = {"type": "integer", "minimum": 1, "maximum": _READ["keys"]["maxItems"]}
-_REASONING = {"memory_interval", "memory_timeline", "memory_conversation"}
+_REASONING = {"memory_interval", "memory_timeline", "memory_conversation", "memory_cite", "memory_resolve"}
+_QUOTE = {"key": _TEXT, "id": {"type": "integer", "minimum": 1}, "text": _TEXT,
+          "offset": {**_NUMBER, "description": "Absolute UTF-8 byte offset in the source."}}
 _FIELDS = {
     "memory_sync": ("Read pending corrections and the current version.", {}),
+    "memory_resolve": ("Follow a declared chain of facts. Missing or conflicting sources stop the answer. "
+                       "Preview only. Read all keys and verify input IDs before publishing.",
+                       {"scope": _TEXT, "subject": _TEXT, "relations": {
+                           "type": "array", "minItems": 1, "maxItems": 50, "items": _TEXT}}),
+    "memory_cite": ("Declare or replace one relation with exact quotes. Use memory_resolve for the key, "
+                    "then memory_read on that key and all sources. Include every source, even if they disagree.",
+                    {"request": _TEXT, "receipt": _NUMBER, "scope": _TEXT, "subject": _TEXT, "relation": _TEXT,
+                     "quotes": {"type": "array", "minItems": 1, "maxItems": 99,
+                                "items": {"type": "object", "additionalProperties": False,
+                                          "properties": _QUOTE, "required": list(_QUOTE)}}}),
     "memory_interval": ("Calculate signed days from start_key to end_key in one snapshot. Both records "
                         "need YYYY-MM-DD on line one. Use memory_read to verify.",
                         {"start_key": _TEXT, "end_key": _TEXT}),
@@ -79,6 +91,23 @@ def _event(event):
     return dict(id=event.id, key=event.key, date=event.date) if event is not None else None
 
 
+def _cited_entry(args):
+    quotes = args["quotes"]
+    if not isinstance(quotes, list) or not 1 <= len(quotes) <= 99:
+        raise ValueError("expected 1 to 99 quotes")
+    reports = []
+    for q in quotes:
+        if (not isinstance(q, dict) or q.keys() != _QUOTE.keys() or
+                type(q["id"]) is not int or not 0 < q["id"] < 2**32 or
+                type(q["offset"]) is not int or not 0 <= q["offset"] < 2**63):
+            raise ValueError("invalid quote")
+        reports.append(Report(q["id"], _text(q["key"]), _text(q["text"]), q["offset"]))
+    entry = Entry.quoted_relation(_text(args["scope"]), _text(args["subject"]), _text(args["relation"]), reports)
+    _text(entry.key)
+    _text(entry.text)
+    return entry
+
+
 class AgentServer(Server):
     arg_names = {name: set(fields) | set(_OPTIONAL.get(name, {})) for name, (_, fields) in _FIELDS.items()}
     instructions = """Use memory_sync at the start and whenever a write is refused.
@@ -127,6 +156,22 @@ the identical call. A retry returns the original result. Sync again before relyi
             data = dict(suggestions=[dict(key=h.key, exact=h.exact, depth=h.depth,
                                           support=h.support, latest=h.latest)
                                      for h in store.suggest(_text(args["key"]))])
+        elif name == "memory_resolve":
+            path = args["relations"]
+            if not isinstance(path, list) or not 1 <= len(path) <= 50:
+                raise ValueError("expected 1 to 50 relations")
+            proof = store.resolve(_text(args["scope"]), _text(args["subject"]), [_text(r) for r in path])
+            # Following a stored pointer must not bypass the checks on
+            # keys that the caller would otherwise pass to memory_read.
+            for key in proof.keys:
+                _text(key)
+            data = dict(revision=proof.revision, status=proof.status, value=proof.value,
+                        keys=proof.keys, inputs=proof.inputs,
+                        steps=[dict(subject=s.subject, relation=s.relation, key=s.key, id=s.id,
+                                    reports=[dict(key=r.key, id=r.id, text=_text(r.text) if r.id else "",
+                                                  offset=r.offset)
+                                             for r in s.reports])
+                               for s in proof.steps])
         elif name == "memory_interval":
             interval = store.interval(_text(args["start_key"]), _text(args["end_key"]))
             data = dict(revision=interval.revision, days=interval.days,
@@ -173,10 +218,14 @@ the identical call. A retry returns the original result. Sync again before relyi
                 ack = store.acknowledge(request, session, version=args["version"])
                 data = dict(receipt=ack.revision)
             else:
-                ids = args["inputs"]
-                if not isinstance(ids, list) or len(ids) > 100 or any(type(i) is not int or not 0 < i < 2**32 for i in ids):
-                    raise ValueError("expected up to 100 input IDs")
-                entry = Entry(_text(args["key"]), _text(args["text"]), ids)
+                if name == "memory_cite":
+                    entry = _cited_entry(args)
+                else:
+                    ids = args["inputs"]
+                    if (not isinstance(ids, list) or len(ids) > 100 or
+                            any(type(i) is not int or not 0 < i < 2**32 for i in ids)):
+                        raise ValueError("expected up to 100 input IDs")
+                    entry = Entry(_text(args["key"]), _text(args["text"]), ids)
                 result = store.publish(request, session, [entry], receipt=args["receipt"])
                 data = dict(receipt=result.revision, saved=result.ids)
         return json.dumps(data), data

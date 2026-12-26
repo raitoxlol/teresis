@@ -123,6 +123,193 @@ results are outside that guarantee. A caller needing completeness must
 recheck its search. A read receipt is scoped by the open file, branch and
 session. Keep those together with the revision.
 
+## Follow a chain of facts
+
+Set `TERESIS_AGENT_REASONING=1` on the Python or C++ MCP server to enable
+`memory_resolve` and `memory_cite`. Citation writes require a read receipt.
+The library methods work without this setting.
+
+Which person should an agent contact about search? In this project the
+catalog and the handoff must agree on the team. The team's rotation then
+names the person. Declare those relationships once in a trusted import.
+Here each source key holds one value. A lookup checks **every** declared
+source at one journal revision. It stops on a missing record or a
+disagreement, even if most reports agree.
+
+```python
+from teresis.agent_store import AgentStore, Entry
+
+with AgentStore("routing.agent") as db:
+    db.write("setup", [
+        Entry("catalog/search", "design"),
+        Entry("handoff/search", "design"),
+        Entry("rotation/design", "Ari"),
+        Entry.relation("ops", "search", "owner", ["catalog/search", "handoff/search"]),
+        Entry.relation("ops", "design", "contact", ["rotation/design"]),
+    ])
+    query = ("ops", "search", ["owner", "contact"])
+    state = db.sync("planner")
+    proof = db.resolve(*query)
+    assert (proof.status, proof.value) == ("resolved", "Ari")
+
+    # Observe the sources, declarations and destination before saving.
+    seen = db.observe("read-route", "planner", proof.keys + ["route"],
+                      version=max(state.head, state.receipt))
+    assert seen.ids[:-1] == proof.inputs
+    db.publish("save-route", "planner", [Entry("route", proof.value, proof.inputs)],
+               receipt=seen.revision)
+
+    # A new authority disagrees. No old report needed to change.
+    db.write("add-audit", [
+        Entry("audit/search", "runtime"),
+        Entry.relation("ops", "search", "owner",
+                       ["catalog/search", "handoff/search", "audit/search"]),
+    ])
+    current = db.resolve(*query)
+    assert (current.status, current.value, current.inputs) == ("conflict", None, None)
+    assert db.get("route").id == 0
+    assert db.resolve(*query, at=proof.revision).value == "Ari"
+```
+
+Use a fresh journal for the example. In a running session, handle pending
+corrections before observing. If the version or any ID changed, sync again
+and reconsider the answer. Never save a conclusion with only the last
+record as its input. The returned `inputs` cover both values and source
+lists. A later edit to either retires the conclusion. That protection
+depends on publishing with those IDs. A lookup by itself creates no
+receipt and does not prevent a future change.
+
+In Hermes, call `memory_resolve` with `scope`, `subject` and an ordered
+array of `relations`. The response includes the revision and each step's
+declaration key, ID and reports. On `missing`, ID zero identifies what's
+absent. On `conflict`, inspect all reports in the last step. Neither
+status supplies an answer or input list. For `resolved`, use
+`memory_read` on the returned `keys` and the destination. Read in batches
+of up to 20, syncing between batches. Compare each ID with `inputs` in
+the same order. Publish with the latest receipt only if they all match.
+
+The scope selects a set of declarations. The application chooses which
+keys to trust. Unlisted records have no effect, and agreement cannot
+prove that the sources are correct. Values compare byte for byte. Keep
+them and the key components to one nonblank line each, at most 4,096
+UTF-8 bytes. The encoded declaration key must fit the same limit. Reserve
+the `@relation/1/` prefix for declarations. The engine follows an explicit
+path of 1–50 steps. It allows up to 100 records visited in total including
+each declaration and repeated visits. Oversized or malformed declarations
+fail the call. MCP also applies its normal text checks.
+
+Declarations are ordinary journal records. Their keys and text can show up
+in search. If you configured an optional encoder, it also receives their
+text on write. A lookup uses only the declared records and their IDs.
+No encoder is needed for these examples.
+
+### Cite words in a longer note
+
+An importer can point to an exact phrase in the original message.
+In this example the importer knows which sentence assigns the work.
+Teresis checks the words and keeps the source, its ID and the position.
+
+```python
+from teresis.agent_store import AgentStore, Entry
+
+with AgentStore("notes.agent") as db:
+    db.write("import", [Entry("chat/1", "The design team owns search.\nAsk them first.")])
+    note = db.get("chat/1")
+    owner = Entry.quoted_relation("ops", "search", "owner", [note.quote("design")])
+    db.write("assign", [owner])
+    proof = db.resolve("ops", "search", ["owner"])
+    assert proof.value == "design"
+    assert proof.steps[0].reports[0].offset == 4
+
+    # This edit also invalidates any conclusion published with proof.inputs.
+    db.write("edit", [Entry("chat/1", "The runtime team owns search.")])
+    assert db.resolve("ops", "search", ["owner"]).status == "missing"
+    assert db.resolve("ops", "search", ["owner"], at=proof.revision).value == "design"
+```
+
+Use a fresh journal. A record or a search excerpt can supply a quote.
+If the phrase occurs more than once in the visible text, specify
+`note.quote("design", offset=4)`. Positions count UTF-8 bytes from the
+start of the **original record**, even for a clipped excerpt. Hidden
+bytes cannot be quoted. The importer chooses the phrase and its meaning.
+A verbatim quote can be misleading or irrelevant.
+
+Use one quote per distinct record key. Each quote must meet the
+single-line value limit. Multiple sources must still agree. A quote
+pins its exact source version. Editing even an unrelated sentence
+retires the declaration until the importer checks the new record
+and writes a new declaration. For a regular agent session, observe
+the source keys and declaration key and use `publish` with a current
+receipt. The declaration's `inputs` already name the sources. Hermes
+receives the quoted text and byte offset in `memory_resolve`. An
+offset of `null` means the report covers the entire source.
+
+To save a quote from Hermes, use the native agent server.
+
+1. Call `memory_resolve` with one relation. Its first step gives the
+   declaration key even when it is missing. Replacing a declaration
+   replaces its **entire** list of sources.
+2. Sync and read that key and every source with `memory_read`. Check
+   the latest records. Keep every required source, including dissent.
+3. Call `memory_cite` with a new `request`, the latest `receipt`,
+   `scope`, `subject`, a single `relation` and an array of `quotes`.
+   Each quote gives the original `key` and `id`, the exact `text`
+   and the absolute byte `offset`. The encoded declaration, including
+   keys and offsets, must fit the server's 4,000 character limit.
+4. Resolve again to see whether the sources agree. The engine checks
+   each quote before committing the group. A stale input or an invented
+   quote makes the whole write fail. A disagreement can be recorded and
+   returns `conflict`.
+
+### Check many decisions after an update
+
+For a long-running Python agent, keep a batch of questions on the same
+open store and branch. Each question follows the same path from a
+different subject. This example starts with a missing source.
+
+```python
+from teresis.agent_store import AgentStore, Entry
+
+with AgentStore("builds.agent") as db:
+    db.write("setup", [
+        Entry.relation("release", "api", "version", ["linux", "mac"]),
+        Entry("linux", "2"),
+    ])
+    first = db.resolve_many("release", ["api", "cli"], ["version"])
+    assert first.answers["api"] == ("missing", None)
+
+    db.write("confirm", [Entry("mac", "2")])
+    current = db.refresh(first)
+    assert current.changes == {"api": ("resolved", "2")}
+    assert current.answers["cli"] == ("missing", None)
+    proof = db.resolve("release", "api", ["version"], at=current.revision)
+    assert proof.value == "2"
+```
+
+Use a fresh file for this example. Each batch is an immutable preview.
+The initial `changes` includes every subject. Refresh returns a new batch
+with `since` set to the earlier revision. It checks the IDs that were live
+and looks up the keys that were missing. Only questions with different
+evidence run again. A replacement with identical words still appears
+in `changes`, since any conclusion citing the old ID needs review. This
+compares two revisions. A key that appeared and disappeared between them
+can still be missing at both ends.
+
+Use `changes` to copy only affected decisions into Python. Use `answers`
+to copy the whole list. A batch creates no read receipt or session.
+Get a full proof for each decision you act on and follow the publication
+steps above. Revision zero means latest, including when the original
+batch was taken on an empty store. Rebuild the batch after reopening,
+compaction, switching stores or changing which subjects to track.
+
+Both calls hold a read lock for the batch. Split large batches to bound
+writer delay. Pass the same nonzero revision to all parts for a consistent
+view. Each subject must be unique. A batch fails if the estimated storage
+for subjects, rows, values, record IDs and missing keys exceeds 64 MiB.
+That limit excludes temporary allocations and the Python dictionaries.
+
+[How both lookups performed on package histories](../bench/relations/README.md)
+
 ## Count events and check dates
 
 Set `TERESIS_AGENT_REASONING=1` when starting the Python or C++ MCP server

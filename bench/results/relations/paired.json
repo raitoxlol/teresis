@@ -1,0 +1,1001 @@
+{
+  "20250201": {
+    "answers": "53f206ff3c4eeae623c70505e5bff1d559aa29d91ed49c1c97f7824952897e1c",
+    "changes": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "changed": 0,
+    "trials": [
+      {
+        "before": {
+          "rebuild": {
+            "call_ns": 166884756,
+            "with_answers_ns": 193537847,
+            "copy_changes_ns": 31971355
+          },
+          "refresh": {
+            "call_ns": 8417922,
+            "with_answers_ns": 35164540,
+            "copy_changes_ns": 5568326
+          }
+        },
+        "after": {
+          "rebuild": {
+            "call_ns": 160024250,
+            "with_answers_ns": 186101660,
+            "copy_changes_ns": 32904777
+          },
+          "refresh": {
+            "call_ns": 7999042,
+            "with_answers_ns": 33766660,
+            "copy_changes_ns": 5523508
+          }
+        }
+      },
+      {
+        "after": {
+          "rebuild": {
+            "call_ns": 154889695,
+            "with_answers_ns": 179175725,
+            "copy_changes_ns": 31048130
+          },
+          "refresh": {
+            "call_ns": 14174855,
+            "with_answers_ns": 58515144,
+            "copy_changes_ns": 6607181
+          }
+        },
+        "before": {
+          "rebuild": {
+            "call_ns": 182693975,
+            "with_answers_ns": 210346928,
+            "copy_changes_ns": 32239719
+          },
+          "refresh": {
+            "call_ns": 8418318,
+            "with_answers_ns": 34300791,
+            "copy_changes_ns": 5781370
+          }
+        }
+      },
+      {
+        "before": {
+          "refresh": {
+            "call_ns": 8199735,
+            "with_answers_ns": 34291305,
+            "copy_changes_ns": 5888518
+          },
+          "rebuild": {
+            "call_ns": 162435290,
+            "with_answers_ns": 185799780,
+            "copy_changes_ns": 32269838
+          }
+        },
+        "after": {
+          "refresh": {
+            "call_ns": 8809253,
+            "with_answers_ns": 42549247,
+            "copy_changes_ns": 5372936
+          },
+          "rebuild": {
+            "call_ns": 165744596,
+            "with_answers_ns": 190873295,
+            "copy_changes_ns": 32142408
+          }
+        }
+      },
+      {
+        "after": {
+          "refresh": {
+            "call_ns": 8239035,
+            "with_answers_ns": 32088010,
+            "copy_changes_ns": 5127005
+          },
+          "rebuild": {
+            "call_ns": 157619291,
+            "with_answers_ns": 179794233,
+            "copy_changes_ns": 32147256
+          }
+        },
+        "before": {
+          "refresh": {
+            "call_ns": 8305106,
+            "with_answers_ns": 31914655,
+            "copy_changes_ns": 5517238
+          },
+          "rebuild": {
+            "call_ns": 159417431,
+            "with_answers_ns": 183092554,
+            "copy_changes_ns": 32090616
+          }
+        }
+      }
+    ]
+  },
+  "20250202": {
+    "answers": "2bce464c417aa61abc1794f0d2be1f7f125e98dbbb475558fe74ce93a263f404",
+    "changes": "e9156e328b6015519586179b1f46fb82a374d06bca5d3d608ccdc2a928b9e701",
+    "changed": 322,
+    "trials": [
+      {
+        "after": {
+          "refresh": {
+            "call_ns": 10049357,
+            "with_answers_ns": 34801323,
+            "copy_changes_ns": 5824227
+          },
+          "rebuild": {
+            "call_ns": 158642412,
+            "with_answers_ns": 182619736,
+            "copy_changes_ns": 33198664
+          }
+        },
+        "before": {
+          "refresh": {
+            "call_ns": 10027401,
+            "with_answers_ns": 33145388,
+            "copy_changes_ns": 5638095
+          },
+          "rebuild": {
+            "call_ns": 154904613,
+            "with_answers_ns": 176895192,
+            "copy_changes_ns": 32076347
+          }
+        }
+      },
+      {
+        "before": {
+          "refresh": {
+            "call_ns": 9370952,
+            "with_answers_ns": 32129673,
+            "copy_changes_ns": 5822415
+          },
+          "rebuild": {
+            "call_ns": 158625147,
+            "with_answers_ns": 179893927,
+            "copy_changes_ns": 31602438
+          }
+        },
+        "after": {
+          "refresh": {
+            "call_ns": 9719192,
+            "with_answers_ns": 33714080,
+            "copy_changes_ns": 5716804
+          },
+          "rebuild": {
+            "call_ns": 168159884,
+            "with_answers_ns": 192176057,
+            "copy_changes_ns": 31415328
+          }
+        }
+      },
+      {
+        "after": {
+          "rebuild": {
+            "call_ns": 171958925,
+            "with_answers_ns": 203532968,
+            "copy_changes_ns": 33302841
+          },
+          "refresh": {
+            "call_ns": 12811765,
+            "with_answers_ns": 46116205,
+            "copy_changes_ns": 8403854
+          }
+        },
+        "before": {
+          "rebuild": {
+            "call_ns": 203861863,
+            "with_answers_ns": 233794350,
+            "copy_changes_ns": 46545406
+          },
+          "refresh": {
+            "call_ns": 9665698,
+            "with_answers_ns": 32416798,
+            "copy_changes_ns": 5960152
+          }
+        }
+      },
+      {
+        "before": {
+          "rebuild": {
+            "call_ns": 165022928,
+            "with_answers_ns": 186109897,
+            "copy_changes_ns": 32229786
+          },
+          "refresh": {
+            "call_ns": 9664787,
+            "with_answers_ns": 30857038,
+            "copy_changes_ns": 5896126
+          }
+        },
+        "after": {
+          "rebuild": {
+            "call_ns": 187642637,
+            "with_answers_ns": 208767088,
+            "copy_changes_ns": 41496855
+          },
+          "refresh": {
+            "call_ns": 9271265,
+            "with_answers_ns": 31962390,
+            "copy_changes_ns": 5888401
+          }
+        }
+      }
+    ]
+  },
+  "20250203": {
+    "answers": "06f42ec62fa886e9d44d16e6f78a5911b2a06d9d56f181598786a1c8b82eb012",
+    "changes": "5b7a81cb170a8c10ceb6bf7a514213c835272849cdbfba0e9311fffacc693939",
+    "changed": 392,
+    "trials": [
+      {
+        "before": {
+          "rebuild": {
+            "call_ns": 172993784,
+            "with_answers_ns": 203293263,
+            "copy_changes_ns": 33601705
+          },
+          "refresh": {
+            "call_ns": 9693455,
+            "with_answers_ns": 30465061,
+            "copy_changes_ns": 6126932
+          }
+        },
+        "after": {
+          "rebuild": {
+            "call_ns": 176930103,
+            "with_answers_ns": 211695996,
+            "copy_changes_ns": 33181800
+          },
+          "refresh": {
+            "call_ns": 9627558,
+            "with_answers_ns": 30255619,
+            "copy_changes_ns": 6143196
+          }
+        }
+      },
+      {
+        "after": {
+          "rebuild": {
+            "call_ns": 166177399,
+            "with_answers_ns": 186692093,
+            "copy_changes_ns": 38957024
+          },
+          "refresh": {
+            "call_ns": 10135453,
+            "with_answers_ns": 30783156,
+            "copy_changes_ns": 6162033
+          }
+        },
+        "before": {
+          "rebuild": {
+            "call_ns": 160391595,
+            "with_answers_ns": 179608583,
+            "copy_changes_ns": 32734871
+          },
+          "refresh": {
+            "call_ns": 9721079,
+            "with_answers_ns": 28117867,
+            "copy_changes_ns": 5379044
+          }
+        }
+      },
+      {
+        "before": {
+          "refresh": {
+            "call_ns": 9154628,
+            "with_answers_ns": 27414250,
+            "copy_changes_ns": 6023380
+          },
+          "rebuild": {
+            "call_ns": 168503646,
+            "with_answers_ns": 197967029,
+            "copy_changes_ns": 39265875
+          }
+        },
+        "after": {
+          "refresh": {
+            "call_ns": 10917017,
+            "with_answers_ns": 33539596,
+            "copy_changes_ns": 5906942
+          },
+          "rebuild": {
+            "call_ns": 170151573,
+            "with_answers_ns": 190129781,
+            "copy_changes_ns": 33006244
+          }
+        }
+      },
+      {
+        "after": {
+          "refresh": {
+            "call_ns": 9930851,
+            "with_answers_ns": 31295431,
+            "copy_changes_ns": 5957212
+          },
+          "rebuild": {
+            "call_ns": 168679300,
+            "with_answers_ns": 187288460,
+            "copy_changes_ns": 32078981
+          }
+        },
+        "before": {
+          "refresh": {
+            "call_ns": 13022689,
+            "with_answers_ns": 34355117,
+            "copy_changes_ns": 6370010
+          },
+          "rebuild": {
+            "call_ns": 164964998,
+            "with_answers_ns": 182637921,
+            "copy_changes_ns": 31221912
+          }
+        }
+      }
+    ]
+  },
+  "20250204": {
+    "answers": "8c3297518a0b38f7c243ca490453e4da875944809a910369c63c62fb2de3355c",
+    "changes": "dd7e432c47b9912eb55247aef5ad0d0b122d2a3140d486b38fa239562080f405",
+    "changed": 558,
+    "trials": [
+      {
+        "after": {
+          "refresh": {
+            "call_ns": 10115629,
+            "with_answers_ns": 31226971,
+            "copy_changes_ns": 6266215
+          },
+          "rebuild": {
+            "call_ns": 164452060,
+            "with_answers_ns": 182516838,
+            "copy_changes_ns": 32244954
+          }
+        },
+        "before": {
+          "refresh": {
+            "call_ns": 13379490,
+            "with_answers_ns": 38724234,
+            "copy_changes_ns": 9886761
+          },
+          "rebuild": {
+            "call_ns": 179092858,
+            "with_answers_ns": 198354328,
+            "copy_changes_ns": 31449870
+          }
+        }
+      },
+      {
+        "before": {
+          "refresh": {
+            "call_ns": 10122400,
+            "with_answers_ns": 29388718,
+            "copy_changes_ns": 5983130
+          },
+          "rebuild": {
+            "call_ns": 167557413,
+            "with_answers_ns": 187443218,
+            "copy_changes_ns": 33555728
+          }
+        },
+        "after": {
+          "refresh": {
+            "call_ns": 10001097,
+            "with_answers_ns": 29007886,
+            "copy_changes_ns": 6499057
+          },
+          "rebuild": {
+            "call_ns": 173772238,
+            "with_answers_ns": 200840183,
+            "copy_changes_ns": 31494395
+          }
+        }
+      },
+      {
+        "after": {
+          "rebuild": {
+            "call_ns": 178370495,
+            "with_answers_ns": 203061170,
+            "copy_changes_ns": 39975734
+          },
+          "refresh": {
+            "call_ns": 10939101,
+            "with_answers_ns": 30632651,
+            "copy_changes_ns": 6169157
+          }
+        },
+        "before": {
+          "rebuild": {
+            "call_ns": 165325566,
+            "with_answers_ns": 183651483,
+            "copy_changes_ns": 30517426
+          },
+          "refresh": {
+            "call_ns": 9953804,
+            "with_answers_ns": 29066658,
+            "copy_changes_ns": 5990116
+          }
+        }
+      },
+      {
+        "before": {
+          "rebuild": {
+            "call_ns": 159140163,
+            "with_answers_ns": 177188530,
+            "copy_changes_ns": 30954063
+          },
+          "refresh": {
+            "call_ns": 9806928,
+            "with_answers_ns": 28204065,
+            "copy_changes_ns": 5552726
+          }
+        },
+        "after": {
+          "rebuild": {
+            "call_ns": 173894999,
+            "with_answers_ns": 195262547,
+            "copy_changes_ns": 31585994
+          },
+          "refresh": {
+            "call_ns": 9704334,
+            "with_answers_ns": 27639619,
+            "copy_changes_ns": 5842019
+          }
+        }
+      }
+    ]
+  },
+  "20250205": {
+    "answers": "86fdfff0c0101d69b5ec02099d87b30909a303905456689620014c8fc44368fb",
+    "changes": "cc38628e65c710b96b8c92e5528d8b2929dc926c9436a20f322e279965200630",
+    "changed": 436,
+    "trials": [
+      {
+        "before": {
+          "rebuild": {
+            "call_ns": 184921939,
+            "with_answers_ns": 205459412,
+            "copy_changes_ns": 34399651
+          },
+          "refresh": {
+            "call_ns": 13252736,
+            "with_answers_ns": 35961222,
+            "copy_changes_ns": 9458832
+          }
+        },
+        "after": {
+          "rebuild": {
+            "call_ns": 191542075,
+            "with_answers_ns": 211057569,
+            "copy_changes_ns": 31124514
+          },
+          "refresh": {
+            "call_ns": 10038620,
+            "with_answers_ns": 32568914,
+            "copy_changes_ns": 5819150
+          }
+        }
+      },
+      {
+        "after": {
+          "rebuild": {
+            "call_ns": 161139060,
+            "with_answers_ns": 179408677,
+            "copy_changes_ns": 28488072
+          },
+          "refresh": {
+            "call_ns": 9545814,
+            "with_answers_ns": 28983901,
+            "copy_changes_ns": 6194515
+          }
+        },
+        "before": {
+          "rebuild": {
+            "call_ns": 165242603,
+            "with_answers_ns": 186023780,
+            "copy_changes_ns": 28682091
+          },
+          "refresh": {
+            "call_ns": 9784319,
+            "with_answers_ns": 29694500,
+            "copy_changes_ns": 6146584
+          }
+        }
+      },
+      {
+        "before": {
+          "refresh": {
+            "call_ns": 9496248,
+            "with_answers_ns": 27395772,
+            "copy_changes_ns": 5871931
+          },
+          "rebuild": {
+            "call_ns": 186664550,
+            "with_answers_ns": 212375375,
+            "copy_changes_ns": 29732415
+          }
+        },
+        "after": {
+          "refresh": {
+            "call_ns": 9936430,
+            "with_answers_ns": 29374330,
+            "copy_changes_ns": 6062479
+          },
+          "rebuild": {
+            "call_ns": 164052930,
+            "with_answers_ns": 183875074,
+            "copy_changes_ns": 28833909
+          }
+        }
+      },
+      {
+        "after": {
+          "refresh": {
+            "call_ns": 11429973,
+            "with_answers_ns": 34228203,
+            "copy_changes_ns": 6749313
+          },
+          "rebuild": {
+            "call_ns": 176658310,
+            "with_answers_ns": 194515464,
+            "copy_changes_ns": 28544073
+          }
+        },
+        "before": {
+          "refresh": {
+            "call_ns": 9947441,
+            "with_answers_ns": 30172631,
+            "copy_changes_ns": 5835058
+          },
+          "rebuild": {
+            "call_ns": 174236334,
+            "with_answers_ns": 193033074,
+            "copy_changes_ns": 27592550
+          }
+        }
+      }
+    ]
+  },
+  "20250206": {
+    "answers": "a4d72f0242616e20125f3c60af8b035eb11f8805b56edd53f951ba178c80f41b",
+    "changes": "ccd81dc4ccb526b955e53283e5f4bef5972f7f1183d2ab3ac849d1a48e9800ee",
+    "changed": 611,
+    "trials": [
+      {
+        "after": {
+          "refresh": {
+            "call_ns": 17236706,
+            "with_answers_ns": 47177764,
+            "copy_changes_ns": 5693564
+          },
+          "rebuild": {
+            "call_ns": 167282083,
+            "with_answers_ns": 185933972,
+            "copy_changes_ns": 30126855
+          }
+        },
+        "before": {
+          "refresh": {
+            "call_ns": 10351739,
+            "with_answers_ns": 28943005,
+            "copy_changes_ns": 5742072
+          },
+          "rebuild": {
+            "call_ns": 210138305,
+            "with_answers_ns": 235022462,
+            "copy_changes_ns": 29847271
+          }
+        }
+      },
+      {
+        "before": {
+          "refresh": {
+            "call_ns": 9980075,
+            "with_answers_ns": 31292903,
+            "copy_changes_ns": 5961933
+          },
+          "rebuild": {
+            "call_ns": 176380343,
+            "with_answers_ns": 196410157,
+            "copy_changes_ns": 27893065
+          }
+        },
+        "after": {
+          "refresh": {
+            "call_ns": 16353590,
+            "with_answers_ns": 39138849,
+            "copy_changes_ns": 6007530
+          },
+          "rebuild": {
+            "call_ns": 169301944,
+            "with_answers_ns": 188088717,
+            "copy_changes_ns": 27228001
+          }
+        }
+      },
+      {
+        "after": {
+          "rebuild": {
+            "call_ns": 199222210,
+            "with_answers_ns": 227109657,
+            "copy_changes_ns": 28180240
+          },
+          "refresh": {
+            "call_ns": 10640803,
+            "with_answers_ns": 31070234,
+            "copy_changes_ns": 6137092
+          }
+        },
+        "before": {
+          "rebuild": {
+            "call_ns": 197524647,
+            "with_answers_ns": 216526178,
+            "copy_changes_ns": 28338500
+          },
+          "refresh": {
+            "call_ns": 12829342,
+            "with_answers_ns": 40127546,
+            "copy_changes_ns": 6192915
+          }
+        }
+      },
+      {
+        "before": {
+          "rebuild": {
+            "call_ns": 162247138,
+            "with_answers_ns": 180231445,
+            "copy_changes_ns": 30316361
+          },
+          "refresh": {
+            "call_ns": 11286659,
+            "with_answers_ns": 43157990,
+            "copy_changes_ns": 8034320
+          }
+        },
+        "after": {
+          "rebuild": {
+            "call_ns": 199771266,
+            "with_answers_ns": 227394914,
+            "copy_changes_ns": 37243797
+          },
+          "refresh": {
+            "call_ns": 10078402,
+            "with_answers_ns": 29267274,
+            "copy_changes_ns": 6395170
+          }
+        }
+      }
+    ]
+  },
+  "20250207": {
+    "answers": "c8612472e553ec6cf70d4461c8d64f25eed12cbc26dffb2a0977e73490d0d0a7",
+    "changes": "26fde4864a8e2393b89168bf02480eebe96b27993c5ca1148410abc842583a26",
+    "changed": 587,
+    "trials": [
+      {
+        "before": {
+          "rebuild": {
+            "call_ns": 171542612,
+            "with_answers_ns": 190817578,
+            "copy_changes_ns": 26630114
+          },
+          "refresh": {
+            "call_ns": 10279911,
+            "with_answers_ns": 29209693,
+            "copy_changes_ns": 6705815
+          }
+        },
+        "after": {
+          "rebuild": {
+            "call_ns": 200672154,
+            "with_answers_ns": 223127885,
+            "copy_changes_ns": 29476740
+          },
+          "refresh": {
+            "call_ns": 11166707,
+            "with_answers_ns": 33019243,
+            "copy_changes_ns": 6259907
+          }
+        }
+      },
+      {
+        "after": {
+          "rebuild": {
+            "call_ns": 185343610,
+            "with_answers_ns": 211928418,
+            "copy_changes_ns": 34796710
+          },
+          "refresh": {
+            "call_ns": 10564396,
+            "with_answers_ns": 29438628,
+            "copy_changes_ns": 6171075
+          }
+        },
+        "before": {
+          "rebuild": {
+            "call_ns": 180834826,
+            "with_answers_ns": 201623751,
+            "copy_changes_ns": 28674583
+          },
+          "refresh": {
+            "call_ns": 10529053,
+            "with_answers_ns": 30459411,
+            "copy_changes_ns": 6325477
+          }
+        }
+      },
+      {
+        "before": {
+          "refresh": {
+            "call_ns": 10825846,
+            "with_answers_ns": 29704150,
+            "copy_changes_ns": 6938580
+          },
+          "rebuild": {
+            "call_ns": 156205456,
+            "with_answers_ns": 175031537,
+            "copy_changes_ns": 28787884
+          }
+        },
+        "after": {
+          "refresh": {
+            "call_ns": 10501887,
+            "with_answers_ns": 29166676,
+            "copy_changes_ns": 6093055
+          },
+          "rebuild": {
+            "call_ns": 169332947,
+            "with_answers_ns": 188890431,
+            "copy_changes_ns": 26595516
+          }
+        }
+      },
+      {
+        "after": {
+          "refresh": {
+            "call_ns": 10243226,
+            "with_answers_ns": 29072261,
+            "copy_changes_ns": 6132895
+          },
+          "rebuild": {
+            "call_ns": 162598044,
+            "with_answers_ns": 180291150,
+            "copy_changes_ns": 23839178
+          }
+        },
+        "before": {
+          "refresh": {
+            "call_ns": 14907827,
+            "with_answers_ns": 41367366,
+            "copy_changes_ns": 9268335
+          },
+          "rebuild": {
+            "call_ns": 174300172,
+            "with_answers_ns": 192461815,
+            "copy_changes_ns": 25182391
+          }
+        }
+      }
+    ]
+  },
+  "20250208": {
+    "answers": "15215875516ba1d227258cb497e25d8db6d6876eece37eadf2ed1e411210bd8b",
+    "changes": "52861e870b7511179f3a07bea97d2901b35da7df4b19f9123eb09a80e9e5c053",
+    "changed": 616,
+    "trials": [
+      {
+        "after": {
+          "refresh": {
+            "call_ns": 10933440,
+            "with_answers_ns": 28935219,
+            "copy_changes_ns": 5922999
+          },
+          "rebuild": {
+            "call_ns": 171311074,
+            "with_answers_ns": 191422349,
+            "copy_changes_ns": 25088012
+          }
+        },
+        "before": {
+          "refresh": {
+            "call_ns": 10195475,
+            "with_answers_ns": 28615254,
+            "copy_changes_ns": 5857858
+          },
+          "rebuild": {
+            "call_ns": 159543284,
+            "with_answers_ns": 179081819,
+            "copy_changes_ns": 24957252
+          }
+        }
+      },
+      {
+        "before": {
+          "refresh": {
+            "call_ns": 9898103,
+            "with_answers_ns": 27449902,
+            "copy_changes_ns": 6026113
+          },
+          "rebuild": {
+            "call_ns": 169138383,
+            "with_answers_ns": 188052020,
+            "copy_changes_ns": 22696369
+          }
+        },
+        "after": {
+          "refresh": {
+            "call_ns": 10644282,
+            "with_answers_ns": 29532738,
+            "copy_changes_ns": 5882342
+          },
+          "rebuild": {
+            "call_ns": 159242313,
+            "with_answers_ns": 179182559,
+            "copy_changes_ns": 24267388
+          }
+        }
+      },
+      {
+        "after": {
+          "rebuild": {
+            "call_ns": 161907206,
+            "with_answers_ns": 179832853,
+            "copy_changes_ns": 23729350
+          },
+          "refresh": {
+            "call_ns": 10436969,
+            "with_answers_ns": 31223930,
+            "copy_changes_ns": 6498283
+          }
+        },
+        "before": {
+          "rebuild": {
+            "call_ns": 161086158,
+            "with_answers_ns": 178639197,
+            "copy_changes_ns": 24031561
+          },
+          "refresh": {
+            "call_ns": 10494373,
+            "with_answers_ns": 28693042,
+            "copy_changes_ns": 5863619
+          }
+        }
+      },
+      {
+        "before": {
+          "rebuild": {
+            "call_ns": 160923230,
+            "with_answers_ns": 179352151,
+            "copy_changes_ns": 41903616
+          },
+          "refresh": {
+            "call_ns": 10198853,
+            "with_answers_ns": 34883171,
+            "copy_changes_ns": 5770438
+          }
+        },
+        "after": {
+          "rebuild": {
+            "call_ns": 166381990,
+            "with_answers_ns": 186942082,
+            "copy_changes_ns": 30188019
+          },
+          "refresh": {
+            "call_ns": 9850360,
+            "with_answers_ns": 34916852,
+            "copy_changes_ns": 6028148
+          }
+        }
+      }
+    ]
+  },
+  "rewrite": {
+    "answers": "15215875516ba1d227258cb497e25d8db6d6876eece37eadf2ed1e411210bd8b",
+    "changes": "680341ffeea9e445d74e265af78fe14ae07ba9c1fc2699ff54ef2845e6196232",
+    "changed": 71980,
+    "trials": [
+      {
+        "before": {
+          "rebuild": {
+            "call_ns": 176434092,
+            "with_answers_ns": 202790087,
+            "copy_changes_ns": 32698993
+          },
+          "refresh": {
+            "call_ns": 149489357,
+            "with_answers_ns": 175023053,
+            "copy_changes_ns": 32544736
+          }
+        },
+        "after": {
+          "rebuild": {
+            "call_ns": 171288330,
+            "with_answers_ns": 198445704,
+            "copy_changes_ns": 32802408
+          },
+          "refresh": {
+            "call_ns": 157393301,
+            "with_answers_ns": 181417101,
+            "copy_changes_ns": 35522147
+          }
+        }
+      },
+      {
+        "after": {
+          "rebuild": {
+            "call_ns": 162048415,
+            "with_answers_ns": 185345802,
+            "copy_changes_ns": 32080727
+          },
+          "refresh": {
+            "call_ns": 166886762,
+            "with_answers_ns": 196703176,
+            "copy_changes_ns": 33647167
+          }
+        },
+        "before": {
+          "rebuild": {
+            "call_ns": 188117035,
+            "with_answers_ns": 212355380,
+            "copy_changes_ns": 30815586
+          },
+          "refresh": {
+            "call_ns": 148895965,
+            "with_answers_ns": 174107945,
+            "copy_changes_ns": 34345294
+          }
+        }
+      },
+      {
+        "before": {
+          "refresh": {
+            "call_ns": 149614396,
+            "with_answers_ns": 173765599,
+            "copy_changes_ns": 33654435
+          },
+          "rebuild": {
+            "call_ns": 198428173,
+            "with_answers_ns": 227426802,
+            "copy_changes_ns": 43168676
+          }
+        },
+        "after": {
+          "refresh": {
+            "call_ns": 156516589,
+            "with_answers_ns": 181133728,
+            "copy_changes_ns": 36565654
+          },
+          "rebuild": {
+            "call_ns": 168396682,
+            "with_answers_ns": 194262955,
+            "copy_changes_ns": 33947061
+          }
+        }
+      },
+      {
+        "after": {
+          "refresh": {
+            "call_ns": 169797376,
+            "with_answers_ns": 193731689,
+            "copy_changes_ns": 35396351
+          },
+          "rebuild": {
+            "call_ns": 156221585,
+            "with_answers_ns": 177667883,
+            "copy_changes_ns": 33278607
+          }
+        },
+        "before": {
+          "refresh": {
+            "call_ns": 153490521,
+            "with_answers_ns": 177409271,
+            "copy_changes_ns": 31387466
+          },
+          "rebuild": {
+            "call_ns": 167474169,
+            "with_answers_ns": 189959623,
+            "copy_changes_ns": 32876197
+          }
+        }
+      }
+    ]
+  }
+}

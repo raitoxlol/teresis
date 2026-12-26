@@ -27,27 +27,65 @@ std::vector<std::string> utf8(const std::vector<py::object>& values) {
 
 void bind_agent(py::module_& m) {
     using Release = py::call_guard<py::gil_scoped_release>;
+    py::class_<Report>(m, "AgentReport")
+        .def(py::init<Id, std::string, std::string, std::size_t>(),
+             py::arg("id"), py::arg("key"), py::arg("text"), py::arg("offset"))
+        .def_readonly("id", &Report::id)
+        .def_readonly("key", &Report::key)
+        .def_readonly("text", &Report::text)
+        .def_readonly("offset", &Report::offset);
     py::class_<Entry>(m, "AgentEntry")
         .def(py::init<std::string, std::string, std::vector<Id>, std::vector<float>, bool>(),
              py::arg("key"), py::arg("text") = "", py::arg("inputs") = py::tuple(),
              py::arg("vector") = py::tuple(), py::arg("erase") = false)
+        .def_static("relation", &Entry::relation, py::arg("scope"), py::arg("subject"),
+                    py::arg("relation"), py::arg("sources"))
+        .def_static("quoted_relation", &Entry::quoted_relation, py::arg("scope"), py::arg("subject"),
+                    py::arg("relation"), py::arg("quotes"))
         .def_readonly("key", &Entry::key)
         .def_readonly("text", &Entry::text)
         .def_readonly("inputs", &Entry::inputs)
         .def_readonly("erase", &Entry::erase)
         .def_property_readonly("has_vector", [](const Entry& e) { return !e.vector.empty(); });
     py::class_<Record>(m, "AgentRecord")
+        .def("quote", &Record::quote, py::arg("value"), py::arg("offset") = py::none(), Release{})
         .def_readonly("id", &Record::id)
         .def_readonly("key", &Record::key)
         .def_readonly("text", &Record::text)
         .def_readonly("inputs", &Record::inputs)
         .def_readonly("score", &Record::score);
     py::class_<Passage>(m, "AgentPassage")
+        .def("quote", &Passage::quote, py::arg("value"), py::arg("offset") = py::none(), Release{})
         .def_readonly("id", &Passage::id)
         .def_readonly("key", &Passage::key)
         .def_readonly("text", &Passage::text)
         .def_readonly("offset", &Passage::offset)
         .def_readonly("source_bytes", &Passage::source_bytes);
+    py::class_<Step>(m, "AgentStep")
+        .def_readonly("id", &Step::id)
+        .def_readonly("key", &Step::key)
+        .def_readonly("subject", &Step::subject)
+        .def_readonly("relation", &Step::relation)
+        .def_readonly("reports", &Step::reports);
+    py::class_<Resolution>(m, "AgentResolution")
+        .def_readonly("revision", &Resolution::revision)
+        .def_readonly("status", &Resolution::status)
+        .def_readonly("value", &Resolution::value)
+        .def_readonly("keys", &Resolution::keys)
+        .def_readonly("inputs", &Resolution::inputs)
+        .def_readonly("steps", &Resolution::steps);
+    auto decisions = [](const RelationBatch& batch, bool changes_only) {
+        py::dict out;
+        for (std::size_t i = 0; i < batch.size(); ++i)
+            if (!changes_only || batch.changed(i))
+                out[py::str(batch.subject(i))] = py::make_tuple(batch.status(i), batch.value(i));
+        return out;
+    };
+    py::class_<RelationBatch>(m, "AgentRelationBatch")
+        .def_property_readonly("revision", &RelationBatch::revision)
+        .def_property_readonly("since", &RelationBatch::since)
+        .def_property_readonly("answers", [decisions](const RelationBatch& batch) { return decisions(batch, false); })
+        .def_property_readonly("changes", [decisions](const RelationBatch& batch) { return decisions(batch, true); });
     py::class_<Event>(m, "AgentEvent")
         .def_readonly("id", &Event::id)
         .def_readonly("key", &Event::key)
@@ -144,6 +182,9 @@ void bind_agent(py::module_& m) {
         .def("verify", &Store::verify, Release{})
         .def("get", &Store::get, Release{})
         .def("timeline", &Store::timeline, Release{})
+        .def("resolve", &Store::resolve, Release{})
+        .def("resolve_many", &Store::resolve_many, Release{})
+        .def("refresh", &Store::refresh, Release{})
         .def("interval", &Store::interval, Release{})
         .def("conversation", &Store::conversation, py::arg("branch"), py::arg("query"), py::arg("k"),
              py::arg("budget"), py::arg("at"), py::arg("speaker_first") = false, Release{})
