@@ -37,13 +37,27 @@ jobs:
         run: |
           # Default to running each job. A missing base (e.g. a multi-commit
           # push outside the shallow checkout) must never suppress a check.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # Only classify the merge against its actual first parent.
+            parent=$(git rev-parse --verify HEAD^1) || exit 0
+            [[ "$BASE" == "$parent" ]] || exit 0
+          fi
           unchanged() { git diff --quiet --no-renames "$BASE" HEAD -- "$@"; }
+          # agent-blood.yml builds and compares Blood with C++ on all three platforms.
+          # Keep the native matrix for shared rules checked by test_agent_program.py.
+          blood_only_pr() {
+            [[ "$GITHUB_EVENT_NAME" == pull_request ]] &&
+              unchanged . ':(exclude)experiments/blood/**' ':(exclude)scripts/package_agent_blood.py' &&
+              unchanged experiments/blood/build_shared.py experiments/blood/shared.blood
+          }
           pages=(':(exclude)site/**' ':(exclude)brand/**' ':(exclude)docs/**'
                  ':(exclude)DESIGN.md' ':(exclude)PRODUCT.md' ':(exclude)CHANGELOG.md'
                  ':(exclude)AGENTS.md' ':(exclude)CLAUDE.md')
           if unchanged . "${pages[@]}"; then echo 'python=skip' >> "$GITHUB_OUTPUT"; fi
           # The README is packaging metadata and the Python suite checks its MCP marker.
-          if unchanged . "${pages[@]}" ':(exclude)README.md'; then echo 'native=skip' >> "$GITHUB_OUTPUT"; fi
+          if unchanged . "${pages[@]}" ':(exclude)README.md' || blood_only_pr; then
+            echo 'native=skip' >> "$GITHUB_OUTPUT"
+          fi
           if unchanged site brand .github; then echo 'site=skip' >> "$GITHUB_OUTPUT"; fi
 
   test:
