@@ -303,7 +303,7 @@ class MemoryStore:
         self._snapshot_depth = 0  # inside _snapshot(): the connection must not be swapped
         self._term_cache = _TermCache()
         # (where, params, generation) -> ((visible rows, average length), {term: document count})
-        self._stats_cache: OrderedDict[tuple, tuple[tuple[int, float], dict[str, int], tuple[int, int]]] = OrderedDict()
+        self._stats_cache: OrderedDict[tuple, tuple[tuple[int, float], dict[str, int], tuple[int, int] | None]] = OrderedDict()
         self._have_changes = False
         self._last_change_head: tuple[int, int, int] | None = None
         self._shared_docs = WeakValueDictionary()
@@ -2903,13 +2903,16 @@ class MemoryStore:
         if slot is not None and (cached := self._stats_cache.get(slot)) is not None:
             self._stats_cache.move_to_end(slot)
             return cached
-        # Collect bounds during the existing word-count scan. They can skip
-        # unrelated FTS ranges but cannot establish visibility inside a range.
-        total, avgdl, lo, hi = self._q(
+        total, avgdl = self._q(
             "SELECT count(*), avg(length(m.content) - length(replace(replace(m.content, ' ', ''),"
-            f" char(10), '')) + 1), min(m.rowid), max(m.rowid) FROM memories m WHERE {base_where}",
-            base_params)[0]
-        cached = ((total, float(avgdl or 1.0)), {}, (lo, hi) if total else (1, 0))
+            f" char(10), '')) + 1) FROM memories m WHERE {base_where}", base_params)[0]
+        # Only oversized scopes need cached bounds. They can skip unrelated
+        # FTS ranges but cannot establish visibility inside a range.
+        bounds = None
+        if slot is not None and total > _classical._INDEX_MAX_ROWS:
+            bounds = tuple(self._q(
+                f"SELECT min(m.rowid), max(m.rowid) FROM memories m WHERE {base_where}", base_params)[0])
+        cached = ((total, float(avgdl or 1.0)), {}, bounds)
         if slot is not None:
             self._stats_cache[slot] = cached
             while len(self._stats_cache) > _STATS_MAX:
