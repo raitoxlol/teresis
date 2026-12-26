@@ -18,6 +18,36 @@ class MmapStoreTests(unittest.TestCase):
         self.addCleanup(root.cleanup)
         self.path = Path(root.name) / "memory.teresis"
 
+    def test_pending_across_checkpoint_replay_repair_and_rewind(self):
+        with MmapStore(self.path) as store:
+            basis = store.add("Paris", key="city")
+            route = store.derive("Paris route", [basis])
+            self.assertEqual(store.pending(limit=0).goals, [])
+            store.checkpoint()
+            latest = store.add("Rome", key="city")
+
+        with MmapStore(self.path) as store:
+            # Replaying the new city must invalidate the checkpointed route.
+            self.assertEqual(store.pending(limit=2).goals, [(route, route)])
+            for limit in (0, 1):
+                with self.assertRaisesRegex(ValueError, "limit"):
+                    store.pending(limit=limit)
+            store.checkpoint()
+
+        with MmapStore(self.path) as store:
+            self.assertEqual(store.pending().goals, [(route, route)])
+            store.derive("Rome route", [latest], repair=route)
+            self.assertEqual(store.pending(limit=0).steps, [])
+
+        with MmapStore(self.path) as store:
+            self.assertEqual(store.pending(limit=0).goals, [])
+            with store.rewind(latest) as past:
+                self.assertEqual(past.pending().goals, [(route, route)])
+            with store.rewind(route) as past:
+                self.assertEqual(past.pending(limit=0).steps, [])
+            late = store.add("Old itinerary", evidence=[Evidence(basis, Relation.DERIVES)])
+            self.assertEqual(store.pending().goals, [(late, late)])
+
     def test_goal_repairs_follow_revisions_not_retired_prerequisites(self):
         with MmapStore(self.path) as store:
             basis = store.add("Pinecone", key="provider")
