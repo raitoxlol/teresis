@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 _ID = re.compile(r"^[a-z0-9][a-z0-9._:/-]{0,63}$")
@@ -62,11 +63,24 @@ class Grants:
     write: tuple[str, ...] = ()
     known: bool = True
 
+    @cached_property
+    def _readable(self) -> frozenset[str]:
+        return frozenset(self.write + self.read)
+
     def can_read(self, scope: Any) -> bool:
         if not isinstance(scope, str):
             return False
         s = scope.strip().strip("/") or "global"
-        return any(_covers(g, s) for g in (*self.write, *self.read))
+        readable = self._readable
+        # Avoid quadratic prefix copying for unusually long, deeply nested paths.
+        if len(s) > 512:
+            return any(_covers(g, s) for g in readable)
+        while True:
+            if s in readable:
+                return True
+            s, sep, _ = s.rpartition("/")
+            if not sep:
+                return False
 
     def can_write(self, scope: Any) -> bool:
         if not isinstance(scope, str):

@@ -2,6 +2,7 @@
 #include "store.h"
 #include <algorithm>
 #include <array>
+#include <span>
 #include <charconv>
 #include <stdexcept>
 #include <string_view>
@@ -153,6 +154,13 @@ inline Entry cite(Text scope, Text subject, Text relation, const std::vector<Rep
     return entry;
 }
 
+// Borrow journal bytes only while the caller holds the pinned read view.
+struct Evidence {
+    Id id;
+    Text key, text;
+    std::span<const Id> inputs;
+};
+
 struct Source {
     Text name;
     std::optional<std::size_t> offset;
@@ -180,7 +188,7 @@ struct Source {
         }
     }
 
-    Text read(const Record& record, const std::vector<Id>& inputs, std::size_t index) const {
+    Text read(const Evidence& record, std::span<const Id> inputs, std::size_t index) const {
         if (!offset) {
             field(record.text);
             return record.text;
@@ -193,7 +201,7 @@ struct Source {
 };
 
 template<class Visit>
-void sources(Text list, const std::vector<Id>& inputs, Visit visit) {
+void sources(Text list, std::span<const Id> inputs, Visit visit) {
     const bool pinned = list.starts_with(quoted);
     if (!pinned && !list.starts_with(marker)) throw std::invalid_argument("invalid relation declaration");
     list.remove_prefix(pinned ? quoted.size() : marker.size());
@@ -232,7 +240,7 @@ auto follow(Revision at, Text scope, Text subject, const std::vector<std::string
         assign_key(k, scope, subject, relation);
         if (!remaining) throw std::invalid_argument("resolution exceeds 100 evidence records");
         --remaining;
-        const auto* rule = lookup(k);
+        const auto rule = lookup(k);
         if constexpr (detail == Detail::proof) {
             const Id id = rule ? rule->id : 0;
             include(k, id);
@@ -245,7 +253,7 @@ auto follow(Revision at, Text scope, Text subject, const std::vector<std::string
             --remaining;
             auto& address = scratch.address;
             address.assign(item.name);
-            const auto* record = lookup(address);
+            const auto record = lookup(address);
             Text reported;
             if (!record) {
                 if (result.status != "conflict") result.status = "missing";

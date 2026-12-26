@@ -301,6 +301,29 @@ class ImportConflicts(Base):
         self.assertTrue(res["applied"], res)
         return p
 
+    def test_claim_lookup_skips_unrelated_memories(self):
+        p = self._plain()
+        mid = self.s.find("Original plain note").id
+        self.s.import_({"id": f"log{i}", "scope": "logs", "content": f"Record {i}", "created_at": 1}
+                       for i in range(3000))
+        p.write_text("Edited in the vault\n")
+        # A scan of the unrelated records exceeds this SQLite instruction budget.
+        self.s._conn.set_progress_handler(lambda: 1, 10_000)
+        try:
+            plan = V.plan(self.s, self.vault)
+        finally:
+            self.s._conn.set_progress_handler(None, 0)
+        self.assertEqual([u["id"] for u in plan["updates"]], [mid])
+        self.assertEqual(plan["creates"], [])
+
+    def test_claim_plan_is_identical_without_optional_index(self):
+        p = self._plain()
+        p.write_text("Edited in the vault\n")
+        plan = V.plan(self.s, self.vault)
+        self.assertEqual(len(plan["updates"]), 1)
+        self.s._conn.execute("DROP INDEX ix_mem_vault_claims")
+        self.assertEqual(V.plan(self.s, self.vault), plan)
+
     def test_db_edit_of_claimed_note_is_a_conflict(self):
         p = self._plain()
         mid = self.s.find("Original plain note").id

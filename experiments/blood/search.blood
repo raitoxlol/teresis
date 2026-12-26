@@ -1,0 +1,750 @@
+namespace inspect
+
+// The C++ tokenizer asks the C library which characters are letters or digits
+// and how to lowercase them, so ask the same library.
+// Its log is used too: std.f64.ln can differ in the last bit, which can swap
+// two records whose scores should tie. The clock is for the timing line.
+@repr(C) @derive(Copy)
+struct Time { seconds: i64, nanoseconds: i64 }
+
+extern service Clib {
+    fn newlocale(mask: i32, name: std.ffi.CStr, base: u64) -> u64 = "newlocale";
+    fn iswalnum_l(c: u32, locale: u64) -> i32 = "iswalnum_l";
+    fn towlower_l(c: u32, locale: u64) -> u32 = "towlower_l";
+    fn log(x: f64) -> f64 = "log";
+    fn lround(x: f64) -> i64 = "lround";
+    fn log1p(x: f64) -> f64 = "log1p";
+    fn exp(x: f64) -> f64 = "exp";
+    fn expf(x: f32) -> f32 = "expf";
+    @target(os: "macos") fn stem_order(data: [u8], mut order: [u64]) = "teresis_stem_order";
+    @target(os: "macos") fn id_order(ids: [u64], mut order: [u64]) = "teresis_id_order";
+    fn rename(from: std.ffi.CStr, to: std.ffi.CStr) -> i32 = "rename";
+    fn unlink(path: std.ffi.CStr) -> i32 = "unlink";
+    fn renameat(dir: i32, from: std.ffi.CStr, target: i32, to: std.ffi.CStr) -> i32 = "renameat";
+    fn unlinkat(dir: i32, path: std.ffi.CStr, flags: i32) -> i32 = "unlinkat";
+    fn clock_gettime(clock: i32, mut time: Time) -> i32 = "clock_gettime";
+}
+
+@derive(Copy)
+struct Posting { doc: u64, count: u64 }
+
+// The vectors of the records that have one, in record order. Each is quantized
+// to one signed byte per dimension, as Packed and attach in store.cpp keep it.
+// `read` counts the records looked at so far.
+struct Vectors { docs: Vec<u64>, bytes: Vec<i8>, inverses: Vec<f32>, read: u64 }
+
+fn no_vectors() -> Vectors { Vectors { docs: [], bytes: [], inverses: [], read: 0 } }
+
+// Postings of every record ever written. A document number is a record ID - 1.
+linear struct Corpus {
+    terms: Map<Vec<u8>, u64>,
+    postings: Vec<Vec<Posting>>,
+    lengths: Vec<u64>,
+    // The indexed words of each Porter stem, as Index::spellings.
+    spellings: Map<Vec<u8>, u64>,
+    spelled: Vec<Vec<u64>>,
+    // Each term's stem, so passages that are read again are not stemmed again.
+    stemmed: Vec<Vec<u8>>,
+    // The C++ image this index sits on, if any: its words are the terms below
+    // base_terms, and the fields above add to them.
+    held: std.ReadMap,
+    image: Image,
+    base_terms: u64,
+}
+
+// How many records a branch can see, and their total length in tokens.
+@derive(Copy)
+struct Stats { count: u64, length: u64 }
+
+@derive(Copy)
+struct Hit { doc: u64, score: f64 }
+
+// Chinese and Japanese put no spaces between words.
+fn unspaced(c: u32) -> bool {
+    (c >= 0x3005 && c <= 0x3007) || (c >= 0x3040 && c <= 0x30ff) || (c >= 0x3400 && c <= 0x4dbf) ||
+        (c >= 0x4e00 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff66 && c <= 0xff9f) ||
+        (c >= 0x20000 && c <= 0x323af)
+}
+
+fn utf8(chars: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in chars {
+        if c < 128 {
+            out.push(c.to_u8())
+            continue
+        }
+        let more = if c < 0x800 { 1u32 } else if c < 0x10000 { 2 } else { 3 }
+        out.push((((0xffu32 << (7 - more)) | (c >> (6 * more))) & 255).to_u8())
+        for i in 0..more { out.push((0x80 | ((c >> (6 * (more - 1 - i))) & 63)).to_u8()) }
+    }
+    out
+}
+
+// One scanned word: a run of Chinese or Japanese becomes overlapping pairs,
+// and every other run stays whole.
+fn pieces(word: [u32], mut words: Vec<Vec<u8>>) {
+    let start = 0u64
+    while start < word.len() {
+        let run = unspaced(word[start])
+        let end = start + 1
+        while end < word.len() && unspaced(word[end]) == run { end += 1 }
+        if run && end - start > 1 {
+            for i in start..(end - 1) { words.push(utf8(word[i..i + 2])) }
+        } else {
+            words.push(utf8(word[start..end]))
+        }
+        start = end
+    }
+}
+
+// A word ends, without any trailing ' - or . that a query word picked up.
+fn flush(mut word: Vec<u32>, mut words: Vec<Vec<u32>>) {
+    let n = word.len()
+    while n > 0 && (word[n - 1] == '\'' || word[n - 1] == '-' || word[n - 1] == '.') { n -= 1 }
+    if n > 0 { words.push(word.slice(0, n)) }
+    word.clear()
+}
+
+// scan_words in native/engine.cpp: the words of a text as code points. A query
+// keeps _ and, inside a word, ' - and .
+fn scan_words(s: [u8], query: bool, locale: u64) -> Vec<Vec<u32>> needs { Clib } {
+    // Accented Latin-1 letters from U+00E0. A dot keeps the character.
+    let latin = "aaaaaa.ceeeeiiii.nooooo..uuuuy.y"
+    let words: Vec<Vec<u32>> = []
+    let word: Vec<u32> = []
+    let at = 0u64
+    while at < s.len() {
+        let c = s[at].to_u32()
+        at += 1
+        if c < 128 {
+            if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') {
+                word.push(c)
+            } else if c >= 'A' && c <= 'Z' {
+                word.push(c + 32)
+            } else if query && (c == '_' || (!word.is_empty() && (c == '\'' || c == '-' || c == '.'))) {
+                word.push(c)
+            } else {
+                flush(mut word, mut words)
+            }
+            continue
+        }
+        let more = if c >= 0xc2 && c <= 0xdf { 1u32 }
+            else if c >= 0xe0 && c <= 0xef { 2 }
+            else if c >= 0xf0 && c <= 0xf4 { 3 }
+            else { 0 }
+        let point = if more == 0 { 0u32 } else { c & ((1u32 << (6 - more)) - 1) }
+        for _i in 0..more {
+            if at >= s.len() || (s[at] & 0xc0) != 0x80 {
+                point = 0
+                break
+            }
+            point = (point << 6) | (s[at].to_u32() & 63)
+            at += 1
+        }
+        if point == 0x2019 { point = '\'' }
+        if point >= 0xff01 && point <= 0xff5e { point -= 0xfee0 }
+        point = Clib.towlower_l(point, locale)
+        if !query && point >= 0xe0 && point <= 0xff {
+            let plain = latin.byte((point - 0xe0).to_u64())
+            if plain != '.' { point = plain.to_u32() }
+        }
+        // A combining mark does not end a document's word.
+        if !query && point >= 0x300 && point <= 0x36f && !word.is_empty() { continue }
+        let kept = query && (point == '_' || (!word.is_empty() && (point == '\'' || point == '-' || point == '.')))
+        if Clib.iswalnum_l(point, locale) != 0 || kept {
+            word.push(point)
+        } else {
+            flush(mut word, mut words)
+        }
+    }
+    flush(mut word, mut words)
+    words
+}
+
+// tokenize in native/engine.cpp.
+fn tokenize(s: [u8], locale: u64) -> Vec<Vec<u8>> needs { Clib } {
+    let words: Vec<Vec<u8>> = []
+    for word in scan_words(s, false, locale) { pieces(word.view_of(), mut words) }
+    words
+}
+
+// Count a word of a document. Documents of one word arrive one after another.
+fn count(word: [u8], doc: u64, times: u64, mut corpus: Corpus) {
+    let term = corpus.postings.len()
+    if base_term(corpus, word) is .Some(t) {
+        term = t
+    } else if corpus.terms.index_of_slice_opt(word) is .Some(t) {
+        term = corpus.terms.values_view()[t]
+    } else {
+        corpus.terms.insert(word.to_vec(), term)
+        corpus.postings.push([])
+        let stem = porter(word.to_vec())
+        corpus.stemmed.push(stem.clone())
+        if corpus.spellings.index_of_slice_opt(stem.view_of()) is .Some(i) {
+            let n = corpus.spellings.lookup(stem.clone()) ?? i
+            corpus.spelled[n].push(term)
+        } else {
+            corpus.spellings.insert(stem, corpus.spelled.len())
+            corpus.spelled.push([term])
+        }
+    }
+    let n = corpus.postings[term].len()
+    if n > 0 && corpus.postings[term][n - 1].doc == doc {
+        corpus.postings[term][n - 1].count += times
+    } else {
+        corpus.postings[term].push(Posting { doc, count: times })
+    }
+}
+
+fn no_words() -> Corpus {
+    Corpus {
+        terms: Map.new(), postings: [], lengths: [], spellings: Map.new(), spelled: [], stemmed: [],
+        held: std.ReadMap.empty(), image: Image {
+            parts: [], sums: [], end: 0, sequence: 0, floor: 0, high: 0, dimension: 0, checkpointed: 0,
+            model: Span { start: 0, end: 0 },
+        }, base_terms: 0,
+    }
+}
+
+// The index on an image: its words and lengths, and the records added since.
+// state holds at least the image's records.
+fn index_on(move held: std.ReadMap, move image: Image, s: [u8], state: State, locale: u64) -> Corpus needs { Clib, std.os.Libc } {
+    let corpus = no_words()
+    let lengths = image.parts[LENGTHS].start
+    for doc in 0..row_count(image, DOCS, DOC_ROW) {
+        corpus.lengths.push(half(held.view_of(), lengths + (doc + 1) * 4))
+    }
+    corpus.base_terms = row_count(image, TERMS, TERM_ROW)
+    for _term in 0..corpus.base_terms { corpus.postings.push([]) }
+    let none = std.mem.replace(mut corpus.held, move held)
+    unmap(move none)
+    corpus.image = image
+    extend_index(s, state, locale, mut corpus)
+    corpus
+}
+
+fn close_corpus(move corpus: Corpus) needs { std.os.Libc } {
+    let Corpus { terms: _terms, postings: _postings, lengths: _lengths, spellings: _spellings, spelled: _spelled, stemmed: _stemmed, held, image: _image, base_terms: _base } = move corpus
+    unmap(move held)
+}
+
+// The number of a word, from the image or since.
+fn term_of(corpus: Corpus, word: [u8]) -> Option<u64> {
+    if base_term(corpus, word) is .Some(t) { return .Some(t) }
+    corpus.terms.lookup(word.to_vec())
+}
+
+// Records a checkpoint covers take its postings, as the Store does. The rest
+// are split from their text.
+fn index(s: [u8], state: State, locale: u64) -> Corpus needs { Clib } {
+    let corpus = no_words()
+    for _doc in 0..state.checkpointed { corpus.lengths.push(0) }
+    for p in state.posted {
+        corpus.lengths[p.doc] += p.count
+        count(s[p.word.start..p.word.end], p.doc, p.count, mut corpus)
+    }
+    extend_index(s, state, locale, mut corpus)
+    corpus
+}
+
+// Add the records the index does not hold yet. Records are only ever appended.
+fn extend_index(s: [u8], state: State, locale: u64, mut corpus: Corpus) needs { Clib } {
+    for doc in corpus.lengths.len()..state.docs.len() {
+        let value = state.docs[doc]
+        let words = tokenize(s[value.start..value.end], locale)
+        corpus.lengths.push(words.len())
+        for i in 0..words.len() { count(words[i].view_of(), doc, 1, mut corpus) }
+    }
+}
+
+// The stored bytes of -128 that only a hand-made checkpoint can hold would
+// saturate in the AVX2 kernel, so such a file is unsupported.
+fn collect(s: [u8], state: State) -> Vectors needs { Clib } fails { Refusal } {
+    let vectors = no_vectors()
+    extend_vectors(s, state, mut vectors)?
+    vectors
+}
+
+// The vectors an image holds, or none if it is damaged.
+fn image_vectors(corpus: Corpus) -> Option<Vectors> {
+    let vectors = no_vectors()
+    if corpus.held.len() == 0 { return .Some(vectors) }
+    let s = corpus.held.view_of()
+    if !sound(s, corpus.image, VECTORS) { return .None }
+    let count = row_count(corpus.image, ORDINALS, 4)
+    let ordinals = s[corpus.image.parts[ORDINALS].start..corpus.image.parts[ORDINALS].end]
+    let inverses = s[corpus.image.parts[INVERSES].start..corpus.image.parts[INVERSES].end]
+    for i in 0..count {
+        let n = half(ordinals, i * 4)
+        // Rising record numbers, so that a search finds each and none is past the end.
+        if n == 0 || n > row_count(corpus.image, DOCS, DOC_ROW) || (i > 0 && n <= vectors.docs[i - 1] + 1) { return .None }
+        vectors.docs.push(n - 1)
+        vectors.inverses.push(std.f32.from_bits(std.bytes.load_u32_le(inverses, i * 4)))
+    }
+    let data = s[corpus.image.parts[VECTORS].start..corpus.image.parts[VECTORS].end]
+    vectors.bytes.reserve(data.len())
+    for byte in data { vectors.bytes.push(byte.to_i8()) }
+    vectors.read = row_count(corpus.image, DOCS, DOC_ROW)
+    .Some(vectors)
+}
+
+// Add the vectors of the records not looked at yet.
+fn extend_vectors(s: [u8], state: State, mut vectors: Vectors) needs { Clib } fails { Refusal } {
+    for doc in vectors.read..state.vectors.len() {
+        let vector = state.vectors[doc]
+        if empty(vector.data) { continue }
+        let data = s[vector.data.start..vector.data.end]
+        if vector.inverse == 0 {
+            // Replay has refused every vector that quantize would.
+            let .Ok(norm) = quantize(data, mut vectors.bytes) else { fail .Invalid }
+            vectors.inverses.push((1.0 / norm).to_f32())
+        } else {
+            for byte in data {
+                if byte == 128 { fail .Unsupported }
+                vectors.bytes.push(byte.to_i8())
+            }
+            vectors.inverses.push(std.f32.from_bits(vector.inverse.to_u32()))
+        }
+        vectors.docs.push(doc)
+    }
+    vectors.read = state.vectors.len()
+}
+
+// Which documents a branch sees and their totals. A key's one visible record is
+// held by its slot, as document number + 1, or 0.
+// bits is live again, one bit per record number, as the image's blocks count.
+struct View { live: Vec<bool>, bits: Vec<u64>, stats: Stats, held: Vec<u64> }
+
+fn seeing(corpus: Corpus, state: State, move live: Vec<bool>) -> View {
+    let held: Vec<u64> = []
+    for _slot in 0..state.names.len() { held.push(0) }
+    let bits: Vec<u64> = []
+    for _word in 0..live.len() / 64 + 1 { bits.push(0) }
+    for doc in 0..live.len() {
+        if live[doc] {
+            held[state.owners[doc]] = doc + 1
+            bits[(doc + 1) / 64] |= 1u64 << ((doc + 1) % 64).to_u32()
+        }
+    }
+    View { stats: measure(corpus, live.view_of()), live, bits, held }
+}
+
+// Only what each key shows now, which is all that suggest asks of the latest
+// view: it costs the keys, not the records.
+fn holding(state: State, b: u64) -> View {
+    let held: Vec<u64> = Vec.with_capacity(state.names.len())
+    for slot in 0..state.names.len() { held.push(visible(state, b, slot)) }
+    View { live: [], bits: [], stats: Stats { count: 0, length: 0 }, held }
+}
+
+// seeing over what a branch has live now, in one pass over the records.
+fn view(corpus: Corpus, state: State, b: u64) -> View {
+    let docs = corpus.lengths.len()
+    let held: Vec<u64> = Vec.with_capacity(state.names.len())
+    for _slot in 0..state.names.len() { held.push(0) }
+    let bits: Vec<u64> = Vec.with_capacity(docs / 64 + 1)
+    for _word in 0..docs / 64 + 1 { bits.push(0) }
+    let live: Vec<bool> = Vec.with_capacity(docs)
+    let stats = Stats { count: 0, length: 0 }
+    let set = std.num.min(docs, state.branches[b].live.len())
+    for doc in 0..set {
+        let shown = state.branches[b].live[doc]
+        live.push(shown)
+        if shown {
+            held[state.owners[doc]] = doc + 1
+            bits[(doc + 1) / 64] |= 1u64 << ((doc + 1) % 64).to_u32()
+            stats.count += 1
+            stats.length += corpus.lengths[doc]
+        }
+    }
+    for _doc in set..docs { live.push(false) }
+    View { live, bits, stats, held }
+}
+
+fn measure(corpus: Corpus, live: [bool]) -> Stats {
+    let stats = Stats { count: 0, length: 0 }
+    for doc in 0..live.len() {
+        if live[doc] {
+            stats.count += 1
+            stats.length += corpus.lengths[doc]
+        }
+    }
+    stats
+}
+
+// How many rows of a log an older revision has, as Branch::end in store.cpp.
+// A revision at or after the last row sees everything.
+fn rows(log: Vec<Row>, revision: u64) -> u64 {
+    if revision >= log[log.len() - 1].revision { return log.len() }
+    let low = 0u64
+    let high = log.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        if log[mid].revision <= revision { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+// The latest view with the changes of later rows undone.
+fn rewind(corpus: Corpus, state: State, latest: View, log: Vec<Row>, keep: u64) -> View {
+    let live = latest.live.clone()
+    for r in keep..log.len() {
+        for n in log[r].toggled { live[n - 1] = !live[n - 1] }
+    }
+    seeing(corpus, state, live)
+}
+
+// The query vector, or empty. Packed in store.cpp, which refuses a bad one
+// before it looks at anything else.
+struct Query { bytes: Vec<i8>, norm: f64 }
+
+fn float(s: [u8], p: u64) -> f64 {
+    std.f32.from_bits(std.bytes.load_u32_le(s, p)).to_f64()
+}
+
+// Append the quantized floats of a vector. Returns its norm, or why the Store
+// refuses it.
+fn quantize(s: [u8], mut bytes: Vec<i8>) -> Result<f64, str> needs { Clib } {
+    let n = s.len() / 4
+    if n > 16384 { return .Err("vector too large") }
+    let peak = 0.0
+    for i in 0..n {
+        let x = float(s, i * 4)
+        if !std.f64.is_finite(x) { return .Err("non-finite vector") }
+        if x.abs() > peak { peak = x.abs() }
+    }
+    if peak == 0.0 { return .Err("zero vector") }
+    let squares = 0.0
+    bytes.reserve(n)
+    for i in 0..n {
+        // Halves round away from zero, as lround does in the C++.
+        let q = std.f64.round(float(s, i * 4) / peak * 127.0).to_i64()
+        bytes.push(q.to_i8())
+        squares += (q * q).to_f64()
+    }
+    .Ok(std.f64.sqrt(squares))
+}
+
+@overflow(wrap)
+fn dot(a: [i8], b: [i8]) -> i32 {
+    let sum = 0i32
+    for i in 0..a.len() { sum += a[i].to_i32() * b[i].to_i32() }
+    sum
+}
+
+// Four stored rows against one query at once, so their cache misses overlap.
+@overflow(wrap)
+fn dot4(a: [i8], b0: [i8], b1: [i8], b2: [i8], b3: [i8]) -> [i32; 4] {
+    let s0 = std.simd.i32x8.splat(0)
+    let s1 = std.simd.i32x8.splat(0)
+    let s2 = std.simd.i32x8.splat(0)
+    let s3 = std.simd.i32x8.splat(0)
+    let whole = a.len() & ~15u64
+    let at = 0u64
+    while at < whole {
+        let x = std.simd.i16x16.widen_i8(std.simd.i8x16.load_slice(a, at))
+        s0 = std.simd.i32x8.wrapping_add(s0, std.simd.i16x16.madd(x, std.simd.i16x16.widen_i8(std.simd.i8x16.load_slice(b0, at))))
+        s1 = std.simd.i32x8.wrapping_add(s1, std.simd.i16x16.madd(x, std.simd.i16x16.widen_i8(std.simd.i8x16.load_slice(b1, at))))
+        s2 = std.simd.i32x8.wrapping_add(s2, std.simd.i16x16.madd(x, std.simd.i16x16.widen_i8(std.simd.i8x16.load_slice(b2, at))))
+        s3 = std.simd.i32x8.wrapping_add(s3, std.simd.i16x16.madd(x, std.simd.i16x16.widen_i8(std.simd.i8x16.load_slice(b3, at))))
+        at += 16
+    }
+    let out = [std.simd.i32x8.reduce_add(s0), std.simd.i32x8.reduce_add(s1), std.simd.i32x8.reduce_add(s2),
+        std.simd.i32x8.reduce_add(s3)]
+    for i in whole..a.len() {
+        let x = a[i].to_i32()
+        out[0] += x * b0[i].to_i32()
+        out[1] += x * b1[i].to_i32()
+        out[2] += x * b2[i].to_i32()
+        out[3] += x * b3[i].to_i32()
+    }
+    out
+}
+
+// The score of one stored vector, in f32 as the dot kernels compute it.
+fn score(vectors: Vectors, row: u64, query: Query, inverse: f32) -> f32 {
+    let width = query.bytes.len()
+    closeness(dot(query.bytes.view_of(), vectors.bytes.view_of()[row * width..(row + 1) * width]), inverse,
+        vectors.inverses[row])
+}
+
+// A dot product as a similarity.
+fn closeness(sum: i32, inverse: f32, stored: f32) -> f32 {
+    let score = sum.to_f32() * inverse * stored
+    if score < -1.0 { return -1.0 }
+    if score > 1.0 { return 1.0 }
+    score
+}
+
+// Store::Impl::nearest: the k closest vectors a view holds, and the mean score
+// over every visible one.
+fn nearest(vectors: Vectors, seen: View, query: Query, k: u64) -> (Vec<Hit>, f64) {
+    // The kernels take the query's inverse norm as a float.
+    let inverse = (1.0 / query.norm).to_f32()
+    let found: Vec<Hit> = []
+    let sum = 0.0
+    let width = query.bytes.len()
+    let rows: Vec<u64> = []
+    for row in 0..vectors.docs.len() {
+        if seen.live[vectors.docs[row]] { rows.push(row) }
+    }
+    let at = 0u64
+    let all = vectors.bytes.view_of()
+    while at + 4 <= rows.len() {
+        let sums = dot4(query.bytes.view_of(), all[rows[at] * width..(rows[at] + 1) * width],
+            all[rows[at + 1] * width..(rows[at + 1] + 1) * width], all[rows[at + 2] * width..(rows[at + 2] + 1) * width],
+            all[rows[at + 3] * width..(rows[at + 3] + 1) * width])
+        for i in 0..4u64 {
+            let row = rows[at + i]
+            let close = closeness(sums[i], inverse, vectors.inverses[row]).to_f64()
+            sum += close
+            found.push(Hit { doc: vectors.docs[row], score: close })
+        }
+        at += 4
+    }
+    for i in at..rows.len() {
+        let close = score(vectors, rows[i], query, inverse).to_f64()
+        sum += close
+        found.push(Hit { doc: vectors.docs[rows[i]], score: close })
+    }
+    let mean = if found.is_empty() { sum } else { sum / found.len().to_f64() }
+    (top(found.view_of(), k), mean)
+}
+
+// Reciprocal rank fusion of the two lists, as Store::search does.
+fn fuse(words: [Hit], meaning: [Hit], k: u64) -> Vec<Hit> {
+    let at: Map<u64, u64> = Map.new()
+    let sums: Vec<Hit> = []
+    for list in [words, meaning] {
+        for i in 0..list.len() {
+            let n = at.lookup(list[i].doc) ?? sums.len()
+            if n == sums.len() {
+                at.insert(list[i].doc, n)
+                sums.push(Hit { doc: list[i].doc, score: 0.0 })
+            }
+            sums[n].score += 1.0 / (61.0 + i.to_f64())
+        }
+    }
+    top(sums.view_of(), k)
+}
+
+// Higher score first, then the older record.
+fn better(a: Hit, b: Hit) -> bool { a.score > b.score || (a.score == b.score && a.doc < b.doc) }
+
+// The best k hits in order. `heap` keeps its worst hit first.
+fn top(found: [Hit], k: u64) -> Vec<Hit> {
+    let heap: Vec<Hit> = []
+    for hit in found {
+        if heap.len() < k {
+            heap.push(hit)
+            let i = heap.len() - 1
+            while i > 0 && better(heap[(i - 1) / 2], heap[i]) {
+                let up = heap[(i - 1) / 2]
+                heap[(i - 1) / 2] = heap[i]
+                heap[i] = up
+                i = (i - 1) / 2
+            }
+        } else if k > 0 && better(hit, heap[0]) {
+            heap[0] = hit
+            let i = 0u64
+            while 2 * i + 1 < heap.len() {
+                let child = 2 * i + 1
+                if child + 1 < heap.len() && better(heap[child], heap[child + 1]) { child += 1 }
+                if !better(heap[i], heap[child]) { break }
+                let down = heap[i]
+                heap[i] = heap[child]
+                heap[child] = down
+                i = child
+            }
+        }
+    }
+    heap.sort_by { a, b => if better(a, b) { Ordering.Less } else { Ordering.Greater } }
+    heap
+}
+
+// Index::search in native/agent/index.h: BM25 over what a view holds.
+fn rank(corpus: Corpus, seen: View, query: [u8], k: u64, locale: u64) -> Vec<Hit> needs { Clib } {
+    let stats = seen.stats
+    if k == 0 || stats.length == 0 { return [] }
+    let average = stats.length.to_f64() / stats.count.to_f64()
+    let used: Set<u64> = Set.new()
+    let scores: Vec<f64> = Vec.with_capacity(corpus.lengths.len())
+    for _i in 0..corpus.lengths.len() { scores.push(0.0) }
+    let touched: Vec<u64> = []
+    let words = tokenize(query, locale)
+    for i in 0..words.len() {
+        let .Some(term) = term_of(corpus, words[i].view_of()) else { continue }
+        // A repeated query word counts once.
+        if !used.insert(term) { continue }
+        let found = visible_count(corpus, seen, term)
+        if found == 0 { continue }
+        let rarity = Clib.log((stats.count.to_f64() - found.to_f64() + 0.5) / (found.to_f64() + 0.5))
+        if rarity <= 0.0 { rarity = 0.000001 }
+        each_posting(corpus, term) { doc, times =>
+            if seen.live[doc] {
+                let count = times.to_f64()
+                if scores[doc] == 0.0 { touched.push(doc) }
+                let length = 0.25 + 0.75 * corpus.lengths[doc].to_f64() / average
+                let weight = (count * 2.2) / score_add(1.2, length, count)
+                scores[doc] = score_add(rarity, weight, scores[doc])
+            }
+        }
+    }
+    let hits: Vec<Hit> = Vec.with_capacity(touched.len())
+    for doc in touched { hits.push(Hit { doc, score: scores[doc] }) }
+    top(hits.view_of(), k)
+}
+
+// Store::search once the arguments are accepted. A store without vectors has
+// none to scan, but a query vector still turns word scores into rank scores.
+fn answer_one(s: [u8], state: State, corpus: Corpus, vectors: Vectors, seen: View, mode: u64, words: [u8], query: Query,
+    k: u64, locale: u64) -> Vec<Hit> needs { Clib }
+{
+    if mode == 2 {
+        if k == 0 { return [] }
+        return recall(s, state, corpus, vectors, seen, words, query, k, locale)
+    }
+    let hits = if mode == 1 && !words.is_empty() { expanded(s, state, corpus, seen, words, k, locale) }
+        else { rank(corpus, seen, words, k, locale) }
+    if query.bytes.is_empty() || k == 0 { return hits }
+    let dense: Vec<Hit> = []
+    if !vectors.docs.is_empty() {
+        let (closest, _mean) = nearest(vectors, seen, query, k)
+        dense = closest
+    }
+    if words.is_empty() { return dense }
+    fuse(hits.view_of(), dense.view_of(), k)
+}
+
+fn same_text(a: [u8], x: Span, b: [u8], y: Span) -> bool { a[x.start..x.end].cmp(b[y.start..y.end]) == Ordering.Equal }
+
+fn refuse(why: str, mut out: std.bytes.Bytes) {
+    out.push_str("refused ")
+    out.push_str(why)
+    out.push_byte('\n')
+}
+
+// Nanoseconds on the monotonic clock.
+fn now() -> i64 needs { Clib } {
+    let time = Time { seconds: 0, nanoseconds: 0 }
+    Clib.clock_gettime(std.os.CLOCK_MONOTONIC, mut time)
+    time.seconds * 1000000000 + time.nanoseconds
+}
+
+// stdin: the journal as a field, then per query its mode, branch, as_of, k, text,
+// vector (32-bit floats) and model, encoded as in the journal. One output line per query: record ID and score
+// bits of each hit. Index and query nanoseconds go to stderr.
+fn answer(s: [u8], mut out: std.bytes.Bytes)
+    needs { Clib, std.os.Libc } fails { Refusal }
+{
+    let r = Reader { at: 0, end: s.len() }
+    let file = text(s, mut r)?
+    let journal = s[file.start..file.end]
+    let started = now()
+    let loaded = load(journal)?
+    let state = loaded.state
+    let locale = platform_locale()
+    let corpus = index(journal, state, locale)
+    defer { close_corpus(move corpus) }
+    let vectors = collect(journal, state)?
+    let work = history(journal, state)
+    let views: Vec<View> = []
+    for b in 0..state.branches.len() { views.push(view(corpus, state, b)) }
+    let built = now() - started
+    let searching = 0i64
+    while r.at < r.end {
+        // 0 is search, 1 is expanded search, 2 is recall, 3 is suggest, whose
+        // text is a key.
+        let mode = number(s, mut r, 3)?
+        let branch = text(s, mut r)?
+        let as_of = number(s, mut r, std.u64.MAX)?
+        let k = number(s, mut r, std.u64.MAX)?
+        let query = text(s, mut r)?
+        let floats = text(s, mut r)?
+        let model = text(s, mut r)?
+        let asked = now()
+        if mode == 3 && !valid_name(s[query.start..query.end]) {
+            refuse("invalid name", mut out)
+            continue
+        }
+        if mode == 2 && empty(query) {
+            refuse("empty recall query", mut out)
+            continue
+        }
+        let packed = Query { bytes: [], norm: 0.0 }
+        if !empty(floats) {
+            match quantize(s[floats.start..floats.end], mut packed.bytes) {
+                .Ok(norm) => packed.norm = norm,
+                .Err(why) => {
+                    refuse(why, mut out)
+                    continue
+                }
+            }
+        }
+        let b = find(s, branch, state)
+        // Search's C++ constructor arguments are evaluated in opposite orders
+        // by Apple clang and the Linux GCC reference. Recall and suggest look
+        // up the branch first on both.
+        if (mode >= 2 || std.os.target() is .MacOs) && b == state.branches.len() {
+            refuse("unknown branch", mut out)
+            continue
+        }
+        if as_of != 0 && as_of < state.floor {
+            refuse("revision expired", mut out)
+            continue
+        }
+        if as_of > loaded.revision {
+            refuse("future revision", mut out)
+            continue
+        }
+        if b == state.branches.len() {
+            refuse("unknown branch", mut out)
+            continue
+        }
+        let at = if as_of == 0 { loaded.revision } else { as_of }
+        let keep = rows(state.history[b], at)
+        if keep == 0 {
+            refuse("revision predates branch", mut out)
+            continue
+        }
+        let older: Option<View> = if keep == state.history[b].len() { .None }
+            else { .Some(rewind(corpus, state, views[b], state.history[b], keep)) }
+        let semantic = !packed.bytes.is_empty() && state.dimension != 0
+        if semantic && s[model.start..model.end].cmp(state.model.view_of()) != Ordering.Equal {
+            refuse("embedding model mismatch", mut out)
+            continue
+        }
+        if semantic && packed.bytes.len() != state.dimension {
+            refuse("vector dimension mismatch", mut out)
+            continue
+        }
+        let words = s[query.start..query.end]
+        if mode == 3 {
+            if older is .Some(old) { suggest(journal, state, work, old, b, at, words, k, mut out) }
+            else { suggest(journal, state, work, views[b], b, at, words, k, mut out) }
+            searching += now() - asked
+            continue
+        }
+        let hits = if older is .Some(old) { answer_one(journal, state, corpus, vectors, old, mode, words, packed, k, locale) }
+            else { answer_one(journal, state, corpus, vectors, views[b], mode, words, packed, k, locale) }
+        searching += now() - asked
+        for hit in hits {
+            out.push_u64(public(state, hit.doc + 1))
+            out.push_byte(' ')
+            out.push_u64(hit.score.to_bits())
+            out.push_byte(' ')
+        }
+        out.push_byte('\n')
+    }
+    try { std.os.eprint("build $built query $searching\n")? } catch { std.os.Errno { .. } => out.push_str("no timing\n") }
+}
+
+pub fn search_main() -> u8 needs { std.os.Libc, Clib } fails { std.os.Errno } {
+    std.os.filter { s, mut o =>
+        try { answer(s, mut o)? } catch {
+            Refusal.Invalid => o.push_str("invalid\n"),
+            Refusal.Unsupported => o.push_str("unsupported\n"),
+        }
+    }?
+    0
+}

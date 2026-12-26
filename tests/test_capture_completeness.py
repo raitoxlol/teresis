@@ -9,12 +9,43 @@ from unittest.mock import patch
 
 from teresis import clients, sync
 from teresis.hermes import TeresisMemoryProvider
+from teresis.hermes_capture import current_turn
 
 DETAIL = "The Atlas release must wait for the violet review."
 FAILURE = "Suite amber failed on case 731."
 PAD = "The team discussed timing and the changelog. " * 32
 REQUEST = "Please review the current Atlas release plan."
 REPLY = "I have recorded the review request."
+
+
+class CurrentTurnTests(unittest.TestCase):
+    def test_stops_at_previous_assistant_and_keeps_receipts_in_order(self):
+        class History(list):
+            def __iter__(self):
+                raise AssertionError("walked the entire conversation")
+
+            def __reversed__(self):
+                yield from super().__reversed__()
+                raise AssertionError("read past the previous assistant")
+
+        user = {"role": "user", "content": "No"}
+        tool = {"role": "tool", "content": FAILURE}
+        reply = {"role": "assistant", "content": REPLY}
+        prior = {"role": "assistant", "message_uid": "parent", "id": 12}
+        history = History([prior, None, {"role": "system"}, user, tool, None, reply])
+        self.assertEqual(current_turn(history, "No"), (user, [tool, reply], "parent"))
+        del prior["message_uid"]
+        self.assertEqual(current_turn(history, "No")[2], 12)
+
+    def test_mismatched_latest_user_never_reuses_an_older_turn(self):
+        history = [{"role": "user", "content": DETAIL}, {"role": "user", "content": REQUEST}]
+        self.assertEqual(current_turn(history, DETAIL), ({}, [], None))
+
+    def test_without_user_returns_all_valid_messages_in_order(self):
+        tool = {"role": "tool", "content": FAILURE}
+        reply = {"role": "assistant", "content": REPLY}
+        self.assertEqual(current_turn(iter([tool, None, reply]), DETAIL), ({}, [tool, reply], None))
+        self.assertEqual(current_turn(None, DETAIL), ({}, [], None))
 
 
 class CaptureTests(unittest.TestCase):
@@ -28,7 +59,7 @@ class CaptureTests(unittest.TestCase):
         home = self.root / profile
         home.mkdir(exist_ok=True)
         p = TeresisMemoryProvider({"db_path": str(self.root / "teresis.db"), "capture_turns": True,
-                                   "pre_compress_checkpoint": True, "capture_delegations": True,
+                                   "pre_compress_dialogue": True, "capture_delegations": True,
                                    "tool_receipt_names": "check_suite", **settings})
         p.initialize("release", hermes_home=str(home), agent_identity=profile, platform="cli")
         self.addCleanup(p.shutdown)
@@ -273,8 +304,28 @@ class CaptureTests(unittest.TestCase):
         for _ in range(2):
             self.p.on_pre_compress(msgs, require_checkpoint=True)
         self.assertEqual(len(list(self.p._store.export())), 2)
-        self.p._config["pre_compress_checkpoint"] = False
+        self.p._config["pre_compress_dialogue"] = False
         self.assertEqual(self.p.pre_compress_checkpoint_api_version, 1)
+
+    def test_count_and_dialogue_checkpoints_commit_together_when_both_enabled(self):
+        p = self.provider(pre_compress_checkpoint=True, pre_compress_dialogue=True, capture_turns=False)
+        msgs = [{"role": "user", "content": DETAIL}, {"role": "assistant", "content": REPLY}]
+        with patch.object(p, "_dialogue", side_effect=RuntimeError("could not store dialogue")):
+            with self.assertRaisesRegex(RuntimeError, "could not store dialogue"):
+                p.on_pre_compress(msgs, require_checkpoint=True)
+        self.assertEqual(list(p._store.export()), [])
+        p.on_pre_compress(msgs, require_checkpoint=True)
+        self.assertCountEqual([m["meta"]["role"] for m in p._store.export()], ["checkpoint", "user", "assistant"])
+
+    def test_metadata_checkpoint_requires_current_write_grant(self):
+        p = self.provider(client="observer", pre_compress_checkpoint=True, pre_compress_dialogue=False)
+        clients.grant(p._store, "observer", p._scope)
+        p.on_pre_compress([{"role": "user", "content": DETAIL}])
+        self.assertEqual(list(p._store.export()), [])
+        clients.grant(p._store, "observer", p._scope, write=True)
+        p.on_pre_compress([{"role": "user", "content": DETAIL}])
+        (row,) = list(p._store.export())
+        self.assertNotIn(DETAIL, str(row))
 
     def test_identical_native_messages_with_ids_have_independent_lifecycles(self):
         self.native_messages([("user", DETAIL), ("user", DETAIL)])
@@ -448,6 +499,61 @@ class CaptureTests(unittest.TestCase):
         self.call(self.p, "memory_forget", id=receipt.id, hard=True)
         hits = self.call(self.p, "memory_recall", query="amber 731", kinds=["fact"])["memories"]
         self.assertEqual([m["id"] for m in hits], [fact["id"]])
+
+    def test_sparse_native_search_follows_uid_on_one_snapshot(self):
+        path = self.native_messages([("user", DETAIL)])
+        self.turn(DETAIL, REPLY)
+        native = self.p._store.native_dialogue
+        with closing(sqlite3.connect(path)) as writer, writer:
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("UPDATE messages SET id=42")
+            writer.execute("CREATE VIRTUAL TABLE messages_fts USING fts5(content)")
+            writer.execute("INSERT INTO messages_fts(rowid, content) SELECT id, content FROM messages")
+            writer.commit()
+            reader = native.connect()
+            statements = []
+
+            def rewind_after_search(sql):
+                statements.append(sql)
+                if sql.startswith("SELECT message_uid FROM messages"):
+                    writer.execute("UPDATE messages SET active=0")
+                    writer.commit()
+
+            reader.set_trace_callback(rewind_after_search)
+            with patch.object(native, "connect", return_value=reader):
+                hits = native.read("1", [], "violet", limit=1)
+            self.assertEqual(len(hits), 1)
+            self.assertIn(DETAIL, hits[0].content)
+            self.assertTrue(any("messages_fts MATCH" in sql for sql in statements))
+            self.assertEqual(native.read("1", [], "violet", limit=1), [])
+
+    def test_native_search_never_reads_bodies_for_excluded_or_missing_hits(self):
+        path = self.native_messages([("user", DETAIL)])
+        self.turn(DETAIL, REPLY)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("CREATE VIRTUAL TABLE messages_fts USING fts5(content)")
+            db.execute("INSERT INTO messages_fts(rowid, content) SELECT id, content FROM messages")
+        native = self.p._store.native_dialogue
+        for where, query in [("0", "violet"), ("1", "missing")]:
+            reader = native.connect()
+            statements = []
+            reader.set_trace_callback(statements.append)
+            with patch.object(native, "connect", return_value=reader):
+                self.assertEqual(native.read(where, [], query, limit=1), [])
+            self.assertFalse(any("content FROM messages" in sql for sql in statements))
+
+    def test_dense_native_search_keeps_matches_beyond_probe_and_first_batch(self):
+        path = self.native_messages([("user", DETAIL), ("assistant", "The violet review passed.")])
+        self.turn(DETAIL, "The violet review passed.")
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("CREATE VIRTUAL TABLE messages_fts USING fts5(content)")
+            db.execute("UPDATE messages SET id=id+100")
+            db.executemany("INSERT INTO messages_fts(rowid, content) VALUES (?, 'violet')",
+                           [(i,) for i in range(1, 34)])
+            db.execute("INSERT INTO messages_fts(rowid, content) SELECT id, content FROM messages")
+        with patch("teresis.hermes_capture._REF_BATCH", 1):
+            hits = self.p._store.native_dialogue.read("1", [], "violet", limit=2)
+        self.assertEqual([m.meta["role"] for m in hits], ["assistant", "user"])
 
     def test_native_questions_expand_adjacent_answers_without_query_terms(self):
         question, answer = "Which database backs the Atlas migration?", "PostgreSQL."

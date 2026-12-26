@@ -1,0 +1,42 @@
+namespace inspect
+
+// For verify_guard.py: each record of stdin is an 8-byte length and a text. One
+// line per record with what Server::checked says, then the first match of every
+// rule. Nanoseconds spent checking each text go to stderr.
+fn guard_lines(s: [u8], guard: Guard, mut out: std.bytes.Bytes) needs { Clib, std.os.Libc } {
+    let at = 0u64
+    while at < s.len() {
+        let n = word(s, at)
+        at += 8
+        let value = s[at..at + n]
+        at += n
+        let started = now()
+        let why = refusal(guard, value)
+        let spent = now() - started
+        try { std.os.eprint("$spent\n")? } catch { std.os.Errno { .. } => out.push_str("no timing\n") }
+        out.push_str(why)
+        if decode(value) is .Some(text) {
+            for checked in guard.secrets { first_match(checked.pattern, text.view_of(), mut out) }
+            for checked in guard.threats { first_match(checked.pattern, text.view_of(), mut out) }
+        }
+        out.push_byte('\n')
+    }
+}
+
+fn first_match(pattern: Pattern, text: [u32], mut out: std.bytes.Bytes) {
+    out.push_byte('|')
+    if search(pattern, text, 0) is .Some(found) {
+        for i in 0..16 {
+            if found.slots[i] == UNSET { out.push_byte('-') }
+            else { out.push_u64(found.slots[i]) }
+            out.push_byte(' ')
+        }
+    }
+}
+
+pub fn guard_main() -> u8 needs { std.os.Libc, Clib } fails { std.os.Errno } {
+    let loaded = load_guard()
+    let .Some(guard) = loaded else { return 3 }
+    std.os.filter { s, mut o => guard_lines(s, guard, mut o) }?
+    0
+}

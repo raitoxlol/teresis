@@ -1,0 +1,26 @@
+namespace inspect
+
+// For verify_json.py: each record of stdin is an 8-byte length and a JSON text.
+// One line per record: "parse error", or both spellings, ASCII first.
+fn json_lines(s: [u8], mut out: std.bytes.Bytes) {
+    let at = 0u64
+    while at < s.len() {
+        let n = word(s, at)
+        at += 8
+        try {
+            let v = json_read(s[at..at + n])?
+            json_write(v, true, mut out)
+            out.push_byte('\t')
+            json_write(v, false, mut out)
+        } catch {
+            BadJson.Parse => out.push_str("parse error"),
+        }
+        out.push_byte('\n')
+        at += n
+    }
+}
+
+pub fn json_main() -> u8 needs { std.os.Libc } fails { std.os.Errno } {
+    std.os.filter { s, mut o => json_lines(s, mut o) }?
+    0
+}

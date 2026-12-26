@@ -18,6 +18,36 @@ class MmapStoreTests(unittest.TestCase):
         self.addCleanup(root.cleanup)
         self.path = Path(root.name) / "memory.teresis"
 
+    def test_pending_across_checkpoint_replay_repair_and_rewind(self):
+        with MmapStore(self.path) as store:
+            basis = store.add("Paris", key="city")
+            route = store.derive("Paris route", [basis])
+            self.assertEqual(store.pending(limit=0).goals, [])
+            store.checkpoint()
+            latest = store.add("Rome", key="city")
+
+        with MmapStore(self.path) as store:
+            # Replaying the new city must invalidate the checkpointed route.
+            self.assertEqual(store.pending(limit=2).goals, [(route, route)])
+            for limit in (0, 1):
+                with self.assertRaisesRegex(ValueError, "limit"):
+                    store.pending(limit=limit)
+            store.checkpoint()
+
+        with MmapStore(self.path) as store:
+            self.assertEqual(store.pending().goals, [(route, route)])
+            store.derive("Rome route", [latest], repair=route)
+            self.assertEqual(store.pending(limit=0).steps, [])
+
+        with MmapStore(self.path) as store:
+            self.assertEqual(store.pending(limit=0).goals, [])
+            with store.rewind(latest) as past:
+                self.assertEqual(past.pending().goals, [(route, route)])
+            with store.rewind(route) as past:
+                self.assertEqual(past.pending(limit=0).steps, [])
+            late = store.add("Old itinerary", evidence=[Evidence(basis, Relation.DERIVES)])
+            self.assertEqual(store.pending().goals, [(late, late)])
+
     def test_goal_repairs_follow_revisions_not_retired_prerequisites(self):
         with MmapStore(self.path) as store:
             basis = store.add("Pinecone", key="provider")
@@ -185,6 +215,36 @@ class MmapStoreTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     store.add("invalid", [vector])
             self.assertEqual(len(store), 5)
+
+    def test_repeated_broad_search_tracks_writes_and_replaced_files(self):
+        with MmapStore(self.path) as store:
+            for i in range(75):
+                store.add("deployment", key=f"ticket{i}")
+            with MmapStore(self.path, read_only=True) as reader:
+                for handle in (store, reader):
+                    self.assertEqual(len(handle.hybrid("deployment", k=50)), 50)
+                store.add("retired", key="ticket0")
+                for handle in (store, reader):
+                    self.assertNotIn(1, [h.id for h in handle.hybrid("deployment", k=50)])
+                store.add("retired", key="ticket1")
+                store.checkpoint()
+                self.assertNotIn(2, [h.id for h in reader.hybrid("deployment", k=50)])
+
+    def test_repeated_broad_search_reranks_for_each_request(self):
+        with MmapStore(self.path) as store:
+            source = store.add("original", key="source")
+            store.derive("deployment deployment deployment", [source])
+            store.add("replacement", key="source")
+            for i in range(75):
+                store.add("deployment", [[i % 2, 1 - i % 2]])
+
+            def results(handle, vectors, k, stale):
+                return [(h.id, h.score) for h in handle.hybrid("deployment", vectors, k, include_stale=stale)]
+
+            for args in [((), 5, True), ((), 50, False), ([[1, 0]], 10, False),
+                         ([[0, 1]], 20, False), ((), 60, False), ((), 50, True)]:
+                with MmapStore(self.path, read_only=True) as fresh:
+                    self.assertEqual(results(store, *args), results(fresh, *args))
 
     def test_native_lexical_and_hybrid_after_replay(self):
         with MmapStore(self.path) as store:

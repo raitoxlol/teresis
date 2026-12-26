@@ -14,7 +14,7 @@ async def client(executable, db, name):
     worker = MCPServerTask("teresis_"+name)
     try:
         await asyncio.wait_for(worker.start(dict(
-            command=executable, args=["agent", "--db", str(db), "--session", name],
+            command=executable, env={"TERESIS_AGENT_REASONING": "1"}, args=["agent", "--db", str(db), "--session", name],
             sampling={"enabled": False}, elicitation={"enabled": False},
         )), 30)
         session = worker.session

@@ -9,6 +9,8 @@ export type AnswerPageData = {
   slug: string;
   /** <title>, kept under ~70 characters */
   title: string;
+  /** Short name for footer links. */
+  label: string;
   /** meta description */
   description: string;
   question: string;
@@ -25,6 +27,7 @@ export type AnswerPageData = {
 export const ANSWERS: AnswerPageData[] = [
   {
     slug: 'hermes-agent-memory',
+    label: 'Hermes Agent memory',
     title: 'Hermes Agent memory without saving every chat | Teresis',
     description: 'Use Teresis with Hermes Agent to recall local facts, keep MEMORY.md and USER.md, and turn off conversation capture. No extra model or API key required.',
     question: 'Can Hermes Agent remember facts without saving every chat?',
@@ -80,6 +83,7 @@ export const ANSWERS: AnswerPageData[] = [
   },
   {
     slug: 'claude-code-codex-shared-memory',
+    label: 'Shared memory over MCP',
     title: 'Shared MCP memory for Claude Code, Codex and Cursor | Teresis',
     description: 'Set up one local Teresis database for Claude Code, Codex and Cursor. Save a test fact, recall it from another client and check that the same ID comes back.',
     question: 'How can Claude Code, Codex and Cursor share project decisions?',
@@ -127,6 +131,7 @@ export const ANSWERS: AnswerPageData[] = [
       'Editing an existing Codex TOML configuration needs Python 3.11 or later, or \`tomli\` on Python 3.10. For separate laptops, use \`teresis sync\` with storage you control.',
     ],
     related: [
+      {label: 'Sync memory between two computers', href: 'sync-agent-memory-between-computers'},
       {label: 'Hermes memory and privacy settings', href: 'hermes-agent-memory'},
       {label: 'Correct an old decision without losing it', href: 'stop-stale-facts'},
       {label: 'Compare MCP memory options', href: 'compare#local'},
@@ -134,7 +139,52 @@ export const ANSWERS: AnswerPageData[] = [
     ],
   },
   {
+    slug: 'claude-mem-alternative',
+    label: 'claude-mem alternative',
+    title: 'A claude-mem alternative with no model call on save | Teresis',
+    description: 'Teresis and claude-mem both keep memory on your machine. claude-mem records sessions by itself; Teresis saves the facts your agent chooses and calls no model to do it.',
+    question: 'What is an alternative to claude-mem?',
+    answer: [
+      'Teresis is a free, open-source alternative that keeps the facts your agent chooses to save in one local SQLite database, with no model call on save. If you want every session recorded and summarized without asking, claude-mem is built for that and Teresis is not.',
+      'Teresis costs $0 and works with Claude Code, Codex, Cursor and Hermes Agent. Your assistants still have their own model costs.',
+    ],
+    command: {
+      label: 'Try it beside what you use now',
+      code: `${INSTALL}\n${SETUP_MCP}\nteresis doctor --proof`,
+      note: 'Add \`--dry-run\` to the setup command to preview changes to your client settings. Restart the clients afterwards. Setup does not import claude-mem data.',
+    },
+    how: [
+      {
+        title: 'What gets saved',
+        body: 'claude-mem uses hooks to pass tool activity to a local worker, where a second agent writes observations and a session summary. Over MCP, Teresis saves when the agent calls a memory tool.',
+      },
+      {
+        title: 'When a fact changes',
+        body: 'Give a fact a key, such as \`atlas.port\`. Saving a new value replaces the old one in recall and keeps both in history.',
+      },
+      {
+        title: 'What you need',
+        body: 'claude-mem runs on Node.js and Bun. Teresis needs Python 3.10 or later, and its default search needs no model or API key.',
+      },
+      {
+        title: 'Which to choose',
+        body: 'Choose claude-mem for a running record of your sessions. Choose Teresis for exact decisions you can correct and share between agents.',
+      },
+    ],
+    limits: [
+      'claude-mem details come from its README as read on 2026-12-22. Check the project for current behaviour.',
+      'Teresis cannot remember a fact the agent never saves, and without optional embeddings it can miss a question worded very differently.',
+      'We have not benchmarked Teresis against claude-mem.',
+    ],
+    related: [
+      {label: 'claude-mem on GitHub', href: 'https://github.com/thedotmack/claude-mem'},
+      {label: 'Share memory between Claude Code and Codex', href: 'claude-code-codex-shared-memory'},
+      {label: 'Compare other memory options', href: 'compare'},
+    ],
+  },
+  {
     slug: 'stop-stale-facts',
+    label: 'Correct a saved fact',
     title: 'Correct an AI agent’s memory and keep the history | Teresis',
     description: 'Give a decision a stable key in Teresis. Save the new value, verify what your agent recalls and inspect earlier versions in the same project scope.',
     question: 'How do I stop my agent using a fact I already changed?',
@@ -206,6 +256,7 @@ teresis history --db "$db" -s project/atlas --key atlas.deploy_day`,
   },
   {
     slug: 'memory-without-llm',
+    label: 'Memory without an LLM',
     title: 'Offline agent memory in Python with SQLite and no LLM | Teresis',
     description: 'Save, correct and reload a project fact in Python with Teresis. The default SQLite store works offline without a GPU, API key or embedding model.',
     question: 'How do I add offline memory to a Python agent without another model?',
@@ -281,6 +332,85 @@ PY
       {label: 'Stop an agent using a fact you already changed', href: 'stop-stale-facts'},
       {label: 'Python install and API guide', href: `${GUIDE}#python`},
       {label: 'Compare Teresis with Mem0, Zep, Letta and others', href: 'compare'},
+    ],
+  },
+  {
+    slug: 'sync-agent-memory-between-computers',
+    label: 'Sync between computers',
+    title: 'Sync AI agent memory between two computers, no cloud | Teresis',
+    description: 'Move what your AI agents remember between a laptop and a desktop as an encrypted file. Teresis merges both copies, keeps the newer value and its history.',
+    question: 'How do I sync what my AI assistant remembers between my laptop and desktop without a cloud service?',
+    answer: [
+      'Keep a Teresis database on each computer and exchange encrypted bundles with \`teresis sync\`. Importing a bundle merges it, so facts saved on either computer survive.',
+      'Teresis costs $0 and has no hosted service. If your assistant only uses Markdown notes, syncing that folder with Syncthing or Git is simpler.',
+    ],
+    command: {
+      label: 'Export on the laptop, import on the desktop',
+      code: `# Both computers: set the same secret, 32 random bytes or more
+export TERESIS_SYNC_KEY="paste-your-shared-secret"
+
+# Laptop
+teresis sync export --out teresis.bundle.json
+
+# Copy the file across, then on the desktop
+teresis sync import --in teresis.bundle.json --dry-run
+teresis sync import --in teresis.bundle.json`,
+      note: 'Create the secret once with \`openssl rand -hex 32\` and keep it in a password manager. Carry the bundle on a USB stick, in a synced folder or over SSH. \`--dry-run\` shows the counts without changing the database.',
+    },
+    output: {
+      label: 'A port saved on the laptop, corrected on the desktop, then synced back',
+      lines: [
+        '$ teresis sync import --in desktop.bundle.json',
+        '{"inserted": 1, "updated": 1, "skipped": 0, "superseded": 0, "forgotten": 0, "kept_newer": 0}',
+        '$ teresis recall "Atlas port" -s project/atlas',
+        '128fa8a4ccfa4e0f  [fact · project/atlas · key=atlas.port · 1.000]',
+        '    Atlas uses port 6600',
+        '$ teresis history -s project/atlas --key atlas.port',
+        '9073c6e689ea459f  [fact · project/atlas · key=atlas.port · SUPERSEDED]',
+        '    Atlas uses port 4400',
+        '128fa8a4ccfa4e0f  [fact · project/atlas · key=atlas.port]',
+        '    Atlas uses port 6600',
+        '    diff: -4400 +6600',
+      ],
+    },
+    how: [
+      {
+        title: 'Do not sync the live database file',
+        body: 'Syncthing, Dropbox and similar tools can copy a SQLite file halfway through a write. Sync the exported bundle instead and let each computer keep its own database.',
+      },
+      {
+        title: 'Use SSH if one computer can reach the other',
+        body: 'Run \`teresis sync push --to desktop:/path/teresis.bundle.json\` to send a bundle, and \`teresis sync pull --from desktop:/path/teresis.bundle.json\` to fetch and merge one.',
+      },
+      {
+        title: 'Changed facts keep the newer value',
+        body: 'When both computers changed the same key, the later edit wins and history keeps the other value. Keep both clocks set automatically, because the edit time decides.',
+      },
+      {
+        title: 'Share one project only',
+        body: 'Add \`--scope project/atlas\` to the export to leave everything else out. Repeat \`--scope\` for more projects.',
+      },
+    ],
+    evidence: {
+      title: 'What we checked with two databases',
+      note: 'We ran Teresis 0.8.5 from PyPI with two separate database files on one Linux computer. This checks export, import and merging. It does not test an SSH transfer between two computers.',
+      rows: [
+        {label: 'Port on the second database after the first import', value: '4400'},
+        {label: 'Port on the first database after the correction came back', value: '6600'},
+        {label: 'Changes when the same bundle was imported again', value: '0'},
+        {label: 'Import with the wrong secret', value: 'Refused'},
+      ],
+      source: {label: 'Sync commands and bundle format', href: `${GUIDE}#sync-between-machines-teresis-sync`},
+    },
+    limits: [
+      'Sync is manual. Schedule the commands yourself if you want it to run on its own.',
+      'Teresis syncs its own database. It cannot reach memory stored inside ChatGPT, Claude.ai or another hosted app.',
+      'Anyone with both the bundle and the secret can read it. If you lose the secret, export a new bundle from a computer that still has the database.',
+    ],
+    related: [
+      {label: 'Make Claude Code and Codex remember the same facts', href: 'claude-code-codex-shared-memory'},
+      {label: 'Correct a fact and keep its history', href: 'stop-stale-facts'},
+      {label: 'Compare local memory tools', href: 'alternatives'},
     ],
   },
 ];

@@ -39,7 +39,8 @@ class StaleExcerptTests(unittest.TestCase):
         cur = self.remember("The Kestrel worker now listens on port 6600.", key="kestrel.port")
         pk = self.packet()
         self.assertEqual(pk.ids, [cur])
-        self.assertNotIn("4400", pk.text)
+        # Match the port as a word. A generated citation ID can contain the same digits.
+        self.assertNotRegex(pk.text, r"\b4400\b")
         dropped = next(d for d in pk.dropped if d.id == old)
         self.assertEqual(dropped.reason, E.STALE)
         self.assertEqual(dropped.via, cur)
@@ -81,7 +82,7 @@ class StaleExcerptTests(unittest.TestCase):
         item = next(it for it in pk.items if it.id == old)
         self.assertIn(S.OMITTED, item.text)
         self.assertIn("dark theme", item.text)
-        self.assertNotIn("4400", pk.text)
+        self.assertNotRegex(pk.text, r"\b4400\b")
         self.assertIn("kestrel.port is 6600", item.detail)
         self.assertIn("kestrel.port is 6600", E.injected_note(item))
 
@@ -95,7 +96,7 @@ class StaleExcerptTests(unittest.TestCase):
         old = self.episode("User: The Kestrel worker listens on port 4400.\nAssistant: Noted, port 4400.")
         cur = self.remember("The Kestrel worker now listens on port 6600.", key="kestrel.port")
         pk = self.packet()
-        self.assertNotIn("4400", pk.text)
+        self.assertNotRegex(pk.text, r"\b4400\b")
         dropped = next(d for d in pk.dropped if d.id == old)
         self.assertEqual((dropped.reason, dropped.via), (E.STALE, cur))
         v = S.check(self.store, self.store.get(old), [SCOPE])
@@ -112,6 +113,41 @@ class StaleExcerptTests(unittest.TestCase):
         self.assertTrue(v.whole)
         self.assertEqual([s.rule for s in v.spans], [S.RULE_SWAP, S.RULE_ECHO])
         self.assertEqual((v.spans[0].old_value, v.spans[0].value, v.spans[0].fact_id), ("us-east-1", "eu-west-1", cur))
+
+    def test_swap_redacts_only_the_matching_frame_after_normalization(self):
+        keep = "Our backup host is api-v0. Our primary host is api-v1 for testing."
+        old = self.episode("User: Our primary host is API-v1! " + keep)
+        cur = self.remember("Assistant: Our primary host is api-v2 now.", key="host")
+        v = S.check(self.store, self.store.get(old), [SCOPE])
+        self.assertEqual(v.redacted, f"User: {S.OMITTED} {keep}")
+        self.assertFalse(v.whole)
+        self.assertEqual([(s.rule, s.fact_id, s.old_value, s.value) for s in v.spans],
+                         [(S.RULE_SWAP, cur, "api-v1", "api-v2")])
+
+    def test_swap_checks_time_for_each_episode_in_any_order(self):
+        turn = "Our staging host is test-1."
+        early = self.episode(turn)
+        cur = self.remember("Our staging host is test-2.", key="staging")
+        tied = self.episode("User: " + turn, at=self.now)
+        self.remember("Our backup host is test-3.", key="backup")
+        check = S.Checker(self.store, [SCOPE])
+        self.assertIsNone(check(self.store.get(tied)))
+        self.assertEqual(check(self.store.get(early)).spans[0].fact_id, cur)
+        self.assertIsNone(check(self.store.get(tied)))
+
+    def test_swap_uses_newest_match_in_checker_snapshot(self):
+        old = self.store.get(self.episode("Our staging host is test-1."))
+        self.remember("Our staging host is test-2.", key="first")
+        cur = self.remember("Our staging host is test-3.", key="second")
+        check = S.Checker(self.store, [SCOPE])
+        self.assertEqual(check(old).spans[0].fact_id, cur)
+        latest = self.remember("Our staging host is test-4.", key="second")
+        self.assertEqual(check(old).spans[0].fact_id, cur)
+        self.assertEqual(S.check(self.store, old, [SCOPE]).spans[0].fact_id, latest)
+
+    def test_swap_rejects_a_value_already_in_the_frame(self):
+        self.assertIsNone(S._swap("Mirror api-v1 sends to api-v2.", "Mirror api-v2 sends to api-v2."))
+        self.assertEqual(S._swap("V2.3 powers our build!", "v2.4 powers our build now."), ("v2.3", "v2.4"))
 
     def test_echo_in_a_different_turn_is_kept(self):
         self.episode(OLD_TURN)

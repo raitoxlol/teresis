@@ -1,5 +1,7 @@
 """Exact, explicitly sourced relationships in the native agent journal."""
 from pathlib import Path
+import os
+from unittest.mock import patch
 import random
 import tempfile
 import unittest
@@ -13,6 +15,7 @@ except ModuleNotFoundError as exc:
     raise unittest.SkipTest("native extension not built") from exc
 
 
+@patch.dict(os.environ, TERESIS_AGENT_REASONING="1")
 class RelationTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

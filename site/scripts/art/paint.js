@@ -165,6 +165,12 @@ function paint(canvas, W, H, opts) {
     bush(g, x, far(x) + 12 * u, range(34, 84) * u, range(20, 46) * u, .34, 3 * u);
   }
 
+  // The headline stands here: what is painted from now on is also its mask.
+  const back = document.createElement('canvas');
+  back.width = W; back.height = H;
+  back.getContext('2d').drawImage(canvas, 0, 0);
+  g.clearRect(0, 0, W, H);
+
   // 2. middle hill
   const mid = (x) => hill(x, skyline.mid, .045, 5.2, 4.1);
   groundFill(mid, hex('#7ea94c'), hex('#2f6a3b'));
@@ -197,7 +203,13 @@ function paint(canvas, W, H, opts) {
   const front = (x) => H * .93 + Math.sin(x / W * 9) * 14 * u;
   meadow(front, H * .1, Math.round(W * .9), 52 * u, 6 * u, .4, 0, .07, 10.5 * u);
 
-  return {flowers, shapes};
+  const cut = document.createElement('canvas');
+  cut.width = W; cut.height = H;
+  cut.getContext('2d').drawImage(canvas, 0, 0);
+  g.globalCompositeOperation = 'destination-over';
+  g.drawImage(back, 0, 0);
+  g.globalCompositeOperation = 'source-over';
+  return {flowers, shapes, front: cut};
 }
 
 // Data map for the shader, a quarter of the size.
@@ -241,7 +253,18 @@ function maps(source, flowers, shapes, W, H) {
   return out;
 }
 
+// The near half of a painting as a flat cut-out, half the size. The page holds the headline behind it.
+function mask(front) {
+  const c = document.createElement('canvas');
+  c.width = front.width / 2; c.height = front.height / 2;
+  const g = c.getContext('2d');
+  g.drawImage(front, 0, 0, c.width, c.height);
+  g.globalCompositeOperation = 'source-in';
+  g.fillRect(0, 0, c.width, c.height);
+  return c;
+}
+
 // The pieces, for other art made from the same meadow (backdrops.js).
 const kit = {BLADE, LEAF, bush, blade, lotus, daisy, fbm, hash, hex, mix, ramp, css, clamp, rnd: () => rnd(), range, setSeed: (s) => { seed = s; }};
-window.teresisPaint = {paint, maps, kit};
+window.teresisPaint = {paint, maps, mask, kit};
 })();
