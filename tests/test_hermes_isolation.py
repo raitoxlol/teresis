@@ -13,7 +13,7 @@ from threading import Event, Thread
 from unittest.mock import patch
 
 from teresis import clients, embed
-from teresis.hermes import TeresisMemoryProvider
+from teresis.hermes import TeresisMemoryProvider, scope_allowed
 from teresis.store import MemoryStore
 
 
@@ -185,6 +185,43 @@ class HermesIsolationTests(unittest.TestCase):
         self.assertTrue(any("juniper" in text for text in calls["atlas"]))
         self.assertTrue(any("lilac" in text for text in calls["birch"]))
         self.assertFalse(any("juniper" in text or "cobalt" in text for text in calls["birch"]))
+
+    def test_queue_filter_reuses_only_denials_for_one_read(self):
+        p = self.provider("atlas", client="runner", embed="ollama", embed_model="synthetic")
+        indexer = p._capture_indexer
+        indexer.stop(wait=5)
+        clients.grant(p._store, "runner", p._scope, write=True)
+        check = indexer._queue_filter(p._store)
+        with patch("teresis.hermes.scope_allowed", wraps=scope_allowed) as permission:
+            for _ in range(2):
+                self.assertFalse(check("hermes/birch"))
+                self.assertTrue(check(p._scope))
+            self.assertEqual(permission.call_count, 3)
+
+        clients.revoke(p._store, "runner")
+        self.assertFalse(indexer._queue_filter(p._store)(p._scope))
+        clients.grant(p._store, "runner", p._scope, write=True)
+        self.assertTrue(indexer._queue_filter(p._store)(p._scope))
+
+    def test_revoke_after_queue_read_prevents_send(self):
+        pending = MemoryStore.pending_embeddings
+        advanced = Event()
+
+        def revoke_after_read(store, *args, **kwargs):
+            rows = pending(store, *args, **kwargs)
+            if rows:
+                clients.revoke(store, "runner")
+            elif kwargs.get("after"):
+                advanced.set()
+            return rows
+
+        with patch.object(MemoryStore, "pending_embeddings", revoke_after_read):
+            p = self.provider("atlas", client="runner", embed="ollama", embed_model="synthetic",
+                              auto_extract=False)
+            clients.grant(p._store, "runner", p._scope, write=True)
+            p.sync_turn("The Atlas marker is cobalt.", "Understood.")
+            self.assertTrue(advanced.wait(5))
+        self.egress.assert_not_called()
 
     def test_revoked_client_cannot_commit_or_resume_pending_capture_embeddings(self):
         settings = {"client": "runner", "embed": "ollama", "embed_model": "synthetic", "auto_extract": False}

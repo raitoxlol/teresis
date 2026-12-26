@@ -222,7 +222,7 @@ class _CaptureIndexer:
             after = ""
             try:
                 while not self.stopped.is_set():
-                    rows = store.pending_embeddings(self.owner, after=after, allowed=self._allowed(store))
+                    rows = store.pending_embeddings(self.owner, after=after, allowed=self._queue_filter(store))
                     if not rows:
                         break
                     if not self._index_batch(store, embedder, rows):
@@ -240,6 +240,25 @@ class _CaptureIndexer:
             return None
         grants = _clients.load_or_deny(store, self.client)
         return lambda scope: scope_allowed(scope, self.read_scopes) and grants.can_write(scope)
+
+    def _queue_filter(self, store: MemoryStore):
+        # Skip repeated denials within one grant snapshot. Never reuse an
+        # approval or carry decisions into another read, send or commit.
+        allowed = self._allowed(store)
+        if allowed is None:
+            return None
+        denied: set[str] = set()
+
+        def check(scope: str) -> bool:
+            if scope in denied:
+                return False
+            if allowed(scope):
+                return True
+            if len(denied) < 32:
+                denied.add(scope)
+            return False
+
+        return check
 
     def _index_batch(self, store: MemoryStore, embedder: _embed.Embedder,
                      rows: list[tuple[str, str]]) -> bool:
@@ -276,7 +295,7 @@ class _CaptureIndexer:
         middle = len(rows) // 2
         indexed = False
         for half in (rows[:middle], rows[middle:]):
-            pending = store.pending_embeddings(self.owner, allowed=self._allowed(store),
+            pending = store.pending_embeddings(self.owner, allowed=self._queue_filter(store),
                                                ids=[mid for mid, _ in half])
             if pending and self._index_batch(store, embedder, pending):
                 indexed = True
