@@ -127,13 +127,34 @@ def _follow(conn, source, reference, selection, shown):
             return
 
 
-def _earlier(conn, row, selection, *, user=False):
+def _earlier(conn, row, selection):
     where, params = selection
-    who = " AND m.role='user'" if user else ""
     return conn.execute(
         f"SELECT {_COLUMNS} FROM past_messages m JOIN past_sessions s ON m.session=s.id "
-        f"WHERE m.session=? AND m.seq<?{who} AND {where} ORDER BY m.seq DESC LIMIT 1",
+        f"WHERE m.session=? AND m.seq<? AND {where} ORDER BY m.seq DESC LIMIT 1",
         (row["session"], row["seq"], *params)).fetchone()
+
+
+def _request(conn, row, selection):
+    """Find the exchange boundary before filtering, just as in _answer.
+
+    If the request is outside the time window, an older one cannot replace it.
+    """
+    where, params = selection
+    request = conn.execute(
+        f"SELECT {_COLUMNS} FROM past_messages m JOIN past_sessions s ON m.session=s.id "
+        "WHERE m.id=(SELECT id FROM past_messages WHERE session=? AND seq<? AND role='user' "
+        f"ORDER BY seq DESC LIMIT 1) AND {where}",
+        (row["session"], row["seq"], *params)).fetchone()
+    if request and request["seq"] + 1 < row["seq"]:
+        # A retired citation could have been the actual request. Only
+        # cross progress messages when the whole interval is still present.
+        between = conn.execute(
+            "SELECT count(*) FROM past_messages WHERE session=? AND seq>? AND seq<?",
+            (row["session"], request["seq"], row["seq"])).fetchone()[0]
+        if between != row["seq"] - request["seq"] - 1:
+            return None
+    return request
 
 
 def _answer(conn, row, selection):
@@ -203,7 +224,7 @@ def _recent(conn, selection, limit):
     for depth in range(2):
         previous = []
         for last in tails:
-            request = last if last["role"] == "user" else _earlier(conn, last, selection, user=True)
+            request = last if last["role"] == "user" else _request(conn, last, selection)
             if request:
                 ranked.append((request, "request"))
             if last is not request:
@@ -442,7 +463,7 @@ def _pack(conn, selection, window, ranked, words, limit, budget, dialogue, *, tr
             if answer:
                 trail.pending.appendleft((answer, "reply", None, None, source_at))
             if row["role"] == "assistant":
-                request = _earlier(conn, row, selection, user=True)
+                request = _request(conn, row, selection)
                 if request:
                     trail.pending.appendleft((request, "request", None, None, source_at))
         elif not paired:
@@ -456,6 +477,15 @@ def _pack(conn, selection, window, ranked, words, limit, budget, dialogue, *, tr
                 reply = window.get((row["session"], row["seq"] + 1))
             if reply and (question or row["role"] == "assistant" or reply["seq"] > row["seq"] + 1):
                 trail.pending.append((reply, "reply", None, None, None))
+            # A confirmation that ranks directly won't be visited again as
+            # a linked ticket. Progress notes can put its request outside
+            # the adjacent messages ranked with the match.
+            if reason == "match" and row["role"] == "assistant" and row["seq"]:
+                prior = window.get((row["session"], row["seq"] - 1))
+                if not prior or prior["role"] != "user":
+                    request = _request(conn, row, selection)
+                    if request:
+                        trail.pending.append((request, "request", None, None, None))
     if not hits:
         return _empty(budget, too_small=too_small)
     rendered = _HEADER + rendered
