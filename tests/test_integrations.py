@@ -669,6 +669,10 @@ class HttpTests(unittest.TestCase):
             code, body = call("/tools/memory_recall", {"query": "port"})
             self.assertEqual(code, 200)
             self.assertEqual(body["memories"][0]["content"], "Port is 4000")
+            mid = body["memories"][0]["id"]
+            for args in ({"id": mid, "hard": "false"}, {"query": "Port 4000", "confirm": "false"}):
+                self.assertEqual(call("/tools/memory_forget", args)[0], 400)
+                self.assertFalse(store.get(mid).retired)
             imported = store.remember("The ferry leaves at noon.", scope="project/x",
                                       source="hermes:import:MEMORY.md",
                                       meta={"origin": "import", "source_file": "/private/home/MEMORY.md"})
