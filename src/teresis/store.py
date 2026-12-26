@@ -264,8 +264,27 @@ class _VisibleStats:
     total: int
     avgdl: float
     df: dict[str, int] = field(default_factory=dict)
-    # One successful large-scope search per stats slot. Never retain rows or final ranks.
-    last_hit: tuple[tuple, dict[str, dict[str, float]]] | None = None
+    # One successful result per lexical channel. Never retain rows or final ranks.
+    hits: dict[str, tuple[tuple, dict[str, float]]] = field(default_factory=dict)
+
+
+def _fallback_scores(stats, channel, scorer, where, params, n, *inputs):
+    """Key exactly the arguments passed to the scorer, except visibility already in stats.
+
+    Scorers must take all configuration explicitly. Channel selection and fusion run on every read.
+    """
+    if (stats is None or stats.total <= _classical._INDEX_MAX_ROWS or not 0 < n <= 128
+            or any(type(x) not in (str, int, float, type(None)) for x in inputs)):
+        return scorer(where, params, n, *inputs)
+    key = (n, *(hashlib.sha256(x.encode("utf-8", "surrogatepass")).digest()
+                if isinstance(x, str) else x for x in inputs))
+    cached = stats.hits.get(channel)
+    if cached and cached[0] == key:
+        return cached[1]
+    scores = scorer(where, params, n, *inputs)
+    if scores and all(len(mid) <= 128 for mid in scores):
+        stats.hits[channel] = (key, scores)
+    return scores
 
 
 class MemoryStore:
@@ -2374,12 +2393,11 @@ class MemoryStore:
 
         # One snapshot: the candidates are scored from a few columns and only the winners are then
         # read whole, so both reads must see the same rows.
+        stats = None
         with self._snapshot():
             idx = None
-            stats = hit_key = None
-            q_unique_len = len(dict.fromkeys(T.tokens(query or "")))
             if w.fts > 0 and (fq := T.fts_query(query)):
-                idx, stats = self._scope_lookup(base_where, base_params)
+                idx = self._get_scope_index(base_where, base_params)
                 if idx is not None:
                     fts_ch, cos_ch, phrase_ch, rm3_ch = self._lexical_scores(fq, query, idx, n)
                     if fts_ch:
@@ -2390,36 +2408,23 @@ class MemoryStore:
                         channels["phrase"] = phrase_ch
                     if rm3_ch:
                         channels["rm3"] = rm3_ch
-                elif stats is not None and stats.total > _classical._INDEX_MAX_ROWS and 0 < n <= 128:
-                    # Raw query frequency affects BM25. Weight magnitudes apply later.
-                    digest = hashlib.sha256(query.encode("utf-8", "surrogatepass")).digest()
-                    hit_key = (digest, n, w.trigram > 0, w.min_trigram_overlap)
-                    if stats.last_hit and stats.last_hit[0] == hit_key:
-                        channels = stats.last_hit[1]
-
-                if idx is None and not channels:
-                    rows = self._q(
-                        f"SELECT m.id, m.rowid, m.content, m.tags, m.key FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
-                        f"WHERE memories_fts MATCH ? AND {base_where} ORDER BY m.rowid",
-                        [fq, *base_params],
-                    )
-                    if rows:
-                        local = self._visible_bm25(fq, rows, base_where, base_params, raw_query=query)
-                        rowid = {r["id"]: r["rowid"] for r in rows}
-                        top_ids = sorted(local, key=lambda mid: (-local[mid], rowid[mid]))[:n]
-                        channels["fts"] = {mid: local[mid] for mid in top_ids}
+                else:
+                    # Only after scope lookup has synchronized peer purges.
+                    if not self._tx_depth:
+                        stats = self._stats_cache.get(self._stats_slot(base_where, base_params))
+                    channels["fts"] = _fallback_scores(
+                        stats, "fts", self._fallback_bm25, base_where, base_params, n, fq, query)
 
             # Keep trigram active for typo fallback and short conversational queries (where partial
             # word variants like paint/painter matter), but avoid diluting long technical queries
             # when exact lexical retrieval already has rich matches.
+            q_unique_len = len(dict.fromkeys(T.tokens(query or "")))
             run_trigram = w.trigram > 0 and (len(channels.get("fts", ())) < 8 or q_unique_len <= 6)
-            if run_trigram and "trigram" not in channels and (tq := T.trigram_query(query, max_grams=24)):
-                channels["trigram"] = self._trigram_scores(tq, idx, base_where, base_params, n)
+            if run_trigram and (tq := T.trigram_query(query, max_grams=24)):
+                channels["trigram"] = self._trigram_scores(tq, idx, base_where, base_params, n, stats=stats)
 
             avgdl = idx.avgdl if idx is not None else 20.0
             winners = list(dict.fromkeys(mid for scores in channels.values() for mid in scores))
-            if hit_key is not None and winners and all(len(mid) <= 128 for mid in winners):
-                stats.last_hit = (hit_key, channels)
             for i in range(0, len(winners), 500):
                 chunk = winners[i:i + 500]
                 for r in self._q(f"SELECT * FROM memories WHERE id IN ({','.join('?' * len(chunk))})", chunk):
@@ -2479,9 +2484,23 @@ class MemoryStore:
         scored.sort(key=lambda m: m.score or 0, reverse=True)
         return scored
 
-    def _trigram_scores(self, tq, idx, base_where, base_params, n):
+    def _fallback_bm25(self, where, params, n, fq, query):
+        rows = self._q(
+            "SELECT m.id, m.rowid, m.content, m.tags, m.key FROM memories_fts f JOIN memories m ON m.rowid=f.rowid "
+            f"WHERE memories_fts MATCH ? AND {where} ORDER BY m.rowid", [fq, *params])
+        if not rows:
+            return {}
+        local = self._visible_bm25(fq, rows, where, params, raw_query=query)
+        rowid = {r["id"]: r["rowid"] for r in rows}
+        top_ids = sorted(local, key=lambda mid: (-local[mid], rowid[mid]))[:n]
+        return {mid: local[mid] for mid in top_ids}
+
+    def _trigram_scores(self, tq, idx, base_where, base_params, n, *, stats=None):
+        return _fallback_scores(
+            stats, "trigram", self._score_trigrams, base_where, base_params, n, tq, idx, self.w.min_trigram_overlap)
+
+    def _score_trigrams(self, base_where, base_params, n, tq, idx, threshold):
         grams = list(dict.fromkeys(tq.split(" OR ")))
-        threshold = self.w.min_trigram_overlap
         need = max(1, math.ceil(threshold * len(grams) - 1e-9))
         hits = []
         if idx is not None and idx.total >= 64 and tq.isascii() and len(grams) < 256:
@@ -2558,18 +2577,12 @@ class MemoryStore:
         return [Memory.from_row(r) for r in sorted(rows, key=lambda r: (-local[r["id"]], r["_rowid"]))]
 
     def _get_scope_index(self, base_where: str, base_params: list[Any]) -> _classical.ScopeIndex | None:
-        return self._scope_lookup(base_where, base_params)[0]
-
-    def _scope_lookup(self, base_where: str, base_params: list[Any]) -> tuple[
-        _classical.ScopeIndex | None, _VisibleStats | None
-    ]:
         """Build or reuse a strictly scope-local in-memory posting index for ``base_where``."""
         if self._tx_depth:
-            return None, None
+            return None
         live = base_where.startswith(_LIVE_SQL.format(a="m"))
         at = base_params[0] if live else None
-        params = list(base_params)
-        generation = None
+        slot = None
         # Old read-only stores lack the optional change window. The ordinary
         # generation key keeps them correct until a writer installs it.
         if not self._have_changes and self._has_change_window(self._conn):
@@ -2584,10 +2597,7 @@ class MemoryStore:
             key = (base_where, tuple(base_params[1:] if live else base_params))
             self._sync_peer_purges(head, current_key=key)
         else:
-            generation = (self._conn.total_changes - self._touch_changes, self._q("PRAGMA data_version")[0][0])
-            if live:
-                params[0] = self._expired_count(at)
-            key = (base_where, tuple(params), generation)
+            key = slot = self._stats_slot(base_where, base_params)
         idx = self._scope_index_cache.get(key)
         if idx is not None:
             changed = self._changed_ids(idx.seq, head) if self._have_changes and head is not None else set()
@@ -2606,36 +2616,33 @@ class MemoryStore:
                 idx.seq, idx.at = head, at
                 if 20 <= idx.total <= _classical._INDEX_MAX_ROWS:
                     self._scope_index_cache.move_to_end(key)
-                    return idx, None
+                    return idx
             elif self._have_changes:
                 self._invalidate_change_caches()
             self._scope_index_cache.pop(key, None)
-        if generation is None:
-            generation = (self._conn.total_changes - self._touch_changes, self._q("PRAGMA data_version")[0][0])
-        if live:
-            params[0] = self._expired_count(at)
-        slot = (base_where, tuple(params), generation)
+        if slot is None:
+            slot = self._stats_slot(base_where, base_params)
         cached = self._stats_cache.get(slot)
         if cached is None:
             stat = self._q(
                 "SELECT count(*), avg(length(m.content) - length(replace(replace(m.content, ' ', ''),"
                 f" char(10), '')) + 1) FROM memories m WHERE {base_where}", base_params)[0]
             total = int(stat[0] or 0)
-            self._stats_cache[slot] = cached = _VisibleStats(total, float(stat[1] or 1.0))
+            self._stats_cache[slot] = _VisibleStats(total, float(stat[1] or 1.0))
             while len(self._stats_cache) > _STATS_MAX:
                 self._stats_cache.popitem(last=False)
         else:
             total = cached.total
             self._stats_cache.move_to_end(slot)
         if total < 20 or total > _classical._INDEX_MAX_ROWS:
-            return None, cached
+            return None
         idx = _classical.ScopeIndex()
         self._update_index(idx, (), self._index_rows(base_where, base_params))
         idx.seq, idx.at = head, at
         self._scope_index_cache[key] = idx
         while len(self._scope_index_cache) > 32 or sum(i.total for i in self._scope_index_cache.values()) > 96_000:
             self._scope_index_cache.popitem(last=False)
-        return idx, None
+        return idx
 
     def _invalidate_change_caches(self) -> None:
         self._scope_index_cache.clear()
@@ -2902,6 +2909,14 @@ class MemoryStore:
             rm3_ch = {}
         return fts_ch, cos_ch, phrase_ch, rm3_ch
 
+    def _stats_slot(self, base_where, base_params):
+        params = list(base_params)
+        if base_where.startswith(_LIVE_SQL.format(a="m")):
+            # Within a generation the set of expired rows is identified by its size.
+            params[0] = self._expired_count(params[0])
+        generation = (self._conn.total_changes - self._touch_changes, self._q("PRAGMA data_version")[0][0])
+        return base_where, tuple(params), generation
+
     def _visible_stats(self, base_where: str, base_params: list[Any],
                        terms: list[str]) -> tuple[int, float, dict[str, int]]:
         """Rows matching ``base_where``: how many, their average length in words, and how many hold
@@ -2909,13 +2924,7 @@ class MemoryStore:
         never inside a write transaction, whose changes may still be rolled back."""
         cached = None
         if not self._tx_depth:
-            params = list(base_params)
-            if base_where.startswith(_LIVE_SQL.format(a="m")):
-                # The current time differs on every call, but it only matters through which rows
-                # have expired, and that set only grows with time: its size identifies it.
-                params[0] = self._q("SELECT count(*) FROM memories WHERE expires_at <= ?", [params[0]])[0][0]
-            generation = (self._conn.total_changes - self._touch_changes, self._q("PRAGMA data_version")[0][0])
-            slot = (base_where, tuple(params), generation)
+            slot = self._stats_slot(base_where, base_params)
             if (cached := self._stats_cache.get(slot)) is not None:
                 self._stats_cache.move_to_end(slot)
         if cached is None:

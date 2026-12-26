@@ -33,7 +33,7 @@ class FallbackHits(unittest.TestCase):
     def test_repeat_skips_both_scans_but_reads_fresh_winners(self):
         first = self.search()
         with patch.object(self.s, "_visible_bm25", side_effect=AssertionError), \
-             patch.object(self.s, "_trigram_scores", side_effect=AssertionError):
+             patch.object(self.s, "_score_trigrams", side_effect=AssertionError):
             second = self.search(touch=False)
         self.s._stats_cache.clear()
         self.assertEqual(second, self.search(touch=False))
@@ -95,7 +95,47 @@ class FallbackHits(unittest.TestCase):
         self.search("zzzqqq")
         self.s.import_([{"id": "x" * 129, "scope": "p", "content": "narwhal", "created_at": 1}])
         self.assertTrue(self.search("narwhal"))
-        self.assertFalse(any(entry.last_hit for entry in self.s._stats_cache.values()))
+        self.assertFalse(any(entry.hits for entry in self.s._stats_cache.values()))
+
+    def test_only_rescore_the_channel_whose_inputs_changed(self):
+        s = self.s
+        self.search(touch=False)
+        with patch.object(s, "_fallback_bm25", wraps=s._fallback_bm25) as bm, \
+             patch.object(s, "_score_trigrams", wraps=s._score_trigrams) as tri:
+            s.w.trigram = 0
+            self.search(touch=False)
+            s.w.trigram = .7
+            s.w.fts = .4
+            self.search(touch=False)
+            self.assertEqual((bm.call_count, tri.call_count), (0, 0))
+            s.w.min_trigram_overlap = .9
+            self.search(touch=False)
+            self.assertEqual((bm.call_count, tri.call_count), (0, 1))
+            s.w.candidates += 1
+            self.search(touch=False)
+            self.assertEqual((bm.call_count, tri.call_count), (1, 2))
+            # Same FTS expression, different raw frequency input.
+            self.search("project project", touch=False)
+            self.assertEqual((bm.call_count, tri.call_count), (2, 2))
+
+    def test_cached_scorers_cannot_read_implicit_weights(self):
+        # A new tuning knob must be passed through the cache key, including in helpers.
+        s = self.s
+        with s._snapshot(), patch.object(s, "w", object()):
+            self.assertTrue(s._fallback_bm25("m.scope=?", ["p"], 10, '"project"', "project"))
+            self.assertTrue(s._score_trigrams("m.scope=?", ["p"], 10, '"pro" OR "roj"', None, .5))
+
+    def test_channel_cache_is_bounded_and_contains_no_query_or_content(self):
+        s = self.s
+        for query in ("project", "atlas", "release"):
+            self.search(query, touch=False)
+        entries = [entry.hits for entry in s._stats_cache.values() if entry.hits]
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(set(entries[0]), {"fts", "trigram"})
+        for key, scores in entries[0].values():
+            self.assertTrue(all(isinstance(x, (int, float, bytes)) or x is None for x in key))
+            self.assertLessEqual(len(scores), s.w.candidates)
+            self.assertTrue(all(mid.isdigit() and isinstance(score, float) for mid, score in scores.items()))
 
     def test_tied_candidates_keep_row_order_and_respect_limit(self):
         self.s.import_({"id": f"tie{99-i}", "scope": "p", "content": "tiequery", "created_at": 1}
