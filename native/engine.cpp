@@ -4493,6 +4493,9 @@ std::vector<Hit> Engine::trigram_search(const std::vector<std::string>& grams, s
         }
         hits.push_back(hit);
         std::push_heap(hits.begin(), hits.end(), lexical_order);
+        // The heap front is the worst retained hit. Once all k have every
+        // gram, later IDs can only tie their scores and lose the tiebreak.
+        if (hits.size() == k && hits.front().score == 1.0f) break;
     }
     std::sort_heap(hits.begin(), hits.end(), lexical_order);
     return hits;

@@ -993,6 +993,27 @@ struct Store::Impl {
     enum class Selection { standard, complete, replies, speaker };
     std::vector<Passage> excerpts(const Branch& b, Revision at, const std::string& query, std::size_t k,
                                   std::size_t budget, Selection mode) const;
+    std::string checkpoint_segment(Id count) const {
+        const Id after = checkpointed;
+        const auto vector = [&](Id id) { return vector_at(id); };
+        const auto full = [&] { return segment(index, after, after + count, vector); };
+
+        // For a small edit, reindexing the new text costs less than walking
+        // every historical posting. Only use rows indexed by this process.
+        // Allow at most one new document per 64 old ones and one byte per
+        // old document, capped at 64 KiB to bound temporary indexing work.
+        if (after < rows.size() || count > after / 64) return full();
+        std::size_t budget = std::min<Id>(after, 65536);
+        for (Id i = 0; i < count; ++i) {
+            const auto n = text(after + i + 1).size();
+            if (n > budget) return full();
+            budget -= n;
+        }
+        Index delta;
+        for (Id i = 0; i < count; ++i) delta.append(text(after + i + 1));
+        return segment(delta, after, after + count, vector, after);
+    }
+
     std::string snapshot(Revision cutoff) const;
     void restore(Bytes body, off_t offset);
     Revision horizon(Revision rev) const {
@@ -1549,8 +1570,7 @@ std::size_t Store::checkpoint() {
             std::string bytes;
             for (;;) {
                 try {
-                    bytes = segment(s.index, s.checkpointed, s.checkpointed + count,
-                                    [&](Id id) { return s.vector_at(id); });
+                    bytes = s.checkpoint_segment(count);
                     break;
                 } catch (const std::length_error&) {
                     if (count == 1) throw;

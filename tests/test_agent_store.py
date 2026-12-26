@@ -761,6 +761,35 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(reopened.checkpoint(), 137)
         self.assertEqual(first.get("2").id, self.open().get("2").id)
 
+    def test_small_checkpoint_after_large_prefix(self):
+        writer = self.store
+        old = writer.write("seed", [Entry(str(i), f"shared seed{i}", vector=[1, 2])
+                                    for i in range(512)]).revision
+        self.assertEqual(writer.checkpoint(), 512)
+        writer.index()
+        stale = self.open()
+        writer.write("update", [Entry("0", "shared shared 東京駅", vector=[3, 1]),
+                                Entry("new", "東京駅 change", vector=[1, 4])])
+
+        def hits(store):
+            return [[(r.id, r.score) for r in store.search(query, at=at, vector=vector)]
+                    for query, at, vector in [("seed0", old, []), ("shared", 0, []),
+                                              ("東京駅", 0, []), ("", 0, [3, 1])]]
+
+        expected = hits(writer)
+        boundary = self.path.stat().st_size
+        self.assertEqual(stale.checkpoint(), 2)
+        self.assertEqual(writer.checkpoint(), 0)
+        frame = self.path.read_bytes()
+        # Replay without the side index, including interrupted checkpoint writes.
+        other = self.path.with_name("copy.agent")
+        for cut in (len(frame), boundary + 1, (boundary + len(frame)) // 2, len(frame) - 1):
+            other.write_bytes(frame[:cut])
+            with AgentStore(other) as store:
+                self.assertEqual(hits(store), expected)
+                self.assertEqual(store.checkpoint(), 0 if cut == len(frame) else 2)
+                store.verify()
+
     def test_branch_conflicts_and_multiple_hops(self):
         s = self.store
         a = s.write("a", [Entry("a", "a")]).ids[0]
