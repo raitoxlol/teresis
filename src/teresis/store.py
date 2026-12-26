@@ -1820,6 +1820,25 @@ class MemoryStore:
         earlier.reverse()
         return earlier
 
+    def _key_history_batches(self, scope: str, key: str) -> tuple[int, Iterator[list[Memory]]]:
+        """Read one authorized key within the caller's snapshot, including retained versions."""
+        params = (scope, key)
+        total = self._conn.execute("SELECT count(*) FROM memories WHERE scope=? AND key=?", params).fetchone()[0]
+
+        def batches():
+            # Keep SQLite's sort bounded for long histories. Break ties in the same
+            # rowid order as the scope/key index used by history().
+            size = 96
+            for offset in range(0, total, size):
+                rows = self._conn.execute(
+                    "SELECT * FROM memories WHERE scope=? AND key=? ORDER BY created_at, rowid LIMIT ? OFFSET ?",
+                    (*params, size, offset))
+                # Check decision support in smaller groups for large individual items.
+                while batch := rows.fetchmany(16):
+                    yield [Memory.from_row(row) for row in batch]
+
+        return total, batches()
+
     def history(self, memory_id: str | None = None, *, scope: str | None = None, key: str | None = None,
                 allowed: Callable[[str], bool] | None = None, window: int | None = None) -> list[Memory]:
         """One path through a fact's versions, or every version of a scope and key, oldest first.
