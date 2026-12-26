@@ -169,6 +169,38 @@ class RetrievalCost(unittest.TestCase):
                          [("998", {"entity_hop": "atlas"}), ("999", {"entity_hop": "charlie"})])
         self.assertLess(len(seen), 100)
 
+    def test_dense_inferred_expansion_checks_late_explicit_links_on_each_read(self):
+        s = self.store
+        s.import_({"id": str(i), "scope": "p", "content": f"Atlas note {i}",
+                   "created_at": 100} for i in range(2000))
+        anchor = s.get("0")
+        anchor.score = 1.0
+        active, params = s._active_sql()
+
+        def peers():
+            rows = s._expand_entities([anchor], active + " AND m.scope=?", [*params, "p"], 8, 1000, True)
+            return [(r.id, r.why) for r in rows[1:]]
+
+        for analyzed in (False, True):
+            if analyzed:
+                s._conn.execute("ANALYZE")
+            s._conn.set_progress_handler(lambda: 1, 15000)
+            try:
+                self.assertEqual(peers(), [])
+            finally:
+                s._conn.set_progress_handler(None, 0)
+        # A link can disagree with the database-wide entity flag. Check the
+        # link itself, even inside a write transaction and after rollback.
+        with self.assertRaisesRegex(RuntimeError, "rollback"):
+            with s.transaction() as db:
+                db.execute("UPDATE memory_entities SET explicit=1 WHERE memory_id='1999'")
+                self.assertEqual(peers(), [("1999", {"entity_hop": "atlas"})])
+                raise RuntimeError("rollback")
+        self.assertEqual(peers(), [])
+        s._conn.execute("DROP INDEX ix_me_explicit")
+        s.link("1998", "Atlas")
+        self.assertEqual(peers(), [("1998", {"entity_hop": "atlas"})])
+
     def test_late_short_record_fits_after_unrenderable_background_rows(self):
         s = self.store
         s.import_([{"id": "x", "scope": "p", "content": "A" + " " * 500 + "B", "created_at": 1},
