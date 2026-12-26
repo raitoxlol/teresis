@@ -560,6 +560,30 @@ class SyncTests(Base):
 
 
 class GrantTests(Base):
+    def test_empty_readable_harness_skips_full_text_work_until_first_message(self):
+        self.sync()
+        sessions.record(self.s, harness="hermes", session_id="new", path="", messages=[])
+        C.grant(self.s, "agent-y", "sessions/hermes")
+        srv = self.mcp("agent-y")
+        query = "tide glyphs"
+        empty = ("No past session messages match.", {"sessions": []})
+        with patch.object(sessions, "_ranked_rows", side_effect=AssertionError), \
+                patch.object(sessions, "_match_counts", side_effect=AssertionError):
+            self.assertEqual(srv.call_tool("memory_sessions", dict(op="search", query=query)), empty)
+            self.assertEqual(self.mcp().call_tool("memory_sessions", dict(
+                op="search", query=query, harness="hermes")), empty)
+            self.assertEqual(srv.call_tool("memory_sessions", dict(op="recall", query=query))[1]["sessions"], [])
+            self.assertIsNone(sessions.ask_pointer(self.s, query, can_read=srv._scope_ok))
+            with self.assertRaises(ValueError):
+                srv.call_tool("memory_sessions", dict(op="search", query=query, since="bad-date"))
+
+        sessions.record(self.s, harness="hermes", session_id="new", path="",
+                        messages=[dict(role="user", text="tide only")])
+        _, data = srv.call_tool("memory_sessions", dict(op="search", query=query))
+        self.assertEqual([hit["ref"] for hit in data["sessions"]], ["session://hermes/new#0"])
+        self.assertEqual(sessions.ask_pointer(self.s, query, can_read=srv._scope_ok),
+                         {"matches": 1, "harnesses": ["hermes"]})
+
     def test_named_client_grants(self):
         self.sync()
         srv = self.mcp("agent-x")  # unregistered clients are refused outright

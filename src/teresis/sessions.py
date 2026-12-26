@@ -891,7 +891,20 @@ def _match_queries(query: str) -> tuple[str, str]:
     return " AND ".join('"' + t.replace('"', '""') + '"' for t in terms), _quoted(terms)
 
 
-def _selection(harness, project, since, until, can_read, *, exact=False):
+def _searchable(conn, allowed):
+    if not _installed(conn):
+        return False
+    # A restricted search can otherwise walk every matching FTS posting in
+    # other harnesses, even twice on AND/OR fallback. Probe the session index
+    # in the same snapshot. Keep unrestricted searches on their usual path.
+    if len(allowed) == len(HARNESSES):
+        return True
+    return conn.execute(
+        "SELECT 1 FROM past_sessions WHERE messages > 0 AND harness IN (%s) LIMIT 1"
+        % ",".join("?" * len(allowed)), allowed).fetchone() is not None
+
+
+def _selection(conn, harness, project, since, until, can_read, *, exact=False):
     """Filter both indexed matches and their surrounding messages before ranking."""
     allowed = _visible_harnesses(can_read)
     if harness:
@@ -909,6 +922,8 @@ def _selection(harness, project, since, until, can_read, *, exact=False):
     if until is not None:
         where.append("m.at < ?")
         params.append(parse_as_of(until, field="until"))
+    if not _searchable(conn, allowed):
+        return None
     return " AND ".join(where), tuple(params)
 
 
@@ -938,8 +953,8 @@ def search(store, query, *, harness=None, project=None, since=None, until=None,
     if not query:
         return []
     with store._snapshot() as conn:
-        selection = _selection(harness, project, since, until, can_read)
-        if not selection or not _installed(conn):
+        selection = _selection(conn, harness, project, since, until, can_read)
+        if not selection:
             return []
         for match in dict.fromkeys(_match_queries(query)):
             rows = _ranked_rows(conn, match, selection, limit * 8)
@@ -1189,7 +1204,7 @@ def ask_pointer(store, query, *, can_read=None) -> dict | None:
     if not query or not allowed:
         return None
     with store._snapshot() as conn:
-        if not _installed(conn):
+        if not _searchable(conn, allowed):
             return None
         counts = _match_counts(conn, query, allowed)
     if not counts:
