@@ -43,6 +43,29 @@ class JournalStudioTests(unittest.TestCase):
         finally:
             client.close()
 
+    def test_keep_alive_pages_after_edit(self):
+        # Check the socket option without a wall-clock threshold.
+        self.assertTrue(self.server.RequestHandlerClass.disable_nagle_algorithm)
+        client = HTTPConnection(*self.server.server_address, timeout=10)
+        self.addCleanup(client.close)
+
+        def page():
+            client.request("GET", "/api/memories?page=1&limit=1",
+                           headers={"Authorization": "Bearer studio-test"})
+            reply = client.getresponse()
+            self.assertEqual(reply.status, 200)
+            self.assertEqual(reply.getheader("Cache-Control"), "no-store")
+            return json.loads(reply.read())["items"][0]
+
+        first = self.request("/api/memories", {"content": "Monday"})
+        self.assertEqual(page(), first)
+        connection = client.sock
+        self.assertIsNotNone(connection)
+        self.request("/api/memories/" + first["id"],
+                     {"content": "Tuesday", "expected_revision": first["revision"]})
+        self.assertEqual(page()["content"], "Tuesday")
+        self.assertIs(client.sock, connection)
+
     def test_studio_opens_without_sqlite(self):
         program = """
 import sys

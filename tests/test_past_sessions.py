@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from teresis import clients as C
-from teresis import sessions
+from teresis import session_recall, sessions
 from teresis.cli import main as cli_main
 from teresis.mcp import Server
 from teresis.store import MemoryStore
@@ -167,6 +167,34 @@ class SyncTests(Base):
         hit = sessions.search(self.s, "lanternfish")
         self.assertEqual(len(hit), 1)
         self.assertTrue(hit[0]["ref"].endswith("#4"))
+
+    def test_project_resume_skips_old_history_until_a_complete_append(self):
+        since = "2026-01-12T08:00:00Z"
+        with self.codex_path.open("a") as out:
+            out.write((codex_msg("assistant", "Old progress") + "\n") * 2000)
+        self.sync()
+        # Count SQLite work instead of timing a warm database.
+        steps = []
+        with self.s._snapshot() as conn:
+            conn.set_progress_handler(lambda: steps.append(1), 1000)
+            try:
+                _, data = session_recall.recall(self.s, project=CWD, since=since)
+            finally:
+                conn.set_progress_handler(None, 0)
+        self.assertFalse(data["sessions"])
+        self.assertLess(len(steps), 5)
+
+        with self.codex_path.open("a") as out:
+            out.write(codex_msg("user", "Resume ferry work", since))
+        self.sync()
+        self.assertFalse(session_recall.recall(self.s, project=CWD, since=since)[1]["sessions"])
+        with self.codex_path.open("a") as out:
+            out.write("\n" + codex_msg("assistant", "Delayed older response") + "\n")
+        self.sync()
+        body, _ = session_recall.recall(self.s, project=CWD, since=since)
+        self.assertIn("Resume ferry work", body)
+        self.assertNotIn("Delayed older response", body)
+        self.assertNotIn("Old progress", body)
 
     def test_sources_byte_identical_and_nothing_written_home(self):
         before = {p: hashlib.sha256(p.read_bytes()).hexdigest()

@@ -151,10 +151,11 @@ class NativeDialogue:
             keys.append(fingerprint(*prefix, "timestamp", msg["timestamp"], anon)[:16])
         if record:
             _ensure_source_keys(db)
-        previous = db.execute("SELECT memory_id FROM hermes_source_keys WHERE key=? ORDER BY memory_id",
+        # Two matches prove ambiguity. Thousands of repeated replies can share one text key.
+        previous = db.execute("SELECT memory_id FROM hermes_source_keys WHERE key=? ORDER BY memory_id LIMIT 2",
                               [anon]).fetchall()
         identified = db.execute("SELECT DISTINCT memory_id FROM hermes_source_keys WHERE key IN "
-                                "(SELECT value FROM json_each(?))", [json.dumps(keys)]).fetchall()
+                                "(SELECT value FROM json_each(?)) LIMIT 2", [json.dumps(keys)]).fetchall()
         if len(identified) > 1 or (not keys and len(previous) > 1):
             return None  # conflicting identifiers or ambiguous historical text
         if identified:

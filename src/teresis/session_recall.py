@@ -8,6 +8,7 @@ import re
 from collections import deque
 
 from . import sessions, text, threats
+from .temporal import parse_as_of
 
 # A second lookup is justified by an exact work reference, never a common noun
 # or an unqualified filename. FTS supplies candidates, not identity.
@@ -208,7 +209,7 @@ def _excerpt(body, terms, width, reference=None):
     return ("…" if start else "") + body[start:stop] + ("…" if stop < len(body) else "")
 
 
-def _recent(conn, selection, limit):
+def _recent(conn, selection, limit, since=None):
     """Keep both ends of an exchange even after dozens of progress messages.
 
     Seek to the tail of each matching session by (session, seq). Take one
@@ -216,10 +217,17 @@ def _recent(conn, selection, limit):
     containing only "continue" should not hide the task that preceded it.
     """
     where, params = selection
+    # Without an outer bound, a failed tail lookup walks every message in
+    # each old session. JSONL sync maintains ended_at as the maximum across
+    # appends. started_at need not be the minimum after out-of-order writes.
+    cutoff = ""
+    if since is not None:
+        cutoff = "WHERE s.harness='hermes' OR s.ended_at IS NULL OR s.ended_at>=? "
+        params = (*params, parse_as_of(since, field="since"))
     tails = conn.execute(
         f"SELECT {_COLUMNS} FROM past_sessions s JOIN past_messages m ON m.id=("
         f"SELECT m.id FROM past_messages m WHERE m.session=s.id AND {where} ORDER BY m.seq DESC LIMIT 1) "
-        "ORDER BY m.at IS NULL, m.at DESC, m.id DESC LIMIT ?", (*params, limit)).fetchall()
+        f"{cutoff}ORDER BY m.at IS NULL, m.at DESC, m.id DESC LIMIT ?", (*params, limit)).fetchall()
     ranked = []
     for depth in range(2):
         previous = []
@@ -325,7 +333,7 @@ def recall(store, query=None, *, harness=None, project=None, since=None, until=N
         if not words and cursor:
             return _changed(budget_tokens)
         if not words and project:
-            return _pack(conn, selection, {}, _recent(conn, selection, limit), set(), limit, budget_tokens, {})
+            return _pack(conn, selection, {}, _recent(conn, selection, limit, since), set(), limit, budget_tokens, {})
         if not words:
             return _empty(budget_tokens)
         return _pages(conn, selection, query, words, limit, budget_tokens, cursor)

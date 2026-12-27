@@ -114,6 +114,45 @@ class ProfileTests(unittest.TestCase):
 
 @unittest.skipUnless(NATIVE, "native wheel required")
 class NativeToolsTests(unittest.TestCase):
+    def test_sparse_mirror_guard_across_providers(self):
+        from teresis.agent_store import AgentStore, Entry
+
+        store = self.provider._store
+        prefix = "@hermes/memory/"
+        text = "Shared office in Kyoto"
+        unsafe = "password=" + "a1B2" * 8
+        with AgentStore(store.path) as external:
+            external.write("seed", [Entry("@hermes/user/a", text), Entry(prefix+"unsafe", unsafe)])
+            external.write("pad", [Entry(f"note/{i}", "other") for i in range(4200)])
+        other = TeresisMemoryProvider({"db_path": DB})
+        self.addCleanup(other.shutdown)
+        other.initialize("other", hermes_home=self.home)
+        head, row = store.find_exact(prefix, text)
+        self.assertIsNone(row)
+        with self.assertRaises(ValueError):
+            store.find_exact(prefix, unsafe)
+        gate = Barrier(2, timeout=10)
+
+        def race(provider):
+            find = provider._store.find_exact
+
+            def lookup(p, value):
+                result = find(p, value)
+                if result[0] == head:
+                    gate.wait()
+                return result
+
+            with patch.object(provider._store, "find_exact", side_effect=lookup):
+                provider.on_memory_write("add", "memory", text)
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            list(workers.map(race, [self.provider, other]))
+        self.assertEqual(store._store.browse()[1], 4203)
+        other.on_memory_write("remove", "memory", text)
+        self.assertIsNone(store.find_exact(prefix, text)[1])
+        self.assertEqual(store.find_exact("@hermes/user/", text)[1].key, "@hermes/user/a")
+
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -185,6 +224,31 @@ class NativeToolsTests(unittest.TestCase):
         self.assertNotIn(content, self.provider.prefetch("travel"))
         self.call("forget", id=saved["id"])
         self.assertNotIn(content, self.provider.prefetch(key))
+
+    def test_one_slot_exact_key_tracks_external_invalidation(self):
+        from teresis.agent_store import AgentStore, Entry
+
+        key = "project/atlas"
+        self.provider.shutdown()
+        provider = TeresisMemoryProvider({"db_path": DB, "prefetch_k": 1})
+        self.addCleanup(provider.shutdown)
+        provider.initialize("one", hermes_home=self.home)
+
+        def check(content):
+            packet = provider.prefetch(key)
+            self.assertIn(content, packet)
+            result = json.loads(provider.handle_tool_call("memory_recall", {"query": key, "k": 1}))
+            self.assertEqual([r["content"] for r in result["memories"]], [content])
+
+        with AgentStore(provider._store.path) as other:
+            seed = other.write("seed", [Entry("city", "Kyoto"), Entry("fallback", "Atlas project notes")])
+            other.write("plan", [Entry(key, "Visit Kyoto", inputs=[seed.ids[0]])])
+            check("Visit Kyoto")
+            other.write("move", [Entry("city", "Osaka")])
+            check("Atlas project notes")
+            self.assertNotIn("Kyoto", provider.prefetch(key))
+            provider.initialize("restart", hermes_home=self.home)
+            check("Atlas project notes")
 
     def test_unsafe_exact_hit_does_not_hide_another_safe_answer(self):
         from teresis.agent_store import AgentStore, Entry

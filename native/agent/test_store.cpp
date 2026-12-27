@@ -17,6 +17,21 @@ int main() {
     {
         EventIndex index;
         View view;
+        int reads = 0;
+        const std::string keys[] = {"run/z", "run/b", "run/a", "run/y"};
+        auto read = [&](Id id) {
+            ++reads;
+            return EventIndex::Row{id, keys[id - 1], id == 1 ? "2024-02-28" : "2024-02-29"};
+        };
+        for (Id id = 1; id <= 4; ++id) view.set(id, true, 1);
+        auto result = index.query(view, 1, 1, "run", "", "", read);
+        assert(reads == 4 + 2 + 4); // Validate once, then read endpoints and evidence.
+        assert(result.first->id == 1 && result.last->id == 4);
+        assert(result.events->at(1).id == 3 && result.events->at(2).id == 2);
+    }
+    {
+        EventIndex index;
+        View view;
         for (Id id = 1; id <= 3; ++id) view.set(id, true, 1);
         int unrelated = 0;
         auto read = [&](Id id) {

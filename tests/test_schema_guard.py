@@ -139,6 +139,7 @@ class SchemaGuardTests(unittest.TestCase):
             before = self._make_future_db(future, user_version=999)
             with contextlib.closing(MemoryStore(db, embedder=None, reranker=None)) as store:
                 store.remember("current row okapi", scope="p")
+                self.assertEqual(store.stats(lambda scope: scope == "p")["total"], 1)
                 old = store._conn
                 for ext in ("-wal", "-shm"):
                     Path(str(db) + ext).unlink(missing_ok=True)
@@ -146,13 +147,34 @@ class SchemaGuardTests(unittest.TestCase):
                 with self._spy_connect() as opened:
                     for call in (lambda: store.recall("okapi", scope="p"),
                                  lambda: store.remember("must not land", scope="p"),
-                                 lambda: store.stats()):
+                                 lambda: store.stats(),
+                                 lambda: store.stats(lambda scope: scope == "p")):
                         with self.assertRaises(sqlite3.DatabaseError) as ctx:
                             call()
                         self.assertIn("999", str(ctx.exception))
-                self.assertEqual(len(opened), 3)  # every call re-checks; none keeps a connection
+                self.assertEqual(len(opened), 4)  # every call re-checks; none keeps a connection
                 self._assert_all_closed([old, *(conn for _, conn in opened)])
             self._assert_untouched_future(db, before)
+
+    def test_scoped_stats_follow_compatible_replacement(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / "live.db"
+            replacement = Path(d) / "replacement.db"
+            with MemoryStore(replacement, embedder=None, reranker=None) as other:
+                other.remember("replacement row", scope="p")
+                other.remember("another row", scope="p")
+            with MemoryStore(db, embedder=None, reranker=None) as store:
+                store.remember("original row", scope="p")
+
+                def total():
+                    return store.stats(lambda scope: scope == "p")["total"]
+
+                self.assertEqual(total(), 1)
+                for ext in ("-wal", "-shm"):
+                    Path(str(db) + ext).unlink(missing_ok=True)
+                os.replace(replacement, db)
+                self.assertEqual(total(), 2)
+                self.assertEqual(total(), 2)
 
     def test_newer_schema_seen_under_the_write_lock_aborts_the_ddl(self):
         # Another process upgrades the file between the first version read and BEGIN IMMEDIATE:

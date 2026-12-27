@@ -440,6 +440,8 @@ def make_handler(store: MemoryStore | JournalMemory, token: str | None = None, *
     class Handler(BaseHTTPRequestHandler):
         server_version = f"teresis-ui/{__version__}"
         protocol_version = "HTTP/1.1"
+        # Send the journal body promptly even while the client is acknowledging headers.
+        disable_nagle_algorithm = native
 
         def log_message(self, fmt: str, *args: Any) -> None:  # quiet by default
             if os.environ.get("TERESIS_UI_VERBOSE"):

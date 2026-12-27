@@ -508,19 +508,30 @@ class Vocabulary {
         const auto start = out.size();
         std::string piece;
         for (std::size_t from = 0; from < w.size();) {
-            std::size_t to = w.size();
             int found = -1;
-            for (; to > from; --to) {
-                if (to < w.size() && (static_cast<unsigned char>(w[to]) & 0xC0) == 0x80) continue;
-                const std::string_view part(w.data() + from, to - from);
-                if (from) {
-                    piece.assign("##").append(part);
-                    if (auto it = ids_.find(piece); it != ids_.end()) { found = it->second; break; }
-                } else if (auto it = ids_.find(part); it != ids_.end()) { found = it->second; break; }
+            auto part = std::string_view(w).substr(from);
+            if (from) part = piece.assign("##").append(part);
+            const std::size_t prefix = from ? 2 : 0;
+            for (;;) {
+                auto it = ids_.upper_bound(part);
+                if (it == ids_.begin()) break;
+                --it;
+                const std::string_view key = it->first;
+                if (key == part) { found = it->second; break; }
+                // Every matching prefix sorts at or before this predecessor.
+                // It must also be a prefix of the predecessor, so skip the
+                // entire differing suffix, stopping at a character boundary.
+                std::size_t length = 0;
+                while (length < key.size() && length < part.size() && key[length] == part[length]) ++length;
+                while (length && length < part.size() && (static_cast<unsigned char>(part[length]) & 0xC0) == 0x80)
+                    --length;
+                part = part.substr(0, length);
+                if (length <= prefix) break;
+                if (length == key.size()) { found = it->second; break; }
             }
             if (found < 0) { out.resize(start); out.push_back(unknown_); return; }
             out.push_back(found);
-            from = to;
+            from += part.size() - prefix;
         }
     }
 public:

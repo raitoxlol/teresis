@@ -48,11 +48,10 @@ private:
             throw std::invalid_argument("each event needs a YYYY-MM-DD first line");
         return calendar::require_day(date(r));
     }
-    static bool member(const auto& r, Text prefix) {
-        if (!r.key.starts_with(prefix)) return false;
+    static std::optional<calendar::Day> member(const auto& r, Text prefix) {
+        if (!r.key.starts_with(prefix)) return {};
         if (r.key.size() == prefix.size()) throw std::invalid_argument("expected a key below the collection");
-        day(r);
-        return true;
+        return day(r);
     }
     static Event event(const auto& r) { return {r.id, std::string(r.key), std::string(date(r))}; }
 
@@ -72,11 +71,15 @@ private:
         // including reads of an older revision or another branch. Validate
         // and sort only the records entering this collection.
         bool retired = false;
-        std::vector<Id> added;
+        // Reading a mapped row verifies the entire body. Sort by the day
+        // we already validated, borrowing keys only while the view is pinned.
+        struct Addition { Id id; calendar::Day day; Text key; };
+        std::vector<Addition> added;
         const View empty;
         difference(base ? base->view : empty, view, [&](Id id, bool entering) {
             if (entering) {
-                if (member(read(id), prefix)) added.push_back(id);
+                const auto r = read(id);
+                if (auto d = member(r, prefix)) added.push_back({id, *d, r.key});
             } else if (!retired && read(id).key.starts_with(prefix)) retired = true;
         });
         auto order = [&](Id id) {
@@ -84,22 +87,25 @@ private:
             return std::pair<Text, Text>{date(r), r.key};
         };
         auto less = [&](Id a, Id b) { return order(a) < order(b); };
-        std::sort(added.begin(), added.end(), less);
+        std::sort(added.begin(), added.end(), [](const Addition& a, const Addition& b) {
+            return a.day == b.day ? a.key < b.key : a.day < b.day;
+        });
         auto& ids = result->ordinals;
-        if (!base) ids = std::move(added);
-        else {
-            ids.reserve(base->ordinals.size() + added.size());
+        ids.reserve((base ? base->ordinals.size() : 0) + added.size());
+        if (base) {
             if (retired) {
                 for (Id id : base->ordinals)
                     if (view.contains(id)) ids.push_back(id);
             } else ids.assign(base->ordinals.begin(), base->ordinals.end());
-            if (added.size() == 1) {
-                ids.insert(std::lower_bound(ids.begin(), ids.end(), added.front(), less), added.front());
-            } else if (!added.empty()) {
-                const auto middle = ids.size();
-                ids.insert(ids.end(), added.begin(), added.end());
+        }
+        if (added.size() == 1) {
+            const auto id = added.front().id;
+            ids.insert(std::lower_bound(ids.begin(), ids.end(), id, less), id);
+        } else if (!added.empty()) {
+            const auto middle = ids.size();
+            for (const auto& row : added) ids.push_back(row.id);
+            if (middle)
                 std::inplace_merge(ids.begin(), ids.begin() + middle, ids.end(), less);
-            }
         }
         std::lock_guard guard(mutex_);
         // Another reader may have switched scopes while we built the list.

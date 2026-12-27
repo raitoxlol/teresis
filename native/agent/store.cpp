@@ -289,7 +289,41 @@ struct Store::Impl {
         const auto& r = row(local);
         return image->text({r.key, r.key_length, 0});
     }
-    Id exact_id(const Branch& b, Bytes prefix, Bytes body) const {
+    // A local ordinal always names the same key for this Impl's lifetime.
+    // Keep only sparse prefix candidates, never a branch view or a text match.
+    struct PrefixCandidates {
+        std::string prefix;
+        std::size_t scanned = 0;
+        std::vector<Id> locals;
+    };
+    std::mutex prefix_mutex;
+    PrefixCandidates prefixes[2];
+    unsigned victim = 0;
+
+    std::optional<Id> sparse_exact(const Branch& b, Bytes prefix, Bytes body) {
+        // Readers share the store gate. Fall back to the live scan if busy.
+        std::unique_lock lock(prefix_mutex, std::try_to_lock);
+        if (!lock) return {};
+        if (prefixes[1 - victim].prefix == prefix) victim = 1 - victim;
+        auto& slot = prefixes[victim];
+        victim = 1 - victim;
+        if (slot.prefix != prefix) slot = PrefixCandidates{std::string(prefix), 0, {}};
+        constexpr std::size_t limit = 4096;
+        if (slot.locals.size() > limit) return {};
+        while (slot.scanned < size()) {
+            const Id local = slot.scanned + 1;
+            if (key(local).starts_with(prefix)) {
+                slot.locals.push_back(local);
+                if (slot.locals.size() > limit) return {};
+            }
+            ++slot.scanned;
+        }
+        for (auto it = slot.locals.rbegin(); it != slot.locals.rend(); ++it) {
+            if (b.live.contains(*it) && text(*it) == body) return id_at(*it);
+        }
+        return Id{0};
+    }
+    Id exact_id(const Branch& b, Bytes prefix, Bytes body) {
         // Newest first like browse. Only read bodies under this prefix.
         for (auto i = b.live.words; i;) {
             auto bits = b.live.word(--i);
@@ -299,6 +333,12 @@ struct Store::Impl {
                 const auto local = i * 64 + bit;
                 if (!local || local > size()) corrupt();
                 if (key(local).starts_with(prefix) && text(local) == body) return id_at(local);
+            }
+            // Let recent hits finish without building anything. Avoid indexing
+            // a large history or unrelated branches for a small live view.
+            if (i + 2 == b.live.words && b.live.count >= 4096 && b.live.count >= size() / 4 &&
+                !prefix.empty() && prefix.size() <= 128) {
+                if (auto hit = sparse_exact(b, prefix, body)) return *hit;
             }
         }
         return 0;
@@ -594,6 +634,10 @@ struct Store::Impl {
         const auto local = ordinal(id);
         if (!local) return false;
         const auto end = b.end(rev);
+        // raw() already selected this exact ID at rev. A branch can lose
+        // it through an edit or dependency invalidation, but cannot revive it:
+        // writes allocate fresh IDs and merges import only child edits.
+        if (b.live.contains(local)) return true;
         // Only the nearest change to this version on either side matters.
         if (b.replay_from_empty(end)) {
             for (auto i = end; i-- > 0;) {
@@ -606,7 +650,7 @@ struct Store::Impl {
             const auto change = b.changes[i];
             if ((change & ~removal) == local) return change & removal;
         }
-        return b.live.contains(local);
+        return false;
     }
     Id visible(const Branch& b, const std::string& key, Revision rev) const {
         Id id = raw(b, key, rev);
@@ -639,9 +683,23 @@ struct Store::Impl {
         if (&old == &scratch) return sessions[{branch, agent}] = std::move(scratch);
         return sessions.at({branch, agent});
     }
+    // Before a successful session command every observation is current
+    // (ack instead refreshes them all). Include the receipt itself because
+    // publish may retire watched dependents. The branch log includes those
+    // removals, even when their keys weren't named by the writer.
+    bool still_current(const Branch& b, const Session& s) const {
+        if (s.seen.size() < 32 || s.receipt <= b.log[0].revision) return false;
+        const auto first = b.end(s.receipt - 1);
+        if (b.changes.size() - first >= s.seen.size() / 8) return false;
+        for (auto i = first; i < b.changes.size(); ++i) {
+            const auto it = s.seen.find(std::string(key(b.changes[i] & ~removal)));
+            if (it != s.seen.end() && visible(b, it->first, b.head()) != it->second) return false;
+        }
+        return true;
+    }
     Status status(const Branch& b, const Session& s) const {
         Status result{b.head(), s.receipt, {}};
-        if (s.known_current(b)) return result;
+        if (s.known_current(b) || still_current(b, s)) return result;
         for (const auto& [key, before] : s.seen) {
             Id now = visible(b, key, b.head());
             if (now == before) continue;
@@ -669,6 +727,20 @@ struct Store::Impl {
             result.pending.push_back(std::move(change));
         }
         return result;
+    }
+
+    // An observe or ack leaves all watched keys current. A publish can
+    // invalidate a dependent at its own receipt, so exclude logged receipts
+    // and receipts whose history was discarded by compaction. Changes include
+    // removals from transitive invalidation as well as newly visible records.
+    bool replay_unchanged(const Branch& b, const Session& s) const {
+        if (s.receipt <= b.log[0].revision || b.recorded(s.receipt)) return false;
+        const auto first = b.end(s.receipt);
+        if (b.changes.size() - first >= s.seen.size() / 4) return false;
+        for (auto i = first; i < b.changes.size(); ++i) {
+            if (s.seen.contains(std::string(key(b.changes[i] & ~removal)))) return false;
+        }
+        return true;
     }
 
     // All logical checks precede the first write. Replaying the same command
@@ -707,9 +779,11 @@ struct Store::Impl {
             }
             if (watching || guarded || c.op == "ack") {
                 name(c.session);
-                const bool changed = !s.known_current(b) && std::any_of(s.seen.begin(), s.seen.end(), [&](const auto& item) {
-                    return visible(b, item.first, head) != item.second;
-                });
+                const bool changed = !s.known_current(b) &&
+                    !(appending ? still_current(b, s) : replay_unchanged(b, s)) &&
+                    std::any_of(s.seen.begin(), s.seen.end(), [&](const auto& item) {
+                        return visible(b, item.first, head) != item.second;
+                    });
                 if (c.op == "ack") {
                     require(c.entries.empty() && c.expected == std::max(head, s.receipt) &&
                             changed, "correction changed or already acknowledged");
@@ -1967,7 +2041,11 @@ std::vector<Suggestion> Store::suggest(const std::string& branch, const std::str
             return now && s.identity(s.ordinal(now)) == identity;
         };
         std::vector<Suggestion> out;
-        for (auto h : s.work.predict(key, id ? s.identity(s.ordinal(id)) : 0, k, b.number, at, inherited, live)) {
+        // Both work events and visibility changes advance this branch's head.
+        // Later journal entries on other branches cannot change its rankings.
+        const auto ranking_revision = std::min(at, b.head());
+        for (auto h : s.work.predict(key, id ? s.identity(s.ordinal(id)) : 0, k, b.number,
+                                     ranking_revision, inherited, live)) {
             const auto& item = s.work_keys.at(h.identity);
             out.push_back({item, visible(item), h.latest, h.support, h.depth, h.exact, h.weight});
         }
@@ -2061,6 +2139,14 @@ std::vector<Record> Store::search(const std::string& branch, const std::string& 
                 "vector dimension mismatch");
         std::vector<Index::Hit> hits;
         if (!text.empty()) s.index.ready();
+        // Studio and Hermes can search for a key and its text in one snapshot.
+        // Keep ordinary ranked searches and their scores unchanged.
+        std::vector<Record> records;
+        const Id exact = prefer_key && k && !text.empty() ? s.visible(b, text, at) : 0;
+        // A preferred key fills the only slot even when its body ranks last.
+        // Leave vector and expanded queries on their full validation paths.
+        if (exact && k == 1 && query.data.empty() && !expanded)
+            return std::vector<Record>{s.record(exact)};
         if (expanded && !text.empty()) {
             auto content = [&](teresis::Id id) { return s.text(static_cast<Id>(id)); };
             for (auto h : rank(s.index, view, content, text, k)) hits.emplace_back(h.id, h.score);
@@ -2078,10 +2164,6 @@ std::vector<Record> Store::search(const std::string& branch, const std::string& 
                 if (hits.size() > k) hits.resize(k);
             }
         }
-        // Studio and Hermes can search for a key and its text in one snapshot.
-        // Keep ordinary ranked searches and their scores unchanged.
-        std::vector<Record> records;
-        const Id exact = prefer_key && k && !text.empty() ? s.visible(b, text, at) : 0;
         if (exact) records.push_back(s.record(exact));
         for (auto [local, score] : hits) {
             if (records.size() == k) break;
