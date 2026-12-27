@@ -1,9 +1,9 @@
 // The same answers appear in the visible FAQ and in the prerendered graph.
-import {GUIDE} from './data';
+import {GUIDE, RELEASE} from './data';
 
 export const WHAT_IS = {
   q: 'What is Teresis?',
-  a: 'Teresis is an open-source memory provider for Hermes Agent. It stores facts and preferences in a local SQLite file. Update a fact with the same key and scope to keep its history. Claude Code, Codex and Cursor can use Teresis through its MCP server.',
+  a: 'Teresis is an open-source memory provider for Hermes Agent. It stores facts and preferences locally. Existing SQLite databases stay in place. Hermes and Studio can also share a private C++ journal without SQLite. Claude Code, Codex and Cursor can use Teresis through its MCP server.',
 };
 
 // These four questions follow the install instructions on the homepage.
@@ -51,7 +51,7 @@ export const FAQ: {q: string; a: string; link?: {label: string; href: string}}[]
   },
   {
     q: 'How do I install Teresis, and is it on PyPI?',
-    a: 'Teresis 0.8.5 is on PyPI. Run `pip install teresis` in a Python virtual environment or `uv tool install teresis` for the CLI. Homebrew and the Hermes catalog can ship different versions.',
+    a: `Teresis ${RELEASE.version.slice(1)} is on PyPI. Run \`pip install teresis\` in a Python virtual environment or \`uv tool install teresis\` for the CLI. Homebrew and the Hermes catalog can ship different versions.`,
     link: {label: 'Install the Python library and try a correction', href: `${GUIDE}#python`},
   },
   {
