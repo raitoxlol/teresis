@@ -18,14 +18,14 @@
 </p>
 
 [Teresis](https://www.raitox.tech/teresis) is a free, open-source memory provider for Hermes Agent
-and an MCP server for coding assistants. It saves facts in **one SQLite file on your machine**.
+and an MCP server for coding assistants. By default, it saves facts in **one SQLite file on your machine**.
 Give a changing fact a key and Teresis recalls the latest value while keeping its history.
 No API key, cloud account or model download is required. Saving a memory never calls an LLM.
 
-[Quickstart](#quickstart) · [Python](#python) · [Try 0.8](#try-08) · [How it works](#how-it-works) · [Memory Studio](#see-what-your-agents-remember) ·
+[Quickstart](#quickstart) · [Python](#python) · [Try the demo](#try-the-demo) · [How it works](#how-it-works) · [Memory Studio](#see-what-your-agents-remember) ·
 [Benchmarks](#benchmarks) · [Guide](docs/guide.md) · [Compare](https://www.raitox.tech/teresis/compare)
 
-**[What’s new in the 0.9.0 candidate](CHANGELOG.md)** · Faster searches across long histories, cited decisions and a [private C++ journal for Hermes and Studio](docs/agent-engine.md#use-one-journal-in-hermes-and-studio). Existing SQLite workspaces stay in place.
+**[What’s new in Teresis 0.9.0](CHANGELOG.md)** · Faster searches across long histories, cited decisions and a [private C++ journal for Hermes and Studio](docs/agent-engine.md#use-one-journal-in-hermes-and-studio). Existing SQLite workspaces stay in place.
 
 ## Quickstart
 
@@ -94,7 +94,9 @@ store.close()
 
 The [Python guide](docs/guide.md#python) shows how to reopen the file and inspect both versions.
 
-## Try 0.8
+<a id="try-08"></a>
+
+## Try the demo
 
 **Catch a change of plan in the terminal.** From a source checkout, run
 `PYTHONPATH=src python -m teresis demo` (or `teresis demo` with this checkout installed).
