@@ -2,7 +2,7 @@
 // from a write-up in bench/ at the revision it names, or from a script anyone can rerun. Do not add
 // a number here without the file it comes from, and keep each harness in its own table.
 
-import {GITHUB} from './data';
+import {GITHUB, RELEASE} from './data';
 
 const BLOB = `${GITHUB}/blob/main`;
 
@@ -253,8 +253,8 @@ export const BENCH_FAQ: QA[] = [
     a: 'In the paired production run with local BGE-small, calibrating the SQLite hybrid scores lifted LoCoMo10 recall_any@5 from 73.24% to 75.52% (1,160 of 1,536 questions). The separate 76.89% result is from the benchmark prototype, not the production store.',
   },
   {
-    q: 'Does Teresis 0.8.5 include the mmap engine?',
-    a: 'Yes. Compatible Linux and Apple Silicon wheels include the opt-in C++20 engine. SQLite remains the default for the CLI, MCP, Hermes and MemoryStore.',
+    q: `Does Teresis ${RELEASE.version.slice(1)} include the mmap engine?`,
+    a: 'Yes. Compatible Linux and Apple Silicon wheels include the opt-in C++20 mmap engine. The CLI, MCP server and MemoryStore still use SQLite by default. Hermes and Studio can also share a separate private .agent journal. Existing profiles keep their data.',
   },
   {
     q: 'Does the evidence graph or belief revision call an LLM?',
