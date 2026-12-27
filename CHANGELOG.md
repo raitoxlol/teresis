@@ -13,6 +13,7 @@ Existing installations keep using SQLite. No migration is required.
 - **[Standalone agent migration](docs/agent-engine.md#move-a-project-to-the-standalone-agent).** `teresis agent-migrate` copies one trusted SQLite scope's facts to a new `.agent` journal. Use `--with-history` to include earlier fact versions. Permissions and later edits stay in SQLite. [`teresis-agent verify --db team.agent`](docs/agent-engine.md#run-it-without-python) checks the entire journal, including the final write, without opening a server or rebuilding the index.
 
 ### Changed
+- **Busy native sessions.** Agents watching many keys can process a small correction without revisiting every key. When many branches edit the same records, Teresis can reject conflicting merges sooner.
 - **Large native journals.** Teresis now builds an index after a large bulk import even when it took only a few writes. The first open can take longer and use more disk space. [Later opens replay less history](bench/native_cutover.md#opening-a-bulk-journal).
 - **Working across sessions.** Agents spend less time reopening sessions and checking unrelated edits. Studio compares repetitive revision histories faster.
 - **Private journal search.** Copy a key from Studio and search for it in Studio, Hermes or `teresis recall` to see the current value first. Repeated reads reuse safety checks for identical content. Hermes checks for duplicates inside the native engine.

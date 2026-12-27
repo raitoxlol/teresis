@@ -59,6 +59,91 @@ def crash_writer(path, replies):
 
 
 class StoreTests(unittest.TestCase):
+    def test_sparse_pending_ack_uses_final_values_in_key_order(self):
+        db = self.store
+        seed = db.write("seed", [Entry("z", "old"), Entry("a", "old")])
+        keys = ["z", "a", "missing", "temporary"] + [f"k{i}" for i in range(200)]
+        db.observe("read", "a", keys, version=seed.revision)
+        db.write("change", [Entry("z", "mid"), Entry("temporary", "here")])
+        old = db.sync("a")
+        db.write("again", [Entry("z", "new"), Entry("temporary", erase=True),
+                           Entry("missing", "added"), Entry("a", erase=True)])
+        with self.assertRaisesRegex(ValueError, "correction changed"):
+            db.acknowledge("late", "a", version=old.head)
+        state = db.sync("a")
+        self.assertEqual([(c.key, c.now.text) for c in state.pending],
+                         [("a", ""), ("missing", "added"), ("z", "new")])
+        db.acknowledge("ok", "a", version=state.head)
+        db.write("next", [Entry("z", "last"), Entry("temporary", "back")])
+        pending = db.sync("a").pending
+        self.assertEqual([(c.key, c.before) for c in pending],
+                         [("temporary", 0), ("z", state.pending[-1].now.id)])
+
+
+    def test_compacted_merge_keeps_stale_error_before_conflicts(self):
+        s = self.store
+        source = s.write("seed", [Entry("source", "old")]).ids[0]
+        for name in ("plain", "indexed", "tail"):
+            s.fork("fork-" + name, name)
+            with self.open(name) as child:
+                child.write("derived-" + name, [Entry("a", "derived", [source])] +
+                            [Entry(f"z{i}", "child") for i in range(256)])
+                child.write("invalidate-" + name, [Entry("source", "new")])
+        s.write("parent", [Entry(f"z{i}", "parent") for i in range(256)])
+        self.assertTrue(s.compact(keep_revisions=1))
+        for name in ("plain", "indexed", "tail"):
+            if name == "indexed":
+                self.assertTrue(s.index())
+            if name == "tail":
+                with self.open(name) as child:
+                    child.write("extra", [Entry(f"x{i}", "tail") for i in range(256)])
+                s.write("late", [Entry(f"x{i}", "parent") for i in range(256)])
+            before = self.path.read_bytes()
+            for _ in range(2):
+                with self.open() as db:
+                    with self.assertRaisesRegex(ValueError, "stale branch result"):
+                        db.merge("merge-" + name, name)
+                    self.assertEqual(db.get("source").id, source)
+                    self.assertEqual(db.get("z0").text, "parent")
+                    db.verify()
+                self.assertEqual(before, self.path.read_bytes())
+
+    def test_merge_conflict_order_and_atomicity(self):
+        s = self.store
+        source = s.write("seed", [Entry("source", "v1")]).ids[0]
+        for name, stale, conflict, reason in (
+            ("left", "a", "z", "stale branch result"),
+            ("right", "z", "a", "merge conflict"),
+        ):
+            s.fork(name, name)
+            with self.open(name) as child:
+                child.write(name + "edit", [Entry(stale, "derived", [source]), Entry(conflict, "child")])
+                child.write(name + "invalidate", [Entry("source", "v2")])
+            s.write(name + "parent", [Entry(conflict, "parent")])
+            with self.assertRaisesRegex(ValueError, reason):
+                s.merge(name + "merge", name)
+            self.assertTrue(s.index())
+            with self.open() as reopened:
+                with self.assertRaisesRegex(ValueError, reason):
+                    reopened.merge(name + "retry", name)
+                self.assertEqual(reopened.get("source").id, source)
+                self.assertEqual(reopened.get(conflict).text, "parent")
+
+    def test_merge_independent_index_and_tail_conflict(self):
+        s = self.store
+        s.fork("fork", "worker")
+        self.open("worker").write("initial", [Entry("x", "one"), Entry("y", "two")])
+        self.assertTrue(s.index())
+        self.open("worker").write("later", [Entry("x", "three"), Entry("z", "four")])
+        s.write("other", [Entry("z", "parent")])
+        with self.open() as db:
+            with self.assertRaisesRegex(ValueError, "merge conflict"):
+                db.merge("attempt", "worker")
+            self.assertFalse(db.get("x").id)
+            self.assertFalse(db.get("y").id)
+            self.assertEqual(db.get("z").text, "parent")
+        self.assertEqual(self.open("worker").get("x").text, "three")
+
     def test_live_session_checks_publish_and_indirect_removals(self):
         db = self.store
         source = db.write("seed", [Entry("source", "v1")]).ids[0]
